@@ -32,7 +32,7 @@
 - `haptic_asset.rs`: `HapticAsset` with a track per motor, trigger effects and a two-motor
   fallback; `HapticsPlayer::play_asset` and `HapticCaps` per pad (INPUT-07, done).
 - `gyro.rs`: `GyroLook` with stationary calibration, local, player and world space and flick
-  stick, off by default, fed by platform's `RawInputKind::PadMotion` (INPUT-06, review).
+  stick, off by default, fed by platform's `RawInputKind::PadMotion` (INPUT-06, done).
 - **Missing:** the `input_rebind`, `input_replay`, `input_latency_stats` and `input_aim_assist_trace` tools, saving a recording as an `.mrec` asset, the overlay drawn over a viewport, a kernel phase that writes frames onto entities, look into view angles, aim assist, haptic assets through the asset
   database, accessibility, late latch for gamepad look and gyro still in the ring, a pad motion backend, per-event
   latency stats.
@@ -149,7 +149,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3a | M | PLAT-05 | review |
+| P3a | M | PLAT-05 | done |
 
 **Goal.** Gyro aiming with calibration and a flick-stick mode for pads that report motion.
 
@@ -169,6 +169,8 @@ live with the first motion backend. Mode automatic waits for handheld detection,
 flick stick are off by default. Not yet: a motion backend (PLAT-10, with handheld detection,
 the ring policy and the five rows going live), late latch of gyro still in the ring, IMU
 goldens, sensor-fused gravity, the ratcheting button.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R1, #221 approved at its second recheck (`reviews/input06-pr221-review.md`, 31e335c), "Off by default" read on main (handhelds' automatic gyro is PLAT-10's decision 7); record `reviews/done-sweep/INPUT-06.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
 
 ### INPUT-07 Haptic assets and adaptive triggers
 
@@ -423,7 +425,7 @@ hash for valid names does not move. Off the P3b → P4 gate. Filed by the INPUT-
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | INPUT-05 | review |
+| P4 | S | INPUT-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the INPUT-05 done ruling (`reviews/done-sweep/batch7-ruling-a.md` A10): the pipeline and audit
 hooks are built and tested, but nothing calls `aim_assist` or `audit_check` outside `assist.rs`.
@@ -432,8 +434,8 @@ hooks are built and tested, but nothing calls `aim_assist` or `audit_check` outs
 - `bench_aim_assist` against the module spec's 8 µs / 20 µs row.
 
 Still open:
-- Person check: INPUT-05: the tier strengths (Off 0, Low 0.5, Standard 1, High 1.25) are fairness defaults for a person to review.
-- The server still trusts the device kind a client claims on its frames (now the player's real last device, where it was always keyboard before #937) until ACHT-18's server audit lands (#937 re-review N1).
+- Carried to ACHT-18 (delegated review, Decision Maker, 2026-12-08): the tier strengths (Off 0, Low 0.5, Standard 1, High 1.25) are fairness defaults for a person to review.
+- Taken by ACHT-18 (todo): the server still trusts the device kind a client claims on its frames until ACHT-18's server audit lands (#937 re-review N1).
 
 **Spec.** [input.md](../../modules/gameplay/input.md) (aim assist).
 
@@ -446,6 +448,8 @@ After the Decision Maker's review (`reviews/p4-pr937-review.md`):
 - F1: the server-side audit is filed as ACHT-18 (P4m). Assist is client-side until it lands.
 
 The gyro flag (`LookSource::mark`) is still the game's to set when it fills a frame's view from the gyro; `assemble_frames` does not set it. `tests/bench.rs` `bench_aim_assist` (16 candidates, a held target, stick look while moving; one tick a sample) measured a 0.5 µs median in a release build on a cloud host, against the 8 µs target. Tests: `assembled_frames_run_aim_assist_each_tick` (mouse frames get none, a trace row a tick), `a_gamepad_frame_gets_assist_only_while_moving_or_looking`, `the_aim_assist_trace_reads_each_tick`, `euc_engine_mcp` `a_session_runs_the_games_aim_assist_each_tick`. The tier strengths stay a person check.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-b.md` B1, the #937 review's conditions met (`reviews/p4-pr937-review.md`, addendum) and #937 (`d4950a0ce`) read on main, the tier-strength check and N1 carried to ACHT-18; record `reviews/done-sweep/INPUT-17.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
 
 ### INPUT-18 Bound an input recording
 

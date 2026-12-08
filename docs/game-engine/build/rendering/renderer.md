@@ -275,7 +275,7 @@ Accepted deviations (delegated review, `reviews/done-sweep/conformance-ruling-3.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | REND-06, IO-02 | review |
+| P4 | XL | REND-06, IO-02 | done |
 
 **Goal.** The core of virtual texturing in a new crate, `euc_renderer_vt`. A large texture is
 cooked into 128-texel pages with 4-texel borders. The GPU draws from a physical page atlas
@@ -485,7 +485,7 @@ pub fn sample_lod(system: &VirtualTextureSystem, atlas: &CpuAtlas, id: VirtualTe
 - Residency is a function of the feedback and arrival streams only.
 - The `layers.ron` row is a Person check.
 
-**Built (review).** As the steps above, in `crates/rendering/euc_renderer_vt` (`layout`,
+**Built.** As the steps above, in `crates/rendering/euc_renderer_vt` (`layout`,
 `format`, `cook`, `table`, `cache`, `feedback`, `system`, `io`, `gpu`, `shader`, `twin`,
 `material`). Provisional on: none (REND-06 and IO-02 are done). No existing crate's code changed:
 no shader, pipeline, material hash or golden; `engine/layers.ron` gains the crate's row and
@@ -533,14 +533,16 @@ Still open:
 - Pages are uploaded with `Device::write_texture` one at a time; a staging copy batch per frame
   would cut the calls.
 - The feedback dither and the `vt_residency` debug view need the graph feature (REND-39).
-- Person check: the `euc_renderer_vt` row in `engine/layers.ron` (a protected file).
-- Person check: the drive test on reference hardware with the real renderer (REND-43).
+- Person check (delegated, Decision Maker, 2026-12-08, architect): met; the `euc_renderer_vt` row at layer 3 (batch48-ruling-a A4).
+- The drive test on reference hardware is REND-43's (filed).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-a.md` A4: MARK; record `reviews/done-sweep/REND-04.md`, built in #865 (`f99f2c5c`), merged tree = #865's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### REND-39 Virtual textures in the render graph and the material system
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-04 | review |
+| P4 | L | REND-04 | done |
 
 **Goal.** Virtual textures in a real frame. A `VirtualTextureFeature` runs REND-04's system
 and atlas each frame; a material graph samples a virtual texture with one node, bound through
@@ -678,7 +680,7 @@ check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask
 - Nothing waits on the GPU or on IO; a missing texture shows the placeholder, never garbage.
 - The two `layers.ron` edges are a Person check.
 
-**Built (review).** As the steps above. Provisional on: REND-04 (review). New and changed
+**Built.** As the steps above. Provisional on: REND-04 (done). New and changed
 pipelines, said loudly: **no existing pipeline or module hash changes** (the hash goldens of
 every standard module in both variants pass unchanged, and `VT_WGSL` and `VtTestMaterial`'s
 pipelines are untouched). New: each material graph with a virtual texture parameter gets its
@@ -727,14 +729,16 @@ Still open:
 - A virtual texture material writes feedback through a `read_write` storage buffer in its
   fragment stage, which WebGL2 and WebGPU's compatibility mode do not have: there its pipeline
   fails to build and the default material draws the instance.
-- Person check: the two peer edges in `engine/layers.ron` (a protected file).
-- Person check: the parity and cost figures on hardware other than lavapipe.
+- Person check (delegated, Decision Maker, 2026-12-08, architect): met; the two peer edges (batch49-ruling-a A1).
+- The parity and cost figures on reference hardware: REND-43.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-a.md` A1: MARK; record `reviews/done-sweep/REND-39.md`, built in #867 (`079ef701`), merged tree = #867's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### REND-45 The `vt_residency` debug view and the `vt.*` frame report rows
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-39 | review |
+| P4 | M | REND-39 | done |
 
 **Scope.** Filed by REND-39, which built the feature and its `vt.*` counters (read through
 `Renderer::feature_counters("vt")`). A `vt_residency` debug view: each pixel that samples a
@@ -860,8 +864,7 @@ impl MaterialRuntime { pub fn set_vt_residency(&mut self, on: bool); pub fn vt_r
 - No normal module, hash or pipeline changes; the variant compiles only while the view is on.
 - The row names match the budget rows exactly.
 
-**Built (review).** As the steps above. Provisional on: REND-04 (review), REND-39 (review),
-REND-42 (review). Choices made here:
+**Built.** As the steps above. Provisional on: REND-04 (done), REND-39 (done), REND-42 (done). Choices made here:
 - **The class comes from the material's own sample.** Only the material knows a pixel's uv and
   level of detail, so the classification is a debug-only variant of virtual texture materials,
   compiled only while the view is on (`CompileOptions::vt_residency`), rather than a branch in
@@ -899,17 +902,17 @@ Still open:
   twin.
 - `render_graph_dump`'s rows show the `vt.*` counters only once the tools render a session's
   own world (sessions do not extract to a renderer yet).
-- Person check: the palette on screen, and that the legend in `render_debug_views` and the
-  `DebugView` docs is enough to read it.
-- Person check: the counter rename (`page_latency_frames.p95` to `page_latency_frames`).
-- Person check: the regenerated `euc_engine_mcp_client/catalogue.json` (MCP-owned data; the
-  only change is the enum).
+- Person check (delegated renderer, Decision Maker, 2026-12-08): the palette and the legend approved; the look on screen is carried to VER-23 (batch50-ruling.md B2).
+- Person check (delegated renderer, Decision Maker, 2026-12-08): met; the counter rename (`page_latency_frames.p95` to `page_latency_frames`) approved (batch50-ruling.md B2).
+- Person check (delegated MCP owner, Decision Maker, 2026-12-08): met; the regenerated `euc_engine_mcp_client/catalogue.json` (the enum only) approved (batch50-ruling.md B2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch50-ruling.md` B2: MARK WITH CARRY (VER-23); record `reviews/done-sweep/REND-45.md`, built in #873 (`3a40c7ed`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`. The palette on screen is carried to VER-23. It releases REND-40 and REND-41 (batch49-ruling-b B5 and B6).
 
 ### REND-40 Compressed physical pages and GPU transcode
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-04, APIPE-14 | review |
+| P4 | L | REND-04, APIPE-14 | done |
 
 **Scope.** Filed by REND-04, whose pages are RGBA8. Pages cook to BC7 (colour), BC5 (normals)
 and BC6H (HDR) with the asset pipeline's encoders, one atlas per format as the spec says, a
@@ -1061,8 +1064,7 @@ check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask
 - Two formats stream through one feature, each into its own atlas.
 - No material module or hash changed; no `layers.ron` edge or third-party crate is new.
 
-**Built (review).** As the steps above. Provisional on: REND-04, REND-39, REND-42, REND-45 and
-REND-41 (all review); APIPE-14 is done. Changed: `euc_renderer_vt` (`format`, `cook`, `system`,
+**Built.** As the steps above. Provisional on: REND-04, REND-39, REND-42, REND-45 and REND-41 (all done); APIPE-14 is done. Changed: `euc_renderer_vt` (`format`, `cook`, `system`,
 `budget`, `gpu`, `twin`, `shader`, `feature`, `lib`; new `tests/compressed.rs`; cases in
 `tests/cook.rs`, `tests/gpu.rs`, `tests/fuzz.rs`; `tests/drive.rs`'s header), `euc_materials`
 (`tests/vt.rs` only). New dependencies of `euc_renderer_vt`: `euc_asset_pipeline` (L1, no default
@@ -1140,16 +1142,17 @@ Still open:
   slowly; HDR virtual textures are rare (skies and probes are ordinary textures).
 - A format's atlas, once made, stays allocated after its last texture is removed, until the
   feature is dropped; freeing it would need the bindings rebuilt.
-- Person check: that BC5 virtual textures sampling as red, green, 0, 1 (the material rebuilds
-  Z) is what normal-map materials expect.
-- Person check: the `MVTX` version 2 header and refusing version 1.
-- Person check: the measured quality and costs above on reference hardware (REND-43's gate).
+- Person check (delegated renderer, Decision Maker, 2026-12-08): met; BC5 virtual textures sampling as red, green, 0, 1, with the material rebuilding Z, approved (batch49-ruling-b B5).
+- Person check (delegated architect, Decision Maker, 2026-12-08): met; the `MVTX` version 2 header refusing version 1 approved (batch49-ruling-b B5).
+- Person check: the measured quality and costs above on reference hardware: REND-43 (batch49-ruling-b).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B5: MARK, released by `reviews/done-sweep/batch50-ruling.md` B2 (REND-45 done); record `reviews/done-sweep/REND-40.md`, built in #880 (`6c31a9e7`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). The quality and costs on reference hardware are REND-43's. Every dependency is `done`.
 
 ### REND-41 Anisotropic filtering of virtual textures
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-04 | review |
+| P4 | M | REND-04 | done |
 
 **Scope.** Filed by REND-04, whose sampling is trilinear. Sample along the major axis of the
 footprint (up to 8 taps within the 4-texel border, more with a wider border), pick the level
@@ -1277,8 +1280,7 @@ check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask
 - Only virtual texture modules change hash, and the PR says so.
 - The setting is live and tiered, and needs no device feature.
 
-**Built (review).** As the steps above. Provisional on: REND-04 (review), REND-39 (review),
-REND-45 (review). Changed: `euc_renderer_vt` (`shader`, `twin`, `system`, `gpu`, `feature`,
+**Built.** As the steps above. Provisional on: REND-04 (done), REND-39 (done), REND-45 (done). Changed: `euc_renderer_vt` (`shader`, `twin`, `system`, `gpu`, `feature`,
 `lib`; new `tests/aniso.rs`; cases in `tests/gpu.rs` and `tests/drive.rs`), `euc_materials`
 (`compile.rs`'s `vt_decls` and golden, `runtime.rs`'s placeholder), `renderer.settings.ron`.
 No crate, dependency or `layers.ron` edge is new. **Virtual texture material modules change
@@ -1326,16 +1328,17 @@ Still open:
   budget (REND-42) will evict sooner at high and ultra.
 - Feedback asks for one page a pixel; a footprint that spans two pages relies on its neighbours
   and the phase for the second.
-- Person check: the four virtual texture module hashes in `VT_HASHES_REND_41` (an intended
-  re-cook of virtual texture modules only).
-- Person check: `r.vt.anisotropy`'s tier values (1, 4, 8, 16) and its help text.
-- Person check: a grazing virtual texture on screen at each tier on reference hardware.
+- Person check (delegated renderer, Decision Maker, 2026-12-08): met; the four virtual texture module hashes in `VT_HASHES_REND_41` approved (batch49-ruling-b B6).
+- Person check (delegated design, Decision Maker, 2026-12-08): met; `r.vt.anisotropy`'s tier values (1, 4, 8, 16) and its help approved (batch49-ruling-b B6).
+- Person check: a grazing virtual texture on screen at each tier on reference hardware: REND-43 (batch49-ruling-b).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B6: MARK, released by `reviews/done-sweep/batch50-ruling.md` B2 (REND-45 done); record `reviews/done-sweep/REND-41.md`, built in #875 (`b6afbb1a`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). The grazing look on reference hardware is REND-43's. Every dependency is `done`.
 
 ### REND-42 Streaming priorities from gameplay and residency budgets
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-04 | review |
+| P4 | M | REND-04 | done |
 
 **Scope.** Filed by REND-04. `VirtualTexture::prefetch(region, mip, deadline)` for gameplay
 hints (a fast-travel destination, a cutscene's camera path), with requests ranked against
@@ -1481,7 +1484,7 @@ check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask
 - Residency replays for fixed feedback, hints and pressure.
 - With no hints, weights or pressure, behaviour is REND-04's and REND-39's.
 
-**Built (review).** As the steps above. Provisional on: REND-04 (review), REND-39 (review).
+**Built.** As the steps above. Provisional on: REND-04 (done), REND-39 (done).
 Choices made here:
 - **Deadlines in frames.** The sketch's `prefetch(region, mip, deadline: Deadline)` takes an
   `Instant`-based `Deadline`; the system takes a due frame (the handle a deadline in frames from
@@ -1528,9 +1531,11 @@ Still open:
   is placed as feedback's); the read is not re-issued.
 - The atlas's budget follows the texture budget's total, not what other textures leave free,
   so the two can together exceed it while other textures are held; the report shows it.
-- Person check: the starvation rule and the default shares and recovery time.
+- Person check (delegated, Decision Maker, 2026-12-08, renderer): met; the starvation rule, the default shares (25, 50 and 75% back at soft, hard and critical) and the 120-frame recovery (batch49-ruling-b B7).
 - Person check: the resize on hardware other than lavapipe (a 256 MB atlas copied on a
-  pressure change).
+  pressure change): REND-43 (batch49-ruling-b).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B7: MARK, with REND-39; record `reviews/done-sweep/REND-42.md`, built in #869 (`74503c14`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). The hardware resize is REND-43's. Every dependency is `done`.
 
 ### REND-43 The virtual texturing drive gate on reference hardware
 
@@ -1541,7 +1546,7 @@ Still open:
 **Scope.** Filed by REND-04, whose drive test is a CPU twin against a modelled device. Run
 `drive_300` with the real renderer, terrain's virtual texture and real IO on the console-baseline
 reference machine: `vt.page_latency_frames` p95 for near mips, `vt.fallback_frames` and the
-feedback and analysis CPU against the budget rows, and add the gate (a protected file).
+feedback and analysis CPU against the budget rows, and add the gate (a protected file). It also records REND-39's resolve-feedback parity against the feedback pass and the material pass's feedback cost on that machine (batch49-ruling-a A1). It also records, on that machine: REND-40's block-page quality and its encode and transcode costs per format; REND-41's grazing virtual texture at each `r.vt.anisotropy` tier, with the colour pass's time at 1 and 8; and REND-42's atlas resize under a pressure change at the default atlas size (batch49-ruling-b B5 to B7).
 Person check: the run on the reference hardware.
 
 **Spec.** Performance budgets (the three VT rows); task slicing step 12's gate.
@@ -3076,7 +3081,7 @@ now carries the clip's name), `grid_by_hand`, `a_grid_sheet_gives_the_same_quads
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-18 | review |
+| P4 | S | REND-18 | done |
 
 **Goal.** A named `InsertionPoint::Overlay` between `Post` and `Ui`, for 2D and screen-space
 layers composited over the scene and under the UI. The pixel canvas adds every pass and declares
@@ -3158,6 +3163,8 @@ Still open:
 - `Features::add` still adds the canvas before the UI; the order no longer matters and is left
   alone.
 - The studio's or tools' views of the graph show a new point name, `overlay`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-b.md` B6, #684 (`ef717931`) read on main; record `reviews/done-sweep/REND-23.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; main 6964c53d differs only in docs) and `ci-logs/sweep2/extra-b40.log`. Every dependency is `done`.
 
 ### REND-25 Cursor to canvas pixel without a frame
 
@@ -3401,7 +3408,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-17 | review |
+| P4 | S | REND-17 | done |
 
 **Goal.** A 2D game's sprites move every canvas frame instead of every tick: an entity's pose
 on the canvas's plane is kept at the start of the tick beside its current one, recorded as
@@ -3509,11 +3516,13 @@ Still open:
 - No 2D kernel plugin: an ECS 2D game calls `TickRecorder2d::record` itself, as a world
   stepped by hand calls the 3D record.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-b.md` B7, #678 (`4c9c8cb1`) read on main; `canvas::interp` in `extra-b40.log` L170 to L180; record `reviews/done-sweep/REND-29.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; main 6964c53d differs only in docs) and `ci-logs/sweep2/extra-b40.log`. Every dependency is `done`.
+
 ### REND-30 Frame arenas for render recording
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MEM-03 | review |
+| P4 | M | MEM-03 | done |
 
 **Goal.** Recording closures and per-view build lists stop heap-allocating in steady state, as the
 renderer's invariant 8 asks; no renderer crate uses a frame arena today. Off the P3b → P4 gate.
@@ -3533,7 +3542,7 @@ frames of the deferred pipeline with translucent instances, and a hard limit of 
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) ("Invariants" item 8, "Known traps").
 
-**Built (review).** Every bullet above, and one step past the first: an executor's bind groups
+**Built.** Every bullet above, and one step past the first: an executor's bind groups
 are now kept across frames, so a steady frame builds no `BindGroupDesc` and creates no backend
 bind group at all.
 - `src/bind_cache.rs` (new): `BindGroupCache` keys a group by its layout and its entries'
@@ -3626,26 +3635,28 @@ Still open:
 - RHI-32 (filed): recording without allocating in `euc_rhi` (attachment views kept per texture,
   no descriptor clones in checks, reused pass lists); then `record`'s limit goes to 0.
 - The graph's per-frame structure (pass boxes, resource names, compile, `to_json` every frame,
-  `FrameReport`'s pass names): REND-11's topology cache.
+  `FrameReport`'s pass names): REND-11's topology cache. Filed as REND-53.
 - Other crates' executors still call `bind_transient` (lighting 16, geometry 28, environment 42,
   VFX 17, post 8, terrain 12, materials 11 and others); each moves to `PassContext::bind` in its
   own change. `visbuffer.rs` and the canvas in this crate do too: neither is in the deferred
-  frame this bench measures.
+  frame this bench measures. Filed as REND-53.
 - A source with `ordered` (VFX-26) still gets a `Vec` per span; the translucent setup and
   recorder boxes are the graph's closure shape.
 - `MaterialRuntime::update_instances` still clones `frame_shadow` and `frame_translucent` into
   the scene each frame when they are not empty.
 
 Person check:
-- The allocation limit in `bench_frame_steady_state` is not the spec's literal 0 (see Choices).
-- No shader, pipeline or material changed: PSO and material hashes are unchanged.
-- No new crate edge: `euc_materials` gains `euc_memory` (layer 0) as a dev-dependency only.
+- (Delegated, Decision Maker, 2026-12-08: decided, the bench's limits stand as REND-30's gate; the spec's zero for the whole frame is REND-53's, batch41-ruling-b R1.) The allocation limit in `bench_frame_steady_state` is not the spec's literal 0 (see Choices).
+- (Delegated, Decision Maker, 2026-12-08: met, #688 changes no shader or material source and `STANDARD_OPAQUE_HASH` passes, batch41-ruling-b R1.) No shader, pipeline or material changed: PSO and material hashes are unchanged.
+- (Delegated, Decision Maker, 2026-12-08: met, a dev-dependency only, batch41-ruling-b R1.) No new crate edge: `euc_materials` gains `euc_memory` (layer 0) as a dev-dependency only.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-b.md` R1, #688 (`09adfacc`) read on main; `bench_frame_steady_state` passes in the base ci (L10481); the limit decided; filing: REND-53; record `reviews/done-sweep/REND-30.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### REND-31 Static meshes from world partition into the compact scene
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-10, WPART-07, WPART-27 | review |
+| P4 | M | REND-10, WPART-07, WPART-27 | done |
 
 **Goal.** A streamed world's static meshes reach the renderer as compact static instances
 through the engine's own client path, and the renderer's origin follows world partition's. Off
@@ -3753,7 +3764,7 @@ cell and leaves with it); `a_layer_brings_its_statics_and_takes_them_away`.
 **Review.** No renderer or shader change. The callbacks never touch the scene. A cell's frame is a
 function of the cell and its payload. Nothing here runs on a server (`server_relevant` false).
 
-**Built (review).** As above. Provisional on: WPART-27 (done), whose crate this adds to.
+**Built.** As above. Provisional on: WPART-27 (done), whose crate this adds to.
 Measured on lavapipe: a source walking a row of twelve 128 m cells 100 km from the world origin
 keeps several cells live at once (more than one, never all twelve), loading ahead and unloading
 behind; every streamed mesh is a compact instance within half a
@@ -3786,20 +3797,22 @@ made here:
 Still open:
 - **Nothing cooks `static_meshes` yet.** There is no cook step that reads a level's placed
   objects (WPART-08 says the same of HLOD sources); the tests cook payloads by hand. A cook
-  processor that writes them from a level's static mesh objects is world partition's.
+  processor that writes them from a level's static mesh objects is world partition's. Filed as WPART-35, with the header-cell check.
 - **No game client calls `sync` yet.** The engine has no streaming client loop; a game wires it
   as the crate docs show.
 - REND-32 and REND-34 (GPU memory) and REND-33 (the precision row, `bench_rebase`) as split below.
-- The `eucalyptus` board was not updated: its MCP server does not connect in this container.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` board was not updated: its MCP server does not connect in this container.
 
 Person check:
-- The `MSTM` format (version 1, 88 bytes a mesh, `f64` positions) before a cook writes it.
-- A run on real GPU hardware; the tests ran on lavapipe only. No golden is added.
+- (Delegated, Decision Maker, 2026-12-08: approved, `MSTM` version 1 as built; renumbering the renderer's flags or any layout change bumps the version, batch41-ruling-b R2.) The `MSTM` format (version 1, 88 bytes a mesh, `f64` positions) before a cook writes it.
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-23, batch41-ruling-b R2.) A run on real GPU hardware; the tests ran on lavapipe only. No golden is added.
 
 **Split.** REND-10 left four things. This WP is the client path. Shaders reading the compact
 records in place (the GPU memory) is REND-32: it changes every feature crate's shaders. The
 module spec's precision row as written and `bench_rebase` are REND-33: renderer tests and a
 benchmark, independent of both.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-b.md` R2, #619 (`724abe9a`) read on main; `MSTM` v1 approved; the real-GPU run carried to VER-23; filing: WPART-35; record `reviews/done-sweep/REND-31.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### REND-32 Shaders read compact static instances in place
 
@@ -4064,7 +4077,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-10, REND-34 | review |
+| P4 | S | REND-10, REND-34 | done |
 
 **Scope.** Split from REND-31. The module spec's precision row as written: a 1 mm checker 100 km
 from the world origin against the same checker at the origin (FLIP ≤ 0.005), and no jitter over
@@ -4139,7 +4152,7 @@ is a benchmark the perf gate reads.
 **Review.** The benchmark measures CPU and bytes, not GPU time, and the row says so. The FLIP part
 of the row holds as written only with the origin near the camera: read the curve.
 
-**Built (review).** As above. Provisional on: REND-34 (done). Measured on lavapipe and the
+**Built.** As above. Provisional on: REND-34 (done). Measured on lavapipe and the
 2.1 GHz container:
 - **Checker.** FLIP mean 0.0046 (p99 0.13) with the origin at the camera. Against the camera's
   distance from the origin:
@@ -4180,26 +4193,28 @@ Choices made:
   `verify/baselines/reference/euc_renderer.json` is unchanged.
 
 Still open:
-- **Person check (the row).** With world partition's default policy (moves at 2 km), a 1 mm
+- (Delegated, Decision Maker, 2026-12-08: decided, the row restated for the origin at the camera with the policy's 2 km figure beside it; the rebase distance and frames unchanged, batch41-ruling-b R3.) **Person check (the row).** With world partition's default policy (moves at 2 km), a 1 mm
   checker seen at 7 pixels a millimetre has a FLIP mean up to 0.061, not 0.005. Either restate
   the row for the policy's distance, lower the client's rebase distance, or make cell entries
   and the camera relative to each view (128 KB a view a frame for 4,096 cells; full instances
   would follow). The jitter part holds as written.
-- **Person check (the budget).** The restated `bench_rebase` row on reference hardware (VER-20).
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-20, batch41-ruling-b R3.) **Person check (the budget).** The restated `bench_rebase` row on reference hardware (VER-20).
   The container's 4.4 ms is over the 3 ms hard limit, almost all of it for the 16,384 full
   instances. Writing full instances relative to their cells as well would make a move
   per-cell only.
-- Person check: `layers.ron` is unchanged; `euc_verify_harness` is a new dev-dependency of
+- (Delegated, Decision Maker, 2026-12-08: met, batch41-ruling-b R3.) Person check: `layers.ron` is unchanged; `euc_verify_harness` is a new dev-dependency of
   `euc_renderer` (dev-dependencies are not checked).
-- The `eucalyptus` board was not updated: its MCP server does not connect in this container.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` board was not updated: its MCP server does not connect in this container.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Testing, Performance budgets).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-b.md` R3, #659 (`69801dfe`) read on main; the row decided; `bench_rebase` carried to VER-20 and the precision tests on a real GPU to VER-23; record `reviews/done-sweep/REND-33.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### REND-35 Vertex colours on static meshes and a baked ambient occlusion
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | review |
+| P4 | M | — | done |
 
 **Goal.** Filed from a game's engine request. Static meshes had no vertex colour, so a game could
 not tint vertices or bake contact shading into a mesh without a texture per mesh. Add an RGBA
@@ -4216,7 +4231,7 @@ mesh refused) and the `bake` unit tests (`an_l_shapes_inner_corner_bakes_darker_
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Implementation status).
 
-**Built (review).** `MeshData::colors: Vec<[f32; 4]>` (empty is white), stored as `unorm8x4` at
+**Built.** `MeshData::colors: Vec<[f32; 4]>` (empty is white), stored as `unorm8x4` at
 `STATIC_COLOR_OFFSET` (56) of a 60-byte static vertex (`STATIC_STRIDE`); skinned meshes take
 none. The deferred material shaders read it at location 5 (`MatVsOut` location 8) and the
 visibility buffer from fetch word 14 (`VIS_STATIC_WORDS` 15): `rgb` multiplies the base colour
@@ -4243,13 +4258,15 @@ Still open:
   colour into its base colour gets it twice.
 - Vertex colours on skinned meshes.
 - A cook-time option for the bake in the asset pipeline.
-- Person check: a run on real GPU hardware.
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-23, batch41-ruling-b R4.) Person check: a run on real GPU hardware.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-b.md` R4, #720 (`f2587eff`) with its merge-time review `reviews/look-pr720-review.md`, whose should-fixes S1 to S3 are on main; the real-GPU run carried to VER-23; record `reviews/done-sweep/REND-35.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). It has no dependencies.
 
 ### REND-36 TrueType text on the pixel canvas
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | review |
+| P4 | M | — | done |
 
 **Goal.** Filed from a game's engine request. The canvas drew text only in the 8x8 bitmap font,
 so a game's titles, dialogue and HUD could not use its own typeface. Draw TrueType and OpenType
@@ -4271,7 +4288,7 @@ and 48 px in `content/fonts/Ubuntu-Light.ttf`, outlined, over the clear colour).
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Pixel canvas, Implementation
 status).
 
-**Built (review).** `Canvas2d::add_font(bytes) -> Result<CanvasFont, String>` loads a TTF or
+**Built.** `Canvas2d::add_font(bytes) -> Result<CanvasFont, String>` loads a TTF or
 OTF through `swash` (MIT OR Apache-2.0). `CanvasFont` is cheap to clone and shareable;
 `metrics(size)` gives ascent, descent and line height, `measure(text, size)` the drawn size, and
 `CanvasFrame::text(&font, text, top_left, size_px, &TextStyle)` draws it with the bitmap font's
@@ -4296,7 +4313,9 @@ Still open:
 - `euc_renderer` links `swash` even for clients that draw no TrueType text; a feature could
   leave it out of 2D-only and wasm builds.
 - Wrapping to a width, and bidirectional text.
-- Person check: the golden's look on a real GPU.
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-23, batch41-ruling-b R5.) Person check: the golden's look on a real GPU.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-b.md` R5, #721 (`17a58533`) and #724 (`59c7023b`) with their reviews `reviews/look-pr721-review.md` (clear at :234) and `reviews/look-pr724-review.md`; the golden's look carried to VER-23; record `reviews/done-sweep/REND-36.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). It has no dependencies.
 
 ### REND-37 Meshes with several materials
 
@@ -4431,7 +4450,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ENV-29 | review |
+| P4m | S | ENV-29 | done |
 
 **Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, ENV-29). ENV-29's lavapipe test (`fog_off_and_an_undrawn_view_free_their_fog`, `euc_env_render` tests/fog.rs) draws two views and then one. The second view's fog is freed, but 5 textures and 2 buffers of the renderer's and the other features' own per-view state stay live for the rest of the run. That state is keyed by the view id: its view uniform, targets and histories. A game that makes a view per split-screen player, capture or portal, and stops drawing it, keeps those resources forever. Find each holder, and free its entry for a view id absent from the frame's views, as ENV-29 does for the fog. Consider a grace of a few frames for a view drawn round-robin, so its history survives.
 
@@ -4439,7 +4458,7 @@ Still open:
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (views), ENV-29.
 
-**Built (review).** The renderer records the frame each view was last drawn in (the caller's and those features add). A view no frame has drawn for `VIEW_KEEP_FRAMES` frames is gone: at the start of the next frame, before any `prepare`, the renderer destroys its view uniform, forgets its previous camera and output, drops its graph history pairs (`ResourcePool::forget_view`), and calls the new `RenderFeature::forget_view(device, view)` on every feature, enabled or not; the default does nothing. Ids are freed in sorted order.
+**Built.** The renderer records the frame each view was last drawn in (the caller's and those features add). A view no frame has drawn for `VIEW_KEEP_FRAMES` frames is gone: at the start of the next frame, before any `prepare`, the renderer destroys its view uniform, forgets its previous camera and output, drops its graph history pairs (`ResourcePool::forget_view`), and calls the new `RenderFeature::forget_view(device, view)` on every feature, enabled or not; the default does nothing. Ids are freed in sorted order.
 - **Grace.** `VIEW_KEEP_FRAMES` = 8, a named constant beside the trait, equal to the graph pool's `POOL_KEEP_FRAMES` (now `pub`), so a gone view's own state goes in the same frame as its pooled transients and histories would have, and a view drawn at least once every 8 frames (every other frame, a cube's six faces one a frame, alternating split-screen views) keeps everything. Not a setting: no game has asked to tune it, and a value below the pool's would free state while its transients stayed.
 - **Holders found and freed.** The renderer: `view_buffers`, `previous_cameras`, `outputs`, and the pool's history pairs. `VisBufferFeature`: cluster records and classification parameters. `euc_env_render`: the sky uniform (`env.view<id>`), atmosphere view tables (2 textures), cloud targets (2 textures, 1 buffer), any fog left, and the shared `outputs`, `fog_outputs`, `cloud_outputs` entries. `euc_post`: each view's exposure, flags, params and grade buffers, grading and authored LUTs, material blocks, stage captures and their copies, `view_stack`; `Upscaler::forget_view` (new, default no-op), which FSR answers with its params buffer. A camera's own overrides stay: the game set them. `euc_vfx`: gather and sort buffers and their bind groups, queued draws, smoke and media buffers. `euc_geometry`: culling's cull and batcher params, stats, frozen lists, `VisReader` record space and the meshlet path's buffers; impostors' GPU cull params and stats. `euc_lighting`: its stage captures and the volume grid entry (its view buffers and shadow maps already went two frames after a view's last build).
 - **Measured** (lavapipe). In ENV-29's rig (renderer, environment with fog), one view settles at 19 textures and 31 buffers, two views at 26 and 37. Before this change one view after two settled at 19 and 33 for the rest of the run: the 5 textures were pool transients the pool frees after 8 frames anyway, the lasting part was `renderer.view7` and `env.view7`. Now it returns to 19 and 31. Without each feature's `forget_view`, a gone view keeps: post 6 textures and 5 buffers (FSR's alone, 1 buffer); culling with meshlets 7 buffers; VFX 4 buffers.
@@ -4453,6 +4472,8 @@ Still open:
 - Ruled out of scope (`reviews/p4m-pr929-review.md` check 3; a WP only when a game needs it): a pair two frames old is still not `previous_valid` in the graph, so a view drawn every other frame keeps its history textures and previous camera but its temporal effects restart each time; whether that should change is outside this WP.
 - The impostor and lighting `forget_view` paths have no test of their own: filed as REND-51 (`reviews/p4m-pr929-review.md` F2). The environment, post, VFX, geometry and lighting module specs' Implementation status each name what their `forget_view` frees (C1).
 - Not a person check: the agent board was not updated; the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-a.md` A5: MARK; record `reviews/done-sweep/REND-46.md`, built in #929 (`626f2247`), merged tree = #929's head (`ci-logs/p4m/batch5-de9de059-ci.log`; `reviews/p4m-pr929-review.md`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### REND-47 3D pipelines settle on a page
 
@@ -4581,7 +4602,7 @@ after each, and pins a palette growth's uploaded bytes at every table whole (REN
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | REND-48 | review |
+| P4w | S | REND-48 | done |
 
 **Goal.** Filed by the REND-48 review (`reviews/p4w-pr912-review.md` C2). Since REND-48 packs the
 scene's per-instance tables into one buffer, any table that outgrows its room lays the whole buffer
@@ -4597,6 +4618,21 @@ growth's uploaded bytes drop to the palettes plus the header.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md).
 
+**Built.** `GpuScene::lay_out` creates the new buffer, submits one copy of each of the
+five tables from the old buffer to its new offset (tables only grow, so each fits), then destroys
+the old buffer and writes the 16-byte header. It no longer marks every slot, the cells or the
+palettes dirty: what changed since the last upload is still dirty and is written after the copy,
+since a submit runs the uploads pending before it first. `SceneStats::copied_bytes` counts the
+copy, and `uploaded_bytes` now counts a new layout's header. In
+`every_table_grows_in_turn_and_the_gpu_follows_the_cpu`, the palette growth's upload falls from
+every table (1290 records, 257 full instances, 17 cells and the palettes, 472,048 bytes) to the
+header, the palettes and the reskinned instance's record and transforms (16 + 393,216 + 32 + 144
+bytes), the copy is every old table, and the GPU still reads back what the CPU holds after each
+growth. Still open:
+- Renderer review (delegated, 2026-12-08): approved, `reviews/done-sweep/batch42-ruling-b.md` REND-49.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` REND-49, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/REND-49.md`.
+
 ### REND-52 Renderer, GpuScene and ResourcePool free their GPU resources on drop
 
 | Milestone | Size | Depends on | Status |
@@ -4611,19 +4647,6 @@ growth's uploaded bytes drop to the palettes plus the header.
 **Tests.** Build and drop N renderers (with a scene and a pool) on one device and compare `Device::labelled_bytes` before and after: equal. A test for each of the three items. `euc_rhi` is not changed; if it must be, that part needs the architect's sign-off.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md), REND-08.
-
-**Built (review).** `GpuScene::lay_out` creates the new buffer, submits one copy of each of the
-five tables from the old buffer to its new offset (tables only grow, so each fits), then destroys
-the old buffer and writes the 16-byte header. It no longer marks every slot, the cells or the
-palettes dirty: what changed since the last upload is still dirty and is written after the copy,
-since a submit runs the uploads pending before it first. `SceneStats::copied_bytes` counts the
-copy, and `uploaded_bytes` now counts a new layout's header. In
-`every_table_grows_in_turn_and_the_gpu_follows_the_cpu`, the palette growth's upload falls from
-every table (1290 records, 257 full instances, 17 cells and the palettes, 472,048 bytes) to the
-header, the palettes and the reskinned instance's record and transforms (16 + 393,216 + 32 + 144
-bytes), the copy is every old table, and the GPU still reads back what the CPU holds after each
-growth. Still open:
-- Person check: a renderer review.
 
 ### REND-50 Every per-view grace on the renderer's eight frames
 
@@ -4653,7 +4676,7 @@ counts after the grace.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | REND-46 | review |
+| P4w | S | REND-46 | done |
 
 **Goal.** Filed by the #929 review (`reviews/p4m-pr929-review.md` F2, REND-46). REND-46's
 `forget_view` for the impostors (`euc_geometry` `impostor.rs`) and for lighting
@@ -4663,7 +4686,7 @@ counts after the grace.
 the device's live textures and buffers return to the one-view counts after the grace, and
 emptying either `forget_view` fails its test.
 
-**Built (review).** Two GPU tests, each on lavapipe with two views then one, three times, back
+**Built.** Two GPU tests, each on lavapipe with two views then one, three times, back
 to the one-view counts of live textures and buffers after the grace, with no validation error:
 - `a_view_no_longer_drawn_frees_its_impostor_buffers` (`euc_geometry` `tests/impostor.rs`):
   impostors on the GPU cull path (`with_gpu_cull_min(0)`), so each view gets cull parameters
@@ -4677,6 +4700,40 @@ to the one-view counts of live textures and buffers after the grace, with no val
   both tests pass.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (views), REND-46.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B8: MARK; record `reviews/done-sweep/REND-51.md`, built in #939 (`d34b9a5f`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Reviewed in `reviews/p4-pr939-review.md` (APPROVE). Every dependency is `done`.
+
+### REND-53 The steady frame without heap allocations: feature executors and the graph's structure
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | REND-30, REND-11, RHI-32 | todo |
+
+**Goal.** Filed by the REND-30 done ruling (`reviews/done-sweep/batch41-ruling-b.md` R1, F1).
+The renderer's invariant 8 and its Known-traps gate ("zero heap allocations in
+`bench_frame_steady_state`") hold today only for what REND-30 and RHI-32 own: the deferred
+frame's executors bind kept groups, and recording allocates only `wgpu`'s 33 a frame. The rest
+of a steady frame still allocates: build 70 and compile 48 (the graph's per-frame pass boxes,
+resource names and dump), prepare 85 and submit about 100 (443 to 453 a frame at 356e91b5), and
+every other crate's executors call `bind_transient` each frame (lighting, geometry,
+environment, VFX, post, terrain, materials, and this crate's `visbuffer.rs` and canvas). After
+this WP each executor binds through `PassContext::bind`, the graph keeps its per-frame structure
+across frames that hit REND-11's cache, and the bench limits every zone at its measured figure,
+with what is left named and why (the backend's own work).
+
+**Read first.** Module spec: Invariants item 8, Known traps. REND-30's, REND-11's and RHI-32's
+Built paragraphs. `euc_renderer` `src/bind_cache.rs`, `src/graph.rs`, `src/renderer.rs` and
+`tests/bench_frame_steady_state.rs`; each feature crate's `bind_transient` call sites.
+
+**Tests.** `bench_frame_steady_state` with limits on build, compile, prepare and submit; a
+second steady-state frame in the same bench (or its own `harness = false` binary) with the
+shipped 3D features on (lighting, environment, post, VFX, terrain foliage), asserting no
+transient bind group and the same allocation count on every frame.
+
+**Done when.** `cargo test -p euc_renderer --test bench_frame_steady_state` and the feature
+crates' tests; `cargo run -p xtask -- ci`.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (Invariants, Known traps).
 
 ## Module rules for implementers
 

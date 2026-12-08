@@ -271,6 +271,8 @@ here once it exists.
 progress; crate-level write leases; priority; `agents.max_concurrent_runs`; the kill switch
 (`agents.paused`) stops new runs and blocks merges within 30 s.
 
+**Read first.** Before it runs any task through `Workspace::check_write_set`, a person has ruled on the Open question 'the committed lock (BUILD-17)' (AGENT-16's Still open).
+
 **Spec.** What to build items 6 and 17, task slicing step 8.
 
 ### AGENT-09 Merge queue, post-merge monitor and revert tasks
@@ -426,7 +428,7 @@ Provisional on: AGENT-04 (review).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | BUILD-17 | review |
+| P4 | S | BUILD-17 | done |
 
 **Goal.** BUILD-17 commits `engine/Cargo.lock`, so a task that adds a crate or a dependency edge
 (third-party or between workspace crates) changes the lock along with its manifest. The plan
@@ -510,7 +512,7 @@ invariant 2 and Workspaces text below.
 **Spec.** Workspaces; Approval gates (dependency diff); Invariants to put in every prompt, item 2;
 build-system BUILD-17.
 
-**Built (review).**
+**Built.**
 - **Plan validator.** `NEVER_WRITTEN` keeps `verify/gates`, `verify/baselines` and `goldens`; the two lock entries left it. For each root in `WORKSPACE_ROOTS` (`""`, `engine/`, `engine/fuzz/`), a leaf whose write set overlaps `<root>Cargo.lock` needs a pattern that may write a manifest of that workspace, else `PlanProblem::LockWithoutManifest { task, lock }`, shown as "T-1 writes engine/Cargo.lock without a Cargo.toml of its workspace: a lock changes only with its manifest, and a lock-only change (cargo update) is a person's task". `lockfiles()` lists the locks. The fuzz workspace's lock, which `NEVER_WRITTEN` did not list, now follows the same rule.
 - **Which pattern pairs a lock.** It overlaps `<root>**/Cargo.toml`; it is not wholly inside a deeper root (`engine/fuzz` does not pair the engine's lock); it is not wholly inside a `src`, `tests`, `benches` or `examples` folder, where the gates read no manifest (AGENT-22); and a pattern with no wildcard must name a `Cargo.toml` or a folder. The plan's path rule lets a plain path cover everything under it, so without that last check `engine/Cargo.lock` would pair itself (through `engine/Cargo.lock/Cargo.toml`), and so would `engine/README.md`. A last name with a dot is taken to be a file: patterns carry no file/folder bit, and this fails closed (a folder with a dot in its name is listed with its `Cargo.toml`).
 - **Write-set check.** `check_write_set` keeps its signature. A changed path named `Cargo.lock` that the set allows is still refused unless the diff changes a `Cargo.toml` under the lock's folder, outside a source folder, with no `Cargo.lock` on disk in a folder between the two. The check reads the disk rather than `WORKSPACE_ROOTS`, because workspaces are used in a game's repository too, whose nested workspaces the engine's list does not know. The entry is `<path>: <UNPAIRED_LOCK>`, so the `Err` list (already holding paths and git errors) says why; a lock outside the set is refused as a bare path, as before.
@@ -518,13 +520,14 @@ build-system BUILD-17.
 - **Tests.** `tests/plan.rs`: `a_lock_with_its_manifest_passes`, `a_lock_alone_is_refused` (also `src`, `tests/**`, a `Cargo.toml` under `src`, the fuzz manifest and folder, `docs/Cargo.toml`, `engine/README.md`, `Cargo.toml.bak`, and `**/Cargo.lock` alone, which refuses all three locks), `never_written` on the gate configs. `tests/workspace.rs`: `a_lock_change_with_its_manifest_passes` (a new crate, the workspace manifest committed on the branch) and `a_lock_only_change_is_refused` (the lock alone, with code, with a manifest under `src`, with the nested workspace's manifest and lock, then paired; and a lock outside the set). `tests/gates.rs`: `a_lock_change_always_raises_the_dependency_gate`.
 - **Docs.** The module spec's Implementation status and the AGENT-01 paragraph's rule list, and `progress.md`'s row and section. Invariant 2 and the Workspaces text are not rewritten; the Workspaces section carries a marked pending note pointing at the proposed text above. The Open question stays open.
 
-Provisional on: BUILD-17's Open question ("the committed lock") being ruled as its lean; the code applies the lean.
-
 Still open:
+- For Ollie: rule on the module spec's Open question "the committed lock (BUILD-17)"; if the lean is accepted, apply the proposed invariant 2 and Workspaces text above; if not, file a WP that returns the locks to `NEVER_WRITTEN`. AGENT-08 runs no task through `check_write_set` before that ruling.
 - Person check: rule on the agent-orchestration Open question "the committed lock (BUILD-17)" (not marked Decided here), and if the lean is accepted, apply the proposed invariant 2 and Workspaces text above in place of the pending note.
-- Person check: the "last name with a dot is a file" rule for plain paths in the plan validator, which fails closed for a crate folder whose name has a dot.
+- The plain-path rule ('a last name with a dot is a file', fails closed): approved (delegated, 2026-12-08).
 - A lock-only change has no task kind of its own yet: no leaf can make one, so `cargo update` is done by a person outside the plan, as CONTRIBUTING says. A dedicated `cargo update` task kind with a person's approval is for whoever builds task kinds into plans (AGENT-08 or later).
 - AGENT-08 should call `check_write_set` with the leaf's write set and show the `UNPAIRED_LOCK` reason as is.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-b.md` AGENT-16; record `reviews/done-sweep/AGENT-16.md`.
 
 ### AGENT-17 Misplaced provenance trailers
 
@@ -764,7 +767,7 @@ and `doc-in-capital-src` each raise `unsafe` and the path's API gate (all missed
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | XS | — | review |
+| P3b | XS | — | done |
 
 **Goal.** Filed by the batch 30 done ruling (`reviews/done-sweep/batch30-ruling.md`, addendum). `plan --accept-order` lists a WP's
 open person checks only from `- Person check: …` bullets. Entries that write a bare
@@ -793,6 +796,8 @@ open one and a plain one listed, a heading ending the list),
 `still_open_bullets_under_a_bulleted_built_paragraph_count`; the earlier
 `still_open_person_checks` still passes. Not closed by this rule: bullets marked only
 "approved", "accepted", "moot" or "filed as", which the Goal does not name; a person may widen it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R3, #916 (`eba85dd1`) read on main (`reviews/pr916-review.md`); record `reviews/done-sweep/AGENT-23.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). It has no dependencies.
 
 ## Module rules for implementers
 

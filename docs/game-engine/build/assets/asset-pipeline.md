@@ -23,16 +23,16 @@
   `PerHost` with a host math fingerprint.
 - APIPE-14 (review): multi-mode BC7 in `bc7.rs`, every mode decoded in `euc_asset_format`,
   `cook.bc7_quality`.
-- APIPE-39 (review): `balanced` BC7 ranks partitions by a floor and checks candidates by
+- APIPE-39 (done): `balanced` BC7 ranks partitions by a floor and checks candidates by
   their fits' errors, the same bytes; `bench_bc7_4k` within its target by scaling.
-- APIPE-41 (review): every test passes with the importers, mesh or Opus off; pre-merge runs
+- APIPE-41 (done): every test passes with the importers, mesh or Opus off; pre-merge runs
   those builds' whole suites.
-- APIPE-40 (review): the cook's BC6H two-region search nudges every mode within 5/4 of the
+- APIPE-40 (done): the cook's BC6H two-region search nudges every mode within 5/4 of the
   best; the crossed-channel worst texel is 0.1787 stops (0.18 target);
   `TEXTURE_PROCESSOR_VERSION` 6. Run-time captures keep LGT-34's best-only nudge.
 - APIPE-22 (done): `euc_ddc_remote` opens `s3://` and `https://` shared caches; batched
   lookups, write-back off the cook workers, credentials from the environment only.
-- APIPE-42 (review): `eucalyptus-cook ddc prune --shared` (a dry run unless `--apply`) prunes a
+- APIPE-42 (done): `eucalyptus-cook ddc prune --shared` (a dry run unless `--apply`) prunes a
   folder share or an S3 bucket by age and size; `ddc lifecycle` prints the bucket rule.
 - APIPE-43 (review): textures marked `virtual: true` cook to `MVTX` pages (a sub-asset) and a
   small fallback texture; the VT format lives in `euc_asset_format::vt`, the page cook here.
@@ -1932,7 +1932,7 @@ computes level sizes unchecked (`texture.rs`:65 and :208).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | XS | KERN-18 | review |
+| P3c | XS | KERN-18 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the KERN-18 done ruling (`reviews/done-sweep/batch9-ruling-a.md` A6) for
 `reviews/genericity-pr264-review.md`'s follow-up, which no WP and no test covers: the collider
@@ -1951,6 +1951,8 @@ fields with the collider format and cooker and not those without, the one withou
 the fields without, the two field lists differ by exactly `FORMAT_VERSION` and the cooker's
 fingerprint, and every artifact but the collider is the same in both. A wiring that passed
 `false` or `true` always fails it. Test only; no code changed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-b.md` R4, #916 (`eba85dd1`) read on main; record `reviews/done-sweep/APIPE-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
 
 ### APIPE-27 The asset database's read tools open read-only
 
@@ -2030,7 +2032,7 @@ allocates.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | APIPE-09 | review |
+| P4 | XS | APIPE-09 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the APIPE-09 done ruling (`reviews/done-sweep/batch11-ruling-b.md` B4). `Cooker::step_runner`
 builds the `PerHost` tag as `ARCH-OS host_math_hex()`, but its comment claims the host's triple and
@@ -2121,10 +2123,12 @@ Choices:
   their keys.
 
 Still open:
-- Person check: the per-host key composition (`StepRunner::key` with `host_tag`), on the module
+- Person check (delegated, Decision Maker, 2026-12-08, `reviews/done-sweep/batch36-ruling-a.md`: approved): the per-host key composition (`StepRunner::key` with `host_tag`), on the module
   spec's "Human review required" list as cache key composition.
 - A fingerprint can only show maths that differ on the inputs it samples; a cook whose results
   differ elsewhere is still caught by the double-cook on the farm (APIPE-10).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-a.md` § APIPE-30: MARK; record `reviews/done-sweep/APIPE-30.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Person check (delegated, 2026-12-08): key composition approved. `--no-default-features --lib` 74 passed and `cargo tree -p euc_ddc` one `euc_` crate (`ci-logs/sweep2/extra-b36.log` L421 to L426). Every dependency is `done`.
 
 ### APIPE-31 Bounded cooked texture decode
 
@@ -2533,7 +2537,7 @@ one cooked format every platform shares; the browser decodes it through AUD-20.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | APIPE-14 | review |
+| P4 | M | APIPE-14 | done |
 
 **Goal.** A 4096 × 4096 texture with every mip cooks to BC7 at the default quality
 (`balanced`) within the budget row's 1.5 s target on typical content and under its 4 s hard
@@ -2666,11 +2670,13 @@ Still open:
   bytes and with them the lightmap bake's and the impostor step's, so it is left.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-a.md` § APIPE-39: MARK WITH CARRY (VER-20); record `reviews/done-sweep/APIPE-39.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Carried to VER-20: the 16-core reference run of `bench_bc7` (sweep at 356e91b5: 1.11 s and 3.42 s scaled; `ci-logs/sweep2/extra-b36.log` L526, L529). Every dependency is `done`.
+
 ### APIPE-40 BC6H two-region encoder meets the 0.18-stop worst case on crossed channels
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | LGT-33, APIPE-14 | review |
+| P4m | S | LGT-33, APIPE-14 | done |
 
 **Goal.** Filed by the LGT-33 done ruling (`reviews/done-sweep/batch28-ruling.md` row 16; `reviews/done-sweep/retro-LGT-33.md` S1
 and N1). On the crossed-channel image in `bc6h_round_trip_error_bound` the two-region encoder's
@@ -2687,7 +2693,7 @@ and listed as a person check.
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (texture compression),
 APIPE-14, LGT-33.
 
-**Built (review).** The wider search, not modes 12 to 14 (one region cannot follow channels that
+**Built.** The wider search, not modes 12 to 14 (one region cannot follow channels that
 vary in two directions). `bc6h_two_region` now keeps the best fit in each of the ten two-region
 modes (over the two partitions fitted, as before) and nudges every mode whose error after the
 refits is within a quarter of the best mode's (`BC6H_NUDGE_WITHIN`, 5/4), not only the best; the
@@ -2738,7 +2744,7 @@ Review conditions (`reviews/p4m-pr926-review-b.md` C1 to C4, and C6 from its add
   capture, lightmap and impostor re-bakes once. No test pins these steps' cache keys (the pinned
   lightmap and UV hashes are of the bytes, which do not move), so nothing is re-pinned;
   `the_bake_steps_key_on_the_texture_cooks_version` (`euc_lighting_bake` `tests/lightmaps.rs`)
-  holds the two lighting steps' versions. Person check: the three step versions above, and that
+  holds the two lighting steps' versions. (Delegated, Decision Maker, 2026-12-08: accepted, batch45-ruling-a A3.) Person check: the three step versions above, and that
   a warm cache re-bakes captures, lightmaps and impostors once. `euc_lighting_bake` already
   depends on `euc_asset_pipeline`, so no crate edge was added.
 - **The key without Opus (C3).** `cargo test -p euc_asset_pipeline --no-default-features
@@ -2753,7 +2759,7 @@ Review conditions (`reviews/p4m-pr926-review-b.md` C1 to C4, and C6 from its add
   so the run-time encode is LGT-34's within this machine's noise); the `bench_capture_encode` row's median through
   `measure_capture_costs_on_any_adapter` (High, two-region on) 219.0 → 205.0 ms. The 5/4 nudge
   at run time, before C6, cost 303.7 and 382.9 ms. `bench_capture_encode` itself records nothing
-  on a software rasteriser. Person check (VER-20): LGT-31's (LGT-34's) reference sample of
+  on a software rasteriser. (Carried: already in VER-20's Still open.) Person check (VER-20): LGT-31's (LGT-34's) reference sample of
   `bench_capture_encode` (High) against the 0.3 ms target and 0.6 ms hard limit, without
   APIPE-40's cost; a wider run-time nudge (5/4) is a later setting, ruled on with that sample in
   hand (LGT-48).
@@ -2790,11 +2796,13 @@ Review conditions (`reviews/p4m-pr926-review-b.md` C1 to C4, and C6 from its add
   `enc_five_quarters`, `enc_nudge_limit`); `capture_encode_wgsl(two_region, nudge_within)` takes
   the ratio as a constant per pipeline variant and allows 1/1 and 5/4 only.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A3, #926 (`7d73ae52`): merged tree 55ccca27 = the final head 37ec26a1, full ci `ci-logs/p4m/batch3-37ec26a1-ci-r5.log`; review B's C1 to C6 met (C5 `apipe40-c5-evidence-ee9cf3d9.log`); review A's C1 to C3 met (`28a8c8c7`); record `reviews/done-sweep/APIPE-40.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
+
 ### APIPE-41 The asset pipeline's tests pass with its import feature off, and CI keeps it so
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** `cargo test -p euc_asset_pipeline --no-default-features` passes, and so does every
 other build a game trims the pipeline to (without `mesh`, with or without `opus`), and the
@@ -2924,14 +2932,16 @@ Still open:
 - Only the pipeline and the harness are held in CI; the other nine crates pass today but no step
   builds them without default features. A check that every crate with a `default` list has a
   trimmed test step, or is listed as exempt, would keep that, and is not built. Filed and built
-  as BUILD-34 (review), which folds `test no import` and `test harness without fixtures` into
+  as BUILD-34 (done), which folds `test no import` and `test harness without fixtures` into
   its step.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-a.md` § APIPE-41: MARK; record `reviews/done-sweep/APIPE-41.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). `test no mesh cook` and `test no mesh cook with opus` signed off (qa-lead, delegated); the Done-when's other commands in `ci-logs/sweep2/extra-b36.log` (L128, L295, L340). Every dependency is `done`.
 
 ### APIPE-42 Shared derived-data cache retention and pruning
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | APIPE-09, APIPE-22 | review |
+| P4 | M | APIPE-09, APIPE-22 | done |
 
 **Goal.** A team's or farm's shared derived-data cache stops growing without bound. Every
 processor version bump (APIPE-14's `TEXTURE_PROCESSOR_VERSION`, APIPE-30's host tags, any
@@ -3149,11 +3159,13 @@ Person check:
 - That printing the S3 lifecycle rule, rather than applying it through the API, is the wanted
   route (applying replaces the bucket's whole lifecycle configuration).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-a.md` § APIPE-42: MARK; record `reviews/done-sweep/APIPE-42.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Defaults (30 days, no size cap, one-hour grace) accepted (delegated); the remote prune read in `reviews/done-sweep/batch35-ruling-security.md`. Every dependency is `done`.
+
 ### APIPE-43 Cook virtual textures to `MVTX` pages
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-40, APIPE-14 | review |
+| P4 | M | REND-40, APIPE-14 | done |
 
 **Goal.** A texture asset marked virtual cooks to a streamed virtual texture: `MVTX` version 2
 pages in the block format its usage asks for (sRGB colour to BC7 sRGB, linear data to BC7,
@@ -3295,7 +3307,7 @@ reads.
 **Spec.** [Cook graph and cache keys](../../modules/assets/asset-pipeline.md#cook-graph-and-cache-keys);
 renderer "Virtual texturing".
 
-**Built (review).** As the steps above. `euc_asset_format`: new `src/vt.rs` (the layout, `MVTX`
+**Built.** As the steps above. `euc_asset_format`: new `src/vt.rs` (the layout, `MVTX`
 version 2, `decode_page`, `srgb_to_linear` and `SRGB_TO_LINEAR16`, `VtFormatError`; the moved
 unit tests). `euc_asset_pipeline`: new `src/vt_cook.rs` (the moved page cook and its unit tests;
 `VT_COOK_VERSION`, `VIRTUAL_TEXTURE_SUB_PATH`, `virtual_texture_id`, `virtual_address`,
@@ -3316,7 +3328,7 @@ cooked page's bytes and decodable; BC7 sRGB and BC5; the icon refused; the fallb
 texture's path). Every existing `euc_renderer_vt` and `euc_materials` test passes unchanged in
 behaviour. `check-deps`, `check-server`, `check-settings` and `check-plan` pass.
 
-Provisional on: REND-04 and REND-40 (review). No new crate, no `layers.ron` edge (the moved code
+Provisional on: REND-04 and REND-40 (done). No new crate, no `layers.ron` edge (the moved code
 sits in crates `euc_renderer_vt` already depended on), no third-party crate, no shader or
 material change: **no material hash moves**, and no cooked byte of an existing asset changes.
 
@@ -3361,18 +3373,15 @@ Still open:
 - Not measured: the cook time of a large virtual texture through the cooker (REND-40 measured the
   page encode: BC7 1.4 to 1.9 ms a page on 4 workers, BC6H 36 ms).
 
-Person check:
-- Moving the `MVTX` format and the page cook out of `euc_renderer_vt` (re-exported there), and
-  the cook reading the renderer's `r.vt.page_size` from `config/renderer.ron`.
-- The `.meta` keys `virtual` and `virtual_address`, the sub-asset path `virtual` and the type
-  `euc.virtual_texture`.
-- `cook.vt_fallback_px` and its default of 256.
+Person checks (delegated, Decision Maker, 2026-12-08, architect): met; the format and cook move, `r.vt.page_size` from `config/renderer.ron`, the `.meta` keys, sub-asset path and type, and `cook.vt_fallback_px` 256 (batch51-ruling B1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch51-ruling.md` B1: MARK; record `reviews/done-sweep/APIPE-43.md`, built in #886 (`8cf27d58`), merged tree = #886's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### APIPE-44 Remote shared-cache hardening
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | APIPE-22 | review |
+| P4 | S | APIPE-22 | done |
 
 **Goal.** Filed by the APIPE-22 done ruling (`reviews/done-sweep/batch35-ruling-security.md`, A1 to A5), the retro security read of `euc_ddc_remote`. A1 and A4 are code; A2, A3 and A5 can be documentation.
 - **A1, a refused address echoes its credentials.** `url_error` puts the whole address into `DdcError::SharedUrl`, whose Display quotes it, so `https://user:secret@host/`, `s3://KEY:SECRET@bucket` or an `AWS_ENDPOINT_URL` with userinfo prints the secret in the error that refuses it (the endpoint case goes through `format!("endpoint {url:?}: {e}")` in address.rs). Strip userinfo (everything between `://` and `@`) before any error quotes an address.
@@ -3385,13 +3394,15 @@ Person check:
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md), APIPE-22.
 
-**Built (review).** By #920 (`fd875b51`, reviewed in `reviews/p4m-pr920-review.md`), before this entry reached main: all five gaps are closed, as the module spec's Implementation status paragraph on APIPE-44 says. Its follow-ups are APIPE-46.
+**Built.** By #920 (`fd875b51`, reviewed in `reviews/p4m-pr920-review.md`), before this entry reached main: all five gaps are closed, as the module spec's Implementation status paragraph on APIPE-44 says. Its follow-ups are APIPE-46.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-b.md` APIPE-44; record `reviews/done-sweep/APIPE-44.md`. #920's C1 met (`pr920-3dae5f3f-ci.log`, the merge's tree). Carried to VER-23: #920's C2, the two deadline tests on Windows.
 
 ### APIPE-46 Shared-cache lookup cap counts only abandoned lookups, and tighter address redaction
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-22 | review |
+| P4m | S | APIPE-22 | done |
 
 **Goal.** Two follow-ups from the #920 review of APIPE-44 (the remote shared-cache hardening,
 `reviews/p4m-pr920-review.md`). First (S1): a healthy resolver never makes a request fail. The
@@ -3425,7 +3436,7 @@ once, the places come back). `euc_ddc` unit: `?SECRETNAME=x` and `endpoint=SECRE
 **Done when.** `cargo test -p euc_ddc -p euc_ddc_remote`; `cargo run -p xtask -- ci`; the module
 spec's Implementation status and `progress.md` say so.
 
-**Built (review).** As the Change list says. `euc_ddc_remote/src/deadline.rs`: a `Place` is
+**Built.** As the Change list says. `euc_ddc_remote/src/deadline.rs`: a `Place` is
 shared by the request and its lookup thread and moves from waited-for to left behind (when
 `recv_timeout` gives up, `Place::abandon`) to ended (when the thread ends, by return, unwinding
 or a failed spawn); `Lookups` counts only places left behind whose thread still runs, and
@@ -3451,16 +3462,15 @@ output holds `SECRET`.
 
 Provisional on: APIPE-22 (done).
 
-**Still open.** A lowercase `region` value is still kept as long as it is `[a-z0-9-]`, so a
-lowercase hex or base32 token pasted into `region=` would print. Narrowing it (for example to
-the shape of an AWS region, letters, a dash, letters, a dash, a digit) would refuse valid
-S3-compatible regions some stores use, so it is left for a person to decide.
+**Still open.** Lowercase `region` values: the current rule is kept (delegated, 2026-12-08, `reviews/done-sweep/batch45-ruling-b.md` APIPE-46); narrowing it would refuse valid S3-compatible regions.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-b.md` APIPE-46; record `reviews/done-sweep/APIPE-46.md`.
 
 ### APIPE-47 Pre-merge runs the cook tests with meshes and without Opus
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-41 | review |
+| P4m | S | APIPE-41 | done |
 
 **Goal.** Filed by the #926 review of APIPE-40 (`reviews/p4m-pr926-review-b.md` C3). The
 pinned-keys test `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default` is
@@ -3493,10 +3503,58 @@ ci`, whose run shows the new step; the qa-lead sign-off for `engine/ci/pre-merge
 
 **Built.** `engine/ci/pre-merge.ron` has the step `test mesh cook without opus`: `cargo test -p euc_asset_pipeline --no-default-features --features mesh,remote --tests`, after `test no mesh cook with opus`. Measured in the container with the build already done: the whole `--tests` suite of that build takes 39 s (178 library tests and the integration targets), the cook tests alone 36 s, so the step runs the whole suite. `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default` runs in it and passes with the key pinned without Opus. `euc_build`'s `the_pre_merge_pipeline_reads` lists the step and passes. The module spec's Implementation status and `progress.md` say so.
 
-Provisional on: APIPE-41 (review).
+Provisional on: APIPE-41 (done).
 
-Still open (person checks): the new step in `engine/ci/pre-merge.ron` (a protected area) for the qa-lead's sign-off; carried from APIPE-41, its own `engine/ci/pre-merge.ron` changes (`test no mesh cook` and `test no import` running every test target with no filter, `test no opus cook` folded into `test no import`, and the new `test no mesh cook with opus` and `test harness without fixtures`).
+Still open: none. (Delegated, Decision Maker, 2026-12-08: the step approved by qa-lead, `reviews/p4m-pr929-review-qa.md`, its M1 met at de9de059; APIPE-41's "test no mesh cook" steps approved by qa-lead, and "test no import" replaced by BUILD-34's superset, batch45-ruling-a A4.)
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A4, #929 (`626f2247`): merged tree a82fd6a0 = the final head de9de059, full ci `ci-logs/p4m/batch5-de9de059-ci.log` with the step; Done-when commands in `ci-logs/sweep2/extra-b45.log` L78–108; record `reviews/done-sweep/APIPE-47.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
+
+### APIPE-48 Animation resampling cooks the same bytes on every host
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | MATH-11 | todo |
+
+**Goal.** Filed by the MATH-11 done ruling (`reviews/done-sweep/batch42-ruling-a.md` R1, F1),
+from MATH-11's Still open. `ir.rs` `slerp` resamples animation clips with the platform's `acos`
+and `sin`, and the anim cook step is not keyed `PerHost`, so two hosts can write different bytes
+for one cache key into a shared cache. After this WP a resampled clip is the same bytes on every
+host, or its key says which host made it.
+
+**Read first.** Asset pipeline spec: cache keys and determinism (`Determinism::PerHost`, the
+audio steps' keys); math build spec MATH-11 (`Quat::slerp` on `det`) and MATH-14 (strict mode);
+`ir.rs` `slerp` and its comment on `ANIM_PROCESSOR_VERSION`.
+
+**Change.** One of these, chosen at review and recorded:
+- (a) Resample with `euc_math`'s `Quat::slerp`, cook the anim step in strict mode, and key it
+  with an anim-only processor version, so the bump recooks animation cooks only, not every asset
+  (today `ANIM_PROCESSOR_VERSION` is in every asset's key, `cook.rs`:1514).
+- (b) Key the anim step `PerHost`, as audio's Opus steps are.
+
+**Tests.** A clip resampled at keys that `acos` and `atan2` round differently cooks to pinned
+bytes (a), or to a key that names the host (b). Changing the anim version recooks a clip and not
+a texture.
+
+**Done when.** `cargo test -p euc_asset_pipeline`; `cargo run -p xtask -- ci`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cache keys), MATH-11.
+
+### APIPE-49 Packages carry baked voxel files
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | VOX-06 | todo |
+
+**Goal.** Filed by the VOX-06 done ruling (`reviews/done-sweep/batch48-ruling-a.md` A9). A cook
+records a `.voxbaked` file (`euc.voxel.baked`, `MVXB`) in the asset database, but the pipeline has
+no importer or format row for it, so no package carries it and a game reads it from content.
+Add the row so a cooked package carries the baked file and `euc_voxel` loads it from the package.
+
+**Done when.** A package cooked from a project with a bake file holds the baked bytes unchanged and
+loads them; `cargo run -p xtask -- ci`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md),
+[voxel.md](../../modules/rendering/voxel.md).
 
 ## Module rules for implementers
 

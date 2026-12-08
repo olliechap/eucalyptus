@@ -2033,7 +2033,7 @@ The counter is server-wide, as `view_failures` is, so it is a health signal. A s
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-41 | review |
+| P4m | S | VER-41 | done |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` counts two platform transcendentals in
 `euc_netcode` as pending in `engine/ci/det-math/allow.ron`: `powi(2)` in the server's
@@ -2050,9 +2050,11 @@ VER-41 in [verification](../ai-tooling/verification.md).
 
 **Built.** The shot-origin tolerance in `lagcomp.rs` squares each axis as `d * d` (the bits `powi(2)` gave), and the error decay in `smooth.rs` is `det::pow(0.5, dt / half_life)`, the platform `powf` with strict mode off and the soft `pow` with it on. `engine/ci/det-math/allow.ron` has no `euc_netcode` entry; `xtask check-det-math` and `cargo test -p euc_netcode` pass.
 
-Provisional on: VER-41 (review).
+Provisional on: VER-41 (done).
 
-Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
+Person checks carried from VER-41: settled by VER-41's marking (its Done line: the `det math check` step, `clippy.toml` and `allow.ron` signed off, qa-lead, delegated); no determinism golden moved (batch 46 ruling A2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-a.md` A2: MARK; record `reviews/done-sweep/NETC-53.md`, built in #928 (`01d3b665`, commit `0eb64e0c`), merged tree = reviewed final head 31e2b4e3 (`ci-logs/p4m/batch4-31e2b4e3-ci.log`, "ci ok", with Miri), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`). Every dependency is `done`.
 
 ### NETC-54 Server ticks dropped past the catch-up shift the steady lag
 
@@ -2078,6 +2080,42 @@ it counts against this WP and moves it to P3b.
 **Done when.** That test passes; `cargo run -p xtask -- ci`.
 
 **Review.** Networking code gets a person's review.
+
+### NETC-55 A claim rides as many messages as its frame
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NETC-25 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/batch46-ruling-b.md`'s NETC-43 addendum (G3 session at
+6964c53d, seed 1: client 2, shot 5, tick 317; the same class as NETC-25's run 6-5, #506 review
+M1). A message carries `redundancy()` frames (`netcode.input_redundancy` 6, plus one at 1% loss)
+but puts hit claims only on its newest `CLAIM_REDUNDANCY` (3). A run of three lost messages from a
+firing tick then delivers the frame in time, deep in the fourth message, without its claim: the
+tick runs real, no late-claim path applies, and the shot gets no verdict (`fired_real_no_claim`,
+claim `dropped_redundancy`, unexplained). Every frame a message carries keeps its claims, so a
+claim has its frame's redundancy.
+
+**Change.** `euc_netcode/src/input.rs`: in `encode_since`, every carried frame keeps its claims;
+`write_within`'s byte guard (the oldest frame's claims given up first, counted) stays the only
+bound; `CLAIM_REDUNDANCY` goes, or is restated as the message's frame count, with its comment.
+The server ignores a claim for a frame it already took as the buffer's repeat, as today
+(`duplicate` stays the buffer's repeats only; `unmatched` does not grow). In the first commit,
+`KNOWN_RED_UNFIRED` (`euc_verify_bots/src/net_soak_udp.rs`) names NETC-55; it comes off when this
+WP's G3 passes.
+
+**Tests.** A scripted loss of the three messages after a firing tick (and of `redundancy() − 1`):
+the claim arrives with its frame and the shot gets its verdict; red on main. The byte cap still
+gives up the oldest claims first. Steady-state message bytes: say whether the input-message golden
+moves (claims now on every carried frame); if it does, re-bless it with a note. On loopback at 0%,
+`duplicate` and `unmatched` stay 0 and every row is unchanged.
+
+**Done when.** The tests; `cargo test -p euc_netcode -p euc_gameplay_net -p euc_verify_bots`; a G3
+session (the first three valid 10-minute UDP runs at 1%, VER-18's host rule) passes with the
+`known_red` label off; `cargo run -p xtask -- ci`.
+
+**Review.** Networking code and anti-cheat get a person's review: a claim is evidence anti-cheat
+reads, and upstream bytes grow.
 
 ## Module rules for implementers
 
@@ -2525,7 +2563,7 @@ its addendum on T4): option A.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | M | NETC-20 | review |
+| P3b | M | NETC-20 | done |
 
 **Goal.** A predicted spawn with a dynamic body (a grenade, a thrown prop), spawned under a key on
 both sides, is simulated alike by the server and the client that predicts it, and its server
@@ -2557,7 +2595,7 @@ predictions compared and 25 different, 20 `Corrected`, 20 rollbacks a client, 0 
 block ACHT-10.
 
 **Built.** Planned in `reviews/netc22-plan.md`; ruled in `reviews/netc22-plan-review.md` (go,
-with C1 to C11 and an addendum on C6). Provisional on: NETC-20 (`done`), NETC-16 (`review`). No
+with C1 to C11 and an addendum on C6). Provisional on: NETC-20 (`done`), NETC-16 (`done`). No
 wire, codec, `Hello`, channel or schema change, and no protected area.
 
 - **The baseline was partly a test fault (C1).** The grenade scene's `registry()`
@@ -2723,11 +2761,13 @@ wire, codec, `Hello`, channel or schema change, and no protected area.
     The client's list of entities with a body's tick is reused too, and an entity drops its
     `BodyAt` once the tick has left the history window.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B6; record `reviews/done-sweep/NETC-22.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; reviewed in `netc22-pr413-review.md` (r3 approved); L7584, L7596, L8606). Every dependency is `done`.
+
 ### NETC-24 A body-state restore survives a body that is gone
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-22 | review |
+| P3b | S | NETC-22 | done |
 
 **Goal.** A rollback restores the predicted bodies that still exist when one of the bodies in the
 slot is gone. Today the restore fails whole (`PhysicsError::SnapshotMismatch`), so every
@@ -2749,7 +2789,9 @@ and the re-simulation matches a run that never held the despawned body.
 **Review.** Filed by NETC-22's ruling (C10, which called it NETC-23; that number went to
 REND-17's follow-up). NETC-21 was named and deliberately not filed; the number is not reused.
 
-**Built (review).** A new physics call, `PhysicsWorld::restore_present(snapshot, present)`, restores the bodies and joints of a body-state snapshot that still exist with the same kind, writing them to a caller-kept `present` snapshot first, and returns how many bodies it left out; a full snapshot restores as `restore` does. Netcode's history restore uses it with a `present` snapshot the client keeps, and counts the left-out bodies in `PredictionStats::bodies_gone`. Tests: `restore_present_leaves_out_a_body_that_is_gone` (physics: `restore` refuses the snapshot whole, `restore_present` puts the body still here back at its state then and returns 1) and `a_rollback_past_a_despawned_body_restores_the_bodies_still_here` (netcode's grenade scene: each time the server's despawn of a predicted grenade arrives, a rollback to the tick before its last prediction counts the gone body and ends with every predicted body's pose and velocity bit for bit where the prediction was; it ran 7 times). Mutations: netcode back on `restore` fails the count; `restore` with the failure counted fails the poses (from 268, newest 278).
+**Built.** A new physics call, `PhysicsWorld::restore_present(snapshot, present)`, restores the bodies and joints of a body-state snapshot that still exist with the same kind, writing them to a caller-kept `present` snapshot first, and returns how many bodies it left out; a full snapshot restores as `restore` does. Netcode's history restore uses it with a `present` snapshot the client keeps, and counts the left-out bodies in `PredictionStats::bodies_gone`. Tests: `restore_present_leaves_out_a_body_that_is_gone` (physics: `restore` refuses the snapshot whole, `restore_present` puts the body still here back at its state then and returns 1) and `a_rollback_past_a_despawned_body_restores_the_bodies_still_here` (netcode's grenade scene: each time the server's despawn of a predicted grenade arrives, a rollback to the tick before its last prediction counts the gone body and ends with every predicted body's pose and velocity bit for bit where the prediction was; it ran 7 times). Mutations: netcode back on `restore` fails the count; `restore` with the failure counted fails the poses (from 268, newest 278).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B3: MARK; record `reviews/done-sweep/NETC-24.md`, built in #559 (`96af1d93`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Reviewed in `reviews/p3b-batch1-pr559-review.md` (P6). Every dependency is `done`.
 
 ### NETC-25 Hit verdicts reach the shooter within RTT + input buffer + 1 tick
 
@@ -3607,7 +3649,7 @@ with no lost press, and `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NETC-25 | review |
+| P4 | S | NETC-25 | done |
 
 **Superseded by NETC-25 PR 2** (delegated review, 2026-11-19: "PR 2 interim" in
 `reviews/netc25-pr506-review.md`, P2-15 to P2-26, and the plan revision 3 ruling in
@@ -3626,6 +3668,8 @@ without a verdict after NETC-25's PR 2: its `late_only` claim fate and burst cau
 does not, and `cargo run -p xtask -- ci`.
 
 **Review.** Touches hit validation: networking code and anti-cheat get a person's review.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B7; built by NETC-25 PR 2 (#509, `3bafa28c`), whose record and rulings (batch29-ruling.md row 19, retro-NETC-25.md) cover its Done when; on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; the late-claim tests at L4179 to L4199). Every dependency is `done`.
 
 ### NETC-35 Claims on every frame a target can still use
 
@@ -3822,7 +3866,7 @@ loopback, with no rise in late frames or unheard shots over the first 60 s;
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-25 | review |
+| P3b | S | NETC-25 | done |
 
 **Goal.** Decide with data. A client resuming after a stall sends one message a tick for every
 tick it missed; the server decodes at most 4 messages a client a tick
@@ -3883,11 +3927,13 @@ off only there; loopback 10-minute runs at seeds 1 to 3 with every row unchanged
 
 **Review.** Networking code and anti-cheat get a person's review.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B8 and its NETC-43 addendum (MARK WITH FILING): record `reviews/done-sweep/NETC-43.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri); loopback runs in `ci-logs/netc43-44-gate/`; the G3 session `ci-logs/sweep2/extra-netc43-g3.log` (seeds 2 and 3 pass; seed 1's one unheard shot is claim redundancy, not a backlog: filed NETC-55, which takes the `known_red` label); the flood-cap review its Scope opens is filed as ACHT-19. Every dependency is `done`.
+
 ### NETC-44 Claims for shots fired on a re-simulated tick
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-25 | review |
+| P3b | S | NETC-25 | done |
 
 **Goal** (plan rulings H1 to H11, `reviews/netc25-pr509-review.md`). A snap to an older weapon
 state re-sends no claim for a shot number the client already fired and claimed, so an honest
@@ -3961,6 +4007,8 @@ snap always goes to the newest state).
 (H4).
 
 **Review.** Networking code and anti-cheat get a person's review.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-b.md` B9; record `reviews/done-sweep/NETC-44.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; reviewed in `netc43-44-pr553-review.md`; `resim_claims.rs` at L4494; UDP rows 0 in `ci-logs/netc45/`; H4 and the ledger bound confirmed). Every dependency is `done`.
 
 ### NETC-45 Many clients snap too old at once over UDP
 

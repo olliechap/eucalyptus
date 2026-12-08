@@ -23,10 +23,10 @@
   (POST-08, review).
   Post volumes and per-camera overrides, with a stack, parameters and grading LUT a view
   (POST-09, review). Post-process materials from `euc_materials`
-  before the grade, named by a view's stack and blended by its volumes (MAT-17, review).
+  before the grade, named by a view's stack and blended by its volumes (MAT-17, done).
   Dynamic resolution: a latency-matched controller on the renderer's whole-frame GPU time
   picks the render scale within `r.post.drs_*` bounds (POST-05, done), and a step allocates
-  nothing: render-size targets at the largest scale, drawn in a rectangle (POST-18, review).
+  nothing: render-size targets at the largest scale, drawn in a rectangle (POST-18, done).
   The `Upscaler` trait with post's TAAU built in and an FSR 1 plugin (EASU and RCAS ported
   from AMD's MIT source), selected by `r.post.upscaler` (POST-06, review). 27 of 30 settings live.
 - **Missing:** the temporal FSR and vendor plugins (POST-19, POST-20), ML upscaling, frame
@@ -1268,7 +1268,7 @@ the packet's "What it does not do".
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Scope (as filed).** `euc_settings`' session locks read `euc_post::PostProfileRules` (post's
 competitive profile rules), so every client links `euc_post`, including a 2D client built
@@ -1338,6 +1338,9 @@ Person check:
   new package.
 - The board was not updated; the `eucalyptus` MCP server did not connect.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-a.md` "POST-15: MARK"; record `reviews/done-sweep/POST-15.md`.
+Person checks made (delegated): (architect) the gated edge meets the filing's goal and the types stay in `euc_post`; the "When to revisit" trigger stays Still open.
+
 ### POST-17 GPU memory rows for TAA history and the lock
 
 | Milestone | Size | Depends on | Status |
@@ -1391,7 +1394,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | POST-05 | review |
+| P4 | L | POST-05 | done |
 
 **Goal.** Invariant 4: a dynamic-resolution scale change allocates nothing. Today (POST-05) each
 1/32 step takes graph textures of the new size from the pool, rebuilds the fog and cloud views,
@@ -1566,10 +1569,10 @@ description says so).
 - The PR says loudly that every material module hash changes.
 
 **Follow-ups (named, not in this WP).**
-- Limit the fog, cluster and cloud dispatches to the columns the render rectangle covers.
+- Limit the fog, cluster and cloud dispatches to the columns the render rectangle covers. Filed as POST-27.
 - Per-view allocation sizes when several views render scaled with different budgets.
 
-**Built (review).** As above. On lavapipe at a 64-pixel view, a sweep through all 33 steps from
+**Built.** As above. On lavapipe at a 64-pixel view, a sweep through all 33 steps from
 1 down to 0.5 and back, three times, creates no graph texture or buffer and no device texture or
 buffer after the first pass: in the renderer alone, in post with TAA and TAAU and with FSR after
 TAA at the render size, and in the lit scene with lighting's histories, temporal fog and
@@ -1602,17 +1605,19 @@ Provisional on: POST-05 (done), DIAG-05 (done; the frame timings the post tests 
 with).
 
 Still open:
-- **Every material module's hash and PSO key changed** (`VIEW_WGSL` grew); cooked PSO payloads
+- (Delegated, Decision Maker, 2026-12-08: accepted; old cooked PSO payloads miss on the new key, batch42-ruling-a R2.) **Every material module's hash and PSO key changed** (`VIEW_WGSL` grew); cooked PSO payloads
   must be cooked again. `STANDARD_OPAQUE_HASH` is updated.
-- Person check: run a real scene on a real GPU with DRS on and the scale stepping, and look at
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-23, batch42-ruling-a R2.) Person check: run a real scene on a real GPU with DRS on and the scale stepping, and look at
   the right and bottom edges of the image for texels from past the rectangle (bilinear reads in
   features this WP did not find would show there), and at fog, clouds, SSR and SSGI across a
   step; nothing here was measured above 64 pixels or off lavapipe.
-- Person check: the cost of fog, cluster and cloud work over the allocation while the scale is
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-20; the dispatches filed as POST-27, batch42-ruling-a R2.) Person check: the cost of fog, cluster and cloud work over the allocation while the scale is
   low (the dispatches still cover the allocation; a named follow-up limits them).
-- Person check: `layers.ron` is unchanged; no new crate edge. `euc_rhi` gained two counters in
+- (Delegated, Decision Maker, 2026-12-08: decided; the `euc_rhi` counters approved as delegated architect, batch42-ruling-a R2.) Person check: `layers.ron` is unchanged; no new crate edge. `euc_rhi` gained two counters in
   `RhiMemoryReport`.
-- Person check: the board was not updated; the `eucalyptus` MCP server did not connect.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) Person check: the board was not updated; the `eucalyptus` MCP server did not connect.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R2, #656 (`d9e24dcc`) and #702 (`5c55ea4c`) retro read on main; `euc_rhi` counters approved (delegated architect); the Done-when test run in `ci-logs/sweep2/extra-b42.log` (exit 0, L717); real-GPU look carried to VER-23, cost to VER-20; POST-27 filed; record `reviews/done-sweep/POST-18.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### POST-19 Temporal FSR (FSR 2/3) as an upscaler plugin
 
@@ -1792,7 +1797,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | POST-22 | review |
+| P4m | M | POST-22 | done |
 
 **Goal.** Filed by the person's choice for POST-22 (Ollie, 2026-12-01: the recommendation, the
 colour history at R11G11B10 plus one Rgba16Float aux pair, with a modest raise of the limit;
@@ -1805,7 +1810,7 @@ thin-feature test re-measured, with a bound that moved marked for the person.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (Performance budgets).
 
-**Built (review).**
+**Built.**
 - The colour history `post.taa` is a Rg11b10Ufloat pair where the device draws to that format
   (`DeviceCaps::rg11b10_renderable`, new in `euc_rhi`: wgpu's `RG11B10UFLOAT_RENDERABLE`, and in
   `euc_rhi_vulkan` the format's colour attachment and blend features, checked against wgpu by
@@ -1898,11 +1903,13 @@ Still open:
 - Open question for a person (review C4): whether a WebGL2 page at a 4K output, 321.1 MB on the
   Rgba16Float fallback, needs its own answer. Not decided here.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-a.md` POST-23; record `reviews/done-sweep/POST-23.md`. #906's C1 to C4 met on main; the `euc_rhi` sign-off stands. Carried to VER-23: thin features on hardware at 4K.
+
 ### POST-24 TAA settles on alpha-cut, thin-chroma edges
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | POST-23 | review |
+| P4m | S | POST-23 | done |
 
 **Goal.** Filed from the PR 906 golden diagnosis (POST-23, `reviews/p4m-pr906-review.md`
 Addendum: golden re-bless). On a static camera, TAA's output on the edges of an alpha-cut card
@@ -1922,7 +1929,7 @@ bound with either history format. Existing TAA FLIP, flicker and ghost bounds ho
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA).
 
-**Built (review).**
+**Built.**
 - Diagnosis, on lavapipe, on the masked-card scene with 24 frames drawn and every frame read
   back. The measure is the largest variance of a pixel's channel over frames 8 to 11, in sRGB
   codes squared, with the compact (Rg11b10Ufloat) and then the Rgba16Float history. Before:
@@ -2000,7 +2007,7 @@ bound with either history format. Existing TAA FLIP, flicker and ghost bounds ho
   No bound moved. The moving wire at 1 and at 0.67 each lost about 1% to 3% of FLIP, and its
   ghost share rose by 0.1 point, within 1%.
 
-Provisional on: POST-23 (review).
+Provisional on: POST-23 (done).
 
 Still open:
 - Person check (accepted, #932 review, `reviews/p4m-pr932-review.md`, delegated renderer
@@ -2014,6 +2021,8 @@ Still open:
   at 4K, since lavapipe's numbers stand in for the goldens; with VER-23.
 - Not in this WP: the compact history's one-code lag on flat ground while exposure adapts,
   which keeps the two formats from sharing one golden (POST-26).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B7; record `reviews/done-sweep/POST-24.md`. Carried to VER-23: POST-23's look at thin features on hardware at 4K, beside POST-23.
 
 ### POST-25 A ghost test for a slowly moving solid edge
 
@@ -2055,6 +2064,37 @@ restore its headroom.
 and ghost bounds hold; `cargo run -p xtask -- ci` passes.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
+
+### POST-27 Fog, cluster and cloud dispatches cover only the render rectangle
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | POST-18 | todo |
+
+**Goal.** Filed by the POST-18 done ruling (`reviews/done-sweep/batch42-ruling-a.md` R2, F2),
+from POST-18's named follow-up. Since POST-18, render-size targets are allocated at the largest
+DRS scale, and the fog, light-cluster and cloud grids and their dispatches still cover the whole
+allocation. At scale 0.5 that is up to 4× the work of the drawn rectangle, exactly when DRS is
+shedding GPU time. After this WP those dispatches cover the columns and rows the current
+rectangle needs, and a step still allocates nothing.
+
+**Read first.** POST-18 (its Choices: the HZB over the allocation, clouds past the rectangle not
+marched); `VIEW_WGSL`'s `render_texel` and `render_uv`; `euc_env_render` fog and clouds;
+`euc_lighting` clusters.
+
+**Change.** Dispatch sizes from the frame's rectangle, not from the allocation, in fog, clusters
+and clouds. Histories that are read through last frame's rectangle stay correct across a step.
+
+**Tests.** On lavapipe, a sweep from 1 to 0.5 and back allocates nothing after the first pass
+(POST-18's tests unchanged). At 0.5 the fog, cluster and cloud dispatch counts are those of the
+rectangle. A frame at 75% is byte for byte the same whether reached by the sweep or set directly.
+
+**Done when.** `cargo test -p euc_renderer -p euc_post --features euc_post/tools`;
+`cargo test -p euc_lighting -p euc_env_render`; `cargo run -p xtask -- ci`. VER-20's POST-18 line
+is re-timed.
+
+**Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (dynamic resolution),
+[renderer.md](../../modules/rendering/renderer.md) (render targets at the largest scale).
 
 ## Module rules for implementers
 

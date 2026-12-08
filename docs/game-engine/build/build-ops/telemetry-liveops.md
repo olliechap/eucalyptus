@@ -355,7 +355,7 @@ Still open:
 - Carried from PLAT-02 (provisional dependency), now owned by PLAT-21 (`reviews/done-sweep/batch23-ruling-a.md` Part 2): its two Person checks, the Windows run of
   `cargo test -p euc_platform --test crash`, and the review of the signal path in
   `euc_platform/src/crash.rs`. This WP adds nothing between the handler's entry and the
-  re-raise: the modules are gathered at install.
+  re-raise: the modules are gathered at install. (PLAT-21 is done: the Windows run met 2026-12-03 and the exception-path review met, batch38-ruling-b R8.)
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch7-ruling-a.md` A2, cleared by `reviews/done-sweep/batch23-ruling-a.md` Part 2 (PLAT-02 and PKG-03 are done; its files are unchanged since the A2 read), with its two Person checks met (delegated) and PLAT-02's carried checks pointed at PLAT-21; record `reviews/done-sweep/TELE-06.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
@@ -774,7 +774,7 @@ reader or the store readers here:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TELE-06 | review |
+| P4 | M | TELE-06 | done |
 
 **Goal.** A symbolicated frame names a file and a line as well as a function:
 `name+0x1a at crates/game/src/combat.rs:212`. The shipping profiles keep line tables, the
@@ -915,7 +915,7 @@ put a plausible line on a frame: the build-id is checked first.
 **Spec.** Task slicing step 10; [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md)
 (symbols); the build system's shipping profiles.
 
-**Built (review).** As above. Provisional on: nothing (TELE-06 is done). The paths in the line
+**Built.** As above. Provisional on: nothing (TELE-06 is done). The paths in the line
 tables rely on PKG-15's remap, which is merged at `review` in P4m; it is not a dependency,
 since a P4 package may not depend on a P4m one, and without it the paths would still be
 refused by PKG-15's pack check rather than shipped.
@@ -1002,6 +1002,8 @@ Still open:
   toolchain does not compress them today.
 - Windows PDB and macOS dSYM: TELE-19.
 - A cache of parsed line tables in a long-running ingest (TELE-11's production ingest).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-a.md` TELE-20; record `reviews/done-sweep/TELE-20.md`. Filed PKG-30 (the packer's three line-table hooks). `pre-merge.ron` and `profiles.ron` edits approved (qa-lead, delegated); `gimli` accepted.
 
 ### TELE-21 A batch refused with 400 or 413 is dropped, not spooled
 

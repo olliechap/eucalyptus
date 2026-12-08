@@ -36,9 +36,9 @@ cook's `RoadCurve` (centripetal Catmull-Rom, stations every 0.5 m), `SourceSet::
 priority), `find_junctions` (crossings and road ends, clustered, with arms and a radius),
 `extrude_roads` (profile extrusion and junction pads, chunked per cell) and `cook_road_data`
 with the `MTRD` payload (lane runs with their centre lines, and junctions, per cell) that
-navigation reads as data. Its decoder refuses every non-finite float (TERR-17, review).
+navigation reads as data. Its decoder refuses every non-finite float (TERR-17, done).
 Junctions whose discs overlap at one height are merged into one, in the smallest disc that
-holds them, with mouths where each road leaves it (TERR-32, review).
+holds them, with mouths where each road leaves it (TERR-32, done).
 
 Drawing (TERR-04, done), in `euc_terrain_render`: `TerrainFeature`, a render feature that
 mirrors resident tiles into a GPU tile pool (texture arrays of heights, normals and quad flags)
@@ -48,7 +48,7 @@ into the G-buffer and the shadow depth with holes cut out. `terrain.lod_ranges_m
 `Terrain::instance_id` (a number no other `Terrain` value in the process has, a clone included)
 and the revision, so a replaced `Terrain` resource is mirrored afresh whatever its revision, and it
 holds the pool to 2..=`MAX_POOL_SLOTS` (65535) slots, starting the mirror again if a sync before
-the pool was made handed out slots it lacks (TERR-16, review). Lit golden views (TERR-15, review): `tests/lit.rs` draws the CDLOD hills
+the pool was made handed out slots it lacks (TERR-16, done). Lit golden views (TERR-15, done): `tests/lit.rs` draws the CDLOD hills
 across levels, painted layers and textured layers (colour, normal and surface maps) under
 lighting's sun and sky light, checks each on numbers, and holds each with a golden PNG on a
 software driver.
@@ -74,7 +74,7 @@ cell, stay on the heap (`HeightfieldTile::in_cell_arena`, `FoliageInstances::in_
 `FoliageInstances::insert_staged` takes a staged list. Test: `euc_terrain_cook`'s
 `tests/arena_memory.rs`.
 
-**Review (CPU memory row, TERR-33, review).** The budget row "CPU memory" is measured:
+**Built (CPU memory row, TERR-33, done).** The budget row "CPU memory" is measured:
 `TerrainMemory::read(&partition.memory_report())` gives what the `terrain`, `terrain_hlod` and
 `foliage` kinds staged in live cells' arenas (`arena_bytes`, counted by kind through
 `CellStaging`, charged to `MemTag::World`) and what terrain's kinds keep on the heap
@@ -140,7 +140,7 @@ Ground cover casts into shadow views by each type's `ShadowMode`: `Near` within
 every view fades the tufts by their distance from the main view, so shadows fall from exactly
 the tufts the camera sees. `GroundCoverFeature::new` takes the material runtime.
 
-Ground cover drawn as meshes (TERR-22, review): a type's draw entry is a tuft or one of the
+Ground cover drawn as meshes (TERR-22, done): a type's draw entry is a tuft or one of the
 feature's meshes (`GroundCoverShape`, `GroundCoverMesh`, one LOD given as data through
 `GroundCoverFeature::with_meshes`). After the scatter, a compaction pass
 (`foliage.ground_cover_compact`) sorts each chunk's mesh instances by type into a list with one
@@ -162,7 +162,7 @@ foliage within the scatter's reach; `recook` cooks just those, with the roads ap
 of the sources, into a `Terrain` and `FoliageInstances` with the same bytes a whole-world cook
 gives. The history serialises as the `MTED` edit log (`encode_edits`, `decode_edits`); its
 reader refuses a count its bytes cannot hold at 5 bytes an edit and reserves no more memory than
-its input holds (TERR-30, review). Debug
+its input holds (TERR-30, done). Debug
 views: `Terrain::debug_grid` (height, slope, dominant layer, one layer's weight, surface, holes,
 foliage density, on a grid of points) and `draw_tiles` and `draw_splines` as `DebugDraw` lines.
 The `terrain_*` agent surface (`TerrainSurface`, the `tools` feature, registered in
@@ -176,7 +176,7 @@ rest through a temporary file and a rename; the reader checks every size before 
 Each cell's `meta.ron` keeps its procgen source, and a save stamps it with the BLAKE3 hash of the
 history's `MTED` edit log. The meta also holds each other file's BLAKE3 and is written last, so a
 save that stopped part way is refused as a torn cell (`TerrainCookError::TornSource`, naming the
-cell and files) instead of opening as a mix of two saves (TERR-31, review).
+cell and files) instead of opening as a mix of two saves (TERR-31, done).
 
 Saves under a game's content folder (TERR-28, done): `TerrainDocument::save_in_content` and
 `write_source_dir_in_content` take the content root and check the source folder with
@@ -202,7 +202,7 @@ empty); a spline is replaced or removed only while it has the hash the writer le
 edited or deleted is kept and reported, and splines the record does not name are never touched.
 `SplineRoad`, the edit log and `MTRD` are unchanged.
 
-The cook through the derived-data cache (TERR-23, review): `euc_terrain_cook::TerrainCooker`
+The cook through the derived-data cache (TERR-23, done): `euc_terrain_cook::TerrainCooker`
 cooks each leaf cell's tile (`euc.terrain.tile`), each far cell's source and tile
 (`euc.terrain.far_source`, `euc.terrain.far`) and each leaf cell's foliage list
 (`euc.terrain.foliage`) as `euc_ddc` cook steps through the asset pipeline's `StepRunner`. A
@@ -216,7 +216,7 @@ Sources come from a `TerrainSources`: the document's `SourceSet` or a `SourceDir
 folder a cell at a time. `TerrainDocument::recook_cached` is `recook` through the cache. The
 bytes are the in-memory cooks'.
 
-Erosion (TERR-25, review): `BrushOp::Erode` erodes a stroke's footprint once, and
+Erosion (TERR-25, done): `BrushOp::Erode` erodes a stroke's footprint once, and
 `TerrainEdit::Erode` (`ErodeRegion`) a rectangle; each is thermal (`Erosion::Thermal`, talus
 slides) or hydraulic (`Erosion::Hydraulic`, the virtual pipe model), the models of procgen's
 erosion nodes but terrain's own code. One erosion runs on one lattice at the spacing of the
@@ -227,7 +227,7 @@ undone and redone like a stroke, deterministic in `f32`, and logged as `MTED` ve
 without erosion is still written as version 1. Its agent tools, `terrain_stroke` op `erode` and
 `terrain_erode`, came with TERR-24.
 
-Debug views as pictures (TERR-24, review): `euc_terrain_render::capture_debug_view` draws a
+Debug views as pictures (TERR-24, done): `euc_terrain_render::capture_debug_view` draws a
 `Terrain` offscreen with a `TerrainDebugView` (levels of detail, or the first three layer slots'
 weights) and reads the G-buffer's albedo back. The cook crate's surface takes a host's
 `DebugViewCapture` (`TerrainSurface::with_capture`) and then lists `terrain_capture_debug_view`
@@ -305,9 +305,9 @@ asset pipeline's `StepRunner`, not a `Processor` registered in the asset pipelin
 cooks a world's terrain yet); far tiles are cooked from the sources as authored, without the
 roads, as `cook_far` is; the layer table is in no key, because no cooked payload reads it.
 
-Editor benches and undo patches (TERR-26, review): undo of a stroke or an erosion keeps, per tile, only the rectangle of samples whose height or weight changed and the hole flags it changed (taken by comparing the tile before and after), or the whole tile when its layer list changed or the change covers most of it; `TerrainDocument::undo_bytes` reports what the history holds. A small stroke on a 513² hero tile keeps under 2% of its 1.8 MB. `tests/bench_editor.rs` names the two editor rows on `forest::forest_hero_document` (3 × 3 forest cells, the centre a hero tile): `bench_brush_stroke` (a 32-dab raise, radius 50 m) 18.5 ms, over the 8 ms row; `bench_brush_dab` (one dab) 1.4 ms; `bench_brush_paint` 64 ms; `bench_region_recook` (9 tiles and 9 foliage lists after one stroke) 475 ms, within 1 s. Optimised build on a 4-core container, not reference hardware.
+Editor benches and undo patches (TERR-26, done): undo of a stroke or an erosion keeps, per tile, only the rectangle of samples whose height or weight changed and the hole flags it changed (taken by comparing the tile before and after), or the whole tile when its layer list changed or the change covers most of it; `TerrainDocument::undo_bytes` reports what the history holds. A small stroke on a 513² hero tile keeps under 2% of its 1.8 MB. `tests/bench_editor.rs` names the two editor rows on `forest::forest_hero_document` (3 × 3 forest cells, the centre a hero tile): `bench_brush_stroke` (a 32-dab raise, radius 50 m) 18.5 ms, over the 8 ms row; `bench_brush_dab` (one dab) 1.4 ms; `bench_brush_paint` 64 ms; `bench_region_recook` (9 tiles and 9 foliage lists after one stroke) 475 ms, within 1 s. Optimised build on a 4-core container, not reference hardware.
 
-Scatter rule preview (TERR-27, review): `TerrainDocument::preview_rule` cooks the leaf cells a rectangle touches (at most 16) from the caller's cooked ground twice, with the rules as they are and with a `RuleChange` (add, replace or remove a rule), and lists every instance in the rectangle as kept, added or removed, with counts by type; the document is not changed. Other rules' instances that make or lose room show too, since both sides are the cook's own lists. `draw_rule_preview` draws them (+ added, x removed, a tick kept). The tool is `terrain_foliage_preview` (`world.read`), with the rule as JSON (type, density, seed, slope, altitude, layer and spline curves, noise); the spec's `foliage.rule_preview` heatmap image is not built.
+Scatter rule preview (TERR-27, done): `TerrainDocument::preview_rule` cooks the leaf cells a rectangle touches (at most 16) from the caller's cooked ground twice, with the rules as they are and with a `RuleChange` (add, replace or remove a rule), and lists every instance in the rectangle as kept, added or removed, with counts by type; the document is not changed. Other rules' instances that make or lose room show too, since both sides are the cook's own lists. `draw_rule_preview` draws them (+ added, x removed, a tick kept). The tool is `terrain_foliage_preview` (`world.read`), with the rule as JSON (type, density, seed, slope, altitude, layer and spline curves, noise); the spec's `foliage.rule_preview` heatmap image is not built.
 
 Interaction and removal (TERR-10, review): characters and vehicles bend and flatten ground cover.
 A game gives each frame's `InteractionStamp`s (a foot, body or wheel swept from where it was) and

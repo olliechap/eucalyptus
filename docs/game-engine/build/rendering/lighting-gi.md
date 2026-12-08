@@ -62,15 +62,15 @@
 - Baked lighting streamed from cooked cells: `baked_lighting` and `baked_lighting_key` payloads
   written by the bake, each active cell's probes a page of one paged probe buffer found by
   position and blended across borders, its atlas and receivers placed, only the sun's pair of
-  keys read (LGT-37, review).
+  keys read (LGT-37, done).
 - Mesh distance fields (`MSDF`, `euc.lighting.mesh_sdf`; LGT-08, done) and surface cards
   (`MCRD`, `euc.lighting.surface_cards`, with a coverage validator; LGT-29, done) as cook steps.
 - Both cooked beside every static mesh of a cook through the asset pipeline's new
   `MeshProcessor` hook (`MeshGiProcessor`, `r.gi.mesh_*`, importer setting `gi_mesh`), with a
-  size budget row over an engine-made corpus (4.9% against the 2% target; LGT-30, review).
+  size budget row over an engine-made corpus (4.9% against the 2% target; LGT-30, done).
 - Every BC6H mode decoded, and two-region modes in the cook's encoder for baked captures,
   lightmaps and HDR textures (LGT-33, review); the GPU capture encoder writes them too, bit for
-  bit the cook's on lavapipe, behind `r.gi.capture_bc6h_two_region` (LGT-34, review).
+  bit the cook's on lavapipe, behind `r.gi.capture_bc6h_two_region` (LGT-34, done).
 - SDF GI's surface cache: cards placed in an atlas within a budget, captured, lit each frame
   within an update budget by the sun and local lights shadowed through the mesh fields and one
   bounce read from the cards, a CPU twin and goldens at Medium and High; run under
@@ -85,20 +85,20 @@
   doubled at disocclusions, traced through a closest-depth pyramid, then the clipmap's near field,
   then the radiance cache; filtered, projected to L1 SH and gathered at full resolution with
   plane weights, a bent normal and a clamped history into `lighting.screen_probes.diffuse`, read by
-  nothing yet; a CPU twin, 148 MB at 1440p (LGT-40, review).
+  nothing yet; a CPU twin, 148 MB at 1440p (LGT-40, done).
 - SDF GI's gates: goldens at Medium and High against a checked-in path-traced reference, the
   response to a door opened and a lamp switched on, a sealed room beside a sunlit one with thin
   walls; and the leaks and lag they found fixed (the screen trace's hand-off, card selection on
   thin walls, visibility-weighted radiance cache reads, validity and the sky fallback, the
-  specular without captures, the cache's schedule) (LGT-42, review); SDF GI brought to the
+  specular without captures, the cache's schedule) (LGT-42, done); SDF GI brought to the
   spec's Medium golden (FLIP 0.095), the door's 4-frame response and the white furnace (within
   1.7%), with a 300-frame stability gate: probes' SH fitted to their exact irradiance, cards
   capturing the BRDF's reflectance, no double occlusion in the gather, the room's own specular,
   trusted cache reads, a tighter card ray origin and a bounce blend that follows large changes
-  (LGT-44, review); SDF GI's High golden, light-switch response and temporal row measured to
+  (LGT-44, done); SDF GI's High golden, light-switch response and temporal row measured to
   their causes, with
   two designs tried and not shipped (each broke a gate): the creases' bent normal and the
-  probes' clamped history (LGT-45, review).
+  probes' clamped history (LGT-45, done).
 - **Missing:** VSM and RT shadows, SDF GI's High golden, light-switch response and temporal
   stability (LGT-46, LGT-47), HWRT GI, ReSTIR,
   the path-traced reference, captures from
@@ -610,7 +610,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-08, LGT-29, LGT-03 | review |
+| P4 | L | LGT-08, LGT-29, LGT-03 | done |
 
 **Goal.** The Medium tier's real-time GI (module spec, "Global illumination") is three pieces:
 a surface cache of lit cards, a radiance cache of world-space probes, and screen probes that
@@ -841,7 +841,7 @@ upload. The cache reads no setting it does not declare.
   reference, `test_gi_response` (a light switched on reaches 90% in four frames) and the leaking
   test (no light through a closed wall into a dark room).
 
-**Built (review).** The surface cache, as above: `euc_lighting::surface_cache` (the capture
+**Built.** The surface cache, as above: `euc_lighting::surface_cache` (the capture
 `capture_cards`, the allocator `CardAtlas`, `SurfaceCache` with residency and the schedule as
 a `FramePlan` a frame, the twin `CpuSurfaceCache`) and `SurfaceCacheGpu` with the passes
 `lighting.surface_cache_light` and `lighting.surface_cache_combine`, the radiance atlas and the
@@ -931,17 +931,17 @@ Still open:
   bindings, or held as halves.
 - The field buffer is rebuilt whole when a mesh is added or removed; incremental upload with
   streaming (world partition's cells) comes with LGT-39's clipmap.
-- The `eucalyptus` MCP server did not connect, so the board was not updated.
-- Person check: the update's GPU time at the Medium and High budgets on the reference GPU
-  (`measure_surface_cache_update` prints it), against the spec's 1.0 ms target for both caches.
-- Person check: the goldens `tests/goldens/surface_cache_{medium,high}.png` (blessed on
-  lavapipe) as the surface cache's references.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect, so the board was not updated.
+- Carried to VER-20 (batch44-ruling-b.md B9).
+- Decided (delegated, Decision Maker, 2026-12-08), batch44-ruling-b.md B9: approved as the surface cache's lavapipe references. Carried to VER-23 (batch44-ruling-b.md B9): the real-GPU run.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B9; record `reviews/done-sweep/LGT-09.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; `tests/surface_cache.rs` at L6073 to L6093; GPU time to VER-20, real-GPU goldens to VER-23). Every dependency is `done`.
 
 ### LGT-39 Radiance cache
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-09 | review |
+| P4 | L | LGT-09 | done |
 
 **Goal.** The second piece of the Medium tier's real-time GI (module spec, "Global
 illumination" item 4) and the tracing structure every SDF GI ray uses. A **global distance-field
@@ -1180,7 +1180,7 @@ cell waiting for composition reads 0, so no ray steps through a surface. No sett
 the settings file does not declare live. The probes' memory and the clipmap's at their largest
 stay under 64 MB.
 
-**Built (review).** As above: `euc_lighting::sdf_clipmap` (`SdfClipmap`, composed on the CPU,
+**Built.** As above: `euc_lighting::sdf_clipmap` (`SdfClipmap`, composed on the CPU,
 incremental by cells, a budget a frame, cell lists), `euc_lighting::radiance_cache`
 (`RadianceCache`, `RadiancePlan`, `CpuRadianceCache`, RGB9E5 and the octahedral map) and
 `RadianceCacheGpu` with the pass `lighting.radiance_cache_update` and the buffers
@@ -1192,7 +1192,7 @@ only under `r.gi.method = sdf` with registered instances) change, with three new
 light pass, the frame uniform's new tail, the instance record's bounds and the new trace. No other
 shader, pipeline, binding or material hash changes; no PSO re-cook; with no GI instances (every
 game today) the frame's graph is the one before.** No new crate, dependency or layer edge.
-Provisional on: LGT-09 (review; this builds on its code as merged on `main`). Choices made here
+Provisional on: LGT-09 (done; this builds on its code as merged on `main`). Choices made here
 (the owner delegated design decisions; no Open section is marked Decided):
 - **Composed on the CPU, deterministic, incremental.** The clipmap is a product of the scene, not
   of a frame's lighting, so it is composed where the twin can hold the same bytes: a minimum over
@@ -1275,19 +1275,21 @@ Still open:
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- The light pass and `lighting.radiance_cache_update` on the reference GPU at the Medium and High
+- Carried to VER-20 (batch48-ruling-b.md B1). The light pass and `lighting.radiance_cache_update` on the reference GPU at the Medium and High
   budgets (`measure_radiance_cache_update`, `measure_trace_with_many_instances`), against the
   spec's 1.0 ms for both caches.
-- The clipmap's CPU cost on a game's content (`measure_sdf_clipmap_compose`) against the render
+- Carried to VER-20 (batch48-ruling-b.md B1). The clipmap's CPU cost on a game's content (`measure_sdf_clipmap_compose`) against the render
   thread's 0.3 ms, and whether `r.gi.sdf_clipmap_update_cells`' tiers suit it.
-- LGT-09's goldens moved within tolerance (FLIP mean 0.0023 / 0.0020) and were deliberately not
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B1. LGT-09's goldens moved within tolerance (FLIP mean 0.0023 / 0.0020) and were deliberately not
   re-blessed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-b.md` B1; record `reviews/done-sweep/LGT-39.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; retro-read in B1; `tests/radiance_cache.rs` at L5950; GPU time and clipmap CPU cost carried to VER-20; LGT-09 done in #952). Every dependency is `done`.
 
 ### LGT-40 Screen probes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-39 | review |
+| P4 | L | LGT-39 | done |
 
 **Goal.** The third piece of the Medium tier's real-time GI (module spec, "Global illumination"
 items 1, 2 and 5): **screen probes**. Each frame, probes are placed on the view's depth buffer,
@@ -1470,7 +1472,7 @@ uses no atomics. Nothing in an existing pass or pipeline changes; with no GI ins
 frame's graph is the one before. No setting is read that the file does not declare live.
 Memory at 1440p within the spec's 160 MB.
 
-**Built (review).** As above: `euc_lighting::screen_probes` (settings, layout, `ScreenView`,
+**Built.** As above: `euc_lighting::screen_probes` (settings, layout, `ScreenView`,
 `CpuScreenProbes`, SH helpers) and `ScreenProbesGpu` with the passes
 `lighting.screen_probes.hzb`, `.place`, `.trace`, `.filter` and `.gather`, the output
 `lighting.screen_probes.diffuse` (irradiance, validity) imported into the caches' view and the SH
@@ -1480,7 +1482,7 @@ pipelines: five new compute pipelines, run only under `r.gi.method` `sdf` or `hw
 registered GI instances. No existing shader, pipeline, binding or material hash changes; no PSO
 re-cook; with no GI instances (every game today) the frame's graph is the one before.** No new
 crate, dependency or layer edge.
-Provisional on: LGT-39 and LGT-09 (review; this builds on their code as merged on `main`), and
+Provisional on: LGT-39 and LGT-09 (done; this builds on their code as merged on `main`), and
 carries forward their Person checks on the reference GPU.
 Choices made here (the owner delegated design decisions; no Open section is marked Decided):
 - **Fixed probe slots, no atomics.** Uniform probes first, then four adaptive slots a tile (one a
@@ -1553,18 +1555,19 @@ Still open:
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- The five passes on the reference GPU at 1440p (`measure_screen_probes`, scaled) against the
+- Carried to VER-20 (batch49-ruling-b.md B1). The five passes on the reference GPU at 1440p (`measure_screen_probes`, scaled) against the
   spec's "Screen probes + integrate" 1.5 ms (hard limit 2.2 ms).
-- Whether the gather's bent-normal visibility replaces GTAO on SDF GI's indirect light in the
+- Approved (delegated renderer, Decision Maker, 2026-12-08), batch49-ruling-b.md B1. Whether the gather's bent-normal visibility replaces GTAO on SDF GI's indirect light in the
   resolve (LGT-41), as chosen here.
-- LGT-39's and LGT-09's Person checks, carried forward.
+- Already carried by their own rulings (VER-20, and VER-23's LGT-09 line). LGT-39's and LGT-09's Person checks, carried forward.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B1: MARK WITH CARRY (VER-20); record `reviews/done-sweep/LGT-40.md`, built in #874 (`22e7c81b`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). The five passes on the reference GPU are carried to VER-20. Every dependency is `done`.
 
 ### LGT-41 SDF GI in the resolve, the baked fallback and tier selection
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-40 | review |
+| P4 | M | LGT-40 | done |
 
 **Goal.** Make SDF GI the Medium (and, until LGT-10, High and Ultra) tier's diffuse indirect
 light. Under `r.gi.method` `sdf` or `hwrt`, the view the GI caches follow reads LGT-40's
@@ -1703,7 +1706,7 @@ per-triangle colours) needs the material system's graph compiled to a card-captu
 new material shader variant, so it changes material hashes and re-cooks PSOs; it is its own WP,
 LGT-43, so this one changes none.
 
-**Built (review).** As above: `GiMethod::Sdf` (from `sdf` and `hwrt`, the Medium, High and Ultra
+**Built.** As above: `GiMethod::Sdf` (from `sdf` and `hwrt`, the Medium, High and Ultra
 preset), `euc_lighting::sdf_gi` (the blend's twin, the reach, `GiMemory`), the resolve reading
 `lighting.screen_probes.diffuse` in the SDF GI view, the camera-cut reset, the debug pass
 `lighting.screen_probes.debug` with `LightingDebug::SurfaceCache` and `RadianceProbes`,
@@ -1714,7 +1717,7 @@ preset), `euc_lighting::sdf_gi` (the blend's twin, the reach, `GiMemory`), the r
 in `COMMON_WGSL`), and one new compute pipeline. No material's source, hash or PSO changes; no
 PSO re-cook. With no GI instances (every game today) the graph and the image are the ones before,
 bit for bit (`no_gi_instances_runs_as_screen`).** No new crate, dependency or layer edge.
-Provisional on: LGT-40, LGT-39 and LGT-09 (review; this builds on their code as merged on
+Provisional on: LGT-40, LGT-39 and LGT-09 (done; this builds on their code as merged on
 `main`), and carries forward their Person checks on the reference GPU.
 Choices made here (the owner delegated design decisions; no Open section is marked Decided):
 - **`Sdf` is its own method; other views run as `screen`.** The screen probes run in the one view
@@ -1771,19 +1774,21 @@ Still open:
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- The budgets on the reference GPU at 1440p: "Screen probes + integrate" (1.5 ms, hard 2.2 ms) and
+- Carried to VER-20 (batch50-ruling.md B1). The budgets on the reference GPU at 1440p: "Screen probes + integrate" (1.5 ms, hard 2.2 ms) and
   "Total lighting GPU, competitive tier" (2.0 ms, hard 2.5 ms) with SDF GI on.
-- Whether GTAO stays off SDF GI's diffuse light by default (`r.gi.screen_probe_gtao`), comparing
+- Approved (delegated renderer, Decision Maker, 2026-12-08), batch50-ruling.md B1; the corner comparison goes with the VER-20 line. Whether GTAO stays off SDF GI's diffuse light by default (`r.gi.screen_probe_gtao`), comparing
   corners both ways.
-- The fade over the last fifth of the reach (`SDF_GI_FADE`) and SSGI, not baked light, in views
+- Approved (delegated renderer, Decision Maker, 2026-12-08), batch50-ruling.md B1. The fade over the last fifth of the reach (`SDF_GI_FADE`) and SSGI, not baked light, in views
   without screen probes.
-- LGT-40's, LGT-39's and LGT-09's Person checks, carried forward.
+- Already carried by their own rulings (VER-20, and VER-23's LGT-09 line). LGT-40's, LGT-39's and LGT-09's Person checks, carried forward.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch50-ruling.md` B1: MARK WITH CARRY (VER-20); record `reviews/done-sweep/LGT-41.md`, built in #879 (`2c2d4ce2`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `tests/sdf_gi.rs` from L6041). Every dependency is `done`. The 1440p GPU budgets are carried to VER-20.
 
 ### LGT-42 SDF GI gates: goldens, response and leaking
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-41 | review |
+| P4 | M | LGT-41 | done |
 
 **Goal.** The step-9 gate over the integrated SDF GI (module spec, "Task slicing" step 9):
 goldens of the lit image at Medium and High against the path-traced reference (LGT-03),
@@ -1871,11 +1876,11 @@ bounds follow POST-03's rule with the measured values beside them; every fix kee
 the WGSL doing the same arithmetic (the GPU-against-twin tests pass); no material hash changes;
 the radiance cache stays within its 64 MB budget.
 
-**Built (review).** As above. **Shaders and pipelines: lighting's own only (`RESOLVE_WGSL`, the
+**Built.** As above. **Shaders and pipelines: lighting's own only (`RESOLVE_WGSL`, the
 screen probes' trace and gather, the surface cache's trace include, the radiance cache's update).
 No material's source, hash or PSO changes; no PSO re-cook.** No new crate, dependency, layer edge
 or setting.
-Provisional on: LGT-41, LGT-40, LGT-39 and LGT-09 (review; this builds on and fixes their code as
+Provisional on: LGT-41, LGT-40, LGT-39 and LGT-09 (done; this builds on and fixes their code as
 merged on `main`), and carries forward their Person checks.
 Measured on lavapipe (llvmpipe, LLVM 20.1):
 - Goldens: FLIP against the reference Medium 0.1637, High 0.1504 (screen-space GI 0.7506); mean
@@ -1944,17 +1949,15 @@ Still open:
 - The white furnace is 2.1% (Medium) and 2.9% (High) under its expected radiance, against the
   spec's 2% energy row, which is not a test yet. LGT-44.
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
-- Person check: the golden bounds (0.213 Medium, 0.196 High) over the spec's ceilings, and the
-  response gate at the hard limit with the target unmet, until LGT-44.
-- Person check: the screen-space GI's FLIP (0.75) in this interior, by which the gate holds SDF GI
-  to half: SSGI with a sky fallback lights a closed room with the sky.
-- Person check: LGT-41's, LGT-40's, LGT-39's and LGT-09's Person checks, carried forward.
+- Person checks (delegated, Decision Maker, 2026-12-08, qa-lead): met; the bounds and the response gate approved as interim, with the spec's values held by LGT-44; SSGI's 0.75 accepted; the carried checks settled at those WPs' markings (batch51-ruling B2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch51-ruling.md` B2: MARK; record `reviews/done-sweep/LGT-42.md`, built in #885 (`a092d3e4`), merged tree = #885's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### LGT-43 Card capture through the material graph on the GPU
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-41 | review |
+| P4 | M | LGT-41 | done |
 
 **Goal.** The surface cache's cards (LGT-09) hold each texel's albedo, emissive, normal and depth,
 captured on the CPU from per-triangle colours a game passes (`capture_cards`). A textured,
@@ -2119,7 +2122,7 @@ keeps its CPU capture. No per-frame GPU allocation beyond the scratch grown to t
 **Spec.** "Global illumination" item 3; LGT-09's Built paragraph ("Still open"); split from
 LGT-41.
 
-**Built (review).** As above. **A new material shader variant, `ShaderVariant::CardCapture`:
+**Built.** As above. **A new material shader variant, `ShaderVariant::CardCapture`:
 its modules and pipelines (`materials.<m>.card`) are new, so a project that turns SDF GI on with
 GI meshes that name their materials, and cooks PSOs with `PsoCook::set_card_capture(true)`, must
 re-cook its PSO payload to prewarm them.** No existing material module's text or hash changes
@@ -2196,12 +2199,15 @@ Still open:
 - Person check: the textured gate's bounds (within 5% of the twin, three times closer than the
   per-triangle capture) as the gate for this WP.
 - Person check: LGT-44's, LGT-42's, LGT-41's and LGT-09's Person checks, carried forward.
+- Person checks (delegated, Decision Maker, 2026-12-08, qa-lead): met; the PSO re-cook is a project's step when it turns SDF GI on (the default cook and every existing record unchanged); the textured gate's bounds approved; the capture's GPU time carried to VER-20; the cook's filling of `GiMeshDesc::gpu` filed as LGT-50; the carried checks settled at those WPs' markings (batch53-ruling B1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch53-ruling.md` B1: MARK WITH CARRY (VER-20, the capture's GPU time) and FILING (LGT-50); record `reviews/done-sweep/LGT-43.md`, built in #897 (`4fa3e937`), merged tree = #897's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### LGT-44 SDF GI to the spec's goldens, response and stability
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-42 | review |
+| P4 | M | LGT-42 | done |
 
 **Goal.** Bring the integrated SDF GI to the module spec's rows where LGT-42's gates measure it
 short, by finding where the window room's light is lost and fixing the GI, never the threshold:
@@ -2279,7 +2285,7 @@ the WGSL do the same arithmetic (the GPU-against-twin tests pass); no material h
 bounds follow the spec's numbers where reached and POST-03's rule where not, with the measured
 values beside them; GPU memory and pass time unchanged or reported.
 
-**Built (review).** As above. **Shaders and pipelines: lighting's own only (`RESOLVE_WGSL`'s
+**Built.** As above. **Shaders and pipelines: lighting's own only (`RESOLVE_WGSL`'s
 specular without captures, the screen probes' trace, filter and gather, the surface cache's light
 pass and its trace include's `rc_sample`). No material's source, hash or PSO changes; no PSO
 re-cook.** No new crate, dependency, layer edge or setting; GPU memory unchanged (no buffer or
@@ -2365,12 +2371,15 @@ Still open:
   ray origin).
 - Person check: LGT-42's, LGT-41's, LGT-40's, LGT-39's and LGT-09's Person checks, carried
   forward.
+- Person checks (delegated, Decision Maker, 2026-12-08, qa-lead): met; the bounds (High's golden 0.105, the lamp 6 frames, the temporal gate at measured × 1.3) approved as interim, with the spec's values held by LGT-46 and LGT-47 through LGT-45; the temporal row read as batch52-ruling Q3 sets it (σ²/μ² a pixel, lighting's output before TAA); the four reblessed goldens approved; the carried checks settled at those WPs' markings (batch52-ruling B2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch52-ruling.md` B2: MARK; record `reviews/done-sweep/LGT-44.md`, built in #894 (`051e8f04`), merged tree = #894's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### LGT-45 SDF GI's High golden, light-switch response and temporal stability
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-44 | review |
+| P4 | M | LGT-44 | done |
 
 **Goal.** Bring the rows LGT-44 left short to the module spec's numbers, by finding what holds
 each one back and fixing the GI, never the threshold: High's golden at FLIP 0.05 against the
@@ -2426,7 +2435,7 @@ the WGSL do the same arithmetic; no material hash changes; the bounds follow the
 where reached and POST-03's rule where not, with the measured values beside them; GPU memory and
 pass time unchanged or reported; the rows out of reach have their measurements and a follow-up.
 
-**Built (review).** Measurements and two designs; **no engine change is shipped**: each change
+**Built.** Measurements and two designs; **no engine change is shipped**: each change
 that moved a row also broke a gate LGT-44 set, so this WP ends in its own "out of reach" branch
 (the gates kept, the measurements below, follow-ups LGT-46 and LGT-47). The only code change is
 the stability gate's report, which now gives the share of pixels whose relative variance is
@@ -2502,6 +2511,9 @@ Still open:
   whose own noise scores 0.024 against itself blurred) or a less noisy one.
 - Person check: LGT-44's, LGT-43's, LGT-42's, LGT-41's, LGT-40's, LGT-39's and LGT-09's Person
   checks, carried forward.
+- Person checks (delegated, Decision Maker, 2026-12-08, qa-lead): met; the bounds are LGT-44's, approved as interim, with the spec's values held by LGT-46 and LGT-47; the temporal row read as batch52-ruling Q3 sets it; the reference's own noise is LGT-47's (a less noisy reference, the 0.05 unchanged); the carried checks settled at those WPs' markings (batch53-ruling B2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch53-ruling.md` B2: MARK, with LGT-43 (B1); record `reviews/done-sweep/LGT-45.md`, built in #904 (`84c45da7`), merged tree = #904's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### LGT-46 Screen probes' history held by a change test
 
@@ -2524,7 +2536,7 @@ least half). LGT-45's commits 8fbce59 and f43a71f hold the GPU and twin code and
 numbers.
 
 **Spec.** "Testing and acceptance criteria" (Temporal, Response, Energy, Leaking); "Performance
-budgets" ("GI lag"); LGT-45's Built paragraph.
+budgets" ("GI lag"); LGT-45's Built paragraph. The temporal row is read as `reviews/done-sweep/batch52-ruling.md` Q3 sets it.
 
 ### LGT-47 SDF GI's crease light for the High golden
 
@@ -2539,6 +2551,8 @@ and an energy-neutral short-range occlusion (the occluded share of the probes' l
 the occluders' last-frame light) to 0.0696; both raised the sealed room's brightest block from
 1.16% to 1.43% (gated at 1.3%), so the leak at the wall top (LGT-46) comes first. The rest is the
 probes' noise (LGT-46) and the reference's own noise (0.024 against itself blurred).
+
+Before judging 0.05, re-trace the window room's reference with more samples until its FLIP against itself blurred 3 × 3 is at most 0.01, update `sdf_gi_reference.hash`, and rebless `sdf_gi_reference.png` with the qa-lead's approval; the 0.05 does not change. If the re-trace's cost is out of reach for a test, say so with the figures for a person to rule (`reviews/done-sweep/batch53-ruling.md` Q2).
 
 **Spec.** "Testing and acceptance criteria" (Golden, Leaking); LGT-45's Built paragraph.
 
@@ -4052,7 +4066,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-33, LGT-31 | review |
+| P4 | M | LGT-33, LGT-31 | done |
 
 **Scope (outline, as filed).** LGT-32's GPU encoder writes mode 11 only, held bit for bit to the texture
 cook's `bc6h_encode_block_mode11`; since LGT-33 the cook also writes the ten two-region modes,
@@ -4159,7 +4173,7 @@ only; the cost on lavapipe and the default; the GPU time on a reference GPU (a P
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
 fallback").
 
-**Built (review).** As above, with these results and choices:
+**Built.** As above, with these results and choices:
 - **The cook's search, on the GPU.** `CAPTURE_ENCODE_WGSL` runs `bc6h_encode_block`'s
   two-region search after LGT-32's mode 11 search, step for step: each of the 32 partitions
   scored by a line through each region, from the region's sums in the CPU's order of additions
@@ -4229,12 +4243,14 @@ Still open:
 - A cheaper score with the same bytes (APIPE-39's kind: a floor on each partition's estimate
   so most partitions are passed over) would cut the 5× on both CPU and GPU; not attempted here,
   as the floors must bound the f32 estimate as computed, on every GPU.
-- Person check: the PSO change above (one changed and one new compute pipeline).
-- Person check: measure `measure_capture_encode_two_region` (or `bench_capture_encode` at each
+- Person check (delegated, Decision Maker, 2026-12-08): approved, reviews/done-sweep/batch39-ruling-a.md Q4. Person check: the PSO change above (one changed and one new compute pipeline).
+- (Delegated, Decision Maker, 2026-12-08: the default decided, reviews/done-sweep/batch39-ruling-a.md P4; carried to VER-20, batch39-ruling-a.md P2.) Person check: measure `measure_capture_encode_two_region` (or `bench_capture_encode` at each
   tier) on the reference GPU and confirm the default (on at High and Ultra only).
-- Person check: bit-exactness and the tolerance were measured on lavapipe only; a run of
+- (Carried to VER-23, batch39-ruling-a.md P1.) Person check: bit-exactness and the tolerance were measured on lavapipe only; a run of
   `runtime_captures.rs` on real GPU hardware.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 4; record `reviews/done-sweep/LGT-34.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-20 and VER-23: see its Person-check lines.
 
 ### LGT-25 BC6H reflection captures
 
@@ -4665,7 +4681,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-25, LGT-22 | review |
+| P4 | M | LGT-25, LGT-22 | done |
 
 **Scope (outline, as filed).** A level's captures are authored as cell content: the world cook
 bakes each with `euc.lighting.capture_bake` over LGT-22's bake scene of its cell (and the
@@ -4865,7 +4881,7 @@ material hash changes.
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
 fallback").
 
-**Built (review).** As above. `euc_lighting`: new `src/streamed_captures.rs` (`MRCI` v1,
+**Built.** As above. `euc_lighting`: new `src/streamed_captures.rs` (`MRCI` v1,
 `StreamedCaptures::check_part`, `split_capture`, `assemble_capture`); `src/captures.rs`
 (`ReflectionCapture::without_terms`, `same_mips`, `PlacedCapture::terms_generation`);
 `src/feature.rs` (`set_reflection_capture_terms`; the relit map keeps the terms generation a slot
@@ -4880,7 +4896,7 @@ writes `.mrci` and `.mrcp`). `euc_world_render`: new `src/streamed_captures.rs`
 `tests/relit_captures.rs`; 5 in `euc_world_render/tests/streamed_captures.rs` (four need no
 device; `only_the_pairs_terms_are_read` renders on lavapipe) and a unit test.
 
-Provisional on: LGT-37 (`review`), whose deferred payload kinds, `baked_cell_payloads` and
+Provisional on: LGT-37 (`done`), whose deferred payload kinds, `baked_cell_payloads` and
 streaming pattern this follows; through LGT-22's scenes and steps, LGT-31's terms and LGT-36's
 pair rule (all `done`). LGT-25 is `done`.
 
@@ -4935,14 +4951,12 @@ Still open:
 - A prefetch of captures just outside the nearest (to hide the read on a swap) is not built; the
   read budget goes nearest first.
 - Data layers carry no captures (LGT-22 bakes base content only).
-- Person check: the change to how LGT-22 bakes captures (a scene a capture, origin at the
-  capture; every existing capture bake rebakes once), and its effect on capture quality where a
-  box's margin cuts off content the cell's scene held.
-- Person check: the new payload kinds `reflection_captures` (`MRCI` v1) and deferred
-  `reflection_capture` (parts as `MRCP`), and `LightingHandle::set_reflection_capture_terms`.
-- Person check: the defaults of `r.gi.capture_stream_reads` (8) and
-  `r.gi.capture_stream_hysteresis_m` (2 m).
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- Decided (delegated, Decision Maker, 2026-12-08), batch44-ruling-b.md B10.
+- Decided (delegated, Decision Maker, 2026-12-08), batch44-ruling-b.md B10.
+- Decided (delegated, Decision Maker, 2026-12-08), batch44-ruling-b.md B10.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B10; record `reviews/done-sweep/LGT-27.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; streamed-capture tests at L5754, L6281, L16291, L16348; LGT-37 done in #952). Every dependency is `done`. Carried to VER-23 (batch44-ruling-b.md B10): capture quality where a box margin cuts off content.
 
 ### LGT-28 Roughness correction for captures read at the box wall
 
@@ -6327,7 +6341,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-22, LGT-36 | review |
+| P4 | M | LGT-22, LGT-36 | done |
 
 **Goal.** A game whose world is baked by LGT-22 streams its baked lighting with its cells: as a
 cell activates, its probe volumes and lightmap atlases come up with it, its lightmapped static
@@ -6594,7 +6608,7 @@ bytes change; the new peer edge; a flat volume and a one-key set are bit for bit
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", "Data
 formats and schemas").
 
-**Built (review).** As above. `euc_lighting`: new `src/baked_cells.rs` (`MBLC`, `MBLK`) and
+**Built.** As above. `euc_lighting`: new `src/baked_cells.rs` (`MBLC`, `MBLK`) and
 `src/probe_pages.rs` (the table, `PagedProbes`, the run-time `ProbePages`: allocator, per-page
 keys and blends); `src/feature.rs` (`set_probe_cell`, `set_probe_cell_key`, `remove_probe_cell`,
 `probe_cell_keys`, `probe_cell_volume`, `probe_page_stats`, `add_streamed_lightmap`,
@@ -6681,20 +6695,21 @@ Still open:
 - No budget row: the cost is in the resolve's existing time and the key reads.
 - The CPU copy of a key could be dropped once its page is written (LGT-36's note); kept, so a
   pair that comes back needs no read.
-- Person check: **PSO changes (listed loudly)**. The shader text of every pipeline that
+- Person check (delegated, Decision Maker, 2026-12-08): approved, reviews/done-sweep/batch39-ruling-a.md Q4. Person check: **PSO changes (listed loudly)**. The shader text of every pipeline that
   includes lighting's `probe_sh`/`probe_shadow` (the resolve, SSGI, the lighting volume, run-time
   capture faces) or the renderer's `FORWARD_LIGHT_WGSL` (translucent surfaces, fog, VFX,
   characters' translucent pass and forward material modules) changes, and
   `lighting.probe_blend`'s shader reads an offset word; **no pipeline layout or binding
   changes**. **Material hashes: Translucent and Particle material modules include `FORWARD_LIGHT_WGSL`, so their hashes change and their cooked PSO payloads must be cooked again; opaque Surface and Decal modules do not change (`other_modules_hash_as_before` passes).**
-- Person check: the new peer edge `("euc_world_render", "euc_lighting")` in `engine/layers.ron`
+- architect approval (delegated, Decision Maker, 2026-12-08) of the `layers.ron` peer edge `("euc_world_render", "euc_lighting")`: given, reviews/done-sweep/batch39-ruling-a.md Q2b. Person check: the new peer edge `("euc_world_render", "euc_lighting")` in `engine/layers.ron`
   (protected), named in the lighting spec's Integration points.
-- Person check: the new payload kinds `baked_lighting` (`MBLC`) and `baked_lighting_key`
+- Person check (delegated, Decision Maker, 2026-12-08): approved, reviews/done-sweep/batch39-ruling-a.md Q3. Person check: the new payload kinds `baked_lighting` (`MBLC`) and `baked_lighting_key`
   (`MBLK`) and their layouts; `WorldPartition::defer_payload_kind` in world partition's API.
-- Person check: the defaults of `r.gi.probe_page_seams` (on) and `r.gi.stream_key_reads` (8).
-- Person check: the costs were measured on lavapipe only.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- Person check (delegated, Decision Maker, 2026-12-08): decided, reviews/done-sweep/batch39-ruling-a.md P5. Person check: the defaults of `r.gi.probe_page_seams` (on) and `r.gi.stream_key_reads` (8).
+- (Carried to VER-20, batch39-ruling-a.md P2, and VER-23, batch39-ruling-a.md P1.) Person check: the costs were measured on lavapipe only.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 5; record `reviews/done-sweep/LGT-37.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-20 and VER-23: see its Person-check lines.
 
 ### LGT-23 Baked shadows for every receiver
 
@@ -7136,7 +7151,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-08, LGT-29 | review |
+| P4 | M | LGT-08, LGT-29 | done |
 
 **Goal.** Every static mesh the asset cook makes carries its distance field (LGT-08) and its
 surface cards (LGT-29), as sub-assets beside it in the same package, so LGT-09's tracer finds a
@@ -7319,7 +7334,7 @@ unchanged; a cooker without a processor cooks the same keys and bytes as before.
 mips of the field are not built: LGT-08's empty bricks carry a distance bound a tracer steps
 over, and LGT-09 decides whether it needs more.
 
-**Built (review).** As above: `euc_asset_pipeline::mesh_processor` (`MeshProcessor`,
+**Built.** As above: `euc_asset_pipeline::mesh_processor` (`MeshProcessor`,
 `MeshProcessorCtx` with the runner, a `fresh` flag for the double cook and `warn`,
 `MeshProcessorInput`, `MeshProcessorOutput`) and `Cooker::add_mesh_processor`; the asset types
 `euc_lighting::mesh_sdf::MESH_SDF_TYPE` (`euc.mesh_sdf`) and `mesh_cards::MESH_CARDS_TYPE`
@@ -7394,7 +7409,8 @@ Still open:
   Levers, each a later WP with a new step version: a smaller floor for small meshes (fewer
   bricks a field; the floor of 8 cells costs a 12-triangle prop 14 KB), skipping fields for
   meshes under a size (lit from the global field only), bricks at the field's own resolution
-  rather than a fixed 8³, or compressing the brick payload in the package.
+  rather than a fixed 8³, or compressing the brick payload in the package. Filed as LGT-49
+  (batch39-ruling-a.md F1).
 - Wiring: no engine binary registers the processor yet; the studio (its own repository) and any
   tool that cooks for SDF GI call `Cooker::add_mesh_processor(Box::new(MeshGiProcessor::load(
   project)?))`, as source generators are registered today. `eucalyptus-cook` lives in the
@@ -7402,24 +7418,25 @@ Still open:
 - Per-mesh opt-out inside a scene, and `gi_mesh` on FBX and OBJ scenes through the same importer
   settings (they work, untested here); blend-shape meshes are skipped by the processor, but the
   glTF importer reads no blend shapes, so only FBX meshes reach that path today.
-- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- The size target: whether the spec's "≤ 2% of mesh cooked size on average" stands, is read
+- Person check (delegated, Decision Maker, 2026-12-08): decided, the 2% target stands, read over bytes; the 10% hard limit stands; the gap is LGT-49, reviews/done-sweep/batch39-ruling-a.md P3. Was: The size target: whether the spec's "≤ 2% of mesh cooked size on average" stands, is read
   over bytes (4.9% here) or per mesh (804% mean here), or is restated per surface area (LGT-08's
   person check, carried); and whether the row's hard limit of 10% is right.
-- `verify/baselines/reference/euc_lighting.json` gains the row's baseline
-  (`budgets-sync --write`); `verify/baselines` is a path qa-lead approves.
-- On by default: whether every static mesh should get a field and cards unless a scene opts out
+- qa-lead approval (delegated, Decision Maker, 2026-12-08) of the `bench_mesh_gi_size` row in `verify/baselines/reference/euc_lighting.json` (`673df24e`, #755): given, reviews/done-sweep/batch39-ruling-a.md Q2a. Its sample is carried to VER-20 (batch39-ruling-a.md P2).
+- Person check (delegated, Decision Maker, 2026-12-08): decided, on by default, reviews/done-sweep/batch39-ruling-a.md P3. Was: On by default: whether every static mesh should get a field and cards unless a scene opts out
   (chosen here), or only when a project turns it on.
-- Carried from LGT-08 and LGT-29: run `the_field_bytes_are_pinned` and
+- (Carried to VER-23, batch39-ruling-a.md P1.) Carried from LGT-08 and LGT-29: run `the_field_bytes_are_pinned` and
   `the_card_bytes_are_pinned` on another platform.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 3; record `reviews/done-sweep/LGT-30.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since) and `ci-logs/sweep2/extra-b39.log` L88 to L90 for `cook_tests`. Every dependency is `done`. Carried to VER-20 and VER-23: see its Person-check lines.
 
 ### LGT-38 The lightmap mesh step through the cook runner
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | LGT-21 | review |
+| P4m | XS | LGT-21 | done |
 
 **Goal.** Filed by the LGT-21 done ruling (`reviews/done-sweep/batch28-ruling.md` Q3; `reviews/done-sweep/retro-LGT-21.md` S1). The
 Tests line named `the_lightmap_mesh_step_is_cached_and_strict`, which was never written, and no
@@ -7430,9 +7447,69 @@ refactor cannot leave it with a stale key.
 `LightmapBaker::mesh` twice and the second call is a cache hit with equal bytes; change the mesh or
 the UVs and it misses; with verification on, the step is re-run and agrees.
 
-**Built (review).** `the_lightmap_mesh_step_is_cached_and_strict` (`euc_lighting_bake/tests/lightmaps.rs`) runs `LightmapBaker::mesh` through a `StepRunner` on a folded two-quad card: the first call misses and its bytes are `lightmap_cooked_mesh`'s, with the layout's UVs in the second UV set and the triangle count kept; the second hits with the same key and bytes; the same triangles with one corner moved, and a finer layout of the same mesh, each miss with another key; UVs laid out for another mesh are refused, not cooked; and on a runner with verification at 100% a hit is cooked again and agrees (`verified: Some(true)`, same bytes). No code changed.
+**Built.** `the_lightmap_mesh_step_is_cached_and_strict` (`euc_lighting_bake/tests/lightmaps.rs`) runs `LightmapBaker::mesh` through a `StepRunner` on a folded two-quad card: the first call misses and its bytes are `lightmap_cooked_mesh`'s, with the layout's UVs in the second UV set and the triangle count kept; the second hits with the same key and bytes; the same triangles with one corner moved, and a finer layout of the same mesh, each miss with another key; UVs laid out for another mesh are refused, not cooked; and on a runner with verification at 100% a hit is cooked again and agrees (`verified: Some(true)`, same bytes). No code changed.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback"), LGT-21.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-a.md` LGT-38; record `reviews/done-sweep/LGT-38.md`. #915's review B1 cleared (fix on main; full ci at 356e91b5).
+
+### LGT-49 Mesh fields and cards within the size target
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | LGT-30 | todo |
+
+**Goal.** Filed by the LGT-30 done ruling (`reviews/done-sweep/batch39-ruling-a.md` F1, P3).
+`bench_mesh_gi_size` measures 4.9% of cooked mesh bytes against the spec's 2% on LGT-30's corpus.
+Small and large-but-simple meshes dominate: LGT-08's 8-cell floor gives a 12-triangle crate a
+14 KB field, and the building hits the 64-cell cap. LGT-30 turns the cook on by default for every
+static mesh, so a game with many props pays it in every package.
+
+**Scope.** Pick, measure and land one or more of the levers LGT-30 lists, each with a new step
+version: a smaller floor for small meshes; skipping fields under a size or a triangle count, lit
+from the global field only; bricks at the field's own resolution rather than a fixed 8³;
+compressing the brick payload in the package. The aim is the corpus at or under the 2% target,
+by bytes, at the project defaults, with LGT-09's tracing quality unchanged on the existing tests.
+
+**Tests.** `bench_mesh_gi_size` records at or under 2%; its baseline sample is written with
+`budgets-sync --write` in a commit of its own (qa-lead). LGT-08's and LGT-29's pinned bytes are
+re-pinned only under the new step version. A cook of unchanged meshes is all cache hits after
+the version change.
+
+**Review.** The new baseline sample is a `verify/baselines` change (qa-lead).
+
+Still open:
+- If no lever reaches 2% without losing tracing quality, the WP reports the measured floor, and
+  a person restates the target in the module spec.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Data formats and schemas,
+Performance budgets), LGT-30.
+
+### LGT-50 Cooked GI meshes name their renderer mesh and materials
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | LGT-43, LGT-30 | todo |
+
+**Goal.** Filed by LGT-43 (`reviews/done-sweep/batch53-ruling.md` B1). The surface cache
+captures a card through its materials' graphs only when `GiMeshDesc::gpu` names the renderer
+mesh and the material of each index range. Games fill it with the mesh they upload; a GI mesh
+from the cook (LGT-30's `MeshGiProcessor`) has none, so cooked content bounces its CPU
+capture's flat colours.
+
+**Scope.** Where a cooked GI mesh is loaded beside its renderer mesh, fill `gpu` from the
+mesh's sections and their material instances, so cooked content is captured on the GPU with
+no game code; a mesh with no material keeps its CPU capture. If the cooked payload must
+change, its version moves and any golden it changes is reblessed with a person's approval.
+No new crate or layer edge.
+
+**Done when.** A GI mesh loaded from cooked assets with a textured material has its cards
+captured on the GPU (a lavapipe test in the manner of `a_textured_wall_bounces_its_own_colours`,
+built from cooked assets); `cargo run -p xtask -- check-plan` and `cargo run -p xtask -- ci`
+pass.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Global illumination"
+item 3); LGT-43's Built paragraph ("Still open").
 
 ## Module rules for implementers
 

@@ -1969,7 +1969,7 @@ review.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-22, TRAN-04 | review |
+| P4 | S | MCP-22, TRAN-04 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MCP-22 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C1). No crate reads a
 session value yet, and none of the `Session` settings is `live`, so `session_open` refuses every
@@ -1992,14 +1992,15 @@ client endpoint is left as it was. It takes only a `SessionValues`, which Play, 
 test or a server's launch arguments make, each checked against the catalogue;
 `TransportConfig::from_settings` still never reads the key, so a saved value, a project, remote
 config or a player cannot reach it. `net.allow_insecure` is now `live: true`, so `session_open`
-accepts it. `TRANSPORT_SETTINGS` holds the transport's settings file for catalogue checks. Tests in
+accepts it. (TRAN-37 took `live` off again until a caller reads it: on main `session_open` refuses the
+key.) `TRANSPORT_SETTINGS` holds the transport's settings file for catalogue checks. Tests in
 `tests/transport.rs`: `a_tools_session_with_allow_insecure_accepts_a_dev_token` (connects with
 `tools`, refused without it, refused when off or absent, a client untouched) and
 `resolved_values_never_reach_allow_insecure`; `settings_cannot_enable_insecure_tokens` still
 passes. Still open:
-- Person check: the security read this WP names (only a `tools` build's session builder can turn
-  it on; no saved value, remote config or player can).
+- Security read on record (`reviews/p4-pr927-postmerge-review.md` L1); networking read made (delegated, 2026-12-08).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-a.md` (MARK); record `reviews/done-sweep/TRAN-29.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, tree dc689693). Every dependency is `done`.
 
 ### TRAN-30 Allocation-counting tests count only the measuring thread
 
@@ -2254,7 +2255,7 @@ the server's game code does not change.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VER-41 | review |
+| P4m | S | VER-41 | done |
 
 **Goal.** Filed by VER-41. `xtask check-det-math` counts one `powf` in `euc_transport/src/sim.rs`
 (the conditioner's Pareto jitter, which seeded soaks replay) as pending in
@@ -2270,15 +2271,17 @@ entry. With strict mode off the delays are unchanged.
 
 **Built.** `euc_math::det` gains `pow_f64` (beside `exp_f64`) and `soft::pow64`, the `f64` form of the soft `pow` with the same IEEE special cases. The conditioner's Pareto jitter calls `det::pow_f64`, so a seeded soak's link has the same delays on every platform in strict mode, and with strict mode off it is `f64::powf`, the delays unchanged. `det`'s tests check the switch gives the platform bits off and the soft bits on, the special cases against `powf`, and the Pareto range (u in [1e-9, 1), exponent -1/shape) within 1e-12 relative. `pow64_edges_follow_ieee_and_are_pinned` checks 22 edge vectors (subnormal inputs and results, (-1, 2^53 - 1) and (-1, 2^53), negative bases with odd and even powers, near overflow and underflow, the Pareto extreme) for class, sign and value against `f64::powf`, and pins `soft::pow64`'s bits over them, a Pareto sweep and two generic sweeps with an FNV golden (`GOLDEN_POW64`). `engine/ci/det-math/allow.ron` has no `euc_transport` entry; `xtask check-det-math`, `cargo test -p euc_math` and `cargo test -p euc_transport` pass.
 
-Provisional on: VER-41 (review).
+Provisional on: VER-41 (done).
 
-Still open (person checks carried from VER-41): `ci/pre-merge.ron` is protected, and VER-41's `det math check` step is a separate commit for review; no determinism golden moved (every change here is bit-identical with strict mode off, and the strict hashes pass unchanged).
+Person checks carried from VER-41: settled by VER-41's marking (its Done line: the `det math check` step, `clippy.toml` and `allow.ron` signed off, qa-lead, delegated); no determinism golden moved (batch 46 ruling A3).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch46-ruling-a.md` A3: MARK; record `reviews/done-sweep/TRAN-36.md`, built in #928 (`01d3b665`, commit `0eb64e0c`), merged tree = reviewed final head 31e2b4e3 (`ci-logs/p4m/batch4-31e2b4e3-ci.log`, "ci ok", with Miri), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`). Every dependency is `done`.
 
 ### TRAN-37 `net.allow_insecure` is live only once a caller reads it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TRAN-29 | review |
+| P4 | S | TRAN-29 | done |
 
 **Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, L1).
 TRAN-29's `EndpointDesc::apply_session` maps `net.allow_insecure` to `crypto.insecure_dev`, and
@@ -2296,15 +2299,61 @@ a setting the engine reads. `session_open` accepts the value, and it does nothin
 - The setting is not `live` while nothing reads it. If it is live, both tests pass.
 - `cargo test -p euc_transport` and `cargo run -p xtask -- ci` pass.
 
-Still open:
-- Person check: since TRAN-29, `ALLOW_INSECURE_KEY`'s doc no longer lists an agent among those who cannot enable it. An MCP agent running a tools session can now ask for dev tokens. TRAN-04's ruling allowed only a person's explicit opt-in for tools sessions, so a person confirms that agents may opt in before the caller is wired.
+Person check moved to TRAN-38, which wires the caller (batch 46 ruling A5); with the setting not live no session can opt in, so TRAN-04's ruling holds.
 
 **Review.** Owned by security (the dev-token path). Networking code gets a person's review
 (module rule 4).
 
 **Spec.** [transport.md](../../modules/networking/transport.md), TRAN-04, TRAN-29.
 
-**Built (review).** In #936 (1dfb1325). The first option: `transport.settings.ron` no longer marks `net.allow_insecure` `live`, so `session_open` refuses the key, as it refuses every `Session` setting nothing reads. `EndpointDesc::apply_session` and its tests stay; wiring a caller (a tools session's server endpoint) is the step that makes the setting live again, with the two tests this WP names.
+**Built.** In #936 (1dfb1325). The first option: `transport.settings.ron` no longer marks `net.allow_insecure` `live`, so `session_open` refuses the key, as it refuses every `Session` setting nothing reads. `EndpointDesc::apply_session` and its tests stay; wiring a caller (a tools session's server endpoint) is the step that makes the setting live again, with the two tests this WP names.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08, security and module rule 4 review): `reviews/done-sweep/batch46-ruling-a.md` A5: MARK WITH FILING (TRAN-38); record `reviews/done-sweep/TRAN-37.md` (its Built by took the filing commit #931; the building PR is #936), merged tree = #936's head 3b876462, retro-read; on the full ci at 356e91b5, which holds its files unchanged (`ci-logs/sweep2/main-356e91b5-ci.log`). Every dependency is `done`.
+
+### TRAN-38 A tools session's server maps `net.allow_insecure`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TRAN-37 | todo |
+
+**Goal.** Filed by the batch 46 done-sweep ruling (`reviews/done-sweep/batch46-ruling-a.md`, A5).
+TRAN-37 left `net.allow_insecure` not `live` because nothing outside `euc_transport`'s tests calls
+`EndpointDesc::apply_session`. A tools session that needs dev tokens has no way to ask for them
+until a tools session's server endpoint calls it.
+
+**Scope.** Call `apply_session` where a tools session's server builds its endpoint, and mark
+`net.allow_insecure` `live` in `transport.settings.ron` in the same change (the `session()`
+helper in `tests/transport.rs` then asserts and must drop its override).
+
+**Tests.**
+- End to end: `session_open` with `net.allow_insecure = true`, then the server endpoint accepts a dev token.
+- Negative: a non-`tools` server binary ignores the value and refuses dev tokens.
+
+**Done when.** Both tests pass, `cargo test -p euc_transport` and `cargo run -p xtask -- ci` pass.
+
+Still open:
+- Person check (moved from TRAN-37): since TRAN-29, `ALLOW_INSECURE_KEY`'s doc no longer lists an agent among those who cannot enable it. Once this is wired, an MCP agent running a tools session can ask for dev tokens. TRAN-04's ruling allowed only a person's explicit opt-in for tools sessions, so a person confirms that agents may opt in before this WP starts.
+
+**Review.** Owned by security (the dev-token path). Networking code gets a person's review
+(module rule 4).
+
+**Spec.** [transport.md](../../modules/networking/transport.md), TRAN-04, TRAN-29, TRAN-37.
+
+### TRAN-39 Transport's server IO thread guards its signal stack
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | PLAT-20 | todo |
+
+**Goal.** Filed by the PLAT-20 done ruling (`reviews/done-sweep/batch47-ruling-a.md` A1).
+`euc_transport/src/server_io.rs` starts its IO thread without `euc_platform::guard_current_thread`,
+so a stack overflow there ends a dedicated server with no crash report. Start it through
+`euc_platform::spawn_guarded`.
+
+**Done when.** `cargo test -p euc_transport` and `cargo run -p xtask -- ci`. Networking code gets a
+person's review (module rule 4).
+
+**Spec.** [transport.md](../../modules/networking/transport.md); platform.md crash handling.
 
 ## Module rules for implementers
 
