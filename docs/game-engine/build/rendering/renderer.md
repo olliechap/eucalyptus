@@ -542,7 +542,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-04 | review |
+| P4 | L | REND-04 | done |
 
 **Goal.** Virtual textures in a real frame. A `VirtualTextureFeature` runs REND-04's system
 and atlas each frame; a material graph samples a virtual texture with one node, bound through
@@ -680,7 +680,7 @@ check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask
 - Nothing waits on the GPU or on IO; a missing texture shows the placeholder, never garbage.
 - The two `layers.ron` edges are a Person check.
 
-**Built (review).** As the steps above. Provisional on: REND-04 (review). New and changed
+**Built.** As the steps above. Provisional on: REND-04 (done). New and changed
 pipelines, said loudly: **no existing pipeline or module hash changes** (the hash goldens of
 every standard module in both variants pass unchanged, and `VT_WGSL` and `VtTestMaterial`'s
 pipelines are untouched). New: each material graph with a virtual texture parameter gets its
@@ -729,8 +729,10 @@ Still open:
 - A virtual texture material writes feedback through a `read_write` storage buffer in its
   fragment stage, which WebGL2 and WebGPU's compatibility mode do not have: there its pipeline
   fails to build and the default material draws the instance.
-- Person check: the two peer edges in `engine/layers.ron` (a protected file).
-- Person check: the parity and cost figures on hardware other than lavapipe.
+- Person check (delegated, Decision Maker, 2026-12-08, architect): met; the two peer edges (batch49-ruling-a A1).
+- The parity and cost figures on reference hardware: REND-43.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-a.md` A1: MARK; record `reviews/done-sweep/REND-39.md`, built in #867 (`079ef701`), merged tree = #867's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### REND-45 The `vt_residency` debug view and the `vt.*` frame report rows
 
@@ -1337,7 +1339,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-04 | review |
+| P4 | M | REND-04 | done |
 
 **Scope.** Filed by REND-04. `VirtualTexture::prefetch(region, mip, deadline)` for gameplay
 hints (a fast-travel destination, a cutscene's camera path), with requests ranked against
@@ -1483,7 +1485,7 @@ check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask
 - Residency replays for fixed feedback, hints and pressure.
 - With no hints, weights or pressure, behaviour is REND-04's and REND-39's.
 
-**Built (review).** As the steps above. Provisional on: REND-04 (review), REND-39 (review).
+**Built.** As the steps above. Provisional on: REND-04 (done), REND-39 (done).
 Choices made here:
 - **Deadlines in frames.** The sketch's `prefetch(region, mip, deadline: Deadline)` takes an
   `Instant`-based `Deadline`; the system takes a due frame (the handle a deadline in frames from
@@ -1530,9 +1532,11 @@ Still open:
   is placed as feedback's); the read is not re-issued.
 - The atlas's budget follows the texture budget's total, not what other textures leave free,
   so the two can together exceed it while other textures are held; the report shows it.
-- Person check: the starvation rule and the default shares and recovery time.
+- Person check (delegated, Decision Maker, 2026-12-08, renderer): met; the starvation rule, the default shares (25, 50 and 75% back at soft, hard and critical) and the 120-frame recovery (batch49-ruling-b B7).
 - Person check: the resize on hardware other than lavapipe (a 256 MB atlas copied on a
-  pressure change).
+  pressure change): REND-43 (batch49-ruling-b).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B7: MARK, with REND-39; record `reviews/done-sweep/REND-42.md`, built in #869 (`74503c14`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). The hardware resize is REND-43's. Every dependency is `done`.
 
 ### REND-43 The virtual texturing drive gate on reference hardware
 
@@ -1543,7 +1547,7 @@ Still open:
 **Scope.** Filed by REND-04, whose drive test is a CPU twin against a modelled device. Run
 `drive_300` with the real renderer, terrain's virtual texture and real IO on the console-baseline
 reference machine: `vt.page_latency_frames` p95 for near mips, `vt.fallback_frames` and the
-feedback and analysis CPU against the budget rows, and add the gate (a protected file).
+feedback and analysis CPU against the budget rows, and add the gate (a protected file). It also records REND-39's resolve-feedback parity against the feedback pass and the material pass's feedback cost on that machine (batch49-ruling-a A1). It also records, on that machine: REND-40's block-page quality and its encode and transcode costs per format; REND-41's grazing virtual texture at each `r.vt.anisotropy` tier, with the colour pass's time at 1 and 8; and REND-42's atlas resize under a pressure change at the default atlas size (batch49-ruling-b B5 to B7).
 Person check: the run on the reference hardware.
 
 **Spec.** Performance budgets (the three VT rows); task slicing step 12's gate.
@@ -4673,7 +4677,7 @@ counts after the grace.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | REND-46 | review |
+| P4w | S | REND-46 | done |
 
 **Goal.** Filed by the #929 review (`reviews/p4m-pr929-review.md` F2, REND-46). REND-46's
 `forget_view` for the impostors (`euc_geometry` `impostor.rs`) and for lighting
@@ -4683,7 +4687,7 @@ counts after the grace.
 the device's live textures and buffers return to the one-view counts after the grace, and
 emptying either `forget_view` fails its test.
 
-**Built (review).** Two GPU tests, each on lavapipe with two views then one, three times, back
+**Built.** Two GPU tests, each on lavapipe with two views then one, three times, back
 to the one-view counts of live textures and buffers after the grace, with no validation error:
 - `a_view_no_longer_drawn_frees_its_impostor_buffers` (`euc_geometry` `tests/impostor.rs`):
   impostors on the GPU cull path (`with_gpu_cull_min(0)`), so each view gets cull parameters
@@ -4697,6 +4701,8 @@ to the one-view counts of live textures and buffers after the grace, with no val
   both tests pass.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (views), REND-46.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B8: MARK; record `reviews/done-sweep/REND-51.md`, built in #939 (`d34b9a5f`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Reviewed in `reviews/p4-pr939-review.md` (APPROVE). Every dependency is `done`.
 
 ### REND-53 The steady frame without heap allocations: feature executors and the graph's structure
 

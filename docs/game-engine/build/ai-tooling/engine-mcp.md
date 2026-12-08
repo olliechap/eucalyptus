@@ -1647,7 +1647,7 @@ the same steps as before (its folder now has the template's `config/`, as a game
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REFL-18 | review |
+| P4 | S | REFL-18 | done |
 
 **Scope.** A read-only tool or resource (`catalogue.read`) that serves reflection's schema
 export (REFL-18: `TypeRegistry::schema_export().to_json()`, format `euc.reflect.schema_export`
@@ -1664,7 +1664,9 @@ agent-surface owner, who is changing these crates.
 catalogue scale; reflection spec: item 11, item 16, the Agent surface table and REFL-18's Built
 paragraph; scripting spec's agent surface row `script.api`.
 
-**Built (review).** A tool, `schema_read` (namespace `schema`, permission `catalogue.read`), rather than a resource: the `euc://schema/*` URIs wait for the resource work. Decided here: it reads the server's registry, `euc_script_engine_api::engine_registry()`, the engine's script API, the same for every session (a game's items exist only in the game, and a session's world types are served by `ecs_*`); the surface lives in `euc_engine_mcp` as `SchemaSurface`, since the export is reflection's and the registry spans many crates. Arguments: `section` (`functions` by default, `script_types`, `types`), a path `prefix`, `offset` and `limit` (at most 200), or `id`, a type's `$id`. The export is taken once when the server starts. The spec's agent-surface table gains the `schema.read` row; `catalogue.json` and `docs/agents.md` are updated. Test: `schema_read_pages_the_engine_export`.
+**Built.** A tool, `schema_read` (namespace `schema`, permission `catalogue.read`), rather than a resource: the `euc://schema/*` URIs wait for the resource work. Chosen here: it reads the server's registry, `euc_script_engine_api::engine_registry()`, the engine's script API, the same for every session (a game's items exist only in the game, and a session's world types are served by `ecs_*`); the surface lives in `euc_engine_mcp` as `SchemaSurface`, since the export is reflection's and the registry spans many crates. Arguments: `section` (`functions` by default, `script_types`, `types`), a path `prefix`, `offset` and `limit` (at most 200), or `id`, a type's `$id`. The export is taken once when the server starts. The spec's agent-surface table gains the `schema.read` row; `catalogue.json` and `docs/agents.md` are updated. Test: `schema_read_pages_the_engine_export`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B2: MARK WITH FILING (MCP-41); record `reviews/done-sweep/MCP-35.md`, built in #937 (`d4950a0c`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Reviewed in `reviews/p4-pr937-review.md`; its L5 and F3 are filed as MCP-41. Every dependency is `done`.
 
 ### MCP-36 `netsim_reconnect` under the wall budget
 
@@ -1690,18 +1692,20 @@ resumes it to connected; one within the budget behaves as now.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | MCP-36 | review |
+| P4m | XS | MCP-36 | done |
 
 **Goal.** Filed from the PR #915 review (`reviews/p4m-pr915-review.md`, N5). `replay_calls` runs each logged call through the same handlers as a live call, so a logged `session_step`, `netsim_run_until`'s logged step or a `netsim_reconnect` still checks the 30 s wall budget. A slow host could cut a replayed call short where the original ran on, and the replay would then end at another tick. The logged `ticks` and `max_ticks` already bound every replayed call, so in a replay context (`CallContext` "replay") run them with no wall budget.
 
 **Tests.** A replay whose logged step would cross the budget on the host (a budget of 0 in the test) still runs every logged tick and reaches the same hash; a live call keeps its budget.
 
-**Built (review).** A networked stepping call takes its wall budget from its `CallContext`: `replay_calls` runs every logged call in a replay context (`CallContext::replay`, read by `CallContext::is_replay`), and in that context `session_step`, `netsim_run_until` and `netsim_reconnect` run with no wall budget, bounded by their logged `ticks` and `max_ticks` alone; any other call keeps the 30 s budget (`NET_CALL_BUDGET_S`). The replay flag is a private field of `CallContext` that only `CallContext::replay` sets; `CallContext::new`, which every protocol adapter uses with the client's name, leaves it off, so no name or other value a client sends grants a replay's budget (PR #928 review, C2). The context's client is `replay` (`net_session::REPLAY_CLIENT`) only as a label for the audit log, and `mcp.rs::client_name` reserves that name as it reserves `studio`: a client that names itself `replay` (in any case) is `agent`. Nothing else keys behaviour on the name. The live budget is held on the session store (`Sessions::net_call_budget_s`, crate-private), so a test can set it to 0. No tool schema changed. Provisional on: MCP-36 (review). Tests: `net_session::tests::a_replayed_call_runs_without_the_wall_budget` (a log made under the normal budget, with a 120-tick step, a 2,400-tick step and a reconnect over a 200 ms link, replays under a budget of 0 to the same ticks and hashes, while a live `session_step` on that budget stops at 16 ticks with `truncated`); `net_session::tests::a_client_named_replay_keeps_the_wall_budget` (a client initialised through `McpServer`'s `initialize` with the name `replay`, under a budget of 0, has its 120-tick `session_step` stop at 16 ticks with `truncated`); `mcp::tests::a_client_cannot_take_a_reserved_name`.
+**Built.** A networked stepping call takes its wall budget from its `CallContext`: `replay_calls` runs every logged call in a replay context (`CallContext::replay`, read by `CallContext::is_replay`), and in that context `session_step`, `netsim_run_until` and `netsim_reconnect` run with no wall budget, bounded by their logged `ticks` and `max_ticks` alone; any other call keeps the 30 s budget (`NET_CALL_BUDGET_S`). The replay flag is a private field of `CallContext` that only `CallContext::replay` sets; `CallContext::new`, which every protocol adapter uses with the client's name, leaves it off, so no name or other value a client sends grants a replay's budget (PR #928 review, C2). The context's client is `replay` (`net_session::REPLAY_CLIENT`) only as a label for the audit log, and `mcp.rs::client_name` reserves that name as it reserves `studio`: a client that names itself `replay` (in any case) is `agent`. Nothing else keys behaviour on the name. The live budget is held on the session store (`Sessions::net_call_budget_s`, crate-private), so a test can set it to 0. No tool schema changed. Provisional on: MCP-36 (done). Tests: `net_session::tests::a_replayed_call_runs_without_the_wall_budget` (a log made under the normal budget, with a 120-tick step, a 2,400-tick step and a reconnect over a 200 ms link, replays under a budget of 0 to the same ticks and hashes, while a live `session_step` on that budget stops at 16 ticks with `truncated`); `net_session::tests::a_client_named_replay_keeps_the_wall_budget` (a client initialised through `McpServer`'s `initialize` with the name `replay`, under a budget of 0, has its 120-tick `session_step` stop at 16 ticks with `truncated`); `mcp::tests::a_client_cannot_take_a_reserved_name`.
 
 Still open:
-- A replay through `eucalyptus-mcp replay --plugin` runs its networked session in a child, which serves every call under its own context, so a call there still checks the budget. Carrying the replay context to a child needs a field on the child's call line (`euc_verify_scenes::process`); not done here.
+- A replay through `eucalyptus-mcp replay --plugin` runs its networked session in a child, which serves every call under its own context, so a call there still checks the budget. Carrying the replay context to a child needs a field on the child's call line (`euc_verify_scenes::process`); not done here. Filed as MCP-40.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10, MCP-36.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-a.md` A4: MARK WITH FILING (MCP-40); record `reviews/done-sweep/MCP-37.md`, built in #928 (`01d3b665`), merged tree = #928's head (`reviews/p4m-pr928-review.md`, C2 met at 3d6d45be; `ci-logs/p4m/batch4-31e2b4e3-ci.log`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### MCP-38 Output schemas in the catalogue, and examples their tools accept
 
@@ -1758,6 +1762,40 @@ crash report. Start them through `euc_platform::spawn_guarded`.
 **Done when.** `cargo test -p euc_engine_mcp` and `cargo run -p xtask -- ci`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md); platform.md crash handling.
+
+### MCP-40 A plugin replay's child runs logged calls in the replay context
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | MCP-37 | todo |
+
+**Goal.** Filed by the MCP-37 done ruling (`reviews/done-sweep/batch49-ruling-a.md` A4).
+`eucalyptus-mcp replay --plugin` runs its networked session in a child, which serves every call
+under its own context, so a replayed `session_step`, `netsim_run_until` or `netsim_reconnect`
+there still checks the 30 s wall budget and a slow host can end the replay at another tick.
+Carry the replay context to the child with a field on its call line
+(`euc_verify_scenes::process`) that only the replaying parent sets; a child launched any other
+way, and any client, keeps the budget.
+
+**Done when.** A `--plugin` replay with a budget of 0 runs every logged tick to the same hash; a
+live call through the child keeps its budget; `cargo run -p xtask -- ci`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-37.
+
+### MCP-41 The largest `schema_read` page fits the inline result cap
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | MCP-35 | todo |
+
+**Goal.** Filed by the MCP-35 done ruling (`reviews/done-sweep/batch49-ruling-b.md` B2), from
+the PR #937 review (`reviews/p4-pr937-review.md`, L5 and F3). Add a test that the largest
+`schema_read` page at `limit = 200`, in each section (`types` above all), serialises under the
+default `mcp.inline_result_max_bytes`. Otherwise lower `MAX_LIMIT` until it does.
+
+**Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md), MCP-35.
 
 ## Module rules for implementers
 

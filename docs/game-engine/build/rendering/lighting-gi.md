@@ -1289,7 +1289,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-39 | review |
+| P4 | L | LGT-39 | done |
 
 **Goal.** The third piece of the Medium tier's real-time GI (module spec, "Global illumination"
 items 1, 2 and 5): **screen probes**. Each frame, probes are placed on the view's depth buffer,
@@ -1472,7 +1472,7 @@ uses no atomics. Nothing in an existing pass or pipeline changes; with no GI ins
 frame's graph is the one before. No setting is read that the file does not declare live.
 Memory at 1440p within the spec's 160 MB.
 
-**Built (review).** As above: `euc_lighting::screen_probes` (settings, layout, `ScreenView`,
+**Built.** As above: `euc_lighting::screen_probes` (settings, layout, `ScreenView`,
 `CpuScreenProbes`, SH helpers) and `ScreenProbesGpu` with the passes
 `lighting.screen_probes.hzb`, `.place`, `.trace`, `.filter` and `.gather`, the output
 `lighting.screen_probes.diffuse` (irradiance, validity) imported into the caches' view and the SH
@@ -1482,7 +1482,7 @@ pipelines: five new compute pipelines, run only under `r.gi.method` `sdf` or `hw
 registered GI instances. No existing shader, pipeline, binding or material hash changes; no PSO
 re-cook; with no GI instances (every game today) the frame's graph is the one before.** No new
 crate, dependency or layer edge.
-Provisional on: LGT-39 and LGT-09 (review; this builds on their code as merged on `main`), and
+Provisional on: LGT-39 and LGT-09 (done; this builds on their code as merged on `main`), and
 carries forward their Person checks on the reference GPU.
 Choices made here (the owner delegated design decisions; no Open section is marked Decided):
 - **Fixed probe slots, no atomics.** Uniform probes first, then four adaptive slots a tile (one a
@@ -1555,12 +1555,13 @@ Still open:
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- The five passes on the reference GPU at 1440p (`measure_screen_probes`, scaled) against the
+- Carried to VER-20 (batch49-ruling-b.md B1). The five passes on the reference GPU at 1440p (`measure_screen_probes`, scaled) against the
   spec's "Screen probes + integrate" 1.5 ms (hard limit 2.2 ms).
-- Whether the gather's bent-normal visibility replaces GTAO on SDF GI's indirect light in the
+- Approved (delegated renderer, Decision Maker, 2026-12-08), batch49-ruling-b.md B1. Whether the gather's bent-normal visibility replaces GTAO on SDF GI's indirect light in the
   resolve (LGT-41), as chosen here.
-- LGT-39's and LGT-09's Person checks, carried forward.
+- Already carried by their own rulings (VER-20, and VER-23's LGT-09 line). LGT-39's and LGT-09's Person checks, carried forward.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B1: MARK WITH CARRY (VER-20); record `reviews/done-sweep/LGT-40.md`, built in #874 (`22e7c81b`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). The five passes on the reference GPU are carried to VER-20. Every dependency is `done`.
 
 ### LGT-41 SDF GI in the resolve, the baked fallback and tier selection
 

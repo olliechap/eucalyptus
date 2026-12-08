@@ -2767,7 +2767,7 @@ wire, codec, `Hello`, channel or schema change, and no protected area.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | NETC-22 | review |
+| P3b | S | NETC-22 | done |
 
 **Goal.** A rollback restores the predicted bodies that still exist when one of the bodies in the
 slot is gone. Today the restore fails whole (`PhysicsError::SnapshotMismatch`), so every
@@ -2789,7 +2789,9 @@ and the re-simulation matches a run that never held the despawned body.
 **Review.** Filed by NETC-22's ruling (C10, which called it NETC-23; that number went to
 REND-17's follow-up). NETC-21 was named and deliberately not filed; the number is not reused.
 
-**Built (review).** A new physics call, `PhysicsWorld::restore_present(snapshot, present)`, restores the bodies and joints of a body-state snapshot that still exist with the same kind, writing them to a caller-kept `present` snapshot first, and returns how many bodies it left out; a full snapshot restores as `restore` does. Netcode's history restore uses it with a `present` snapshot the client keeps, and counts the left-out bodies in `PredictionStats::bodies_gone`. Tests: `restore_present_leaves_out_a_body_that_is_gone` (physics: `restore` refuses the snapshot whole, `restore_present` puts the body still here back at its state then and returns 1) and `a_rollback_past_a_despawned_body_restores_the_bodies_still_here` (netcode's grenade scene: each time the server's despawn of a predicted grenade arrives, a rollback to the tick before its last prediction counts the gone body and ends with every predicted body's pose and velocity bit for bit where the prediction was; it ran 7 times). Mutations: netcode back on `restore` fails the count; `restore` with the failure counted fails the poses (from 268, newest 278).
+**Built.** A new physics call, `PhysicsWorld::restore_present(snapshot, present)`, restores the bodies and joints of a body-state snapshot that still exist with the same kind, writing them to a caller-kept `present` snapshot first, and returns how many bodies it left out; a full snapshot restores as `restore` does. Netcode's history restore uses it with a `present` snapshot the client keeps, and counts the left-out bodies in `PredictionStats::bodies_gone`. Tests: `restore_present_leaves_out_a_body_that_is_gone` (physics: `restore` refuses the snapshot whole, `restore_present` puts the body still here back at its state then and returns 1) and `a_rollback_past_a_despawned_body_restores_the_bodies_still_here` (netcode's grenade scene: each time the server's despawn of a predicted grenade arrives, a rollback to the tick before its last prediction counts the gone body and ends with every predicted body's pose and velocity bit for bit where the prediction was; it ran 7 times). Mutations: netcode back on `restore` fails the count; `restore` with the failure counted fails the poses (from 268, newest 278).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B3: MARK; record `reviews/done-sweep/NETC-24.md`, built in #559 (`96af1d93`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Reviewed in `reviews/p3b-batch1-pr559-review.md` (P6). Every dependency is `done`.
 
 ### NETC-25 Hit verdicts reach the shooter within RTT + input buffer + 1 tick
 

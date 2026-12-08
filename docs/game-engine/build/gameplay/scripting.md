@@ -41,7 +41,7 @@
   interpreter shares (`compiled::Frame`, `rt`); the host runs it in place of the interpreter
   when the back end asks and the fingerprint matches; `RustGraphs` keeps a game's compiled
   graphs fresh; a 200-graph equivalence corpus gates it.
-- SCRIPT-24 (review): graph sets (`graphs.ron` beside the graphs), each module emitted by the
+- SCRIPT-24 (done): graph sets (`graphs.ron` beside the graphs), each module emitted by the
   cached cook step `euc.script.emit_rust`, `graphs.lock` and the shipping check (`xtask
   check-graphs`, run by shipping builds and `package --game`); `script_emit_rust` behind
   `ScriptSurface::with_emit_tool` (served by SCRIPT-26).
@@ -1699,7 +1699,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-06 | review |
+| P4 | M | SCRIPT-06 | done |
 
 **Scope.** Filed by SCRIPT-06, which emits graphs from a game's own test (`RustGraphs::sync`).
 Move emission into the build: the asset pipeline cooks each graph asset's program and re-emits
@@ -1835,7 +1835,7 @@ asset id, which is a separate input); the lock is written in a fixed order and t
 graph and fingerprint; xtask stays light (the tool builds only when a set is declared); no
 MCP crate changed.
 
-**Built (review).** As above. `RustEmit::binding_key` names, per host item, bindings or a
+**Built.** As above. `RustEmit::binding_key` names, per host item, bindings or a
 direct call with its path, conversions, parameter names, argument order, context passing and
 fallibility. The `euc.script.emit_rust` step (version 1) keys on the fingerprint, the source
 asset id, `EMIT_VERSION` and that key; `RustGraphs::generate_cached` gives the bytes
@@ -1850,8 +1850,7 @@ changed only in the header's source asset id, and `xtask codegen`'s `script-bind
 writes them again (a second run emits none). `script_emit_rust` is built behind
 `ScriptSurface::with_emit_tool`.
 
-Provisional on: SCRIPT-06 (review), and through it SCRIPT-20, SCRIPT-21, SCRIPT-22 and MATH-15
-(review).
+Provisional on: SCRIPT-06 (done), and through it SCRIPT-20, SCRIPT-21, SCRIPT-22 and MATH-15 (done).
 
 Choices:
 - **The declaration is a manifest beside the graphs, with the game's code supplying only its
@@ -1892,10 +1891,10 @@ Still open:
   checked by `check-graphs --manifest-path` until `euc-package` takes a game manifest.
 - A host that refuses to interpret a graph whose code is stale at run time is SCRIPT-25's
   compiled-only shipping path.
-- Person check: the regenerated engine graph modules and the new sources and lock under
-  `engine/crates/gameplay/euc_script_engine_api/` (`graphs/`, `tests/graphs/`): the modules
-  changed only in the source asset id line.
+- Person check (delegated, Decision Maker, 2026-12-08, architect and qa-lead): met; the regenerated engine graph modules change only in the source asset id line, and the new `graphs/*.mgraph`, `graphs.ron` and `graphs.lock` are approved (batch49-ruling-b B9).
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B9: MARK; record `reviews/done-sweep/SCRIPT-24.md`, built in #866 (`f4111ae0`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). The Done-when's `-p euc_script --features tools` run, `check-graphs -p euc_script_engine_api` and `codegen`'s `script-bindgen` step: `ci-logs/sweep2/extra-b49.log` L2 to L156 and L169 to L186 (exit 0); the other three packages' tests are in the base ci. Every dependency is `done`.
 
 ### SCRIPT-26 Serve `script_emit_rust` from the engine server
 
@@ -1920,7 +1919,7 @@ the tool `script.emit_rust` with `{program_id}`; the built tool also takes `grap
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-06 | review |
+| P4 | M | SCRIPT-06 | done |
 
 **Scope.** Filed by SCRIPT-06. Emitted code writes every register back to `GraphState` so both
 back ends hold the same state (switching, reload carry, debugger pin values, whole-state
@@ -2102,7 +2101,7 @@ emission itself; no store is elided for a register read through the frame; shipp
 interpreter dispatch and no full write-back function; the refusal names graph and fingerprint;
 the corpus covers both modes and loading from code.
 
-**Built (review).** As above. The interpreter is `euc_script`'s default `interpreter` feature,
+**Built.** As above. The interpreter is `euc_script`'s default `interpreter` feature,
 listed in `euc_build::DEV_ONLY_FEATURES`, so `check-ship-features`, `xtask build --profile`
 (shipping) and `xtask package --game` refuse a shipped build that keeps it, naming what turned
 it on. Generated code (back end version 2) carries `layout()`, and `ScriptHost::load_compiled`
@@ -2125,8 +2124,7 @@ expectation of a 10 to 30× gap does not hold for this code, because compiled co
 the budget and reads and writes `Value`s through the frame per op, which is most of the
 interpreter's cost too. SCRIPT-27 is filed for that.
 
-Provisional on: SCRIPT-06 and SCRIPT-24 (review), and through them SCRIPT-20, SCRIPT-21,
-SCRIPT-22 and MATH-15 (review); BUILD-24 and BUILD-34 for the shipping and no-default checks.
+Provisional on: SCRIPT-06 and SCRIPT-24 (done), and through them SCRIPT-20, SCRIPT-21, SCRIPT-22 and MATH-15 (done); BUILD-24 and BUILD-34 for the shipping and no-default checks.
 
 Choices:
 - **A default dev-only feature, not a `cfg` or a non-default feature.** The shipping feature
@@ -2156,19 +2154,12 @@ Still open:
 - A studio workflow that turns `euc_script/interpreter` on through a game's `dev` feature is
   described in `docs/games.md`; `games_create`'s template (MCP crates) does not write it yet.
 
-Person check:
-- `interpreter` added to `euc_build::DEV_ONLY_FEATURES` (build-system owner): a shipped build
-  of any engine crate with a feature of that name is refused.
-- The public API above, `EMIT_VERSION` 2 and the generated file layout (`layout`, `const ALL`
-  blocks, `if ALL` stores); every checked-in generated module changed (the corpus under
-  `euc_script_bindgen/tests/graph_equivalence/compiled/`, the engine graphs and `graphs.lock`
-  under `euc_script_engine_api/tests/graphs/`, and the new `euc_script/tests/compiled_only/`).
-- The budget row's bench renamed to `bench_graph_compiled_vs_interpreted` and its baseline
-  file re-synced.
-- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+Person checks (delegated, Decision Maker, 2026-12-08, architect and qa-lead): met; `interpreter` in `DEV_ONLY_FEATURES`, the API, `EMIT_VERSION` 2 and the regenerated modules, and the `euc_script.json` bench rename (batch49-ruling-a A3).
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) invariant 6, "Visual scripting",
 Performance budgets.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-a.md` A3: MARK; record `reviews/done-sweep/SCRIPT-25.md`, built in #876 (`d5df4975`), merged tree = #876's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### SCRIPT-27 Fast compiled graphs
 
@@ -2574,7 +2565,7 @@ budgets.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-23 | review |
+| P4m | S | SCRIPT-23 | done |
 
 **Scope.** Filed by the review of PR #926 (`reviews/p4m-pr926-review-a.md` C3). `BUILD_FINGERPRINT`
 hashes the toolchain, target, profile, flags, features and `Cargo.lock`, but not the engine's
@@ -2590,7 +2581,7 @@ with the same error as a toolchain mismatch.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins), SCRIPT-14, SCRIPT-23.
 
-**Built (review).**
+**Built.**
 - *What is hashed.* `euc_script`'s build script (fingerprint scheme 2) adds the engine source to
   `BUILD_FINGERPRINT`: `src/engine_source.rs`, included by the build script with `#[path]` and
   compiled into the crate only for its tests, follows every `euc_*` key in `euc_script`'s
@@ -2622,12 +2613,14 @@ and editor leftovers do not),
 `a_dependency_the_workspace_cannot_place_is_named`,
 `the_built_fingerprint_holds_this_walk_s_digest`, and
 `this_crate_s_fingerprint_covers_the_engine_crates_it_links` (`euc_ecs`, `euc_kernel`,
-`euc_memory` and `euc_platform` in, `euc_verify_harness` out). By hand: a comment appended to
+`euc_memory` and `euc_platform` in, `euc_verify_harness` out) (the walk tests since replaced by SCRIPT-30's, 3ede7772). By hand: a comment appended to
 `euc_ecs/src/lib.rs` changed the built `BUILD_FINGERPRINT`, and reverting it restored it. The
 plugin reload tests still pass, since the fixture and host are built from one source. Checks:
 `cargo test -p euc_script`; clippy with and without default features; `cargo run -p xtask --
 ci`. Not done: an end-to-end test that builds a plugin library from a modified copy of the
 engine, which would build the engine twice.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B10: MARK; record `reviews/done-sweep/SCRIPT-29.md`, built in #942 (`de726364`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Reviewed in `reviews/p4m-pr942-review.md`; its carries are met (S1 built as SCRIPT-30). Every dependency is `done`.
 
 ### SCRIPT-30 A plugin's fingerprint covers every engine crate it links
 

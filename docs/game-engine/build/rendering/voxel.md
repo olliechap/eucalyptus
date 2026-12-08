@@ -51,7 +51,7 @@
   (VOX-08e, review). The connection prune is one merge-walk a map, and the server warns once
   when its rates can overflow a client's catch-up buffer (VOX-13 and VOX-14, review).
   The `voxel_*` agent tools inspect, preview, bake and try edits on bake files and baked fields
-  (VOX-10, review).
+  (VOX-10, done).
 - **Missing:** a T-junction-free mesher whose rectangles share corners, other facades.
 
 v2 has no phase. VOX-05 to VOX-07, VOX-09 and VOX-10 sit under P4 and VOX-08a to VOX-08e and VOX-12 to VOX-14 under P4m.
@@ -1086,7 +1086,7 @@ qa-lead approval of the `euc_voxel::bench_voxel_paint_frame` row in `verify/base
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VOX-05, VOX-06, VOX-11 | review |
+| P4m | S | VOX-05, VOX-06, VOX-11 | done |
 
 **Goal.** Split from VOX-08 (replicated voxel edits, P4m, M) with VOX-08b to VOX-08d by the
 delegated review of its expansion (`reviews/p4m-b16-vox08-plan-ruling.md` V1 and Q11, on
@@ -1123,7 +1123,7 @@ applied and persisted with no renderer linked. `cargo run -p xtask -- check-deps
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (Crate(s), Integration points); the
 ruling's V1, V2 and V23.
 
-**Built (review).** As scoped. `euc_voxel_data` holds `lib.rs` (`VoxelError`, `PixelImage`,
+**Built.** As scoped. `euc_voxel_data` holds `lib.rs` (`VoxelError`, `PixelImage`,
 `HeightField`), `edit.rs` (moved with `git mv`, unchanged) and `chunk.rs` (everything of
 `euc_voxel/src/chunk.rs` but the meshing and `ChunkGeometries`/`ChunkSwap`). `euc_voxel`'s new
 `src/meshing.rs` holds `ChunkMeshing` and its implementation for `VoxelChunks` (`chunk_mesh`,
@@ -1134,7 +1134,7 @@ crate-private `render_err`. `PixelImage::contains` stays private in the new crat
 `euc_voxel`'s LOD builder has its own copy of the check. Module spec, Implementation status
 (VOX-08a).
 
-Provisional on: VOX-06, VOX-11 (both in review; PR 853 review M2).
+Provisional on: VOX-06, VOX-11 (both done; PR 853 review M2).
 
 Choices, each made here:
 - **The trait is open, not sealed.** Nothing in the ruling asks for a seal, and a seal would
@@ -1148,15 +1148,12 @@ Choices, each made here:
   the state after an error is the same.
 
 Still open:
-- Person check: the new `engine/layers.ron` row, `"euc_voxel_data": 1`, with no peer edge (the
-  ruling's P1, architect); architect sign-off given at PR 853 (`reviews/p4m-b16a-pr853-review.md`),
-  lapsing if the row or the crate's normal dependencies change.
-- Person check: the API break, to name in the PR (V2): `From<RenderError> for VoxelError` is
-  gone, and the meshing methods need `use euc_voxel::ChunkMeshing`. In this repository only
-  test imports changed (`euc_voxel`'s tests and `euc_voxel_bake/tests/cook.rs`); each game
-  records the break in its own `docs/engine-improvements.md`.
+- Person check: met; architect sign-off at PR 853 (`reviews/p4m-b16a-pr853-review.md` A1), not lapsed (batch49-ruling-a A2).
+- Person check: met; the API break is named in PR 853's body ("API break (V2)").
 - Person check: the board was not updated; the `eucalyptus` MCP server does not connect in
   these containers.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-a.md` A2: MARK; record `reviews/done-sweep/VOX-08a.md`, built in #853 (`7f06c3c5`), merged tree = #853's head (`reviews/p4m-b16a-pr853-review.md`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### VOX-08b Voxel data for replication
 
@@ -1856,7 +1853,7 @@ none; `cargo test -p euc_voxel_net` and `cargo run -p xtask -- ci` pass.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VOX-06 | review |
+| P4 | S | VOX-06 | done |
 
 **Scope.** The `voxel.*` tools in the engine MCP server: inspect a bake file or baked field (its
 size, chunks, levels, quads per level, atlas), preview a chunk or the whole field at a level as
@@ -1873,7 +1870,7 @@ value at line 219), `euc_ecs/src/agent_surface.rs` (line 152), `euc_script/src/m
 60) and `euc_script/src/reflected.rs` (the conversion table at line 70). Add both names to each
 when this package is expanded, or in a small follow-up before it.
 
-**Expanded and built (review).** Expanded against `euc_engine_mcp` as it is now (the engine
+**Expanded and built.** Expanded against `euc_engine_mcp` as it is now (the engine
 server registers a surface per module crate's `tools` feature):
 - `euc_voxel_bake::VoxelSurface::new(root)` behind a new `tools` feature, registered in
   `euc_engine_mcp`. Four tools, each documented in the module spec's new "Agent surface" table:
@@ -1931,16 +1928,18 @@ Tests:
 - `small_signed_integers_have_a_schema_and_read` (`euc_agent_surface`).
 - `small_signed_integers_are_int_pins` (`euc_script`).
 
-Provisional on: VOX-06 (review), whose bake file, baked format and cook step these tools read
+Provisional on: VOX-06 (done), whose bake file, baked format and cook step these tools read
 and run. VOX-10 is not marked `done` before VOX-06 is. It carries VOX-06's open person checks:
 the `euc_voxel_bake` row and peer edge in `engine/layers.ron`, the golden of
 `the_same_field_gives_the_same_bytes` on another platform, and provenance as
-`Origin::Procedural` with the asset type `euc.voxel.baked`.
+`Origin::Procedural` with the asset type `euc.voxel.baked`. VOX-06's ruling settled them (batch48-ruling-a A9; batch49-ruling-b B11).
 
 Person check: the permission split, and that `voxel_bake` writes no project file (approved by
 delegated check in `reviews/p4-pr941-review.md`).
 
 **Spec.** Evolution path v2; engine-mcp spec (tool registration); VOX-06.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B11: MARK; record `reviews/done-sweep/VOX-10.md`, built in #941 (`5b153107`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Reviewed in `reviews/p4-pr941-review.md` (APPROVE). Every dependency is `done`.
 
 ### VOX-11 Saved chunk edits record the chunk size
 

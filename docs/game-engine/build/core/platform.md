@@ -713,7 +713,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | S | PLAT-10 | review |
+| P3b | S | PLAT-10 | done |
 
 **Scope.** Runs after PLAT-10's manual pad check passes on Windows and Linux. Removes gilrs and
 `gamepads-gilrs` from Windows and Linux builds and `libudev-dev` from CONTRIBUTING, keeps gilrs as a
@@ -722,7 +722,7 @@ macOS-only dependency until PLAT-13, and sets `live: true` on the five gyro rows
 
 **Spec.** `reviews/plat10-expansion-review.md` ruling 6.
 
-**Built.** Provisional on: PLAT-10 (review). gilrs is a dependency of `euc_platform` under
+**Built.** Provisional on: PLAT-10 (done). gilrs is a dependency of `euc_platform` under
 `cfg(target_os = "macos")` only, so no Linux or Windows build links it; the `gamepads-gilrs`
 feature keeps its name and turns on nothing there, and `src/gamepad.rs` is built only on macOS.
 `GamepadBackend::Gilrs` on Linux or Windows runs nothing and `backend_error` says gilrs is macOS
@@ -733,13 +733,15 @@ gilrs is a dependency of any crate but `euc_platform`, or outside the macOS targ
 - **The manual pad check did not run.** Ollie, 2026-11-13: "I don't have a gamepad so assume it
   is fine." This WP goes ahead on that decision, not on a passed hardware test. PLAT-10's three
   Person check bullets (a DualSense or Switch Pro gyro on Windows and Linux, the Steam Deck, the
-  unplug release) stay open for whoever next has a pad.
+  unplug release) stay open for whoever next has a pad; they are carried to VER-23 (batch48-ruling-b C3, batch49-ruling-b B4).
 - **`libudev-dev` stays in CONTRIBUTING, with a new reason.** SDL3's build turns on its udev
   support only when `libudev.h` is present (`SDL_LIBUDEV`, `HAVE_LIBUDEV_H` in this build's
   `SDL_build_config.h`), and it finds and hot-plugs pads through it. Dropping the package would
   build SDL without it, silently. This departs from the scope line above and from ruling 6.
 - The macOS path is not compiled by this change's checks: no macOS target is installed here.
-  The code under the new `cfg` is unchanged.
+  The code under the new `cfg` is unchanged. The macOS compile is carried to VER-23 (batch49-ruling-b B4).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch49-ruling-b.md` B4: MARK WITH CARRY (VER-23); record `reviews/done-sweep/PLAT-11.md`, built in #417 (`43aebde2`), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Reviewed in `reviews/plat11-pr417-review.md`; its two departures from the Scope confirmed (delegated architect); the real-pad checks, now with the five gyro rows, and the macOS compile are carried to VER-23. Every dependency is `done`.
 
 ### PLAT-12 DualSense adaptive trigger effects
 
