@@ -626,8 +626,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-07 | review |
-
+| P4 | M | MAT-07 | done |
 **Goal.** A material can be a screen effect. A PostProcess-domain graph says what one pixel of
 the view becomes, from the scene's colour and depth there and around it; post draws the effects
 a view's stack names, in order, over its HDR image before the exposure and the grade, each at
@@ -752,7 +751,7 @@ the runtime's with a post material. Post without `with_materials`, or with an em
 the same passes as before. No other module's text or hash changes (no `MaterialOutput` field is
 added).
 
-**Built (review).** As above, with the GPU tests in `euc_post/tests/materials.rs` (where post
+**Built.** As above, with the GPU tests in `euc_post/tests/materials.rs` (where post
 draws the materials) rather than a test file in `euc_materials`. Provisional on: nothing; every
 dependency is `done`. Choices the module specs leave open or that differ from their text, made
 here and for a person to confirm:
@@ -785,16 +784,18 @@ here and for a person to confirm:
   `mat.cost_alu_max`), as terrain materials are not: a full-screen pass wants its own numbers.
 
 Still open:
-- Person check: the new peer edge `("euc_post", "euc_materials")` in `engine/layers.ron`
+- architect approval (delegated, Decision Maker, 2026-12-08) of the `layers.ron` peer edge `("euc_post", "euc_materials")`: given, reviews/done-sweep/batch39-ruling-a.md Q2c. Person check: the new peer edge `("euc_post", "euc_materials")` in `engine/layers.ron`
   (protected).
-- Person check: run `cargo test -p euc_post --test materials` on real GPU hardware; here it ran
+- (Carried to VER-23, batch39-ruling-a.md P1.) Person check: run `cargo test -p euc_post --test materials` on real GPU hardware; here it ran
   on lavapipe only. The tests compare numbers with the twin; no golden image was added.
-- Person check: whether the competitive profile should refuse post materials, or a list of
+- Person check (delegated, Decision Maker, 2026-12-08): decided, the competitive profile does not refuse post materials, reviews/done-sweep/batch39-ruling-a.md P6. Person check: whether the competitive profile should refuse post materials, or a list of
   them, as it refuses other effects; nothing refuses them now.
 - Post materials after the tonemap and before bloom; the view's exposure in a post material;
   the `mat_permutation_report` schema's post count; `post_*` tools to set a view's materials.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect in the build
   container.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 6; record `reviews/done-sweep/MAT-17.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-23: see its Person-check lines.
 
 ### MAT-18 UI domain
 
@@ -1111,8 +1112,7 @@ Wetness and snow are ENV-09's, and the virtual texture is TERR-06's.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | MAT-01 | review |
-
+| P4 | XS | MAT-01 | done |
 **Goal.** Off the P3b → P4 gate. Filed by the MAT-01 done ruling (`reviews/done-sweep/batch16-ruling-c.md` C3).
 `euc_lighting/src/feature.rs` (the shadow views' caster draws in `build_view`) groups casters in
 O(casters × masked²) every frame. Bucket casters by material in one pass (a `BTreeMap`), not
@@ -1136,16 +1136,18 @@ materials, 120 masked and one listed twice, against the old search).
 
 **Review.** The same groups in the same order as before, so the same draws.
 
-**Built (review).** As above: one `BTreeMap` from material to group (the first entry wins, as
+**Built.** As above: one `BTreeMap` from material to group (the first entry wins, as
 `position()` did), then one pass over the casters, O(casters × log masked). The groups and their
 order are those of the old search, which the unit test keeps as its reference.
 - Provisional on: MAT-01 (done).
 - `group_casters` is public in `euc_lighting::shadow` beside `build_caster_draws`, so it is
   tested without a device.
-- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect, so the board was not updated.
 - Person check: none beyond the review.
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md) (masked shadows).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 7, built in #653 (`f4cfdae2`), with GEOM-26; record `reviews/done-sweep/MAT-21.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`.
 
 ### MAT-22 Mipmaps and anisotropic filtering for material textures
 
@@ -1201,8 +1203,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MAT-22 | review |
-
+| P4 | M | MAT-22 | done |
 **Goal.** Filed from MAT-22's review. With mips and `r.mat.anisotropy` 8, the shipped default, the
 resolve's `textureSampleGrad` and the raster's implicit samples part on lavapipe by albedo max 27,
 occlusion 10 and normal max 0.55: far over the MAT-03 ceilings (albedo 4, normal 1e-2).
@@ -1217,7 +1218,7 @@ the hardware check covers.
 
 **Spec.** [materials-shaders.md](../../modules/rendering/materials-shaders.md).
 
-**Built (review).** The hardware check could not run here (only lavapipe), so the cause was
+**Built.** The hardware check could not run here (only lavapipe), so the cause was
 found on lavapipe instead, and it is lavapipe's. Lavapipe runs `nir_lower_tex` with `lower_txd`
 (Mesa 25.2 `src/gallium/frontends/lavapipe/lvp_pipeline.c`): every `textureSampleGrad` becomes an
 explicit-LOD sample, and llvmpipe turns anisotropy off for explicit LOD (`lp_bld_sample_soa.c`).
@@ -1255,8 +1256,10 @@ Still open:
 - With mips the resolve stays a few steps above the texel-exact MAT-03 ceilings even at
   anisotropy 1 on lavapipe (LOD from lowered gradients against llvmpipe's implicit LOD
   approximation; equal derivatives at quad top-left pixels still part by about 0.03 LOD).
-- Person check: run `cargo test -p euc_materials --test visbuffer` on at least one hardware
+- (Carried to VER-20, the existing "MAT-22/MAT-23" line, reviews/done-sweep/batch39-ruling-a.md row 8.) Person check: run `cargo test -p euc_materials --test visbuffer` on at least one hardware
   adapter per vendor (MAT-22's check).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 8; record `reviews/done-sweep/MAT-23.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-20: see its Person-check lines.
 
 ### MAT-24 Material permutations within WebGPU's storage budget
 

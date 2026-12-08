@@ -1047,8 +1047,7 @@ finds in the lane graph or the follower.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-30, TERR-29, NAV-15 | review |
-
+| P4 | S | WPART-30, TERR-29, NAV-15 | done |
 **Goal.** Filed by WPART-30 beside TERR-29: navigation's `NavTileKind` still decodes each cell's
 nav tiles onto the heap. Here it stages their bulk arrays in the cell's arena, as terrain does, so
 a streamed cell's navmesh is charged to `MemTag::World` in the cell's `CellMemory` row, goes in the
@@ -1100,9 +1099,9 @@ leaves nothing of the cell behind; paths and `.mnav` bytes are unchanged.
 world-partition); [world-partition.md](../../modules/world/world-partition.md) (Threading and
 memory).
 
-**Built (review).** As above. Provisional on: TERR-29 (review; `ArenaView`, `CellStaging`),
-WPART-30 (review; `on_loaded_staged`), and through them WPART-22, MEM-06 and MEM-13 (done);
-NAV-15 (review). Choices made here:
+**Built.** As above. Provisional on: TERR-29 (done; `ArenaView`, `CellStaging`),
+WPART-30 (done; `on_loaded_staged`), and through them WPART-22, MEM-06 and MEM-13 (done);
+NAV-15 (done). Choices made here:
 - **`euc_memory`'s view, not `euc_world`'s `StagedSlice`.** The layer map keeps `euc_nav` free
   of the world crates (2D games use its grid paths and link no 3D world), so `NavTile` holds
   `euc_memory::ArenaView`s directly: `euc_memory` is layer 0 and already ships on every
@@ -1147,15 +1146,17 @@ the cells reach, the margin cells are shed with their tiles and the charge falls
 pass unchanged.
 
 Still open:
-- Person check: nav tiles are charged to `MemTag::World` with their cells, not to the
+- (Delegated, Decision Maker, 2026-12-08: decided, `MemTag::World` as built, batch39-ruling-b R7; the nav memory rows filed as NAV-20.) Person check: nav tiles are charged to `MemTag::World` with their cells, not to the
   `MemTag::Nav` the navigation spec's memory table and budgets name (no such tag exists);
   confirm, or file a nav tag (a set of navigation's own arenas), as for terrain's TERR-29 check.
-- Person check: `euc_nav` now depends on `euc_memory` (layer 0, normal dependency; it was a
+- (Delegated, Decision Maker, 2026-12-08: met, architect sign-off, a downward edge to layer 0 with no `layers.ron` change, batch39-ruling-b R7.) Person check: `euc_nav` now depends on `euc_memory` (layer 0, normal dependency; it was a
   dev-dependency). No `layers.ron` change was needed; confirm the edge.
-- Person check: TERR-29, WPART-30, WPART-22, MEM-06, MEM-13 and NAV-15 (done): carried; this
+- (Delegated, Decision Maker, 2026-12-08: met, all six are done.) Person check: TERR-29, WPART-30, WPART-22, MEM-06, MEM-13 and NAV-15 (done): carried; this
   WP is provisional on them.
 - No `euc_memory` change, so no Miri run was needed for this WP.
-- The eucalyptus MCP server did not connect in this container, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The eucalyptus MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-b.md` R7, #772 (`e8ec7509`) read on main, with the architect's sign-off of the `euc_nav` → `euc_memory` edge (delegated); filing: NAV-20; record `reviews/done-sweep/NAV-18.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### NAV-19 A fallback bus or bike lane turns from its own side
 
@@ -1283,3 +1284,37 @@ the full gate is green.
 1. Bakes and queries are deterministic; no iteration over hash order.
 2. Nav is a derived artifact: validated by machine (`nav.validate`), never hand-tuned.
 3. Learned costs plug in behind `QueryFilter`, never replacing geometry.
+
+### NAV-20 Navigation's memory rows measured with cell arenas
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | NAV-18, TERR-33 | todo |
+
+**Goal.** Filed by the NAV-18 done ruling (`reviews/done-sweep/batch39-ruling-b.md` R7, F1). The
+navigation spec's memory table ("Loaded cells only (tag `MemTag::Nav`)") and its budget row
+"Resident nav memory, flagship client ≤ 320 MB / 400 MB, `MemTag::Nav` budget" name a tag
+`euc_memory` does not have. Since NAV-18 a streamed cell's nav tiles are charged to
+`MemTag::World` through the cell's arena, while off-mesh links, layers switched on later and a
+`NavMesh` built outside a partition stay on the heap, so the row cannot be measured. After this
+WP a host reads navigation's resident CPU bytes in one call: what the nav payload kind staged in
+its cells' arenas (TERR-33's per-kind report) plus what navigation keeps on the heap, the heap
+part charged to a fixed tag under `World` as TERR-33 does for terrain. A test records the row.
+
+**Read first.** Navigation spec: Memory and Performance budgets; NAV-18 above; TERR-33 (the
+per-kind report and `World.Terrain`); memory spec: tags (MEM-13).
+
+**Change.** `euc_memory`: one fixed tag under `World` for navigation's heap data, or the memory
+owner's alternative, approved at review. `euc_nav_world`: heap charges for links and heap tiles,
+and the row. The navigation module spec's memory table and budget row name the tag and the
+report that exist (Implementation status, not an Open section).
+
+**Tests.** `euc_nav_world` `tests/arena_memory.rs`: the report gives the nav kind's staged bytes
+by cell and in total; tiles and links kept on the heap are charged to the tag and return to zero
+when they go; a `measure_nav_cpu_memory` row for the budget.
+
+**Done when.** `cargo test -p euc_nav -p euc_nav_world`; `cargo run -p xtask -- ci`.
+
+**Spec.** [navigation.md](../../modules/game-ai/navigation.md) (Memory, Performance budgets),
+TERR-33.
+

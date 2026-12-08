@@ -732,8 +732,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
-
+| P4 | S | — | done |
 **Goal.** `euc_math`'s `BitReader` refills byte by byte. A refill that loads up to a word at a
 time (bounded at the slice end, little-endian by construction, no `unsafe`) helps every decoder
 on one code path. Filed by TRAN-23's plan ruling (`reviews/tran23-plan-review.md`, delegated
@@ -785,17 +784,18 @@ Choices made here:
   for this package.
 
 Still open:
-- Person check: whether the decode benches get a budget row in the math spec's Performance
+- (Delegated, Decision Maker, 2026-12-08: decided, unbudgeted reports; a decode budget comes with its owner and a VER-20 baseline, batch39-ruling-b R1.) Person check: whether the decode benches get a budget row in the math spec's Performance
   budgets table (and a baseline through `budgets-sync`), or stay unbudgeted reports.
-- Person check: `euc_asset_format`'s own `BitReader` (BC texture blocks, `bc.rs`) is a separate
+- (Delegated, Decision Maker, 2026-12-08: decided, out of scope as built, batch39-ruling-b R1.) Person check: `euc_asset_format`'s own `BitReader` (BC texture blocks, `bc.rs`) is a separate
   type and was not changed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-b.md` R1, #764 (`31ca41cd`) read on main; the refill checked against the byte reader at every width and offset; both checks decided; record `reviews/done-sweep/MATH-13.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). It has no dependencies.
 
 ### MATH-14 `Quat::from_axis_angle` through `euc_math::det`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
-
+| P4 | S | — | done |
 **Goal.** `Quat::from_axis_angle` takes its sine and cosine from `det::sin` and `det::cos`, so
 every rotation built from an angle is the same bits on every platform in strict mode, as
 `Vec2::from_angle` (MATH-09) and `Quat::slerp` (MATH-11) already are. Outside strict mode its bits
@@ -858,7 +858,7 @@ they are the `det` formula; no golden moved.
 the rest of its operations in the old order, and has a doc comment saying simulation code may call
 it. `euc_gameplay`'s `rotation_about` is deleted; its six call sites call `Quat::from_axis_angle`,
 and `no_platform_transcendentals_in_the_crate` no longer bans `from_axis_angle(` (every platform
-transcendental is still banned). Provisional on: nothing (no dependencies). Choices made here:
+transcendental is still banned). Since VER-41 (#899) the crate's own scan is gone; `xtask check-det-math` guards `euc_gameplay` with every shared crate. Provisional on: nothing (no dependencies). Choices made here:
 
 - **Route the one function, not a new one.** A `det_from_axis_angle` beside the old function would
   leave every other caller (gameplay's camera rig, netcode test fixtures, world and terrain
@@ -885,9 +885,11 @@ Still open:
   GAME-48 left them.
 - `euc_iso::rotation_about` could become `from_axis_angle` behind its zero-axis check, if the
   renderer owner wants one route; its bits would not change.
-- Person check: run `cargo test -p euc_math --lib from_axis_angle_strict_bits_are_pinned` on an ARM
+- (Delegated, Decision Maker, 2026-12-08: carried to VER-23, batch39-ruling-b R2.) Person check: run `cargo test -p euc_math --lib from_axis_angle_strict_bits_are_pinned` on an ARM
   machine and on Windows (VER-23's cross-platform run) and see the same hash.
-- The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-b.md` R2, #792 (`603e357d`) read on main; no golden moved; the ARM and Windows hash carried to VER-23; record `reviews/done-sweep/MATH-14.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). It has no dependencies.
 
 ### MATH-15 One quaternion product, from-Euler and transform compose
 

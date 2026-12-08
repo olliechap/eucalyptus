@@ -23,7 +23,7 @@
   (POST-08, review).
   Post volumes and per-camera overrides, with a stack, parameters and grading LUT a view
   (POST-09, review). Post-process materials from `euc_materials`
-  before the grade, named by a view's stack and blended by its volumes (MAT-17, review).
+  before the grade, named by a view's stack and blended by its volumes (MAT-17, done).
   Dynamic resolution: a latency-matched controller on the renderer's whole-frame GPU time
   picks the render scale within `r.post.drs_*` bounds (POST-05, done), and a step allocates
   nothing: render-size targets at the largest scale, drawn in a rectangle (POST-18, review).

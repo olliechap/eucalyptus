@@ -938,8 +938,7 @@ covers the estimate, and a second cook from the cache leaves the gate's stats un
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GEOM-14 | review |
-
+| P4 | M | GEOM-14 | done |
 **Goal.** On the geometry module's quality gate, off the P3b → P4 gate. Filed by the GEOM-14 done
 ruling (`reviews/done-sweep/batch23-ruling-b.md` B3). The spec's bound, FLIP mean ≤ 0.01 per test mesh at 3 distances
 ([geometry.md](../../modules/rendering/geometry.md)), stands at 2.5 m, where the one-pixel cut
@@ -952,7 +951,7 @@ distance.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (quality gate).
 
-**Built (review).** The cause is the gate's test mesh, not the builder or the cut rule: the
+**Built.** The cause is the gate's test mesh, not the builder or the cut rule: the
 rock was a `SourceMesh` with positions and uvs and no normals, so the builder's normal-aware
 error (`ClusterBuildSettings::normal_weight`, 0.5 by default, which the cook step uses with
 every cooked mesh's normals) was off, and the gate measured a hierarchy simplified by position
@@ -989,7 +988,9 @@ more so farther away (0.14, 0.20, 0.25 before; the bound counts the frame).
 - Still open: whether the gate should count covered pixels only (a framing change, for a
   person): by that measure no cut here is within 0.01 at any distance. A mesh imported without
   normals is built by position alone and its cuts are worse; the importers compute normals.
-- Person check: the means on real GPU hardware (the margin at 2.5 m is 11% on lavapipe).
+- (Carried to VER-20, batch39-ruling-a.md P2.) Person check: the means on real GPU hardware (the margin at 2.5 m is 11% on lavapipe).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 1; record `reviews/done-sweep/GEOM-21.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-20: see its Person-check lines.
 
 ### GEOM-28 Culling, batching, skinning and impostors within WebGPU's storage budget
 
@@ -2251,8 +2252,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GEOM-24 | review |
-
+| P4 | S | GEOM-24 | done |
 **Goal.** `euc_terrain_render`'s `far_trees_cast_their_impostors_shadow` runs in CI. GEOM-24
 found that a shadow view over TERR-18's foliage block segfaults lavapipe inside its compiled
 shader code, on `main`, with impostors off too, and ignored the test. Find whether the engine or
@@ -2285,7 +2285,7 @@ lane may take. Same results on every adapter. The ignored test is un-ignored.
 
 **Done when.** The test runs un-ignored and CI passes.
 
-**Built (review).** As above.
+**Built.** As above.
 - Provisional on: GEOM-24 (done).
 - **A workaround in the engine, not a wait for Mesa**, as for the HZB's one-level-per-branch
   loads: CI renders on lavapipe, so a shader it cannot run is a test that never runs. The change
@@ -2297,9 +2297,11 @@ lane may take. Same results on every adapter. The ignored test is un-ignored.
 
 Still open:
 - Report the llvmpipe bug upstream (Mesa) with a small reproducer; this WP did not build one.
-- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- Run `far_trees_cast_their_impostors_shadow` on real GPU hardware.
+- (Carried to VER-23, batch39-ruling-a.md P1.) Run `far_trees_cast_their_impostors_shadow` on real GPU hardware.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md) (Culling).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 2; record `reviews/done-sweep/GEOM-27.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-23: see its Person-check lines.

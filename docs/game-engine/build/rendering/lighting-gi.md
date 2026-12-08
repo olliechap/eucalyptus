@@ -62,15 +62,15 @@
 - Baked lighting streamed from cooked cells: `baked_lighting` and `baked_lighting_key` payloads
   written by the bake, each active cell's probes a page of one paged probe buffer found by
   position and blended across borders, its atlas and receivers placed, only the sun's pair of
-  keys read (LGT-37, review).
+  keys read (LGT-37, done).
 - Mesh distance fields (`MSDF`, `euc.lighting.mesh_sdf`; LGT-08, done) and surface cards
   (`MCRD`, `euc.lighting.surface_cards`, with a coverage validator; LGT-29, done) as cook steps.
 - Both cooked beside every static mesh of a cook through the asset pipeline's new
   `MeshProcessor` hook (`MeshGiProcessor`, `r.gi.mesh_*`, importer setting `gi_mesh`), with a
-  size budget row over an engine-made corpus (4.9% against the 2% target; LGT-30, review).
+  size budget row over an engine-made corpus (4.9% against the 2% target; LGT-30, done).
 - Every BC6H mode decoded, and two-region modes in the cook's encoder for baked captures,
   lightmaps and HDR textures (LGT-33, review); the GPU capture encoder writes them too, bit for
-  bit the cook's on lavapipe, behind `r.gi.capture_bc6h_two_region` (LGT-34, review).
+  bit the cook's on lavapipe, behind `r.gi.capture_bc6h_two_region` (LGT-34, done).
 - SDF GI's surface cache: cards placed in an atlas within a budget, captured, lit each frame
   within an update budget by the sun and local lights shadowed through the mesh fields and one
   bounce read from the cards, a CPU twin and goldens at Medium and High; run under
@@ -4052,8 +4052,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-33, LGT-31 | review |
-
+| P4 | M | LGT-33, LGT-31 | done |
 **Scope (outline, as filed).** LGT-32's GPU encoder writes mode 11 only, held bit for bit to the texture
 cook's `bc6h_encode_block_mode11`; since LGT-33 the cook also writes the ten two-region modes,
 so run-time captures keep mode 11's hue loss in small strongly coloured mips (LGT-25's painted
@@ -4159,7 +4158,7 @@ only; the cost on lavapipe and the default; the GPU time on a reference GPU (a P
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Reflections", "Baked
 fallback").
 
-**Built (review).** As above, with these results and choices:
+**Built.** As above, with these results and choices:
 - **The cook's search, on the GPU.** `CAPTURE_ENCODE_WGSL` runs `bc6h_encode_block`'s
   two-region search after LGT-32's mode 11 search, step for step: each of the 32 partitions
   scored by a line through each region, from the region's sums in the CPU's order of additions
@@ -4229,12 +4228,14 @@ Still open:
 - A cheaper score with the same bytes (APIPE-39's kind: a floor on each partition's estimate
   so most partitions are passed over) would cut the 5× on both CPU and GPU; not attempted here,
   as the floors must bound the f32 estimate as computed, on every GPU.
-- Person check: the PSO change above (one changed and one new compute pipeline).
-- Person check: measure `measure_capture_encode_two_region` (or `bench_capture_encode` at each
+- Person check (delegated, Decision Maker, 2026-12-08): approved, reviews/done-sweep/batch39-ruling-a.md Q4. Person check: the PSO change above (one changed and one new compute pipeline).
+- (Delegated, Decision Maker, 2026-12-08: the default decided, reviews/done-sweep/batch39-ruling-a.md P4; carried to VER-20, batch39-ruling-a.md P2.) Person check: measure `measure_capture_encode_two_region` (or `bench_capture_encode` at each
   tier) on the reference GPU and confirm the default (on at High and Ultra only).
-- Person check: bit-exactness and the tolerance were measured on lavapipe only; a run of
+- (Carried to VER-23, batch39-ruling-a.md P1.) Person check: bit-exactness and the tolerance were measured on lavapipe only; a run of
   `runtime_captures.rs` on real GPU hardware.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 4; record `reviews/done-sweep/LGT-34.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-20 and VER-23: see its Person-check lines.
 
 ### LGT-25 BC6H reflection captures
 
@@ -6327,8 +6328,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-22, LGT-36 | review |
-
+| P4 | M | LGT-22, LGT-36 | done |
 **Goal.** A game whose world is baked by LGT-22 streams its baked lighting with its cells: as a
 cell activates, its probe volumes and lightmap atlases come up with it, its lightmapped static
 instances are placed in its atlas, and they go when it deactivates. Many cells are lit at once,
@@ -6594,7 +6594,7 @@ bytes change; the new peer edge; a flat volume and a one-key set are bit for bit
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback", "Data
 formats and schemas").
 
-**Built (review).** As above. `euc_lighting`: new `src/baked_cells.rs` (`MBLC`, `MBLK`) and
+**Built.** As above. `euc_lighting`: new `src/baked_cells.rs` (`MBLC`, `MBLK`) and
 `src/probe_pages.rs` (the table, `PagedProbes`, the run-time `ProbePages`: allocator, per-page
 keys and blends); `src/feature.rs` (`set_probe_cell`, `set_probe_cell_key`, `remove_probe_cell`,
 `probe_cell_keys`, `probe_cell_volume`, `probe_page_stats`, `add_streamed_lightmap`,
@@ -6681,20 +6681,21 @@ Still open:
 - No budget row: the cost is in the resolve's existing time and the key reads.
 - The CPU copy of a key could be dropped once its page is written (LGT-36's note); kept, so a
   pair that comes back needs no read.
-- Person check: **PSO changes (listed loudly)**. The shader text of every pipeline that
+- Person check (delegated, Decision Maker, 2026-12-08): approved, reviews/done-sweep/batch39-ruling-a.md Q4. Person check: **PSO changes (listed loudly)**. The shader text of every pipeline that
   includes lighting's `probe_sh`/`probe_shadow` (the resolve, SSGI, the lighting volume, run-time
   capture faces) or the renderer's `FORWARD_LIGHT_WGSL` (translucent surfaces, fog, VFX,
   characters' translucent pass and forward material modules) changes, and
   `lighting.probe_blend`'s shader reads an offset word; **no pipeline layout or binding
   changes**. **Material hashes: Translucent and Particle material modules include `FORWARD_LIGHT_WGSL`, so their hashes change and their cooked PSO payloads must be cooked again; opaque Surface and Decal modules do not change (`other_modules_hash_as_before` passes).**
-- Person check: the new peer edge `("euc_world_render", "euc_lighting")` in `engine/layers.ron`
+- architect approval (delegated, Decision Maker, 2026-12-08) of the `layers.ron` peer edge `("euc_world_render", "euc_lighting")`: given, reviews/done-sweep/batch39-ruling-a.md Q2b. Person check: the new peer edge `("euc_world_render", "euc_lighting")` in `engine/layers.ron`
   (protected), named in the lighting spec's Integration points.
-- Person check: the new payload kinds `baked_lighting` (`MBLC`) and `baked_lighting_key`
+- Person check (delegated, Decision Maker, 2026-12-08): approved, reviews/done-sweep/batch39-ruling-a.md Q3. Person check: the new payload kinds `baked_lighting` (`MBLC`) and `baked_lighting_key`
   (`MBLK`) and their layouts; `WorldPartition::defer_payload_kind` in world partition's API.
-- Person check: the defaults of `r.gi.probe_page_seams` (on) and `r.gi.stream_key_reads` (8).
-- Person check: the costs were measured on lavapipe only.
-- The agent board was not updated: the `eucalyptus` MCP server does not connect here.
+- Person check (delegated, Decision Maker, 2026-12-08): decided, reviews/done-sweep/batch39-ruling-a.md P5. Person check: the defaults of `r.gi.probe_page_seams` (on) and `r.gi.stream_key_reads` (8).
+- (Carried to VER-20, batch39-ruling-a.md P2, and VER-23, batch39-ruling-a.md P1.) Person check: the costs were measured on lavapipe only.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The agent board was not updated: the `eucalyptus` MCP server does not connect here.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 5; record `reviews/done-sweep/LGT-37.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Carried to VER-20 and VER-23: see its Person-check lines.
 
 ### LGT-23 Baked shadows for every receiver
 
@@ -7136,8 +7137,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-08, LGT-29 | review |
-
+| P4 | M | LGT-08, LGT-29 | done |
 **Goal.** Every static mesh the asset cook makes carries its distance field (LGT-08) and its
 surface cards (LGT-29), as sub-assets beside it in the same package, so LGT-09's tracer finds a
 field and cards for any mesh a cell places without a separate bake. The cook stays
@@ -7319,7 +7319,7 @@ unchanged; a cooker without a processor cooks the same keys and bytes as before.
 mips of the field are not built: LGT-08's empty bricks carry a distance bound a tracer steps
 over, and LGT-09 decides whether it needs more.
 
-**Built (review).** As above: `euc_asset_pipeline::mesh_processor` (`MeshProcessor`,
+**Built.** As above: `euc_asset_pipeline::mesh_processor` (`MeshProcessor`,
 `MeshProcessorCtx` with the runner, a `fresh` flag for the double cook and `warn`,
 `MeshProcessorInput`, `MeshProcessorOutput`) and `Cooker::add_mesh_processor`; the asset types
 `euc_lighting::mesh_sdf::MESH_SDF_TYPE` (`euc.mesh_sdf`) and `mesh_cards::MESH_CARDS_TYPE`
@@ -7394,7 +7394,8 @@ Still open:
   Levers, each a later WP with a new step version: a smaller floor for small meshes (fewer
   bricks a field; the floor of 8 cells costs a 12-triangle prop 14 KB), skipping fields for
   meshes under a size (lit from the global field only), bricks at the field's own resolution
-  rather than a fixed 8³, or compressing the brick payload in the package.
+  rather than a fixed 8³, or compressing the brick payload in the package. Filed as LGT-49
+  (batch39-ruling-a.md F1).
 - Wiring: no engine binary registers the processor yet; the studio (its own repository) and any
   tool that cooks for SDF GI call `Cooker::add_mesh_processor(Box::new(MeshGiProcessor::load(
   project)?))`, as source generators are registered today. `eucalyptus-cook` lives in the
@@ -7402,18 +7403,19 @@ Still open:
 - Per-mesh opt-out inside a scene, and `gi_mesh` on FBX and OBJ scenes through the same importer
   settings (they work, untested here); blend-shape meshes are skipped by the processor, but the
   glTF importer reads no blend shapes, so only FBX meshes reach that path today.
-- The `eucalyptus` MCP server did not connect, so the board was not updated.
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- The size target: whether the spec's "≤ 2% of mesh cooked size on average" stands, is read
+- Person check (delegated, Decision Maker, 2026-12-08): decided, the 2% target stands, read over bytes; the 10% hard limit stands; the gap is LGT-49, reviews/done-sweep/batch39-ruling-a.md P3. Was: The size target: whether the spec's "≤ 2% of mesh cooked size on average" stands, is read
   over bytes (4.9% here) or per mesh (804% mean here), or is restated per surface area (LGT-08's
   person check, carried); and whether the row's hard limit of 10% is right.
-- `verify/baselines/reference/euc_lighting.json` gains the row's baseline
-  (`budgets-sync --write`); `verify/baselines` is a path qa-lead approves.
-- On by default: whether every static mesh should get a field and cards unless a scene opts out
+- qa-lead approval (delegated, Decision Maker, 2026-12-08) of the `bench_mesh_gi_size` row in `verify/baselines/reference/euc_lighting.json` (`673df24e`, #755): given, reviews/done-sweep/batch39-ruling-a.md Q2a. Its sample is carried to VER-20 (batch39-ruling-a.md P2).
+- Person check (delegated, Decision Maker, 2026-12-08): decided, on by default, reviews/done-sweep/batch39-ruling-a.md P3. Was: On by default: whether every static mesh should get a field and cards unless a scene opts out
   (chosen here), or only when a project turns it on.
-- Carried from LGT-08 and LGT-29: run `the_field_bytes_are_pinned` and
+- (Carried to VER-23, batch39-ruling-a.md P1.) Carried from LGT-08 and LGT-29: run `the_field_bytes_are_pinned` and
   `the_card_bytes_are_pinned` on another platform.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-a.md` row 3; record `reviews/done-sweep/LGT-30.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since) and `ci-logs/sweep2/extra-b39.log` L88 to L90 for `cook_tests`. Every dependency is `done`. Carried to VER-20 and VER-23: see its Person-check lines.
 
 ### LGT-38 The lightmap mesh step through the cook runner
 
@@ -7433,6 +7435,38 @@ the UVs and it misses; with verification on, the step is re-run and agrees.
 **Built (review).** `the_lightmap_mesh_step_is_cached_and_strict` (`euc_lighting_bake/tests/lightmaps.rs`) runs `LightmapBaker::mesh` through a `StepRunner` on a folded two-quad card: the first call misses and its bytes are `lightmap_cooked_mesh`'s, with the layout's UVs in the second UV set and the triangle count kept; the second hits with the same key and bytes; the same triangles with one corner moved, and a finer layout of the same mesh, each miss with another key; UVs laid out for another mesh are refused, not cooked; and on a runner with verification at 100% a hit is cooked again and agrees (`verified: Some(true)`, same bytes). No code changed.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Baked fallback"), LGT-21.
+
+### LGT-49 Mesh fields and cards within the size target
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | LGT-30 | todo |
+
+**Goal.** Filed by the LGT-30 done ruling (`reviews/done-sweep/batch39-ruling-a.md` F1, P3).
+`bench_mesh_gi_size` measures 4.9% of cooked mesh bytes against the spec's 2% on LGT-30's corpus.
+Small and large-but-simple meshes dominate: LGT-08's 8-cell floor gives a 12-triangle crate a
+14 KB field, and the building hits the 64-cell cap. LGT-30 turns the cook on by default for every
+static mesh, so a game with many props pays it in every package.
+
+**Scope.** Pick, measure and land one or more of the levers LGT-30 lists, each with a new step
+version: a smaller floor for small meshes; skipping fields under a size or a triangle count, lit
+from the global field only; bricks at the field's own resolution rather than a fixed 8³;
+compressing the brick payload in the package. The aim is the corpus at or under the 2% target,
+by bytes, at the project defaults, with LGT-09's tracing quality unchanged on the existing tests.
+
+**Tests.** `bench_mesh_gi_size` records at or under 2%; its baseline sample is written with
+`budgets-sync --write` in a commit of its own (qa-lead). LGT-08's and LGT-29's pinned bytes are
+re-pinned only under the new step version. A cook of unchanged meshes is all cache hits after
+the version change.
+
+**Review.** The new baseline sample is a `verify/baselines` change (qa-lead).
+
+Still open:
+- If no lever reaches 2% without losing tracing quality, the WP reports the measured floor, and
+  a person restates the target in the module spec.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Data formats and schemas,
+Performance budgets), LGT-30.
 
 ## Module rules for implementers
 
