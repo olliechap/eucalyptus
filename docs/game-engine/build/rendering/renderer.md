@@ -4694,14 +4694,6 @@ to the one-view counts of live textures and buffers after the grace, with no val
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (views), REND-46.
 
-## Module rules for implementers
-
-1. No feature names another; shared resources go through `uses`.
-2. Everything after extraction reads the render world, never the ECS.
-3. Goldens on the software driver are the regression gate; a golden changes only with a reason in
-   the PR.
-4. Game code reaches the renderer through features and handles, never its internals.
-
 ### REND-53 The steady frame without heap allocations: feature executors and the graph's structure
 
 | Milestone | Size | Depends on | Status |
@@ -4734,3 +4726,10 @@ crates' tests; `cargo run -p xtask -- ci`.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Invariants, Known traps).
 
+## Module rules for implementers
+
+1. No feature names another; shared resources go through `uses`.
+2. Everything after extraction reads the render world, never the ECS.
+3. Goldens on the software driver are the regression gate; a golden changes only with a reason in
+   the PR.
+4. Game code reaches the renderer through features and handles, never its internals.

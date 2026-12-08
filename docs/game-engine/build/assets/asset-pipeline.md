@@ -3507,16 +3507,6 @@ Provisional on: APIPE-41 (done).
 
 Still open (person checks): the new step in `engine/ci/pre-merge.ron` (a protected area) for the qa-lead's sign-off; carried from APIPE-41, its own `engine/ci/pre-merge.ron` changes (`test no mesh cook` and `test no import` running every test target with no filter, `test no opus cook` folded into `test no import`, and the new `test no mesh cook with opus` and `test harness without fixtures`).
 
-
-## Module rules for implementers
-
-1. A cook is deterministic: same sources, settings and versions give the same bytes.
-2. Importers check sizes before they allocate and never panic on hostile input.
-3. Release cooks refuse unapproved generated or third-party assets and missing licences.
-4. USD and Alembic are not dependencies until a person decides their licences. zstd goes through
-   `euc_compress`.
-5. No third-party files are committed as test fixtures; tests generate their own.
-
 ### APIPE-48 Animation resampling cooks the same bytes on every host
 
 | Milestone | Size | Depends on | Status |
@@ -3547,3 +3537,11 @@ a texture.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cache keys), MATH-11.
 
+## Module rules for implementers
+
+1. A cook is deterministic: same sources, settings and versions give the same bytes.
+2. Importers check sizes before they allocate and never panic on hostile input.
+3. Release cooks refuse unapproved generated or third-party assets and missing licences.
+4. USD and Alembic are not dependencies until a person decides their licences. zstd goes through
+   `euc_compress`.
+5. No third-party files are committed as test fixtures; tests generate their own.

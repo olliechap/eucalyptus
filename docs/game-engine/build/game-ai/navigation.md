@@ -1280,12 +1280,6 @@ the full gate is green.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 5, with `reviews/done-sweep/retro-b33-prs.md`; the re-blessed lane golden approved and the U-turn rule decided (P5); record `reviews/done-sweep/NAV-19.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
 
-## Module rules for implementers
-
-1. Bakes and queries are deterministic; no iteration over hash order.
-2. Nav is a derived artifact: validated by machine (`nav.validate`), never hand-tuned.
-3. Learned costs plug in behind `QueryFilter`, never replacing geometry.
-
 ### NAV-20 Navigation's memory rows measured with cell arenas
 
 | Milestone | Size | Depends on | Status |
@@ -1319,3 +1313,8 @@ when they go; a `measure_nav_cpu_memory` row for the budget.
 **Spec.** [navigation.md](../../modules/game-ai/navigation.md) (Memory, Performance budgets),
 TERR-33.
 
+## Module rules for implementers
+
+1. Bakes and queries are deterministic; no iteration over hash order.
+2. Nav is a derived artifact: validated by machine (`nav.validate`), never hand-tuned.
+3. Learned costs plug in behind `QueryFilter`, never replacing geometry.

@@ -3087,11 +3087,11 @@ Still open:
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Road
 networks, step 1), PROC-09.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-b.md` B1, #830 (`0781b3b6`) read on main, with no new read as B1 allows now that PROC-24 and PROC-11 are marked (this PR); the re-blessed golden approved, batch40-ruling-b Q1. Neither its crates nor the golden changed on main after 356e91b5. Record `reviews/done-sweep/PROC-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; main 6964c53d differs only in docs) and `ci-logs/sweep2/extra-b40.log`. Every dependency is `done`.
+
 ## Module rules for implementers
 
 1. Same graph, seed and inputs give the same bytes on every machine.
 2. Every output is traceable to its nodes (`procgen.explain`); nothing generated is unexplained.
 3. Hand overrides survive re-bakes.
 4. Generated assets go through the asset database's approval like any other.
-
-**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-b.md` B1, #830 (`0781b3b6`) read on main, with no new read as B1 allows now that PROC-24 and PROC-11 are marked (this PR); the re-blessed golden approved, batch40-ruling-b Q1. Neither its crates nor the golden changed on main after 356e91b5. Record `reviews/done-sweep/PROC-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; main 6964c53d differs only in docs) and `ci-logs/sweep2/extra-b40.log`. Every dependency is `done`.

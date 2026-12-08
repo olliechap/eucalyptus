@@ -1698,17 +1698,6 @@ Still open:
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-10, MCP-36.
 
-## Module rules for implementers
-
-1. MCP never writes source files; tools write only the outputs their descriptors declare.
-2. Every call makes exactly one audit entry.
-3. Input is validated before a handler runs, and handlers never panic on any input.
-4. A schema change bumps the tool's version; a breaking change keeps the old version for one phase.
-5. No model is called and no credential lives in the repository.
-6. This crate hosts only cross-module tools: `engine_*`, `session_*`, `tasks_*`, `games_*`, the
-   studio and `probe`. A module's surface lives in its own crate behind `tools` and is registered
-   here (build README rule 12).
-
 ### MCP-38 Output schemas in the catalogue, and examples their tools accept
 
 | Milestone | Size | Depends on | Status |
@@ -1750,3 +1739,13 @@ euc_verify`; `cargo run -p xtask -- ci`.
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (items 15 and 16),
 [verification.md](../../modules/ai-tooling/verification.md) (gate kinds).
 
+## Module rules for implementers
+
+1. MCP never writes source files; tools write only the outputs their descriptors declare.
+2. Every call makes exactly one audit entry.
+3. Input is validated before a handler runs, and handlers never panic on any input.
+4. A schema change bumps the tool's version; a breaking change keeps the old version for one phase.
+5. No model is called and no credential lives in the repository.
+6. This crate hosts only cross-module tools: `engine_*`, `session_*`, `tasks_*`, `games_*`, the
+   studio and `probe`. A module's surface lives in its own crate behind `tools` and is registered
+   here (build README rule 12).

@@ -1860,16 +1860,6 @@ disagreeing fixture, and `cargo run -p xtask -- ci` passes.
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the ci steps), BUILD-17,
 BUILD-36.
 
-## Module rules for implementers
-
-1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.
-2. No normal dependency from a lower layer to a higher one; the only upward edge allowed is a
-   dev-dependency on `euc_verify_harness`.
-3. `euc_build` does not depend on `euc_verify`, `euc_knowledge` or `euc_agents`; it execs them.
-4. `#![forbid(unsafe_code)]` in `euc_build` and `xtask`.
-5. A new third-party dependency is a proposal until a person records the licence check (and a
-   `cargo vet` audit once vet is set up).
-
 ### BUILD-40 ci needs the Khronos validation layer where it needs a GPU
 
 | Milestone | Size | Depends on | Status |
@@ -1894,3 +1884,12 @@ layer (refused, and allowed with the flag), no driver (not required).
 **Done when.** `cargo run -p xtask -- ci` on a host with the package prints "Vulkan CTS runs on …,
 validation layer on" and ends `ci ok`.
 
+## Module rules for implementers
+
+1. Shipping profiles never enable `editor` or `tools`, and `server-ship` never links a `client` crate.
+2. No normal dependency from a lower layer to a higher one; the only upward edge allowed is a
+   dev-dependency on `euc_verify_harness`.
+3. `euc_build` does not depend on `euc_verify`, `euc_knowledge` or `euc_agents`; it execs them.
+4. `#![forbid(unsafe_code)]` in `euc_build` and `xtask`.
+5. A new third-party dependency is a proposal until a person records the licence check (and a
+   `cargo vet` audit once vet is set up).

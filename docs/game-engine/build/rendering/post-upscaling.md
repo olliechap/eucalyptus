@@ -2063,12 +2063,6 @@ and ghost bounds hold; `cargo run -p xtask -- ci` passes.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
 
-## Module rules for implementers
-
-1. Every GPU effect has a CPU reference and a GPU test against it.
-2. Competitive rules are enforced in code; settings cannot bypass them.
-3. Accessibility thresholds are approved by a person, never by an agent.
-
 ### POST-27 Fog, cluster and cloud dispatches cover only the render rectangle
 
 | Milestone | Size | Depends on | Status |
@@ -2100,3 +2094,8 @@ is re-timed.
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (dynamic resolution),
 [renderer.md](../../modules/rendering/renderer.md) (render targets at the largest scale).
 
+## Module rules for implementers
+
+1. Every GPU effect has a CPU reference and a GPU test against it.
+2. Competitive rules are enforced in code; settings cannot bypass them.
+3. Accessibility thresholds are approved by a person, never by an agent.

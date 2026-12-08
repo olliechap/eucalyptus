@@ -979,14 +979,6 @@ the wasm, the report names 108 and 110, and the release packs). CONTRIBUTING.md 
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), BUILD-24.
 
-## Module rules for implementers
-
-1. Signing keys and store credentials are never read from, or written to, the repository.
-2. Packs are deterministic: the same inputs give the same bytes.
-3. `.mpak` bytes come only from io-streaming's `PackageFormat`.
-4. A shipping manifest never contains dev-only assets.
-5. `#![forbid(unsafe_code)]`.
-
 ### PKG-30 The packer reads line tables
 
 | Milestone | Size | Depends on | Status |
@@ -1012,3 +1004,10 @@ and `build_release`; `euc_build::BuildProfile::plan`.
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md),
 [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (crash symbolication).
 
+## Module rules for implementers
+
+1. Signing keys and store credentials are never read from, or written to, the repository.
+2. Packs are deterministic: the same inputs give the same bytes.
+3. `.mpak` bytes come only from io-streaming's `PackageFormat`.
+4. A shipping manifest never contains dev-only assets.
+5. `#![forbid(unsafe_code)]`.

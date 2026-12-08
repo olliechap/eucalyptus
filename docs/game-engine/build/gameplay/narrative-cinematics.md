@@ -1196,10 +1196,10 @@ with the 12 tests in the new `tests/challenge_gates.rs`; run against the code be
   `tests/golden/slalom.mcgh`; this WP changes neither, nor any other golden.
 - (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The board was not updated: the `eucalyptus` MCP server does not connect in this container.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-b.md` R6, #817 (`2f90a25c`) read on main; `cargo test -p euc_narrative --all-features` in `ci-logs/sweep2/extra-b39.log`; record `reviews/done-sweep/NARR-19.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
+
 ## Module rules for implementers
 
 1. Game words come from the game (its pack or its own assets), never from engine code.
 2. No dependency on `euc_audio` or `euc_script`.
 3. Servers own mission state; clients show it.
-
-**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch39-ruling-b.md` R6, #817 (`2f90a25c`) read on main; `cargo test -p euc_narrative --all-features` in `ci-logs/sweep2/extra-b39.log`; record `reviews/done-sweep/NARR-19.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.

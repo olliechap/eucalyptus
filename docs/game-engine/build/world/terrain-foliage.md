@@ -4046,12 +4046,6 @@ Still open:
   "How measured" is restated; confirm the restatement.
 - (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) The eucalyptus MCP server did not connect in this container, so the board was not updated.
 
-## Module rules for implementers
-
-1. Terrain sampling is deterministic on CPU and agrees across tile edges.
-2. GPU scatter uses deterministic hashing; the same seed gives the same instances on every vendor.
-3. Terrain never blocks on IO; it arrives as world partition payloads.
-
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch43-ruling-a.md` A3, #890 (`5b6c69d7`) read on main; `MemTag::WorldTerrain` (id 23) and the `euc_terrain` → `euc_memory` edge approved (architect, delegated); record `reviews/done-sweep/TERR-33.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### TERR-34 Persistent foliage in the compact static layout, and the `forest_dense` gate in ci
@@ -4218,6 +4212,12 @@ with the stroke ≤ 8 ms on the container used, recorded here; `cargo run -p xta
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Performance budgets,
 editor rows; What to build 16).
+
+## Module rules for implementers
+
+1. Terrain sampling is deterministic on CPU and agrees across tile edges.
+2. GPU scatter uses deterministic hashing; the same seed gives the same instances on every vendor.
+3. Terrain never blocks on IO; it arrives as world partition payloads.
 
 ### TERR-19 Ground cover by splines, competitive clamps, the determinism and budget runs
 

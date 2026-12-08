@@ -1276,6 +1276,7 @@ pass with `a_web_cell`. Checks: `cargo test -p euc_memory`, natively and with `-
 euc_web_memory`; `xtask miri`; `xtask wasm-test`. Still open:
 - Optional (C2): a ship or server check that refuses `--cfg euc_web_memory`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #940 merged tree b486024e = the reviewed head `f8b7cd57`, its condition log ci ok; `euc_memory` approved at `reviews/p4m-pr940-review.md`:48; record `reviews/done-sweep/MEM-21.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ## Module rules for implementers
 
@@ -1285,5 +1286,3 @@ euc_web_memory`; `xtask miri`; `xtask wasm-test`. Still open:
 4. Budget-aware APIs return errors at hard limits; they never abort.
 5. The global allocator never allocates while allocating.
 6. `euc_memory` depends on no other engine crate.
-
-**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #940 merged tree b486024e = the reviewed head `f8b7cd57`, its condition log ci ok; `euc_memory` approved at `reviews/p4m-pr940-review.md`:48; record `reviews/done-sweep/MEM-21.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.

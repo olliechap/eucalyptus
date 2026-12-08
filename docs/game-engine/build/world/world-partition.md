@@ -3916,15 +3916,6 @@ resident; a fade hold is still dropped; `holds_dropped_on_pressure` is updated t
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row WPART-33; retro read in the ruling (#847 has no review on record); record `reviews/done-sweep/WPART-33.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
-## Module rules for implementers
-
-1. Nothing blocks the main thread on IO or decode.
-2. A visible cell never unloads before its HLOD is resident.
-3. Streaming changes the ECS only through commands at sync points, inside the activation budget.
-4. Authoritative positions are `f64`; `f32` local positions stay in the client process.
-5. `euc_world` never names another crate's payload type.
-6. The planner is O(sources × cells in radius), never O(world cells).
-
 ### WPART-34 Cell arenas read the web cap
 
 | Milestone | Size | Depends on | Status |
@@ -3997,3 +3988,11 @@ this WP:
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (data layers, saves).
 
+## Module rules for implementers
+
+1. Nothing blocks the main thread on IO or decode.
+2. A visible cell never unloads before its HLOD is resident.
+3. Streaming changes the ECS only through commands at sync points, inside the activation budget.
+4. Authoritative positions are `f64`; `f32` local positions stay in the client process.
+5. `euc_world` never names another crate's payload type.
+6. The planner is O(sources × cells in radius), never O(world cells).

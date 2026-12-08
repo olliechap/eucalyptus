@@ -1622,6 +1622,8 @@ game's wiring of `Client::app`.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (KERN-15).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #938 merged tree e51f08f5 = the reviewed head `59a17947`, its condition log ci ok; #935 F1 to F3 closed; record `reviews/done-sweep/KERN-41.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists
@@ -1631,5 +1633,3 @@ game's wiring of `Client::app`.
 4. Simulation never reads wall-clock time; it uses `TickClock`.
 5. Ticks are `u64` and monotonic; ticks and frames are never conflated.
 6. Deterministic mode output does not depend on worker count.
-
-**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #938 merged tree e51f08f5 = the reviewed head `59a17947`, its condition log ci ok; #935 F1 to F3 closed; record `reviews/done-sweep/KERN-41.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
