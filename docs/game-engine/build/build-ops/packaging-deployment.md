@@ -940,7 +940,7 @@ spec.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PKG-24 | review |
+| P4w | S | PKG-24 | done |
 
 **Goal.** Filed by the PKG-24 done ruling (`reviews/done-sweep/batch32-ruling.md` F2; `reviews/done-sweep/retro-PKG-24.md` S1).
 `optimise_wasm` (`euc_package/src/web.rs`:469 to :523) keeps any output that starts with `\0asm`
@@ -953,7 +953,7 @@ the packaged smoke.
 **Tests.** A fake `wasm-opt` printing "wasm-opt version 108" is skipped with the report's line, and
 the release still packs.
 
-**Built (review).** `euc_package::web::WASM_OPT_MIN_VERSION` is 110. `optimise_wasm` reads
+**Built.** `euc_package::web::WASM_OPT_MIN_VERSION` is 110. `optimise_wasm` reads
 binaryen's release number from `wasm-opt --version` ("wasm-opt version 123 (version_123)"); below
 the minimum, or when no number can be read, it does not run the tool and returns
 `WasmOptOutcome::TooOld { version }`, whose report line names the one found and binaryen 110 and
@@ -966,6 +966,8 @@ and `an_old_wasm_opt_is_not_run` (a fake `wasm-opt` printing "wasm-opt version 1
 the wasm, the report names 108 and 110, and the release packs). CONTRIBUTING.md names the minimum.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), PKG-24.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-a.md` A2: MARK; record `reviews/done-sweep/PKG-27.md`, built in #877 (`ed0a1d05`), `reviews/p4w-pr877-review.md` (N1, N2 done in 6e1a15e8; N4 met: the versions log names its code and the 120 section is closed), on the full ci at 356e91b5. Every dependency is `done`.
 
 ### PKG-29 The packer checks its own build's features
 

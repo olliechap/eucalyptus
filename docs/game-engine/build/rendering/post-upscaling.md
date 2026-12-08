@@ -1909,7 +1909,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | POST-23 | review |
+| P4m | S | POST-23 | done |
 
 **Goal.** Filed from the PR 906 golden diagnosis (POST-23, `reviews/p4m-pr906-review.md`
 Addendum: golden re-bless). On a static camera, TAA's output on the edges of an alpha-cut card
@@ -1929,7 +1929,7 @@ bound with either history format. Existing TAA FLIP, flicker and ghost bounds ho
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA).
 
-**Built (review).**
+**Built.**
 - Diagnosis, on lavapipe, on the masked-card scene with 24 frames drawn and every frame read
   back. The measure is the largest variance of a pixel's channel over frames 8 to 11, in sRGB
   codes squared, with the compact (Rg11b10Ufloat) and then the Rgba16Float history. Before:
@@ -2007,7 +2007,7 @@ bound with either history format. Existing TAA FLIP, flicker and ghost bounds ho
   No bound moved. The moving wire at 1 and at 0.67 each lost about 1% to 3% of FLIP, and its
   ghost share rose by 0.1 point, within 1%.
 
-Provisional on: POST-23 (review).
+Provisional on: POST-23 (done).
 
 Still open:
 - Person check (accepted, #932 review, `reviews/p4m-pr932-review.md`, delegated renderer
@@ -2021,6 +2021,8 @@ Still open:
   at 4K, since lavapipe's numbers stand in for the goldens; with VER-23.
 - Not in this WP: the compact history's one-code lag on flat ground while exposure adapts,
   which keeps the two formats from sharing one golden (POST-26).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B7; record `reviews/done-sweep/POST-24.md`. Carried to VER-23: POST-23's look at thin features on hardware at 4K, beside POST-23.
 
 ### POST-25 A ghost test for a slowly moving solid edge
 

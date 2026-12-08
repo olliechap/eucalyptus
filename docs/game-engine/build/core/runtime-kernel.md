@@ -1634,6 +1634,23 @@ game's wiring of `Client::app`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #938 merged tree e51f08f5 = the reviewed head `59a17947`, its condition log ci ok; #935 F1 to F3 closed; record `reviews/done-sweep/KERN-41.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
+### KERN-42 The kernel's threads guard their signal stacks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | PLAT-20 | todo |
+
+**Goal.** Filed by the PLAT-20 done ruling (`reviews/done-sweep/batch47-ruling-a.md` A1). The job
+workers (`euc_kernel/src/lib.rs`, `euc-worker-N`) and play in editor's threads (`pie.rs`,
+`pie/game.rs`) start without `euc_platform::guard_current_thread`, so a stack overflow in game
+code there ends the process with no crash report (8 KiB std stack on Linux). Start them through
+`euc_platform::spawn_guarded`, or call `guard_current_thread` first.
+
+**Done when.** A test overflows a job worker's stack in a child process and the report names the
+worker; `cargo run -p xtask -- ci`.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); platform.md crash handling.
+
 ## Module rules for implementers
 
 1. All engine parallelism goes through `JobSystem`; no other crate spawns threads (README §8.2 lists

@@ -31,7 +31,7 @@
   count as readable), `UdpOptions::reuse_port` (a `SO_REUSEPORT` load-balancing group on Linux and
   Android, `Unsupported` elsewhere; `reuse_port_balances()`), `PlatformUdp::buffer_sizes` and
   `DatagramBuf::fill`.
-- PLAT-20 (review): `guard_current_thread` and `spawn_guarded` in `crash.rs` give a thread a
+- PLAT-20 (done): `guard_current_thread` and `spawn_guarded` in `crash.rs` give a thread a
   guarded 64 KiB alternate signal stack, so a stack overflow there writes a crash report.
 - PLAT-17 (done): on Linux a crash report lists every loaded shared library with a build-id
   as a module; `refresh_crash_modules` (called by `DynLib`) gathers the list again.
@@ -999,7 +999,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-02 | review |
+| P4 | S | PLAT-02 | done |
 
 **Goal.** A stack overflow on any thread the engine starts writes a crash report, as one on the
 thread that installed the hook does. The crash hook registers its 64 KiB alternate signal stack
@@ -1103,7 +1103,7 @@ threads get; `cargo run -p xtask -- ci`.
 **Review.** A person reads the `unsafe` in the stack set-up and teardown (`mmap`, `mprotect`,
 `sigaltstack`, `munmap`), and the order against std's own teardown in step 4.
 
-**Built (review).** `guard_current_thread()`, `spawn_guarded(builder, f)` and
+**Built.** `guard_current_thread()`, `spawn_guarded(builder, f)` and
 `CRASH_SIGNAL_STACK_BYTES` (64 KiB) in `euc_platform/src/crash.rs`, exported from the crate root.
 The stack is one anonymous `mmap` of a page plus 64 KiB with the low page `PROT_NONE`, owned by
 a thread-local whose `Drop` disables it if it is still the thread's current alternate stack (and
@@ -1147,23 +1147,15 @@ needs a macOS compiler), and `xtask ci`. Miri: not run on the new `unsafe`; it i
 Provisional on: nothing (PLAT-02 is `done`).
 
 Still open:
-- Threads in crates another agent owns call nothing yet, and should call
-  `euc_platform::guard_current_thread()` first (or start through `spawn_guarded`): the kernel's
-  job workers (`euc_kernel/src/lib.rs`, `euc-worker-N`) and play in editor's threads
-  (`euc_kernel/src/pie.rs`, `pie/game.rs`); transport's server IO thread
-  (`euc_transport/src/server_io.rs`); the MCP server's threads (`euc_engine_mcp`: `http.rs`,
-  `mcp.rs`, `net_udp.rs`, `studio.rs`, `sync_lane.rs`). The job workers matter most: game code
-  runs there.
+- Threads in crates another agent owns: filed as KERN-42 (job workers, play in editor), TRAN-39 (server IO) and MCP-39 (the MCP server's threads) (batch 47 ruling A1).
 - Tools and services that do not link platform (`euc_telemetry`'s local ingest, `xtask`, the
   cook's scoped threads in `euc_ddc`, `euc_world_cook`, `euc_terrain_cook`) are not guarded; a
   stack overflow there ends the tool without a report, which is no worse than a tool's panic.
-- Windows: both calls do nothing; a stack overflow there is `EXCEPTION_STACK_OVERFLOW`, which
-  needs `SetThreadStackGuarantee` per thread. PLAT-21 can put that behind the same call.
-- macOS: the new tests have not run there (as for PLAT-02); the code is checked for the target.
-- Person check: read the `unsafe` in `SignalStack::map`, its `Drop` and `guard_current_thread`
-  (`mmap`, `mprotect`, `sigaltstack`, `munmap`), and the order against std's own teardown
-  (std disables the current alternate stack as its thread start returns, before thread-local
-  destructors run; ours disables it itself if not).
+- Windows: PLAT-21 (done) puts `SetThreadStackGuarantee` behind the same call.
+- macOS: carried to VER-23 (`cargo check --all-targets` and the crash tests on a Mac).
+- Person check (delegated, Decision Maker, 2026-12-08, security and architect): met; the `unsafe` in `SignalStack::map`, its `Drop` and `guard_current_thread`, and the order against std's teardown, read and approved, with the two `euc_rhi/src/pipeline.rs` lines (`reviews/done-sweep/batch47-ruling-a.md` A1).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-a.md` A1: MARK WITH CARRY (VER-23) and FILING (KERN-42, TRAN-39, MCP-39); record `reviews/done-sweep/PLAT-20.md`, built in #788 (`95a3ff9f`), merged tree = #788's head 56eba1b3, retro-read; on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### PLAT-21 Crash handler on Windows
 
@@ -1505,7 +1497,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PLAT-05 | review |
+| P4m | S | PLAT-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed when PLAT-05 was narrowed (`reviews/done-sweep/batch23-ruling-a.md` addendum D1). The raw
 input thread also reads the keyboard and gamepads, through the same ring, with the same
@@ -1516,7 +1508,7 @@ survives a full ring; `cargo test -p euc_platform`; `cargo run -p xtask -- ci`.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (input).
 
-**Built (review).** Narrowed to S by its plan ruling (`reviews/p4m-plat19-plan-ruling.md`, a
+**Built.** Narrowed to S by its plan ruling (`reviews/p4m-plat19-plan-ruling.md`, a
 security person check under the delegation); the raw keyboard reader moved to PLAT-31.
 - *Gamepads (Q1).* Met by PLAT-10, with no new code: pads run on `euc-pad-input`, the one thread
   that calls SDL, and reach the game's ring in `RawInput::pump` on the same `now_ns` timeline,
@@ -1538,6 +1530,8 @@ security person check under the delegation); the raw keyboard reader moved to PL
 - *Text and keys (Q4).* Documented as unordered relative to each other.
 
 Provisional on: PLAT-05 (done).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B4; record `reviews/done-sweep/PLAT-19.md`.
 
 ### PLAT-31 A Linux raw keyboard, if its timing gain is measured
 
@@ -1672,6 +1666,18 @@ the logic can be pure Rust; for the glue, a wasm test if ci's `wasm tests` runne
 IndexedDB, otherwise a person check carried to VER-23.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
+
+### PLAT-35 One home-folder rule for platform and diagnostics, with both Windows forms
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PLAT-30 | todo |
+
+**Goal.** Filed by the batch 47 done-sweep ruling (`reviews/done-sweep/batch47-ruling-b.md` B5), from #937's review (F2 and L1). Platform and diagnostics each have a `home_to_tilde` and a `home_dir`. Make one of each the source for both. On Windows read both `USERPROFILE` and `HOME`, so an MSYS `HOME` of the `/c/Users/<name>` form does not miss `C:\Users\<name>`.
+
+**Done when.** A test covers both forms on Windows (carried to VER-23 if no Windows runner has it); `cargo test -p euc_platform -p euc_diagnostics -p euc_telemetry`; `cargo run -p xtask -- ci`.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (crash handling), [diagnostics.md](../../modules/core/diagnostics.md).
 
 ### PLAT-26 The page: canvas size, fullscreen, pointer lock and hidden tabs
 
@@ -2030,7 +2036,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VER-29 | review |
+| P4m | XS | VER-29 | done |
 
 **Goal.** Filed by VER-29 (`reviews/p4m-b14-plan-ruling.md`, Q3 and V4) from VER-26's inventory
 ([bench-wall-time-asserts.md](../ai-tooling/bench-wall-time-asserts.md)). Three waits in
@@ -2044,9 +2050,11 @@ datagram that never comes and never on a machine's speed.
 
 **Tests.** The same tests pass with the waits replaced; none reads `Instant` for a threshold.
 
-**Built (review).** The three waits in `net.rs`'s tests block on the socket's readiness instead of spinning against the wall clock: `wait_for`, `poll_all` and `long_datagrams_are_truncated_to_the_slot` try to receive, and while the datagrams they want have not all come, call `PlatformUdp::wait_readable` (`poll(2)` or `WSAPoll`), at most `MAX_WAITS` (64) times. A wait returns as soon as the socket is readable; its 10 s timeout (`HANG_GUARD`) only stops a datagram that never comes hanging the run, and a helper that runs out of waits fails with the count it got. No test in the file reads `Instant` any more. Provisional on: VER-29 (done). Tests: the same tests, unchanged in what they check (`cargo test -p euc_platform`).
+**Built.** The three waits in `net.rs`'s tests block on the socket's readiness instead of spinning against the wall clock: `wait_for`, `poll_all` and `long_datagrams_are_truncated_to_the_slot` try to receive, and while the datagrams they want have not all come, call `PlatformUdp::wait_readable` (`poll(2)` or `WSAPoll`), at most `MAX_WAITS` (64) times. A wait returns as soon as the socket is readable; its 10 s timeout (`HANG_GUARD`) only stops a datagram that never comes hanging the run, and a helper that runs out of waits fails with the count it got. No test in the file reads `Instant` any more. Provisional on: VER-29 (done). Tests: the same tests, unchanged in what they check (`cargo test -p euc_platform`).
 
 **Spec.** [platform.md](../../modules/core/platform.md) (networking sockets).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-a.md` A4: MARK; record `reviews/done-sweep/PLAT-28.md`, built in #928 (`01d3b665`), approved in `reviews/p4m-pr928-review.md` (4c12b1be), merged tree = final head 31e2b4e3 (`ci-logs/p4m/batch4-31e2b4e3-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### PLAT-29 The Windows crash handler sees only unhandled exceptions
 
@@ -2098,7 +2106,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-22 | review |
+| P4 | S | PLAT-22 | done |
 
 **Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, L2).
 Since PLAT-22, the client writes crash reports and hang reports (`hang.json` to `hang-4.json`) on
@@ -2132,7 +2140,12 @@ build ids, not paths.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (crash handling), DIAG-13, TELE-14.
 
-**Built (review).** Platform writes a panic report's message and a hang report's message and frames with the home folder as `~` (`home_dir`, `home_to_tilde`: whole folder names, ASCII case ignored on Windows). Module names were already file names, and signal and exception reports carry only addresses and fixed texts, so nothing else held a path. Diagnostics gains `redact_text` (the home pass, then DIAG-13's shape redaction) and makes `home_dir` public. Telemetry's `CrashUpload::from_report` (and `from_report_with_home`) redacts the message before cutting it to `MAX_MESSAGE`, and redacts frames that are not module offsets; `from_report_full_message` is the opt-in full message. Hang reports are `CrashReport`s and upload the same way. `minimal` is unchanged: it still clears the message and session. Tests: `tests/crash.rs` `a_panic_report_writes_the_home_folder_as_a_tilde`, the unit test `home_folders_become_a_tilde`, and telemetry's `an_upload_carries_no_home_path_address_or_email` (a home path, an IPv4 address and an `example.test` email; an address across the cut redacted whole; the full message opt-in; `minimal` as before).
+**Built.** Platform writes a panic report's message and a hang report's message and frames with the home folder as `~` (`home_dir`, `home_to_tilde`: whole folder names, ASCII case ignored on Windows). Module names were already file names, and signal and exception reports carry only addresses and fixed texts, so nothing else held a path. Diagnostics gains `redact_text` (the home pass, then DIAG-13's shape redaction) and makes `home_dir` public. Telemetry's `CrashUpload::from_report` (and `from_report_with_home`) redacts the message before cutting it to `MAX_MESSAGE`, and redacts frames that are not module offsets; `from_report_full_message` is the opt-in full message. Hang reports are `CrashReport`s and upload the same way. `minimal` is unchanged: it still clears the message and session. Tests: `tests/crash.rs` `a_panic_report_writes_the_home_folder_as_a_tilde`, the unit test `home_folders_become_a_tilde`, and telemetry's `an_upload_carries_no_home_path_address_or_email` (a home path, an IPv4 address and an `example.test` email; an address across the cut redacted whole; the full message opt-in; `minimal` as before).
+
+Still open:
+- When `from_report_full_message` is wired to a player choice, it needs its own consent flag, stated in the telemetry spec; it is not wired today (#937 review).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B5; record `reviews/done-sweep/PLAT-30.md`. Filed PLAT-35.
 
 ## Module rules for implementers
 

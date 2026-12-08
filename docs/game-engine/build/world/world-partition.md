@@ -3790,7 +3790,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-09 | review |
+| P4 | S | WPART-09 | done |
 
 **Goal.** Filed by VER-28 from its profile of the full-length streaming cases. World partition's
 update costs 2.4 to 3.4 ms a tick on a 4-core container (`gate.streaming_full`'s log), and about
@@ -3808,7 +3808,7 @@ counts the manifest lookups of a tick with no state change and finds none below 
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
 
-**Built (review).** `HlodRuntime` keeps what it used to walk for, and changes it only where cells
+**Built.** `HlodRuntime` keeps what it used to walk for, and changes it only where cells
 change:
 
 1. **Live counts kept, not walked.** The runtime follows the streamer's active cells
@@ -3865,7 +3865,7 @@ only the route's partition updates, through `run_case_metered`, which runs each 
 update through a `StreamMeter`. It holds `bench::exclusive()`. It is not added to `instr`'s
 `COVERED` list, which is a ruling's, and no budget row is added.
 
-Provisional on: VER-28 (review) and VER-16 (review); WPART-09 and VER-06 are done.
+Provisional on: VER-28 (done) and VER-16 (done); WPART-09 and VER-06 are done.
 Choices made here, for a person to confirm:
 - **Diff the active cells each tick, not hooks in the state machine.** The runtime compares the
   streamer's active cells with last tick's, one pass over the active cells (which `find_held`
@@ -3889,6 +3889,8 @@ Still open:
 
 Person check:
 - The before and after columns of the next `gate.streaming_full` run on the nightly host.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B11; record `reviews/done-sweep/WPART-32.md`. Carried to VER-20: the before and after columns of the next `gate.streaming_full` run on the nightly host.
 
 ### WPART-33 At Critical, keep the holds whose proxy is not resident
 

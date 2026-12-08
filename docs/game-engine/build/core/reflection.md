@@ -1796,7 +1796,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REFL-07 | review |
+| P4 | S | REFL-07 | done |
 
 **Scope.** The registry's functions in the schema export (`FnInfo` as JSON: path, id,
 signature, parameters with their types' schemas, stability, since, docs, deprecation, in path
@@ -1902,11 +1902,10 @@ and `cargo run -p xtask -- ci`.
 signature (Module rule 4). The registry's existing behaviour and every existing test and golden
 are unchanged.
 
-**Built (review).** As above: `SchemaExport` and `JSON_SCHEMA_DIALECT` in
+**Built.** As above: `SchemaExport` and `JSON_SCHEMA_DIALECT` in
 `euc_reflect/src/schema.rs`, `TypeRegistry::schema_export`, the ten tests in
 `tests/schema_export.rs` named under Tests, the three `schema.rs` unit tests, and the golden
-`tests/goldens/schema_export.json` (a new file; no existing golden changed). Provisional on:
-REFL-07, REFL-16 and REFL-17 (review); the document's shape follows their `FnInfo` and
+`tests/goldens/schema_export.json` (a new file; no existing golden changed). Provisional on: REFL-07, REFL-16 and REFL-17 (done); the document's shape follows their `FnInfo` and
 `ScriptTypeInfo`, so a change there is a version bump here.
 
 Choices and why:
@@ -1945,6 +1944,8 @@ Still open:
   `x-euc-step` and `x-euc-hidden` beside item 11's `x-euc-unit`).
 - Person check: the new golden `tests/goldens/schema_export.json`.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B8; record `reviews/done-sweep/REFL-18.md`.
 
 ### REFL-19 Math types in reflection and script vector pins
 

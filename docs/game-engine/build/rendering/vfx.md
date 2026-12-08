@@ -1626,7 +1626,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-16, VFX-26 | review |
+| P4 | M | LGT-16, VFX-26 | done |
 
 **Goal.** A lit Particle material chooses how it is lit. `Lit` stays VFX-07's per-vertex
 `fwd_direct` (every directional light, the froxel's local lights unshadowed, the sun's PCF at
@@ -1745,7 +1745,7 @@ must be cooked again once.
 
 **Spec.** [vfx.md](../../modules/rendering/vfx.md) (lit particles); lighting build spec LGT-16.
 
-**Built (review).** As the Steps above. On lavapipe, with lighting's feature (a shadowed sun,
+**Built.** As the Steps above. On lavapipe, with lighting's feature (a shadowed sun,
 an unshadowed point lamp and a sky) and the volume captured and read back: lit sprites in both
 volume modes match the twin, `volume_sample` of the read-back volume at each corner's pixel and
 distance, then `corner_lighting_volume`, interpolated over the quad and composited, at all 438
@@ -1756,7 +1756,7 @@ lamp unshadowed (the worst 0.504), and per-vertex lit sprites are bit-identical 
 with only per-vertex lit runs culls `lighting.volume`; a volume run brings it back ahead of the
 translucency pass. Every existing `euc_vfx` and `euc_materials` test passes unchanged, including
 `lit_sprites_match_the_cpu_twin` and `unlit_particles_bind_no_forward_lighting`.
-- Provisional on: LGT-16 (review), VFX-26 (review).
+- Provisional on: LGT-16 (done), VFX-26 (done).
 - **The choice is the material's** (`ParticleLighting::Volume`, `VolumeIsotropic`), as `Lit` is:
   how a surface takes light is a material property, and an effect picks it by naming the
   material. The variants select the pipeline (its vertex entry and group 2), not a header bit,
@@ -1797,6 +1797,8 @@ Person checks:
   `materials.forward_volume` layout in `euc_materials` are outside the VFX crates; confirm them
   with the materials owner.
 - Cooked particle PSOs must be cooked again once (every particle material module hash changed).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B10; record `reviews/done-sweep/VFX-27.md`. Carried to VER-23 (the real-GPU run) and VER-20 (`bench_spawn_storm` lit, both volume modes).
 
 ## Module rules for implementers
 

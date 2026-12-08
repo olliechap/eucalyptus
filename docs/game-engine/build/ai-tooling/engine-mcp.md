@@ -742,7 +742,7 @@ without `engine` is no game) and `agents_read_values_and_change_live_settings` u
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-17 | review |
+| P4 | S | MCP-17 | done |
 
 **Scope.** A repository made by `games_create` has no `.mcp.json` and no documented way for an
 agent working in it to run the engine's MCP server. The scaffold writes a `.mcp.json` that runs
@@ -765,7 +765,7 @@ equal to the pinned commit's, and the README's install command at that `rev`.
 
 **Done when.** `cargo test -p euc_knowledge -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
-**Built (review).** Provisional on: MCP-19 (review), whose settings tools this repository's
+**Built.** Provisional on: MCP-19 (done), whose settings tools this repository's
 server uses.
 
 - `create_repository` writes `.mcp.json` (`mcp_json`): `eucalyptus-mcp` at
@@ -788,6 +788,7 @@ Still open:
 - On Windows the `.mcp.json` command names `eucalyptus-mcp` without `.exe`; whether the harness
   finds it there is unchecked (Person check on a Windows machine).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B3; record `reviews/done-sweep/MCP-20.md`. Carried to VER-23: whether the harness finds `eucalyptus-mcp` on Windows.
 
 ### MCP-21 Starter compatibility check and bump
 
@@ -1740,6 +1741,21 @@ euc_verify`; `cargo run -p xtask -- ci`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (items 15 and 16),
 [verification.md](../../modules/ai-tooling/verification.md) (gate kinds).
+
+### MCP-39 The MCP server's threads guard their signal stacks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | PLAT-20 | todo |
+
+**Goal.** Filed by the PLAT-20 done ruling (`reviews/done-sweep/batch47-ruling-a.md` A1). The
+threads `euc_engine_mcp` starts (`http.rs`, `mcp.rs`, `net_udp.rs`, `studio.rs`, `sync_lane.rs`)
+call no `euc_platform::guard_current_thread`, so a stack overflow there ends the server with no
+crash report. Start them through `euc_platform::spawn_guarded`.
+
+**Done when.** `cargo test -p euc_engine_mcp` and `cargo run -p xtask -- ci`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md); platform.md crash handling.
 
 ## Module rules for implementers
 

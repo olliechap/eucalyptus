@@ -1970,7 +1970,7 @@ in `euc_replication/tests/alloc.rs`); the gather's copy is gone too.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | ECS-33 | review |
+| P4m | M | ECS-33 | done |
 
 **Goal.** Filed by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`, Q3). After ECS-33 a warm schedule run still makes `2 + 3·n` allocations in a parallel wave (`5·n` one system at a time): the wave's pool lists (`Pool::new`), each system's claim lists, and the boxed call `RunSystem::prepare` returns. Remove them with no `unsafe`: (1) each system's query keeps its matched archetype and column indices (plain `usize`) in its own state, updated when the archetype count grows, instead of rebuilding its claim lists each run; (2) the `'w` references a run still needs go in buffers the system owns, reused between element types by the in-place `collect` of an empty `Vec` (ECS-25's precedent; a std implementation detail the pinned count notices if it stops holding, commented beside the code); (3) no box for the prepared call: the job captures `&mut dyn RunSystem` and its slot and calls a method that runs with the prepared parameters, keeping `spawn_inline`'s compile-time check. A short plan before code shows the `SystemParam` and `RunSystem` signature change; `SystemParam` is public API, so the PR notes it for human review. The lifetime-erased route (raw pointers, transmuting for reuse) needs a plan ruling first, the module's human review for `unsafe`, invariant 7, one module in `MIRI_PATHS`, Miri many-seeds and Tree Borrows at the committed head, and a test that moves the `World` between runs.
 
@@ -1978,7 +1978,7 @@ in `euc_replication/tests/alloc.rs`); the gather's copy is gone too.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
 
-**Built (review).** Provisional on: ECS-33 (review).
+**Built.** Provisional on: ECS-33 (done).
 - **Signature change (public API).** `SystemParam::fetch(state, pool: &mut Pool<'w>, info)` becomes two steps: `claim(state, pool: &mut Pool<'w>, prepared: &mut Prepared<'w>, info)` (new, default no-op), on the scheduling thread in wave order, takes the run's columns and resources from the wave's pool into the system's `Prepared`; `fetch(state, prepared: &mut Prepared<'w>, info)`, on the system's job, builds the parameter from it. `Prepared<'w>` is new and exported; `RunInfo` is now `Copy`. The crate-private `RunSystem::prepare` returns `Option<Prepared<'w>>` instead of `Option<Box<dyn FnOnce() + Send + 'a>>`, and `RunSystem::run_prepared(&mut self, Prepared<'_>)` runs the system with it.
 - **(1) Query state.** `QueryState` keeps, beside its matched archetypes, the positions of the columns its claim takes in each (plain `usize`), extended as archetypes are matched and cleared with the matches, so a claim takes only those columns and never scans a table.
 - **(2) Owned buffers, no `unsafe`.** The pool's lists live in the world (`PoolBuffers`), each query's claim lists and one sparse `&mut T` slot buffer per sparse set in its state (`ClaimBuffers`), and each system's `Prepared` lists in the system, all kept empty between runs and moved between lifetimes by `query::recycle`, an in-place `collect` of an emptied `Vec` with a compile-time layout check (ECS-25's precedent, now shared with its slot pool). The comment beside `recycle` says it relies on a std implementation detail and that the pinned counts notice if it stops holding. A `Query` and the `Pool` give their lists back when dropped. A system's sparse `&mut T` iteration fills its query's own slot buffer, not the thread's pool, so it allocates nothing on a thread that has never run it; other `QueryState` iteration keeps the per-thread pool.
@@ -1989,8 +1989,10 @@ in `euc_replication/tests/alloc.rs`); the gather's copy is gone too.
 
 Still open:
 - Person check (accepted, `reviews/p4m-pr932-review-ecs.md`): "euc_ecs public API (SystemParam claim/fetch split, Prepared export, RunInfo: Copy), ECS-35 65c14b39f: approved, architect sign-off given (delegated reviewer, per standing delegation)." The review's C1 is done here: `wave_alloc.rs` also counts the single-thread deterministic and the shuffle pools, at 0.
-- Person check: ECS-33 is at review; this WP builds on it, so it is marked done only after ECS-33 is.
+- ECS-33 is done (#952), so this WP is marked after it.
 - `cargo test -p euc_ecs --all-features` fails `headless::determinism::a_wave_order_dependence_fails_the_shuffled_run` on main 3476242e as well: `--all-features` turns on the test-only `determinism-fixture`, whose divergence the test then reports first. Not changed here; the suite passes with `--features tools` (ECS-36).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-a.md` A3: MARK; record `reviews/done-sweep/ECS-35.md`, built in #932 (`4647f1d7`), approved in `reviews/p4m-pr932-review-ecs.md` (C1 met in ba2be270), merged tree = final head 11759f58 (`ci-logs/p4m/batch6-11759f58-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### ECS-36 `cargo test -p euc_ecs --all-features` is green
 

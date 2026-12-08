@@ -499,7 +499,7 @@ ever bound to a live game's store, `settings_locks` is refused, or needs a permi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | SET-01 | review |
+| P4 | S | SET-01 | done |
 
 **Goal.** Filed by the TERR-19 done ruling (`reviews/done-sweep/batch27-ruling-C.md` P11). `check-settings` counts a setting as read
 only in its owning module's crates, so `gameplay.competitive`, which `euc_rhi` and terrain ground
@@ -565,7 +565,7 @@ undeclared key pass. The scan reads each source file once, not once per key.
 
 **Spec.** [player-settings.md](../../modules/gameplay/player-settings.md), `docs/game-engine/settings.md`.
 
-**Built (review).** As above. `check-settings` now reports
+**Built.** As above. `check-settings` now reports
 `gameplay-framework: gameplay.competitive: read outside its module by euc_lighting, euc_rhi,
 euc_settings, euc_telemetry, euc_terrain_render`, the only live setting read only outside its
 module.
@@ -603,6 +603,8 @@ Still open:
 
 Person check: that a reader outside the declaring module is enough for `live` with the
 cross-module readers printed, rather than also requiring the owning module to list them.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B9; record `reviews/done-sweep/SET-13.md`.
 
 ### SET-14 A page ranks its GPU without blocking
 

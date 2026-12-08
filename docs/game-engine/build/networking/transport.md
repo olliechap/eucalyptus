@@ -2339,6 +2339,22 @@ Still open:
 
 **Spec.** [transport.md](../../modules/networking/transport.md), TRAN-04, TRAN-29, TRAN-37.
 
+### TRAN-39 Transport's server IO thread guards its signal stack
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | PLAT-20 | todo |
+
+**Goal.** Filed by the PLAT-20 done ruling (`reviews/done-sweep/batch47-ruling-a.md` A1).
+`euc_transport/src/server_io.rs` starts its IO thread without `euc_platform::guard_current_thread`,
+so a stack overflow there ends a dedicated server with no crash report. Start it through
+`euc_platform::spawn_guarded`.
+
+**Done when.** `cargo test -p euc_transport` and `cargo run -p xtask -- ci`. Networking code gets a
+person's review (module rule 4).
+
+**Spec.** [transport.md](../../modules/networking/transport.md); platform.md crash handling.
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.
