@@ -1940,6 +1940,24 @@ Amended by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`): a trac
 - **Counts.** A warm run in one parallel wave makes `2 + 3·n` allocations (the wave's pool: 2; per system: its call's box and its claim's two lists), on every pool mode and with none; the Deterministic executor makes `5·n` (each system's own pool too). Iteration makes 0 once each thread's ECS-25 slot pool is warm.
 - **Bench.** `bench_schedule_500_systems` (release, cloud container): 2.6 to 3.2 µs a system before, 0.34 to 0.37 µs after.
 
+### ECS-34 Read a tick's events without copying them
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | NETC-49 | todo |
+
+**Goal.** Filed by NETC-49's done ruling (`reviews/done-sweep/batch-m2-ruling.md`, the #709 review's N4).
+`World::read_events::<ShotImpact>()` copies the tick's events into a new `Vec` once a tick for
+each melee weapon with an open swing: an allocation on the server's steady tick, which the
+gameplay-networking spec records and anti-cheat.md lists for the gather too, but no WP owns. Add
+a borrowing event reader (`World::events_iter::<E>()`) or a reused scratch buffer, and move those
+callers to it.
+
+**Tests.** A server tick with open melee swings allocates nothing (an allocation-counting test as
+in `euc_replication/tests/alloc.rs`); the gather's copy is gone too.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (events).
+
 ### ECS-35 A warm schedule run allocates nothing
 
 | Milestone | Size | Depends on | Status |
