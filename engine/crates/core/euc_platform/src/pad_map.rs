@@ -16,7 +16,7 @@ use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 
 use crate::input::{
-    make_room_in, DeviceDesc, DeviceId, HapticsCommand, PadAxis, PadButton, QueuedEvent,
+    make_room_in, DeviceDesc, DeviceId, Edges, HapticsCommand, PadAxis, PadButton, QueuedEvent,
     RawInputEvent, RawInputKind, Room,
 };
 use crate::raw_mouse::{event_ring, EventConsumer, EventProducer, BACKLOG_LIMIT};
@@ -601,7 +601,7 @@ impl PadSink {
         if let Some(event) = msg.event()
             && self.backlog_events() >= BACKLOG_LIMIT
         {
-            match make_room_in(&mut self.backlog, &event) {
+            match make_room_in(&mut self.backlog, &event, Edges::Drop) {
                 Room::Coalesced => {
                     self.shared.coalesced.fetch_add(1, Ordering::Relaxed);
                 }
@@ -619,6 +619,7 @@ impl PadSink {
                 Room::Dropped => {
                     self.shared.dropped.fetch_add(1, Ordering::Relaxed);
                 }
+                Room::OnlyEdges => unreachable!("`Edges::Drop` always drops"),
             }
         }
         if !matches!(msg, PadMsg::Event { .. }) {

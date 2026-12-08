@@ -2965,7 +2965,7 @@ to "missed on a 2.10 GHz host, met on a 2.30 GHz host" with commits.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REPL-09 | review |
+| P4 | S | REPL-09 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the REPL-09 ruling (`reviews/done-sweep/batch15-ruling-a.md` A5). The replay writer's
 hand-over pool is 8 buffers of 32 KB: at real time about 1.3 s of the spec model's stream (0.8 s for
@@ -2996,10 +2996,12 @@ its 8 buffers, since it waits instead. A recording that stops for lack of a buff
 `a_stall_inside_the_headroom_keeps_recording_and_one_past_it_stops_once` (a 3 s headroom at about
 241 KB/s gives 24 buffers; a 2 s stall keeps recording, a 5 s stall stops once, 2 to 4 s in). The
 ticks are paced by tick count against the measured rate, not by a wall clock. Still open:
-- Person check: a networking review (module rule 4).
+- Networking review made (delegated, 2026-12-08, `reviews/done-sweep/batch38-ruling-a.md`).
 - The first second of a recording still has only the 8-buffer pool (about 1 s of the spec model's
   stream), so a sink that stalls at the very start can stop it sooner than the headroom.
-- The stall test was timing-dependent and the pool's size could vary by one buffer; REPL-44 fixes both.
+- The stall test was timing-dependent and the pool's size could vary by one buffer; REPL-44 fixes both. Confirmed at 356e91b5: 0 failures in 300 runs and in 600 under load.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-a.md` (MARK); security read `reviews/p4-pr927-postmerge-review.md`, its M1 built by REPL-43 (`reviews/p4m-pr943-review.md`), the stall test by REPL-44 (`reviews/p4m-pr938-review.md`); record `reviews/done-sweep/REPL-36.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, tree dc689693). Every dependency is `done`.
 
 ### REPL-37 Replication tooling follow-ups
 
@@ -3357,7 +3359,7 @@ live send path.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | VOX-08d, VOX-08e, REPL-43 | review |
+| P4m | M | VOX-08d, VOX-08e, REPL-43 | done |
 
 **Goal.** Filed by VOX-08d (`reviews/p4m-b16-vox08-plan-ruling.md` V18). A replay keyframe holds
 every entity's components but not a voxel field's edits, which travel as multicast batches. After
@@ -3385,7 +3387,7 @@ on, as the ruling allows.
 
 **Review.** Networking code gets a person's review; the replay format is a stable file format.
 
-**Built (review).** The plan ruling's R1 to R9 as written, with two changes. The R6 collision
+**Built.** The plan ruling's R1 to R9 as written, with two changes. The R6 collision
 check and R2's warning for a source with no sink run at the first seek, not at `open`, since the
 sinks are the client's and `open` does not take the client; and R8's cache is the source's own
 (below). The file's source table is checked
@@ -3439,11 +3441,13 @@ compared tick by tick), `a_hooked_recording_is_the_same_bytes_twice`, and
 `a_seek_with_no_voxel_sink_shows_the_base_not_stale_state` (the degraded path). Checks: `cargo
 test -p euc_replication` and `-p euc_voxel_net`; `cargo run -p xtask -- ci`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch54-ruling.md` B1: MARK WITH FILING (VOX-16, security: the voxel keyframe sink's memory bound and version 2 replay fuzzing), with the module-rule-4 networking and security review of the code given there; record `reviews/done-sweep/REPL-41.md`, built in #945 (`df7e48c8`), merged tree = #945's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
+
 ### REPL-42 RPC burst headroom against loss stalls
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VOX-08e | review |
+| P4m | S | VOX-08e | done |
 
 **Goal.** Filed by the #878 review (`reviews/p4m-b17-pr878-review.md`, note 1). `Rpc::MAX_PER_SECOND`'s
 doc said an honest client that keeps to its limit is never rate-limited by the server, even under
@@ -3470,7 +3474,7 @@ bad-link test reports no `RateLimited` at the supported links, or the spec says 
 **Review.** Owned by security: it is the RPC rate limiter's flood resistance. Networking code
 gets a person's review (module rule 4).
 
-**Built (review).**
+**Built.**
 - *The measurement.* An honest client sends whenever its own limiter allows (`Reload` at 4 a
   second and `Chat` at 60), 40 s on each of 64 seeds over each named conditioner link but `lan`
   and over VOX-08e's 20%-random-loss link. Every arrival at the server, passed or refused, is
@@ -3480,7 +3484,7 @@ gets a person's review (module rule 4).
   2.07; 2.05 (longest gap between arrivals 124 ticks), 20% loss 2.22; 1.67 (131 ticks). So the
   longest head-of-line stall measured is about 1.2 s past the client's one-second burst.
 - *The value.* `SERVER_BURST_SECONDS` 2 → 3: at 2, `terrible` and the 20% link refused an
-  honest client on 5 of 256 runs; at 3, none of the 640, with 0.78 s to spare on the worst.
+  honest client on 5 of 256 runs; at 3, none of the 640, with 0.78 s to spare on the worst of 64 seeds (0.45 s on 256: `terrible` 2.53 s and 20% loss 2.55 s at 4/s; on 4,096 seeds one honest run of 40,958 was refused, `terrible` at 4/s needing 3.02 s, within the burst ruling's accepted rate; batch54-ruling Q3).
   Flood resistance falls in step: a client that ignores its limit, or banks an idle bucket, gets
   two extra seconds' worth through at once instead of one, then its rate. A stall past about 2 s
   can still refuse part of what it held; no refill rule tells a delayed honest burst from a
@@ -3505,17 +3509,19 @@ Tests, by the ruling's conditions:
    0 `Invalid` as before.
 5. `an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links` (64 seeds
    per link and rate, on a thread each) fails on any refusal or a worst need over
-   `SERVER_BURST_SECONDS` − 0.5; `rpc_burst_measurement` (`#[ignore]`, 256 seeds) prints the
-   table above.
+   `SERVER_BURST_SECONDS` − 0.5; `rpc_burst_measurement` (`#[ignore]`, 256 seeds) prints its own
+   table (256 seeds: `terrible` 2.53; 2.38, 20% loss 2.55; 2.08).
 
 Checks: `cargo test -p euc_replication` and `-p euc_voxel_net`; `cargo run -p xtask -- ci`.
-Still open: the networking person review of the code (module rule 4).
+The networking person review of the code (module rule 4): given in `reviews/done-sweep/batch54-ruling.md` B2.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch54-ruling.md` B2: MARK WITH FILING (REPL-46, the burst harness's tail counted); the security person check as `reviews/p4m-repl42-burst-ruling.md` approved it, its five conditions met; the margin measured on 256 and 4,096 seeds (`ci-logs/sweep2/extra-b54.log`, `extra-b54-ruler.log`); record `reviews/done-sweep/REPL-42.md`, built in #942 (`de726364`), merged tree = #942's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### REPL-43 The replay pool's bytes stay within its headroom
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REPL-36 | review |
+| P4 | S | REPL-36 | done |
 
 **Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, H1/M1).
 The replay writer sizes its pool in buffers (`pool_for(headroom_s, rate)` in units of
@@ -3544,7 +3550,7 @@ with `repl.replay.headroom_s` up to 60. On Windows that is commit charge.
 **Review.** Owned by networking and security: it is a server memory bound that clients can
 push. Networking code gets a person's review (module rule 4).
 
-**Built (review).**
+**Built.**
 - *The bound.* The first of the scope's two ways: every buffer goes into the pool at
   `BUFFER_BYTES`, two blocks (64 KiB). The writer clears a returned buffer and shrinks it to that
   on its own thread (`shrink_to`), and makes the buffers it adds at that size; the `high`
@@ -3574,13 +3580,17 @@ thread drops the idle buffers above it at its next hand-over (`ChunkWriter::trim
 never allocating. The test now runs 600 steady ticks after the keyframe and asserts the pool is
 back at `pool_for(5, 65520.0)` buffers (11), holding at most 11 × `BUFFER_BYTES`, after more
 than 100 at the keyframe.
-Still open: the networking and security person review (module rule 4).
+Still open:
+- Networking and security review made (delegated, 2026-12-08, `reviews/done-sweep/batch42-ruling-a.md` R3, with `batch38-ruling-a.md` §7).
+- Optional, from the #943 review (`reviews/p4m-pr943-review.md`): C3, hysteresis, shrinking to `max(BUFFER_BYTES, recent typical tick)` under the byte budget, so a steady large-tick stream stops reallocating; C4, assert `pool_capacity() <= pool_buffers() * BUFFER_BYTES` after every tick and that no waiting buffer exceeds `BUFFER_BYTES`; C5, a scoped `build-override` opt-level for the slow unoptimised hash.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #943 merged at `a897a1f9` (tree eb86eca5), the reviewed head `1fdab01d` plus a doc-link fix, a test spawn retry and a serde_json advisory bump, regated (`ci-logs/p4m/b10-a897a1f9-regate.log`, REGATE EXIT 0); record `reviews/done-sweep/REPL-43.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### REPL-44 The replay stall test stalls the writer on every run
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | REPL-36 | review |
+| P4 | XS | REPL-36 | done |
 
 **Goal.** Filed from the #932 gate, against REPL-36 as #927 brought it in (the post-merge review of
 #927, `reviews/p4-pr927-postmerge-review.md`, read the stall tests as passing).
@@ -3595,7 +3605,7 @@ outside the 240..360 window). Two causes:
   tick thread stored after handing each buffer over. A read that paired one hand-over's ticks with
   a later one's bytes measured a higher rate, so the pool could reach 25 buffers instead of 24.
 
-**Built (review).** Each `Job::Data` carries the tick count at its hand-over, and the writer
+**Built.** Each `Job::Data` carries the tick count at its hand-over, and the writer
 sizes the pool from the raw bytes it has itself been handed over that tick count, so the pool's
 size depends only on the stream and not on when the writer reads. The two atomics are gone. The test
 records one tick after the sink is shut, closes that chunk, and waits (`stuck`) until the writer
@@ -3606,6 +3616,9 @@ Before it, 8 of 300 runs of the test-only half failed (all 25-buffer pools), and
 the original failed on main.
 
 **Review.** Networking code, a person's review (module rule 4).
+Networking review made (delegated, 2026-12-08, `reviews/done-sweep/batch42-ruling-a.md` R3; 300 + 600 runs, 0 failures, `batch38-ruling-a.md` §7).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #938 merged tree e51f08f5 = the reviewed head `59a17947`, its condition log ci ok; the flake fix confirmed; record `reviews/done-sweep/REPL-44.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### REPL-45 A hooked replay's bytes in the determinism double run
 
@@ -3625,3 +3638,34 @@ the double run's results are compared.
 **Spec.** [replication.md](../../modules/networking/replication.md) (replay, format version 2).
 
 **Review.** Networking code, a person's review (module rule 4).
+
+### REPL-46 The RPC burst harness counts its tail
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | REPL-42 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/batch54-ruling.md` B2 (Q3). `rpc_burst_measurement`
+runs 256 seeds and asserts that nothing is refused at `SERVER_BURST_SECONDS`, but the tail
+grows with the seeds: 2.55 s on 256 and 3.02 s on 4,096, where one honest run of 40,958 was
+refused (`terrible`, 4/s; `ci-logs/sweep2/extra-b54-ruler.log`). The burst ruling accepted a
+refusal rate below about 0.47%, so the harness should measure that rate. It also cannot run
+past 256 seeds: the session's `connect_all` gives up on seed 1002 of the 20% link, and the
+panic ends the run.
+
+**Scope.** Test code only (`euc_replication` `tests/rpc.rs` and `tests/common`): the harness
+runs 4,096 seeds a case (about two minutes in release); a session that does not connect is
+counted and printed as its own line, not a panic; each case prints its refused runs and the
+rate's 95% upper bound; it asserts that bound is under 0.5% per case. The ci guard (64 seeds,
+`SERVER_BURST_SECONDS` − 0.5) does not change. Update the replication spec's REPL-42
+paragraph with the 4,096-seed figures. No change to the limiter or its constant: a change
+there goes back to security.
+
+**Done when.** `cargo test --release -p euc_replication --test rpc -- --ignored
+rpc_burst_measurement` passes and prints the rates; `cargo test -p euc_replication`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Security (the flood cap's evidence). Networking code gets a person's review.
+
+**Spec.** [replication.md](../../modules/networking/replication.md) (Burst headroom against
+loss stalls); `reviews/p4m-repl42-burst-ruling.md`.

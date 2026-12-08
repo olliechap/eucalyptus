@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [world/procedural-generation.md](../../modules/world/procedural-generation.md) |
 | Crates | `euc_procgen` (shared), `euc_procgen_nodes_offline` (tool side, cook-only nodes), `euc_procgen_bake` (tool side, the bake) |
-| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, review), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, review) and no `powi` (PROC-19, review), highways and spline masks (PROC-09, review) with one height per anchor (PROC-24, review) and end stretches checked against avoid (PROC-26, review), the bake with provenance and overrides (PROC-10, done), bake writers into terrain (PROC-21, done), source inputs, field deltas and lock regions (PROC-23, review), the P4 reference world `pg_valley_1km` with goldens (PROC-11, review) |
+| Level now | below v1: the graph runtime (PROC-01 to PROC-03, done), proc DDC (PROC-04, done), noise and mask nodes (PROC-05, done), erosion (PROC-06, done), hydrology and biomes (PROC-07, done), scatter (PROC-08, done) with alignment and clusters (PROC-18, done) and no `powi` (PROC-19, done), highways and spline masks (PROC-09, done) with one height per anchor (PROC-24, done) and end stretches checked against avoid (PROC-26, review), the bake with provenance and overrides (PROC-10, done), bake writers into terrain (PROC-21, done), source inputs, field deltas and lock regions (PROC-23, done), the P4 reference world `pg_valley_1km` with goldens (PROC-11, done) |
 | Next level | v1: terrain, biomes, scatter and roads (P4); v2: cities, buildings, interiors (P5); v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -1471,7 +1471,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-28, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-08, PROC-09, PROC-10 | review |
+| P4 | M | PROC-08, PROC-09, PROC-10 | done |
 
 **Goal.** One reference world, engine test content with no game's names, lore or assets, that
 runs every P4 open-world feature of this module end to end and pins the result: a graph
@@ -1614,7 +1614,7 @@ more than about a minute to a debug `ci` run and leaves no cache folders behind.
 but the goldens; the gate runs every stage on the modules' own functions; the bake reads only
 its declared inputs (same bytes on any worker count and tile size).
 
-**Built (review).** As above, in `euc_procgen_bake` (`src/reference.rs`, `tests/reference.rs`)
+**Built.** As above, in `euc_procgen_bake` (`src/reference.rs`, `tests/reference.rs`)
 and `engine/content/world/reference/` (four text files, about 16 KB). No new crate, layer edge,
 setting or third-party dependency; `euc_ecs` and `euc_world_cook` are dev-dependencies of the
 bake for the streaming test (not layer edges). The goldens: eleven baked files, 64 tiles, 16 far
@@ -1624,7 +1624,7 @@ about 12 s and its terrain write and cook about 3 s; the whole test file takes a
 shared bake and cook, and a second cold bake on other workers and tiles). The bake makes about
 25 MB of fields, held in memory and in temporary derived-data caches each test removes; nothing
 baked is checked in. Provisional on: the PROC work packages it runs end to end (PROC-04, PROC-09,
-PROC-10, PROC-18 to PROC-24, review) and terrain's writers and cook (TERR-07, TERR-08 and their
+PROC-10, PROC-18 to PROC-24, done) and terrain's writers and cook (TERR-07, TERR-08 and their
 follow-ups, as they stand on `main`). Choices made here, for a person to confirm:
 - **Content, built in.** The four files are engine content under `world/reference/`, listed in
   the content manifest, and built into the crate with `include_str!`, so a bench or gate in any
@@ -1666,17 +1666,19 @@ Still open:
   for the cook-time budgets, and benches on this world (none is wired yet).
 - The reference world does not run through the cook's `BakeGenerator` (PROC-22); its own tests
   cover that path.
-- Cross-platform goldens (VER-23): the goldens are from Linux x86-64.
+- (Carried to VER-23, batch41-ruling-a.md P1.) Cross-platform goldens (VER-23): the goldens are from Linux x86-64.
 
 Person check:
-- PROC-06 (carried): look at eroded terrain once a preview exists and tune the hydraulic
+- (Carried to VER-23, batch41-ruling-a.md P1.) PROC-06 (carried): look at eroded terrain once a preview exists and tune the hydraulic
   defaults. A top-down render of this world looked right at 1 m, but it is not a terrain preview.
-- The goldens in `pg_valley_1km.golden.ron` as the reference world's first approved hashes.
-- The world's size and name (`pg_valley_1km` rather than the spec's `pg_valley_4km`).
-- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+- qa-lead approval (delegated, Decision Maker, 2026-12-08) of `pg_valley_1km.golden.ron` as the reference world's first approved hashes (#759), with #827's and #830's deltas: given, reviews/done-sweep/batch41-ruling-a.md Q1. Was: the goldens in `pg_valley_1km.golden.ron` as the reference world's first approved hashes.
+- Person check (delegated, Decision Maker, 2026-12-08): decided, reviews/done-sweep/batch41-ruling-a.md P3. The world's size and name (`pg_valley_1km` rather than the spec's `pg_valley_4km`).
+- (Delegated, Decision Maker, 2026-12-08: moot: the full ci at 356e91b5 ran cargo-deny and Miri, and the marking records the status.) `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
   connect, so the task board was not updated.
 
 **Spec.** Task slicing step 7.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch41-ruling-a.md` row 1; record `reviews/done-sweep/PROC-11.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", no skips; `engine/` unchanged at 6964c53d, docs-only since). Every dependency is `done`. Its provisional PROC-18 to PROC-24 are `done` (#952). Since #827 and #830 the golden has 1 junction and 8,659 foliage instances (batch41-ruling-a.md Q1). Carried to VER-23: see its Person-check lines.
 
 ### PROC-12 Agent surface
 
@@ -1745,7 +1747,7 @@ surface, whole-world regeneration under 10 minutes, runtime generation for onlin
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-08 | review |
+| P4 | M | PROC-08 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PROC-08 done ruling (`reviews/done-sweep/batch15-ruling-c.md` C4), for What to build item
 7's "alignment, clustering", which PROC-08 did not build. A placement can align to the ground's
@@ -1785,16 +1787,18 @@ Still open:
 - Person check: the cluster and alignment parameters and that clustering lives on
   `scatter.poisson@1` (no separate `scatter.cluster` node).
 - Terrain's `FoliagePlacement` takes a full rotation; turning a placement's `up` and `yaw` into it
-  belongs to the bake (with PROC-20's edge to `euc_terrain`).
+  belongs to the bake (with PROC-20's edge to `euc_terrain`). (done in the bake: `terrain.rs`, `p.up`)
 - The `eucalyptus` MCP server does not connect in this container, so the board was not updated.
   cargo-deny and Miri are not installed here.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-a.md` "PROC-18: MARK"; record `reviews/done-sweep/PROC-18.md`.
+Person checks made (delegated): the parameters (`align_to_normal` 0–1, default 0; `cluster_min` and `cluster_max` 0–256, default 0 = off; `cluster_radius_m` 0–10,000 m; `cluster_keep_parent`, default true) and clustering on `scatter.poisson@1` approved.
 
 ### PROC-19 Scatter distances without `powi`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PROC-08 | review |
+| P4 | XS | PROC-08 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PROC-08 done ruling (`reviews/done-sweep/batch15-ruling-c.md` C4, C10). `euc_procgen` is a
 shared crate whose output is pinned; Rust documents `powi`'s precision as unspecified.
@@ -1812,6 +1816,7 @@ shared crate whose output is pinned; Rust documents `powi`'s precision as unspec
 `sin` is in a DDC unit test); PROC-18's clusters use `euc_math::det::soft`. Provisional on:
 nothing. Still open: the board was not updated (no MCP server here).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-a.md` "PROC-19: MARK"; record `reviews/done-sweep/PROC-19.md`.
 
 ### PROC-20 Generated splines into terrain roads
 
@@ -2314,7 +2319,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-10, ADB-06 | review |
+| P4 | S | PROC-10, ADB-06 | done |
 
 **Goal.** Split from PROC-10. Every file a bake writes has an asset-database record whose
 provenance names what made those exact bytes: the graph (its id and content hash), the seed, the
@@ -2461,11 +2466,11 @@ the tool added the generator. No licence setting: the licence follows the bake's
 bytes it already has; provenance is only appended and never approved here; old `.meta` files
 read; no bake bytes or keys moved.
 
-**Built (review).** As above, in `euc_asset_db` (`provenance.rs`), `euc_asset_pipeline`
+**Built.** As above, in `euc_asset_db` (`provenance.rs`), `euc_asset_pipeline`
 (`generate.rs`, `cook.rs`, `lib.rs`) and `euc_procgen_bake` (`generator.rs`, `bake.rs`,
 `tests/cook.rs`). No bake bytes, step keys, file formats or versions changed. Provisional on:
-PROC-10 (done), PROC-21 and PROC-23 (review), whose bake, files and inputs the generator runs, and
-ADB-06 (review), whose `record_write` records the entries. Choices made here, for a person to
+PROC-10 (done), PROC-21 and PROC-23 (done), whose bake, files and inputs the generator runs, and
+ADB-06 (done), whose `record_write` records the entries. Choices made here, for a person to
 confirm:
 - **`step` instead of the spec's `engine_version`.** For PROC-10's reason: the bake step's
   version and each node's `@version` are what change bytes; an engine version would mark every
@@ -2521,17 +2526,19 @@ Person check:
 - The asset type `euc.procgen.field`, and that baked `.procset.ron` files and manifests are still
   packed as data like every RON source.
 - That procedural entries need no approval.
-- `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
+- (Delegated, Decision Maker, 2026-12-08: moot: the marking records the status.) `cargo-deny` and Miri were not run in the container; the eucalyptus MCP server did not
   connect, so the task board was not updated.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Integration
 points: asset-database, asset-pipeline).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B8; record `reviews/done-sweep/PROC-22.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; `euc_procgen_bake` `tests/cook.rs` at L9743; PROC-23 done in #952). Every dependency is `done`.
+
 ### PROC-23 Source inputs, field overrides and lock regions
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PROC-10 | review |
+| P4 | M | PROC-10 | done |
 
 **Goal.** Split from PROC-10. Three kinds of authored data reach a bake. **Source inputs**: a
 painted mask or a height stamp, saved as a `.procfield`, is read by a graph node whose
@@ -2737,11 +2744,14 @@ Still open:
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Overrides and
 stable IDs; Pipeline: authored intent).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-a.md` "PROC-23: MARK"; record `reviews/done-sweep/PROC-23.md`.
+Person checks made (delegated): the formats (override file format 2, the manifest's `inputs`, the report's `layers_applied` and `layers`, the source nodes' parameters) approved; `GenContext::sources` approved (architect).
+
 ### PROC-24 Highways meet a shared town at one height
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-09, PROC-20 | review |
+| P4 | S | PROC-09, PROC-20 | done |
 
 **Goal.** Found by PROC-20's gate. `road.highway@1` sets each link's heights with its own
 cut-and-fill profile, so two highways that end at one anchor can end there at different
@@ -2868,11 +2878,14 @@ Still open:
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Road
 networks, step 1).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-a.md` "PROC-24: MARK"; record `reviews/done-sweep/PROC-24.md`.
+Person checks made (delegated): dropping `road.highway@1` approved; the anchor's ground as its height where the grade allows approved.
+
 ### PROC-25 Procgen follows the DDC's shared-cache settings
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PROC-04 | review |
+| P4 | XS | PROC-04 | done |
 
 **Goal.** Filed by the PROC-04 done ruling (`reviews/done-sweep/batch27-ruling-B.md` P-PROC-04c; `reviews/done-sweep/retro-PROC-04.md` S1). Remove
 `procgen.cache_remote` from `procedural-generation.settings.ron` and the module spec's settings
@@ -2884,17 +2897,19 @@ cache, the remedy is a per-step policy in `euc_ddc`.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (DDC), PROC-04.
 
-**Built (review).** `procgen.cache_remote` is gone from `procedural-generation.settings.ron` and
+**Built.** `procgen.cache_remote` is gone from `procedural-generation.settings.ron` and
 from the module spec's CVar table; nothing in the engine read it. The spec now says that procgen's
 DDC entries follow `ddc.shared_url` and `ddc.shared_write` like every other step's, and that a
 per-step policy in `euc_ddc` is the remedy if proc pieces ever flood the shared cache. Tests:
 `check-settings` passes; the proc DDC tests (`euc_procgen` `tests/ddc.rs`) pass unchanged.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` PROC-25, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/PROC-25.md`.
+
 ### PROC-26 Highway end stretches are checked against avoid
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-09 | review |
+| P4 | S | PROC-09 | done |
 
 **Goal.** Filed by the PROC-09 done ruling (`reviews/done-sweep/batch27-ruling-B.md`;
 `reviews/done-sweep/retro-PROC-09.md` S1). After routing, `evaluate` moves the first and last
@@ -3010,7 +3025,7 @@ hashed container, clock or transcendental function; inputs whose stretches were 
 the same bytes as before (only the version in the keys moves); the version is bumped and nothing
 else names `road.highway@2`.
 
-**Built (review).** As above. Provisional on: PROC-09 (done) and PROC-24 (review), whose node
+**Built.** As above. Provisional on: PROC-09 (done) and PROC-24 (review), whose node
 this changes, and through them PROC-10, PROC-11, PROC-20 and PROC-21, whose outputs downstream
 of the highway move with it. Choices made here, for a person to confirm:
 - **Refuse an anchor on blocked ground; do not move it.** An anchor is a designer's town; a
@@ -3061,16 +3076,18 @@ Still open:
   between samples is 1 only on lines and cells of 1-samples), but touching a single isolated
   1-sample exactly at its corner, or running exactly along a blocked edge, is a measure-zero case
   the reads can miss.
-- Person check: the reference world's re-blessed goldens (`pg_valley_1km.golden.ron`), above:
+- (Delegated, Decision Maker, 2026-12-08: met, qa-lead sign-off for this re-bless, batch40-ruling-b Q1; PROC-11's first-hash approval is PROC-11's.) Person check: the reference world's re-blessed goldens (`pg_valley_1km.golden.ron`), above:
   two highways move where they touched the water's edge, and the trees and boulders beside them
   with the highway mask.
-- Person check: refusing an anchor on blocked ground rather than moving it; the `2 · step_m`
+- (Delegated, Decision Maker, 2026-12-08: decided as built, batch40-ruling-b B1.) Person check: refusing an anchor on blocked ground rather than moving it; the `2 · step_m`
   bound and the tie-break for the fallback end cell; dropping `road.highway@2` from the registry.
-- Person check: `cargo-deny` and Miri were not run in the container (or say which ran, in the
+- (Delegated, Decision Maker, 2026-12-08: met by the full ci at 356e91b5.) Person check: `cargo-deny` and Miri were not run in the container (or say which ran, in the
   PR); the eucalyptus MCP server did not connect, so the task board was not updated.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Road
 networks, step 1), PROC-09.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-b.md` B1, #830 (`0781b3b6`) read on main, with no new read as B1 allows now that PROC-24 and PROC-11 are marked (this PR); the re-blessed golden approved, batch40-ruling-b Q1. Neither its crates nor the golden changed on main after 356e91b5. Record `reviews/done-sweep/PROC-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; main 6964c53d differs only in docs) and `ci-logs/sweep2/extra-b40.log`. Every dependency is `done`.
 
 ## Module rules for implementers
 
