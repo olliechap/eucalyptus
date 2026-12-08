@@ -1733,7 +1733,7 @@ diverges.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ECS-02 | review |
+| P4m | S | ECS-02 | done |
 
 **Goal.** The sparse `&mut T` fetch takes rows from the dense column without collecting a `Vec` per
 iteration. Today `MutFetch::offer` (`euc_ecs/src/query.rs`:592 to :600) collects a
@@ -1748,15 +1748,17 @@ nothing after warm-up.
 
 Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`): the test covers `for_each_chunk`, and reads as well as writes.
 
-**Built (review).** The sparse `&mut T` fetch (`SparseItems`, `src/query.rs`) splits the first row it is asked for straight off the dense column (chunk `slot / cap`, row `slot % cap`), so `get_mut` is O(1) and allocates nothing; a second row turns the rest into one slot list whose buffer comes from a per-thread pool of emptied buffers (at most 8 per thread, moved between element types by an in-place `collect` of an empty `Vec`, with no `unsafe`), so iteration allocates nothing once a thread has iterated a column that long. Tests: `tests/query_alloc.rs` (`harness = false`, counting allocator: `iter`, `iter_mut`, `get_mut` and `for_each_chunk` over table and sparse components, reading and writing, allocate and free nothing after five warm-up rounds; it fails on the old fetch at `iter_mut, sparse write`), `tests/query.rs` `sparse_writes_reach_the_right_rows_across_chunks`.
+**Built.** The sparse `&mut T` fetch (`SparseItems`, `src/query.rs`) splits the first row it is asked for straight off the dense column (chunk `slot / cap`, row `slot % cap`), so `get_mut` is O(1) and allocates nothing; a second row turns the rest into one slot list whose buffer comes from a per-thread pool of emptied buffers (at most 8 per thread, moved between element types by an in-place `collect` of an empty `Vec`, with no `unsafe`), so iteration allocates nothing once a thread has iterated a column that long. Tests: `tests/query_alloc.rs` (`harness = false`, counting allocator: `iter`, `iter_mut`, `get_mut` and `for_each_chunk` over table and sparse components, reading and writing, allocate and free nothing after five warm-up rounds; it fails on the old fetch at `iter_mut, sparse write`), `tests/query.rs` `sparse_writes_reach_the_right_rows_across_chunks`.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (queries).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row ECS-25; record `reviews/done-sweep/ECS-25.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### ECS-26 Parallel-wave sync order test
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ECS-04, ECS-32 | review |
+| P4m | S | ECS-04, ECS-32 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-04 done ruling (`reviews/done-sweep/batch10-ruling-a.md` A2). The determinism test
 has one command-buffering system, and the first wave has none, so nothing checks the property that
@@ -1779,15 +1781,17 @@ change ticks. Reverting the sort in `execute` must fail it. The spawn case asser
 the amendment above chooses; the resource-writing case stays as filed.
 - Amended by the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`, option (a)): spawns move to a `SpawnCommands` parameter that declares a write to a private allocator marker, so the ids are the same in every mode; ECS-32 lands first in the same PR.
 
-**Built (review).** `SpawnCommands` (`src/system.rs`) holds `spawn` and `spawn_with` and declares `write_resource::<EntityAllocator>()`, a crate-private marker; `Commands` keeps `insert`, `remove`, `despawn` and `push` and declares nothing (a `compile_fail` doctest shows `Commands::spawn` is gone). `execute`, `run_wave`, `apply_sync`, `invoke`, `flush_deferred` and the run-condition check restore every taken body on unwind. A panicking run's own buffer is dropped (`SystemParam::discard`; an `add_system*` system's deferred changes are truncated); the systems that finished keep theirs, which are moved out of the system's state (`SystemParam::take_buffered`) and apply in schedule order at the start of the next sync point, ahead of the next run's and safe from a panic in it; a sync item that panics part-way drops the rest of itself, and the items after it stay pending, behind what a panicking flush at that sync point left (PR #706 re-review, R1 and R2). After the PR #706 review (B1), `pack` also keeps every system that takes the whole world after every earlier system. Tests (`tests/spawn_order.rs`, on a Shuffle job system with a probed seed that starts the later job first): T1 spawning systems take ids in schedule order (the snapshot is asserted first); T2 `Commands` alone does not serialize; T3 a later reserver never runs in an earlier wave; T4 a wave's commands apply in schedule order (same wave and across waves); T6 a caught panic leaves no no-op system and pins what applies (the panicking run's command never does; Deterministic 10,101, Parallel 10,202), and a panicking run condition is kept; T7 two `add_system*` spawners with disjoint names keep schedule order and ids. After the re-review: kept commands apply before the next run's (`[a1, l1, a2, l2, c2]`), survive the system panicking again, and a panicking flush keeps what follows in order; all three fail on f925887's code (logged). T5 (`euc_verify/tests/determinism.rs`) runs the two spawners on a Shuffle seed 1 job system, so it can fail; VER-30 is filed for the checker, which gives no ECS world a job system. Mutations (`ci-logs/p4m/ecs26-mutations.log`): no allocator write fails T1 (the ids differ), T3 and T5 (diverged at tick 3); no sort fails T1 and T4; the old `pack` fails T3, T7 and two of `waves.rs`'s three tests; T7 fails against the 2bd1bca `pack`.
+**Built.** `SpawnCommands` (`src/system.rs`) holds `spawn` and `spawn_with` and declares `write_resource::<EntityAllocator>()`, a crate-private marker; `Commands` keeps `insert`, `remove`, `despawn` and `push` and declares nothing (a `compile_fail` doctest shows `Commands::spawn` is gone). `execute`, `run_wave`, `apply_sync`, `invoke`, `flush_deferred` and the run-condition check restore every taken body on unwind. A panicking run's own buffer is dropped (`SystemParam::discard`; an `add_system*` system's deferred changes are truncated); the systems that finished keep theirs, which are moved out of the system's state (`SystemParam::take_buffered`) and apply in schedule order at the start of the next sync point, ahead of the next run's and safe from a panic in it; a sync item that panics part-way drops the rest of itself, and the items after it stay pending, behind what a panicking flush at that sync point left (PR #706 re-review, R1 and R2). After the PR #706 review (B1), `pack` also keeps every system that takes the whole world after every earlier system. Tests (`tests/spawn_order.rs`, on a Shuffle job system with a probed seed that starts the later job first): T1 spawning systems take ids in schedule order (the snapshot is asserted first); T2 `Commands` alone does not serialize; T3 a later reserver never runs in an earlier wave; T4 a wave's commands apply in schedule order (same wave and across waves); T6 a caught panic leaves no no-op system and pins what applies (the panicking run's command never does; Deterministic 10,101, Parallel 10,202), and a panicking run condition is kept; T7 two `add_system*` spawners with disjoint names keep schedule order and ids. After the re-review: kept commands apply before the next run's (`[a1, l1, a2, l2, c2]`), survive the system panicking again, and a panicking flush keeps what follows in order; all three fail on f925887's code (logged). T5 (`euc_verify/tests/determinism.rs`) runs the two spawners on a Shuffle seed 1 job system, so it can fail; VER-30 is filed for the checker, which gives no ECS world a job system. (Since VER-30, done: the checker gives a Parallel world a pool, and T5 runs on its `EcsJobs::Shuffle { seed: 1 }`.) Mutations (`ci-logs/p4m/ecs26-mutations.log`): no allocator write fails T1 (the ids differ), T3 and T5 (diverged at tick 3); no sort fails T1 and T4; the old `pack` fails T3, T7 and two of `waves.rs`'s three tests; T7 fails against the 2bd1bca `pack`.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (parallel execution).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row ECS-26; record `reviews/done-sweep/ECS-26.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### ECS-27 Generation wraparound
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ECS-21 | review |
+| P4 | S | ECS-21 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-21 done ruling (`reviews/done-sweep/batch11-ruling-a.md` A4). A slot whose
 generation reaches `u32::MAX` is retired, not reused at generation 1 (module rule 3). Slot reuse
@@ -1802,7 +1806,7 @@ reuses a second it wraps in about fifty days of server uptime.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (entity lifecycle).
 
-**Built (review).** A slot is retired when an entity at generation `u32::MAX` is despawned:
+**Built.** A slot is retired when an entity at generation `u32::MAX` is despawned:
 `remove_from_storage` leaves it off the free list, so `spawn`, `reserve_entity` and
 `EntityReserver` never see it and it stays dead for good (`is_retired` in `euc_ecs/src/lib.rs`).
 The free list is now a permutation of the dead, unretired indices. A snapshot still leaves the
@@ -1814,11 +1818,13 @@ recognised by its stored generation, so the snapshot form and MSNP's version are
 `a_retired_slot_stays_retired_through_a_snapshot` (which also checks the restored world hands out
 the live one's ids and that a snapshot listing the retired slot as free is refused).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` ECS-27, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/ECS-27.md`.
+
 ### ECS-28 `World::remove_value` by component path
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-13 and WPART-10 done rulings (`reviews/done-sweep/batch13-ruling-b.md` B4, B5).
 Remove a component by its reflected path, as `get_value` and `set_value` read and write by path,
@@ -1830,7 +1836,7 @@ overrides may add components, and WPART-13 may record removals.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (reflection bridge).
 
-**Built (review).** `World::remove_value(entity, component)` removes a reflected component by its
+**Built.** `World::remove_value(entity, component)` removes a reflected component by its
 path or a unique short name, as `get_value` and `set_value` take it, and returns the value it held
 (`Ok(None)` when the entity had none, which changes nothing). `ReflectReg` gains a `remove` entry
 that calls the typed `World::remove`, so hooks (the guid index), removal records and the
@@ -1840,11 +1846,15 @@ ambiguous names are errors, and a dead entity is `EcsError::Dead`. Tests: `tests
 `tests/guid.rs` `remove_value_by_name_unindexes_the_guid`. WPART-10 and WPART-13 can now use it;
 neither was changed here.
 
+Filed WPART-36 (overrides add and remove components; saves record removals). The ruling named WPART-34, which batch 38 had taken, and WPART-35 was taken in batch 41.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-b.md` ECS-28, a retro read of #927 (`b524dbd6`) on main against `reviews/p4-pr927-postmerge-review.md`; record `reviews/done-sweep/ECS-28.md`.
+
 ### ECS-29 Run `euc_ecs`'s chunk tests under Miri
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | review |
+| P4m | XS | — | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-05 done ruling (`reviews/done-sweep/batch15-ruling-b.md` B7). `chunk.rs` is the only
 `unsafe` under the ECS, and the ci Miri step runs only `euc_memory` and `euc_kernel`. Add `cargo miri
@@ -1855,7 +1865,9 @@ test -p euc_ecs --lib chunk::` to the step, and make a change under `euc_ecs/src
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (storage).
 
-**Built (review).** `cargo run -p xtask -- miri` also runs `cargo miri test -p euc_ecs --lib -- chunk::`, and a change to `euc_ecs/src/chunk.rs` or `storage.rs` makes the step required (MEM-17's `MIRI_PATHS`), so with Miri missing it fails. Test: the same `miri_tests` case covers both paths; the chunk tests pass under the pinned Miri in this container.
+**Built.** `cargo run -p xtask -- miri` also runs `cargo miri test -p euc_ecs --lib -- chunk::`, and a change to `euc_ecs/src/chunk.rs` or `storage.rs` makes the step required (MEM-17's `MIRI_PATHS`), so with Miri missing it fails. Test: the same `miri_tests` case covers both paths; the chunk tests pass under the pinned Miri in this container.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row ECS-29; record `reviews/done-sweep/ECS-29.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### ECS-30 ECS hard-limit misses: fix or restate
 
@@ -1880,7 +1892,7 @@ approved.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ECS-22 | review |
+| P4m | S | ECS-22 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the ECS-22 done ruling (`reviews/done-sweep/batch22-ruling-a.md` A7, F1), from ECS-22's
 Still open item. A snapshot row that fails to decode after the name check stops a restore
@@ -1892,7 +1904,9 @@ when all of them decode.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (snapshots).
 
-**Built (review).** Codecs decode a column's rows against the snapshot's entity count without the world, returning a staged insert. `restore_ron`, `restore_ron_known` and `restore_column` decode every row of every column before the entity state changes, then apply. Rows for entities the snapshot marks dead are decoded too, so a damaged row there now fails the restore, which the old code skipped: stricter, on purpose. Test: `tests::a_damaged_last_row_fails_the_restore_and_leaves_the_world_unchanged` (fails on the old code).
+**Built.** Codecs decode a column's rows against the snapshot's entity count without the world, returning a staged insert. `restore_ron`, `restore_ron_known` and `restore_column` decode every row of every column before the entity state changes, then apply. Rows for entities the snapshot marks dead are decoded too, so a damaged row there now fails the restore, which the old code skipped: stricter, on purpose. Test: `tests::a_damaged_last_row_fails_the_restore_and_leaves_the_world_unchanged` (fails on the old code).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row ECS-31; record `reviews/done-sweep/ECS-31.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### ECS-32 Waves never run a system before its predecessors
 
@@ -1914,7 +1928,7 @@ when all of them decode.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-34 | review |
+| P4m | S | KERN-34 | done |
 
 **Goal.** Filed by the KERN-34 plan ruling (`reviews/p4m-b14-plan-ruling.md`, K6). Since KERN-34 a parallel wave's kernel jobs allocate nothing (`tests/wave_alloc.rs`: a warm wave on a reserved pool makes exactly the allocations the same wave makes with no pool). What is left is the ECS's own. Remove the schedule's per-run waste and every allocation on the iteration path: (a) cache the plan; (b) reuse the run's lists; (c) spawn each call as it is prepared, with no list of calls; (d) query iteration allocates nothing, in every executor mode and on every path that iterates. Left to ECS-35: what is still allocated per run, the prepared call's box, the claim lists and `Pool::new`'s lists.
 
@@ -1924,7 +1938,7 @@ Amended by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`): a trac
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
 
-**Built (review).**
+**Built.**
 - **The plan is cached.** Each schedule's order and waves (and the names `last_plan` shows) are planned once per (label, mode) and kept until `schedule_version` moves; every system push bumps it. Whether a system is a function system is recorded at push, so a plan made while a system's body is out of its slot (an exclusive system running a schedule) is the same plan. A run takes its plan out and puts it back, so a nested run of the same schedule plans its own copy.
 - **The run's lists are reused.** The ran, sync and wave-slot lists live in the world between runs; the sync point drains them. The ran list is sorted with an unstable sort, which never allocates (each system runs once a run, so the keys are distinct).
 - **No list of calls.** Each wave call is prepared just before it is spawned, inside the job scope.
@@ -1932,11 +1946,31 @@ Amended by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`): a trac
 - **Counts.** A warm run in one parallel wave makes `2 + 3·n` allocations (the wave's pool: 2; per system: its call's box and its claim's two lists), on every pool mode and with none; the Deterministic executor makes `5·n` (each system's own pool too). Iteration makes 0 once each thread's ECS-25 slot pool is warm.
 - **Bench.** `bench_schedule_500_systems` (release, cloud container): 2.6 to 3.2 µs a system before, 0.34 to 0.37 µs after.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A9, #924 (`6272c856`): merged tree 9f786766 = the approved head d1bcc548 (`reviews/p4m-pr924-review.md` addendum, every condition met); record `reviews/done-sweep/ECS-33.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
+
+### ECS-34 Read a tick's events without copying them
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | NETC-49 | todo |
+
+**Goal.** Filed by NETC-49's done ruling (`reviews/done-sweep/batch-m2-ruling.md`, the #709 review's N4).
+`World::read_events::<ShotImpact>()` copies the tick's events into a new `Vec` once a tick for
+each melee weapon with an open swing: an allocation on the server's steady tick, which the
+gameplay-networking spec records and anti-cheat.md lists for the gather too, but no WP owns. Add
+a borrowing event reader (`World::events_iter::<E>()`) or a reused scratch buffer, and move those
+callers to it.
+
+**Tests.** A server tick with open melee swings allocates nothing (an allocation-counting test as
+in `euc_replication/tests/alloc.rs`); the gather's copy is gone too.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (events).
+
 ### ECS-35 A warm schedule run allocates nothing
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | ECS-33 | review |
+| P4m | M | ECS-33 | done |
 
 **Goal.** Filed by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`, Q3). After ECS-33 a warm schedule run still makes `2 + 3·n` allocations in a parallel wave (`5·n` one system at a time): the wave's pool lists (`Pool::new`), each system's claim lists, and the boxed call `RunSystem::prepare` returns. Remove them with no `unsafe`: (1) each system's query keeps its matched archetype and column indices (plain `usize`) in its own state, updated when the archetype count grows, instead of rebuilding its claim lists each run; (2) the `'w` references a run still needs go in buffers the system owns, reused between element types by the in-place `collect` of an empty `Vec` (ECS-25's precedent; a std implementation detail the pinned count notices if it stops holding, commented beside the code); (3) no box for the prepared call: the job captures `&mut dyn RunSystem` and its slot and calls a method that runs with the prepared parameters, keeping `spawn_inline`'s compile-time check. A short plan before code shows the `SystemParam` and `RunSystem` signature change; `SystemParam` is public API, so the PR notes it for human review. The lifetime-erased route (raw pointers, transmuting for reuse) needs a plan ruling first, the module's human review for `unsafe`, invariant 7, one module in `MIRI_PATHS`, Miri many-seeds and Tree Borrows at the committed head, and a test that moves the `World` between runs.
 
@@ -1944,7 +1978,7 @@ Amended by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`): a trac
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
 
-**Built (review).** Provisional on: ECS-33 (review).
+**Built.** Provisional on: ECS-33 (done).
 - **Signature change (public API).** `SystemParam::fetch(state, pool: &mut Pool<'w>, info)` becomes two steps: `claim(state, pool: &mut Pool<'w>, prepared: &mut Prepared<'w>, info)` (new, default no-op), on the scheduling thread in wave order, takes the run's columns and resources from the wave's pool into the system's `Prepared`; `fetch(state, prepared: &mut Prepared<'w>, info)`, on the system's job, builds the parameter from it. `Prepared<'w>` is new and exported; `RunInfo` is now `Copy`. The crate-private `RunSystem::prepare` returns `Option<Prepared<'w>>` instead of `Option<Box<dyn FnOnce() + Send + 'a>>`, and `RunSystem::run_prepared(&mut self, Prepared<'_>)` runs the system with it.
 - **(1) Query state.** `QueryState` keeps, beside its matched archetypes, the positions of the columns its claim takes in each (plain `usize`), extended as archetypes are matched and cleared with the matches, so a claim takes only those columns and never scans a table.
 - **(2) Owned buffers, no `unsafe`.** The pool's lists live in the world (`PoolBuffers`), each query's claim lists and one sparse `&mut T` slot buffer per sparse set in its state (`ClaimBuffers`), and each system's `Prepared` lists in the system, all kept empty between runs and moved between lifetimes by `query::recycle`, an in-place `collect` of an emptied `Vec` with a compile-time layout check (ECS-25's precedent, now shared with its slot pool). The comment beside `recycle` says it relies on a std implementation detail and that the pinned counts notice if it stops holding. A `Query` and the `Pool` give their lists back when dropped. A system's sparse `&mut T` iteration fills its query's own slot buffer, not the thread's pool, so it allocates nothing on a thread that has never run it; other `QueryState` iteration keeps the per-thread pool.
@@ -1955,8 +1989,10 @@ Amended by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`): a trac
 
 Still open:
 - Person check (accepted, `reviews/p4m-pr932-review-ecs.md`): "euc_ecs public API (SystemParam claim/fetch split, Prepared export, RunInfo: Copy), ECS-35 65c14b39f: approved, architect sign-off given (delegated reviewer, per standing delegation)." The review's C1 is done here: `wave_alloc.rs` also counts the single-thread deterministic and the shuffle pools, at 0.
-- Person check: ECS-33 is at review; this WP builds on it, so it is marked done only after ECS-33 is.
+- ECS-33 is done (#952), so this WP is marked after it.
 - `cargo test -p euc_ecs --all-features` fails `headless::determinism::a_wave_order_dependence_fails_the_shuffled_run` on main 3476242e as well: `--all-features` turns on the test-only `determinism-fixture`, whose divergence the test then reports first. Not changed here; the suite passes with `--features tools` (ECS-36).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-a.md` A3: MARK; record `reviews/done-sweep/ECS-35.md`, built in #932 (`4647f1d7`), approved in `reviews/p4m-pr932-review-ecs.md` (C1 met in ba2be270), merged tree = final head 11759f58 (`ci-logs/p4m/batch6-11759f58-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### ECS-36 `cargo test -p euc_ecs --all-features` is green
 

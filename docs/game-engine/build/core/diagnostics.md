@@ -452,13 +452,13 @@ Still open:
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (metrics).
 
 **Built (review).** Plan `plans/p4m-b15-plan.md` PR A as amended by `reviews/p4m-b15-plan-ruling.md` D1 to D5 and Q1. `Metrics::recorder(&self) -> MetricRecorder` returns a handle on this thread's shard for that `Metrics`, the same thread-local entry the keyed `record` uses (D2), made and registered on first use; if the thread-locals are gone (thread teardown) it gets a fresh shard registered only in the `Metrics`, which only it writes. `MetricRecorder::record(key, value)` is the slot's index arithmetic, one `OnceLock::get` and the writes. The handle holds `PhantomData<*const ()>`, so it is neither `Send` nor `Sync` (D1; two `compile_fail` doctests, sending it and sharing it by reference), and holds its shard, so one that outlives its `Metrics` is safe and records into a shard no one reads. `Slot::add` is single-writer: relaxed loads and stores, the count and bucket by `wrapping_add` as `fetch_add` did, and the sum the same expression as before, so totals are bit-identical (D3); the single-writer invariant is stated on `Slot`, `MetricRecorder` and the module docs in place of the `try_update` comment, with what a merge during recording may see. The keyed `record` works on the borrowed shard inside `try_with`, with no `Arc` clone, and keeps its first-call registration. The recorder is scoped, one per job, batch or frame update; it cannot live in a world system or a resource, which need `Send + Sync` (D4). No engine code calls `Metrics::record` today, so no caller changes. Tests: the existing `metrics` tests unchanged; `a_recorder_records_what_the_keyed_record_does` (six threads over three rounds record the same samples keyed, through a recorder, and half and half on one shard: equal `Recorded`s, sums bit for bit, one shard per thread per `Metrics`), `a_recorder_shares_the_thread_shard_and_may_outlive_its_metrics`, `a_slot_count_wraps`; `the_bench_fixtures_record_what_they_say` records through a recorder too. Miri ran the metrics tests (D5). Benches (Q1): `bench_counter_inc` and `bench_histogram` keep their names and now record through a `MetricRecorder`, so `verify/baselines/reference/euc_diagnostics.json` and `budgets-sync --check` are untouched; `bench_record_keyed` times the keyed `record` and has no Performance budgets row. In a shared cloud container, release build (`ci-logs/p4m/diag10-bench.log`): `bench_counter_inc` 24.2 ns before, 2.6 ns after; `bench_histogram` 24.6 ns before, 6.2 ns after; `bench_record_keyed` 4.6 ns; `bench_aggregate` (unchanged code) 0.041 and 0.074 ms, host noise.
-- Person check: DIAG-10: the reference-machine samples of `bench_counter_inc` and `bench_histogram` are VER-20's (its DIAG-09 check, taken after DIAG-10 lands); DIAG-10 stays at `review` until then.
+- Person check: DIAG-10: the reference-machine samples of `bench_counter_inc` and `bench_histogram` are VER-20's (its DIAG-09 check, taken after DIAG-10 lands); DIAG-10 stays at `review` until then. Held (Decision Maker, 2026-12-02, `reviews/done-sweep/batch-m5-ruling.md`): the reference sample is the acceptance judgment, so DIAG-10 is marked when VER-20 records it; the code read, the Miri step and the sign-offs are otherwise complete.
 
 ### DIAG-11 Capture agent commands
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | DIAG-07 | review |
+| P4 | S | DIAG-07 | done |
 
 **Goal.** Filed by DIAG-07. The spec's agent surface has `diag.capture_start` (`{label}` to
 `{capture_id}`) and `diag.capture_stop` (`{capture_id}` to the file paths), behind the `capture`
@@ -473,7 +473,7 @@ item 18).
 `CaptureSession`, `list_captures` and `prune_captures`: `diag_capture_start` (`{label}` to
 `{capture_id}`, `capture-<n>`; refused while one runs), `diag_capture_stop` (`{capture_id}` to the
 folder, each file's name, path and bytes, the frames, and the captures pruned past
-`diag.capture_keep`; an id that is not running is refused at `/capture_id`), both under
+the default keep (20; DIAG-14 makes it the project's `diag.capture_keep`); an id that is not running is refused at `/capture_id`), both under
 `Permission::Capture`, and the read-only `diag_captures` (`WorldRead`: the kept captures newest
 first and the running id). The registry's audit log records every call. The surface is `Clone`
 over shared state, so a host keeps a clone and calls `CaptureSurface::sample` once a frame;
@@ -487,12 +487,13 @@ capture flag, the list names it). Still open:
 - Sampling a headless session's metrics, once sessions have a metric registry.
 - DIAG-14 carries the post-merge security read's L1 and L2 (`reviews/p4-pr930-postmerge-sec.md`).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-a.md` (MARK); security read `reviews/p4-pr930-postmerge-sec.md`, its asks carried by DIAG-14; record `reviews/done-sweep/DIAG-11.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, tree dc689693; `a_capture_starts_samples_stops_and_is_listed` L2598). Every dependency is `done`.
 
 ### DIAG-12 The capture log redacts more private field names
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | DIAG-07 | review |
+| P4m | XS | DIAG-07 | done |
 
 **Goal.** Filed by the DIAG-07 done ruling (`reviews/done-sweep/batch27-ruling-A.md` P13; `reviews/done-sweep/retro-DIAG-07.md` S1). `is_private_field`
 misses `username`, `useremail` and `ipaddr` (its words match only whole), and `session_id`,
@@ -525,19 +526,23 @@ The #896 review's second round (D1, D2):
 
 The module spec now says that message text is not redacted (`retro-DIAG-07.md` N1).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch35-ruling-security.md` (MARK WITH FILING): #896's D1 to D3 are met on main; the `euc_transport` log field approved; filing: F-D1 into DIAG-13; record `reviews/done-sweep/DIAG-12.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b35.log` (the standing rule, condition 2). Every dependency is `done`.
+
 ### DIAG-13 The capture log redacts private values by their shape
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | DIAG-12 | review |
+| P4m | S | DIAG-12 | done |
 
 **Goal.** Filed by the #896 review (`reviews/p4m-b19-pr896-review.md`, D2). DIAG-12 redacts a field by its name and by private member names inside its value. A value that is itself an IP address or an email address passes when nothing names it: `%from` under an ordinary name, or an address formatted into a value's text. Detect those values by their shape, in a capture's log tail: IPv4 and IPv6 addresses (with or without a port) and email addresses, replaced in place as `<redacted>`, without redacting version strings (`1.2.3`), times (`12:30:05`) or `a::b` paths. Also audit the engine's own `tracing` fields for addresses and ids logged under ordinary names, as D2 did for `euc_transport`'s `peer_addr`.
 
-**Tests.** Addresses and emails in values are redacted in a capture's log tail; versions, times, paths and hashes are not.
+Also (F-D1, reviews/done-sweep/batch35-ruling-security.md): since #896's D1 fix, `value_names_private` starts a scan to the next unescaped quote at every `"`, an escaped `\"` included, so a value of n escaped quotes costs O(n²) and, with no length cap on field values, a 1 MB value can stall `CaptureSession::stop` for minutes. In the scan's `else` branch, step over `\` and the next byte so an escaped quote never opens a scan (the `\"token\":` case still matches through the identifier branch and the separator's quote skip), or cap the scanned length per value (for example 64 KiB) and redact past it.
+
+**Tests.** Addresses and emails in values are redacted in a capture's log tail; versions, times, paths and hashes are not. A value of 64 KiB of `\"` is scanned in linear time.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture sessions), DIAG-12.
 
-**Built (review).** `euc_diagnostics/src/session.rs`: `log_line` writes a field that is not
+**Built.** `euc_diagnostics/src/session.rs`: `log_line` writes a field that is not
 private by name or by a member's name through `redact_shapes`, which replaces each address found
 in the value with `<redacted>` and keeps the rest. Three passes run in order, IPv6, IPv4, email.
 - IPv6: a run of hex digits, `:` and `.` with no letter, digit or `_` touching it, trailing `.`
@@ -563,7 +568,7 @@ in the value with `<redacted>` and keeps the rest. Three passes run in order, IP
   Every scan stops at an ASCII byte or an end, so no span cuts a character. `user@localhost`,
   `a@b.c`, `a@[derive]` and `@handle` stay.
 
-Provisional on: DIAG-12 (review).
+Provisional on: DIAG-12 (done).
 
 Tests: `addresses_and_emails_are_redacted_by_their_shape` (27 values redacted in place, 27
 kept: versions, times, an ISO timestamp, paths, a SHA-256 hash with and without a `sha256:`
@@ -596,12 +601,14 @@ which this rule redacts in a capture; no other message text formats an address.
   address; telling the two apart needs a name, which the shape rule does not have.
 - A bare compressed IPv6 address made only of hex letters and colons (`fe::ab`) is kept, and a
   path whose segments are short hex with digits (`a1::b2`) is redacted; both are rare.
-- Message text is still not scanned (the spec's rule that secrets go in fields); an address
+- (Delegated, Decision Maker, 2026-12-08: decided, not now; the spec's rule that secrets go in fields stands, batch45-ruling-a A7.) Message text is still not scanned (the spec's rule that secrets go in fields); an address
   formatted into a message prints. Whether to scan messages too is for a person to decide.
 - The email pass keeps a quoted local part (`"jo doe"@example.com`) and an address written
   with "at" and "dot" (`jo at example dot com`).
-- URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
+- (Filed as DIAG-15, batch45-ruling-a F1.) URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
   `pw@host` only when the host has a dot and a letter label.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A7, #928 (`01d3b665`): merged tree 33ad5e41 = the final head 31e2b4e3, full ci `ci-logs/p4m/batch4-31e2b4e3-ci.log`; security review's M1 to M4 and M3b met; DIAG-15 filed; record `reviews/done-sweep/DIAG-13.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### DIAG-14 Capture tools need write permission and honour the project's capture settings
 
@@ -626,6 +633,37 @@ prunes to the project's `diag.capture_keep`, not 20; a capture's bytes count tow
 a capture past it is refused; a hostile label (`../x`) stays inside the capture root.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (Agent surface).
+
+### DIAG-15 The capture log redacts URL credentials
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | DIAG-13 | todo |
+
+**Goal.** Filed by the DIAG-13 done ruling (`reviews/done-sweep/batch45-ruling-a.md` A7, F1), from
+DIAG-13's Still open. The capture log redacts IP and email addresses in field values by their
+shape, but a URL's userinfo (`scheme://user:secret@host`) is not a shape it names: the email pass
+hides `secret@host` only when the host has a dotted, letter-labelled name, so a credential in a
+URL logged as a field can reach the capture file. engine-mcp already redacts URL userinfo in its
+audit (MCP-25). After this WP every `scheme://userinfo@host` in a field value is written with the
+userinfo replaced, before the address passes, and the same in a value that is not a URL is left
+alone.
+
+**Read first.** DIAG-13 (its Built paragraph, the shape rules and Still open); MCP-25's userinfo
+rule in engine-mcp (`url_userinfo_is_redacted_wherever_it_is`: the userinfo up to its last `@`,
+ending at whitespace); `euc_diagnostics/src/session.rs` `log_line`.
+
+**Change.** `euc_diagnostics` `session.rs`: a userinfo pass in the field redaction, the same rule
+as MCP-25's, implemented in `euc_diagnostics` (it sits below engine-mcp). Test data uses reserved
+names only (`.test`, `example.*`), as DIAG-13's M3 requires.
+
+**Tests.** A field holding a URL with `user:pw@` and with `user@` writes neither; a URL with no
+userinfo, an `@` in a path or query, and an email address keep DIAG-13's behaviour; the existing
+redaction tests pass unchanged; the cost per field stays linear (no backtracking).
+
+**Done when.** `cargo test -p euc_diagnostics`; `cargo run -p xtask -- ci`.
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture log, redaction).
 
 ## Module rules for implementers
 

@@ -355,7 +355,7 @@ Still open:
 - Carried from PLAT-02 (provisional dependency), now owned by PLAT-21 (`reviews/done-sweep/batch23-ruling-a.md` Part 2): its two Person checks, the Windows run of
   `cargo test -p euc_platform --test crash`, and the review of the signal path in
   `euc_platform/src/crash.rs`. This WP adds nothing between the handler's entry and the
-  re-raise: the modules are gathered at install.
+  re-raise: the modules are gathered at install. (PLAT-21 is done: the Windows run met 2026-12-03 and the exception-path review met, batch38-ruling-b R8.)
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch7-ruling-a.md` A2, cleared by `reviews/done-sweep/batch23-ruling-a.md` Part 2 (PLAT-02 and PKG-03 are done; its files are unchanged since the A2 read), with its two Person checks met (delegated) and PLAT-02's carried checks pointed at PLAT-21; record `reviews/done-sweep/TELE-06.md`, on `main` 24a8b6ca (`ci-logs/done-sweep/main-ci-24a8b6ca.log`, "ci ok", no skips; the code was read at 24a8b6ca). Every dependency is `done`.
 
@@ -774,7 +774,7 @@ reader or the store readers here:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TELE-06 | review |
+| P4 | M | TELE-06 | done |
 
 **Goal.** A symbolicated frame names a file and a line as well as a function:
 `name+0x1a at crates/game/src/combat.rs:212`. The shipping profiles keep line tables, the
@@ -915,7 +915,7 @@ put a plausible line on a frame: the build-id is checked first.
 **Spec.** Task slicing step 10; [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md)
 (symbols); the build system's shipping profiles.
 
-**Built (review).** As above. Provisional on: nothing (TELE-06 is done). The paths in the line
+**Built.** As above. Provisional on: nothing (TELE-06 is done). The paths in the line
 tables rely on PKG-15's remap, which is merged at `review` in P4m; it is not a dependency,
 since a P4 package may not depend on a P4m one, and without it the paths would still be
 refused by PKG-15's pack check rather than shipped.
@@ -1003,6 +1003,8 @@ Still open:
 - Windows PDB and macOS dSYM: TELE-19.
 - A cache of parsed line tables in a long-running ingest (TELE-11's production ingest).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-a.md` TELE-20; record `reviews/done-sweep/TELE-20.md`. Filed PKG-30 (the packer's three line-table hooks). `pre-merge.ron` and `profiles.ron` edits approved (qa-lead, delegated); `gimli` accepted.
+
 ### TELE-21 A batch refused with 400 or 413 is dropped, not spooled
 
 | Milestone | Size | Depends on | Status |
@@ -1027,7 +1029,7 @@ spool), TELE-09.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TELE-21 | review |
+| P4m | S | TELE-21 | done |
 
 **Scope.** Since TELE-21 every batch an ingest refuses with 400 is deleted, the spool included.
 A proxy or an ingest in the middle of a deploy that wrongly answers 400 would then drain the whole
@@ -1041,7 +1043,7 @@ many batches in one flush; the rest are sent once it accepts again.
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (upload, the
 spool), TELE-21.
 
-**Built (review).** Batch 7. One refusal a flush: when ingest refuses a batch (400 or 413), that
+**Built.** Batch 7. One refusal a flush: when ingest refuses a batch (400 or 413), that
 batch is dropped and counted as before (TELE-21), and nothing more is sent in that flush. Held
 events, the rest of the spool and what the sink holds wait for the next flush (spooled, as after
 a failure; kept in memory without a spool). The bound is one dropped batch a flush, whether the
@@ -1056,11 +1058,13 @@ batches in the sink: one dropped, two spooled, or kept in the ring without a spo
 its branch goes on sending after the refusal. A refused held batch also comes off the held byte
 count, so the held cap does not drop events early afterwards.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row TELE-22; record `reviews/done-sweep/TELE-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
 ### TELE-23 The engine's networked host calls the network reporters
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TELE-17 | review |
+| P4m | S | TELE-17 | done |
 
 **Goal.** Filed by the delegated review of PR #695 (`reviews/p4m-b5-pr695-review-a.md` S4). TELE-17 wired the online-error reporter and gave the network reporters consent checks and a per-run session id, but no engine code calls `NetReporter` or `ServerNetReporter`: `euc_gameplay_net` (L4) cannot depend on `euc_telemetry` (L5), and no engine crate runs a networked client loop or a dedicated server with telemetry. When the engine's networked client loop or dedicated server host is built, it calls both reporters; until then a game's host does (`docs/games.md`, "Network telemetry").
 
@@ -1090,6 +1094,8 @@ sends no `net.disconnect`, having no reason to give. No change to `euc_transport
 `DisconnectReason`. Test `a_link_that_vanishes_without_an_event_is_let_go` (`tests/net_host.rs`,
 over the loopback: the host drops the poll's events on the tick the server's kick arrives, and the
 reconnect is reported as a second `net.connect`; it fails without the change).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 12, reviewed in `reviews/p4m-b14b-pr836-review.md` (APPROVE; N3 fixed in #839); C3: `cargo test -p euc_telemetry --features net --test net_host` passes 4 of 4 at 370b9143 (`ci-logs/sweep2/tele23-net-host-370b9143.log`); filing: BUILD-37 (F1); record `reviews/done-sweep/TELE-23.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
 ## Module rules for implementers
 

@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3) |
-| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third, ISO-20 to ISO-22 from the fourth); GPU path in review (ISO-07a to ISO-07e, ISO-13 for the third round on one layer, ISO-23 for the layers, ISO-24 for the chunk cache's layers, ground and flutter, ISO-25 for its decals and baked shadows) |
+| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third, ISO-20 to ISO-22 from the fourth); GPU core done (ISO-07a to ISO-07e); GPU path in review (ISO-13 for the third round on one layer, ISO-23 for the layers, ISO-24 for the chunk cache's layers, ground and flutter, ISO-25 for its decals and baked shadows) |
 | Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
 | Checked against | `main` at `f19fc89` |
 
@@ -314,7 +314,7 @@ Differences from the scope:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | S | ISO-07a | review |
+| P3c | S | ISO-07a | done |
 
 **Scope.** Sprite images packed into an atlas texture, uploaded when a frame's images change.
 Sprites are drawn as instances whose fragment reads the texel, drops alpha under 128, and gives
@@ -337,6 +337,8 @@ reading the same rows; 24 sprites of two images over a floor match the CPU (on l
 pixel differs, depth exact) and a second draw reuses the atlas with the same result; a sprite
 behind a low wall is hidden row by row as on the CPU, row for row; the generated scene now
 includes its sprite.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-b.md` B2, #353 (`6882a29c`) read on main, with the qa-lead's `euc_iso` baseline sign-off (delegated) for `bench_iso_gpu_frame_500_prims`; record `reviews/done-sweep/ISO-07b.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). Every dependency is `done`.
 
 ### ISO-07c GPU frames in the canvas pass
 
@@ -421,7 +423,7 @@ every caster stays lit.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3c | M | ISO-07d, ISO-06 | review |
+| P3c | M | ISO-07d, ISO-06 | done |
 
 **Scope.** ISO-06's cached chunk rasters kept as GPU textures. Dynamic primitives are
 depth-tested against them, the exploration mask dither is applied, and eviction stays under the
@@ -458,6 +460,8 @@ ISO-08 to ISO-12 come from the same game's second round of feedback (2026-11-07)
 draws with its own rasteriser before it can move to `euc_iso`'s CPU path. Each is CPU only and
 off by default, so frames that do not use them are unchanged, byte for byte, and the GPU path
 still matches the CPU on them. ISO-13 brings the new features to the GPU.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-b.md` B3, #353 (`68831409`) read on main; the GPU frame bench carried to VER-20; record `reviews/done-sweep/ISO-07e.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe); the bench run at 370b9143, `ci-logs/sweep2/extra-b34.log` L1041, no `euc_iso` change since but #916's doc fix. Every dependency is `done`.
 
 ### ISO-08 Anchors and the fall-through layer
 
@@ -965,7 +969,7 @@ Choices, and why:
 - **Storage buffers.** One per pipeline (the palette, the receiver codes, the lights), far under
   D3D12's 16 per stage.
 
-Provisional on: ISO-07a to ISO-07e (review), whose GPU frame, passes and tolerances these extend.
+Provisional on: ISO-07a to ISO-07e (done), whose GPU frame, passes and tolerances these extend.
 
 Still open:
 - `IsoFrame::shade_with`'s per-call offset is a Rust closure and stays CPU only; a GPU frame
@@ -1671,7 +1675,7 @@ Differences from the outline:
   a readback each frame.
 - `GpuChunkCache::compose` refuses a layered frame; baking and composing the layers is ISO-24's.
 
-Provisional on: ISO-07a to ISO-07e and ISO-13 (review), whose GPU frame, passes and tolerances
+Provisional on: ISO-07a to ISO-07e and ISO-13 (done), whose GPU frame, passes and tolerances
 these extend.
 
 Still open:

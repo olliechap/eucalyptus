@@ -2965,7 +2965,7 @@ to "missed on a 2.10 GHz host, met on a 2.30 GHz host" with commits.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REPL-09 | review |
+| P4 | S | REPL-09 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the REPL-09 ruling (`reviews/done-sweep/batch15-ruling-a.md` A5). The replay writer's
 hand-over pool is 8 buffers of 32 KB: at real time about 1.3 s of the spec model's stream (0.8 s for
@@ -2996,16 +2996,18 @@ its 8 buffers, since it waits instead. A recording that stops for lack of a buff
 `a_stall_inside_the_headroom_keeps_recording_and_one_past_it_stops_once` (a 3 s headroom at about
 241 KB/s gives 24 buffers; a 2 s stall keeps recording, a 5 s stall stops once, 2 to 4 s in). The
 ticks are paced by tick count against the measured rate, not by a wall clock. Still open:
-- Person check: a networking review (module rule 4).
+- Networking review made (delegated, 2026-12-08, `reviews/done-sweep/batch38-ruling-a.md`).
 - The first second of a recording still has only the 8-buffer pool (about 1 s of the spec model's
   stream), so a sink that stalls at the very start can stop it sooner than the headroom.
-- The stall test was timing-dependent and the pool's size could vary by one buffer; REPL-44 fixes both.
+- The stall test was timing-dependent and the pool's size could vary by one buffer; REPL-44 fixes both. Confirmed at 356e91b5: 0 failures in 300 runs and in 600 under load.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch38-ruling-a.md` (MARK); security read `reviews/p4-pr927-postmerge-review.md`, its M1 built by REPL-43 (`reviews/p4m-pr943-review.md`), the stall test by REPL-44 (`reviews/p4m-pr938-review.md`); record `reviews/done-sweep/REPL-36.md`, on the full ci with Miri at main 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, tree dc689693). Every dependency is `done`.
 
 ### REPL-37 Replication tooling follow-ups
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-11 | review |
+| P4m | S | REPL-11 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the REPL-11 done ruling (`reviews/done-sweep/batch22-ruling-a.md` A9, F2), from three items
 REPL-11 left open.
@@ -3019,13 +3021,15 @@ verdict for a known pair and an error for an unknown one; the bench figures are 
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (agent surface).
 
-**Built (review).** Each client's `Bandwidth` keeps snapshot bits by entity index beside its class and component counts, with the id each counts for (a reused index starts over), in `tools` builds only (PR #630 review S3): 16 bytes a slot up to the highest index sent to the client, about 1 MB a client at 60,000 indices, never shrunk, and nothing in a build without `tools`. `client_stats` lists `bytes_by_entity_top20` (`TOP_ENTITIES`, 20), largest first, empty without `tools`, and `repl_bandwidth` returns `by_entity_top20` (summed over clients from each client's top 20 when `connection` is left out). Under `tools` each client keeps the last verdict a relevancy policy gave each entity, with the policy and tick, read by `ReplicationServer::last_relevancy_verdict` and the new MCP tool `repl_last_verdict` (not found for an unknown connection or a pair no policy judged). N1, `bench_repl_16x60` at 5052a2c (release, 4-core Xeon @ 2.10 GHz cloud host, 7 interleaved runs of each build, `ci-logs/p4m/repl37-bench-5052a2c.log`, which prints the B and C patches): A, the commit as tested (test builds enable `tools`: class, component and entity counts), 0.725 to 0.899 ms, mean 0.787; B, without the per-entity count (what a build without `tools` runs), 0.696 to 0.770, mean 0.717; C, no accounting at all, 0.686 to 0.732, mean 0.705. The always-on class and component accounting costs nothing this bench can see (B against C); the per-entity count costs about 0.07 ms a tick in `tools` builds, within the spread of A's runs, which is one more reason it stays out of shipping builds. Tests: `tests/surface.rs` `bandwidth_is_by_component_and_class` (the top entities: the two in range, largest first, not the far pawn, the same in the tool and `client_stats`), `the_last_verdict_is_kept_per_client_and_entity` (a known pair, a pair no policy judged and an unknown connection) and `every_tool_keeps_its_contract`.
+**Built.** Each client's `Bandwidth` keeps snapshot bits by entity index beside its class and component counts, with the id each counts for (a reused index starts over), in `tools` builds only (PR #630 review S3): 16 bytes a slot up to the highest index sent to the client, about 1 MB a client at 60,000 indices, never shrunk, and nothing in a build without `tools`. `client_stats` lists `bytes_by_entity_top20` (`TOP_ENTITIES`, 20), largest first, empty without `tools`, and `repl_bandwidth` returns `by_entity_top20` (summed over clients from each client's top 20 when `connection` is left out). Under `tools` each client keeps the last verdict a relevancy policy gave each entity, with the policy and tick, read by `ReplicationServer::last_relevancy_verdict` and the new MCP tool `repl_last_verdict` (not found for an unknown connection or a pair no policy judged). N1, `bench_repl_16x60` at 5052a2c (release, 4-core Xeon @ 2.10 GHz cloud host, 7 interleaved runs of each build, `ci-logs/p4m/repl37-bench-5052a2c.log`, which prints the B and C patches): A, the commit as tested (test builds enable `tools`: class, component and entity counts), 0.725 to 0.899 ms, mean 0.787; B, without the per-entity count (what a build without `tools` runs), 0.696 to 0.770, mean 0.717; C, no accounting at all, 0.686 to 0.732, mean 0.705. The always-on class and component accounting costs nothing this bench can see (B against C); the per-entity count costs about 0.07 ms a tick in `tools` builds, within the spread of A's runs, which is one more reason it stays out of shipping builds. Tests: `tests/surface.rs` `bandwidth_is_by_component_and_class` (the top entities: the two in range, largest first, not the far pawn, the same in the tool and `client_stats`), `the_last_verdict_is_kept_per_client_and_entity` (a known pair, a pair no policy judged and an unknown connection) and `every_tool_keeps_its_contract`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row REPL-37; record `reviews/done-sweep/REPL-37.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### REPL-38 Recorder-local net ids
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | REPL-09 | review |
+| P4m | M | REPL-09 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the batch 3 ruling J12 (`plans/p4m-b3-transport-plan.md`).
 The replay recorder writes the server's net ids, and an index is reused only once every client
@@ -3062,7 +3066,7 @@ component (T10); `registry/tests.rs` `a_hidden_entity_reference_is_refused_and_t
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (replays).
 
-**Built (review).**
+**Built.**
 - **`EntityRefs`** (`euc_transport`): `ENTITY_REFS` and `map_entity_refs`, with no defaults. A
   supertrait of `Replicated` and `Rpc`, so a type that does not say is a compile error.
   `#[derive(NetCodec)]` implements it from the sent fields (an enum's active variant; never a
@@ -3096,11 +3100,13 @@ component (T10); `registry/tests.rs` `a_hidden_entity_reference_is_refused_and_t
   (`the_file_does_not_depend_on_the_servers_net_ids`, the second pawn at 95), and ids in `Entity`
   bits order, B2's, fail T7. Not written as its own test.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m3-ruling.md` row REPL-38; record `reviews/done-sweep/REPL-38.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
 ### REPL-39 Server gather cost
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-23 | review |
+| P4m | S | REPL-23 | done |
 
 **Goal.** Filed by the REPL-23 review (`reviews/p4m-b3c-pr641-review.md`, point 4). REPL-07 found
 gather took 62 µs a tick on `bench_repl_16x60` at P3b for 200 changes, about 300 ns a change shared
@@ -3145,6 +3151,8 @@ figure in the Built note; `cargo run -p xtask -- ci`.
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (server data model).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row REPL-39; record `reviews/done-sweep/REPL-39.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
 ## Module rules for implementers
 
 1. The server is authoritative; clients never decide replicated state.
@@ -3157,7 +3165,7 @@ figure in the Built note; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-09 | review |
+| P4m | S | REPL-09 | done |
 
 **Goal.** Filed by the #665 recheck (`reviews/p4m-b4b-pr665-review.md`, "New fix 2"). In
 `WhenBehind::Wait`, the tick thread waits for a free buffer by polling `try_recv` with a 100 µs
@@ -3176,7 +3184,7 @@ tick.
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (replays).
 
-**Built (review).** As the goal says: `Shared::waiter` holds the thread that called `start`, the
+**Built.** As the goal says: `Shared::waiter` holds the thread that called `start`, the
 writer unparks it after returning each buffer and as it ends (a drop guard, so an early end
 wakes it too), and `wait_for_buffer` does `try_recv` then `park_timeout(1 ms)`. New:
 `ReplayStatus::waits`, the hand-overs that waited, so a test can show the wait path ran.
@@ -3185,11 +3193,13 @@ sleeps 10 ms on each write, a thread spinning on every other core, 10 waits in t
 measured sends, 0 allocations and 0 bytes on the tick thread, and all 1200 ticks in 40 chunks
 written.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m3-ruling.md` row REPL-40; record `reviews/done-sweep/REPL-40.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
 ### REPL-27 Replay playback role
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-09 | review |
+| P4m | S | REPL-09 | done |
 
 **Goal.** `ReplicationPlugin::new(NetRole::ReplayPlayback, ..)` builds a client with no endpoint
 and drives a `ReplayReader`'s `step_into` on the kernel's tick, with seek and pause; gameplay
@@ -3205,7 +3215,9 @@ and nothing is applied.
 
 **Review.** Playback sends nothing and needs no transport.
 
-**Built (review).** `ReplicationPlugin::new(NetRole::ReplayPlayback, host)` builds a `ReplayPlayer`: a `ReplicationClient` with no connection and the `ReplayReader` it plays, behind `ReplicationPlugin::player()`. A `Tick` callback at order -100, before gameplay, applies one recorded tick per kernel tick through `step_into`; `open(ReplaySource)` replaces the file, `seek(tick)` lands at the next kernel tick, playing or paused, and `pause`/`resume` hold and restart stepping; `ended()`, `tick()`, `client()` and `last_error()` report. A file that fails to open returns its error, keeps it in `last_error` and applies nothing; an error while playing pauses and is kept the same way. In this role the plugin depends on no transport plugin, never locks the endpoint and sends nothing. `Gateway` and `Shard` stay `UnsupportedRole`. Tests: `tests/replay.rs` `the_playback_plugin_plays_what_step_into_plays_at_every_tick` (1,200 ticks, the plugin alone in an app), `a_seek_while_playing_and_a_pause` (forwards, backwards, paused, and a seek before the file) and `a_file_that_fails_to_open_is_reported_and_nothing_is_applied`; `handshake.rs` and `derive.rs` move `ReplayPlayback` out of the refused roles.
+**Built.** `ReplicationPlugin::new(NetRole::ReplayPlayback, host)` builds a `ReplayPlayer`: a `ReplicationClient` with no connection and the `ReplayReader` it plays, behind `ReplicationPlugin::player()`. A `Tick` callback at order -100, before gameplay, applies one recorded tick per kernel tick through `step_into`; `open(ReplaySource)` replaces the file, `seek(tick)` lands at the next kernel tick, playing or paused, and `pause`/`resume` hold and restart stepping; `ended()`, `tick()`, `client()` and `last_error()` report. A file that fails to open returns its error, keeps it in `last_error` and applies nothing; an error while playing pauses and is kept the same way. In this role the plugin depends on no transport plugin, never locks the endpoint and sends nothing. `Gateway` and `Shard` stay `UnsupportedRole`. Tests: `tests/replay.rs` `the_playback_plugin_plays_what_step_into_plays_at_every_tick` (1,200 ticks, the plugin alone in an app), `a_seek_while_playing_and_a_pause` (forwards, backwards, paused, and a seek before the file) and `a_file_that_fails_to_open_is_reported_and_nothing_is_applied`; `handshake.rs` and `derive.rs` move `ReplayPlayback` out of the refused roles.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row REPL-27; record `reviews/done-sweep/REPL-27.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### REPL-28 Nightly fuzz target for the replay reader
 
@@ -3238,7 +3250,7 @@ decompressed bytes per compressed byte across the file would bound it
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-09 | review |
+| P4m | S | REPL-09 | done |
 
 **Goal.** `start_replay`'s deny-by-default check reads the reflected field names of every public
 component and multicast RPC as well as the type's name, so a public
@@ -3252,7 +3264,9 @@ the field; `exclude` and `public` each clear it; nested types are read.
 
 **Review.** The refusal names every offending field, and no recorded type is skipped.
 
-**Built (review).** The replay privacy check reads every component's fields, not its type name alone: `personal_fields` walks each replicated component's reflected fields (to depth 16, through nested types, enum variants and their fields), checking each field's name, its type's name and the nested type's own name, and a recording refuses to start naming each hit as `Type.field`. `#[rpc]` now emits `Rpc::FIELDS` (the struct's or the function form's parameter names and types), and `Rpc::field_types` (each field's type as written, with its `TypeInfo` where the type is reflected), so a multicast RPC is checked the same way: its field words, then each field's reflected type walked as a component's nested type is (PR #626 review S1). The check fails closed: an RPC whose fields or field types are not described (a hand-written `Rpc`) is refused as `"{name} (fields not described)"`, a field whose type is neither reflected nor plain (`PLAIN_TYPES`: the integer and float primitives, `bool`, `char` and `NetEntity`) as `"{name}.{field} (type T not reflected)"`, a hand-written reflected type that does not describe itself as `(type T not described)`, and a type nested past depth 16 as `(nested past 16)` (review N1), each until the RPC or component is listed. Tests: `tests/replay.rs` `a_personal_field_name_refuses_to_start_and_is_named` (a field, a nested holder and an RPC parameter), `a_multicast_rpc_without_described_fields_is_refused` and `a_multicast_rpc_is_refused_for_a_personal_field_in_a_nested_type` (the review's probe `{ who: Holder { user_id } }`, which recorded before the fix, `ci-logs/p4m/repl29-s1-probe.log`, and an enum variant's unreflected field). ONLN-25's follow-up from the #589 review rides with it: the key file opens with `libc::O_NONBLOCK | libc::O_NOFOLLOW` on Unix, so no flag value is spelled per target.
+**Built.** The replay privacy check reads every component's fields, not its type name alone: `personal_fields` walks each replicated component's reflected fields (to depth 16, through nested types, enum variants and their fields), checking each field's name, its type's name and the nested type's own name, and a recording refuses to start naming each hit as `Type.field`. `#[rpc]` now emits `Rpc::FIELDS` (the struct's or the function form's parameter names and types), and `Rpc::field_types` (each field's type as written, with its `TypeInfo` where the type is reflected), so a multicast RPC is checked the same way: its field words, then each field's reflected type walked as a component's nested type is (PR #626 review S1). The check fails closed: an RPC whose fields or field types are not described (a hand-written `Rpc`) is refused as `"{name} (fields not described)"`, a field whose type is neither reflected nor plain (`PLAIN_TYPES`: the integer and float primitives, `bool`, `char` and `NetEntity`) as `"{name}.{field} (type T not reflected)"`, a hand-written reflected type that does not describe itself as `(type T not described)`, and a type nested past depth 16 as `(nested past 16)` (review N1), each until the RPC or component is listed. Tests: `tests/replay.rs` `a_personal_field_name_refuses_to_start_and_is_named` (a field, a nested holder and an RPC parameter), `a_multicast_rpc_without_described_fields_is_refused` and `a_multicast_rpc_is_refused_for_a_personal_field_in_a_nested_type` (the review's probe `{ who: Holder { user_id } }`, which recorded before the fix, `ci-logs/p4m/repl29-s1-probe.log`, and an enum variant's unreflected field). ONLN-25's follow-up from the #589 review rides with it: the key file opens with `libc::O_NONBLOCK | libc::O_NOFOLLOW` on Unix, so no flag value is spelled per target.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row REPL-29; record `reviews/done-sweep/REPL-29.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### REPL-30 Finish the replay on shutdown
 
@@ -3298,7 +3312,7 @@ still goes on `events` with no ack round trip.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-10, REPL-28 | review |
+| P4m | S | REPL-10, REPL-28 | done |
 
 **Goal.** `cargo fuzz` targets in `engine/fuzz` for `euc_replication::fuzz::server_rpc`,
 `client_rpc` and `client_batch`, beside REPL-28's `replay_file`, so every replication decoder a
@@ -3313,7 +3327,9 @@ then. Filed by the REPL-10 PR review (`reviews/repl10-pr431-review.md`, N4).
 
 **Review.** The targets link no feature a shipped build lacks.
 
-**Built (review).** `server_rpc`, `client_rpc` and `client_batch` targets beside `replay_file`, each calling its `euc_replication::fuzz` entry with a fresh world and registry for each input. An RPC input is a flags byte, bit 0 meaning the message came on `events` (a reliable RPC is refused anywhere else), then the message. Seeds come from `tests/fuzz_seeds.rs` rather than `rpc.rs` and `join.rs`, so each is built with the registry the target uses and checked against its entry: `server_rpc` chat, aim, a reload the validator refuses, spray and upload (accepted, accepted, refused, accepted, accepted); `client_rpc` hint, ping, a wave about an entity and download; `client_batch` three entities, one, and a count its entries do not fill (3, 1, refused). 10,000 runs of each pass with no crash or artifact under `-malloc_limit_mb=64` (`ci-logs/p4m/repl28-34-fuzz-90ddcd4.log`; coverage `server_rpc` 1,873, `client_rpc` 1,859, `client_batch` 2,824 edges). Every target uses `euc_replication`'s default features only.
+**Built.** `server_rpc`, `client_rpc` and `client_batch` targets beside `replay_file`, each calling its `euc_replication::fuzz` entry with a fresh world and registry for each input. An RPC input is a flags byte, bit 0 meaning the message came on `events` (a reliable RPC is refused anywhere else), then the message. Seeds come from `tests/fuzz_seeds.rs` rather than `rpc.rs` and `join.rs`, so each is built with the registry the target uses and checked against its entry: `server_rpc` chat, aim, a reload the validator refuses, spray and upload (accepted, accepted, refused, accepted, accepted); `client_rpc` hint, ping, a wave about an entity and download; `client_batch` three entities, one, and a count its entries do not fill (3, 1, refused). 10,000 runs of each pass with no crash or artifact under `-malloc_limit_mb=64` (`ci-logs/p4m/repl28-34-fuzz-90ddcd4.log`; coverage `server_rpc` 1,873, `client_rpc` 1,859, `client_batch` 2,824 edges). Every target uses `euc_replication`'s default features only.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row REPL-34; record `reviews/done-sweep/REPL-34.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### REPL-35 The replay recorder's shared costs: `value_at` and the plan sort
 
@@ -3343,7 +3359,7 @@ live send path.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | VOX-08d, VOX-08e, REPL-43 | review |
+| P4m | M | VOX-08d, VOX-08e, REPL-43 | done |
 
 **Goal.** Filed by VOX-08d (`reviews/p4m-b16-vox08-plan-ruling.md` V18). A replay keyframe holds
 every entity's components but not a voxel field's edits, which travel as multicast batches. After
@@ -3371,7 +3387,7 @@ on, as the ruling allows.
 
 **Review.** Networking code gets a person's review; the replay format is a stable file format.
 
-**Built (review).** The plan ruling's R1 to R9 as written, with two changes. The R6 collision
+**Built.** The plan ruling's R1 to R9 as written, with two changes. The R6 collision
 check and R2's warning for a source with no sink run at the first seek, not at `open`, since the
 sinks are the client's and `open` does not take the client; and R8's cache is the source's own
 (below). The file's source table is checked
@@ -3425,11 +3441,13 @@ compared tick by tick), `a_hooked_recording_is_the_same_bytes_twice`, and
 `a_seek_with_no_voxel_sink_shows_the_base_not_stale_state` (the degraded path). Checks: `cargo
 test -p euc_replication` and `-p euc_voxel_net`; `cargo run -p xtask -- ci`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch54-ruling.md` B1: MARK WITH FILING (VOX-16, security: the voxel keyframe sink's memory bound and version 2 replay fuzzing), with the module-rule-4 networking and security review of the code given there; record `reviews/done-sweep/REPL-41.md`, built in #945 (`df7e48c8`), merged tree = #945's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
+
 ### REPL-42 RPC burst headroom against loss stalls
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | VOX-08e | review |
+| P4m | S | VOX-08e | done |
 
 **Goal.** Filed by the #878 review (`reviews/p4m-b17-pr878-review.md`, note 1). `Rpc::MAX_PER_SECOND`'s
 doc said an honest client that keeps to its limit is never rate-limited by the server, even under
@@ -3456,7 +3474,7 @@ bad-link test reports no `RateLimited` at the supported links, or the spec says 
 **Review.** Owned by security: it is the RPC rate limiter's flood resistance. Networking code
 gets a person's review (module rule 4).
 
-**Built (review).**
+**Built.**
 - *The measurement.* An honest client sends whenever its own limiter allows (`Reload` at 4 a
   second and `Chat` at 60), 40 s on each of 64 seeds over each named conditioner link but `lan`
   and over VOX-08e's 20%-random-loss link. Every arrival at the server, passed or refused, is
@@ -3466,7 +3484,7 @@ gets a person's review (module rule 4).
   2.07; 2.05 (longest gap between arrivals 124 ticks), 20% loss 2.22; 1.67 (131 ticks). So the
   longest head-of-line stall measured is about 1.2 s past the client's one-second burst.
 - *The value.* `SERVER_BURST_SECONDS` 2 → 3: at 2, `terrible` and the 20% link refused an
-  honest client on 5 of 256 runs; at 3, none of the 640, with 0.78 s to spare on the worst.
+  honest client on 5 of 256 runs; at 3, none of the 640, with 0.78 s to spare on the worst of 64 seeds (0.45 s on 256: `terrible` 2.53 s and 20% loss 2.55 s at 4/s; on 4,096 seeds one honest run of 40,958 was refused, `terrible` at 4/s needing 3.02 s, within the burst ruling's accepted rate; batch54-ruling Q3).
   Flood resistance falls in step: a client that ignores its limit, or banks an idle bucket, gets
   two extra seconds' worth through at once instead of one, then its rate. A stall past about 2 s
   can still refuse part of what it held; no refill rule tells a delayed honest burst from a
@@ -3491,17 +3509,19 @@ Tests, by the ruling's conditions:
    0 `Invalid` as before.
 5. `an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links` (64 seeds
    per link and rate, on a thread each) fails on any refusal or a worst need over
-   `SERVER_BURST_SECONDS` − 0.5; `rpc_burst_measurement` (`#[ignore]`, 256 seeds) prints the
-   table above.
+   `SERVER_BURST_SECONDS` − 0.5; `rpc_burst_measurement` (`#[ignore]`, 256 seeds) prints its own
+   table (256 seeds: `terrible` 2.53; 2.38, 20% loss 2.55; 2.08).
 
 Checks: `cargo test -p euc_replication` and `-p euc_voxel_net`; `cargo run -p xtask -- ci`.
-Still open: the networking person review of the code (module rule 4).
+The networking person review of the code (module rule 4): given in `reviews/done-sweep/batch54-ruling.md` B2.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch54-ruling.md` B2: MARK WITH FILING (REPL-46, the burst harness's tail counted); the security person check as `reviews/p4m-repl42-burst-ruling.md` approved it, its five conditions met; the margin measured on 256 and 4,096 seeds (`ci-logs/sweep2/extra-b54.log`, `extra-b54-ruler.log`); record `reviews/done-sweep/REPL-42.md`, built in #942 (`de726364`), merged tree = #942's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### REPL-43 The replay pool's bytes stay within its headroom
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REPL-36 | review |
+| P4 | S | REPL-36 | done |
 
 **Goal.** Filed by the #927 post-merge review (`reviews/p4-pr927-postmerge-review.md`, H1/M1).
 The replay writer sizes its pool in buffers (`pool_for(headroom_s, rate)` in units of
@@ -3530,7 +3550,7 @@ with `repl.replay.headroom_s` up to 60. On Windows that is commit charge.
 **Review.** Owned by networking and security: it is a server memory bound that clients can
 push. Networking code gets a person's review (module rule 4).
 
-**Built (review).**
+**Built.**
 - *The bound.* The first of the scope's two ways: every buffer goes into the pool at
   `BUFFER_BYTES`, two blocks (64 KiB). The writer clears a returned buffer and shrinks it to that
   on its own thread (`shrink_to`), and makes the buffers it adds at that size; the `high`
@@ -3560,13 +3580,17 @@ thread drops the idle buffers above it at its next hand-over (`ChunkWriter::trim
 never allocating. The test now runs 600 steady ticks after the keyframe and asserts the pool is
 back at `pool_for(5, 65520.0)` buffers (11), holding at most 11 × `BUFFER_BYTES`, after more
 than 100 at the keyframe.
-Still open: the networking and security person review (module rule 4).
+Still open:
+- Networking and security review made (delegated, 2026-12-08, `reviews/done-sweep/batch42-ruling-a.md` R3, with `batch38-ruling-a.md` §7).
+- Optional, from the #943 review (`reviews/p4m-pr943-review.md`): C3, hysteresis, shrinking to `max(BUFFER_BYTES, recent typical tick)` under the byte budget, so a steady large-tick stream stops reallocating; C4, assert `pool_capacity() <= pool_buffers() * BUFFER_BYTES` after every tick and that no waiting buffer exceeds `BUFFER_BYTES`; C5, a scoped `build-override` opt-level for the slow unoptimised hash.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #943 merged at `a897a1f9` (tree eb86eca5), the reviewed head `1fdab01d` plus a doc-link fix, a test spawn retry and a serde_json advisory bump, regated (`ci-logs/p4m/b10-a897a1f9-regate.log`, REGATE EXIT 0); record `reviews/done-sweep/REPL-43.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### REPL-44 The replay stall test stalls the writer on every run
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | REPL-36 | review |
+| P4 | XS | REPL-36 | done |
 
 **Goal.** Filed from the #932 gate, against REPL-36 as #927 brought it in (the post-merge review of
 #927, `reviews/p4-pr927-postmerge-review.md`, read the stall tests as passing).
@@ -3581,7 +3605,7 @@ outside the 240..360 window). Two causes:
   tick thread stored after handing each buffer over. A read that paired one hand-over's ticks with
   a later one's bytes measured a higher rate, so the pool could reach 25 buffers instead of 24.
 
-**Built (review).** Each `Job::Data` carries the tick count at its hand-over, and the writer
+**Built.** Each `Job::Data` carries the tick count at its hand-over, and the writer
 sizes the pool from the raw bytes it has itself been handed over that tick count, so the pool's
 size depends only on the stream and not on when the writer reads. The two atomics are gone. The test
 records one tick after the sink is shut, closes that chunk, and waits (`stuck`) until the writer
@@ -3592,6 +3616,9 @@ Before it, 8 of 300 runs of the test-only half failed (all 25-buffer pools), and
 the original failed on main.
 
 **Review.** Networking code, a person's review (module rule 4).
+Networking review made (delegated, 2026-12-08, `reviews/done-sweep/batch42-ruling-a.md` R3; 300 + 600 runs, 0 failures, `batch38-ruling-a.md` §7).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch42-ruling-a.md` R3, #938 merged tree e51f08f5 = the reviewed head `59a17947`, its condition log ci ok; the flake fix confirmed; record `reviews/done-sweep/REPL-44.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### REPL-45 A hooked replay's bytes in the determinism double run
 
@@ -3611,3 +3638,34 @@ the double run's results are compared.
 **Spec.** [replication.md](../../modules/networking/replication.md) (replay, format version 2).
 
 **Review.** Networking code, a person's review (module rule 4).
+
+### REPL-46 The RPC burst harness counts its tail
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | REPL-42 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/batch54-ruling.md` B2 (Q3). `rpc_burst_measurement`
+runs 256 seeds and asserts that nothing is refused at `SERVER_BURST_SECONDS`, but the tail
+grows with the seeds: 2.55 s on 256 and 3.02 s on 4,096, where one honest run of 40,958 was
+refused (`terrible`, 4/s; `ci-logs/sweep2/extra-b54-ruler.log`). The burst ruling accepted a
+refusal rate below about 0.47%, so the harness should measure that rate. It also cannot run
+past 256 seeds: the session's `connect_all` gives up on seed 1002 of the 20% link, and the
+panic ends the run.
+
+**Scope.** Test code only (`euc_replication` `tests/rpc.rs` and `tests/common`): the harness
+runs 4,096 seeds a case (about two minutes in release); a session that does not connect is
+counted and printed as its own line, not a panic; each case prints its refused runs and the
+rate's 95% upper bound; it asserts that bound is under 0.5% per case. The ci guard (64 seeds,
+`SERVER_BURST_SECONDS` − 0.5) does not change. Update the replication spec's REPL-42
+paragraph with the 4,096-seed figures. No change to the limiter or its constant: a change
+there goes back to security.
+
+**Done when.** `cargo test --release -p euc_replication --test rpc -- --ignored
+rpc_burst_measurement` passes and prints the rates; `cargo test -p euc_replication`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Security (the flood cap's evidence). Networking code gets a person's review.
+
+**Spec.** [replication.md](../../modules/networking/replication.md) (Burst headroom against
+loss stalls); `reviews/p4m-repl42-burst-ruling.md`.

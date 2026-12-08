@@ -34,7 +34,7 @@ of a quarter leaf (32 m) with a `CapacityMap` of sidewalk area and lane length, 
 `DensityField`: target pedestrians and vehicles for every spawn tile within range of a set of
 sources, averaged over four district samples a tile, in tile order, allocation-free once warm.
 
-**Built, in review (streamed districts and capacity, POP-10).** A leaf cell's cooked districts
+**Done (streamed districts and capacity, POP-10).** A leaf cell's cooked districts
 and spawn capacity stream with world partition. `DistrictCellData` (`.mdist`, magic `MDST`,
 version 1) is the cell's raster and every polygon override that reaches the cell, clipped to it;
 `CapacityCellData` (`.mpopcap`, magic `MPCP`, version 1) is the sidewalk area and lane length of
@@ -94,14 +94,14 @@ across tiers; zero flips inside the band; spawns out of view and past the minimu
 view kept; caps; killed members; the plugin on an app). Not built: making agents to meet the
 density field (POP-11), occlusion, the vehicle look-ahead, spawn budget presets.
 
-**Built, in review (view cones through `det`, POP-12).** `ViewCone::sees` compares against
+**Done (view cones through `det`, POP-12).** `ViewCone::sees` compares against
 `det::cos(half_angle_rad)`, so in strict mode the same agents are in view on every platform;
 outside it the bits are the old ones. `pop_spawn` places agents with `det::soft::cos64` and
 `sin64` in every mode, and the spawn tile's area squares by multiplication, not `powi`. The
 crate's sources call no platform transcendental, which `tests/view_cone_strict.rs` checks with
 the strict-mode edge sweep (cross-checked against `det::soft::cos` and pinned by a hash).
 
-**Built, in review (agent surface, POP-05).** `PopSurface` (feature `tools`, registered by
+**Done (agent surface, POP-05).** `PopSurface` (feature `tools`, registered by
 `euc_engine_mcp`) puts population behind `pop_*` tools over a host's headless sessions.
 `pop_setup` generates a city in a session: 128 m leaf cells around the origin painted with
 districts in square rings (the engine's four test profiles, or a game's profiles and district
@@ -712,7 +712,7 @@ Wanted-level tables, any change to the phase caps, and replication of a new popu
 
 ## Agent surface
 
-Registered under `pop.` with [engine-mcp](../ai-tooling/engine-mcp.md). Reads need `world.read`; mutations need `world.write`; `pop.heatmap` needs `capture`. Invariants exposed via `surface.invariants {namespace: "pop"}`.
+Registered under `pop.` with [engine-mcp](../ai-tooling/engine-mcp.md). Reads need `world.read`; mutations need `world.write`; `pop_heatmap` needs `world.read`: it returns the values per tile, and its optional PNG (one grey byte a tile, at most 128 × 128) is a view of the same values (POP-05; `reviews/done-sweep/batch40-ruling-a.md`). Invariants exposed via `surface.invariants {namespace: "pop"}`.
 
 | Command | Input | Output | Side effects |
 |---|---|---|---|
@@ -723,7 +723,7 @@ Registered under `pop.` with [engine-mcp](../ai-tooling/engine-mcp.md). Reads ne
 | `pop.clear_override` | `{id}` | `{ok}` | Pops it |
 | `pop.incident` | `{kind, pos, severity}` | `{incident}` | Runs the dispatcher |
 | `pop.set_clock` | `{hour}` | `{ok}` | Test-only density clock override |
-| `pop.heatmap` | `{kind}` | `{image_id}` | Renders an image |
+| `pop.heatmap` | `{kind}` | `{image_id}` | Values per tile, and a grey PNG on request |
 
 ## Evolution path
 

@@ -3182,7 +3182,7 @@ sets from replication's mesh, persistent online dirty state.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | WPART-03 | review |
+| P4 | XS | WPART-03 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-03 done ruling (`reviews/done-sweep/batch11-ruling-b.md` B1).
 `due_ticks_become_deadlines_once_the_time_is_set` (`bridge.rs`) asserts only that the request ends
@@ -3195,7 +3195,7 @@ unbounded with `yield_now`: give it an iteration bound in the same change.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (streaming).
 
-**Built (review).** As above. Provisional on: none (WPART-03 is done). The mapping is
+**Built.** As above. Provisional on: none (WPART-03 is done). The mapping is
 `due_priority(due_tick, time) -> (IoPriority, Deadline)` in `bridge.rs`, private, and
 `IoBridge::request` calls it. `due_ticks_map_to_a_deadline_and_priority` asserts every branch:
 no time set gives `(Near, None)` for any due tick; late and due-now give `(Critical, Asap)`; due
@@ -3207,6 +3207,8 @@ near, instead of spinning forever. The old end-to-end test stays.
 
 Still open:
 - none.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B1; record `reviews/done-sweep/WPART-23.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; `due_ticks_map_to_a_deadline_and_priority` at L15765). Every dependency is `done`.
 
 ### WPART-24 Parse each entity payload once per activation
 
@@ -3262,7 +3264,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | WPART-08 | review |
+| P4 | XS | WPART-08 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-08 done ruling (`reviews/done-sweep/batch12-ruling-b.md` B4). `level_range`
 (`euc_world_cook/src/hlod.rs`) falls back to `CellId::from_bits(1)..=CellId::from_bits(0)` as "an
@@ -3273,7 +3275,7 @@ loop runs over `1..=grid.top_level()`. Return early, or use an empty `Option`, a
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
 
-**Built (review).** As above. Provisional on: none (WPART-08 is done). `level_range` is gone:
+**Built.** As above. Provisional on: none (WPART-08 is done). `level_range` is gone:
 `at_level(map, level)` gives the entries of a cell-keyed map at one level, and a level no
 `CellId` can have gives none, since `CellId::new` refuses it and no range is made. The unit
 test calls it past the last level and at `u8::MAX` (nothing, no panic) and at real levels
@@ -3282,11 +3284,13 @@ test calls it past the last level and at `u8::MAX` (nothing, no panic) and at re
 Still open:
 - none.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B2; record `reviews/done-sweep/WPART-25.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; the HLOD level test at L16140). Every dependency is `done`.
+
 ### WPART-26 Key or version MCEL values by component layout
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-06 | review |
+| P4 | S | WPART-06 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the sweep's check that `reviews/done-sweep/batch12-ruling-b.md` B1 asked for. MCEL values
 are `euc_reflect::to_binary` with no type version (REFL-05's `encode_versioned` is not used), and
@@ -3303,7 +3307,7 @@ re-cooks), or write each value with `encode_versioned` and migrate on load.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (entity payloads).
 
-**Built (review).** Keyed, with the layouts also recorded in the payload. Provisional on: none
+**Built.** Keyed, with the layouts also recorded in the payload. Provisional on: none
 (WPART-06 is done). Choices made here, for a person to confirm:
 - **Key, not version.** A cooked payload is derived data: the cook can always make it again
   from the source, so the cache key is where a layout change belongs, as it is for every other
@@ -3344,8 +3348,10 @@ both change the hash; an unregistered component cannot be cooked with layouts. T
 is a unit test in `entities.rs`.
 
 Still open:
-- Person check: the entity payload's format changed (`MCEL` version 2, a layout hash per type); sign off on the change and on refusing a mismatched payload at activation instead of loading what still decodes.
+- Decided (delegated, Decision Maker, 2026-12-08), batch44-ruling-b.md B4.
 - Not built: a caller. Nothing in the engine cooks a project's cells yet (the generators write payloads in process); the world cook that does hands its cells to `CellEntityCooker`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B4; record `reviews/done-sweep/WPART-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; `tests/cell_cook.rs` at L16172; MCEL v2 approved). Every dependency is `done`.
 
 ### WPART-27 HLOD proxy render feature
 
@@ -3513,7 +3519,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-19 | review |
+| P4 | S | WPART-19 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-19 done ruling (`reviews/done-sweep/batch14-ruling-b.md` B4). No command cooks a
 world's HLOD yet: add the command that hands `Cooker::step_runner` to `HlodCooker`, report why each
@@ -3524,10 +3530,7 @@ reasons reported; damaged and crafted bytes refused by `unpack` without a panic.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
 
-Still open:
-- Person check: WPART-19: measure the incremental rebuild on the P4 world's cook and compare with the budget row (20 s target, 60 s hard limit); it has no bench here.
-
-**Built (review).** As above. Provisional on: none (WPART-19 is done). Choices made here:
+**Built.** As above. Provisional on: none (WPART-19 is done). Choices made here:
 - **A command beside the pipeline's binary.** `euc_world_cook` depends on `euc_asset_pipeline`,
   so `eucalyptus-cook` cannot link the world cook. The new binary `eucalyptus-cook-world` (in
   `euc_world_cook`) has the `hlod` command, and `eucalyptus-cook` runs any command it does not
@@ -3559,13 +3562,15 @@ child, and a cleared cache rebuilds with the same inputs; bad world files fail w
 `hlod_cache.rs` unit tests cover `unpack`, the record and `rebuild_reasons`.
 
 Still open:
-- Person check: WPART-19: measure the incremental rebuild on the P4 world's cook and compare with the budget row (20 s target, 60 s hard limit); it has no bench here.
+- Carried to VER-20 (batch44-ruling-b.md B5).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B5; record `reviews/done-sweep/WPART-28.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; `tests/world_command.rs` at L16264; rebuild time carried to VER-20). Every dependency is `done`.
 
 ### WPART-29 Look-ahead spread through `det::sin`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | WPART-05 | review |
+| P4 | XS | WPART-05 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the WPART-05 done ruling (`reviews/done-sweep/batch14-ruling-c.md` C10, C11). `euc_world` is
 a shared crate, and the server runs the look-ahead planner, whose wanted set and due ticks decide
@@ -3577,7 +3582,7 @@ which gameplay cells a server requests and activates; `planner.rs`:224 takes the
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (look-ahead).
 
-**Built (review).** As above. Provisional on: none (WPART-05 is done). The spread is
+**Built.** As above. Provisional on: none (WPART-05 is done). The spread is
 `along × det::sin(min(turn_rate × t, π/2) as f32) × 0.5`, with the angle narrowed to `f32`
 first as the WP says; the rest of the look-ahead is basic operations, which are already the
 same on every platform. `tests/lookahead_strict.rs` runs in its own binary because strict mode
@@ -3586,6 +3591,8 @@ quarter-turn cap has the spread of the formula over `det::soft::sin`, to the bit
 
 Still open:
 - none.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch44-ruling-b.md` B3; record `reviews/done-sweep/WPART-29.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; `tests/lookahead_strict.rs` at L15987). Every dependency is `done`.
 
 ### WPART-31 Far HLOD cells cast shadows in lighting's maps
 
@@ -3783,7 +3790,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-09 | review |
+| P4 | S | WPART-09 | done |
 
 **Goal.** Filed by VER-28 from its profile of the full-length streaming cases. World partition's
 update costs 2.4 to 3.4 ms a tick on a 4-core container (`gate.streaming_full`'s log), and about
@@ -3801,7 +3808,7 @@ counts the manifest lookups of a tick with no state change and finds none below 
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD).
 
-**Built (review).** `HlodRuntime` keeps what it used to walk for, and changes it only where cells
+**Built.** `HlodRuntime` keeps what it used to walk for, and changes it only where cells
 change:
 
 1. **Live counts kept, not walked.** The runtime follows the streamer's active cells
@@ -3858,7 +3865,7 @@ only the route's partition updates, through `run_case_metered`, which runs each 
 update through a `StreamMeter`. It holds `bench::exclusive()`. It is not added to `instr`'s
 `COVERED` list, which is a ruling's, and no budget row is added.
 
-Provisional on: VER-28 (review) and VER-16 (review); WPART-09 and VER-06 are done.
+Provisional on: VER-28 (done) and VER-16 (done); WPART-09 and VER-06 are done.
 Choices made here, for a person to confirm:
 - **Diff the active cells each tick, not hooks in the state machine.** The runtime compares the
   streamer's active cells with last tick's, one pass over the active cells (which `find_held`
@@ -3883,11 +3890,13 @@ Still open:
 Person check:
 - The before and after columns of the next `gate.streaming_full` run on the nightly host.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B11; record `reviews/done-sweep/WPART-32.md`. Carried to VER-20: the before and after columns of the next `gate.streaming_full` run on the nightly host.
+
 ### WPART-33 At Critical, keep the holds whose proxy is not resident
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | WPART-30 | review |
+| P4m | S | WPART-30 | done |
 
 **Goal.** Filed by the WPART-30 done ruling (`reviews/done-sweep/batch32-ruling.md` F3; `reviews/done-sweep/retro-b32-prs.md` WPART-30
 W1), a correctness gap. WPART-30's Critical rule drops every HLOD hold, including `find_held`'s
@@ -3899,13 +3908,87 @@ cells).
 **Tests.** At Critical, a visible cell whose proxy is loading stays loaded until the proxy is
 resident; a fade hold is still dropped; `holds_dropped_on_pressure` is updated to the two cases.
 
-**Built (review).**
+**Built.**
 - `HlodRuntime::find_held` records, beside `held`, the cells held because the nearest proxy that could stand in for them is still loading (`held_loading`, read through `holds_for_load`).
 - `WorldPartition::update_with_sources`: at Critical a hold is dropped only when it is not `holds_for_load`, so only fade holds go; `holds_dropped_on_pressure` counts those.
 - Tests (`euc_world/tests/pressure.rs`): `critical_lets_a_cell_held_for_its_proxy_go_and_hard_does_not` is split into the two cases. `hard_keeps_a_cell_held_for_its_proxy` keeps its Hard half. `critical_keeps_a_cell_whose_proxy_is_loading_and_drops_a_fade_hold`: at Critical with the proxy stalled, the leaves stay active for 40 ticks with no hold dropped; once the proxy's reads come back, no leaf leaves Active before the proxy is resident, then every leaf unloads and at least 4 fade holds are counted dropped. It fails on main before the change (the leaves unload while the proxy loads).
 - Docs: the module spec's eviction-on-pressure paragraph and a WPART-33 entry in Implementation status; `progress.md`.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (invariant 2), WPART-30.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row WPART-33; retro read in the ruling (#847 has no review on record); record `reviews/done-sweep/WPART-33.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
+
+### WPART-34 Cell arenas read the web cap
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | WPART-22, MEM-20 | todo |
+
+**Goal.** Filed by the MEM-19 done ruling (`reviews/done-sweep/batch38-ruling-a.md`). On wasm32 a
+cell arena reserves at most 16 MB (`WEB_CELL_ARENA_RESERVE`), and a cell takes all of it at its
+first allocation. MEM-20 made the cap a setting, `mem.web_cell_arena_reserve_mb` (default 16,
+not `live`), but `cell_arena_reserve` still applies the constant. World partition's cell arenas
+(WPART-22) read it beside `mem.cell_arena_reserve_mb` in a web build and mark it `live`.
+
+**Tests.** Under `--cfg euc_web_memory` (or wasm32), a world's cell arena reserves the setting's
+value, and a cell that needs more fails its allocation with `OutOfMemory`; `check-settings`.
+
+**Done when.** `cargo test -p euc_world`, the `euc_memory` web-backend run of
+`xtask miri`, and `cargo run -p xtask -- ci`.
+
+Still open:
+- Person check (carried from MEM-19): whether 16 MB suits the P4w 3D slice's cells. Measure the
+  slice's largest cell's arena use on a page and set the default from it with headroom.
+
+### WPART-35 The world cook writes `static_meshes` payloads
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REND-31, WPART-28 | todo |
+
+**Goal.** Filed by the REND-31 done ruling (`reviews/done-sweep/batch41-ruling-b.md` R2, F2).
+REND-31 defined the `static_meshes` payload (`MSTM` version 1) and its client path, and LGT-22
+bakes from it, but nothing writes it: tests cook payloads by hand. After this WP the world cook
+(`eucalyptus-cook world`, WPART-28) writes each cell's and data layer's `static_meshes` payload
+from the static mesh objects the world lists, the same objects `HlodSource` reads, each in the
+cell whose loose bounds hold its pivot, and adds it to the manifest. On the client,
+`StaticMeshesKind::on_loaded` refuses a payload whose header cell is not the cell it is loaded
+for (today it keeps the loading cell and ignores the header), so a cook or packaging mistake
+fails the cell instead of drawing meshes in another cell's frame.
+
+**Read first.** REND-31's and WPART-28's Built paragraphs; `euc_world/src/static_mesh.rs`;
+`euc_world_cook` (the world file, `HlodCooker`); `euc_world_render/src/statics.rs`
+(`on_loaded`); module spec: payload kinds, HLOD.
+
+**Tests.** The world command on a generated project writes one payload per cell and layer with
+meshes, byte-identical on a second cook; every mesh's pivot lies in its cell's loose bounds;
+`euc_world_render` `tests/statics.rs` streams the cooked world; a payload with another cell's
+header fails its cell with `PayloadDecode`.
+
+**Done when.** `cargo test -p euc_world -p euc_world_cook -p euc_world_render`;
+`cargo run -p xtask -- ci`.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (payload kinds).
+
+### WPART-36 Data-layer overrides add and remove components; saves record removed components
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ECS-28 | todo |
+
+**Goal.** Filed by the ECS-28 done ruling (`reviews/done-sweep/batch42-ruling-b.md` ECS-28; the
+ruling named WPART-34, taken by then, so this is the next free id). ECS-28 built
+`World::remove_value` for WPART-10 and WPART-13, which are done, and nothing uses it yet. After
+this WP:
+- a data layer's override can add a component the owner lacks and take it away again when the
+  layer unloads, through `World::set_value` and `World::remove_value`, lifting WPART-10's Still
+  open limit;
+- a component the game removed from a persisted entity is recorded in the save and removed
+  again on load, lifting WPART-13's.
+
+**Done when.** `cargo test -p euc_world` with a test for each, and `cargo run -p xtask -- ci`.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (data layers, saves).
 
 ## Module rules for implementers
 
