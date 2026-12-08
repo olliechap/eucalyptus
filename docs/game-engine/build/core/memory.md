@@ -891,7 +891,7 @@ one CPU and GPU budget view on unified-memory hardware, compaction for long-live
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | MEM-04 | review |
+| P4m | S | MEM-04 | done |
 
 **Goal.** Debug builds catch arena overruns, the part of MEM-04's Goal ("Debug guards catch
 overruns") that was not built: the module spec lists arena overrun canaries under Still to do. Off
@@ -902,13 +902,15 @@ the P3b → P4 gate. Filed by the MEM-04 done ruling (`reviews/done-sweep/batch4
 
 **Spec.** [memory.md](../../modules/core/memory.md) (arenas).
 
-**Built (review).** Debug builds write an 8-byte canary (`CANARY`) after every `Arena` and `FrameArena` allocation, on both the fixed and the virtual backing, and keep its offset into the buffer, rebuilt from the buffer's base at each check, so an arena that moves keeps its canaries (the #608 review's B1). Each canary and its alignment padding count in `used_bytes` and the high-water mark, so a debug arena fills sooner than a release one; no caller outside `euc_memory` sizes an arena exactly. `Arena::reset` and `FrameArena::begin_frame` check every canary written since the last reset; `check_canaries` checks the live ones now. A damaged canary counts in `guard_violations`, as `Pool` counts its own. Release builds write and keep nothing (`CANARY_BYTES` is 0). Tests: `arena::tests::a_write_past_an_allocation_is_caught_by_its_canary` and `a_frame_arena_catches_an_overrun_at_the_next_frame` (both backings), and the `moved` tests, which move an `Arena` into a function and a box and a fixed `FrameArena` into a box after allocating. `euc_memory` is a protected area: the change needs the `architect` role's sign-off.
+**Built.** Debug builds write an 8-byte canary (`CANARY`) after every `Arena` and `FrameArena` allocation, on both the fixed and the virtual backing, and keep its offset into the buffer, rebuilt from the buffer's base at each check, so an arena that moves keeps its canaries (the #608 review's B1). Each canary and its alignment padding count in `used_bytes` and the high-water mark, so a debug arena fills sooner than a release one; no caller outside `euc_memory` sizes an arena exactly. `Arena::reset` and `FrameArena::begin_frame` check every canary written since the last reset; `check_canaries` checks the live ones now. A damaged canary counts in `guard_violations`, as `Pool` counts its own. Release builds write and keep nothing (`CANARY_BYTES` is 0). Tests: `arena::tests::a_write_past_an_allocation_is_caught_by_its_canary` and `a_frame_arena_catches_an_overrun_at_the_next_frame` (both backings), and the `moved` tests, which move an `Arena` into a function and a box and a fixed `FrameArena` into a box after allocating. `euc_memory` is a protected area: the change needs the `architect` role's sign-off.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row MEM-14; record `reviews/done-sweep/MEM-14.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MEM-15 Virtual range and virtual frame arena tests under Miri
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | MEM-03 | review |
+| P4m | XS | MEM-03 | done |
 
 **Goal.** Run the `VirtualRange` and virtual frame arena tests under Miri, now that MEM-06 gave
 `VirtualRange` a Miri backend; the exclusion's ground is stale. Off the P3b → P4 gate. Filed by the
@@ -925,13 +927,15 @@ area: the change needs the `architect` role's sign-off.
 
 **Spec.** [memory.md](../../modules/core/memory.md) (virtual memory).
 
-**Built (review).** `virtual.rs`'s tests now build under Miri, on the heap backend MEM-06 gave it, except `reserve_large_commit_small` (1 GiB) and `dropping_a_range_unmaps_it` (256 TiB), which are ignored there. The two virtual frame-arena tests run under Miri with a 1 MiB reserve and 500 allocations a frame. The stale comments are corrected, here and in `engine/ci/pre-merge.ron` (a qa-lead path, a comment only). `euc_memory` is a protected area: the change needs the `architect` role's sign-off, and the `pre-merge.ron` comment the qa-lead's.
+**Built.** `virtual.rs`'s tests now build under Miri, on the heap backend MEM-06 gave it, except `reserve_large_commit_small` (1 GiB) and `dropping_a_range_unmaps_it` (256 TiB), which are ignored there. The two virtual frame-arena tests run under Miri with a 1 MiB reserve and 500 allocations a frame. The stale comments are corrected, here and in `engine/ci/pre-merge.ron` (a qa-lead path, a comment only). `euc_memory` is a protected area: the change needs the `architect` role's sign-off, and the `pre-merge.ron` comment the qa-lead's.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row MEM-15; record `reviews/done-sweep/MEM-15.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MEM-16 Leak sampler paths under Miri
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | MEM-12 | review |
+| P4m | XS | MEM-12 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MEM-05 done ruling (`reviews/done-sweep/batch7-ruling-a.md` A3). The leak sampler's unsafe
 paths are reachable at any non-zero sample rate and are not under Miri.
@@ -943,13 +947,15 @@ paths are reachable at any non-zero sample rate and are not under Miri.
 
 **Spec.** [memory.md](../../modules/core/memory.md) (leak sampler).
 
-**Built (review).** Under Miri, which cannot call the platform's unwinder, the leak sampler's `capture` walks nothing and returns 0, so its other paths run there. `leak::tests::sampled_allocations_reallocs_and_frees_on_two_threads` samples at rate 1 through `EucAllocator` on two threads, reallocating small to small, small to large, large to large and large to small, sets the rate to 0 part way, and checks that every sample is freed or cleared; the Miri step runs it with `euc_memory`'s library tests. `euc_memory` is protected: architect sign-off.
+**Built.** Under Miri, which cannot call the platform's unwinder, the leak sampler's `capture` walks nothing and returns 0, so its other paths run there. `leak::tests::sampled_allocations_reallocs_and_frees_on_two_threads` samples at rate 1 through `EucAllocator` on two threads, reallocating small to small, small to large, large to large and large to small, sets the rate to 0 part way, and checks that every sample is freed or cleared; the Miri step runs it with `euc_memory`'s library tests. `euc_memory` is protected: architect sign-off.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row MEM-16; record `reviews/done-sweep/MEM-16.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MEM-17 Test the Miri step's skip-or-fail rule
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | MEM-10 | review |
+| P4m | XS | MEM-10 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the MEM-10 done ruling (`reviews/done-sweep/batch16-ruling-a.md` A2). `miri_required` guards
 the only check on the allocator's header arithmetic, and no test covers it. Split the path decision
@@ -962,7 +968,9 @@ unrelated file, and with git failing.
 
 **Spec.** [memory.md](../../modules/core/memory.md) (Testing).
 
-**Built (review).** xtask's `miri_required` gathers what git says and passes it to `miri_required_by`, a pure function over the changed files and xtask's `main.rs` diff, each `None` when git failed. It is true for a change under any of `MIRI_PATHS` (`euc_memory`, `euc_kernel/src`, and `euc_ecs`'s `chunk.rs` and `storage.rs` since ECS-29), for a change to the `MIRI_TOOLCHAIN` pin, and whenever git could not answer. The `engine/ci/pre-merge.ron` comment now says the step fails rather than skips when it is required. Test: `miri_tests::the_miri_step_is_required_for_its_paths_the_pin_and_an_unknown_diff`.
+**Built.** xtask's `miri_required` gathers what git says and passes it to `miri_required_by`, a pure function over the changed files and xtask's `main.rs` diff, each `None` when git failed. It is true for a change under any of `MIRI_PATHS` (`euc_memory`, `euc_kernel/src`, and `euc_ecs`'s `chunk.rs` and `storage.rs` since ECS-29), for a change to the `MIRI_TOOLCHAIN` pin, and whenever git could not answer. The `engine/ci/pre-merge.ron` comment now says the step fails rather than skips when it is required. Test: `miri_tests::the_miri_step_is_required_for_its_paths_the_pin_and_an_unknown_diff`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m4-ruling.md` row MEM-17; record `reviews/done-sweep/MEM-17.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### MEM-18 A browser memory budget profile
 

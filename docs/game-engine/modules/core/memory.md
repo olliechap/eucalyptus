@@ -44,13 +44,13 @@
 
 **Built (deterministic block alignment test, MEM-21, review).** In tests a whole-block range's block is aligned to 128 KiB, a page away from the placeholder, so the alignment tests fail on every run if an allocation is ever placed against the placeholder.
 
-**Done (arena overrun canaries, MEM-14, review).** Debug builds catch a write past an arena allocation's end: each allocation has a canary, checked at every reset and on demand, and counted in `guard_violations`.
+**Done (arena overrun canaries, MEM-14, done).** Debug builds catch a write past an arena allocation's end: each allocation has a canary, checked at every reset and on demand, and counted in `guard_violations`.
 
-**Done (virtual memory under Miri, MEM-15, review).** The `VirtualRange` and virtual frame-arena tests run under Miri, except the two that need real address space.
+**Done (virtual memory under Miri, MEM-15, done).** The `VirtualRange` and virtual frame-arena tests run under Miri, except the two that need real address space.
 
-**Done (leak sampler under Miri, MEM-16, review).** The leak sampler's paths, small, large and crossing reallocs on two threads with the rate turned off mid-run, run under Miri.
+**Done (leak sampler under Miri, MEM-16, done).** The leak sampler's paths, small, large and crossing reallocs on two threads with the rate turned off mid-run, run under Miri.
 
-**Done (Miri skip-or-fail rule, MEM-17, review).** The rule that decides when a missing Miri fails the step, rather than skipping it, is a tested function.
+**Done (Miri skip-or-fail rule, MEM-17, done).** The rule that decides when a missing Miri fails the step, rather than skipping it, is a tested function.
 
 **Review (budget state in a static, SCRIPT-23, review).** `MemorySystem`'s budget state (the per-tag reservations, subtree totals, refusals and levels) is a `Mutex` static with fixed 256-entry arrays rather than a heap block made on first use, with no change in behaviour. A plugin library links its own copy of `euc_memory`, and the heap block its copy made was leaked at each unload (10.5 KB a hot reload); a static is unmapped with the library. mimalloc's constructor, which every library linking this crate runs at `dlopen`, still maps a 2.25 MB page map that is not unmapped at `dlclose` (one resident page a reload); scripting's SCRIPT-23 records it.
 

@@ -1296,7 +1296,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | PLAT-14 | review |
+| P4m | XS | PLAT-14 | done |
 
 **Goal.** Off the P3b → P4 gate. Filed by the PLAT-14 done ruling (`reviews/done-sweep/batch21-ruling-a.md` A4, F2). `fs::read(path)`
 reads a save of any size whole, so a corrupt or huge file in the save folder exhausts memory on
@@ -1308,7 +1308,9 @@ reason.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
 
-**Built (review).** `load_or_quarantine` opens the save and reads at most `MAX_SAVE_BYTES` (16 MiB) plus one byte through `Read::take`; a larger file is set aside as `.bad` with the reason "the save is larger than 16777216 bytes", never read whole and never parsed. Test: `storage::tests::an_oversized_save_is_set_aside_unread` (a 64-byte cap in the test; at the cap it still reads).
+**Built.** `load_or_quarantine` opens the save and reads at most `MAX_SAVE_BYTES` (16 MiB) plus one byte through `Read::take`; a larger file is set aside as `.bad` with the reason "the save is larger than 16777216 bytes", never read whole and never parsed. Test: `storage::tests::an_oversized_save_is_set_aside_unread` (a 64-byte cap in the test; at the cap it still reads).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m2-ruling.md` row PLAT-23; record `reviews/done-sweep/PLAT-23.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### PLAT-24 A browser build of the 2D client
 

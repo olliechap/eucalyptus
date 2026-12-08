@@ -1027,7 +1027,7 @@ spool), TELE-09.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | TELE-21 | review |
+| P4m | S | TELE-21 | done |
 
 **Scope.** Since TELE-21 every batch an ingest refuses with 400 is deleted, the spool included.
 A proxy or an ingest in the middle of a deploy that wrongly answers 400 would then drain the whole
@@ -1041,7 +1041,7 @@ many batches in one flush; the rest are sent once it accepts again.
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (upload, the
 spool), TELE-21.
 
-**Built (review).** Batch 7. One refusal a flush: when ingest refuses a batch (400 or 413), that
+**Built.** Batch 7. One refusal a flush: when ingest refuses a batch (400 or 413), that
 batch is dropped and counted as before (TELE-21), and nothing more is sent in that flush. Held
 events, the rest of the spool and what the sink holds wait for the next flush (spooled, as after
 a failure; kept in memory without a spool). The bound is one dropped batch a flush, whether the
@@ -1055,6 +1055,8 @@ once ingest accepts) and `a_wrong_400_drops_one_sink_batch_a_flush` (an empty sp
 batches in the sink: one dropped, two spooled, or kept in the ring without a spool). Each fails if
 its branch goes on sending after the refusal. A refused held batch also comes off the held byte
 count, so the held cap does not drop events early afterwards.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m5-ruling.md` row TELE-22; record `reviews/done-sweep/TELE-22.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
 ### TELE-23 The engine's networked host calls the network reporters
 
