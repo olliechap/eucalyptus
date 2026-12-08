@@ -68,7 +68,8 @@ pub const MAX_UDP_SECONDS: u64 = 3600;
 /// The WP each known-red row waits on (C13). The unfired row's NETC-25 came off with its PR 2,
 /// and the #509 fix re-review (R7) put a label back: one valid 10-minute run of three at 1%
 /// failed on shots lost beside a stall's backlog under the flood cap, after NETC-25's late path.
-pub const KNOWN_RED_UNFIRED: &str = "NETC-43";
+/// NETC-43's G3 then left one unheard shot whose claim rode too few messages: NETC-55.
+pub const KNOWN_RED_UNFIRED: &str = "NETC-55";
 
 /// A flood of junk datagrams at the session's own server (C19).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]

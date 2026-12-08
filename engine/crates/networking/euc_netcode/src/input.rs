@@ -25,9 +25,19 @@ pub const MAX_SENT_FRAMES: usize = 12;
 /// Room for the most a message can hold: 15 frames of the largest legal schema with every field
 /// at its widest is about 860 bytes.
 pub const MAX_INPUT_MESSAGE_BYTES: usize = 1200;
-/// How many of a message's newest frames carry their hit claims: a claim is sent in this many
-/// messages in a row (the input's own redundancy, capped).
-pub const CLAIM_REDUNDANCY: usize = 3;
+/// The most bytes a message is sent with (NETC-55): what one unreliable datagram carries at the
+/// lowest `net.mtu_floor` (1000), so every connection can send it. Since every carried frame
+/// keeps its claims, the widest schema with full claims on twelve frames can pass it; the byte
+/// guard then gives up the oldest frames' claims first, counted.
+pub const MAX_INPUT_SEND_BYTES: usize =
+    1000 - euc_transport::wire::PACKET_OVERHEAD - euc_transport::wire::MAX_BLOCK_HEADER;
+/// How many of a message's newest frames carry their hit claims: every frame a message can hold
+/// (NETC-55), so a claim rides as many messages as its frame and has its frame's redundancy. A
+/// frame's place in its message is always below this, so no frame a message carries goes
+/// without its claims; only the byte guard (the oldest frames' claims first, counted) gives them
+/// up. Before NETC-55 it was 3, and a frame deep in a message after three lost ones arrived in
+/// time without its claim.
+pub const CLAIM_REDUNDANCY: usize = MAX_REDUNDANT_FRAMES;
 /// View lags are in 1/16 ticks.
 pub const VIEW_LAG_STEPS_PER_TICK: u32 = 16;
 /// The largest view lag a message carries: 256 ticks, past any rewind window. A reader refuses
@@ -210,10 +220,10 @@ impl InputSender {
 
     /// [`Self::encode`] after a paced gap (NETC-43): `last_sent` is the newest tick of the last
     /// message sent. Every frame after it that no message carried goes out now, up to
-    /// [`MAX_SENT_FRAMES`] (the newest of them), with its claims, as well as the newest
-    /// [`CLAIM_REDUNDANCY`] frames' claims. Claims that cannot go are counted: an unsent frame's
+    /// [`MAX_SENT_FRAMES`] (the newest of them). Every frame the message carries keeps its
+    /// claims (NETC-55). Claims that cannot go are counted: an unsent frame's
     /// older than the newest 12, and, when the message would pass
-    /// [`MAX_INPUT_MESSAGE_BYTES`], the oldest frames' first. With one new tick since the last
+    /// [`MAX_INPUT_SEND_BYTES`], the oldest frames' first. With one new tick since the last
     /// send the message is byte for byte [`Self::encode`]'s.
     pub fn encode_since(
         &self,
@@ -255,23 +265,17 @@ impl InputSender {
                 sent.claims_dropped += history.claims(tick).as_slice().len() as u32;
             }
         }
-        // Claims ride on the newest few frames, so a message of every frame's claims still fits
-        // the MTU floor, and on every frame no message carried yet.
-        let with_claims = frames.len().saturating_sub(CLAIM_REDUNDANCY);
+        // Every carried frame keeps its claims (NETC-55): a claim rides as many messages as its
+        // frame. `write_within`'s byte guard is the only bound.
         let mut extras: Vec<FrameExtra> = frames
             .iter()
-            .enumerate()
-            .map(|(i, f)| FrameExtra {
+            .map(|f| FrameExtra {
                 view_lag: history.view_lag(f.tick),
-                claims: if i >= with_claims || last_sent.is_some_and(|l| f.tick > l) {
-                    history.claims(f.tick)
-                } else {
-                    FrameClaims::default()
-                },
+                claims: history.claims(f.tick),
             })
             .collect();
         sent.claims_dropped +=
-            write_within(&frames, &mut extras, schema, out, MAX_INPUT_MESSAGE_BYTES)?;
+            write_within(&frames, &mut extras, schema, out, MAX_INPUT_SEND_BYTES)?;
         sent.frames = frames.len();
         Ok(sent)
     }
@@ -279,8 +283,9 @@ impl InputSender {
 
 /// Writes one message of at most `limit` bytes, checked before it goes: while it would be
 /// longer, the oldest frame that still carries claims gives them up. Returns the claims given
-/// up. Twelve frames of the widest legal schema with four claims each come to 1189 bytes, so at
-/// [`MAX_INPUT_MESSAGE_BYTES`] this is a guard, not a policy.
+/// up. Twelve frames of the widest legal schema with four claims each come to 1189 bytes, past
+/// [`MAX_INPUT_SEND_BYTES`] (958), so for such a schema the oldest claims go first; a typical
+/// schema's twelve frames with a claim each come to a fraction of it.
 fn write_within(
     frames: &[InputFrame],
     extras: &mut [FrameExtra],
@@ -611,8 +616,7 @@ mod tests {
         }
     }
 
-    /// NETC-43 (I2, I5): a backlog of 8 ticks goes in one message, every frame with its claims,
-    /// not only the newest three.
+    /// NETC-43 (I2, I5): a backlog of 8 ticks goes in one message, every frame with its claims.
     #[test]
     fn a_backlog_goes_in_one_message_with_every_claim() {
         let sender = InputSender::new(3);
@@ -635,13 +639,46 @@ mod tests {
         assert_eq!(sent.claims_dropped, 0);
         let want: Vec<(u64, Vec<u8>)> = (11..=18).map(|t| (t, vec![t as u8])).collect();
         assert_eq!(carried(&out, &schema()), want);
-        // Unpaced, only the newest three carry theirs.
+        // Unpaced, the sender's three frames, each with its claims.
         out.clear();
         sender
             .encode(&h, &TransportStats::default(), &schema(), &mut out)
             .unwrap();
         let unpaced = carried(&out, &schema());
-        assert_eq!(unpaced.iter().filter(|(_, c)| !c.is_empty()).count(), 3);
+        assert_eq!(unpaced.len(), 3);
+        assert!(unpaced.iter().all(|(_, c)| !c.is_empty()));
+    }
+
+    /// NETC-55: at redundancy 6 every frame a message carries keeps its claims, the oldest
+    /// included, so a claim is sent in as many messages as its frame.
+    #[test]
+    fn every_carried_frame_keeps_its_claims() {
+        let sender = InputSender::new(6);
+        let mut h = InputHistory::new(64);
+        let mut sent_with = std::collections::BTreeMap::<u64, usize>::new();
+        for tick in 1..=20u64 {
+            h.push(frame(tick)).unwrap();
+            assert!(h.set_claims(tick, claims(1, tick as u8)));
+            let mut out = Vec::new();
+            let sent = sender
+                .encode_since(
+                    &h,
+                    &TransportStats::default(),
+                    &schema(),
+                    Some(tick - 1),
+                    &mut out,
+                )
+                .unwrap();
+            assert_eq!(sent.claims_dropped, 0);
+            let kept = carried(&out, &schema());
+            assert_eq!(kept.len(), tick.min(6) as usize);
+            for (t, c) in kept {
+                assert_eq!(c, vec![t as u8], "tick {t} in the message for {tick}");
+                *sent_with.entry(t).or_default() += 1;
+            }
+        }
+        // Every tick with five newer ones rode six messages with its claim.
+        assert!((1..=15).all(|t| sent_with[&t] == 6), "{sent_with:?}");
     }
 
     /// NETC-43 (I6): after a 20-tick stall the newest 12 frames go, and the 8 older unsent
@@ -725,8 +762,9 @@ mod tests {
         f.quantized(schema)
     }
 
-    /// NETC-43 (I6): 12 frames of the widest schema, each with 4 claims, fit the byte cap; under
-    /// a tighter limit the oldest frames give up their claims first, counted.
+    /// NETC-43 (I6), NETC-55: 12 frames of the widest schema, each with 4 claims, fit the
+    /// message buffer but not the send limit, so the oldest give up their claims first, counted;
+    /// and the same under a tighter limit.
     #[test]
     fn the_byte_cap_drops_the_oldest_claims_first() {
         let schema = wide_schema();
@@ -746,20 +784,25 @@ mod tests {
             })
             .collect();
         write_message(&frames, &extras, &schema, &mut whole).unwrap();
-        // The widest case fits the cap: nothing is given up.
+        // The widest case fits the message buffer, but not the send limit at the lowest MTU
+        // floor (NETC-55): the oldest frames give up their claims first, counted.
         assert!(whole.len() <= MAX_INPUT_MESSAGE_BYTES, "{}", whole.len());
+        assert!(whole.len() > MAX_INPUT_SEND_BYTES, "{}", whole.len());
         let mut out = Vec::new();
         let sent = sender
             .encode_since(&h, &TransportStats::default(), &schema, Some(0), &mut out)
             .unwrap();
-        assert_eq!(out, whole);
-        assert_eq!(
-            sent,
-            SendOutcome {
-                frames: 12,
-                claims_dropped: 0
-            }
+        assert!(out.len() <= MAX_INPUT_SEND_BYTES, "{}", out.len());
+        assert_eq!(sent.frames, 12);
+        assert!(
+            sent.claims_dropped > 0 && sent.claims_dropped.is_multiple_of(4),
+            "{sent:?}"
         );
+        let kept = carried(&out, &schema);
+        let gave_up = (sent.claims_dropped / 4) as usize;
+        for (i, (_, c)) in kept.iter().enumerate() {
+            assert_eq!(c.is_empty(), i < gave_up, "{kept:?}");
+        }
         // Under a tighter limit, the oldest frames give up their claims first, counted.
         let limit = whole.len() - 100;
         let mut extras = extras;
