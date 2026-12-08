@@ -1332,7 +1332,7 @@ impl DeferredGpu {
             return Ok(*buffer);
         }
         let buffer = device.create_buffer(&BufferDesc::new(
-            &format!("renderer.gpu_timings.view{}", view.0),
+            format!("renderer.gpu_timings.view{}", view.0),
             TIMINGS_BYTES,
             BufferUsage::UNIFORM,
         ))?;
