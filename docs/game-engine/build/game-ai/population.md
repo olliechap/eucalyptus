@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [game-ai/population.md](../../modules/game-ai/population.md) |
 | Crates | `euc_population` (L3) |
-| Level now | profiles, districts and density (POP-01, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, review) |
+| Level now | profiles, districts and density (POP-01, review); virtual store (POP-03, done); tiers (POP-04, done); agent surface (POP-05, done) |
 | Next level | v1 traffic (P4), v2 pedestrians (P5), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -13,12 +13,12 @@
 `euc_population` holds the data model (POP-01, review): profiles, district rules and tables, the
 district map over world partition's leaf cells, spawn-tile capacity and the density field.
 Cooked district and capacity payloads stream with world
-partition's cells (POP-10, review): `"district"` and `"spawn_capacity"` payload kinds fill the
+partition's cells (POP-10, done): `"district"` and `"spawn_capacity"` payload kinds fill the
 `DistrictMap` and `CapacityMap`. The virtual store and its coarse simulation are POP-03
 (review): records for every member without an entity, stepped at 1 Hz near a source and
 0.1 Hz beyond, routed on the lane graph. Tiers are POP-04 (done): virtual agents come
 alive near a source out of view and go back when it leaves, with a 20 % band and a 2 s
-dwell, through `PopulationPlugin`. New agents to meet the density field are POP-11. View cones and `pop_spawn` are on `det` (POP-12, done). The `pop_*` agent surface is POP-05 (review): a generated city in a
+dwell, through `PopulationPlugin`. New agents to meet the density field are POP-11. View cones and `pop_spawn` are on `det` (POP-12, done). The `pop_*` agent surface is POP-05 (done): a generated city in a
 headless session, density per tile and heatmaps. The other
 WPs are outlines. Settings: 18 keys, 9 live.
 
@@ -789,8 +789,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POP-04 | review |
-
+| P4 | S | POP-04 | done |
 **Goal.** An agent can put population in a headless session, drive it and read it, with no
 renderer and no game: a generated city of districts and virtual agents, sources that bring
 agents alive and send them back, and the density field's targets against what is actually
@@ -917,6 +916,9 @@ Still open:
 - Person check: the generated city's four test profiles (`test_core`, `test_mixed`,
   `test_residential`, `test_parkland`) are engine test data and carry no game's content.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-a.md` "POP-05: MARK"; record `reviews/done-sweep/POP-05.md`.
+Person checks made (delegated): the tool descriptions approved; `catalogue.json`'s nine new tools approved; `pop_heatmap` decided as `world.read` (the module spec now says so); the four test profiles approved as engine test data.
+
 ### POP-06 Pedestrians
 
 | Milestone | Size | Depends on | Status |
@@ -962,8 +964,7 @@ CPU budget.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | POP-01, WPART-06, NAV-06 | review |
-
+| P4 | M | POP-01, WPART-06, NAV-06 | done |
 **Goal.** Districts and spawn capacity stream with the world. A leaf cell's cooked district
 raster and polygon overrides (`.mdist`) and its spawn capacity (`.mpopcap`: sidewalk area and
 lane length per 32 m spawn tile) are its `"district"` and `"spawn_capacity"` payloads; world
@@ -1152,6 +1153,9 @@ Still open:
 
 **Spec.** Data formats and schemas (district map, spawn capacity); Interface requests
 (navigation's capacity export).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-a.md` "POP-10: MARK"; record `reviews/done-sweep/POP-10.md`.
+Person checks made (delegated): the `.mdist` v1 (`MDST`) and `.mpopcap` v1 (`MPCP`) formats and the kind names `"district"` and `"spawn_capacity"` approved; the capacity rule (car and bus lanes each direction, sidewalk length × width capped at the tile, per-cell clipped polygons with later cooked and run-time polygons winning ties, a layer's payload replacing the cell's raster or capacity) approved.
 
 ### POP-11 Density spawn manager
 

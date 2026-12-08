@@ -1245,8 +1245,7 @@ than about 1 cm. The reviewer judges at the WP's review whether that touches ant
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
-
+| P4 | S | — | done |
 **Goal.** `SceneQuery::overlap` reports a capsule, box, hull or cylinder overlapping a height
 field. parry's `intersection_test` has no such pair: it returns `Err(Unsupported)` for every
 shape but a ball against a `HeightField`. `overlap_local` reads any error as no overlap, so
@@ -1302,6 +1301,7 @@ Still open:
 - Contacts, casts and sweeps against a height field were already supported by parry and are
   unchanged; their accuracy on a large field is PHYS-27's and PHYS-29's.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-a.md` "PHYS-28: MARK"; record `reviews/done-sweep/PHYS-28.md`.
 
 ### PHYS-29 Contacts against meshes, height fields and compounds far from their origin
 

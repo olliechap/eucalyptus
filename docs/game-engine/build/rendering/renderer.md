@@ -3076,8 +3076,7 @@ now carries the clip's name), `grid_by_hand`, `a_grid_sheet_gives_the_same_quads
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-18 | review |
-
+| P4 | S | REND-18 | done |
 **Goal.** A named `InsertionPoint::Overlay` between `Post` and `Ui`, for 2D and screen-space
 layers composited over the scene and under the UI. The pixel canvas adds every pass and declares
 its use of the output there, as a full frame and over a world, and the UI stays at `Ui`. So the
@@ -3158,6 +3157,8 @@ Still open:
 - `Features::add` still adds the canvas before the UI; the order no longer matters and is left
   alone.
 - The studio's or tools' views of the graph show a new point name, `overlay`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-b.md` B6, #684 (`ef717931`) read on main; record `reviews/done-sweep/REND-23.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; main 6964c53d differs only in docs) and `ci-logs/sweep2/extra-b40.log`. Every dependency is `done`.
 
 ### REND-25 Cursor to canvas pixel without a frame
 
@@ -3401,8 +3402,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-17 | review |
-
+| P4 | S | REND-17 | done |
 **Goal.** A 2D game's sprites move every canvas frame instead of every tick: an entity's pose
 on the canvas's plane is kept at the start of the tick beside its current one, recorded as
 each tick begins, blended at the frame's alpha and snapped on a discontinuity, by the same
@@ -3508,6 +3508,8 @@ Still open:
   pose gets a camera that moves every frame too.
 - No 2D kernel plugin: an ECS 2D game calls `TickRecorder2d::record` itself, as a world
   stepped by hand calls the 3D record.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-b.md` B7, #678 (`4c9c8cb1`) read on main; `canvas::interp` in `extra-b40.log` L170 to L180; record `reviews/done-sweep/REND-29.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; main 6964c53d differs only in docs) and `ci-logs/sweep2/extra-b40.log`. Every dependency is `done`.
 
 ### REND-30 Frame arenas for render recording
 

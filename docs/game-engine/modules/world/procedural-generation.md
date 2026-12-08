@@ -93,8 +93,8 @@ mask and another point set, with a hashed rotation, scale and variant; `scatter.
 points a mask allows, `scatter.exclude@1` drops points near another set's, `scatter.merge@1` joins
 two sets and `scatter.place@1` turns points into named placements on the ground. The scatter is
 laid out on the node's own lattice in world metres, so it is the same for any tile size and lattice
-resolution. Scatter distances are written as products, not `powi` (PROC-19, review). Alignment
-and clusters (PROC-18, review): `scatter.place@1`'s `align_to_normal` leans a placement's new
+resolution. Scatter distances are written as products, not `powi` (PROC-19, done). Alignment
+and clusters (PROC-18, done): `scatter.place@1`'s `align_to_normal` leans a placement's new
 `up` axis from upright toward the ground's normal (the slope of the four samples its height is
 read from); `scatter.poisson@1`'s `cluster_min`, `cluster_max`, `cluster_radius_m` and
 `cluster_keep_parent` give each kept point children spread over a disc around it, kept off the
@@ -111,7 +111,7 @@ profile no steeper than `max_grade`. Each anchor has one height, which every hig
 it ends at exactly, so highways that share a town meet there in a junction: the anchor's ground
 height wherever every link can climb between its towns' ground within the grade, otherwise
 evened out along the tree just enough that each can; each profile is pinned through its two
-anchors within the grade (PROC-24, review). No stretch of a highway crosses ground where the
+anchors within the grade (PROC-24, done). No stretch of a highway crosses ground where the
 avoid mask is 1, the stretches to the anchors included: a route leaves an anchor from the
 nearest routing cell a clear straight stretch reaches (ties by row, then column), the blocker
 reads a stretch wherever it crosses a sample row or column so a wall one sample thick is seen,
@@ -159,7 +159,7 @@ since, so hand sculpting and painting survive a re-bake and are reported. The cr
 `euc_procgen_bake` to `euc_terrain`, `euc_terrain_cook` and `euc_world`; terrain depends on no procgen
 crate.
 
-Source inputs, field deltas and lock regions (PROC-23, review): `source.height@1` and
+Source inputs, field deltas and lock regions (PROC-23, done): `source.height@1` and
 `source.mask@1` read an authored raster (a painted mask or a height stamp, saved as a `.procfield`)
 from `GenContext::sources` by its content path, moved by an offset, grown by a scale and multiplied
 by an amplitude, sampled bilinearly and exact where it lands on its own samples. The node's `hash`

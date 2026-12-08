@@ -1268,8 +1268,7 @@ the packet's "What it does not do".
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
-
+| P4 | S | — | done |
 **Scope (as filed).** `euc_settings`' session locks read `euc_post::PostProfileRules` (post's
 competitive profile rules), so every client links `euc_post`, including a 2D client built
 without the `world` feature, which otherwise has no use for it. Move `PostProfileRules` and the
@@ -1337,6 +1336,9 @@ Person check:
   mark this done; or say which consumer needs the types without post, and the move becomes a
   new package.
 - The board was not updated; the `eucalyptus` MCP server did not connect.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-a.md` "POST-15: MARK"; record `reviews/done-sweep/POST-15.md`.
+Person checks made (delegated): (architect) the gated edge meets the filing's goal and the types stay in `euc_post`; the "When to revisit" trigger stays Still open.
 
 ### POST-17 GPU memory rows for TAA history and the lock
 

@@ -359,8 +359,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-02 | review |
-
+| P4 | M | REFL-02 | done |
 **Goal.** A localisation id names one string for the life of a game, on every platform and in
 every build, and two ids that hash to one `LocKey` stop the build with both ids named. Today
 `LocKey::from_id` is FNV-1a 64 over the id's bytes with no written contract, and the only
@@ -553,11 +552,13 @@ Still open:
   setting has one today; the settings check could refuse those values.
 
 Person check:
-- The hash contract in `euc_reflect/src/loc.rs` (FNV-1a 64, offset basis `0xcbf29ce484222325`,
+- (Delegated, Decision Maker, 2026-12-08: met, the permanent key format approved, batch40-ruling-b Q2; migration and text form filed as REFL-20.) The hash contract in `euc_reflect/src/loc.rs` (FNV-1a 64, offset basis `0xcbf29ce484222325`,
   prime `0x100000001b3`, UTF-8 bytes as given, no seed): confirm it as the permanent key format.
   No saved or cooked bytes changed.
-- The id grammar, and that `check-deps` now fails on a bad engine id.
-- The scan in `euc_knowledge` (an ai-tooling crate) rather than a crate of its own or `xtask`.
+- (Delegated, Decision Maker, 2026-12-08: decided as built.) The id grammar, and that `check-deps` now fails on a bad engine id.
+- (Delegated, Decision Maker, 2026-12-08: decided as built.) The scan in `euc_knowledge` (an ai-tooling crate) rather than a crate of its own or `xtask`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-b.md` B2, #742 (`20fdeb0a`) read on main; REFL-20 filed; record `reviews/done-sweep/REFL-06.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; main 6964c53d differs only in docs) and `ci-logs/sweep2/extra-b40.log`. Every dependency is `done`.
 
 ### REFL-07 `#[script_api]` and function reflection
 
@@ -997,8 +998,7 @@ code, which is REFL-01's. Off the P3b → P4 gate. Filed by the REFL-05 done-swe
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-05 | review |
-
+| P4 | M | REFL-05 | done |
 **Goal.** `encode_versioned` and `decode_versioned` reach every versioned value in a tree, not
 only those in the fields of structs and tuple structs. Today both walks skip a value inside
 `Option<T>`, `Vec<T>`, an array or an enum variant, and only the holder's own migration covers a
@@ -1174,22 +1174,23 @@ part to revisit. Choices made here:
   container elements; a hand-written field without `with_type_info` is not followed.
 
 Still open:
-- Person check: header format 2 (a `count` per listed type). Every cell delta written from now
+- (Delegated, Decision Maker, 2026-12-08: approved, batch40-ruling-b B3.) Person check: header format 2 (a `count` per listed type). Every cell delta written from now
   on has it; deltas and saves written before load as they did (goldens in `euc_world` and
   `euc_gameplay`), and a build from before this refuses the new bytes.
-- Person check: the stricter rules for format 2 files: a value a step created above version 1
+- (Delegated, Decision Maker, 2026-12-08: approved, batch40-ruling-b B3.) Person check: the stricter rules for format 2 files: a value a step created above version 1
   that no `writes` or `writes_fields` names fails the load, and a field replaced in place needs
   `drops` for the value it replaced.
 - A step that copies a value can hide, in the count, another value of the same type that a
   step removed without `drops`. Telling them apart needs the old layout (MERF's field ids).
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-b.md` B3, #738 (`ef3427d4`) read on main; record `reviews/done-sweep/REFL-14.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; main 6964c53d differs only in docs) and `ci-logs/sweep2/extra-b40.log`. Every dependency is `done`.
+
 ### REFL-15 Field access and patches through `&dyn Reflect`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-11 | review |
-
+| P4 | M | REFL-11 | done |
 **Goal.** A tool that holds a `&dyn Reflect` or `&mut dyn Reflect` of a live value reads one field
 by path, writes one field by path, takes the whole value as a counted `Value` (`as_value`), and
 applies a `Patch` in place (`apply_patch`), as the module spec's item 1 and API sketch list. REFL-11
@@ -1313,7 +1314,7 @@ value's fields by `Path` (`get_field`, `get_field_mut`, `set_field`), apply a `P
 `ReflectError::Field(FieldError)`: `NoField` and `NoElement` name the path, the walked prefix and
 the type there; `Mismatch` names the path, the target's type and why the value was refused;
 `NotWritable` names a hand-written value nothing above can write. Nothing panics, and a failed
-write changes nothing. Provisional on: REFL-11 (`review`), whose person check on the public
+write changes nothing. Provisional on: REFL-11 (`done`), whose person check on the public
 `Reflect` trait carries forward.
 
 Choices and why:
@@ -1368,24 +1369,25 @@ Still open:
   then `from_value`; it is construction, which these methods do not replace. A tool that edits
   one field of a live value (`ecs.set`, the spec's agent surface) can use `set_field` or
   `apply_patch` instead of a read, patch and rebuild.
-- **Ranges are not checked on write.** The spec's item 10 says applying a patch checks
+- Filed as REFL-21 (batch40-ruling-b F2): **Ranges are not checked on write.** The spec's item 10 says applying a patch checks
   `FieldAttr` ranges; the built `EditorHint::Range` is an editor hint and nothing checks it
   when writing. Whether a value outside a hint's range is refused, clamped or kept is a design
   call for the module owner.
 - Hand-written impls (`Entity`, `EntityGuid`, `AssetId`, `ConditionId`, `CellDelta`,
   `ProcGraph`, lighting's) can override `set_value` with `*self = Self::from_value(value)?`
   to be written directly rather than through their holder; each is its crate's change.
-- Person check: the public `Reflect` trait gains five hooks and five provided methods, and the
+- (Delegated, Decision Maker, 2026-12-08: approved, batch40-ruling-b B4.) Person check: the public `Reflect` trait gains five hooks and five provided methods, and the
   `Reflect` impls of `Vec<T>`, `[T; N]`, `Option<T>` and derived generic types bound
   `T: FromReflect` (module spec, Human review required).
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-b.md` B4, #771 (`670d157f`) read on main; REFL-21 filed; record `reviews/done-sweep/REFL-15.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; main 6964c53d differs only in docs) and `ci-logs/sweep2/extra-b40.log`. Every dependency is `done`.
 
 ### REFL-16 `#[script_api]` on types, resources and events
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-07 | review |
-
+| P4 | M | REFL-07 | done |
 **Goal.** Scripting's bindgen, the graph editor's node palette and the agent catalogue need to
 know which reflected types are part of the script API, at what stability and since which
 version, and which of them are ECS components, resources or events, so a script can read a
@@ -1568,13 +1570,15 @@ Still open:
 - Script types in the schema export and the agent catalogue: added to REFL-18's scope.
 - A per-crate list of every marked type, if a game wants one, can be added later without
   changing `ScriptTypeInfo` (as for functions).
-- Person check: the public API this adds to `euc_reflect` (`ScriptType`, `ScriptTypeInfo` and
+- (Delegated, Decision Maker, 2026-12-08: approved, batch40-ruling-b B5.) Person check: the public API this adds to `euc_reflect` (`ScriptType`, `ScriptTypeInfo` and
   its builders, `ScriptTypeKind` and its spellings, `ScriptTypeId`, `ScriptTypeError`, and the
   `TypeRegistry` methods above), the `#[script_api(component | resource | event)]` spellings,
   and the id contract: `ScriptTypeId` is FNV-1a 64 of the type's reflected path, pinned by a
   golden in `tests/script_types.rs`.
-- Person check: REFL-18's scope gained the registry's script types.
+- (Delegated, Decision Maker, 2026-12-08: met, REFL-18's scope names them.) Person check: REFL-18's scope gained the registry's script types.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-b.md` B5, #805 (`8f76ffd7`) read on main; record `reviews/done-sweep/REFL-16.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; main 6964c53d differs only in docs) and `ci-logs/sweep2/extra-b40.log`. Every dependency is `done`.
 
 ### REFL-17 Calling a reflected function through `Value`
 
@@ -2113,6 +2117,51 @@ Still open:
   this `euc_reflect`; both are workspace crates released together.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch33-ruling.md` row 10, with `reviews/done-sweep/retro-b33-prs.md`; the `layers.ron` edge approved (Q3); its checks decided (P8); D4; record `reviews/done-sweep/REFL-19.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to f176a02d except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at f176a02d in `ci-logs/done-sweep/extra-b33.log` and `ci-logs/done-sweep/extra-b33-2.log` (the standing rule, condition 2). Every dependency is `done`.
+
+### REFL-20 `LocKey` in text formats, and a key-format migration path
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REFL-06 | todo |
+
+**Goal.** Filed by the REFL-06 done ruling (`reviews/done-sweep/batch40-ruling-b.md` B2, F1). The
+module spec says a `LocKey` reflects as its id string in text formats. Since REFL-06 it is a
+number in RON and JSON, and the permanent key format (FNV-1a 64, approved in B2) fixes the stored
+form as that `u64`. A `LocKey` holds no format version, and rehashing needs the original id,
+which a save does not store.
+
+**Scope.** Either text formats write the id beside or instead of the number, through a reverse
+table at save time built from every known id (what the `loc-keys` scan builds), or a person
+amends the spec to the number form. The reverse table is also the migration story for any future
+key-format change: old keys map through it, and keys whose ids no longer exist cannot be carried
+over.
+
+**Done when.** Saved bytes in the binary codec unchanged; `cargo test -p euc_reflect`;
+`cargo run -p xtask -- ci`.
+
+**Spec.** [reflection.md](../../modules/core/reflection.md), REFL-06.
+
+### REFL-21 Patch writes and `FieldAttr` ranges
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REFL-15 | todo |
+
+**Goal.** Filed by the REFL-15 done ruling (`reviews/done-sweep/batch40-ruling-b.md` B4, F2). The
+module spec's item 10 says applying a patch checks `FieldAttr` ranges. Nothing does:
+`EditorHint::Range` is only a hint, and REFL-15's Still open leaves it as a design call for the
+module owner.
+
+**Scope.** A person decides between refuse, clamp and keep, and this WP builds the decision into
+`set_field` and `apply_patch` with an error that names the path.
+
+**Done when.** Saved bytes unchanged; `cargo test -p euc_reflect -p euc_reflect_macros`;
+`cargo run -p xtask -- ci`.
+
+Still open:
+- Person check: refuse, clamp or keep a value outside a field's range on write.
+
+**Spec.** [reflection.md](../../modules/core/reflection.md) (item 10), REFL-15.
 
 ## Module rules for implementers
 
