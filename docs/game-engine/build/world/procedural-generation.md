@@ -2907,7 +2907,7 @@ per-step policy in `euc_ddc` is the remedy if proc pieces ever flood the shared 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-09 | review |
+| P4 | S | PROC-09 | done |
 
 **Goal.** Filed by the PROC-09 done ruling (`reviews/done-sweep/batch27-ruling-B.md`;
 `reviews/done-sweep/retro-PROC-09.md` S1). After routing, `evaluate` moves the first and last
@@ -3023,7 +3023,7 @@ hashed container, clock or transcendental function; inputs whose stretches were 
 the same bytes as before (only the version in the keys moves); the version is bumped and nothing
 else names `road.highway@2`.
 
-**Built (review).** As above. Provisional on: PROC-09 (done) and PROC-24 (review), whose node
+**Built.** As above. Provisional on: PROC-09 (done) and PROC-24 (review), whose node
 this changes, and through them PROC-10, PROC-11, PROC-20 and PROC-21, whose outputs downstream
 of the highway move with it. Choices made here, for a person to confirm:
 - **Refuse an anchor on blocked ground; do not move it.** An anchor is a designer's town; a
@@ -3081,7 +3081,6 @@ Still open:
   bound and the tie-break for the fallback end cell; dropping `road.highway@2` from the registry.
 - (Delegated, Decision Maker, 2026-12-08: met by the full ci at 356e91b5.) Person check: `cargo-deny` and Miri were not run in the container (or say which ran, in the
   PR); the eucalyptus MCP server did not connect, so the task board was not updated.
-- Held (batch40-ruling-b B1): Provisional on PROC-24 and, through it, PROC-11 (both review); mark once both are done.
 
 **Spec.** [procedural-generation.md](../../modules/world/procedural-generation.md) (Road
 networks, step 1), PROC-09.
@@ -3092,3 +3091,5 @@ networks, step 1), PROC-09.
 2. Every output is traceable to its nodes (`procgen.explain`); nothing generated is unexplained.
 3. Hand overrides survive re-bakes.
 4. Generated assets go through the asset database's approval like any other.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch40-ruling-b.md` B1, #830 (`0781b3b6`) read on main, with no new read as B1 allows now that PROC-24 and PROC-11 are marked (this PR); the re-blessed golden approved, batch40-ruling-b Q1. Neither its crates nor the golden changed on main after 356e91b5. Record `reviews/done-sweep/PROC-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; main 6964c53d differs only in docs) and `ci-logs/sweep2/extra-b40.log`. Every dependency is `done`.

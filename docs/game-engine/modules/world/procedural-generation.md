@@ -116,7 +116,7 @@ avoid mask is 1, the stretches to the anchors included: a route leaves an anchor
 nearest routing cell a clear straight stretch reaches (ties by row, then column), the blocker
 reads a stretch wherever it crosses a sample row or column so a wall one sample thick is seen,
 and an anchor on blocked ground, or with no such cell within two steps, is refused with
-`ProcError::Anchor` naming it (PROC-26, review; `@3`, earlier versions are no longer
+`ProcError::Anchor` naming it (PROC-26, done; `@3`, earlier versions are no longer
 registered). `points.anchors@1` places a designer's anchor list;
 `mask.splines@1` draws splines into a mask with a falloff.
 
