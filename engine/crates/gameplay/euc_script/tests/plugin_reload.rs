@@ -432,6 +432,29 @@ fn a_plugin_whose_hook_is_pinned_is_refused_an_unload_and_a_swap_until_the_pin_d
 }
 
 #[test]
+fn a_pin_made_before_register_is_the_host_s_and_refuses_the_unload() {
+    // SCRIPT-31 review F1: the host links the library before it calls the entry point, so a
+    // pin the plugin makes there lands in the host's registry, not the library's own.
+    let _turn = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    let (lines, dir) = run_host("pin_early", "--pin-early", &["pin-early"]);
+    assert_eq!(lines[0], "load fixture v0");
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            lines[1],
+            "pins in image [`fixture::Doors` keyframe hook] host code inside false"
+        );
+    }
+    assert!(
+        lines[2].starts_with("unload refused: ")
+            && lines[2].contains("`fixture::Doors` keyframe hook is held outside the world"),
+        "{}",
+        lines[2]
+    );
+    assert_eq!(lines[3], "running true");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_register_that_pins_and_panics_leaks_its_library_and_stops_later_loads() {
     // SCRIPT-31 R4 and R5: the unload every path goes through finds the pin a failed
     // `register` left, leaks the library, names the hook and refuses every later load.

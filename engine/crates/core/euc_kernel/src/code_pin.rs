@@ -13,8 +13,10 @@
 //!
 //! A plugin library links its own copy of this crate, with its own statics, so a pin its code
 //! makes would land in a registry the host never reads. The host therefore hands the library
-//! its own registry ([`host_registry`]) before the plugin registers anything, and the library's
-//! copy of this crate adds every pin to it from then on ([`link`]). Both copies are built from
+//! its own registry ([`host_registry`]) before it calls any of the plugin's code, through a
+//! symbol the plugin export macro writes and the host requires, and the library's copy of this
+//! crate adds every pin to it from then on ([`link`]). Each pin keeps the registry it was added
+//! to and is removed from that one, so ids, which each registry counts on its own, never meet. Both copies are built from
 //! the same source by the same toolchain (the plugin header's fingerprint proves it), so the
 //! registry has one layout on both sides.
 
@@ -34,10 +36,24 @@ pub struct Registry {
     next_id: AtomicU64,
 }
 
-static LOCAL: Registry = Registry {
-    pins: Mutex::new(Vec::new()),
-    next_id: AtomicU64::new(1),
-};
+impl Registry {
+    const fn new() -> Self {
+        Self {
+            pins: Mutex::new(Vec::new()),
+            next_id: AtomicU64::new(1),
+        }
+    }
+
+    /// The registry's pins, whether or not a thread panicked while holding them: every change
+    /// is one `push` or `swap_remove`, which leaves the list whole.
+    fn lock(&self) -> MutexGuard<'_, Vec<Entry>> {
+        self.pins
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+static LOCAL: Registry = Registry::new();
 
 /// The host's registry, in a plugin library's copy of this crate once the host linked it.
 static LINKED: OnceLock<&'static Registry> = OnceLock::new();
@@ -59,13 +75,9 @@ pub fn link(host: &'static Registry) {
     let _ = LINKED.set(host);
 }
 
-/// The registry, whether or not a thread panicked while holding it: every change to it is one
-/// `push` or `swap_remove`, which leaves it whole.
+/// The pins of the registry this copy of the crate adds to.
 fn pins() -> MutexGuard<'static, Vec<Entry>> {
-    registry()
-        .pins
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    registry().lock()
 }
 
 /// An empty function whose address is in the image of the crate that instantiates it: generic
@@ -78,19 +90,21 @@ fn marker<T: ?Sized>() {}
 pub struct CodePin {
     id: u64,
     addr: usize,
+    /// The registry the pin was added to, and is removed from.
+    registry: &'static Registry,
 }
 
 impl CodePin {
     /// Pins `addr`, the address of code the caller keeps, for example `hook as usize` for a
     /// `fn` pointer. `name` says what holds it ("`game::Doors` keyframe source").
     pub fn new(name: impl Into<String>, addr: usize) -> Self {
-        let id = registry().next_id.fetch_add(1, Ordering::Relaxed);
-        pins().push(Entry {
-            id,
-            name: name.into(),
-            addr,
-        });
-        Self { id, addr }
+        Self::new_in(registry(), name.into(), addr)
+    }
+
+    fn new_in(registry: &'static Registry, name: String, addr: usize) -> Self {
+        let id = registry.next_id.fetch_add(1, Ordering::Relaxed);
+        registry.lock().push(Entry { id, name, addr });
+        Self { id, addr, registry }
     }
 
     /// Pins the code of type `T`: the address of a function instantiated for `T` in the crate
@@ -109,7 +123,7 @@ impl CodePin {
 
 impl Drop for CodePin {
     fn drop(&mut self) {
-        let mut pins = pins();
+        let mut pins = self.registry.lock();
         if let Some(k) = pins.iter().position(|entry| entry.id == self.id) {
             pins.swap_remove(k);
         }
@@ -156,7 +170,8 @@ fn names(pins: &[Entry], range: Option<&Range<usize>>) -> Vec<String> {
 ///
 /// On a refusal `unmap` is dropped uncalled, and the names of the pins that refused it are
 /// returned. `unmap` must not make or drop a [`CodePin`] (it would wait on the lock it runs
-/// under): drop whatever holds pins before calling this, and unmap only the library here.
+/// under): drop whatever holds pins before calling this, and unmap only the library here. A
+/// library destructor that runs during the unmap and makes or drops a pin deadlocks.
 pub fn unmap_if_clear(
     range: Option<Range<usize>>,
     unmap: impl FnOnce(),
@@ -232,6 +247,26 @@ mod tests {
         assert_eq!(pins_in(range.clone()), ["linked"]);
         drop(pin);
         assert!(pins_in(range).is_empty());
+    }
+
+    #[test]
+    fn a_pin_s_drop_removes_it_only_from_its_own_registry() {
+        // Two registries count ids from 1 each, as a library's own and its host's do, so a pin
+        // made in one has the id of a pin in the other.
+        let a: &'static Registry = Box::leak(Box::new(Registry::new()));
+        let b: &'static Registry = Box::leak(Box::new(Registry::new()));
+        let in_a = CodePin::new_in(a, "a".into(), 0x10);
+        let in_b = CodePin::new_in(b, "b".into(), 0x20);
+        assert_eq!((in_a.id, in_b.id), (1, 1));
+        drop(in_a);
+        assert!(names(&a.lock(), None).is_empty());
+        assert_eq!(
+            names(&b.lock(), None),
+            ["b"],
+            "b's pin with the same id survives"
+        );
+        drop(in_b);
+        assert!(names(&b.lock(), None).is_empty());
     }
 
     #[test]

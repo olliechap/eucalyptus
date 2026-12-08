@@ -35,6 +35,10 @@
 //! naming the hook, with PIN still running; once the pin drops (PIN drops it when one entity is
 //! left) the unload goes through and the library is unmapped.
 //!
+//! With `--pin-early EARLY` (SCRIPT-31) the host loads EARLY, which pins a hook when its entry
+//! point makes the plugin, before `register`: the pin must be the host's, so unloading EARLY
+//! is refused, naming the hook.
+//!
 //! With `--pin-panic PINPANIC V1` (SCRIPT-31) the host loads PINPANIC, which pins a hook and
 //! then panics in `register`. The refused load must leak the library rather than unmap it,
 //! name the hook, and refuse every later load (V1) until the process restarts.
@@ -427,6 +431,22 @@ fn pins(pin: &Path, v1: &Path) {
     println!("poisoned {}", host.plugin_poisoned().is_some());
 }
 
+/// A plugin that pinned a hook in its entry point, before the host's `register`.
+fn pin_early(early: &Path) {
+    let mut host = ScriptHost::new();
+    host.set_world_setup(|| World::new(WorldDesc::default()));
+    let mut world = World::new(WorldDesc::default());
+    let r = host.load_plugin(early, &mut world).expect("load pin-early");
+    println!("load {} v{}", r.name, r.version);
+    println!("{}", pins_in_image(early));
+    world.run_schedule();
+    match host.unload_plugin(&mut world) {
+        Ok(()) => println!("unload accepted"),
+        Err(err) => println!("unload refused: {err}"),
+    }
+    println!("running {}", host.plugin().is_some());
+}
+
 /// A refused load whose `register` pinned a hook before it panicked.
 fn pin_panic(pin_panic: &Path, v1: &Path) {
     let mut host = ScriptHost::new();
@@ -462,6 +482,11 @@ fn main() {
     {
         return pins(pin, v1);
     }
+    if let [flag, early] = paths.as_slice()
+        && flag.as_os_str() == "--pin-early"
+    {
+        return pin_early(early);
+    }
     if let [flag, pin, v1] = paths.as_slice()
         && flag.as_os_str() == "--pin-panic"
     {
@@ -491,7 +516,8 @@ fn main() {
             "usage: plugin_host V1 V2 BAD | plugin_host --first-load LATE V1 \
              | plugin_host --setup-panics LATE V1 | plugin_host --names V1 \
              | plugin_host --type-info V1 | plugin_host --leak N V1 \
-             | plugin_host --pins PIN V1 | plugin_host --pin-panic PINPANIC V1"
+             | plugin_host --pins PIN V1 | plugin_host --pin-early EARLY \
+             | plugin_host --pin-panic PINPANIC V1"
         );
         std::process::exit(2);
     };

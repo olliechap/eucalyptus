@@ -384,6 +384,9 @@ pub struct PluginSymbols<'a> {
     pub create: &'a [u8],
     /// `fn() -> &'static str`, returning `std::any::type_name::<T>()` as the library sees it.
     pub type_name: &'a [u8],
+    /// `fn(&'static L)`, called with the host's `L` before `create` (SCRIPT-31: the host's
+    /// code pin registry). A library without it is refused.
+    pub link: &'a [u8],
 }
 
 /// A value made by a plugin library's entry point, holding that library. The value's code lives
@@ -606,10 +609,16 @@ impl DynLib {
     /// defence in depth beside the header: it compares names, which are not unique (two
     /// versions of one crate in a lock give the same name), so it catches a caller naming a
     /// different `T` by mistake but does not prove the types are one.
-    pub fn create_plugin<T: ?Sized>(
+    ///
+    /// Before `create`, and after every check, it calls `symbols.link`, `fn(&'static L)`, with
+    /// `link`, so the library can reach host state before any of its own code runs (SCRIPT-31).
+    /// The caller names an `L` whose `fn(&'static L)` the header's ABI version defines; like
+    /// `T`'s, its layout is the same on both sides because the header matched.
+    pub fn create_plugin<T: ?Sized, L: Sync + 'static>(
         self,
         symbols: &PluginSymbols<'_>,
         expected: &PluginHeader,
+        link: &'static L,
     ) -> Result<PluginInstance<T>, PlatformError> {
         let found = self.plugin_header(symbols.header)?;
         if found.magic != PLUGIN_MAGIC {
@@ -643,6 +652,19 @@ impl DynLib {
             return Err(PlatformError::Load(format!(
                 "the plugin's entry point does not return {host}"
             )));
+        }
+        // SAFETY: the header matched, and its ABI version defines `link` as
+        // `fn(&'static L)` for the `L` the caller passes, built by the host's toolchain from
+        // the same source, so `L` has one layout on both sides. `link` lives for the process.
+        unsafe {
+            let symbol: libloading::Symbol<fn(&'static L)> =
+                self.lib.get(symbols.link).map_err(|err| {
+                    PlatformError::Load(format!(
+                        "no {}: {err}",
+                        String::from_utf8_lossy(symbols.link)
+                    ))
+                })?;
+            symbol(link);
         }
         // SAFETY: the header matched: same toolchain, target, flags and dependency lock, and
         // the ABI version that defines `create` as `fn() -> Box<T>`; the library's own

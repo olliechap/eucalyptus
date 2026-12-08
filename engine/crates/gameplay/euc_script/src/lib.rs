@@ -74,9 +74,16 @@ pub use interp::{GraphState, ScriptEvent, SlotState, TickEnv};
 pub use ir::{CapabilitySet, GraphProgram, HostCapability, PinRegister};
 pub use plugin::{
     GamePlugin, PluginHeader, PluginReport, BUILD_FINGERPRINT, HOST_PLUGIN_HEADER, PLUGIN_ABI,
-    PLUGIN_CREATE_SYMBOL, PLUGIN_HEADER_SYMBOL, PLUGIN_MAGIC, PLUGIN_TYPE_NAME_SYMBOL,
+    PLUGIN_CREATE_SYMBOL, PLUGIN_HEADER_SYMBOL, PLUGIN_LINK_SYMBOL, PLUGIN_MAGIC,
+    PLUGIN_TYPE_NAME_SYMBOL,
 };
 pub use reflected::{lend_self, reflected_pin_type, LendContext};
+
+/// What `export_plugin!` expands to reaches through here. Not API.
+#[doc(hidden)]
+pub mod __private {
+    pub use euc_kernel::code_pin;
+}
 
 /// Setting key: hot reload on or off.
 pub const HOT_RELOAD_KEY: &str = "script.hot_reload";

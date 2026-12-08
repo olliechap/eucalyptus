@@ -8,7 +8,8 @@
 //! held outside the world would (SCRIPT-31); its system drops the pin when only one entity is
 //! left, which is how the host lets the holder go. `pin-panic` pins a hook whose holder never
 //! lets it go (the pin is forgotten) and then panics in `register`, so the pin outlives its
-//! refused load.
+//! refused load. `pin-early` pins a hook when the entry point makes the plugin, before any
+//! `register`, and keeps it for as long as the plugin lives.
 //!
 //! Every build also keeps a reflected `Lap` (SCRIPT-16), whose layout changes in `2`: `count` is
 //! renamed `laps`, `best` is added with a default and `label` is removed on purpose, so a swap
@@ -74,9 +75,18 @@ fn doors_pin() -> CodePin {
     CodePin::new("`fixture::Doors` keyframe hook", hook as usize)
 }
 
-pub struct Fixture;
+pub struct Fixture {
+    /// The `pin-early` build's pin, made in the entry point.
+    _early: Option<CodePin>,
+}
 
 impl Fixture {
+    fn new() -> Self {
+        Self {
+            _early: (VERSION == "pin-early").then(doors_pin),
+        }
+    }
+
     fn step() -> i64 {
         if VERSION == "2" {
             10
@@ -165,4 +175,4 @@ impl GamePlugin for Fixture {
     }
 }
 
-export_plugin!(Fixture);
+export_plugin!(Fixture::new());

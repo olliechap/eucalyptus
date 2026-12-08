@@ -79,14 +79,18 @@ include!(concat!(env!("OUT_DIR"), "/fingerprint.rs"));
 
 /// Version of the plugin entry point: 1 is `fn() -> Box<dyn GamePlugin>` with
 /// `register`/`unregister` on an `euc_ecs::World`; 2 adds [`PLUGIN_TYPE_NAME_SYMBOL`],
-/// `fn() -> &'static str` (SCRIPT-13).
-pub const PLUGIN_ABI: u32 = 2;
+/// `fn() -> &'static str` (SCRIPT-13); 3 adds [`PLUGIN_LINK_SYMBOL`],
+/// `fn(&'static code_pin::Registry)`, which the host calls before `create` (SCRIPT-31).
+pub const PLUGIN_ABI: u32 = 3;
 /// Name of the header static `export_plugin!` writes.
 pub const PLUGIN_HEADER_SYMBOL: &[u8] = b"EUC_PLUGIN_HEADER";
 /// Name of the entry point `export_plugin!` writes.
 pub const PLUGIN_CREATE_SYMBOL: &[u8] = b"euc_plugin_create";
 /// The `fn() -> &'static str` naming the type the entry point returns (SCRIPT-13).
 pub const PLUGIN_TYPE_NAME_SYMBOL: &[u8] = b"euc_plugin_type_name";
+/// The `fn(&'static code_pin::Registry)` that points the library's copy of
+/// [`euc_kernel::code_pin`] at the host's registry, called before `create` (SCRIPT-31).
+pub const PLUGIN_LINK_SYMBOL: &[u8] = b"euc_plugin_link_code_pins";
 
 /// The header this host accepts.
 pub const HOST_PLUGIN_HEADER: PluginHeader = PluginHeader {
@@ -127,22 +131,21 @@ pub trait GamePlugin: Send + Sync + 'static {
     fn try_unregister(&self, world: &mut World) -> Result<(), String> {
         catch_unwind(AssertUnwindSafe(|| self.unregister(world))).map_err(|err| panic_text(&*err))
     }
-
-    /// Points the plugin's copy of [`euc_kernel::code_pin`] at the host's registry, so the
-    /// pins its code makes are the ones the host checks before it unmaps the library
-    /// (SCRIPT-31). The host calls this once, before `register`. A provided method, compiled
-    /// into the plugin's crate like [`Self::try_register`], so it reaches the library's own
-    /// copy of the kernel. Do not override it.
-    fn link_code_pins(&self, host: &'static code_pin::Registry) {
-        code_pin::link(host);
-    }
 }
 
 /// Exports a [`GamePlugin`] from a `cdylib`: `export_plugin!(MyGame)`, where `MyGame` is a
-/// unit struct or a constant expression.
+/// unit struct or an expression that makes the plugin.
+///
+/// It also exports the link the host calls before any of the library's code runs, which
+/// makes the library's code pins the host's (SCRIPT-31); a library without it is refused.
 #[macro_export]
 macro_rules! export_plugin {
     ($plugin:expr) => {
+        #[unsafe(no_mangle)]
+        pub fn euc_plugin_link_code_pins(host: &'static $crate::__private::code_pin::Registry) {
+            $crate::__private::code_pin::link(host);
+        }
+
         #[unsafe(no_mangle)]
         pub static EUC_PLUGIN_HEADER: $crate::PluginHeader = $crate::HOST_PLUGIN_HEADER;
 
@@ -314,11 +317,15 @@ fn open(path: &Path) -> Result<LoadedPlugin, ScriptError> {
         header: PLUGIN_HEADER_SYMBOL,
         create: PLUGIN_CREATE_SYMBOL,
         type_name: PLUGIN_TYPE_NAME_SYMBOL,
+        link: PLUGIN_LINK_SYMBOL,
     };
     let plugin = lib
-        .create_plugin::<dyn GamePlugin>(&symbols, &HOST_PLUGIN_HEADER)
+        .create_plugin::<dyn GamePlugin, code_pin::Registry>(
+            &symbols,
+            &HOST_PLUGIN_HEADER,
+            code_pin::host_registry(),
+        )
         .map_err(|err| ScriptError::Load(err.to_string()))?;
-    plugin.link_code_pins(code_pin::host_registry());
     let range = plugin.image_range(PLUGIN_HEADER_SYMBOL);
     Ok(LoadedPlugin::Library(plugin, range))
 }
