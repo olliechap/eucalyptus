@@ -899,7 +899,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | review |
+| P4 | M | — | done |
 
 **Goal.** One quaternion product, one Euler-angle pair (`Quat::from_euler` and its inverse
 `Quat::to_euler`) and one transform composition, in `euc_math` and on `det`, so scripts,
@@ -1005,11 +1005,11 @@ unchanged.
 **Review.** Each replaced copy is the same expressions in the same order (or a provably equal
 rewrite, stated); the reference tests run both modes; no pinned hash or golden moves.
 
-**Built (review).** As above: the product, `normalize_or_identity`, `EulerOrder`,
+**Built.** As above: the product, `normalize_or_identity`, `EulerOrder`,
 `from_euler`, `to_euler` and `mul_transform` in `euc_math`, tested in `src/rotation_tests.rs`;
 the script nodes and every copy in the table outside networking and physics call them.
-Provisional on: MATH-11 and MATH-14 (review; `from_euler` builds on `from_axis_angle`'s `det`
-route), SCRIPT-20 (review). Choices made here:
+Provisional on: MATH-11 and MATH-14 (done; `from_euler` builds on `from_axis_angle`'s `det`
+route), SCRIPT-20 (done). Choices made here:
 
 - **The spec's signature, with glam's meaning.** `from_euler(order, a, b, c)` takes the angles
   in the order the axes are named and is intrinsic (`A(a) * B(b) * C(c)`), as the module spec
@@ -1065,11 +1065,13 @@ Still open:
 - `euc_iso::rotation_about` (MATH-14's listing) and its figure `qnorm`, and animation's `qnorm`,
   could move onto `euc_math` as deliberate bit changes by their owners.
 - Remove the deprecated `euc_gameplay_camera::quat_mul` after a release.
-- Person check: the Euler convention (angles in axis order, intrinsic; `YAW_PITCH_ROLL` = `YXZ`)
+- Decided (delegated, Decision Maker, 2026-12-08), batch47-ruling-b.md B2. the Euler convention (angles in axis order, intrinsic; `YAW_PITCH_ROLL` = `YXZ`)
   and the gimbal-lock choice (last angle 0, first carries the turn).
-- Person check: run `cargo test -p euc_math --lib euler_strict_bits_are_pinned` on ARM and
+- Carried to VER-23 (batch47-ruling-b.md B2). run `cargo test -p euc_math --lib euler_strict_bits_are_pinned` on ARM and
   Windows (VER-23's cross-platform run) and see the same hashes.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B2: MARK WITH CARRY (VER-23), on SCRIPT-20's marking (`reviews/done-sweep/batch48-ruling-b.md` B3); record `reviews/done-sweep/MATH-15.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ## Module rules for implementers
 

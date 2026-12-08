@@ -3542,6 +3542,23 @@ a texture.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cache keys), MATH-11.
 
+### APIPE-49 Packages carry baked voxel files
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | VOX-06 | todo |
+
+**Goal.** Filed by the VOX-06 done ruling (`reviews/done-sweep/batch48-ruling-a.md` A9). A cook
+records a `.voxbaked` file (`euc.voxel.baked`, `MVXB`) in the asset database, but the pipeline has
+no importer or format row for it, so no package carries it and a game reads it from content.
+Add the row so a cooked package carries the baked file and `euc_voxel` loads it from the package.
+
+**Done when.** A package cooked from a project with a bake file holds the baked bytes unchanged and
+loads them; `cargo run -p xtask -- ci`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md),
+[voxel.md](../../modules/rendering/voxel.md).
+
 ## Module rules for implementers
 
 1. A cook is deterministic: same sources, settings and versions give the same bytes.

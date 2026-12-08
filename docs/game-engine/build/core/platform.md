@@ -333,7 +333,7 @@ OS has it; crash dumps the platform SDKs accept.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P3b | L | PLAT-05, INPUT-06 | review |
+| P3b | L | PLAT-05, INPUT-06 | done |
 
 **Goal.** Desktop gamepads come from SDL3. One `euc_platform` backend owns each pad end to end:
 buttons, sticks, triggers, rumble and motion. DualSense/DS4, Switch Pro/Joy-Con and Steam Deck
@@ -696,16 +696,18 @@ check.
   the raw input thread once (`RawInput::start_raw_mouse`); text nits.
 
 Still open:
-- Person check: a DualSense or Switch Pro gyro on Windows and on Linux (motion turns the view,
+- Carried to VER-23 (batch48-ruling-b.md B2). A DualSense or Switch Pro gyro on Windows and on Linux (motion turns the view,
   buttons and rumble work, unplug and replug keep the device id), next to PLAT-05's 1 kHz check so
   both run in one sitting.
-- Person check: Steam Deck built-in controls report motion and `handheld`, recording whether
+- Carried to VER-23 (batch48-ruling-b.md B2). Steam Deck built-in controls report motion and `handheld`, recording whether
   Steam Input was off for the game or the game ran outside Steam.
-- Person check: unplugging a pad while a button is held sends the release (Linux and Windows), in
+- Carried to VER-23 (batch48-ruling-b.md B2). Unplugging a pad while a button is held sends the release (Linux and Windows), in
   the same sitting.
-- Person check (inherited from PLAT-05): the manual 1 kHz check on Ollie's Windows machine.
+- Met: PLAT-05's 1 kHz check (Ollie, 2026-12-01, evidence/plat05-ollie-2026-12-01; batch34-ruling.md row 2).
 - macOS stays on gilrs (PLAT-13).
 - Adaptive trigger effects (PLAT-12).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-b.md` B2; record `reviews/done-sweep/PLAT-10.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; reviewed in `plat10-pr284-review.md`; feature runs in `ci-logs/sweep2/extra-b48.log`; pad checks carried to VER-23). Every dependency is `done`.
 
 ### PLAT-11 Remove gilrs on Windows and Linux
 

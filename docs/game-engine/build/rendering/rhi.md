@@ -1794,7 +1794,7 @@ No other crate's test newly logs `InvalidHandle` (`xtask ci`). Provisional on: R
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | RHI-05 | review |
+| P4 | M | RHI-05 | done |
 
 **Scope (outline).** Pipelines stay in `PipelineCache` for the device's lifetime, so hot reload
 ([materials-shaders](../../modules/rendering/materials-shaders.md), Hot reload) and long sessions
@@ -1918,7 +1918,7 @@ crate-private, so its widening changes no caller.
   scratch's memory.
 - No pipeline is freed while `recorded > 0` or before its last submit completes.
 
-**Built (review).** Built as above. `PipelineCache` counts holds. `get_or_create`,
+**Built.** Built as above. `PipelineCache` counts holds. `get_or_create`,
 `get_or_create_blocking` and `prewarm` take one each. `release` gives one back and, at zero,
 releases the pipeline. Binding it is one `InvalidHandle` and skips the draws, its status reads
 `Failed`, and asking for the same description takes it back until it is freed.
@@ -1936,7 +1936,7 @@ mutations each fail: the sweep off fails both materials tests; ignoring unsubmit
 two CTS tests; ignoring the serial fails the unit test; binding a released handle fails the
 binding test. `bench_frame_steady_state` is unchanged: 33 allocations recording, 445 to 455 a
 frame. `record_alloc` passes. No shader or PSO changes: pipeline keys and descriptions are the
-same. Provisional on: RHI-05 (done), RHI-32 (review), MAT-15 (done).
+same. Provisional on: RHI-05 (done), RHI-32 (done), MAT-15 (done).
 
 Choices:
 - Holds, not idle eviction (the Decision above). Eviction would break correct callers that keep a
@@ -1963,14 +1963,11 @@ Still open:
 - Bind group layouts stay interned. Hot reload of a material whose layout description changes
   each time would grow them; none of the tests do.
 
-Person check:
-- The architect signs off on `euc_rhi` (protected) and on `PipelineHandle` carrying a generation.
-- The holds design (callers release) replacing the outline's "release path the cache owns" wording.
-- The materials sweep releasing pipelines at the frame boundary. A `ParticleDraw`, `UiMaterialDraw`
-  or other per-frame draw kept past the next `begin_frame` was already invalid for its bind group.
-  Its pipeline may now be released too, which logs one `InvalidHandle`.
+Person checks (delegated, Decision Maker, 2026-12-08, architect): met; the `euc_rhi` sign-off, the generation in `PipelineHandle`, the holds design and the materials sweep (`reviews/done-sweep/batch48-ruling-a.md` A2).
 
 **Spec.** Pipelines and the pipeline cache; Testing, the soak row.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-a.md` A2: MARK; record `reviews/done-sweep/RHI-25.md`, built in #730 (`2cc2b739`), merged tree = #730's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### RHI-26 In-stream readback from command encoders
 
@@ -2256,6 +2253,8 @@ before `map_async`. No engine caller reads one buffer from two threads today.
 |---|---|---|---|
 | P4 | S | RHI-10a | todo |
 
+**Order.** RHI-37 starts with RHI-10a at `review` (`cargo run -p xtask -- plan --ready --allow-review`): RHI-10a is held until RHI-37 is done, and RHI-37's code fixes what RHI-10a merged, so neither waits on the other (`reviews/done-sweep/batch48-ruling-a.md`, "RHI-10a and the chain").
+
 **Goal.** Filed by the RHI-10a retro review (`reviews/p4-pr895-retro-review.md`, M1 and L1).
 Vulkan requires each wait and signal value on a timeline semaphore to differ from the
 semaphore's current value, and from any outstanding wait or signal on it, by at most
@@ -2384,7 +2383,7 @@ the device is lost, and the marker is cleared on frame 1's fence.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | review |
+| P4 | M | — | done |
 
 **Goal.** Filed by REND-30. Recording a command list allocates nothing of the RHI's own once
 frames repeat: a pass on a target it drew into before makes no texture view, a check reads a
@@ -2471,7 +2470,7 @@ bench_frame_steady_state` (and by hand with `--release`), `cargo run -p xtask --
 reports another pass's name or pipelines; a device-lost report still names the right passes;
 nothing on the error paths changed what is reported.
 
-**Built (review).** Measured on lavapipe, `bench_frame_steady_state`, allocations a frame by
+**Built.** Measured on lavapipe, `bench_frame_steady_state`, allocations a frame by
 zone. Debug: `record` 171 → 33, `execute` 304 → 144, whole frame 604..606 → 444..454. Release:
 `record` 131 → 33, `execute` 260 → 140, whole frame 452..454 → 332..342, and `Renderer::render`
 0.39 ms → 0.35 ms median. The release trace named every one of the 131: views made per
@@ -2511,7 +2510,7 @@ Choices:
 - **The bench's limit is the figure, not headroom.** `RECORD_LIMIT` is 33: anything the RHI
   starts allocating again fails it; a `wgpu` upgrade that moves it needs a new trace.
 
-Provisional on: REND-30 and REND-11 (review), whose bench this tightens.
+Provisional on: REND-30 and REND-11 (done), whose bench this tightens.
 
 Still open:
 - `wgpu`'s per-pass allocations, above. The submit zone still allocates two short lists per
@@ -2519,10 +2518,9 @@ Still open:
 - Pass labels: pass none to `wgpu` in shipping builds to save one allocation a pass (a person's
   call).
 
-Person check:
-- No shader, pipeline or material changed: PSO and material hashes are unchanged.
-- New dev-dependency edge `euc_rhi` → `euc_memory` (layer 0), for `tests/record_alloc.rs` only.
-- The `eucalyptus` MCP board was not reachable; this paragraph is the record.
+Person checks (delegated, Decision Maker, 2026-12-08, architect): met; PSO and material hashes unchanged in the base ci; the `euc_rhi` to `euc_memory` dev-dependency approved (`reviews/done-sweep/batch48-ruling-a.md` A3).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-a.md` A3: MARK; record `reviews/done-sweep/RHI-32.md`, built in #716 (`4264c1ba`), merged tree = #716's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### RHI-33 A WebGPU device on the page
 

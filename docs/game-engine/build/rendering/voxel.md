@@ -372,7 +372,7 @@ Person check (delegated, Decision Maker, 2026-11-28): met, `reviews/done-sweep/b
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VOX-05, VOX-07, VOX-09, APIPE-04, APIPE-09, PROC-22 | review |
+| P4 | M | VOX-05, VOX-07, VOX-09, APIPE-04, APIPE-09, PROC-22 | done |
 
 **Goal.** A voxel field is authored as a small bake file beside its image, and the ordinary cook
 turns it into one baked file that a game loads with no meshing at all: every chunk's meshes at
@@ -571,7 +571,7 @@ dependency; the new crate is tool side and ships in no game. The `layers.ron` ro
 check.
 
 
-**Built (review).** As above: `src/baked.rs` in `euc_voxel` (`BakedVoxels`, `bake_field`, the
+**Built.** As above: `src/baked.rs` in `euc_voxel` (`BakedVoxels`, `bake_field`, the
 `MVXB` writer and reader, and a crate-private `VoxelChunks::clear_dirty`), and the new crate
 `euc_voxel_bake` (`VoxelBakeSpec`, the step `euc.voxel.bake`, `VoxelBaker`,
 `VoxelBakeGenerator`), with its `engine/layers.ron` row and peer edge and its workspace entries.
@@ -628,19 +628,18 @@ Still open:
 - The agent surface: VOX-10, which waits for the engine MCP crate to settle.
 - Packaging: the asset pipeline has no importer for `.voxbaked`, so a cook records the baked file
   in the asset database but does not yet carry it into a package; a game reads it from content
-  for now. Carrying it is a row in the asset pipeline's formats, outside this package.
+  for now. Carrying it is a row in the asset pipeline's formats, outside this package. Filed as APIPE-49.
 - The bake runs every chunk of a field in one step; a huge field re-bakes whole when one pixel
   changes. Per-chunk steps would cache finer at the cost of more cache entries.
-- Person check: the new crate's `engine/layers.ron` row (`euc_voxel_bake` at L3) and peer edge
-  (`euc_voxel_bake` to `euc_voxel`), a protected file.
-- Person check: the golden of `the_same_field_gives_the_same_bytes` was taken on x86-64 Linux;
-  another platform must match it.
-- Person check: provenance as `Origin::Procedural` with the bake file as its graph, and the
-  asset type `euc.voxel.baked`.
+- Person check (delegated, architect): met; the `layers.ron` row and peer edge (batch48-ruling-a A9).
+- The golden on another platform: carried to VER-23.
+- Person check (delegated, architect): met; provenance as `Origin::Procedural`.
 - Person check: the board was not updated; the `eucalyptus` MCP server does not connect in these
   containers.
 
 No shader, material, PSO or setting changes. No third-party crate added.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-a.md` A9: MARK WITH CARRY (VER-23) AND FILING (APIPE-49); record `reviews/done-sweep/VOX-06.md`, built in #739 (`0570b88d`), merged tree = #739's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### VOX-07 Chunk LODs
 

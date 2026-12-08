@@ -2233,6 +2233,8 @@ Still open:
 - Person check: WTHR-13: on the reference runner, run `cargo test --release -p euc_weather --test bench -- --ignored --nocapture --test-threads=1 bench_wind` three times; fill `samples` for `bench_wind_one` and `bench_wind_batch` in `verify/baselines/reference/euc_weather.json` (protected) and judge the 0.12 ms and 200 ns hard limits there. Over a hard limit: file a bit-identical batched evaluator for `sample_batch` (WTHR-13's Still open).
 - Person check: VFX-27: `bench_spawn_storm` with lit sprites in both volume modes, on the reference machine; lavapipe timings are not budgets. (batch47-ruling-b.md B10)
 - Person check: WPART-32: the before and after columns of the next `gate.streaming_full` run on the nightly host. (batch47-ruling-b.md B11)
+- Person check: LGT-39: on the reference GPU, the surface cache's light pass and `lighting.radiance_cache_update` at Medium and High (`measure_radiance_cache_update`, `measure_trace_with_many_instances`), against the spec's 1.0 ms for both caches.
+- Person check: LGT-39: the SDF clipmap's CPU composition on a game's content (`measure_sdf_clipmap_compose`) against the render thread's 0.3 ms, and whether `r.gi.sdf_clipmap_update_cells`' tiers suit it (1.3 to 2.8 ms a frame on the cloud container at 300 km/h); over it, composition moves off the render thread (LGT-39's Still open).
 
 - Person check: APIPE-40: run `cargo test --release -p euc_lighting --test bench -- --ignored --exact bench_capture_encode --nocapture` on the reference GPU and record LGT-31's (LGT-34's) reference sample of `bench_capture_encode` (High, two-region on) against the "Capture BC6H encode (128², 8,190 blocks)" row (≤ 0.3 ms target, hard limit 0.6 ms). It is the run-time encoder's cost without APIPE-40's: run-time captures keep LGT-34's best-only nudge (`lighting.capture_encode_two_region`, ratio 1/1), and only the cook nudges every mode within 5/4 (`reviews/p4m-pr926-review-b.md` C6; on lavapipe the two-region encode is 151.1 ms at APIPE-40's head against 168.9 ms on main, `ci-logs/p4m/apipe40-c5-evidence-*.log`). A wider run-time nudge (5/4) is a later setting, ruled on with that sample in hand (LGT-48).
 
@@ -2440,6 +2442,9 @@ Still open:
 - Person check: PLAT-20: on a macOS machine, `cargo check -p euc_platform --all-targets` and `cargo test -p euc_platform --test crash` (the three stack-overflow tests among them); a guarded thread's overflow writes a report. Record the macOS version and CPU. (batch47-ruling-a.md A1; the cross-check from Linux cannot build mimalloc, extra-b47.log)
 - Person check: VFX-27: run `tests/lit.rs` and the `euc_vfx` and `euc_materials` suites on real GPU hardware. (batch47-ruling-b.md B10)
 - Person check: MCP-20: on Windows, whether the harness finds `eucalyptus-mcp` from `.mcp.json`, where the binary is `eucalyptus-mcp.exe`. (batch47-ruling-b.md B3)
+- Person check: VOX-06: run `the_same_field_gives_the_same_bytes` (`euc_voxel_bake` and `euc_voxel` baked tests) on an ARM machine and on Windows; the golden taken on x86-64 Linux must hold there. (batch48-ruling-a.md A9)
+- Person check: PLAT-10: in one sitting, on Windows and on Linux, a DualSense or Switch Pro: gyro turns the view, buttons and rumble work, unplug and replug keep the device id, and unplugging while a button is held sends the release; and Steam Deck built-in controls report motion and `handheld` (record whether Steam Input was off or the game ran outside Steam).
+- Person check: MATH-15: run `cargo test -p euc_math --lib euler_strict_bits_are_pinned` on ARM and on Windows, and see `0xbb409551cd9ecf35` and `0x907546743e75e286`. (batch47-ruling-b.md B2)
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 

@@ -941,7 +941,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | LGT-09 | review |
+| P4 | L | LGT-09 | done |
 
 **Goal.** The second piece of the Medium tier's real-time GI (module spec, "Global
 illumination" item 4) and the tracing structure every SDF GI ray uses. A **global distance-field
@@ -1180,7 +1180,7 @@ cell waiting for composition reads 0, so no ray steps through a surface. No sett
 the settings file does not declare live. The probes' memory and the clipmap's at their largest
 stay under 64 MB.
 
-**Built (review).** As above: `euc_lighting::sdf_clipmap` (`SdfClipmap`, composed on the CPU,
+**Built.** As above: `euc_lighting::sdf_clipmap` (`SdfClipmap`, composed on the CPU,
 incremental by cells, a budget a frame, cell lists), `euc_lighting::radiance_cache`
 (`RadianceCache`, `RadiancePlan`, `CpuRadianceCache`, RGB9E5 and the octahedral map) and
 `RadianceCacheGpu` with the pass `lighting.radiance_cache_update` and the buffers
@@ -1192,7 +1192,7 @@ only under `r.gi.method = sdf` with registered instances) change, with three new
 light pass, the frame uniform's new tail, the instance record's bounds and the new trace. No other
 shader, pipeline, binding or material hash changes; no PSO re-cook; with no GI instances (every
 game today) the frame's graph is the one before.** No new crate, dependency or layer edge.
-Provisional on: LGT-09 (review; this builds on its code as merged on `main`). Choices made here
+Provisional on: LGT-09 (done; this builds on its code as merged on `main`). Choices made here
 (the owner delegated design decisions; no Open section is marked Decided):
 - **Composed on the CPU, deterministic, incremental.** The clipmap is a product of the scene, not
   of a frame's lighting, so it is composed where the twin can hold the same bytes: a minimum over
@@ -1275,13 +1275,15 @@ Still open:
 - The `eucalyptus` MCP server did not connect, so the board was not updated.
 
 Person check:
-- The light pass and `lighting.radiance_cache_update` on the reference GPU at the Medium and High
+- Carried to VER-20 (batch48-ruling-b.md B1). The light pass and `lighting.radiance_cache_update` on the reference GPU at the Medium and High
   budgets (`measure_radiance_cache_update`, `measure_trace_with_many_instances`), against the
   spec's 1.0 ms for both caches.
-- The clipmap's CPU cost on a game's content (`measure_sdf_clipmap_compose`) against the render
+- Carried to VER-20 (batch48-ruling-b.md B1). The clipmap's CPU cost on a game's content (`measure_sdf_clipmap_compose`) against the render
   thread's 0.3 ms, and whether `r.gi.sdf_clipmap_update_cells`' tiers suit it.
-- LGT-09's goldens moved within tolerance (FLIP mean 0.0023 / 0.0020) and were deliberately not
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B1. LGT-09's goldens moved within tolerance (FLIP mean 0.0023 / 0.0020) and were deliberately not
   re-blessed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-b.md` B1; record `reviews/done-sweep/LGT-39.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; retro-read in B1; `tests/radiance_cache.rs` at L5950; GPU time and clipmap CPU cost carried to VER-20; LGT-09 done in #952). Every dependency is `done`.
 
 ### LGT-40 Screen probes
 

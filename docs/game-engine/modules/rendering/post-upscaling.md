@@ -69,7 +69,7 @@
 
 **Forced render scale (KERN-29, done).** `PostHandle::force_render_scale(Some(s))` draws main and editor views at `s` over `r.post.scale` and dynamic resolution until cleared (DRS stops steering while it is set), and `PostHandle::render_scale()` reports the scale the next frame draws at. The game client forces 1 on offscreen clients so screenshots are full resolution.
 
-**Gone views (REND-46, review).** The post feature's `forget_view` frees a gone view's buffers, LUTs, material blocks, stage captures and `view_stack` once the renderer has not drawn it for `VIEW_KEEP_FRAMES` (8) frames, and calls the new `Upscaler::forget_view`, through which FSR frees its parameters buffer. A camera's own overrides are kept, since the game set them. Test: `tests/gpu.rs`, two views then one with FSR on, three times, back to the one-view counts.
+**Gone views (REND-46, done).** The post feature's `forget_view` frees a gone view's buffers, LUTs, material blocks, stage captures and `view_stack` once the renderer has not drawn it for `VIEW_KEEP_FRAMES` (8) frames, and calls the new `Upscaler::forget_view`, through which FSR frees its parameters buffer. A camera's own overrides are kept, since the game set them. Test: `tests/gpu.rs`, two views then one with FSR on, three times, back to the one-view counts.
 
 ## Purpose and scope
 

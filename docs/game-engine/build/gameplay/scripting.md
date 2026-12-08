@@ -332,7 +332,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-28, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | SCRIPT-05 | review |
+| P4 | L | SCRIPT-05 | done |
 
 **Goal.** A game turns its graph assets into Rust that it compiles into its own crate, and the
 host runs that code wherever it would have interpreted the graph, with the same results bit for
@@ -583,7 +583,7 @@ the interpreter's behaviour is unchanged (its existing tests pass untouched); em
 with the interpreter's checks and messages; no allocation per direct call; the corpus holds no
 game content; a game runs it from its own workspace with no engine checkout.
 
-**Built (review).** As above. `euc_script`: `src/compiled.rs` (`Frame` re-exported, `CompiledGraph`,
+**Built.** As above. `euc_script`: `src/compiled.rs` (`Frame` re-exported, `CompiledGraph`,
 `BlockFn`, `Step`, `Lend`, `EMIT_VERSION`, `rt`, `prelude`), `src/emit_rust.rs` (`RustEmit`,
 `GraphCompiler::emit_rust`), `GraphProgram::fingerprint`, `GraphState::registers`,
 `HostBindings::add_compiled` and `compiled_graphs`, `ScriptHost::module_backend`; the
@@ -601,7 +601,7 @@ policies × 2 budgets × 40 ticks, wind on one seed, a hot reload half way, and 
 one-op change to one compiled file fails it with `graph rand_028 seed 0 (SkipThisTick, budget
 100000, wind false) tick 1: first diverging node 29 pin b (register 29)`.
 
-Provisional on: SCRIPT-20, SCRIPT-21, SCRIPT-22 and MATH-15 (review); SCRIPT-05, SCRIPT-18,
+Provisional on: SCRIPT-20, SCRIPT-21, SCRIPT-22 and MATH-15 (done); SCRIPT-05, SCRIPT-18,
 REFL-17 and REFL-19 are `done`.
 
 Choices and why:
@@ -665,17 +665,19 @@ Still open:
 - The WASM back end is SCRIPT-09.
 
 Person check:
-- `euc_reflect`'s new `ContextInfo::position` and `at`, and `PartialEq` comparing it (reflection
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B5. `euc_reflect`'s new `ContextInfo::position` and `at`, and `PartialEq` comparing it (reflection
   owner).
-- The public API of `euc_script::compiled` and `euc_script::emit_rust`, and of
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B5. The public API of `euc_script::compiled` and `euc_script::emit_rust`, and of
   `euc_script_bindgen`'s graph writer, including `EMIT_VERSION` 1 and the generated file layout.
-- Registers written back and the budget charged per op (equivalence first; speed is SCRIPT-25).
-- `#[rustfmt::skip]` and the blanket clippy allow in generated code.
-- The `float.clamp` change for a NaN bound.
-- The checked-in compiled corpus (about 1.6 MB of test code) and the strict hash golden.
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B5. Registers written back and the budget charged per op (equivalence first; speed is SCRIPT-25).
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B5. `#[rustfmt::skip]` and the blanket clippy allow in generated code.
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B5. The `float.clamp` change for a NaN bound.
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B5. The checked-in compiled corpus (about 1.6 MB of test code) and the strict hash golden.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
 
 **Spec.** Task slicing step 10.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-b.md` B5; record `reviews/done-sweep/SCRIPT-06.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; retro-read in B5; `graph_equivalence.rs` at L12517, strict at L12543). Every dependency is `done`.
 
 ### SCRIPT-07 WASM sandbox
 
@@ -1054,7 +1056,7 @@ build spec REFL-17.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-19 | review |
+| P4 | M | REFL-19 | done |
 
 **Scope.** Filed by REFL-19. Graphs have one vector pin (`Vec3`) and no rotation or transform
 pin, so a reflected function that takes or returns an `euc_math::Quat` or `Transform` is refused
@@ -1159,8 +1161,7 @@ two reflected functions of different shapes beside the core nodes).
 **Review.** Old graph files load; literals round-trip bit for bit; every angle through `det`; no
 per-call allocation; no reflection or math crate edits; `WorldPos` never reaches a graph.
 
-**Built (review).** As above. Provisional on: REFL-19 (done), SCRIPT-18 (done), MATH-11
-and MATH-14 (review). Choices made here, each a person check below:
+**Built.** As above. Provisional on: REFL-19 (done), SCRIPT-18 (done), MATH-11 and MATH-14 (done). Choices made here, each a person check below:
 - **The pins** are the four above, and `WorldPos` stays host-side, for the reasons under
   "Which pins". No new implicit conversions.
 - **One four-number literal** serves `Vec4` and `Quat`, read by the pin it feeds: an untagged
@@ -1195,20 +1196,22 @@ Still open:
   them if the bits agree.
 
 Person check:
-- The pin set, `WorldPos` staying host-side, and no new implicit conversions.
-- Degrees on the angle nodes and the Euler order `yaw * pitch * roll` with Y up.
-- Refusing a non-unit quaternion literal rather than normalising it.
-- `Value` at 48 bytes.
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B3. The pin set, `WorldPos` staying host-side, and no new implicit conversions.
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B3. Degrees on the angle nodes and the Euler order `yaw * pitch * roll` with Y up.
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B3. Refusing a non-unit quaternion literal rather than normalising it.
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B3. `Value` at 48 bytes.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) "Visual scripting" and What to
 build item 14; [math.md](../../modules/core/math.md) Data formats; reflection build spec
 REFL-19.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-b.md` B3; record `reviews/done-sweep/SCRIPT-20.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; retro-read in B3; `rotation_pins.rs`, `rotation_strict.rs` at L12442 to L12462). Every dependency is `done`.
+
 ### SCRIPT-21 WIT package from the script API
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-05 | review |
+| P4 | M | SCRIPT-05 | done |
 
 **Goal.** `Bindgen` writes a fourth file, `script_api.wit`: the WIT package
 `euc:game@MAJOR.MINOR.0` a WASM guest is built against, from the same registry as the schemas,
@@ -1362,7 +1365,7 @@ crate; every item not written is listed with a reason; names are the whole path;
 rule is listed as provisional; the goldens hold no game content; the engine's checked-in WIT is
 generated, never edited.
 
-**Built (review).** As above. `euc_script_bindgen`: `src/wit.rs` (the package writer,
+**Built.** As above. `euc_script_bindgen`: `src/wit.rs` (the package writer,
 `CAPABILITY_GROUPS`, `CAPABILITY_ATTR`, `WIT_PACKAGE`, `WIT_BANNER`, `wit_name`),
 `src/wit_check.rs` (`check_wit`, `WitError`), `Bindgen::wit` and `wit_refused`,
 `Generated::WIT`, and a "WIT" line for every script type and function in the Markdown
@@ -1380,8 +1383,7 @@ packages (the fixture golden and the engine's) and the checker's hand-written sa
 parsed once by hand with `wit-parser` 0.220 in a scratch project outside the repository, which
 accepted all three.
 
-Provisional on: SCRIPT-05 and SCRIPT-22 (review), and through them SCRIPT-18, SCRIPT-20,
-REFL-16, REFL-17, REFL-18 and REFL-19 (review); REFL-07 is `done`. Their person checks carry
+Provisional on: SCRIPT-05 and SCRIPT-22 (done), and through them SCRIPT-18, SCRIPT-20, REFL-16, REFL-17, REFL-18 and REFL-19 (done); REFL-07 is `done`. Their person checks carry
 forward.
 
 Choices and why:
@@ -1423,23 +1425,25 @@ Still open:
   only through marked functions.
 - The host side (linking only granted interfaces, `Entity` to and from bits, errors as text) is
   SCRIPT-07.
-- Person check: the version rule above (WIT's three-part `MAJOR.MINOR.0` where the module spec
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B4. the version rule above (WIT's three-part `MAJOR.MINOR.0` where the module spec
   writes `MAJOR.MINOR`, and the version taken from `ApiVersion`).
-- Person check: the capability group of every engine function (weather's wind and clock readers
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B4. the capability group of every engine function (weather's wind and clock readers
   and gameplay's `health`, `is_alive`, `current` and `base` in `ecs-read`; `revive` in
   `ecs-write`), by their crate owners.
-- Person check: the WIT name rule (whole path in kebab case, collisions refused) and the
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B4. the WIT name rule (whole path in kebab case, collisions refused) and the
   checked-in packages: `euc_script_engine_api/api/script_api.wit` (the module spec's "Golden"
   row) and `euc_script_bindgen/tests/goldens/script_api.wit`.
-- Person check: the in-repo WIT checker instead of `wit-parser`/`wasm-tools`, until SCRIPT-07
+- Decided (delegated, Decision Maker, 2026-12-08), batch48-ruling-b.md B4. the in-repo WIT checker instead of `wit-parser`/`wasm-tools`, until SCRIPT-07
   decides the WASM tooling.
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-b.md` B4; record `reviews/done-sweep/SCRIPT-21.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri; retro-read in B4; `tests/wit.rs`; SCRIPT-22 marked in the same PR). Every dependency is `done`.
 
 ### SCRIPT-22 The engine's own script API, checked in
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | SCRIPT-05 | review |
+| P4 | M | SCRIPT-05 | done |
 
 **Goal.** The engine marks its first `#[script_api]` items, each adopting crate registers them
 with one function, and one tool crate assembles them into the engine's registry and keeps
@@ -1587,7 +1591,7 @@ networking, online, packaging, kernel, ECS, physics, MCP or web crate is marked;
 hand-written nodes are unchanged and the parity test compares bits; the generated files are
 never hand-edited and are the same bytes on every run; the tool crate does not ship.
 
-**Built (review).** As above. `euc_reflect`: `ScriptApiError`, and the generated call thunk
+**Built.** As above. `euc_reflect`: `ScriptApiError`, and the generated call thunk
 allows `deprecated` (`tests/deprecated_call.rs` fails to build without it; the bindgen fixture's
 workaround is gone). `euc_weather`: `src/script_api.rs` with `register_script_api` and the
 modules `wind` (`velocity`, `speed`, `gust`) and `time` (`seconds`, `hour`, `day_of_year`,
@@ -1602,8 +1606,7 @@ names that crate; `xtask codegen` runs it (the reflection steps `schema` and `cv
 report their tools missing, as before). No change to `euc_script`, `euc_script_bindgen`'s
 library, or the `world.wind` and `world.time` nodes. No new third-party crate.
 
-Provisional on: SCRIPT-05, SCRIPT-18, SCRIPT-20, REFL-16, REFL-17, REFL-18 and REFL-19
-(review); REFL-07 is `done`. Their person checks carry forward.
+Provisional on: SCRIPT-05, SCRIPT-18, SCRIPT-20, REFL-16, REFL-17, REFL-18 and REFL-19 (done); REFL-07 is `done`. Their person checks carry forward.
 
 Choices and why:
 - **The adopters are what graphs already reach.** The engine has no hand-written
@@ -1643,24 +1646,17 @@ Still open:
   functions that take a name (an attribute or tag by name) wait for one.
 - `world.time` still reads the host's `TickEnv`, not `WorldClock`; whether the node should read
   the clock (and `time::seconds` replace it) is the scripting owner's call.
-- `xtask codegen` still fails overall: the reflection steps `schema` and `cvars` have no tools.
-- Person check: `engine/layers.ron` (protected): the new crate `euc_script_engine_api` at layer 5
-  (no peer edge).
-- Person check (time and weather owner): `euc_weather::time::seconds` marked `Stable` since 0.1.
-- Person check: the checked-in engine API under
-  `engine/crates/gameplay/euc_script_engine_api/api/` (the golden the module spec's "Golden" row
-  asks a person to approve), and the `Experimental` items each owner may promote: weather's wind
-  and calendar readers, `WorldClock` and `Season`; gameplay's damage and attribute functions and
-  types.
-- Person check (build-ops owner): `euc_build`'s `script-bindgen` codegen step now names
-  `euc_script_engine_api`.
+- `xtask codegen` still fails overall: the reflection steps `schema` and `cvars` have no tools (REFL-22).
+- Person checks (delegated, Decision Maker, 2026-12-08, architect and qa-lead): met; the `layers.ron` row, `time::seconds` `Stable`, the checked-in API golden and the `script-bindgen` step (batch48-ruling-a A6).
 - The `eucalyptus` MCP server did not connect in this container, so the board was not updated.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-a.md` A6: MARK WITH FILING (REFL-22); record `reviews/done-sweep/SCRIPT-22.md`, built in #826 (`e8414ae1`), merged tree = #826's head, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### SCRIPT-23 Plugin copies deduplicated across library loads
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | SCRIPT-17 | review |
+| P4m | S | SCRIPT-17 | done |
 
 **Scope.** Filed by the review of PR #804 (`reviews/p4m-b13a-pr804-review.md` S1). SCRIPT-15's
 names and SCRIPT-17's type info copies and access lists are deduplicated by sets that are statics
@@ -1674,7 +1670,7 @@ record it. Test: `plugin_host --leak` reports no growth of the copies after the 
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
 
-**Built (review).** Measured with `plugin_host --leak 2000` on the fixture (debug, Linux x86-64), and with valgrind memcheck (`--keep-debuginfo=yes`, so an unloaded library's frames keep their names) over 10 and 60 reloads.
+**Built.** Measured with `plugin_host --leak 2000` on the fixture (debug, Linux x86-64), and with valgrind memcheck (`--keep-debuginfo=yes`, so an unloaded library's frames keep their names) over 10 and 60 reloads.
 
 | Per reload | Before (main acf1285b) | After |
 |---|---|---|
@@ -1695,7 +1691,9 @@ record it. Test: `plugin_host --leak` reports no growth of the copies after the 
 
 Still open:
 - mimalloc's page map, 4 KB resident and 2.25 MB of address space per reload, as above.
-- Person check: memory owner, `euc_memory`'s budget state moved from a heap `OnceLock` to a static (`budget.rs`); no behaviour change.
+- Person check (memory owner, delegated, Decision Maker, 2026-12-08): met; approved at `reviews/p4m-pr926-review-a.md`:81 (batch48-ruling-a A7).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch48-ruling-a.md` A7: MARK; record `reviews/done-sweep/SCRIPT-23.md`, built in #926 (`7d73ae52`), merged tree = #926's head (`reviews/p4m-pr926-review-a.md`:81), on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri). Every dependency is `done`.
 
 ### SCRIPT-24 Graph Rust at cook time
 

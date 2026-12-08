@@ -2168,6 +2168,23 @@ Still open:
 
 **Spec.** [reflection.md](../../modules/core/reflection.md) (item 10), REFL-15.
 
+### REFL-22 `xtask codegen`'s schema and cvars steps get their tools
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REFL-07 | todo |
+
+**Goal.** Filed by the SCRIPT-22 done ruling (`reviews/done-sweep/batch48-ruling-a.md` A6).
+`cargo run -p xtask -- codegen` exits 1 because its `schema` and `cvars` steps name binaries that
+`euc_reflect` does not have (`euc-schema`, `euc-cvar-export`), so the command never passes and a
+Done-when can name only one of its steps. Build the two tools, or remove the steps from codegen
+until they exist, so `xtask codegen` passes on main.
+
+**Done when.** `cargo run -p xtask -- codegen` exits 0 with porcelain clean after it;
+`cargo run -p xtask -- ci`.
+
+**Spec.** [reflection.md](../../modules/core/reflection.md) (codegen).
+
 ## Module rules for implementers
 
 1. Decoding untrusted bytes never panics and never allocates without a bound.
