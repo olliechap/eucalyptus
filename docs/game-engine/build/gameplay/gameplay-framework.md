@@ -2632,29 +2632,33 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | GAME-53 | review |
+| P4m | S | GAME-53 | done |
 
 **Goal.** Filed by the review of PR #836 (`reviews/p4m-b14b-pr836-review.md` N2). While a pawn is predicted, the server's `NetSprint` is its meter's source and the pawn step overwrites `SprintStamina.meter` every tick, so a game that refills the meter directly (a pickup, say) has no effect until prediction hands the pawn back; the params, by contrast, follow `SprintStamina` live. Give a game a server-side way to set a predicted pawn's meter (for example a component or call the server's pawn step reads into `NetSprint` before it steps the meter), so the change reaches the owner as a correction like any other server state. Until then `SprintStamina`'s docs state the limit.
 
 **Tests.** A server-side refill of an owned pawn's meter reaches the owner's prediction within one round trip on a clean link, with one correction at most, and the meters agree afterwards; an unowned pawn's refill keeps working as today.
 
-**Built (review).** `SetSprintMeter(Stamina)` in `euc_gameplay`: the server (or `gameplay.movement` offline) reads it once before the step gates, puts it in `SprintStamina` and, on a predicted pawn, in `NetSprint`, so the owner gets it as a correction. Tests in both crates' `tests/sprint_stamina.rs`. After the #925 review (S3): a request inserted on a client was put in the owner's meter by `gameplay.movement` (a misprediction the next correction fixed); `gameplay_net.drop_sprint_requests` now removes it unread before movement, tested by `a_client_refill_request_is_dropped_unread`.
+**Built.** `SetSprintMeter(Stamina)` in `euc_gameplay`: the server (or `gameplay.movement` offline) reads it once before the step gates, puts it in `SprintStamina` and, on a predicted pawn, in `NetSprint`, so the owner gets it as a correction. Tests in both crates' `tests/sprint_stamina.rs`. After the #925 review (S3): a request inserted on a client was put in the owner's meter by `gameplay.movement` (a misprediction the next correction fixed); `gameplay_net.drop_sprint_requests` now removes it unread before movement, tested by `a_client_refill_request_is_dropped_unread`.
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (movement).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A1, #925 (`acf1285b`): merged tree 4633ce13 = the approved head ab7c234f (`reviews/p4m-pr925-review.md` addendum); follow-ups met in #926; record `reviews/done-sweep/GAME-55.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### GAME-56 No offline LOD viewer on a networked world, whatever the install order
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | ANIM-22 | review |
+| P4m | XS | ANIM-22 | done |
 
 **Goal.** Filed by the review of PR #845 (`reviews/p4m-b15b-pr845-review.md`). ANIM-22 has `GameplayPlugin` insert a `CameraLodViewer` in every world, and a server's `GameplayNetPlugin`, installed after it, removes it again. Make `GameplayPlugin` skip the viewer (and `gameplay.anim_lod_pin` stand down) whenever `NetworkedAnimLod` is present, so an install order with `GameplayNetPlugin` first cannot leave a server with a viewer.
 
 **Tests.** A server world built with `GameplayNetPlugin` installed before `GameplayPlugin` has no `CameraLodViewer` and no `AnimLodViewer`; an allocation test that runs `gameplay.anim_lod_pin` over steady offline ticks with pinned and cosmetic characters counts zero allocations after warm-up.
 
-**Built (review).** `GameplayPlugin` inserts its `CameraLodViewer` only in a world without `NetworkedAnimLod`, so a server that installed `GameplayNetPlugin` first never gets one and nothing writes an `AnimLodViewer` from its camera; a server that installs `GameplayPlugin` first still has the viewer taken away by `GameplayNetPlugin`, and a client's viewer is `GameplayNetPlugin`'s, in either order. `gameplay.anim_lod_pin` already reads `NetworkedAnimLod` every tick, so it stands down whichever plugin came first; its doc comments now say so. Provisional on: ANIM-22 (done). Tests: `a_server_world_that_installs_gameplay_net_first_gets_no_viewer` (`euc_gameplay_net/tests/anim_lod.rs`: physics, then `GameplayNetPlugin` for a server, then `GameplayPlugin` and `AnimationPlugin`; with a camera rig 20 m above an animated pawn, after six ticks the world has no `CameraLodViewer`, no `AnimLodViewer` and no offline pin) and `anim_lod_pin_alloc` (`euc_gameplay/tests/anim_lod_pin_alloc.rs`, its own binary with `harness = false` and `euc_memory::CountingAllocator`: probes placed with `add_system_between` either side of `gameplay.anim_lod_pin` count its own allocations over 300 steady offline ticks after a 60-tick warm-up, with the stepped pawn and a hit-zone box pinned at Full, a game's own Half pin, and eight cosmetic characters below Full under a camera 20 m up; 300 runs, 0 allocations).
+**Built.** `GameplayPlugin` inserts its `CameraLodViewer` only in a world without `NetworkedAnimLod`, so a server that installed `GameplayNetPlugin` first never gets one and nothing writes an `AnimLodViewer` from its camera; a server that installs `GameplayPlugin` first still has the viewer taken away by `GameplayNetPlugin`, and a client's viewer is `GameplayNetPlugin`'s, in either order. `gameplay.anim_lod_pin` already reads `NetworkedAnimLod` every tick, so it stands down whichever plugin came first; its doc comments now say so. Provisional on: ANIM-22 (done). Tests: `a_server_world_that_installs_gameplay_net_first_gets_no_viewer` (`euc_gameplay_net/tests/anim_lod.rs`: physics, then `GameplayNetPlugin` for a server, then `GameplayPlugin` and `AnimationPlugin`; with a camera rig 20 m above an animated pawn, after six ticks the world has no `CameraLodViewer`, no `AnimLodViewer` and no offline pin) and `anim_lod_pin_alloc` (`euc_gameplay/tests/anim_lod_pin_alloc.rs`, its own binary with `harness = false` and `euc_memory::CountingAllocator`: probes placed with `add_system_between` either side of `gameplay.anim_lod_pin` count its own allocations over 300 steady offline ticks after a 60-tick warm-up, with the stepped pawn and a hit-zone box pinned at Full, a game's own Half pin, and eight cosmetic characters below Full under a camera 20 m up; 300 runs, 0 allocations).
 
 **Spec.** [gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) (camera), [animation.md](../../modules/simulation/animation.md) (LOD update rates).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A8, #928 (`01d3b665`): merged tree = the final head 31e2b4e3, full ci with both tests; approved at `reviews/p4m-pr928-review.md` (228befa5); record `reviews/done-sweep/GAME-56.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ## Module rules for implementers
 

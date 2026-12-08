@@ -1928,7 +1928,7 @@ when all of them decode.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | KERN-34 | review |
+| P4m | S | KERN-34 | done |
 
 **Goal.** Filed by the KERN-34 plan ruling (`reviews/p4m-b14-plan-ruling.md`, K6). Since KERN-34 a parallel wave's kernel jobs allocate nothing (`tests/wave_alloc.rs`: a warm wave on a reserved pool makes exactly the allocations the same wave makes with no pool). What is left is the ECS's own. Remove the schedule's per-run waste and every allocation on the iteration path: (a) cache the plan; (b) reuse the run's lists; (c) spawn each call as it is prepared, with no list of calls; (d) query iteration allocates nothing, in every executor mode and on every path that iterates. Left to ECS-35: what is still allocated per run, the prepared call's box, the claim lists and `Pool::new`'s lists.
 
@@ -1938,13 +1938,15 @@ Amended by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`): a trac
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (schedules and executors).
 
-**Built (review).**
+**Built.**
 - **The plan is cached.** Each schedule's order and waves (and the names `last_plan` shows) are planned once per (label, mode) and kept until `schedule_version` moves; every system push bumps it. Whether a system is a function system is recorded at push, so a plan made while a system's body is out of its slot (an exclusive system running a schedule) is the same plan. A run takes its plan out and puts it back, so a nested run of the same schedule plans its own copy.
 - **The run's lists are reused.** The ran, sync and wave-slot lists live in the world between runs; the sync point drains them. The ran list is sorted with an unstable sort, which never allocates (each system runs once a run, so the keys are distinct).
 - **No list of calls.** Each wave call is prepared just before it is spawned, inside the job scope.
 - **Iteration borrows the claim.** A function system's `Query` iterates its claimed lists in place (`QueryIter` gains the claim's lifetime, `QueryIter<'w, 'c, D, F>`); `get` and `get_mut` walk only their archetype's span. The pool's and a claim's column lists are sized up front, one allocation each.
 - **Counts.** A warm run in one parallel wave makes `2 + 3·n` allocations (the wave's pool: 2; per system: its call's box and its claim's two lists), on every pool mode and with none; the Deterministic executor makes `5·n` (each system's own pool too). Iteration makes 0 once each thread's ECS-25 slot pool is warm.
 - **Bench.** `bench_schedule_500_systems` (release, cloud container): 2.6 to 3.2 µs a system before, 0.34 to 0.37 µs after.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A9, #924 (`6272c856`): merged tree 9f786766 = the approved head d1bcc548 (`reviews/p4m-pr924-review.md` addendum, every condition met); record `reviews/done-sweep/ECS-33.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### ECS-34 Read a tick's events without copying them
 

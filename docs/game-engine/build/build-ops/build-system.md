@@ -1189,7 +1189,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | review |
+| P4 | XS | — | done |
 
 **Goal.** Filed by the PKG-13 addendum of the batch 6a plan ruling (`reviews/p4m-b6a-plan-ruling.md`). `sides.rs` refuses a `shared` or `server` crate that depends on a `client` crate, but nothing refuses a `client` crate that depends on a `server` crate, so `server` does not yet mean "never in a client". `euc_anticheat_server` is the first `server` crate. Refuse a normal dependency from a `client` crate on a `server` crate, naming both.
 
@@ -1222,14 +1222,14 @@ fn server_through_tools(start: &str, manifests: &BTreeMap<String, String>,
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (crate sides).
 
-**Built (review).** `check-deps`' side check (`xtask/src/sides.rs`) refuses:
+**Built.** `check-deps`' side check (`xtask/src/sides.rs`) refuses:
 - a `client` crate's normal dependency on a `server` crate: `euc_app is client but depends on euc_srv, which is server; a server crate is never in a client`;
 - a `shared` crate's normal dependency on a `server` crate (`... every client links a shared crate, and a server crate is never in a client`);
 - a `client` crate that reaches a `server` crate through `tool` crates only, with the path (`euc_app -> euc_cook -> euc_bake -> euc_srv`).
 
 Dev and build dependencies are not checked. Tests: `sides::tests::a_client_crate_depending_on_a_server_crate_fails_check_deps` (a fixture workspace on disk through `check_sides`, the entry `check-deps` runs; the same edge as a dev-dependency passes), `client_or_shared_to_server_edge_is_rejected` (also: a path through a shared crate is reported once, at its edge; server, tool and a client's dev edges pass), `a_client_reaching_a_server_through_tool_crates_is_rejected`, and `workspace_crates_all_have_sides` (the real tree passes: `euc_package` names `euc_anticheat_server` only as a dev-dependency, `euc_verify_scenes` is a tool crate).
 
-Provisional on: the PKG-13 addendum's meaning of `server` as "never in a client" (the ruling file is not in this repository; the WP text is the source).
+Provisional on: the PKG-13 addendum's meaning of `server` as "never in a client" (`reviews/p4m-b6a-plan-ruling.md`, Addendum: PKG-13, in the project's reviews).
 
 Choices made here:
 - **Transitive paths are closed, cheaply.** Before this, a `shared` crate could depend on a `server` crate (both are server-safe), so client → shared → server was open. Refusing shared → server at the edge closes it, since a shared crate is in every client by definition. The only other path that no direct edge catches is through `tool` crates (nothing refuses client → tool), so a client's tool-only path is walked and printed. With these, no path of workspace normal edges, optional ones included, leads from a client crate to a server crate: an external crate cannot depend on a workspace server crate, and each other hop is a refused edge of its own. None of these paths exist in the tree today.
@@ -1239,9 +1239,10 @@ Choices made here:
 Still open:
 - Whether a `client` crate may depend on a `tool` crate at all (nothing refuses it; a tool crate does not ship). Not in this WP.
 
-Person check:
-- Refusing shared → server goes one step beyond the WP's direct client → server edge; confirm it is wanted.
+Refusing shared → server: approved (delegated, 2026-12-08).
 - `layers.ron` is unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-b.md` BUILD-28; record `reviews/done-sweep/BUILD-28.md`.
 
 ### BUILD-29 The plan reads split work packages
 
@@ -1537,7 +1538,7 @@ action).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | KERN-32 | review |
+| P4w | S | KERN-32 | done |
 
 **Goal.** Filed by the KERN-32 done ruling (`reviews/done-sweep/batch32-ruling.md` F1; `reviews/done-sweep/retro-KERN-32.md` N1). No
 ci step compiles or runs `#[cfg(target_family = "wasm")]` test code today (KERN-32's
@@ -1552,7 +1553,7 @@ the runner cannot be installed. The step is skippable with `--allow-missing` lik
 **Tests.** The step fails when a wasm-only test fails (a fixture), and the KERN-32 and MEM-18 wasm
 tests run in it. It changes `pre-merge.ron`, a protected path: qa-lead approval at its review.
 
-**Built (review).** The preferred route. `xtask wasm-test` (`xtask/src/wasm_test.rs`) runs
+**Built.** The preferred route. `xtask wasm-test` (`xtask/src/wasm_test.rs`) runs
 `cargo test --no-fail-fast --target wasm32-unknown-unknown --lib -p euc_kernel -p euc_memory`
 with `wasm-bindgen-test-runner` as the target's runner (node), then checks the output: a failed
 test, a binary that ran no tests ("no tests to run"), or a `REQUIRED` test (KERN-32's two and
@@ -1577,11 +1578,13 @@ deliberately broken `a_browser_pool_has_no_workers` failed the step (exit 1) and
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md), KERN-32.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A5, #877 (`ed0a1d05`): C1 met (`ci-logs/p4w/pr877-ci-b8b36687.log`, both new steps, ci ok); merged tree 6048bdcb = the final head 6e1a15e8 (`pr877-targeted-6e1a15e8.log`); qa-lead and architect sign-offs at `reviews/p4w-pr877-review.md`; record `reviews/done-sweep/BUILD-33.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
+
 ### BUILD-34 Every crate's tests build without default features, and CI keeps it so
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** Filed from APIPE-41's Still open (#837). A game, a browser client, a dedicated server
 and a shipped build checked by `check-ship-features` (BUILD-24) take engine crates without their
@@ -1651,7 +1654,7 @@ paragraphs; the Built paragraphs of APIPE-37 and APIPE-41 (asset-pipeline build 
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (CI graph as data).
 
-**Built (review).** As the Change list says.
+**Built.** As the Change list says.
 - Provisional on: nothing (no dependencies). It builds on APIPE-41 (done), whose two
   no-default-features steps it folds in.
 - **Sweep.** The workspace crates with a `default` list are `euc_asset_pipeline`, `euc_audio`,
@@ -1687,12 +1690,14 @@ paragraphs; the Built paragraphs of APIPE-37 and APIPE-41 (asset-pipeline build 
   In a full `xtask ci` from a clean target it took 107 s, after the `test` step's 92 minutes
   (the two steps it replaces took about 17 s), so it adds about 1.5 minutes to a two-hour run.
 - Still open:
-  - Person check: `engine/ci/pre-merge.ron` (protected, owner qa-lead): `test no import` and
+  - (Delegated, Decision Maker, 2026-12-08: approved as qa-lead, the new step a superset of the two it replaces, batch45-ruling-a A6.) Person check: `engine/ci/pre-merge.ron` (protected, owner qa-lead): `test no import` and
     `test harness without fixtures` are replaced by `test without default features`
     (`xtask test-no-default --build-only euc_audio`).
   - Only `--no-default-features` is checked, not each feature on its own (`cargo hack
     --each-feature` style); a crate whose features combine badly is still caught only by its own
     steps.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A6, #852 (`77fcd397`) retro read on main; the step approved (qa-lead, delegated); `test-no-default` run in `ci-logs/sweep2/extra-b45.log` L151–1582; record `reviews/done-sweep/BUILD-34.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). It has no dependencies.
 
 ### BUILD-35 Remote compile cache and shared snapshots
 

@@ -1190,7 +1190,7 @@ which since KERN-15 may be the client and not the app).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | review |
+| P4 | XS | — | done |
 
 **Goal.** Filed from a game's engine request. The client's material runtime registered only the
 opaque standard material, so `PbrMaterialData` with `PbrAlphaMode::Mask` failed with `unknown
@@ -1207,7 +1207,7 @@ below, a double-sided card draws, a one-sided one does not), and
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client).
 
-**Built (review).** `WorldFeatures::add` registers the standard Surface, Masked and Translucent
+**Built.** `WorldFeatures::add` registers the standard Surface, Masked and Translucent
 materials; Foliage's registers itself with its first stage. Masked shadows were already drawn by
 lighting from the runtime's `MaskedShadowDraw`s. `MeshData::plane(half_x, half_z)` was added to
 `euc_renderer` for a card or tile. `EUC_LOOK_DUMP=dir` saves the test images.
@@ -1217,11 +1217,13 @@ Still open:
   those do not reach them (ENV-28).
 - Person check: a run on real GPU hardware.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-b.md` KERN-28; record `reviews/done-sweep/KERN-28.md`. Carried to VER-23: the look test on real GPU hardware with `EUC_LOOK_DUMP`, and a look at the masked-hole and shadow images.
+
 ### KERN-29 Offscreen shots at full resolution
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | POST-05 | review |
+| P4 | XS | POST-05 | done |
 
 **Goal.** Filed from a game's engine request. `r.post.scale` defaults to 0.67 and dynamic
 resolution drops further on a slow GPU, so shots on lavapipe were drawn at about a third of
@@ -1234,13 +1236,15 @@ draw at 1; `--shot-scale 0.5` draws at 0.5; `shot_scale: None` keeps the setting
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (Game client),
 [post-upscaling.md](../../modules/rendering/post-upscaling.md).
 
-**Built (review).** `PostHandle::force_render_scale(Option<f32>)` wins over `r.post.scale` and
+**Built.** `PostHandle::force_render_scale(Option<f32>)` wins over `r.post.scale` and
 dynamic resolution while set (DRS stops steering and reading GPU time), and
 `PostHandle::render_scale()` says the scale the next frame draws at. `ClientDesc::shot_scale`
 (default `Some(1.0)`) is forced on every offscreen client; `--shot-scale S` (0.33 to 1) sets it
 and `None` keeps the game's and player's settings. The `shot …` line prints `render scale`.
 A change from the request: it does not try to tell whether the game set `r.post.scale` itself;
 a game that wants its own scale in shots sets `shot_scale` to `None`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-b.md` KERN-29; record `reviews/done-sweep/KERN-29.md`.
 
 ### KERN-30 Spawn a scene file with its materials in one call
 

@@ -27,7 +27,7 @@
   their fits' errors, the same bytes; `bench_bc7_4k` within its target by scaling.
 - APIPE-41 (done): every test passes with the importers, mesh or Opus off; pre-merge runs
   those builds' whole suites.
-- APIPE-40 (review): the cook's BC6H two-region search nudges every mode within 5/4 of the
+- APIPE-40 (done): the cook's BC6H two-region search nudges every mode within 5/4 of the
   best; the crossed-channel worst texel is 0.1787 stops (0.18 target);
   `TEXTURE_PROCESSOR_VERSION` 6. Run-time captures keep LGT-34's best-only nudge.
 - APIPE-22 (done): `euc_ddc_remote` opens `s3://` and `https://` shared caches; batched
@@ -2676,7 +2676,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | LGT-33, APIPE-14 | review |
+| P4m | S | LGT-33, APIPE-14 | done |
 
 **Goal.** Filed by the LGT-33 done ruling (`reviews/done-sweep/batch28-ruling.md` row 16; `reviews/done-sweep/retro-LGT-33.md` S1
 and N1). On the crossed-channel image in `bc6h_round_trip_error_bound` the two-region encoder's
@@ -2693,7 +2693,7 @@ and listed as a person check.
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (texture compression),
 APIPE-14, LGT-33.
 
-**Built (review).** The wider search, not modes 12 to 14 (one region cannot follow channels that
+**Built.** The wider search, not modes 12 to 14 (one region cannot follow channels that
 vary in two directions). `bc6h_two_region` now keeps the best fit in each of the ten two-region
 modes (over the two partitions fitted, as before) and nudges every mode whose error after the
 refits is within a quarter of the best mode's (`BC6H_NUDGE_WITHIN`, 5/4), not only the best; the
@@ -2744,7 +2744,7 @@ Review conditions (`reviews/p4m-pr926-review-b.md` C1 to C4, and C6 from its add
   capture, lightmap and impostor re-bakes once. No test pins these steps' cache keys (the pinned
   lightmap and UV hashes are of the bytes, which do not move), so nothing is re-pinned;
   `the_bake_steps_key_on_the_texture_cooks_version` (`euc_lighting_bake` `tests/lightmaps.rs`)
-  holds the two lighting steps' versions. Person check: the three step versions above, and that
+  holds the two lighting steps' versions. (Delegated, Decision Maker, 2026-12-08: accepted, batch45-ruling-a A3.) Person check: the three step versions above, and that
   a warm cache re-bakes captures, lightmaps and impostors once. `euc_lighting_bake` already
   depends on `euc_asset_pipeline`, so no crate edge was added.
 - **The key without Opus (C3).** `cargo test -p euc_asset_pipeline --no-default-features
@@ -2759,7 +2759,7 @@ Review conditions (`reviews/p4m-pr926-review-b.md` C1 to C4, and C6 from its add
   so the run-time encode is LGT-34's within this machine's noise); the `bench_capture_encode` row's median through
   `measure_capture_costs_on_any_adapter` (High, two-region on) 219.0 → 205.0 ms. The 5/4 nudge
   at run time, before C6, cost 303.7 and 382.9 ms. `bench_capture_encode` itself records nothing
-  on a software rasteriser. Person check (VER-20): LGT-31's (LGT-34's) reference sample of
+  on a software rasteriser. (Carried: already in VER-20's Still open.) Person check (VER-20): LGT-31's (LGT-34's) reference sample of
   `bench_capture_encode` (High) against the 0.3 ms target and 0.6 ms hard limit, without
   APIPE-40's cost; a wider run-time nudge (5/4) is a later setting, ruled on with that sample in
   hand (LGT-48).
@@ -2795,6 +2795,8 @@ Review conditions (`reviews/p4m-pr926-review-b.md` C1 to C4, and C6 from its add
   nudged, so every thread nudges at the same place in its loop (`enc_nudge`,
   `enc_five_quarters`, `enc_nudge_limit`); `capture_encode_wgsl(two_region, nudge_within)` takes
   the ratio as a constant per pipeline variant and allows 1/1 and 5/4 only.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A3, #926 (`7d73ae52`): merged tree 55ccca27 = the final head 37ec26a1, full ci `ci-logs/p4m/batch3-37ec26a1-ci-r5.log`; review B's C1 to C6 met (C5 `apipe40-c5-evidence-ee9cf3d9.log`); review A's C1 to C3 met (`28a8c8c7`); record `reviews/done-sweep/APIPE-40.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### APIPE-41 The asset pipeline's tests pass with its import feature off, and CI keeps it so
 
@@ -2930,7 +2932,7 @@ Still open:
 - Only the pipeline and the harness are held in CI; the other nine crates pass today but no step
   builds them without default features. A check that every crate with a `default` list has a
   trimmed test step, or is listed as exempt, would keep that, and is not built. Filed and built
-  as BUILD-34 (review), which folds `test no import` and `test harness without fixtures` into
+  as BUILD-34 (done), which folds `test no import` and `test harness without fixtures` into
   its step.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-a.md` § APIPE-41: MARK; record `reviews/done-sweep/APIPE-41.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe). `test no mesh cook` and `test no mesh cook with opus` signed off (qa-lead, delegated); the Done-when's other commands in `ci-logs/sweep2/extra-b36.log` (L128, L295, L340). Every dependency is `done`.
@@ -3382,7 +3384,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | APIPE-22 | review |
+| P4 | S | APIPE-22 | done |
 
 **Goal.** Filed by the APIPE-22 done ruling (`reviews/done-sweep/batch35-ruling-security.md`, A1 to A5), the retro security read of `euc_ddc_remote`. A1 and A4 are code; A2, A3 and A5 can be documentation.
 - **A1, a refused address echoes its credentials.** `url_error` puts the whole address into `DdcError::SharedUrl`, whose Display quotes it, so `https://user:secret@host/`, `s3://KEY:SECRET@bucket` or an `AWS_ENDPOINT_URL` with userinfo prints the secret in the error that refuses it (the endpoint case goes through `format!("endpoint {url:?}: {e}")` in address.rs). Strip userinfo (everything between `://` and `@`) before any error quotes an address.
@@ -3395,13 +3397,15 @@ Person check:
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md), APIPE-22.
 
-**Built (review).** By #920 (`fd875b51`, reviewed in `reviews/p4m-pr920-review.md`), before this entry reached main: all five gaps are closed, as the module spec's Implementation status paragraph on APIPE-44 says. Its follow-ups are APIPE-46.
+**Built.** By #920 (`fd875b51`, reviewed in `reviews/p4m-pr920-review.md`), before this entry reached main: all five gaps are closed, as the module spec's Implementation status paragraph on APIPE-44 says. Its follow-ups are APIPE-46.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-b.md` APIPE-44; record `reviews/done-sweep/APIPE-44.md`. #920's C1 met (`pr920-3dae5f3f-ci.log`, the merge's tree). Carried to VER-23: #920's C2, the two deadline tests on Windows.
 
 ### APIPE-46 Shared-cache lookup cap counts only abandoned lookups, and tighter address redaction
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-22 | review |
+| P4m | S | APIPE-22 | done |
 
 **Goal.** Two follow-ups from the #920 review of APIPE-44 (the remote shared-cache hardening,
 `reviews/p4m-pr920-review.md`). First (S1): a healthy resolver never makes a request fail. The
@@ -3435,7 +3439,7 @@ once, the places come back). `euc_ddc` unit: `?SECRETNAME=x` and `endpoint=SECRE
 **Done when.** `cargo test -p euc_ddc -p euc_ddc_remote`; `cargo run -p xtask -- ci`; the module
 spec's Implementation status and `progress.md` say so.
 
-**Built (review).** As the Change list says. `euc_ddc_remote/src/deadline.rs`: a `Place` is
+**Built.** As the Change list says. `euc_ddc_remote/src/deadline.rs`: a `Place` is
 shared by the request and its lookup thread and moves from waited-for to left behind (when
 `recv_timeout` gives up, `Place::abandon`) to ended (when the thread ends, by return, unwinding
 or a failed spawn); `Lookups` counts only places left behind whose thread still runs, and
@@ -3461,16 +3465,15 @@ output holds `SECRET`.
 
 Provisional on: APIPE-22 (done).
 
-**Still open.** A lowercase `region` value is still kept as long as it is `[a-z0-9-]`, so a
-lowercase hex or base32 token pasted into `region=` would print. Narrowing it (for example to
-the shape of an AWS region, letters, a dash, letters, a dash, a digit) would refuse valid
-S3-compatible regions some stores use, so it is left for a person to decide.
+**Still open.** Lowercase `region` values: the current rule is kept (delegated, 2026-12-08, `reviews/done-sweep/batch45-ruling-b.md` APIPE-46); narrowing it would refuse valid S3-compatible regions.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-b.md` APIPE-46; record `reviews/done-sweep/APIPE-46.md`.
 
 ### APIPE-47 Pre-merge runs the cook tests with meshes and without Opus
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-41 | review |
+| P4m | S | APIPE-41 | done |
 
 **Goal.** Filed by the #926 review of APIPE-40 (`reviews/p4m-pr926-review-b.md` C3). The
 pinned-keys test `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default` is
@@ -3505,7 +3508,9 @@ ci`, whose run shows the new step; the qa-lead sign-off for `engine/ci/pre-merge
 
 Provisional on: APIPE-41 (done).
 
-Still open (person checks): the new step in `engine/ci/pre-merge.ron` (a protected area) for the qa-lead's sign-off; carried from APIPE-41, its own `engine/ci/pre-merge.ron` changes (`test no mesh cook` and `test no import` running every test target with no filter, `test no opus cook` folded into `test no import`, and the new `test no mesh cook with opus` and `test harness without fixtures`).
+Still open: none. (Delegated, Decision Maker, 2026-12-08: the step approved by qa-lead, `reviews/p4m-pr929-review-qa.md`, its M1 met at de9de059; APIPE-41's "test no mesh cook" steps approved by qa-lead, and "test no import" replaced by BUILD-34's superset, batch45-ruling-a A4.)
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A4, #929 (`626f2247`): merged tree a82fd6a0 = the final head de9de059, full ci `ci-logs/p4m/batch5-de9de059-ci.log` with the step; Done-when commands in `ci-logs/sweep2/extra-b45.log` L78–108; record `reviews/done-sweep/APIPE-47.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
 ### APIPE-48 Animation resampling cooks the same bytes on every host
 
