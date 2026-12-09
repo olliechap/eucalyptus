@@ -491,7 +491,7 @@ label selector are accepted as recorded above.
 - The services refuse a game server name they already allocated, so a server that says `Ready`
   again after `Allocated` cannot rejoin the pool (ONLN-19).
 - Replace the `alpine/kubectl` init step with an engine-built static copier packed `FROM
-  scratch` (PKG-16).
+  scratch` (PKG-16, review: `euc-keycopy` runs as the local cluster's init steps).
 - An image label in the selector, so a Fleet rollout cannot hand out a server on the old image
   under the new digest, and image names that do not point at `docker.io` (ONLN-24).
 - The expansion ruling's checks: the subjects that can get, list or watch gameservers, etcd

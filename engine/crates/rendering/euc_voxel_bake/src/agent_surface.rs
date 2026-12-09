@@ -286,7 +286,7 @@ impl VoxelSurface {
             "warnings": baked.warnings,
             "baked_on_disk": match on_disk {
                 None => "missing",
-                Some(bytes) if bytes == baked.bytes => "same",
+                Some(bytes) if bytes.len() == baked.bytes.len() && bytes == baked.bytes => "same",
                 Some(_) => "stale",
             },
             "field": baked_json(&field),
@@ -328,21 +328,38 @@ enum Refusal {
 }
 
 /// The bytes of `real`, a canonical path (no links left in it), if it is a regular file of at
-/// most [`MAX_VOXEL_FILE_BYTES`]. The type is checked with `symlink_metadata` before the file is
-/// opened, so a FIFO is never opened and cannot block the call.
+/// most [`MAX_VOXEL_FILE_BYTES`]. The type and size are checked on the opened handle, so the
+/// check and the read are of the same file even if the path is swapped between them (VOX-15).
+/// On unix the open neither follows a link (`O_NOFOLLOW`) nor waits for a FIFO's writer
+/// (`O_NONBLOCK`), so a FIFO is opened without blocking and refused by the handle check.
 fn read_regular(real: &Path, label: &str) -> Result<Vec<u8>, Refusal> {
     let failed = |e: std::io::Error| Refusal::Failed(format!("{label}: {e}"));
-    if !fs::symlink_metadata(real)
-        .map_err(failed)?
-        .file_type()
-        .is_file()
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match options.open(real) {
+        Ok(file) => file,
+        // A link where the canonical path had none: it was swapped after the path resolved.
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(Refusal::NotRegular),
+        Err(e) => return Err(failed(e)),
+    };
+    let meta = file.metadata().map_err(failed)?;
+    if !meta.file_type().is_file() {
         return Err(Refusal::NotRegular);
     }
+    if meta.len() > MAX_VOXEL_FILE_BYTES {
+        return Err(Refusal::Failed(format!(
+            "{label} is larger than {MAX_VOXEL_FILE_BYTES} bytes"
+        )));
+    }
     let mut bytes = Vec::new();
-    fs::File::open(real)
-        .map_err(failed)?
-        .take(MAX_VOXEL_FILE_BYTES + 1)
+    // Still bounded: the file may grow after the check.
+    file.take(MAX_VOXEL_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(failed)?;
     if bytes.len() as u64 > MAX_VOXEL_FILE_BYTES {
@@ -731,5 +748,50 @@ impl AgentSurface for VoxelSurface {
             "voxel_edit" => self.edit(args).map(ToolOutput::new),
             _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join("euc_voxel_bake_read")
+            .join(format!("{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// VOX-15: the checks are of the opened handle. A FIFO opens without blocking and is
+    /// refused; a folder and a link at the path are refused; a regular file reads.
+    #[test]
+    fn the_handle_check_refuses_what_is_not_a_regular_file() {
+        let dir = scratch("handle");
+        let file = dir.join("a.voxbaked");
+        fs::write(&file, b"bytes").unwrap();
+        assert!(matches!(read_regular(&file, "a"), Ok(b) if b == b"bytes"));
+
+        let fifo = dir.join("f.voxbaked");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(matches!(read_regular(&fifo, "f"), Err(Refusal::NotRegular)));
+
+        let folder = dir.join("d.voxbaked");
+        fs::create_dir(&folder).unwrap();
+        assert!(matches!(
+            read_regular(&folder, "d"),
+            Err(Refusal::NotRegular)
+        ));
+
+        // As if the path were swapped for a link after it resolved.
+        let link = dir.join("l.voxbaked");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(matches!(read_regular(&link, "l"), Err(Refusal::NotRegular)));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
