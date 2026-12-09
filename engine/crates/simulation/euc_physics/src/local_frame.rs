@@ -82,7 +82,7 @@ fn cross(a: D3, b: D3) -> D3 {
 /// about `(|q|² − 1)·|v|`, 1.2e-4 m at 1 km (PR #443's review, F1). The frame is the pose with
 /// its rotation normalised; parry's own queries differ from it by a scaling of `|q|²` about the
 /// shape's origin.
-fn rotate(q: Rotation, v: D3, inverse: bool) -> D3 {
+pub(crate) fn rotate(q: Rotation, v: D3, inverse: bool) -> D3 {
     let (x, y, z, w) = (
         f64::from(q.x),
         f64::from(q.y),
