@@ -257,6 +257,7 @@ fn streams_past_the_cap_wait_virtual_and_one_shots_end() {
 
 /// What a render plays from its first sound on: a voice whose decoder answers later starts a
 /// few blocks after one played from memory, and then plays the same samples.
+#[cfg(feature = "opus")]
 fn from_first_sound(all: &[f32]) -> &[f32] {
     let first = all.iter().position(|s| *s != 0.0).unwrap_or(all.len());
     // Back to the start of that frame.
@@ -268,6 +269,8 @@ fn from_first_sound(all: &[f32]) -> &[f32] {
 /// ended, then plays exactly what libopus's resident decode plays.
 #[test]
 #[cfg_attr(miri, ignore)]
+// The engine's hook that holds libopus back exists only with the `opus` feature.
+#[cfg(feature = "opus")]
 fn resident_opus_answered_later_waits_then_sounds_like_libopus() {
     let pcm = signal(RATE as usize, 2, 3);
     let bytes = opus(&pcm, 2, None);
@@ -313,6 +316,8 @@ fn resident_opus_answered_later_waits_then_sounds_like_libopus() {
 /// decoder that stops answering under-runs the stream without ending it.
 #[test]
 #[cfg_attr(miri, ignore)]
+// The engine's hook that holds libopus back exists only with the `opus` feature.
+#[cfg(feature = "opus")]
 fn streamed_opus_answered_later_sounds_like_libopus_and_counts_its_underruns() {
     let pcm = signal(RATE as usize * 3, 2, 1);
     let loop_start = 20_000;
