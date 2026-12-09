@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::codec::{open_decoder, StreamDecoder};
+use crate::codec::{open_decoder_held, OpusGate, StreamDecoder};
 use crate::ring::{channel, ring_slots, Producer};
 use crate::rt::StreamReader;
 use crate::AudioError;
@@ -62,11 +62,14 @@ impl StreamFeed {
         looping: bool,
         loop_start: u64,
         buffer_ms: u32,
+        gate: Option<&OpusGate>,
     ) -> Result<(Arc<Self>, StreamReader), AudioError> {
-        let mut decoder = open_decoder(Arc::clone(bytes))?;
+        let mut decoder = open_decoder_held(Arc::clone(bytes), gate)?;
         let format = decoder.format();
         decoder.seek(start)?;
         let target_frames = ring_frames(format.sample_rate, buffer_ms);
+        // A decoder that answers later (a browser's WebCodecs, AUD-20) decodes a ring ahead.
+        decoder.set_lead(target_frames)?;
         let (producer, consumer) = channel(target_frames * format.channels);
         let ended = Arc::new(AtomicBool::new(false));
         let feed = Arc::new(Self {
@@ -110,8 +113,9 @@ impl StreamFeed {
         true
     }
 
-    /// Decodes until the ring is full or the media ends; a looping stream seeks back to its
-    /// loop start, so the audio thread sees one unbroken run of frames.
+    /// Decodes until the ring is full, the media ends or the decoder has nothing more yet; a
+    /// looping stream seeks back to its loop start, so the audio thread sees one unbroken run
+    /// of frames.
     pub fn refill(&self) {
         struct Done<'a>(&'a AtomicBool);
         impl Drop for Done<'_> {
@@ -130,6 +134,9 @@ impl StreamFeed {
             }
             let n = room.min(CHUNK_FRAMES) * fill.channels;
             let decoded = match fill.decoder.decode(&mut fill.scratch[..n]) {
+                // Frames still being decoded, by a decoder that answers later: the next refill
+                // takes them, and the audio thread meets an underrun if they come too late.
+                Ok(0) if fill.decoder.waiting() => return,
                 Ok(0)
                     if fill.looping && !restarted && fill.decoder.seek(fill.loop_start).is_ok() =>
                 {
@@ -170,7 +177,7 @@ mod tests {
             let media: Arc<[u8]> = encode_media(MediaCodec::Pcm16, &pcm, channels, rate)
                 .unwrap()
                 .into();
-            let (feed, _reader) = StreamFeed::open(&media, 0, false, 0, buffer_ms).unwrap();
+            let (feed, _reader) = StreamFeed::open(&media, 0, false, 0, buffer_ms, None).unwrap();
             let fill = feed.fill.lock().unwrap();
             let slots = fill.frames.slots() + fill.scratch.capacity();
             let real = (slots * std::mem::size_of::<f32>()) as u64;

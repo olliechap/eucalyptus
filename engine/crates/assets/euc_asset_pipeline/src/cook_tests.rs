@@ -15,7 +15,7 @@ use euc_io::package::VerifyMode;
 #[cfg(mesh)]
 use euc_io::{PackageMount, Vfs};
 
-#[cfg(any(mesh, feature = "opus"))]
+#[cfg(any(mesh, opus_encode))]
 use crate::cook::decode_audio;
 use crate::cook::{CookMode, CookTarget, Cooker};
 use crate::decode_wav;
@@ -1517,7 +1517,7 @@ fn cook_opus_off_rejects_an_opus_asset() {
 /// A build without `opus` refuses a sound that resolves to Opus instead of cooking it as
 /// something else, and still writes PCM and ADPCM.
 #[test]
-#[cfg(not(feature = "opus"))]
+#[cfg(not(opus_encode))]
 #[cfg_attr(miri, ignore)]
 fn no_opus_build_refuses_opus_cook() {
     // A dev-dependency that turned Opus back on would make this test hollow, so it fails instead.
@@ -1569,7 +1569,7 @@ fn no_mesh_build_refuses_scenes() {
 }
 
 #[test]
-#[cfg(feature = "opus")]
+#[cfg(opus_encode)]
 #[cfg_attr(miri, ignore)]
 fn long_sounds_cook_to_opus() {
     let project = Project::new("audio-long");
@@ -1598,7 +1598,7 @@ fn long_sounds_cook_to_opus() {
 }
 
 #[test]
-#[cfg(feature = "opus")]
+#[cfg(opus_encode)]
 #[cfg_attr(miri, ignore)]
 fn dialogue_cooks_to_opus_at_any_length() {
     let project = Project::new("audio-dialogue");
@@ -1631,7 +1631,7 @@ fn dialogue_cooks_to_opus_at_any_length() {
 }
 
 #[test]
-#[cfg(feature = "opus")]
+#[cfg(opus_encode)]
 #[cfg_attr(miri, ignore)]
 fn audio_cache_key_tracks_settings_and_fingerprint() {
     let project = Project::new("audio-key");
@@ -1689,7 +1689,7 @@ fn audio_cache_key_tracks_settings_and_fingerprint() {
 }
 
 #[test]
-#[cfg(feature = "opus")]
+#[cfg(opus_encode)]
 #[cfg_attr(miri, ignore)]
 fn cook_twice_identical() {
     // Two projects, so the second cook shares no cache with the first.
@@ -3578,7 +3578,7 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
             // every processor's version, and again with version 5 (APIPE-14, multi-mode BC7)
             // and version 6 (APIPE-40, BC6H nudges more modes).
             // A build without `opus` keys sounds on no Opus maths fingerprint (APIPE-41).
-            if cfg!(feature = "opus") {
+            if cfg!(opus_encode) {
                 "f982db619526ad6f6e2e43001636b1390d7ec63c87555109893737054bac1a39"
             } else {
                 "69d70290e9f617cd242e304a4e2719bf12c85231babb456af5a186d246cc2910"
@@ -4062,4 +4062,276 @@ fn bad_mesh_processor_outputs_fail_the_source() {
             "{name}: {error}"
         );
     }
+}
+
+/// APIPE-38: the `web-client` target cooks BC textures as on PC, keeps sounds Opus, and writes
+/// its package in range chunks of `cook.web_range_chunk_kb`, no block crossing a chunk's end.
+#[cfg(all(mesh, opus_encode))]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn the_web_client_cooks_bc_and_opus_in_range_chunks() {
+    use crate::content::{Content, ContentSource};
+    use euc_io::package::{PackageReader, VerifyMode};
+    let project = Project::new("web-client");
+    let texels: Vec<u8> = (0..64 * 64)
+        .flat_map(|i| [(i * 5) as u8, 255 - (i * 3) as u8, (i * 7) as u8, 255])
+        .collect();
+    project.write("textures/wall.png", &encode_png(64, 64, &texels).unwrap());
+    project.write("textures/wall_n.png", &encode_png(64, 64, &texels).unwrap());
+    project.write("sounds/wind.wav", &tone_wav(96_000, 48_000, 2, false));
+    audio_meta(&project, "sounds/wind.wav", &[("codec", text("opus"))]);
+    let settings = PipelineSettings {
+        local_parallelism: 2,
+        hot_reload_debounce_ms: 0,
+        ddc_local_max_gb: 1,
+        web_range_chunk_kb: 64,
+        ..PipelineSettings::default()
+    };
+    let cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+    let out = project.0.join("out");
+    let target = CookTarget::preset("web-client").unwrap();
+    assert_eq!(target, CookTarget::web_client());
+    assert_ne!(target.key(), CookTarget::pc_client().key());
+    let report = cooker
+        .cook(&mut project.db(), &target, CookMode::Playtest, Some(&out))
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    assert_eq!(
+        cooked_format(&report, "sounds/wind.wav").codec,
+        euc_audio_codec::MediaCodec::Opus
+    );
+
+    let dir = out.join("web-client");
+    let reader = PackageReader::open(&dir.join(crate::PACKAGE_FILE), VerifyMode::Always).unwrap();
+    let header = reader.header().clone();
+    assert_eq!(header.range_chunks(), Some(64 * 1024));
+    assert_eq!(header.platform, euc_io::package::type_code("web"));
+    for block in reader.blocks() {
+        let chunks = header
+            .chunks_for(block.offset, u64::from(block.csize))
+            .unwrap();
+        assert_eq!(chunks.end - chunks.start, 1, "{block:?} crosses a chunk");
+    }
+    let package = Content::open(ContentSource::at(&dir)).unwrap();
+    for (path, format) in [
+        ("textures/wall.png", TextureFormat::Bc7Srgb),
+        ("textures/wall_n.png", TextureFormat::Bc5),
+    ] {
+        assert_eq!(
+            package.cooked_texture(path).unwrap().format,
+            format,
+            "{path}"
+        );
+    }
+
+    // The same content for PC writes a package without range chunks.
+    let pc = Cooker::with_settings(&project.0, &project.content(), PipelineSettings::default())
+        .unwrap()
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(pc.errors().is_empty(), "{:?}", pc.errors());
+    let pc = PackageReader::open(
+        &out.join("pc-client").join(crate::PACKAGE_FILE),
+        VerifyMode::Always,
+    )
+    .unwrap();
+    assert_eq!(pc.header().range_chunks(), None);
+    assert_ne!(pc.header().build_id, header.build_id);
+}
+
+#[test]
+fn the_web_range_chunk_setting_is_whole_4_kib_units_in_range() {
+    for (saved, read) in [
+        (1024, 1024),
+        (128, 128),
+        (99, 96),
+        (10, 64),
+        (1 << 20, 65536),
+    ] {
+        let values = euc_reflect::settings::Values::from_ron(&format!(
+            "{{\"cook.web_range_chunk_kb\": {saved}}}"
+        ))
+        .unwrap();
+        assert_eq!(
+            PipelineSettings::from_values(&values).web_range_chunk_kb,
+            read,
+            "{saved}"
+        );
+    }
+    assert_eq!(PipelineSettings::default().web_range_chunk_kb, 1024);
+}
+
+/// IO-17: a web-client package carries a dependency index, and a browser fetches the start set
+/// from it: a scene with its sub-assets and the texture it samples, not the rest. A path the
+/// package lacks fails with its name; with no start content the whole package comes in.
+#[cfg(mesh)]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_web_client_start_set_is_its_paths_with_everything_they_need() {
+    use crate::content::{Content, ContentSource, DependencyIndex, DEPENDENCY_INDEX};
+    use euc_io::package::{PackageHeader, PackageReader, HEADER_SIZE};
+    use euc_io::ranged::{RangeFetcher, RangedBytes};
+    use std::ops::Range;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Later(Mutex<Vec<Range<u64>>>);
+    impl RangeFetcher for Later {
+        fn fetch(&self, range: Range<u64>) {
+            self.0.lock().unwrap().push(range);
+        }
+    }
+    fn open(file: &[u8]) -> (Content, Arc<RangedBytes>, Arc<Later>) {
+        let later = Arc::new(Later::default());
+        let header = PackageHeader::read(&file[..HEADER_SIZE as usize]).unwrap();
+        let bytes = Arc::new(
+            RangedBytes::new(
+                crate::PACKAGE_FILE,
+                file.len() as u64,
+                file[..header.table_len() as usize].into(),
+                Box::new(Arc::clone(&later)),
+            )
+            .unwrap(),
+        );
+        let content = Content::open(ContentSource::Ranged(Arc::clone(&bytes))).unwrap();
+        (content, bytes, later)
+    }
+    // One frame: the fetches asked so far come back.
+    fn frame(bytes: &RangedBytes, later: &Later, file: &[u8]) -> usize {
+        let asked = std::mem::take(&mut *later.0.lock().unwrap());
+        for range in &asked {
+            bytes.deliver(
+                range.start,
+                Ok(file[range.start as usize..range.end as usize].to_vec()),
+            );
+        }
+        asked.len()
+    }
+
+    let project = Project::new("web-start");
+    // Noise, so each texture spans chunks of its own.
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    let mut noise = |salt: u64| -> Vec<u8> {
+        x ^= salt;
+        (0..256 * 256 * 4)
+            .map(|i| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                if i % 4 == 3 {
+                    255
+                } else {
+                    (x >> 24) as u8
+                }
+            })
+            .collect()
+    };
+    let wall = gltf_with_missing_image().replace("gone.png", "wall.png");
+    project.write("props/wall.gltf", wall.as_bytes());
+    project.write("props/tri.bin", &tri_bin(1.0));
+    project.write("props/wall.png", &encode_png(256, 256, &noise(1)).unwrap());
+    project.write(
+        "textures/far.png",
+        &encode_png(256, 256, &noise(2)).unwrap(),
+    );
+    let settings = PipelineSettings {
+        local_parallelism: 2,
+        hot_reload_debounce_ms: 0,
+        ddc_local_max_gb: 1,
+        web_range_chunk_kb: 64,
+        ..PipelineSettings::default()
+    };
+    let cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+    let out = project.0.join("out");
+    let report = cooker
+        .cook(
+            &mut project.db(),
+            &CookTarget::web_client(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let file = std::fs::read(out.join("web-client").join(crate::PACKAGE_FILE)).unwrap();
+
+    // The index: the scene needs its own assets and the texture it samples.
+    let reader = PackageReader::from_bytes("p", file.clone(), VerifyMode::Always).unwrap();
+    let index_id = reader.lookup_path(DEPENDENCY_INDEX).unwrap();
+    let index = DependencyIndex::decode(&reader.read_level(index_id, 0).unwrap()).unwrap();
+    let ids = |path: &str| -> Vec<AssetId> {
+        let source = report.sources.iter().find(|s| s.path == path).unwrap();
+        source.artifacts.iter().map(|a| a.id).collect()
+    };
+    let scene = &index.assets["props/wall.gltf"];
+    assert!(ids("props/wall.gltf").len() > 1, "the scene has sub-assets");
+    for id in ids("props/wall.gltf")
+        .into_iter()
+        .chain(ids("props/wall.png"))
+    {
+        assert!(scene.contains(&id), "{id} missing from {scene:?}");
+    }
+    for id in ids("textures/far.png") {
+        assert!(!scene.contains(&id));
+    }
+    assert_eq!(index.assets["textures/far.png"], ids("textures/far.png"));
+    assert_eq!(DependencyIndex::decode(&index.encode()).unwrap(), index);
+    assert!(DependencyIndex::decode(&index.encode()[1..]).is_err());
+
+    // The start set comes in over a few frames and the scene then loads whole.
+    let (content, bytes, later) = open(&file);
+    assert!(
+        !content.exists(DEPENDENCY_INDEX),
+        "the index is not content"
+    );
+    let start = ["props/wall.gltf".to_string()];
+    let first = content.fetch_start(&start).unwrap();
+    assert!(!first.done);
+    assert_eq!(first.bytes_total, 0, "the index is still coming");
+    let mut frames = 0;
+    let progress = loop {
+        frame(&bytes, &later, &file);
+        frames += 1;
+        let progress = content.fetch_start(&start).unwrap();
+        if progress.done {
+            break progress;
+        }
+        assert!(frames < 4, "{progress:?}");
+    };
+    assert_eq!(frames, 2, "the index, then the start set");
+    assert_eq!(progress.bytes_in, progress.bytes_total);
+    assert!(progress.bytes_total > 0);
+    let header = bytes.header().clone();
+    let whole = file.len() as u64 - header.data_off;
+    assert!(progress.bytes_total < whole, "{progress:?} of {whole}");
+    let far = reader
+        .level_span(reader.lookup_path("textures/far.png").unwrap(), 0)
+        .unwrap();
+    assert!(
+        !bytes.has(far.start, far.end - far.start),
+        "far.png stays out"
+    );
+    assert_eq!(frame(&bytes, &later, &file), 0, "nothing more is asked for");
+    content.scene("props/wall.gltf").unwrap();
+    content.cooked_texture("props/wall.png").unwrap();
+
+    // A path the package does not hold fails with its name.
+    let (content, bytes, later) = open(&file);
+    let gone = ["props/gone.gltf".to_string()];
+    assert!(!content.fetch_start(&gone).unwrap().done);
+    frame(&bytes, &later, &file);
+    let error = content.fetch_start(&gone).unwrap_err().to_string();
+    assert!(error.contains("props/gone.gltf"), "{error}");
+
+    // No start content: the whole package.
+    let (content, bytes, later) = open(&file);
+    assert_eq!(content.fetch_start(&[]).unwrap().bytes_total, whole);
+    frame(&bytes, &later, &file);
+    let progress = content.fetch_start(&[]).unwrap();
+    assert!(progress.done && progress.bytes_in == whole, "{progress:?}");
+    content.cooked_texture("textures/far.png").unwrap();
 }

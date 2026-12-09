@@ -59,7 +59,8 @@ pub fn keyframe_hook_id(name: &str) -> u64 {
 
 /// Checks a hook name: at most [`MAX_KEYFRAME_HOOK_NAME_BYTES`], and `module::Name`, two or
 /// more segments joined by `::` with none empty, the rule RPC registration applies to
-/// [`crate::Rpc::NAME`].
+/// [`crate::Rpc::NAME`], with no control character, so a name that reaches a log or an error
+/// prints as itself. A replay file's source names are held to it too (VOX-16).
 pub(crate) fn check_name(name: &str) -> Result<(), crate::ReplicationError> {
     if name.is_empty() || name.len() > MAX_KEYFRAME_HOOK_NAME_BYTES {
         return Err(crate::ReplicationError::KeyframeHook(format!(
@@ -67,7 +68,10 @@ pub(crate) fn check_name(name: &str) -> Result<(), crate::ReplicationError> {
             name.len()
         )));
     }
-    if name.split("::").count() < 2 || name.split("::").any(str::is_empty) {
+    if name.split("::").count() < 2
+        || name.split("::").any(str::is_empty)
+        || name.chars().any(char::is_control)
+    {
         return Err(crate::ReplicationError::KeyframeHook(format!(
             "the keyframe hook name {name:?} is not `module::Name`"
         )));

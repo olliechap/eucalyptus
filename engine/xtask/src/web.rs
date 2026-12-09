@@ -150,6 +150,21 @@ const FIXTURE_CELL: u32 = 16;
 /// blocks compressed, so the browser smoke passes only when the client fetched the package,
 /// mounted it from memory and decoded it. Generated here, so no content is checked in.
 pub fn fixture_package() -> Result<Vec<u8>, String> {
+    fixture_package_with(false)
+}
+
+/// Incompressible bytes in the fixture's package in range chunks, in chunks of their own, which
+/// its start set leaves out (IO-17).
+const FIXTURE_FILLER: &str = "fixture/filler.bin";
+const FIXTURE_FILLER_LEN: usize = 256 * 1024;
+
+/// The fixture's package as the `web-client` cook writes one (IO-17): in 64 KiB range chunks,
+/// with filler the game never reads and the dependency index its start set comes from.
+pub fn fixture_ranged_package() -> Result<Vec<u8>, String> {
+    fixture_package_with(true)
+}
+
+fn fixture_package_with(ranged: bool) -> Result<Vec<u8>, String> {
     let width = FIXTURE_CELL * FIXTURE_COLOURS.len() as u32;
     let rgba: Vec<u8> = (0..FIXTURE_CELL)
         .flat_map(|_| (0..width).flat_map(|x| FIXTURE_COLOURS[(x / FIXTURE_CELL) as usize]))
@@ -162,18 +177,56 @@ pub fn fixture_package() -> Result<Vec<u8>, String> {
         height: FIXTURE_CELL,
         mips: vec![rgba],
     };
-    let mut writer = euc_io::PackageWriter::new(0x1016, 0);
+    let mut writer = euc_io::PackageWriter::new(if ranged { 0x1017 } else { 0x1016 }, 0);
     let error = |err: euc_io::IoError| format!("the fixture's package: {err}");
     writer.set_zstd_level(9).map_err(error)?;
+    let cells = euc_asset_db::AssetId::from_path(FIXTURE_CELLS);
     writer
         .add(euc_io::PackageAsset {
-            id: euc_asset_db::AssetId::from_path(FIXTURE_CELLS),
+            id: cells,
             type_name: euc_asset_db::types::TEXTURE.into(),
             path: Some(FIXTURE_CELLS.into()),
             locality: 0,
             levels: vec![texture.encode()],
         })
         .map_err(error)?;
+    if ranged {
+        use euc_io::ranged::{DependencyIndex, DEPENDENCY_INDEX, DEPENDENCY_INDEX_TYPE};
+        writer
+            .set_range_chunk(euc_io::package::MIN_RANGE_CHUNK)
+            .map_err(error)?;
+        let filler = euc_asset_db::AssetId::from_path(FIXTURE_FILLER);
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let bytes = (0..FIXTURE_FILLER_LEN)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 32) as u8
+            })
+            .collect();
+        writer
+            .add(euc_io::PackageAsset {
+                id: filler,
+                type_name: euc_asset_db::types::FILE.into(),
+                path: Some(FIXTURE_FILLER.into()),
+                locality: 0,
+                levels: vec![bytes],
+            })
+            .map_err(error)?;
+        let mut index = DependencyIndex::default();
+        index.assets.insert(FIXTURE_CELLS.into(), vec![cells]);
+        index.assets.insert(FIXTURE_FILLER.into(), vec![filler]);
+        writer
+            .add(euc_io::PackageAsset {
+                id: euc_asset_db::AssetId::from_path(DEPENDENCY_INDEX),
+                type_name: DEPENDENCY_INDEX_TYPE.into(),
+                path: Some(DEPENDENCY_INDEX.into()),
+                locality: 0,
+                levels: vec![index.encode()],
+            })
+            .map_err(error)?;
+    }
     writer.finish().map_err(error)
 }
 
@@ -551,6 +604,7 @@ fn answer(mut stream: TcpStream, dir: &Path) -> Result<(), String> {
     // Read the headers to the blank line, so the client sees its request taken.
     let mut header = String::new();
     let mut accepts = String::new();
+    let mut range = None;
     while reader
         .read_line(&mut header)
         .map_err(|err| err.to_string())?
@@ -561,12 +615,45 @@ fn answer(mut stream: TcpStream, dir: &Path) -> Result<(), String> {
         {
             accepts = value.trim().to_string();
         }
+        if let Some((name, value)) = header.split_once(':')
+            && name.trim().eq_ignore_ascii_case("range")
+        {
+            range = Some(value.trim().to_string());
+        }
         header.clear();
     }
     let mut parts = request.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let mut encoding = None;
+    let mut content_range = String::new();
     let (status, kind, body) = match (method, file_for(dir, target)) {
+        // A range of the file itself, never of a precompressed copy: a browser reads a package
+        // in range chunks a chunk at a time (IO-17).
+        ("GET" | "HEAD", Some(path)) if range.is_some() => match fs::read(&path) {
+            Ok(file) => match range
+                .as_deref()
+                .and_then(|r| byte_range(r, file.len() as u64))
+            {
+                Some(bytes) => {
+                    content_range = format!(
+                        "Content-Range: bytes {}-{}/{}\r\n",
+                        bytes.start,
+                        bytes.end - 1,
+                        file.len()
+                    );
+                    (
+                        "206 Partial Content",
+                        mime(&path),
+                        file[bytes.start as usize..bytes.end as usize].to_vec(),
+                    )
+                }
+                None => {
+                    content_range = format!("Content-Range: bytes */{}\r\n", file.len());
+                    ("416 Range Not Satisfiable", "text/plain", Vec::new())
+                }
+            },
+            Err(_) => ("404 Not Found", "text/plain", b"not found\n".to_vec()),
+        },
         ("GET" | "HEAD", Some(path)) => {
             let (sent, coding) = precompressed(&path, &accepts);
             encoding = coding;
@@ -587,7 +674,7 @@ fn answer(mut stream: TcpStream, dir: &Path) -> Result<(), String> {
         _ => String::new(),
     };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{encoding}Content-Length: {}\r\nVary: Accept-Encoding\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{encoding}{content_range}Content-Length: {}\r\nAccept-Ranges: bytes\r\nVary: Accept-Encoding\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream
@@ -597,6 +684,28 @@ fn answer(mut stream: TcpStream, dir: &Path) -> Result<(), String> {
         stream.write_all(&body).map_err(|err| err.to_string())?;
     }
     Ok(())
+}
+
+/// The bytes one `Range` header value (`bytes=a-b`, `bytes=a-` or `bytes=-n`) names in a file of
+/// `len` bytes, or `None` for a range the server does not satisfy (several ranges among them).
+fn byte_range(value: &str, len: u64) -> Option<std::ops::Range<u64>> {
+    let spec = value.strip_prefix("bytes=")?.trim();
+    if spec.contains(',') {
+        return None;
+    }
+    let (first, last) = spec.split_once('-')?;
+    let (start, end) = match (first.trim(), last.trim()) {
+        ("", suffix) => {
+            let n: u64 = suffix.parse().ok()?;
+            (len.checked_sub(n.min(len))?, len)
+        }
+        (first, "") => (first.parse().ok()?, len),
+        (first, last) => (
+            first.parse().ok()?,
+            last.parse::<u64>().ok()?.saturating_add(1).min(len),
+        ),
+    };
+    (start < end).then_some(start..end)
 }
 
 /// The file to send for `path` and its `Content-Encoding`: the `.br` or `.gz` a web release keeps
@@ -1235,9 +1344,11 @@ fn smoke_on(
     )?;
     check_precompressed(dir, &loaded).map_err(|err| format!("web smoke failed: {err}"))?;
     let warnings = page_warnings(&page.events);
-    // The missing-package page is the same on either backend: the WebGL2 run checks it.
+    // The missing-package page is the same on either backend: the WebGL2 run checks it, and
+    // the package read over HTTP (IO-17).
     if fixture && gpu == PageGpu::Gl {
         missing_package(&mut page, dir, port)?;
+        ranged_package(&mut page, dir, port)?;
     }
     Ok(Run {
         shot: shot.to_path_buf(),
@@ -1709,6 +1820,101 @@ fn missing_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result
         &page_errors(&page.events[seen..]),
         &package,
     )
+}
+
+/// The fixture plays its package in range chunks over HTTP (IO-17): with its start content, the
+/// page fetches the cells and what they need, not the filler, before the game starts; without
+/// (`?start-content=none`), the whole package.
+fn ranged_package(page: &mut crate::cdp::Page, dir: &Path, port: u16) -> Result<(), String> {
+    let ranged = dir.join("ranged");
+    fs::create_dir_all(&ranged).map_err(|err| format!("{}: {err}", ranged.display()))?;
+    let mut package = PACKAGE.to_string();
+    let entries = fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        if name.contains(".mpak") {
+            if name.ends_with(".mpak") {
+                package = name;
+            }
+            continue;
+        }
+        fs::copy(entry.path(), ranged.join(&name))
+            .map_err(|err| format!("{}: {err}", entry.path().display()))?;
+    }
+    let bytes = fixture_ranged_package()?;
+    let header =
+        euc_io::package::PackageHeader::read(&bytes[..euc_io::package::HEADER_SIZE as usize])
+            .map_err(|err| err.to_string())?;
+    let data = bytes.len() as u64 - header.data_off;
+    let result = fs::write(ranged.join(&package), &bytes)
+        .map_err(|err| format!("{}: {err}", ranged.display()))
+        .and_then(|()| {
+            for (query, whole) in [("", false), ("?start-content=none", true)] {
+                let what = if whole {
+                    "without start content"
+                } else {
+                    "with start content"
+                };
+                println!("== web smoke: a package over HTTP {what}");
+                let seen = page.events.len();
+                page.call(
+                    "Page.navigate",
+                    serde_json::json!({ "url": format!("http://127.0.0.1:{port}/ranged/{query}") }),
+                )?;
+                evaluate(page, &wait_script(true)).map_err(|err| {
+                    failure(
+                        &format!("a package over HTTP {what} did not start: {err}"),
+                        &page_errors(&page.events[seen..]),
+                    )
+                })?;
+                let lines = console_lines(&page.events[seen..]);
+                let fetched = start_set_bytes(&lines)?;
+                check_start_set(fetched, data, whole).map_err(|err| {
+                    failure(
+                        &format!("{what}: {err}"),
+                        &page_errors(&page.events[seen..]),
+                    )
+                })?;
+                println!("web smoke: {what}, {fetched} of {data} bytes in before the start");
+            }
+            Ok(())
+        });
+    let _ = fs::remove_dir_all(&ranged);
+    result
+}
+
+/// The bytes the page's start set held, from its `euc: content start set in, X of N bytes`.
+fn start_set_bytes(lines: &[String]) -> Result<u64, String> {
+    lines
+        .iter()
+        .find_map(|line| {
+            line.split("euc: content start set in, ")
+                .nth(1)?
+                .split(' ')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .ok_or_else(|| "web smoke failed: the page read no package over HTTP".to_string())
+}
+
+/// Without start content the whole of the `data` bytes came in before the start; with it, some
+/// but not the filler's chunks.
+fn check_start_set(fetched: u64, data: u64, whole: bool) -> Result<(), String> {
+    if whole && fetched != data {
+        return Err(format!(
+            "{fetched} of {data} bytes came in before the start, not all of them"
+        ));
+    }
+    if !whole && (fetched == 0 || fetched + FIXTURE_FILLER_LEN as u64 > data) {
+        return Err(format!(
+            "{fetched} of {data} bytes came in before the start: the filler should have stayed out"
+        ));
+    }
+    Ok(())
 }
 
 /// A promise that resolves with the loading line once it says the game could not start, and
@@ -2731,6 +2937,50 @@ mod tests {
         let page = reply("/", "gzip, br");
         assert!(!page.contains("Content-Encoding"), "{page}");
         assert!(page.ends_with("\r\n\r\npage"), "{page}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// IO-17: a browser reads a package in range chunks with range requests, of the file itself
+    /// whatever copies are beside it.
+    #[test]
+    fn the_server_answers_a_byte_range_from_the_file_itself() {
+        let dir = std::env::temp_dir().join(format!("euc-xtask-web-range-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("content.mpak"), b"0123456789").unwrap();
+        fs::write(dir.join("content.mpak.br"), b"brotli").unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let root = dir.clone();
+        std::thread::spawn(move || listen(&listener, &root, false));
+        let ranged = |range: &str| {
+            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            write!(
+                stream,
+                "GET /content.mpak HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept-Encoding: br\r\nRange: {range}\r\n\r\n"
+            )
+            .unwrap();
+            let mut reply = Vec::new();
+            stream.read_to_end(&mut reply).unwrap();
+            String::from_utf8_lossy(&reply).into_owned()
+        };
+        let part = ranged("bytes=2-5");
+        assert!(part.starts_with("HTTP/1.1 206 Partial Content"), "{part}");
+        assert!(part.contains("Content-Range: bytes 2-5/10\r\n"), "{part}");
+        assert!(!part.contains("Content-Encoding"), "{part}");
+        assert!(part.ends_with("\r\n\r\n2345"), "{part}");
+        // Past the end is clipped, as a package's last chunk is.
+        assert!(ranged("bytes=8-99").ends_with("\r\n\r\n89"));
+        assert!(ranged("bytes=7-").ends_with("\r\n\r\n789"));
+        assert!(ranged("bytes=-3").ends_with("\r\n\r\n789"));
+        let refused = ranged("bytes=10-12");
+        assert!(refused.starts_with("HTTP/1.1 416"), "{refused}");
+        assert!(
+            refused.contains("Content-Range: bytes */10\r\n"),
+            "{refused}"
+        );
+        assert!(ranged("bytes=0-1,4-5").starts_with("HTTP/1.1 416"));
+        let whole = get(port, "/content.mpak");
+        assert!(whole.contains("Accept-Ranges: bytes\r\n"), "{whole}");
         let _ = fs::remove_dir_all(&dir);
     }
 
