@@ -10186,7 +10186,10 @@
                         "type": "boolean"
                       }
                     },
-                    "type": "object"
+                    "type": [
+                      "object",
+                      "null"
+                    ]
                   },
                   "build": {
                     "type": "string"
@@ -10270,7 +10273,10 @@
                     "type": "boolean"
                   }
                 },
-                "type": "object"
+                "type": [
+                  "object",
+                  "null"
+                ]
               },
               "session_view": {},
               "views": {
@@ -10286,7 +10292,10 @@
                       "type": "array"
                     },
                     "supported": {
-                      "type": "boolean"
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
                     },
                     "view": {
                       "type": "string"
@@ -10480,7 +10489,10 @@
                     "type": "boolean"
                   }
                 },
-                "type": "object"
+                "type": [
+                  "object",
+                  "null"
+                ]
               },
               "debug_view": {
                 "type": "string"
@@ -10585,7 +10597,10 @@
                 "type": "string"
               },
               "supported": {
-                "type": "boolean"
+                "type": [
+                  "boolean",
+                  "null"
+                ]
               },
               "view": {
                 "type": "string"
@@ -11720,15 +11735,14 @@
                 "type": "string"
               },
               "settings": {
-                "properties": {
-                  "gameplay.competitive": {
-                    "type": "boolean"
-                  }
-                },
                 "type": "object"
               },
               "value": {
-                "type": "boolean"
+                "type": [
+                  "boolean",
+                  "number",
+                  "string"
+                ]
               }
             },
             "required": [

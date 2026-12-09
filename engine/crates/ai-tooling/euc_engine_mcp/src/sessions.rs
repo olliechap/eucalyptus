@@ -873,7 +873,7 @@ impl AgentSurface for SessionSurface {
                 "Changes one `Session` setting of an open session, for the rest of the session; nothing is saved. The setting must be one the engine reads (`live`), and a `restart` setting keeps the value it opened with. Returns the value the session now has.",
                 Permission::SessionManage,
             )
-            .output(serde_json::json!({"type": "object", "properties": {"key": {"type": "string"}, "session": {"type": "string"}, "settings": {"type": "object", "properties": {"gameplay.competitive": {"type": "boolean"}}}, "value": {"type": "boolean"}}, "required": ["key", "session", "settings", "value"]}))
+            .output(serde_json::json!({"type": "object", "properties": {"key": {"type": "string"}, "session": {"type": "string"}, "settings": {"type": "object"}, "value": {"type": ["boolean", "number", "string"]}}, "required": ["key", "session", "settings", "value"]}))
             .example(
                 "Competitive rules for a session",
                 serde_json::json!({"session": "s1", "key": "gameplay.competitive", "value": true}),
