@@ -69,6 +69,10 @@ async fn read(stream: &mut OpusStream, frames: usize) -> (Vec<f32>, usize) {
     (out, empty)
 }
 
+/// The floor a browser's decode must hold against libopus. Chrome 158 measured 141.6 dB; a
+/// shifted frame or a wrong pre-skip on part of the stream falls far below it.
+const FLOOR_DB: f64 = 120.0;
+
 fn snr_db(reference: &[f32], test: &[f32]) -> f64 {
     let (mut signal, mut noise) = (0.0f64, 0.0f64);
     for (r, t) in reference.iter().zip(test) {
@@ -102,7 +106,7 @@ async fn webcodecs_decodes_the_cooked_packets_as_libopus_does() {
         "WebCodecs against libopus: {frames} frames, {snr:.1} dB, worst sample {worst:e}, {empty} reads waited"
     );
     assert!(empty > 0, "WebCodecs answered at once");
-    assert!(snr >= 60.0, "{snr:.1} dB");
+    assert!(snr >= FLOOR_DB, "{snr:.1} dB");
     assert_eq!(stream.decode(&mut [0.0; 64]).unwrap(), 0);
     assert!(!stream.waiting(), "the end reads as the end");
     for target in [0usize, 1, 961, 5_000] {
@@ -110,6 +114,6 @@ async fn webcodecs_decodes_the_cooked_packets_as_libopus_does() {
         let (seeked, _) = read(&mut stream, 4_000).await;
         let snr = snr_db(&reference[target * 2..(target + 4_000) * 2], &seeked);
         console_log!("seek to {target}: {snr:.1} dB");
-        assert!(snr >= 60.0, "seek to {target}: {snr:.1} dB");
+        assert!(snr >= FLOOR_DB, "seek to {target}: {snr:.1} dB");
     }
 }
