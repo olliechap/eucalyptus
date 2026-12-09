@@ -1273,6 +1273,54 @@ with the services' CORS rules for the game's web origin.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
 
+### ONLN-27 The blocking TLS server wipes its parsed key
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | ONLN-20 | todo |
+
+**Goal.** Filed by `reviews/p4-batch957-965-security.md` (F1.1, ONLN-20's review). ONLN-20 wipes the parsed private key in
+`euc_tls`'s `load_pair` and in the services' async path, but the blocking `TlsServer`
+(`euc_tls` `stream.rs`) still parses its key without wiping it. Wipe the parsed key there once the
+signer is built, as `load_pair` does.
+
+**Tests.** The wipe hook or a buffer-identity check shows the parsed key's buffer was zeroed.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md) (join keys and TLS).
+
+### ONLN-28 The client wipes its account token on the gRPC-Web path
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | ONLN-20 | todo |
+
+**Goal.** Filed by `reviews/p4-batch957-965-security.md` (F1.2). `euc_online::grpc_web::encode_request` builds the
+`Bearer <hex>` header `String` and the request bytes holding the player's account token and
+frees them unwiped. ONLN-20 covered join keys and fleet credentials only. Write both into
+exactly-sized buffers and wipe them once sent, as the fleet's `Bearer` does.
+
+**Tests.** The header and request buffers that held the token are wiped, shown with the
+ONLN-20 wipe hook.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md).
+
+### ONLN-29 The allocation body cannot grow in a release build
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | ONLN-20 | todo |
+
+**Goal.** Filed by `reviews/p4-batch957-965-security.md` (F1.3). `AgonesFleet::allocation_body` writes the body, which holds
+the session's join key, into a buffer of `MAX_ALLOCATION_BODY_BYTES`, but its "never grows" check
+is a `debug_assert!`. In a release build a fleet or region string longer than the slack would
+regrow the buffer and free a copy of the key unwiped. Bound the fleet and region lengths so the
+body cannot pass the capacity, or refuse a body that would, in every build.
+
+**Tests.** A fleet or region name at the bound fits; one past it is refused before the key is
+written.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md).
+
 ## Module rules for implementers
 
 1. No secrets, tokens or keys in the repository.

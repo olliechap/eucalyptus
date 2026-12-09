@@ -1067,6 +1067,24 @@ the newest, or allow a bounded catch-up.
 **Done when.** A short analysis from those two runs' JSON, and a ruling. No engine change here: a
 change the ruling asks for is its own WP, with a security review.
 
+### ACHT-20 Projectiles launch from a validated origin
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PHYS-27 | todo |
+
+**Goal.** Filed by `reviews/p4-batch957-965-security.md` (F4.1, PHYS-27's anti-cheat ruling). Server hit validation for
+projectiles depends on the sweep never passing a wall, which PHYS-27 now holds. But a thin trimesh
+wall has no inside: a projectile whose spawn point (the muzzle) is already past the wall, with the
+barrel clipped through it, is caught by no sweep. Check that the server launches projectiles from
+a validated origin, the eye, with the eye-to-muzzle segment swept against statics, as melee swings
+already sweep from the eye, and pin it with a test. If it does not, make it so.
+
+**Tests.** A shooter whose muzzle is through a thin wall has its projectile stopped at the wall
+on the server.
+
+**Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md).
+
 ## Module rules for implementers
 
 1. The server validates; the client is never trusted.
