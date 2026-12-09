@@ -29,6 +29,19 @@
 //! access lists, how many of those bytes are copies no earlier load made (0 since SCRIPT-23:
 //! a library registers through the host's interners), and the process's resident growth per
 //! reload (Linux), after a warm-up.
+//!
+//! With `--pins PIN V1` (SCRIPT-31) the host loads PIN, a build that pins one of its functions
+//! as a hook held outside the world would. Unloading it and swapping it for V1 must be refused,
+//! naming the hook, with PIN still running; once the pin drops (PIN drops it when one entity is
+//! left) the unload goes through and the library is unmapped.
+//!
+//! With `--pin-early EARLY` (SCRIPT-31) the host loads EARLY, which pins a hook when its entry
+//! point makes the plugin, before `register`: the pin must be the host's, so unloading EARLY
+//! is refused, naming the hook.
+//!
+//! With `--pin-panic PINPANIC V1` (SCRIPT-31) the host loads PINPANIC, which pins a hook and
+//! then panics in `register`. The refused load must leak the library rather than unmap it,
+//! name the hook, and refuse every later load (V1) until the process restarts.
 
 use std::path::{Path, PathBuf};
 
@@ -365,6 +378,93 @@ fn leak(n: usize, v1: &Path) {
     }
 }
 
+/// The span of the library at `path`, from its plugin header, and the pins inside it. Opening
+/// it again only adds a reference to the mapped image.
+fn pins_in_image(path: &Path) -> String {
+    let lib = DynLib::open(path).expect("open again");
+    match lib.image_range(euc_script::PLUGIN_HEADER_SYMBOL) {
+        Some(range) => {
+            let here = pins_in_image as fn(&Path) -> String as usize;
+            format!(
+                "pins in image [{}] host code inside {}",
+                euc_kernel::code_pin::pins_in(range.clone()).join(","),
+                range.contains(&here)
+            )
+        }
+        None => "pins in image unknown".into(),
+    }
+}
+
+/// A plugin whose hook is pinned is refused an unload and a swap until the pin drops.
+fn pins(pin: &Path, v1: &Path) {
+    let mut host = ScriptHost::new();
+    host.set_world_setup(|| World::new(WorldDesc::default()));
+    let mut world = World::new(WorldDesc::default());
+    let r = host.load_plugin(pin, &mut world).expect("load pin");
+    println!("load {} v{}", r.name, r.version);
+    println!("{}", pins_in_image(pin));
+    for _ in 0..4 {
+        world.run_schedule();
+    }
+    match host.unload_plugin(&mut world) {
+        Ok(()) => println!("unload accepted"),
+        Err(err) => println!("unload refused: {err}"),
+    }
+    println!("running {}", host.plugin().is_some());
+    match host.swap_plugin(v1, &mut world) {
+        Ok(r) => println!("swap accepted v{}", r.version),
+        Err(err) => println!("swap refused: {err}"),
+    }
+    world.run_schedule();
+    println!("scores {}", scores(&world));
+    // Let the holder go: the build drops its pin when one entity is left.
+    let entities: Vec<_> = world.entities().collect();
+    for e in &entities[1..] {
+        world.despawn(*e).expect("despawn");
+    }
+    world.run_schedule();
+    match host.unload_plugin(&mut world) {
+        Ok(()) => println!("unload accepted"),
+        Err(err) => println!("unload refused: {err}"),
+    }
+    println!("pin mapped {}", mapped(pin));
+    println!("poisoned {}", host.plugin_poisoned().is_some());
+}
+
+/// A plugin that pinned a hook in its entry point, before the host's `register`.
+fn pin_early(early: &Path) {
+    let mut host = ScriptHost::new();
+    host.set_world_setup(|| World::new(WorldDesc::default()));
+    let mut world = World::new(WorldDesc::default());
+    let r = host.load_plugin(early, &mut world).expect("load pin-early");
+    println!("load {} v{}", r.name, r.version);
+    println!("{}", pins_in_image(early));
+    world.run_schedule();
+    match host.unload_plugin(&mut world) {
+        Ok(()) => println!("unload accepted"),
+        Err(err) => println!("unload refused: {err}"),
+    }
+    println!("running {}", host.plugin().is_some());
+}
+
+/// A refused load whose `register` pinned a hook before it panicked.
+fn pin_panic(pin_panic: &Path, v1: &Path) {
+    let mut host = ScriptHost::new();
+    host.set_world_setup(|| World::new(WorldDesc::default()));
+    let mut world = World::new(WorldDesc::default());
+    match host.load_plugin(pin_panic, &mut world) {
+        Ok(r) => println!("pin-panic accepted v{}", r.version),
+        Err(err) => println!("pin-panic refused: {err}"),
+    }
+    println!("pin-panic mapped {}", mapped(pin_panic));
+    println!("poisoned {}", host.plugin_poisoned().unwrap_or("no"));
+    match host.load_plugin(v1, &mut world) {
+        Ok(r) => println!("v1 accepted v{}", r.version),
+        Err(err) => println!("v1 refused: {err}"),
+    }
+    println!("v1 mapped {}", mapped(v1));
+}
+
 fn main() {
     let paths: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     if let [flag, late, v1] = paths.as_slice()
@@ -376,6 +476,21 @@ fn main() {
         && flag.as_os_str() == "--setup-panics"
     {
         return setup_panics(late, v1);
+    }
+    if let [flag, pin, v1] = paths.as_slice()
+        && flag.as_os_str() == "--pins"
+    {
+        return pins(pin, v1);
+    }
+    if let [flag, early] = paths.as_slice()
+        && flag.as_os_str() == "--pin-early"
+    {
+        return pin_early(early);
+    }
+    if let [flag, pin, v1] = paths.as_slice()
+        && flag.as_os_str() == "--pin-panic"
+    {
+        return pin_panic(pin, v1);
     }
     if let [flag, v1] = paths.as_slice()
         && flag.as_os_str() == "--names"
@@ -400,7 +515,9 @@ fn main() {
         eprintln!(
             "usage: plugin_host V1 V2 BAD | plugin_host --first-load LATE V1 \
              | plugin_host --setup-panics LATE V1 | plugin_host --names V1 \
-             | plugin_host --type-info V1 | plugin_host --leak N V1"
+             | plugin_host --type-info V1 | plugin_host --leak N V1 \
+             | plugin_host --pins PIN V1 | plugin_host --pin-early EARLY \
+             | plugin_host --pin-panic PINPANIC V1"
         );
         std::process::exit(2);
     };
