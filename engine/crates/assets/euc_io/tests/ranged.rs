@@ -124,6 +124,16 @@ fn reads_complete_on_a_later_frame_once_their_chunks_are_in() {
     let stats = io.stats();
     assert_eq!(stats.parked, 2);
     assert!(stats.fetch_bytes_in_flight > 0);
+    // The IO overlay shows the bytes in flight.
+    let page = euc_io::IoOverlay::from_io(&io);
+    assert_eq!(page.fetch_bytes_in_flight, stats.fetch_bytes_in_flight);
+    assert!(
+        page.lines()
+            .iter()
+            .any(|l| l.starts_with("fetching ") && l.ends_with("2 reads waiting")),
+        "{:?}",
+        page.lines()
+    );
     // Only the chunks the reads need were asked for, each once however often a read retries.
     assert_eq!(io.pump(), 2);
     let asked = later.asked.lock().unwrap().clone();

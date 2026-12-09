@@ -786,7 +786,14 @@ impl Cooker {
 
     /// How `target`'s release package is written (APIPE-38): the zstd level, and range chunks of
     /// `cook.web_range_chunk_kb` when the target asks for them.
-    fn release_layout(&self, target: &CookTarget) -> ReleaseLayout {
+    /// Such a package also carries the dependency index a browser uses to fetch a start set
+    /// (IO-17).
+    fn release_layout(
+        &self,
+        target: &CookTarget,
+        db: &AssetDb,
+        report: &CookReport,
+    ) -> ReleaseLayout {
         ReleaseLayout {
             zstd_level: self.zstd_level,
             range_chunk: if target.range_chunks {
@@ -794,6 +801,7 @@ impl Cooker {
             } else {
                 0
             },
+            dependencies: target.range_chunks.then(|| dependency_index(db, report)),
         }
     }
 
@@ -1051,7 +1059,7 @@ impl Cooker {
                 &report,
                 target,
                 &dir,
-                self.release_layout(target),
+                self.release_layout(target, db, &report),
                 &self.jobs,
             )?;
             report.package = Some(package);
@@ -2650,11 +2658,49 @@ pub(crate) fn build_id_fields(zstd_level: u8, colliders: bool) -> Vec<Vec<u8>> {
 }
 
 /// How a release package is written: its zstd level and, for a target with range chunks, the
-/// chunk size in bytes (0 for none).
-#[derive(Clone, Copy, Debug)]
+/// chunk size in bytes (0 for none) and the dependency index it carries (IO-17).
+#[derive(Clone, Debug)]
 struct ReleaseLayout {
     zstd_level: u8,
     range_chunk: u32,
+    dependencies: Option<Vec<u8>>,
+}
+
+/// The dependency index of a package read over HTTP (IO-17): for each content path, every
+/// asset its source's hard dependency closure cooked to, its own sub-assets included, so a
+/// browser fetches an asset with everything it needs.
+fn dependency_index(db: &AssetDb, report: &CookReport) -> Vec<u8> {
+    let by_source: BTreeMap<AssetId, Vec<AssetId>> = report
+        .sources
+        .iter()
+        .map(|source| {
+            (
+                source.id,
+                source
+                    .artifacts
+                    .iter()
+                    .map(|artifact| artifact.id)
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut index = crate::content::DependencyIndex::default();
+    for source in &report.sources {
+        if source.artifacts.is_empty() {
+            continue;
+        }
+        let mut ids: BTreeSet<AssetId> = BTreeSet::new();
+        for dep in db
+            .graph()
+            .closure(&[source.id], euc_asset_db::EdgeMask::HARD, u32::MAX)
+        {
+            ids.extend(by_source.get(&dep).into_iter().flatten().copied());
+        }
+        index
+            .assets
+            .insert(source.path.clone(), ids.into_iter().collect());
+    }
+    index.encode()
 }
 
 fn write_release(
@@ -2667,6 +2713,7 @@ fn write_release(
     let ReleaseLayout {
         zstd_level,
         range_chunk,
+        dependencies,
     } = layout;
     std::fs::create_dir_all(dir)
         .map_err(|e| AssetError::Cook(format!("{}: {e}", dir.display())))?;
@@ -2729,6 +2776,19 @@ fn write_release(
                 size: artifact.bytes.len() as u64,
             });
         }
+    }
+    if let Some(index) = dependencies {
+        // Signed with the rest through its block hashes, and in the build id through its
+        // assets' hashes above.
+        writer
+            .add(PackageAsset {
+                id: AssetId::from_path(crate::content::DEPENDENCY_INDEX),
+                type_name: crate::content::DEPENDENCY_INDEX_TYPE.into(),
+                path: Some(crate::content::DEPENDENCY_INDEX.into()),
+                locality: 0,
+                levels: vec![index],
+            })
+            .map_err(|e| AssetError::Cook(e.to_string()))?;
     }
     let package = dir.join(PACKAGE_FILE);
     let summary = writer

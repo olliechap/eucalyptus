@@ -44,8 +44,8 @@ const PANEL_STYLE: [(&str, &str); 8] = [
 ];
 /// The streaming page's gauges: what each category holds, how many categories are over budget,
 /// the queue, the prefetch share and the deadline misses, from the IO service's stats and
-/// residency, as `IoOverlay` reads them.
-pub const IO_METRICS: [MetricDesc; 12] = [
+/// residency, as `IoOverlay` reads them, and the bytes a browser build is fetching (IO-17).
+pub const IO_METRICS: [MetricDesc; 14] = [
     MetricDesc::gauge("euc.io.textures_bytes", "bytes", "Textures resident"),
     MetricDesc::gauge("euc.io.geometry_bytes", "bytes", "Geometry resident"),
     MetricDesc::gauge("euc.io.audio_bytes", "bytes", "Audio resident"),
@@ -69,6 +69,16 @@ pub const IO_METRICS: [MetricDesc; 12] = [
         "euc.io.deadline_misses",
         "requests",
         "Deadline misses, every priority",
+    ),
+    MetricDesc::gauge(
+        "euc.io.fetch_in_flight",
+        "bytes",
+        "Bytes being fetched over HTTP",
+    ),
+    MetricDesc::gauge(
+        "euc.io.parked",
+        "requests",
+        "Reads waiting for fetched bytes",
     ),
 ];
 
@@ -96,6 +106,8 @@ pub(crate) fn publish_io(metrics: &Metrics, io: &Io) {
     metrics.set_gauge(IO_METRICS[9].name, count(stats.in_flight as u64));
     metrics.set_gauge(IO_METRICS[10].name, i64::from(stats.prefetch_share_pct));
     metrics.set_gauge(IO_METRICS[11].name, count(misses));
+    metrics.set_gauge(IO_METRICS[12].name, count(stats.fetch_bytes_in_flight));
+    metrics.set_gauge(IO_METRICS[13].name, count(stats.parked as u64));
 }
 
 const SPARK_COLOR: Color = Color::rgba(0.35, 0.85, 0.45, 0.85);
