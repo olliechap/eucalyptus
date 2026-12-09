@@ -1135,7 +1135,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | WTHR-13 | todo |
+| P4 | XS | WTHR-13 | review |
 
 **Goal.** Filed by the WTHR-13 done ruling (`reviews/done-sweep/batch44-ruling-b.md`, Addendum).
 Wind bench figures that a shared VM cannot move, and samples long enough to average over a steal
@@ -1159,6 +1159,36 @@ stable to within 1 % across two runs.
 0.1875 ms).
 
 **Spec.** [time-weather.md](../../modules/world/time-weather.md) (Performance budgets).
+
+**Built (review).** Only `euc_weather/tests/bench.rs` changed.
+- `wind_samples` times `SAMPLE_BATCHES` (32) batches of 1,024 queries a sample after one warm-up
+  and returns milliseconds a batch. `bench_wind_one` still records nanoseconds a query and
+  `bench_wind_batch` milliseconds a batch. The old extra `euc_weather::wind_one_x1024` record
+  is gone (no baseline named it).
+- Each timed batch is one `bench::counted` unit, opened with `count_from_here` after the warm-up
+  and recorded with `record_counted(…, "batch")`. A unit is a batch, not a query, so that the
+  counting marker's call sits outside the 90 ns query. The report's figure divided by 1,024 is
+  one query's.
+- Each bench prints `bench::host_header()` before the run and a `StealMeter` report after it.
+- `the_bench_fixtures_do_their_work` is unchanged and passes.
+- Instructions (`cargo run -p xtask -- instr --repeat 2 --bench euc_weather:bench:bench_wind_one
+  --bench euc_weather:bench:bench_wind_batch`, valgrind 3.22.0): `bench_wind_one` 1,203,798 a
+  batch (about 1,176 a query), `bench_wind_batch` 1,205,856 a batch (about 1,178 a query), 480
+  batches each. The spread over 2 runs is 0.000 %.
+- Medians, three release runs each on the 4-core cloud container (Xeon @ 2.30 GHz, family 6
+  model 173 stepping 1):
+
+  | Bench | Before (1,024 queries a sample) | After (32 batches a sample) |
+  |---|---|---|
+  | `bench_wind_batch` | 0.0929, 0.0935, 0.0927 ms | 0.0943, 0.0940, 0.0936 ms |
+  | `bench_wind_one` | 89.8, 90.2, 90.4 ns | 91.6, 91.6, 91.9 ns |
+
+  `bench_wind_batch`'s three-run spread is 0.0936 to 0.0943 ms after, against WTHR-13's
+  0.1188 to 0.1875 ms. Steal over the after runs was 0.0 % to 4.8 %. This container was quieter
+  and faster than WTHR-13's; both medians now sit under the 0.12 ms hard limit and over the
+  0.05 ms and 80 ns targets.
+- Logs: `ci-logs/wthr14/` (`before-*.log`, `after-*.log` with the host headers and steal,
+  `instr.log`).
 
 ## Module rules for implementers
 

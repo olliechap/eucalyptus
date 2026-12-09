@@ -54,15 +54,21 @@ impl AgentSurface for Probe {
             ToolDesc::new("probe_read", "Read", "Reads.", Permission::CatalogueRead),
             ToolDesc::new("probe_write", "Write", "Writes.", Permission::TaskWrite),
             ToolDesc::new("probe_shot", "Shot", "A 1 MB image.", Permission::Capture),
+            ToolDesc::new(
+                "probe_capture",
+                "Capture",
+                "Writes 1 MB to disk.",
+                Permission::DiagWrite,
+            ),
         ]
     }
 
     fn call(&mut self, tool: &str, _: Args<'_>, _: &CallContext) -> Result<ToolOutput, ToolError> {
         let out = ToolOutput::new(json!({ "tool": tool }));
-        Ok(if tool == "probe_shot" {
-            out.with_image(Image::png(vec![0; 1 << 20]))
-        } else {
-            out
+        Ok(match tool {
+            "probe_shot" => out.with_image(Image::png(vec![0; 1 << 20])),
+            "probe_capture" => out.with_written_bytes(1 << 20),
+            _ => out,
         })
     }
 }
@@ -246,6 +252,38 @@ fn quota_exceeded_is_tool_error() {
         "a refused call does not count against the minute"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+static DIAG_NOW: AtomicU64 = AtomicU64::new(2_000_000);
+
+/// DIAG-14: what a diagnostics capture writes counts toward the token's capture quota with the
+/// images, and a capture past it is refused; a read-only server refuses the write outright.
+#[test]
+fn a_capture_s_bytes_count_toward_the_capture_quota() {
+    let key = Key::new();
+    let (mut registry, _, dir) = registry("diag", &key, || DIAG_NOW.load(Ordering::SeqCst));
+    let quotas = Quotas {
+        calls_per_min: 100,
+        capture_mb: 2,
+        session_cpu_s: 60,
+    };
+    registry
+        .present_token(&issue(&claims(Grants::all(), quotas), &key))
+        .unwrap();
+    call(&mut registry, "probe_shot").unwrap();
+    call(&mut registry, "probe_capture").unwrap();
+    for tool in ["probe_capture", "probe_shot"] {
+        let error = call(&mut registry, tool).unwrap_err();
+        assert!(
+            matches!(&error, ToolError::QuotaExceeded { quota, retry_after_s: None } if quota.starts_with("mcp.quota_capture_mb")),
+            "{tool}: {error:?}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+
+    assert!(!Grants::read_only().allows(Permission::DiagWrite));
+    assert!(Permission::DiagWrite.changes_project() && !Permission::DiagWrite.is_read());
+    assert_eq!(Permission::parse("diag.write"), Some(Permission::DiagWrite));
 }
 
 static REPRESENT_NOW: AtomicU64 = AtomicU64::new(2_000_000);

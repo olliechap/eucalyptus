@@ -208,3 +208,55 @@ fn a_baked_file_loads_and_edits() {
     let [x, y, _, _] = baked.atlas.rects[0];
     assert_eq!(atlas.texels([x + 3, y + 3, 1, 1]), [1, 2, 3, 255]);
 }
+
+/// APIPE-49: a package cooked from a project with a bake file carries the baked file's bytes
+/// unchanged, under its own type, and `euc_voxel` loads it from the package as from the folder.
+#[test]
+fn a_package_carries_the_baked_file() {
+    use euc_asset_pipeline::{Content, ContentSource};
+    use euc_asset_pipeline::{CookMode, CookTarget, PACKAGE_FILE};
+
+    let project = Project::new("package");
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let out = project.0.join("out");
+    let report = cooker
+        .cook(
+            &mut db,
+            &CookTarget::pc_client(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .expect("cooks");
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let baked = project.read(BAKED).expect("the cook baked it");
+    let record = db.get(db.by_path(BAKED).expect("a record")).expect("there");
+    assert_eq!(record.type_id, BAKED_TYPE);
+    assert_eq!(record.type_id, euc_asset_db::types::VOXEL_BAKED);
+
+    let package = Content::open(ContentSource::Package(
+        out.join("pc-client").join(PACKAGE_FILE),
+    ))
+    .expect("opens");
+    assert!(package.is_cooked());
+    assert!(package.exists(BAKED));
+    assert_eq!(
+        package.read(BAKED).expect("packed"),
+        baked,
+        "bytes unchanged"
+    );
+
+    let folder = Content::open(ContentSource::Folder(project.content())).expect("opens");
+    let from_package = BakedVoxels::load(&package, BAKED).expect("loads from the package");
+    let from_folder = BakedVoxels::load(&folder, BAKED).expect("loads from the folder");
+    assert_eq!(from_package, from_folder);
+    assert_eq!(from_package, BakedVoxels::decode(&baked).expect("decodes"));
+    assert!(from_package.chunks().expect("chunks").chunks().count() > 0);
+
+    // A path the package does not hold is a content error naming it.
+    let err = BakedVoxels::load(&package, "maps/missing.voxbaked").unwrap_err();
+    assert!(
+        matches!(&err, euc_voxel::VoxelError::Content(why) if why.contains("maps/missing.voxbaked")),
+        "{err}"
+    );
+}

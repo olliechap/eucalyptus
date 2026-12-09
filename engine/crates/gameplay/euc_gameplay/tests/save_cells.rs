@@ -627,3 +627,40 @@ fn a_save_written_before_refl14_loads_the_same() {
     assert!(back.entity(guid(a, 2)).is_none());
     assert_eq!(back.prop(guid(a, 0)), authored(0));
 }
+
+/// The type version a cell's delta bytes were written at: the two bytes after the delta's type
+/// path in its header (header formats 1 and 2 alike).
+fn delta_version(bytes: &[u8]) -> u16 {
+    let path = euc_world::CELL_DELTA_TYPE_PATH.as_bytes();
+    let at = bytes
+        .windows(path.len())
+        .position(|window| window == path)
+        .unwrap()
+        + path.len();
+    u16::from_le_bytes([bytes[at], bytes[at + 1]])
+}
+
+/// WPART-36 (reviews/p4-batch957-965-architect.md, C2): the REFL-14 golden's deltas are at
+/// `CellDelta` version 1, from before WPART-36. The save loads through `load_partition_cells`
+/// (the migration adds an empty `removed_components`), and the next save writes version 2 with
+/// the same deltas.
+#[test]
+fn a_version_1_save_loads_and_the_next_save_writes_version_2() {
+    let golden = unhex(include_str!("goldens/save_cells_pre_refl14.hex"));
+    let old = SaveCodec::default().decode(&golden).unwrap();
+    assert!(!old.cells.is_empty());
+    for cell in &old.cells {
+        assert_eq!(delta_version(&cell.data), 1, "written before WPART-36");
+    }
+    let back = Game::load(&golden);
+    back.save().unwrap();
+    let now = back.saved();
+    assert_eq!(now.cells.len(), old.cells.len());
+    for (was, is) in old.cells.iter().zip(&now.cells) {
+        assert_eq!(was.cell, is.cell);
+        assert_eq!(delta_version(&is.data), euc_world::CELL_DELTA_VERSION);
+        let was = euc_world::CellDelta::decode(&was.data).unwrap();
+        assert!(was.removed_components.is_empty());
+        assert_eq!(was, euc_world::CellDelta::decode(&is.data).unwrap());
+    }
+}

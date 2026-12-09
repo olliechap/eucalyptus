@@ -366,3 +366,32 @@ fn from_axis_angle_strict_bits_are_pinned() {
         "strict from_axis_angle hash {hash:#018x}"
     );
 }
+
+/// `slerp_strict` is `slerp` in strict mode bit for bit, whatever mode the process is in
+/// (APIPE-48).
+#[test]
+fn slerp_strict_is_slerp_in_strict_mode() {
+    let ts: Vec<f32> = (0..=16).map(|i| i as f32 / 16.0).collect();
+    // The inputs are made once: `pairs` builds them with `det::sin`, which follows the mode.
+    let inputs: Vec<(Quat, Quat)> = [(5, 0.5), (6, 2.0), (7, std::f32::consts::PI)]
+        .into_iter()
+        .flat_map(|(seed, max_turn)| pairs(seed, 128, max_turn))
+        .collect();
+    let mut runs: Vec<Vec<[u32; 4]>> = Vec::new();
+    with_both_modes(|strict| {
+        let mut bits = Vec::new();
+        for &(a, b) in &inputs {
+            for &t in &ts {
+                let got = arr(a.slerp_strict(b, t)).map(f32::to_bits);
+                if strict {
+                    assert_eq!(got, arr(a.slerp(b, t)).map(f32::to_bits), "{a:?} {b:?} {t}");
+                }
+                bits.push(got);
+            }
+        }
+        runs.push(bits);
+    });
+    // The same bits in both modes.
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0], runs[1]);
+}

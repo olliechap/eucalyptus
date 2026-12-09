@@ -2160,8 +2160,8 @@
             ],
             "type": "object"
           },
-          "permission": "capture",
-          "summary": "Starts a diagnostics capture of this process labelled label (cut to a-z, 0-9, - and _) and returns its capture_id. One capture runs at a time; stop it with diag_capture_stop.",
+          "permission": "diag.write",
+          "summary": "Starts a diagnostics capture of this process labelled label (cut to a-z, 0-9, - and _) and returns its capture_id. One capture runs at a time; stop it with diag_capture_stop. Refused once the token's capture quota (mcp.quota_capture_mb) is spent.",
           "title": "Start a capture",
           "version": 1
         },
@@ -2189,8 +2189,8 @@
             "type": "object"
           },
           "name": "diag_capture_stop",
-          "permission": "capture",
-          "summary": "Stops the capture capture_id and writes its folder: trace.json, metrics.csv, log.txt, breaches.json and the capture.json manifest. Returns the folder and each file's path and bytes. The oldest captures past diag.capture_keep are removed.",
+          "permission": "diag.write",
+          "summary": "Stops the capture capture_id and writes its folder: trace.json, metrics.csv, log.txt, breaches.json and the capture.json manifest. Returns the folder and each file's path and bytes, which count toward the token's capture quota. The oldest captures past the project's diag.capture_keep are removed.",
           "title": "Stop a capture",
           "version": 1
         },

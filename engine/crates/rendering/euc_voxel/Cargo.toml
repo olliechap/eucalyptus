@@ -22,6 +22,9 @@ euc_materials = { workspace = true }
 euc_reflect = { workspace = true }
 # Animated tiles write their atlas rectangles into the texture.
 euc_rhi = { workspace = true }
+# A baked field loads from the game's content, folder or cooked package (APIPE-49). No
+# features: `euc_materials` already links the pipeline.
+euc_asset_pipeline = { workspace = true }
 
 [dev-dependencies]
 # VOX-05: a chunk's edits ride world partition's cell deltas; the test runs real activation.

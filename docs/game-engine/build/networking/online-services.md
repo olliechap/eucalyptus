@@ -1130,7 +1130,7 @@ released and retried, and the session gets a fresh server.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ONLN-05 | todo |
+| P4 | S | ONLN-05 | review |
 
 Filed from reviews/onln05-pr432-review.md (key handling, Follow-ups). Before any fleet beyond the
 local cluster. A key-handling change: it stops and asks under R1.7 before anything beyond what
@@ -1148,6 +1148,28 @@ allows and the qa-lead's sign-off. No change to the key derivation, the join tok
 sidecar paths leave no key copy in the buffers they return to their pools.
 
 **Done when.** `cargo test -p euc_online -p euc_online_svc`; `cargo run -p xtask -- ci`.
+
+**Built.** One commit in the group A PR. `zeroize` 1.9 (Apache-2.0 OR MIT, already in the lock
+through rustls-pki-types) is a workspace dependency used directly by `euc_online`,
+`euc_online_svc` and `euc_tls` (its `tokio` feature), like `blake3`: its types cross no public API.
+**Needs the qa-lead's sign-off**, and README §7.2's list of direct-use crates names only `blake3`
+today. Wiped: both keys on drop, the derivation material, a key file's read buffer; the annotation
+hex (one 64-byte allocation) and the allocation body's JSON value, the body written into a 4 KiB
+buffer that never grows; every request (`http1::request_with_body`, one buffer of exactly its
+length, holding the bearer header and the body); every reply (`ResponseReader::wiping`, a reply
+buffer of `MAX_REPLY_BYTES` that never moves, each body piece, the read buffer) and the parsed
+JSON's strings, on the services' API call and the agent's sidecar call; the bearer token's file
+buffer (sized so it never moves) and `Authorization` value; the TLS key file's buffer and the
+DER `euc_tls`'s `replace` parses (signed through ring's `any_supported_type` from a borrow, so the
+DER stays ours to wipe). There are no buffer pools on these paths: "returned to their pools" is
+read as freed to the allocator, so each buffer is sized not to move and wiped before it is freed.
+Tests: `a_drop_wipes_a_key_s_bytes` (a test-only hook sees each key's bytes after its drop),
+`the_sidecar_path_wipes_every_buffer_that_held_the_key` (a fake sidecar on loopback; the hook
+watches for the key's hex at every wipe), `the_api_call_s_buffers_never_move`,
+`the_allocation_body_is_one_buffer_that_never_grew`,
+`a_request_is_one_exact_buffer_and_a_wiping_reader_reads_the_same`. Not reached: copies inside
+rustls, tokio and ring, and `[u8; 32]` values copied on the stack. Outside scope, noted:
+`euc_tls`'s blocking `TlsServer` parses its key the old way.
 
 ### ONLN-21 First production sign-in platform
 
