@@ -5,6 +5,7 @@ mod build;
 mod cache;
 mod cargo_fuzz;
 mod cdp;
+mod code_pins;
 mod content;
 mod cross_build;
 mod debug_test;
@@ -46,6 +47,7 @@ fn main() {
         Some("check-lockfile") => check_lockfile(),
         Some("check-server") => check_server(),
         Some("check-det-math") => check_det_math(),
+        Some("check-code-pins") => check_code_pins(args.next().as_deref()),
         Some("check-test-hooks") => check_test_hooks(),
         Some("check-ship-features") => check_ship_features(args.collect()),
         Some("check-graphs") => check_graphs(args.collect()),
@@ -97,6 +99,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- check-lockfile");
             eprintln!("       cargo run -p xtask -- check-server");
             eprintln!("       cargo run -p xtask -- check-det-math");
+            eprintln!("       cargo run -p xtask -- check-code-pins [--list]");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!(
                 "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>] [--allow-missing <tool>] [--shared-target]"
@@ -379,6 +382,27 @@ fn test_no_default(args: Vec<String>) {
 /// features, `server::LEAN`) links what it must not (KERN-16), or when a browser build
 /// (`server::WEB_BUILDS`) links TLS or an async runtime on wasm32 (BUILD-31).
 /// Shared and server crates call `euc_math::det`, not the platform's transcendentals (VER-41).
+/// Every place a plugin's code or data can be held outside the world is classified in
+/// `ci/code-pins/allow.ron` (SCRIPT-32); `--list` prints the unclassified ones as rows.
+fn check_code_pins(flag: Option<&str>) {
+    let root = workspace_root();
+    let result = if flag == Some("--list") {
+        code_pins::list_unclassified(&root)
+    } else {
+        code_pins::check_code_pins(&root)
+    };
+    match result {
+        Ok(summary) => print!(
+            "{summary}{}",
+            if flag == Some("--list") { "" } else { "\n" }
+        ),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn check_det_math() {
     match det_math::check_det_math(&workspace_root()) {
         Ok(summary) => println!("{summary}"),
@@ -467,8 +491,8 @@ fn check_determinism() {
     }
 }
 
-/// The networked scene's comparison across two builds (VER-14): the nightly half of the
-/// determinism step.
+/// The networked scene's and the hooked replay's comparison across two builds (VER-14,
+/// REPL-45): the nightly half of the determinism step.
 fn check_determinism_net() {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let root = workspace_root();
@@ -478,7 +502,14 @@ fn check_determinism_net() {
             cargo: &cargo,
             root: &root,
         };
-        cross_build::check(&mut runner, &target, &[cross_build::NET], false, ticks)
+        cross_build::check(
+            &mut runner,
+            &target,
+            &[cross_build::NET, cross_build::REPLAY],
+            &[],
+            false,
+            ticks,
+        )
     });
     match result {
         Ok(verdict) => println!("{verdict}"),
@@ -616,14 +647,16 @@ fn miri(args: Vec<String>) {
         "euc_kernel",
         "--lib",
         "--",
-        // Every test in `scope.rs`, and the one in `lib.rs` that runs scopes in every mode.
+        // Every test in `scope.rs`, and the one in `lib.rs` that runs scopes in every mode,
+        // and the code pin registry's (SCRIPT-31).
         "scope::",
         "scopes_work_in_every_mode",
+        "code_pin::",
     ])
     .status()
     .is_ok_and(|status| status.success());
     if !ok {
-        eprintln!("ci: euc_kernel's scoped jobs failed under Miri");
+        eprintln!("ci: euc_kernel's scoped jobs or code pins failed under Miri");
         std::process::exit(1);
     }
     // `chunk.rs` is the only `unsafe` under the ECS (ECS-29).

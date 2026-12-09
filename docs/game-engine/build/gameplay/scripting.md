@@ -2670,7 +2670,7 @@ modified copy of the engine.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-41 | todo |
+| P4m | M | REPL-41 | review |
 
 **Scope.** Filed by the review of REPL-41's draft (`reviews/p4m-repl41-draft-review.md` F2).
 A replay keyframe source or sink (`ReplicationServer::add_keyframe_source`,
@@ -2685,6 +2685,200 @@ an unload until the server is dropped, and unloads after.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins);
 [replication.md](../../modules/networking/replication.md) (keyframe hooks).
+
+**Plan and ruling.** `plans/p4m/script31-plan.md`, approved with conditions R1 to R8 in
+`reviews/p4m-script31-plan-ruling.md`, which set the size to M.
+
+**Built (review).**
+- *Code pins (`euc_kernel::code_pin`).* `CodePin::new(name, addr)` records a code address a
+  holder outside the `World` keeps, and dropping the pin removes it; `CodePin::of_type::<T>(name)`
+  pins the address of an empty function instantiated for `T` in the calling crate (R6).
+  `pins_in(range)` and `any()` list live pins by name, and `unmap_if_clear(range, unmap)` holds
+  the registry's lock across the check and the unmap, so no pin enters the range between them
+  (R3); `None` for the range refuses while any pin lives (R2). No unsafe code; its tests run
+  under Miri (`xtask miri`'s `code_pin::` filter).
+- *One registry for host and library.* A plugin library links its own copy of `euc_kernel`,
+  with its own statics, so a pin its code made would land in a registry the host never reads.
+  `export_plugin!` therefore also exports `euc_plugin_link_code_pins`
+  (`PLUGIN_LINK_SYMBOL`, `fn(&'static code_pin::Registry)`), which calls `code_pin::link` on the
+  library's copy, and `DynLib::create_plugin` calls it with the host's registry
+  (`code_pin::host_registry`) after the header and type checks and before `create`, so no
+  plugin code runs unlinked; a library without it is refused. That is a new requirement on a
+  library, so `PLUGIN_ABI` is 3. Each `CodePin` keeps the registry it was added to and is
+  removed from that one, so a pin made in a library's own registry can never remove a host pin
+  with the same id (each registry counts ids from 1). Found while writing the fixture test (the
+  plan assumed one registry); the first version linked through a provided `GamePlugin` method
+  after `create`, which the early review (`reviews/p4m-script31-review.md` F1, F2) showed left
+  pins made in `create` unseen and could be overridden by safe code.
+- *Replication.* `add_keyframe_source` and `add_keyframe_sink` (and `ReplayPlayer`'s, through
+  the client) keep one pin per hook, named "`` `name` keyframe source ``" or "sink", which drops
+  with the server or client.
+- *The image's span (R1).* `euc_platform::DynLib::image_range(symbol)` and
+  `PluginInstance::image_range`: on Linux, the `dl_iterate_phdr` record one of whose `PT_LOAD`
+  segments holds the symbol's address, from its lowest to its highest `PT_LOAD` (crash.rs's
+  visitor now also records every `PT_LOAD`; no second walker); on Windows, `GetModuleHandleExW`
+  from the address and `K32GetModuleInformation` (`Win32_System_ProcessStatus` feature);
+  `None` on macOS and under Miri. Checked with `cargo clippy --target x86_64-pc-windows-msvc`
+  and `aarch64-apple-darwin` (`--no-default-features`), not run there: the Windows span is
+  untested, as nothing runs the gate on Windows.
+- *The host (R4, R5).* `PluginInstance::into_library` drops the plugin value and returns a
+  `PluginLibrary`, which, like the instance, leaks on a plain drop and unmaps only in its
+  `unsafe fn unload`; so the value's own pins drop outside the registry's lock. The unmap
+  itself runs under the lock, so a library destructor that made or dropped a pin would
+  deadlock; library destructors make none, and `unmap_if_clear`'s docs say so. A library plugin
+  keeps its span from load. `unload_plugin` and every swap refuse first, before the snapshot,
+  naming the pins, with the plugin running and the world untouched ("cannot be unloaded or
+  swapped out while `` `x` keyframe source `` is held outside the world; drop the replication
+  server or client that holds it first"). `LoadedPlugin::unload`, which all five unmapping paths
+  go through, checks again with `unmap_if_clear`; on a pin it leaks the library, returns a
+  `ScriptError::Load` naming the hooks, and sets the host's `plugin_poisoned`, after which
+  `add_plugin`, `load_plugin`, `swap_plugin` and `load_game` refuse until a restart
+  (`ScriptHost::plugin_poisoned` says why; a refused load's error, which the engine MCP's
+  `session_open` returns, carries the same text).
+- *Contract (R6).* `GamePlugin`'s docs say code may be registered outside the World only
+  through APIs that pin it. The other registries that keep code outside the world are
+  SCRIPT-32a and SCRIPT-32b.
+
+Tests: `code_pin`'s six (listing and dropping, unmap only when clear, an unknown range refused
+while any pin lives, a linked host registry, a pin's drop removing it only from its own registry
+when another has a pin with its id, `of_type`); `library_with_wrong_fingerprint_is_refused_and_nothing_changes`
+gains a library with a good header and type name and no link, refused before its entry point; `image_range_holds_the_library_and_not_the_host`
+(libm's span holds `cos` and `sin`, not the test binary's code or libc's `malloc`);
+`each_keyframe_hook_pins_its_code_until_its_holder_drops` in replication's `keyframe_hooks.rs`;
+and two fixture builds in `tests/plugin_reload.rs`: `pin` (pins a function as a held hook,
+dropping it when one entity is left) gives
+`a_plugin_whose_hook_is_pinned_is_refused_an_unload_and_a_swap_until_the_pin_drops` (the
+library's span holds the pin and not the host's code; unload and a swap to `1` refused naming
+the hook, the plugin still playing; unload accepted and the library unmapped once the pin
+drops), and `pin-panic` (pins a hook it never lets go, then panics in `register`) gives
+`a_register_that_pins_and_panics_leaks_its_library_and_stops_later_loads` (the refused first
+load leaks the library, names the hook and poisons the host, and `1` is then refused unmapped),
+and `pin-early` (pins a hook in its entry point, before `register`) gives
+`a_pin_made_before_register_is_the_host_s_and_refuses_the_unload`.
+The fixture pins through `euc_kernel` only, so `euc_script` gains no replication dependency.
+
+Still open:
+- Code that runs before the link, such as a library constructor (a `ctor` attribute), can still
+  pin into the library's own registry, and the host never sees those pins. It is rare, and
+  closing it needs unsafe code.
+
+### SCRIPT-32a Every registry that keeps plugin code outside the world pins it: the mechanism, replication and the inventory
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | SCRIPT-31 | review |
+
+**Scope.** Filed by SCRIPT-31's plan ruling (`reviews/p4m-script31-plan-ruling.md` R6).
+SCRIPT-31 pins only the replay keyframe hooks, but plugin code reaches other holders outside the
+`World` through trait objects and `fn`s: `ReplicationClient::add_sink(Box<dyn ReplicationSink>)`,
+`ReplicationServer::add_policy(impl RelevancyPolicy)`, and any registry in transport, audio, ui
+or elsewhere that keeps a trait object or `fn` the world does not own. Inventory every one, and
+have each pin what it keeps (`CodePin::new` for a `fn`, `CodePin::of_type::<Self>` from a
+provided trait method for a trait object, which is compiled into the implementing crate), so
+the plugin host refuses to unmap a library whose code one of them holds. Test: per registry, a
+pin while it holds plugin code and none after; the inventory is listed in the Built section.
+
+Split by the plan ruling (`reviews/p4m-script32-plan-ruling.md` R7): this WP is the mechanism,
+replication's sinks and policies, the end-to-end test, the lint and the full classified
+inventory; SCRIPT-32b pins the rest.
+
+**Built (review).** Provisional on: SCRIPT-31 (review), and through it REPL-41 (done).
+- `euc_kernel::code_pin`: `Pinned<T>` (a value and its pin; the value drops first; `new`, and
+  `of` for a value pinned by its own type) and `code_pin_method!()`, the provided method
+  `fn code_pin(&self, holder: &str) -> CodePin` a trait carries, with no `where Self: Sized`.
+  The module docs state the R1 criterion and the R3 assumptions. `CrossCrateProbe`, hidden, is
+  an engine trait carrying the macro, for the plugin tests.
+- Replication: `ReplicationSink` carries the macro, and `Sinks::add` keeps each sink as
+  `Pinned`, named `replication client sink N`. The crate-private `ErasedPolicy` carries it, and
+  `Relevancy::add_policy` pins each policy, named `` `name` relevancy policy ``: the pin is on
+  `Erased<P>`, whose vtable is compiled with `P` in the crate that boxed it, so a policy added
+  directly and one queued through the world (`add_relevancy_policy`, a world resource until the
+  server takes it at its next send) are both pinned in the plugin's image.
+- `euc_script`: the refusal now says to drop what holds the code (a replication server or
+  client, say). The fixture plugin's `pin` build also holds a value of its own type as a
+  `dyn CrossCrateProbe`, pinned through the provided method, and one pinned by type. It links no
+  replication: that links Tracy's C++ runtime, whose static TLS keeps a library mapped after
+  `dlclose`.
+- `xtask check-code-pins` (`code pin check` in the gate, after the det math check): every
+  struct and enum field, every public function's parameters and generic bounds, and every
+  `static` (function-local ones too) in each crate's `src` that can hold a `Box`/`Arc`/`Rc<dyn
+  …>`, a `fn`, `impl Fn*`, an `F: Fn*` bound, a `&'static` other than `str` (in a static, any
+  reference but `&str`), or a type alias of the crate whose type holds one of these (a first
+  pass per crate finds them, through other aliases too). Type arguments of `PhantomData`,
+  `QueryState` and `Query` are skipped: they hold no value. Each needs a row in
+  `engine/ci/code-pins/allow.ron` with a class and a reason; a row whose item is gone fails, a
+  `provided-method` row's trait must carry the macro, and more `pending` rows than the file's
+  `pending_max` fail. `--list` prints the unclassified items as rows.
+- The inventory, `engine/ci/code-pins/allow.ron`: 703 rows in 106 crates, and 4 crates linked
+  only by processes that load no plugin (`euc_build`, `euc_engine_mcp_client`,
+  `euc_online_svc`, `euc_verify_bots`). Classes: 11 pinned (5 this WP's, 6 SCRIPT-31's keyframe
+  hooks) and 3 provided-method, 62 world-owned, 3 per-library, 170 host-only, 210 call-only, 59
+  static-descriptor and 185 pending SCRIPT-32b, with `pending_max: 185`. The classes beyond
+  the ruling's list, as the review accepted them (`reviews/p4m-pr968-review.md` (a)):
+  `host-only`, set only by host code from values that never come from a world, which rests on
+  the plugin ABI passing a plugin nothing but the World: if that ABI ever passes anything
+  beyond the World, every host-only row is judged again; `call-only`, a function that uses the
+  value during the call and keeps nothing past it; and `static-descriptor`, a `&'static` table
+  or descriptor whose holder has a row of its own, where it is judged.
+- **A `pending` row is not pinned.** Until SCRIPT-32b, a hot reload while one of those holders
+  keeps a plugin's code is as unsound as it was before this WP; the cap only stops the number
+  rising.
+
+**Tests.**
+- `euc_kernel` `code_pin`: `a_pinned_value_drops_before_its_pin` (a held value's `Drop` sees its
+  own pin live) and `a_provided_method_and_pinned_of_pin_the_implementing_type`.
+- `euc_replication` `keyframe_hooks`: `sinks_and_relevancy_policies_pin_their_code_until_their_holder_drops`:
+  two sinks pinned at their type's address and gone with the client; a policy added directly
+  and one queued through the world, pinned once the server takes it, gone with the server.
+- `euc_script` `plugin_reload`: on Linux, the `pin` build's pins on its own type, through the
+  provided method of an engine trait and by type, lie inside the plugin's image
+  (`reviews/p4m-script32-plan-ruling.md` R3), and the refusal names every holder.
+- `xtask` `code_pins`: every shape of held code is found and markers and queries are not; a
+  field, parameter or alias typed by an alias that holds code is found, and one that holds none
+  is not; a static that holds code is found at file level and in a function or method body,
+  and a `&str` or atomic static is not; a trait carrying the macro is seen; an unclassified
+  item, a stale row, a trait without the macro, a doubled row and pending rows above
+  `pending_max` fail; classes read by their text; the allow file parses and is under its cap.
+- Under Miri, which gives every `fn` pointer an address of its own, the provided-method test
+  checks each path pins a live address; the equal-address check runs on native builds.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
+
+### SCRIPT-32b Pin the remaining holders outside the world
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | SCRIPT-32a | todo |
+
+**Scope.** Filed by SCRIPT-32a under the plan ruling (`reviews/p4m-script32-plan-ruling.md`
+R7). Every `pending: SCRIPT-32b` row in `engine/ci/code-pins/allow.ron` becomes `pinned` (the
+holder takes its pin through the trait's `code_pin_method!()`, `Pinned::of` or `CodePin::new`),
+or is shown to be another class with its reason: for queued work (the job system's detached
+jobs, a frame's render graph passes), `drained-at-sync` with a test that the swap's sync point
+drains it. The rows cover the anticheat integrity provider, asset database rules, cook
+generators and mesh processors, audio acoustics, aim assist sources, IO mounts, the kernel's
+detached jobs, shadow casters, netcode input sources, prediction and hit registration, post
+upscalers, procedural nodes, render features and slots, the replication registry's
+descriptors, script host bindings and compiled graphs, UI widgets and reactive values, VFX
+collision and graph modules, world activation's payload kinds and placers, animation graph
+bindings, narrative saves and save migrations. The rhi rows are host-only; any change in
+`euc_rhi` or `euc_memory` is a protected change a person signs off in the PR body.
+
+Also from the review of SCRIPT-32a (`reviews/p4m-pr968-review.md`, F1 and F2): a comment on
+`RelevancyRequests` that it must never be carried across a plugin swap, and one fixture test
+that a world resource's `Drop` runs while the library is still mapped, through an unload and a
+swap, covering the `world-owned` rows; and the scanner sees `thread_local!` bodies and `dyn`
+under any wrapper (`Weak`, `NonNull`, …), fails a `call-only` row whose parameter is a boxed
+`dyn` or bound `'static` unless its reason says why, and records each row's found kinds and
+fails when they change. `pending_max` comes down with each row and the field goes at 0.
+
+**Tests.** Per pinned holder, a pin while it holds a value and none after it drops; per
+`drained-at-sync` row, a test that the sync point drains it. `xtask check-code-pins` reports 0
+pending.
+
+**Done when.** No `pending` row remains; `cargo run -p xtask -- ci`.
+
+**Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
 
 ## Module rules for implementers
 

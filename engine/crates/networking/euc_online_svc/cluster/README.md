@@ -25,7 +25,7 @@ toolchain. Everything they write is under `.out/` (git-ignored); the keys are un
 - **Pins.** kind v0.29.0, kubectl v1.33.1, helm v3.17.3, the `kindest/node:v1.33.1` image by
   digest, Calico v3.30.3's manifest and its three images by digest, the Agones 1.53.0 chart
   and its controller, extensions and SDK images by digest, and the chart's
-  `alpine/kubectl:1.33.3` image (also the fleet's init step) by digest. Each download is
+  `alpine/kubectl:1.33.3` image (also the services test's `nc` probe pod) by digest. Each download is
   checked against the sha256 in the script; a mismatch stops it.
 - **Preflight.** Linux, x86_64, Docker running, no cluster of the same name. On cgroup v1 it
   says so and goes on: Kubernetes 1.33's kubelet still runs there (deprecated); a pin past 1.34
@@ -40,18 +40,19 @@ toolchain. Everything they write is under `.out/` (git-ignored); the keys are un
   `euc-package package --target linux-server` (PKG-03), without `tools`, unmodified: `FROM
   scratch`, user 65532, no Dockerfile and no base image. The OCI layouts are imported into the
   node by their manifest digests from `images/server.json`, and the Fleet names the fixture by
-  that digest. `online-accounts` and the `fleet_probe` example are built and packed the same
-  way, without `tools`. The node pulls nothing: every image is pulled on the host and loaded.
+  that digest. `online-accounts`, the `fleet_probe` example and the key copier
+  (`euc-keycopy`, PKG-16) are built and packed the same way, without `tools`. The node pulls nothing: every image is pulled on the host and loaded.
 - **Agones** without its ping and allocator services, so nothing of Agones is exposed outside
   the cluster. Game servers run in namespace `euc`.
 - **Keys.** The connect-token key and the services' master join key: 32 bytes each from the OS,
   in 0600 files under `.out/keys`. The Secret `euc-token-key` holds only the connect-token key;
-  the fleet's init step copies it to a 0600 file owned by 65532 in a memory `emptyDir`, mounted
+  the fleet's init step copies it with the engine's key copier (`euc-keycopy`, FROM scratch: no
+  shell, no lookup, a new 0600 file, no link followed out of the Secret's folder) to a file owned
+  by 65532 in a memory `emptyDir`, mounted
   into the server with `subPath`, so `read_key_file`'s rules hold unchanged. The init step mounts
   an empty directory over the service-account token's path, as Agones does for the game-server
-  container, so no container but Agones's sidecar holds a Kubernetes credential. The init step's
-  `alpine/kubectl` image is for the local cluster only: before any deployment beyond it, an
-  engine-built static copier packed `FROM scratch` replaces it.
+  container, so no container but Agones's sidecar holds a Kubernetes credential. The services'
+  init step copies their two keys the same way.
 - **RBAC.** `rbac.yaml`'s account `euc-online-services`, in the services' namespace
   `euc-online`, may create allocations and get and delete game servers in `euc`, and nothing
   else; `up.sh` prints `kubectl auth can-i --list` for it. `euc-online-no-role` has no Role, for

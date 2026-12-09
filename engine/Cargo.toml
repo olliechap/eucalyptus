@@ -115,6 +115,7 @@ members = [
     "crates/build-ops/euc_telemetry",
     "crates/build-ops/euc_build",
     "crates/build-ops/euc_package",
+    "crates/build-ops/euc_keycopy",
     "crates/core/euc_client",
 ]
 
@@ -235,6 +236,7 @@ euc_verify_harness_macros = { path = "crates/ai-tooling/euc_verify_harness_macro
 euc_telemetry = { path = "crates/build-ops/euc_telemetry" }
 euc_build = { path = "crates/build-ops/euc_build" }
 euc_package = { path = "crates/build-ops/euc_package", default-features = false }
+euc_keycopy = { path = "crates/build-ops/euc_keycopy" }
 # Lean here so a member can leave out `world` and `opus` (edition 2024 refuses a member's
 # `default-features = false` against a line that keeps them); a game that wants them writes
 # `features = ["default"]` (MCP-18).

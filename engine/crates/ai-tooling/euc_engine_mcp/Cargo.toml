@@ -68,6 +68,10 @@ euc_materials = { workspace = true, features = ["tools"] }
 euc_vfx = { workspace = true, features = ["tools"] }
 # The `voxel_*` tools (VOX-10).
 euc_voxel_bake = { workspace = true, features = ["tools"] }
+# The `procgen_*` tools (PROC-12), which run graphs of the built-in and the offline node types.
+euc_procgen = { workspace = true }
+euc_procgen_bake = { workspace = true, features = ["tools"] }
+euc_procgen_nodes_offline = { workspace = true }
 euc_netcode = { workspace = true, features = ["tools"] }
 euc_replication = { workspace = true, features = ["tools"] }
 euc_gameplay_net = { workspace = true, features = ["tools"] }

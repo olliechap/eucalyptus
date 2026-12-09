@@ -1,0 +1,29 @@
+[package]
+name = "euc_keycopy"
+description = "A static key copier for a container's init step: copies a file to a new 0600 file, refuses links out of the source's folder and an existing target, with no shell and no lookup."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+# Packed FROM scratch beside the dedicated server by `euc-package --target linux-server`
+# (PKG-16); it never runs in a client.
+side = "server"
+ships = true
+
+[[bin]]
+name = "euc-keycopy"
+path = "src/bin/euc-keycopy.rs"
+
+# O_NOFOLLOW and O_NONBLOCK for the opens (std names neither).
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"

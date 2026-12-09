@@ -136,6 +136,9 @@ pub(crate) struct Certified {
     /// The final iterate's |v| − r, rounded to `f32`. It agrees with the default mode's gap to
     /// that mode's tolerance, not bit for bit.
     pub dist: f32,
+    /// The same gap in `f64` (PHYS-31 orders a composite's parts by it: two parts' gaps can
+    /// differ by far less than an `f32` step).
+    pub dist64: f64,
     /// A certified lower bound on the true gap.
     pub dist_lo: f64,
     /// The unit normal out of the part towards the capsule, world axes, `f64`: R₂u, the
@@ -1383,6 +1386,7 @@ pub(crate) fn contact_tuned(
     let to_world = |p: D3| add(rotate(pose2.rotation, p, false), t2);
     Some(Certified {
         dist: (len - r) as f32,
+        dist64: len - r,
         dist_lo: b.dist_lo,
         normal: rotate(pose2.rotation, u, false),
         normal_err: b.normal_err,

@@ -201,9 +201,9 @@ example of the rules below.
 - **Secrets.** The TLS pair in one Secret, mounted as a volume (see Certificate files). The
   connect-token key and the master join key each in their own Secret in the services'
   namespace, copied by an init step into 0600 files in a memory `emptyDir` and mounted with
-  `subPath`, so `read_key_file`'s rules hold. The init step's `alpine/kubectl` image is for the
-  local cluster only: PKG-16's static copier, packed `FROM scratch`, replaces it before any
-  deployment beyond it.
+  `subPath`, so `read_key_file`'s rules hold. The init step runs packaging's static key copier
+  (`euc-keycopy`, PKG-16), packed `FROM scratch`: no shell, new 0600 files, no link followed
+  out of the Secret's folder.
 - **The service account's token.** The pod and the account set
   `automountServiceAccountToken: false`. One explicit projected volume, mounted only in the
   services container at `/var/run/secrets/kubernetes.io/serviceaccount`, holds the token

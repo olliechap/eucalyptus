@@ -202,8 +202,20 @@ node and the cell of the node's lattice it came from, not `(node, tile, local in
 model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
+**Review (PROC-12).** `euc_procgen_bake`'s `tools` feature registers six `procgen_*` agent tools in
+the engine server: `procgen_nodes` (node types with their pins and parameters, by category),
+`procgen_graph_get` (a graph file as JSON with its content hash), `procgen_graph_validate` (every
+compile error of a graph file or of graph JSON), `procgen_preview` (runs chosen output pins over
+`bounds` in metres or one `tile`, synchronously and in memory, at most 1,048,576 samples, and returns
+an `eval_id`), `procgen_result` (a run's piece counts and, per output, a field's min, max and mean or
+an element set's count and first 64 ids and positions, with a grey PNG of a field on request) and
+`procgen_explain` (an element's run, output pin, node, type, resolved parameters, upstream pins, tile
+and seed). The last 8 runs are kept. Paths stay under the project root, symlinks out of it are
+refused, and graphs with `source.*` nodes are refused (bake them). Underscored names like the rest of
+the server; the server registers the built-in and the offline nodes.
+
 **Still to do.** The rest of the node library (GPU erosion, rivers as splines, streets), holes and
-resampled lattices in the terrain writers, terrain writes and hot reload from the cook's bake generator, graph → output edges in the asset database, runtime generation and the agent surface: the rest of this module, as specified below.
+resampled lattices in the terrain writers, terrain writes and hot reload from the cook's bake generator, graph → output edges in the asset database, runtime generation and the agent surface's writing tools (`procgen_bake`, `procgen_graph_set_param`, `procgen_override`) and its findings and orphans: the rest of this module, as specified below.
 
 ## Purpose and scope
 
@@ -770,6 +782,12 @@ Registered under `procgen.`. Reads need `world.read` (`procgen.nodes` and `procg
 | `procgen.orphans` | `{graph}` | `[{element_id, suggested_match}]` | None |
 
 Invariants exposed via `surface.invariants {namespace: "procgen"}`: the seven invariants above.
+
+As built (PROC-12): tools are named with underscores (`procgen_preview`). `procgen.graph_validate`
+takes `{graph}` (a path) or `{json}` and returns errors as strings; `procgen.preview` also takes
+`tile` [x, z] in place of `bounds`, runs synchronously and keeps no session cache, and
+`procgen.result` returns per-output stats and an optional PNG (`image`), not findings or artifact
+refs. `procgen.bake`, `graph_set_param`, `findings`, `override` and `orphans` are not built yet.
 
 ## Evolution path
 

@@ -228,6 +228,11 @@ fn main() -> ExitCode {
         "WEB_SMOKE_2D_CONTENT",
         concat!(env!("CARGO_MANIFEST_DIR"), "/content"),
     ));
+    // A package in range chunks is read over HTTP once the cells are in; the smoke's
+    // `?start-content=none` page fetches the whole package first instead (IO-17).
+    if !start_content_none() {
+        desc.start_content = vec![CELLS.to_string()];
+    }
     match euc_client::run(desc, Fixture::new) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -235,4 +240,17 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether the page asks for no start content (`?start-content=none`).
+#[cfg(target_arch = "wasm32")]
+fn start_content_none() -> bool {
+    web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .is_some_and(|query| query.contains("start-content=none"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_content_none() -> bool {
+    false
 }

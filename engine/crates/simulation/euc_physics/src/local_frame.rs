@@ -27,6 +27,7 @@ use rapier3d::math::{Pose, Rotation, Vector};
 use rapier3d::parry::query as pq;
 use rapier3d::parry::shape::{Capsule, Cuboid, Segment, Shape};
 
+pub(crate) mod band;
 pub(crate) mod composite;
 pub(crate) mod precise;
 #[cfg(any(test, feature = "test-faults"))]
@@ -306,6 +307,7 @@ fn core_steps_by(
     }
     if hands_over && c.dist < handover {
         // As `core_contact`: a box or hull hands over to the whole capsule's query.
+        crate::query::note_handover();
         #[cfg(feature = "test-faults")]
         crate::faults::count_handover();
         return Some(frame.out(query(&Capsule::new(a, b, r), prediction)?));
@@ -424,6 +426,7 @@ mod tests {
     #[cfg(feature = "test-faults")]
     mod phys30_paths;
     mod phys30_rows;
+    mod phys31_rows;
     mod phys32_precise;
     mod phys34_time;
 
@@ -1623,12 +1626,18 @@ mod tests {
         // The same value in debug and release (and across builds once VER-14 lands). PHYS-29's
         // moved hull support map (D6) moved it; with `hullshift` off it is PHYS-24's. PHYS-30's
         // handover at `CORE_EXACT_GAP` moved it again; with `phys30` off it is PHYS-29's.
+        // PHYS-31's band moved it again; with `phys31` off it is PHYS-30's (6bc5fda1…).
         assert_eq!(
             local_frames_hash(),
-            "6bc5fda18291ca4f2d251385d2f202d08f23407e8d2187c6b7fd8261c1853ce5"
+            "24c07ac0cf5f34dea230dd47d9f717f3aa90dbc095e059088fc562687426b3a4"
         );
         #[cfg(feature = "test-faults")]
         {
+            let _band = crate::faults::band_off_guard();
+            assert_eq!(
+                local_frames_hash(),
+                "6bc5fda18291ca4f2d251385d2f202d08f23407e8d2187c6b7fd8261c1853ce5"
+            );
             let was30 = crate::faults::set_exact_handover_off(true);
             let phys29 = local_frames_hash();
             let was = crate::faults::set_hullshift_off(true);

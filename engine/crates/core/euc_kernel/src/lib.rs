@@ -32,11 +32,15 @@
 //! ```
 //!
 //! In the single-thread deterministic mode the same calls run on the caller's thread.
+//!
+//! [`code_pin`] records code a holder outside the `World` keeps, so a plugin host can refuse
+//! to unmap a library whose code is still held (SCRIPT-31).
 
 #![deny(unsafe_code)]
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+pub mod code_pin;
 mod latency;
 pub mod pie;
 mod scope;
