@@ -47,7 +47,7 @@ pub const MAX_MESSAGES_PER_TICK: u32 = 4;
 
 /// The target's range (module spec: adaptive 0.5 to 3 ticks).
 const MIN_TARGET_TICKS: f64 = 0.5;
-const MAX_TARGET_TICKS: f64 = 3.0;
+pub(crate) const MAX_TARGET_TICKS: f64 = 3.0;
 /// RFC 3550's jitter gain.
 const JITTER_GAIN: f64 = 1.0 / 16.0;
 /// Ticks of buffer per tick of jitter: under Normal jitter, 2·J is about 2.26σ.

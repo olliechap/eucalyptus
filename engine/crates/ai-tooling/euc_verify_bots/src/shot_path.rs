@@ -390,7 +390,9 @@ pub struct LateClaimBar {
     pub unheard_claim_within_h: u64,
     /// The remainder, listed: no copy carrying the claim reached the server;
     pub claim_never_received: u64,
-    /// only copies past the newest three of their messages, which carry no claims (P2-12's WP);
+    /// only copies at place `CLAIM_REDUNDANCY` or deeper in their messages, which carry no
+    /// claims. Since NETC-55 every place a message holds carries claims, so this stays 0; the
+    /// name keeps the newest-three rule it was made for (P2-12's WP);
     pub claim_past_three: u64,
     /// the claim reached the server after `h`.
     pub claim_expired_by_delay: u64,
@@ -624,7 +626,7 @@ impl ShotPaths {
         let c = &self.claims;
         let n = CauseCounts::line;
         let mut out = format!(
-            "  shot paths (NETC-25, reported): {} shots, {} heard in time; never fired {}, fired late {}, fired on a synthesised frame {}, fired on a real frame with no claim {}, mismatched claim {}, verdict late {}, phantom {}, first fired in re-simulation {}, unexplained {}; claims in time {}, late only {}, dropped past the newest three {}, never received {}, mismatched {}; server phantoms {} ({} confirmed by a sent release); fire tick less predicted {:?}\n  \
+            "  shot paths (NETC-25, reported): {} shots, {} heard in time; never fired {}, fired late {}, fired on a synthesised frame {}, fired on a real frame with no claim {}, mismatched claim {}, verdict late {}, phantom {}, first fired in re-simulation {}, unexplained {}; claims in time {}, late only {}, too deep in their message for claims {}, never received {}, mismatched {}; server phantoms {} ({} confirmed by a sent release); fire tick less predicted {:?}\n  \
              input causes (NETC-25): synthesised ticks: {}; late frames (late-bump steps): {}; beside unheard shots within {} tick: {}; further: {}; distances {:?}; synthesised ticks by (run length, place) {:?}; lost messages {} in runs {:?} (conditioner's upstream drops {:?}, its drop log {} dropped and {} maybe); burst E {:.2} from the {}, bound {}\n",
             self.shots,
             self.heard,
@@ -685,7 +687,7 @@ impl ShotPaths {
         }
         let l = &self.late_claims;
         out += &format!(
-            "  late claims (NETC-25 PR 2, L14): unheard with the claim at the server within h = {} ticks {} (bar 0); remainder: claim never received {}, past the newest three {}, expired by delay {}; late verdicts {} (by delay {:?}, max {} ticks)\n",
+            "  late claims (NETC-25 PR 2, L14): unheard with the claim at the server within h = {} ticks {} (bar 0); remainder: claim never received {}, too deep for claims {}, expired by delay {}; late verdicts {} (by delay {:?}, max {} ticks)\n",
             l.h,
             l.unheard_claim_within_h,
             l.claim_never_received,

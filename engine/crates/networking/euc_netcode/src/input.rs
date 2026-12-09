@@ -803,6 +803,17 @@ mod tests {
         for (i, (_, c)) in kept.iter().enumerate() {
             assert_eq!(c.is_empty(), i < gave_up, "{kept:?}");
         }
+        // The depth that keeps a recovered frame's claim (reviews/p4-batch957-965-security.md,
+        // C2.1): a frame reaches the server in time only while its tick is within the input
+        // buffer's target, at most MAX_TARGET_TICKS, so at the widest schema the newest
+        // ceil(MAX_TARGET_TICKS) + 1 frames must keep their claims under the send limit. A wider
+        // schema or a lower limit that breaks this brings back NETC-55's lost claims.
+        let need = crate::buffer::MAX_TARGET_TICKS.ceil() as usize + 1;
+        let with_claims = kept.iter().filter(|(_, c)| !c.is_empty()).count();
+        assert!(
+            with_claims >= need,
+            "{with_claims} of 12 frames keep their claims at the send limit; need {need}"
+        );
         // Under a tighter limit, the oldest frames give up their claims first, counted.
         let limit = whole.len() - 100;
         let mut extras = extras;
