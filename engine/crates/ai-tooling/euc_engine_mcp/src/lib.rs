@@ -92,6 +92,7 @@ pub use euc_package::{PackageSurface, PACKAGE_OUT_DIR};
 pub use euc_physics::PhysicsSurface;
 pub use euc_population::PopSurface;
 pub use euc_post::PostSurface;
+pub use euc_procgen_bake::ProcgenSurface;
 pub use euc_renderer::RenderSurface;
 pub use euc_replication::ReplSurface;
 pub use euc_script::ScriptSurface;
@@ -309,6 +310,10 @@ fn with_surfaces_at(
     registry.register(CharSurface::new(sessions.clone()))?;
     registry.register(VfxSurface::new(root, sessions.clone()))?;
     registry.register(VoxelSurface::new(root))?;
+    registry.register(ProcgenSurface::new(
+        root,
+        std::sync::Arc::new(procgen_nodes()),
+    ))?;
     // The shading models the client registers (`euc_client`), so graphs naming them compile.
     registry.register(
         MaterialSurface::new(root).with_shading_models(
@@ -338,6 +343,16 @@ fn with_surfaces_at(
     registry.register(SettingsSurface::new(root))?;
     registry.register(GamesSurface::new(root))?;
     Ok(registry)
+}
+
+/// Every node type a procgen tool may run: the built-in and the offline nodes (PROC-12).
+fn procgen_nodes() -> euc_procgen::NodeRegistry {
+    let mut nodes = euc_procgen::NodeRegistry::new();
+    // Both sets are fixed and their names distinct (euc_procgen_bake's tests register them the
+    // same way), so registering cannot fail.
+    euc_procgen::nodes::register(&mut nodes).expect("the built-in procgen nodes register");
+    euc_procgen_nodes_offline::register(&mut nodes).expect("the offline procgen nodes register");
+    nodes
 }
 
 /// The catalogue of [`engine_registry`]'s tools as JSON ([`Registry::export_catalogue`]), with

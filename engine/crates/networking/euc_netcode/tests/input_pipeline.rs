@@ -1026,25 +1026,17 @@ fn worst_case_message_fits_the_mtu_floor() {
         assert!(h.set_claims(tick, claims));
     }
     let mut out = Vec::new();
-    let sent = InputSender::new(12)
-        .encode_since(&h, &TransportStats::default(), &schema, None, &mut out)
+    let n = InputSender::new(12)
+        .encode(&h, &TransportStats::default(), &schema, &mut out)
         .unwrap();
-    assert_eq!(sent.frames, MAX_SENT_FRAMES);
+    assert_eq!(n, MAX_SENT_FRAMES);
     let limit = 1000 - PACKET_OVERHEAD - 8;
-    assert_eq!(limit, euc_netcode::MAX_INPUT_SEND_BYTES);
     println!(
-        "12 frames of the largest schema: {} bytes (limit {limit}), {} claims given up",
-        out.len(),
-        sent.claims_dropped
+        "12 frames of the largest schema: {} bytes (limit {limit})",
+        out.len()
     );
     assert!(out.len() <= limit);
-    // Every frame carries its claims since NETC-55, so the widest case gives up the oldest
-    // frames' claims to fit, counted; the newest frames keep theirs.
-    assert!(sent.claims_dropped > 0);
-    let decoded = decode_input_message_with_views(&out, &schema).unwrap();
-    assert_eq!(decoded.len(), 12);
-    let newest = decoded.iter().max_by_key(|(f, _)| f.tick).unwrap();
-    assert_eq!(newest.1.claims.as_slice().len(), MAX_CLAIMS_PER_FRAME);
+    assert_eq!(decode_input_message(&out, &schema).unwrap().len(), 12);
 }
 
 #[test]
@@ -1398,8 +1390,8 @@ fn a_claim_arriving_late_joins_its_stored_frame() {
             .unwrap();
         messages.push(out);
     }
-    // Tick 14's message holds frame 10, and since NETC-55 its claim too, and arrives first;
-    // tick 11's, with the claim again, arrives after: the claim is taken once.
+    // Tick 14's message holds frame 10 past its newest three, without the claim, and arrives
+    // first; tick 11's, with it, arrives after.
     b.receive(&messages[4], 9.0, 9);
     b.receive(&messages[1], 9.0, 9);
     b.take(10).unwrap();
@@ -1560,17 +1552,15 @@ fn a_double_burst_is_late_by_two_intervals() {
     assert_eq!((b.stats().recovered, b.stats().late), (1, 1));
 }
 
-/// NETC-55 (the NETC-43 addendum's G3 seed 1, client 2, shot 5): a burst of three lost
-/// messages after a firing tick under a margin of 3.5. 105 first arrives in 108's message at
-/// place 3, before its take, so its tick runs on the real frame, and since every carried frame
-/// keeps its claims the claim comes with it. Before NETC-55 claims rode only on a message's
-/// newest three frames, and the tick ran real with no claim (NETC-25 C5).
 #[test]
-fn a_frame_recovered_after_three_lost_messages_runs_real_with_its_claim() {
+fn a_frame_recovered_past_the_newest_three_runs_real_with_no_claim() {
+    // A burst of three under a margin of 3.5: 105 first arrives in 108's message at place 3,
+    // before its take, so its tick runs on the real frame, but claims ride only on the newest
+    // three: the claim is dropped while the frame is real (NETC-25 C5).
     let (takes, b, trace) = scripted_loss(3.5, |t| (105..=107).contains(&t));
     let t105 = &takes[5];
     assert_eq!((t105.1, t105.2), (true, Some(3)));
-    assert_eq!(t105.3, vec![105u8], "the claim rides with its frame");
+    assert!(t105.3.is_empty(), "{:?}", t105.3);
     // 106 and 107 came at places 2 and 1, with their claims.
     assert_eq!((takes[6].2, takes[6].3.clone()), (Some(2), vec![106u8]));
     assert_eq!((takes[7].2, takes[7].3.clone()), (Some(1), vec![107u8]));
@@ -1585,26 +1575,6 @@ fn a_frame_recovered_after_three_lost_messages_runs_real_with_its_claim() {
         .collect();
     assert!(newest.contains(&104) && newest.contains(&108));
     assert!(!(105..=107).any(|t| newest.contains(&t)));
-    // Each claim was taken once: the copies in later messages are the buffer's repeats.
-    let shots: Vec<u8> = takes.iter().flat_map(|t| t.3.clone()).collect();
-    let mut unique = shots.clone();
-    unique.dedup();
-    assert_eq!(shots, unique);
-}
-
-/// NETC-55: the deepest loss redundancy recovers, `redundancy() - 1` (5 at the sender's 6)
-/// messages after a firing tick under a margin of 5.5: 105 arrives in 110's message at place
-/// 5, the oldest frame it carries, before its take, with its claim.
-#[test]
-fn a_frame_recovered_at_the_last_place_its_message_holds_keeps_its_claim() {
-    let (takes, b, _) = scripted_loss(5.5, |t| (105..=109).contains(&t));
-    let t105 = &takes[5];
-    assert_eq!((t105.0, t105.1, t105.2), (105, true, Some(5)));
-    assert_eq!(t105.3, vec![105u8]);
-    for (k, take) in takes[5..10].iter().enumerate() {
-        assert_eq!(take.3, vec![105 + k as u8], "tick {}", take.0);
-    }
-    assert_eq!((b.stats().recovered, b.stats().late), (5, 0));
 }
 
 /// A message of `frames`, each frame's claims the shot bytes `claims` gives for its tick.

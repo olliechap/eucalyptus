@@ -41,8 +41,9 @@ use thiserror::Error;
 pub use agent_surface::{AudioSurface, AUDIO_CAPTURE_DIR};
 pub use capture::{capture, compare_pcm, encode_wav16, Capture, Pcm, PcmDiff, MAX_CAPTURE_FRAMES};
 pub use codec::{
-    decode_media, encode_media, media_format, open_decoder, MediaCodec, StreamDecoder,
-    StreamFormat, ADPCM_BLOCK_FRAMES, NO_OPUS, OPUS,
+    decode_media, encode_media, media_format, no_opus_reason, open_decoder, opus_decodes,
+    MediaCodec, StreamDecoder, StreamFormat, ADPCM_BLOCK_FRAMES, NO_OPUS, NO_WEBCODECS, OPUS,
+    WEB_OPUS,
 };
 pub use cue::{
     capped_duck_db, combine_rays, hrtf_for, occlusion_rays, speed_of_sound_delay_ms, AcousticQuery,

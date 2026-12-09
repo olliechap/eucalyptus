@@ -14,9 +14,9 @@ use euc_memory::CountingAllocator;
 use euc_replication::RpcInbox;
 use euc_voxel_data::encode_chunk_edits;
 use euc_voxel_net::{
-    apply_requests, flush_voxel_server, follow_arrivals, follow_state, NetEdits, NetPage,
-    VoxelEditBatch, VoxelFollow, VoxelFollowState, VoxelFollowSystem, VoxelNetParams,
-    VoxelRegionPage, VoxelResync,
+    apply_requests, flush_voxel_server, follow_arrivals, follow_state, read_voxel_keyframe_record,
+    NetEdits, NetPage, ReplayRegionSeed, VoxelEditBatch, VoxelFollow, VoxelFollowState,
+    VoxelFollowSystem, VoxelNetParams, VoxelRegionPage, VoxelResync, MAX_SEED_HELD_BYTES,
 };
 
 #[global_allocator]
@@ -105,50 +105,72 @@ fn main() {
     assert_eq!(s.server.voxel().stats().resyncs, sent);
     let (waits, pages, per_page) = paging(&mut s);
     let (in_flight, full) = assembly(&mut s);
-    let (seeded, held) = seed_bound();
+    let (empties, regions, held, live) = keyframe_seed();
     println!(
         "alloc ok: {TICKS} idle ticks allocate nothing in the drain, the flush and the follow; \
          {sent} resyncs drained; {waits} waiting flushes allocate nothing and {pages} pages \
          allocate {per_page} each; {in_flight} follow ticks with an assembly in flight and \
-         {full} with a full buffer allocate nothing; a crafted keyframe of {seeded} one-byte \
-         regions under new keys held {held} live bytes, within the seed's bound"
+         {full} with a full buffer allocate nothing; {empties} empty keyframe pages refused \
+         growing nothing, and {regions} crafted regions seeded to {held} bytes charged and \
+         {live} live before the bound refused the next"
     );
 }
 
-/// VOX-16 (batch 54 S1): a crafted keyframe of one-byte pages, each under a new region key,
-/// is refused once the seed's charged bound is reached, and what the seed holds, counted by the
-/// allocator, stays within that bound: its page tables and entries are charged, not only its
-/// payload. Before VOX-16 200,000 empty pages grew a client by 324 MB with the seed's count at 0.
-/// The records' header is `page = 1:u8 field:u8 region_x:u16 region_y:u16 seq:u32 page:u16
-/// pages:u16`.
-fn seed_bound() -> (u64, u64) {
-    use euc_voxel_net::fuzz::{keyframe_record, MAX_SEED_HELD};
-    let mut world = euc_ecs::World::new(euc_ecs::WorldDesc::default());
-    keyframe_record(&mut world, 3, &[0]).unwrap();
-    let mut record = Vec::with_capacity(15);
-    let before = GLOBAL.report().live_bytes;
-    let mut accepted = 0u64;
-    for k in 0u32.. {
-        record.clear();
-        record.extend_from_slice(&[1, 7]);
-        record.extend_from_slice(&(k as u16).to_le_bytes());
-        record.extend_from_slice(&((k >> 16) as u16).to_le_bytes());
-        record.extend_from_slice(&1u32.to_le_bytes());
-        record.extend_from_slice(&0u16.to_le_bytes());
-        record.extend_from_slice(&1u16.to_le_bytes());
-        record.push(9);
-        if keyframe_record(&mut world, 3, &record).is_err() {
-            break;
-        }
-        accepted += 1;
+/// VOX-16: the replay keyframe sink's bound. A keyframe of empty pages, each of a new region,
+/// is refused at its first page and grows nothing; one of the shortest one-page regions, each
+/// new, is read until the charged bound refuses one, and what the seed then holds, counted by
+/// the allocator, is within what it charged and so within `MAX_SEED_HELD_BYTES`. The records
+/// are made as the crafted file's would be; the sink reads them one at a time as a seek does.
+fn keyframe_seed() -> (u64, u64, u64, u64) {
+    const PAGE_HEADER: usize = 14;
+    // Region `k` is field 0 at (k >> 16, k & 0xffff), so the keys come in ascending order:
+    // the order that leaves B-tree nodes emptiest and costs the most per region (C1 of the
+    // security review).
+    fn page(region: u32, len: usize) -> Vec<u8> {
+        let mut r = vec![1u8, 0];
+        r.extend_from_slice(&((region >> 16) as u16).to_le_bytes());
+        r.extend_from_slice(&(region as u16).to_le_bytes());
+        r.extend_from_slice(&1u32.to_le_bytes());
+        r.extend_from_slice(&0u16.to_le_bytes());
+        r.extend_from_slice(&1u16.to_le_bytes());
+        r.resize(PAGE_HEADER + len, 0);
+        r
     }
-    let held = GLOBAL.report().live_bytes - before;
-    assert!(accepted > 100_000, "{accepted} regions before the bound");
+    let mut world = euc_ecs::World::new(euc_ecs::WorldDesc::default());
+    let tick = 7;
+    read_voxel_keyframe_record(&mut world, tick, &[0]).unwrap();
+    let held = |world: &euc_ecs::World| world.resource::<ReplayRegionSeed>().unwrap().held();
+
+    let before = GLOBAL.report().live_bytes;
+    let mut empties = 0;
+    for region in 0..200_000u32 {
+        let refused = read_voxel_keyframe_record(&mut world, tick, &page(region, 0));
+        assert!(refused.is_err(), "an empty page was read");
+        empties += 1;
+    }
+    assert_eq!(held(&world), 0);
+    assert_eq!(world.resource::<ReplayRegionSeed>().unwrap().regions(), 0);
+    let grown = GLOBAL.report().live_bytes.saturating_sub(before);
     assert!(
-        held <= MAX_SEED_HELD as u64,
-        "the seed holds {held} bytes, past its bound of {MAX_SEED_HELD}"
+        grown < 4096,
+        "refused pages grew the client by {grown} bytes"
     );
-    (accepted, held)
+
+    let before = GLOBAL.report().live_bytes;
+    let mut regions = 0u64;
+    let shortest = euc_voxel_data::CHUNK_EDITS_MIN_BYTES;
+    while read_voxel_keyframe_record(&mut world, tick, &page(regions as u32, shortest)).is_ok() {
+        regions += 1;
+    }
+    let charged = held(&world);
+    let live = GLOBAL.report().live_bytes.saturating_sub(before);
+    assert!(regions > 0);
+    assert!(charged <= MAX_SEED_HELD_BYTES, "{charged}");
+    assert!(
+        live <= charged as u64,
+        "the seed holds {live} bytes but charged {charged}"
+    );
+    (empties, regions, charged as u64, live)
 }
 
 /// A joiner's multi-page catch-up of a scattered region: counts each flush, and gives the

@@ -663,7 +663,7 @@ impl ServerInputBuffer {
 
     /// After a take: the place of the returned frame's first kept copy in its message (0 for
     /// the message's newest frame), or `None` when synthesised. A place at or past
-    /// [`crate::input::CLAIM_REDUNDANCY`] carried no claims (NETC-25); since NETC-55 no place is.
+    /// [`crate::input::CLAIM_REDUNDANCY`] carried no claims (NETC-25).
     pub fn taken_first_index(&self) -> Option<u8> {
         self.taken_first_index
     }

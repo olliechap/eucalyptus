@@ -57,18 +57,6 @@ pub fn voxel_replication() -> Replication {
     }
 }
 
-/// [`replication`] with the voxel registry, field and follow (VOX-16): what a
-/// `voxel_replay_file` input plays into, with the voxel keyframe sink.
-pub fn voxel_replay() -> Replication {
-    let (world, registry) = voxel_net_fixture::voxel_replay_replication();
-    let channels = ReplicationChannels::from_layout(&repl_common::layout()).unwrap();
-    Replication {
-        registry,
-        channels,
-        world,
-    }
-}
-
 /// Whether an RPC input's flags (its first byte) set bit 1, which picks the voxel registry in
 /// `client_rpc` and the voxel server in `server_rpc`.
 pub fn voxel_input(bytes: &[u8]) -> bool {

@@ -605,7 +605,7 @@ which this rule redacts in a capture; no other message text formats an address.
   formatted into a message prints. Whether to scan messages too is for a person to decide.
 - The email pass keeps a quoted local part (`"jo doe"@example.com`) and an address written
   with "at" and "dot" (`jo at example dot com`).
-- (Filed as DIAG-15, batch45-ruling-a F1.) URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
+- (Filed as DIAG-15, batch45-ruling-a F1; built by DIAG-15, review.) URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
   `pw@host` only when the host has a dot and a letter label.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A7, #928 (`01d3b665`): merged tree 33ad5e41 = the final head 31e2b4e3, full ci `ci-logs/p4m/batch4-31e2b4e3-ci.log`; security review's M1 to M4 and M3b met; DIAG-15 filed; record `reviews/done-sweep/DIAG-13.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
@@ -651,7 +651,7 @@ A stop reports its files' bytes. `euc_engine_mcp` registers the surface with
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | DIAG-13 | todo |
+| P4m | XS | DIAG-13 | review |
 
 **Goal.** Filed by the DIAG-13 done ruling (`reviews/done-sweep/batch45-ruling-a.md` A7, F1), from
 DIAG-13's Still open. The capture log redacts IP and email addresses in field values by their
@@ -677,6 +677,105 @@ redaction tests pass unchanged; the cost per field stays linear (no backtracking
 **Done when.** `cargo test -p euc_diagnostics`; `cargo run -p xtask -- ci`.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture log, redaction).
+
+**Built (review).** `euc_diagnostics/src/session.rs`: `redact_url_userinfo` runs first in
+`redact_shapes`, before the IPv6, IPv4 and email passes, so every field value the capture log
+writes, and every `redact_text` (a crash upload's message, PLAT-30), has the userinfo of each
+`scheme://userinfo@host` replaced by `<redacted>`. The rule is MCP-25's, implemented here
+because `euc_diagnostics` sits below engine-mcp: a scheme is a letter, then letters, digits,
+`+`, `-` or `.`, right before `://`, in any case; the authority runs to the first `/`, `?`, `#`
+or whitespace, and the userinfo to its last `@`. The host is kept unless it is an address the
+address passes take (`http://<redacted>@<redacted>/` for `http://u:p@10.0.0.1:80/`). A URL with
+no userinfo, an `@` in a path, query or fragment, and text with no scheme (`user@host:path`) are
+left to DIAG-13's passes unchanged. Each `://` looks back only to the text already copied and to
+the `:` before it, and forward only to the next `/`, so the pass is linear.
+
+**Tests.** In `session.rs`:
+- `url_userinfo_is_redacted_before_the_address_passes`: `user:pw@` and `user@`, any scheme
+  case, a dotless host (DIAG-13's gap), several `@`, several URLs in one value, an IP or IPv6
+  host, quoted, and non-ASCII userinfo. Eleven values with no userinfo are left alone by the
+  pass and give DIAG-13's result.
+- `the_userinfo_pass_is_linear`: five shapes of 1 MiB repeats (many `://`, long schemes, an
+  authority with no end, `@` at the end of long authorities) run in the test's time.
+- `a_capture_log_writes_no_url_credentials`: a capture's `log.txt` holds neither `admin:…@` nor
+  `user@`, keeps a path `@` and the host, and redacts an email as before.
+- DIAG-13's `addresses_and_emails_are_redacted_by_their_shape` and every other redaction test
+  pass unchanged.
+
+**Still open** (security review of #966, `reviews/p4m-pr966-review-sec.md`, C1; none is a
+regression, and DIAG-16 widens the rule once for both copies). On a dotless host, where the email
+pass does not help, these are still written as they are:
+- R1: a scheme run glued to a `-`, `.`, `+` or digit (`-https://u:p@db`), which is skipped
+  whole instead of trimmed to its first letter (MCP-25 does the same).
+- R2: a password holding a raw `/`, `?` or `#` (`postgres://app:Xy/9+k=@db:5432/app`, base64
+  secrets), which ends the RFC authority before its `@`.
+- R3: Unicode whitespace inside a password (U+00A0, U+3000).
+- R4: scheme-less `user:secret@host` shapes (`app:pw@tcp(127.0.0.1:3306)/db`, `user:pw@db`),
+  outside the URL rule.
+
+### DIAG-16 One userinfo redaction for the capture log, crash messages and the MCP audit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | DIAG-15 | todo |
+
+**Goal.** Filed by the security review of #966 (`reviews/p4m-pr966-review-sec.md`). DIAG-15 and
+MCP-25 each implement RFC 3986's userinfo rule, and both miss credentials a log or crash message
+really holds: a password with a raw `/`, `?` or `#` (base64 secrets; `postgres://app:Xy/9+k=@db`),
+a scheme run glued to a `-`, `.`, `+` or digit (`-https://u:p@db`), and scheme-less
+`user:secret@host` shapes (`app:pw@tcp(127.0.0.1:3306)/db`). On a dotless host the email pass
+does not rescue them, and crash messages leave the device (PLAT-30, TELE-14).
+
+**Scope.** A new L0 leaf crate (no `euc_*` dependency) holding one `redact_url_userinfo`, linked by
+`euc_diagnostics` and `euc_agent_surface` (two peer edges in `engine/layers.ron`, protected: the
+architect approves), replacing both copies. The rule, still linear: trim the scheme run to its
+first letter; within the `://` token (to whitespace), when the RFC authority holds no `@` but the
+token does, and the text after the first `:` up to the next `/` is not a port (digits only),
+treat everything up to that `@` as userinfo; a scheme-less token `x:y@host` (no whitespace, a
+non-empty `y`) has `x:y` redacted. Keep `http://h:8080/a@b`, `https://x.test/@me` and
+`user@host:path` as they are. Tests: every probe in the review, both callers, 8 MiB linearity.
+
+**Done when.** `cargo test` for the new crate, `-p euc_diagnostics` and `-p euc_agent_surface`;
+`cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.** Security (credentials leaving the device). `engine/layers.ron`: the architect.
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture log, redaction); the
+engine-mcp audit (MCP-25).
+
+### DIAG-17 A plugin library starts no second profiler and can be unmapped
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | SCRIPT-32a | todo |
+
+**Scope.** Filed by the review of SCRIPT-32a (`reviews/p4m-pr968-review.md` (c)).
+`euc_diagnostics` links Tracy's C++ client on every native target. Its static TLS keeps a
+plugin library mapped after `dlclose`, so on Linux a real game plugin is never unmapped. Each
+reload leaks an image and static TLS, and a second Tracy client runs in the process with a
+thread in the plugin's code.
+1. **Measure,** with a fixture build that links `euc_diagnostics`, per platform: whether an
+   unload unmaps (`DynLib::is_loaded`); how many reloads succeed before static TLS runs out;
+   whether a swap that reopens the same path runs the new build's code.
+2. **Fix: one profiler per process, the host's.** A plugin's copy of `euc_diagnostics` starts
+   no Tracy client and no profiler thread. Its span and frame calls reach the host's profiler
+   through a link made at plugin load, as `code_pin::link` does. That crate's linked statics
+   then come into scope under the SCRIPT-32 ruling's R3 and get rows in
+   `ci/code-pins/allow.ron`. Fallback if the link is too large: a `tracy` feature, off in
+   plugin builds and on in host and shipping builds. Leaving plugins mapped forever is not an
+   option.
+3. **The host notices.** After an unload, if `DynLib::is_loaded` says the image is still
+   mapped, the unload result says so by name, never silently. The hot-reload driver loads each
+   build from a path of its own, so a still-mapped image is never handed back for a new build.
+4. **The spec's R3 assumption gains threads.** A plugin's copy of an engine crate may keep
+   statics the host never reads, but no thread it started may run after the unmap: the unload
+   joins it or refuses.
+
+**Test.** A fixture that links `euc_diagnostics` unloads and is no longer mapped (Linux). 50
+reloads succeed. After a swap, the new build's code runs. `plugin_reload` keeps passing.
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (profiler);
+[scripting.md](../../modules/gameplay/scripting.md) (native plugins).
 
 ## Module rules for implementers
 

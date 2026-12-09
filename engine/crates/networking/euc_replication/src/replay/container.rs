@@ -221,7 +221,7 @@ impl ReplayHeader {
     /// The header and its length. Refuses a wrong magic, a version other than 1 and 2
     /// (`ReplayVersion`), a cut header, a chunk length of zero or over [`MAX_CHUNK_TICKS`], a
     /// build id that is too long or not UTF-8, and in version 2 a source table that is empty,
-    /// out of order, cut, not UTF-8, not `module::Name` or whose id is not its name's.
+    /// out of order, cut, not UTF-8 or whose id is not its name's.
     pub(crate) fn decode(b: &[u8]) -> Result<(Self, usize), ReplicationError> {
         Self::decode_up_to(b, REPLAY_FORMAT_VERSION_HOOKED)
     }
@@ -272,8 +272,6 @@ impl ReplayHeader {
                 at += len;
                 let name = std::str::from_utf8(name)
                     .map_err(|_| format("a keyframe source name that is not UTF-8"))?;
-                // The `module::Name` rule registration applies (VOX-16), so a name that
-                // reaches a log or an error is printable.
                 if super::keyframe::check_name(name).is_err() {
                     return Err(format("a keyframe source name that is not `module::Name`"));
                 }
@@ -1337,40 +1335,37 @@ mod tests {
         assert!(swapped.encode(&mut Vec::new()).is_err(), "out of order");
     }
 
-    /// VOX-16: a version 2 header whose source name is not `module::Name` (one segment, an
-    /// empty segment, or a control character) is refused, even when its id is the name's, so a
-    /// name that reaches a log or an error is printable.
+    /// VOX-16: a file's source names follow the hook name rule (`module::Name`, no control
+    /// character), as registration does, so a name that reaches a log or an error prints as
+    /// itself; one that does not is refused at the header, even with its own id.
     #[test]
-    fn a_header_source_name_that_is_not_module_name_is_refused() {
-        let v1 = {
-            let mut v1 = Vec::new();
-            header_at_60().encode(&mut v1).unwrap();
-            v1
-        };
-        let with_name = |name: &str| {
+    fn a_source_name_that_is_not_module_name_is_refused() {
+        let mut v1 = Vec::new();
+        header_at_60().encode(&mut v1).unwrap();
+        let with_source = |name: &str| {
             let mut b = v1.clone();
             b[4] = 2;
             b.extend_from_slice(&1u16.to_le_bytes());
-            b.extend_from_slice(&super::super::keyframe::keyframe_hook_id(name).to_le_bytes());
+            let id = super::super::keyframe::keyframe_hook_id(name);
+            b.extend_from_slice(&id.to_le_bytes());
             b.push(name.len() as u8);
             b.extend_from_slice(name.as_bytes());
             b
         };
-        let good = with_name("test::Alpha");
-        assert_eq!(ReplayHeader::decode(&good).unwrap().1, good.len());
-        for bad in [
+        assert!(ReplayHeader::decode(&with_source("test::Alpha")).is_ok());
+        for name in [
+            "",
             "Alpha",
             "test::",
             "::Alpha",
-            "test::::Alpha",
-            "test::Al\x1bpha",
-            "a::\n",
+            "test::Al\u{1b}[2Jpha",
+            "test::Al\npha",
         ] {
-            match ReplayHeader::decode(&with_name(bad)) {
+            match ReplayHeader::decode(&with_source(name)) {
                 Err(ReplicationError::ReplayFormat(why)) => {
-                    assert!(why.contains("not `module::Name`"), "{bad:?}: {why}")
+                    assert!(why.contains("not `module::Name`"), "{name:?}: {why}")
                 }
-                other => panic!("{bad:?}: {other:?}"),
+                other => panic!("{name:?}: {other:?}"),
             }
         }
     }

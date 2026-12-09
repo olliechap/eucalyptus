@@ -91,6 +91,9 @@ pub struct PipelineSettings {
     /// `cook.vt_fallback_px`: the larger side, at most, of the ordinary texture a virtual
     /// texture cooks beside its pages (APIPE-43).
     pub vt_fallback_px: u32,
+    /// `cook.web_range_chunk_kb`: the range chunk a `web-client` package is laid out in, in KiB
+    /// (APIPE-38): a multiple of 4 from 64 to 65536.
+    pub web_range_chunk_kb: u32,
     /// `ddc.shared_url`: the team's shared cache: a folder every machine can reach (a path or
     /// `file:///path`), an S3-compatible bucket (`s3://bucket/prefix`) or an HTTP cache
     /// (`https://host/path`). Empty uses the local cache only.
@@ -125,6 +128,7 @@ impl Default for PipelineSettings {
             color_images: ColorImages::Filtered,
             bc7_quality: Bc7Quality::Balanced,
             vt_fallback_px: 256,
+            web_range_chunk_kb: 1024,
             ddc_shared_url: String::new(),
             ddc_shared_write: false,
             ddc_shared_timeout_ms: 5000,
@@ -184,6 +188,10 @@ impl PipelineSettings {
         }
         if let Some(v) = int("cook.vt_fallback_px") {
             out.vt_fallback_px = v.clamp(16, 4096) as u32;
+        }
+        if let Some(v) = int("cook.web_range_chunk_kb") {
+            // A chunk is whole 4 KiB units, from one largest block (64 KiB) to 64 MiB.
+            out.web_range_chunk_kb = (v.clamp(64, 65536) as u32) / 4 * 4;
         }
         if let Some(SettingValue::Text(url)) = values.get("ddc.shared_url") {
             out.ddc_shared_url = url.trim().to_string();

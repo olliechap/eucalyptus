@@ -8,6 +8,7 @@
 use std::sync::{Arc, Once};
 
 use euc_asset_pipeline::ContentSource;
+use euc_io::ranged::{RangeFetcher, RangedBytes};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -234,8 +235,11 @@ pub(crate) fn set_status(text: &str) {
 }
 
 /// Starts the game with `start` once its content is in memory (IO-16). A page has no files, so
-/// a [`ContentSource::Package`] names the package's URL, relative to the page: it is fetched
-/// whole, its download shown on the loading line, and the game starts on
+/// a [`ContentSource::Package`] names the package's URL, relative to the page. A package in
+/// range chunks (the `web-client` cook) served with range requests is read over HTTP (IO-17):
+/// its tables, then `desc.start_content` with what it needs (or all of it, when that is empty),
+/// and the game starts on [`ContentSource::Ranged`], fetching the rest as it is read. Any other
+/// package is fetched whole, its download shown on the loading line, and the game starts on
 /// [`ContentSource::Memory`] of its bytes, which `Content` checks as it checks a file. Without
 /// content the game starts at once. A content folder cannot be read in a browser, so it is an
 /// error, as is a package the page cannot fetch; an error after the fetch began goes to the
@@ -255,8 +259,13 @@ where
         _ => return start(desc),
     };
     wasm_bindgen_futures::spawn_local(async move {
-        let started = fetch_package(&url).await.and_then(|bytes| {
-            desc.content = Some(ContentSource::Memory(bytes));
+        let source = match ranged_package(&url, &desc.start_content).await {
+            Ok(Some(bytes)) => Ok(ContentSource::Ranged(bytes)),
+            Ok(None) => fetch_package(&url).await.map(ContentSource::Memory),
+            Err(e) => Err(e),
+        };
+        let started = source.and_then(|source| {
+            desc.content = Some(source);
             start(desc)
         });
         if let Err(e) = started {
@@ -264,6 +273,167 @@ where
         }
     });
     Ok(())
+}
+
+/// The bytes `range` of the package at `url` and the file's length from `Content-Range`:
+/// `Ok(None)` for a server without range requests, which answers with the whole file.
+async fn fetch_range(
+    url: &str,
+    range: std::ops::Range<u64>,
+) -> Result<Option<(Vec<u8>, Option<u64>)>, String> {
+    let failed = |what: &str, e: JsValue| {
+        let why = e
+            .as_string()
+            .or_else(|| {
+                e.dyn_ref::<js_sys::Error>()
+                    .map(|e| String::from(e.message()))
+            })
+            .unwrap_or_else(|| format!("{e:?}"));
+        format!("the content package {url} bytes {range:?}: {what}: {why}")
+    };
+    let window = web_sys::window().ok_or("a browser build needs the page's window")?;
+    let init = web_sys::RequestInit::new();
+    let headers = web_sys::Headers::new().map_err(|e| failed("no headers", e))?;
+    headers
+        .set("Range", &format!("bytes={}-{}", range.start, range.end - 1))
+        .map_err(|e| failed("the Range header", e))?;
+    init.set_headers(&headers);
+    let response: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(url, &init))
+        .await
+        .map_err(|e| failed("the fetch failed", e))?
+        .dyn_into()
+        .map_err(|e| failed("the fetch gave no response", e))?;
+    if response.status() != 206 {
+        if response.ok() {
+            // The whole file is coming: stop it, since it is fetched whole again.
+            if let Some(body) = response.body() {
+                let _ = body.cancel();
+            }
+            return Ok(None);
+        }
+        return Err(format!(
+            "the content package {url} could not be fetched (HTTP {} {}): a browser build plays the cook's package from beside the page (build it with `xtask web --content <content.mpak>`)",
+            response.status(),
+            response.status_text()
+        ));
+    }
+    // "bytes 0-4095/1048576": the range must be the one asked for, so a proxy that answers
+    // another is caught here, not by a block's hash.
+    let content_range = response
+        .headers()
+        .get("content-range")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let (answered, len) = crate::content::parse_content_range(&content_range).ok_or_else(|| {
+        format!("the content package {url} bytes {range:?}: the server answered with Content-Range {content_range:?}")
+    })?;
+    if answered != range {
+        return Err(format!(
+            "the content package {url}: bytes {range:?} were asked for and {answered:?} came back"
+        ));
+    }
+    let buffer = JsFuture::from(
+        response
+            .array_buffer()
+            .map_err(|e| failed("the response has no body", e))?,
+    )
+    .await
+    .map_err(|e| failed("the download stopped", e))?;
+    let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+    if bytes.len() as u64 != range.end - range.start {
+        return Err(format!(
+            "the content package {url} bytes {range:?}: {} bytes came back",
+            bytes.len()
+        ));
+    }
+    Ok(Some((bytes, len)))
+}
+
+/// Fetches a package's range chunks with range requests, each on a later turn of the page's
+/// event loop, and delivers them to the package's [`RangedBytes`] (IO-17).
+struct WebFetcher {
+    url: String,
+    bytes: Arc<std::sync::OnceLock<std::sync::Weak<RangedBytes>>>,
+}
+
+impl RangeFetcher for WebFetcher {
+    fn fetch(&self, range: std::ops::Range<u64>) {
+        let url = self.url.clone();
+        let bytes = Arc::clone(&self.bytes);
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = match fetch_range(&url, range.clone()).await {
+                Ok(Some((bytes, _))) => Ok(bytes),
+                Ok(None) => Err("the server stopped answering range requests".to_string()),
+                Err(e) => Err(e),
+            };
+            if let Some(bytes) = bytes.get().and_then(std::sync::Weak::upgrade) {
+                bytes.deliver(range.start, result);
+            }
+        });
+    }
+}
+
+/// The package at `url` read over HTTP once `start` and what it needs are in, with its progress
+/// on the loading line (IO-17); `Ok(None)` for a package without range chunks or a server
+/// without range requests, which is fetched whole.
+async fn ranged_package(url: &str, start: &[String]) -> Result<Option<Arc<RangedBytes>>, String> {
+    use euc_io::package::{PackageHeader, HEADER_SIZE};
+    set_status("Loading content...");
+    let Some((first, len)) = fetch_range(url, 0..HEADER_SIZE).await? else {
+        return Ok(None);
+    };
+    let Some(len) = len else {
+        // No length to bound the last chunk with: fetch it whole.
+        return Ok(None);
+    };
+    let header = PackageHeader::read(&first).map_err(|e| format!("{url}: {e}"))?;
+    if header.range_chunks().is_none() {
+        return Ok(None);
+    }
+    if header.table_len() > len {
+        return Err(format!(
+            "{url}: its tables end at {} but the server gives its length as {len} bytes",
+            header.table_len()
+        ));
+    }
+    let Some((tables, _)) = fetch_range(url, 0..header.table_len()).await? else {
+        return Ok(None);
+    };
+    let slot = Arc::new(std::sync::OnceLock::new());
+    let bytes = Arc::new(
+        RangedBytes::new(
+            url,
+            len,
+            tables.into(),
+            Box::new(WebFetcher {
+                url: url.to_string(),
+                bytes: Arc::clone(&slot),
+            }),
+        )
+        .map_err(|e| format!("{url}: {e}"))?,
+    );
+    let _ = slot.set(Arc::downgrade(&bytes));
+    let content = euc_asset_pipeline::Content::open(ContentSource::Ranged(Arc::clone(&bytes)))
+        .map_err(|e| format!("{url}: {e}"))?;
+    loop {
+        let progress = content
+            .fetch_start(start)
+            .map_err(|e| format!("{url}: {e}"))?;
+        if progress.done {
+            info(&format!(
+                "euc: content start set in, {} of {len} bytes over HTTP",
+                progress.bytes_in
+            ));
+            break;
+        }
+        set_status(&loading_line(
+            progress.bytes_in,
+            (progress.bytes_total > 0).then_some(progress.bytes_total),
+        ));
+        sleep_ms(16).await;
+    }
+    Ok(Some(bytes))
 }
 
 /// The package at `url`, streamed into one buffer with its progress on the loading line.

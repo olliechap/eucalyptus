@@ -148,16 +148,6 @@ pub fn voxel_replication() -> (World, Arc<ReplicationRegistry>) {
     world_with(&builder())
 }
 
-/// The `voxel_replay_file` fuzz target's fixture (VOX-16): a fresh world with the tests'
-/// registry, the fixture field and the follow installed, as a client that plays a replay of a
-/// voxel server holds them, so a seek's keyframe reaches the voxel sink and the follow loads it.
-pub fn voxel_replay_replication() -> (World, Arc<ReplicationRegistry>) {
-    let (mut world, registry) = world_with(&builder());
-    world.insert_resource(fixture_fields());
-    euc_voxel_net::install_voxel_follow(&mut world, desc());
-    (world, registry)
-}
-
 /// The fixture field registered with the fixture description.
 pub fn fixture_fields() -> euc_voxel_net::VoxelNetFields {
     let mut fields = euc_voxel_net::VoxelNetFields::new();

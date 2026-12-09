@@ -2062,7 +2062,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | VOX-10 | todo |
+| P4 | XS | VOX-10 | review |
 
 **Goal.** Filed by the #941 re-review (`reviews/p4-pr941-review.md`, addendum; not blocking).
 VOX-10's `read_regular` in `euc_voxel_bake/src/agent_surface.rs` checks the file type with
@@ -2079,6 +2079,19 @@ check and the open is still read.
 non-regular file where the platform allows it.
 
 **Done when.** `cargo test -p euc_voxel_bake`; `cargo run -p xtask -- ci`.
+
+**Built (review).** `read_regular` checks the opened handle's own metadata instead of the path's.
+It must be a regular file of at most `MAX_VOXEL_FILE_BYTES`, and the read stays bounded in case
+the file grows. On unix it opens with `O_NOFOLLOW | O_NONBLOCK` (`libc`, unix only, behind
+`tools`):
+- A link swapped in after the path resolved fails with `ELOOP` and is refused as not regular.
+- A FIFO opens without waiting for a writer and is refused by the handle check.
+
+The baked-file comparison checks lengths before bytes.
+
+Tests: the existing link and FIFO tests pass. The new unit test
+`the_handle_check_refuses_what_is_not_a_regular_file` calls `read_regular` directly on a
+regular file, a FIFO, a folder and a link.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md); VOX-10 above.
 
@@ -2122,24 +2135,47 @@ review. Must land before a game loads replays it did not record.
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (replay keyframes);
 [replication.md](../../modules/networking/replication.md) (format version 2).
 
-**Built.** One commit in the group A PR. The sink charges a region's map entry (128 bytes) and
-page table (24 bytes a page) when it first sees the region, before allocating, beside each
-page's bytes; refuses an empty page, a page over `PAGE_BYTES`, and a page short of it that is not
-its region's last; and refuses past `MAX_SEED_HELD`, five times the largest keyframe cap (80 MiB),
-chosen so a keyframe at the largest cap of the smallest real regions (one chunk edit, 28 bytes)
-still fits whole (`a_keyframe_of_the_smallest_regions_at_the_largest_cap_is_read_whole`). The
-source leaves out an empty region (it never makes one). `tests/alloc.rs`: 548,275 one-byte regions
-under new keys are accepted, then refused, holding 46,020,139 live bytes by the counting allocator,
-within the bound (before: 200,000 empty pages grew a client by 324 MB). `check_name` also refuses
-a control character, and `ReplayHeader::decode` applies it
-(`a_header_source_name_that_is_not_module_name_is_refused`). Fuzzing: `fuzz::replay_file_seeking`
-(seeks to the first 16 keyframes with a caller's sinks, then plays on, running its schedule after
-each step); seeds `replay_file/hooked_v2` (`tests/keyframe_hooks.rs`) and
-`voxel_replay_file/recorded` (`euc_voxel_net`'s `tests/fuzz_seeds.rs`), and the new target
-`voxel_replay_file`. The existing `keyframe.rs` tests and
-`a_seek_shows_the_field_as_it_was_at_the_tick_sought` pass unchanged; `cargo test -p
-euc_voxel_net -p euc_replication` pass. The fuzz targets themselves were not run (they need the
-fuzz workspace's nightly).
+**Built.**
+- *Pages.* The sink takes pages only as the source writes them: every page but a region's last
+  is `PAGE_BYTES` long, the last holds 1 to `PAGE_BYTES` bytes, and a one-page region at least
+  an `MVCE` header (`euc_voxel_data::CHUNK_EDITS_MIN_BYTES`, 12, now public). An empty page,
+  a short page before the last and a page over `PAGE_BYTES` are refused.
+- *The charged bound.* The seed charges a new region's map entry (twice the entry's size, for
+  the slots a B-tree node leaves empty) and its page table (a slot a page) when the region is
+  first seen, and each page's bytes, against `MAX_SEED_HELD_BYTES` before anything is
+  allocated. The bound is the largest keyframe cap (16 MiB) times `HELD_PER_WRITTEN`, the most
+  one written byte can cost held: a one-page region of 12 bytes is a 26-byte record held as
+  an entry, a slot and 12 bytes, 5 to 1 rounded up. So it is 80 MiB, a keyframe the source
+  writes at any cap is read whole, and no file grows a seed past it. The source's output does
+  not change. The charge counts the bytes asked of the allocator, not its rounding: resident
+  memory grows about 1.3 times the charged figure, about 107 MB at the bound (security review
+  C2).
+- *Names.* `ReplayHeader::decode` holds a file's source names to `check_name`, which now also
+  refuses a control character (registration too), so a name that reaches a log or an error
+  prints as itself.
+- *Fuzzing.* `euc_replication::fuzz::replay_file_seeking` opens a file into a client given
+  its sinks, plays it to its end and seeks to up to 16 keyframes. A new target,
+  `voxel_replay_keyframes`, runs it with the voxel registry and sink. `tests/fuzz_seeds.rs`
+  writes and runs its seeds: a recording with the voxel source and edits (it plays whole, and
+  its last keyframe seeds both edited regions), a keyframe of a thousand empty pages and one of
+  short first pages (each refused by the sink, naming it). `replay_file` gains a version 2
+  seed, `short_hooked`, written by `tests/replay.rs`.
+- *Security review.* `reviews/p4m-pr961-review-sec.md`: approved with conditions, the 80 MiB
+  bound kept (a smaller one would need a per-file cap the sink can read, or a source that never
+  writes regions that small). C1: the allocation test adds its regions in ascending key order,
+  the order that costs the most per region. C2: the resident-memory note above.
+
+Tests: `keyframe.rs`: `empty_and_short_pages_are_refused` (and a refused page charges and
+holds nothing), `new_regions_are_refused_once_the_charged_bound_is_reached` (regions each the
+last page of a 65-page table, refused at the bound and not before), and
+`the_largest_keyframe_of_the_shortest_regions_is_read_whole`; the existing `keyframe.rs`
+tests with regions of at least 12 bytes. `tests/alloc.rs`: 200,000 empty pages, each of a new
+region, are refused and grow the client by under 4 KiB; crafted one-page regions are read
+in ascending key order until the bound refuses one, and the seed then holds, counted by the
+allocator, no more than it charged. `container.rs`:
+`a_source_name_that_is_not_module_name_is_refused`. `tests/fuzz_seeds.rs`:
+`the_voxel_replay_keyframe_seeds_are_current`. `tests/edits_net.rs`'s
+`a_seek_shows_the_field_as_it_was_at_the_tick_sought` passes unchanged.
 
 ## Module rules for implementers
 

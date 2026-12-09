@@ -409,49 +409,6 @@ fn a_seek_clears_the_rpc_inboxes() {
     assert_eq!(inbox(&world), 0, "the seek back cleared it");
 }
 
-/// VOX-16: the `replay_file` fuzz target's version 2 seed (`engine/fuzz/seeds/replay_file/`), a
-/// hooked recording, which the target plays whole with its records unhandled, and which the
-/// seeking entry plays with the sink installed, handing it a keyframe's records at each seek.
-/// The checked-in file must match what this test writes today; `EUC_FUZZ_BLESS=1` rewrites it.
-#[test]
-fn the_version_2_replay_fuzz_seed_is_current() {
-    let bytes = record_hooked();
-    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 2);
-    let channels = || euc_replication::ReplicationChannels::from_layout(&layout()).unwrap();
-    let (_, mut world, registry) = player();
-    let played =
-        euc_replication::fuzz::replay_file(&registry, channels(), &mut world, &bytes).unwrap();
-    assert_eq!(played, TICKS);
-    let (_, mut world, registry) = player();
-    euc_replication::fuzz::replay_file_seeking(
-        &registry,
-        channels(),
-        &mut world,
-        &bytes,
-        |c| c.add_keyframe_sink(SOURCE, counter_sink),
-        |_| {},
-    )
-    .unwrap();
-    assert_eq!(
-        seen(&world).len(),
-        2 * 3,
-        "two records at each of three keyframes"
-    );
-
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../fuzz/seeds/replay_file/hooked_v2");
-    if std::env::var_os("EUC_FUZZ_BLESS").is_some() {
-        std::fs::write(&path, &bytes).unwrap();
-    }
-    let on_disk = std::fs::read(&path)
-        .unwrap_or_else(|err| panic!("{}: {err}; run with EUC_FUZZ_BLESS=1", path.display()));
-    assert!(
-        on_disk == bytes,
-        "{} is stale; run with EUC_FUZZ_BLESS=1",
-        path.display()
-    );
-}
-
 /// Used by one test only, so no other test's pin shares its address.
 fn pinned_source(_: &World, tick: u64, out: &mut KeyframeOut) {
     out.push(&(tick ^ 0x5c31).to_le_bytes());
@@ -490,4 +447,162 @@ fn each_keyframe_hook_pins_its_code_until_its_holder_drops() {
     assert_eq!(pins_in(at(sink)), ["`test::Pinned` keyframe sink"]);
     drop(client);
     assert!(pins_in(at(sink)).is_empty());
+}
+
+/// A sink of a type no other test uses, so its pin's address is its own.
+struct PinnedSink;
+
+impl euc_replication::ReplicationSink for PinnedSink {
+    fn accepts(&self, _: &euc_replication::RegisteredComponent, _: bool) -> bool {
+        false
+    }
+
+    fn receive(
+        &mut self,
+        _: &mut World,
+        _: euc_ecs::Entity,
+        _: u64,
+        _: euc_replication::SinkValue<'_>,
+    ) {
+    }
+
+    fn remove(
+        &mut self,
+        _: &mut World,
+        _: euc_ecs::Entity,
+        _: u64,
+        _: euc_replication::ComponentNetId,
+        _: euc_replication::SinkRemoval,
+    ) {
+    }
+}
+
+/// A relevancy policy of a type no other test uses, as [`PinnedSink`].
+struct PinnedPolicy(&'static str);
+
+impl euc_replication::RelevancyPolicy for PinnedPolicy {
+    type ClientState = ();
+
+    fn name(&self) -> &'static str {
+        self.0
+    }
+
+    fn filter(
+        &self,
+        _: &euc_replication::ClientView<'_>,
+        _: &World,
+        _: &mut [euc_replication::RelevancyCandidate],
+        _: &mut euc_replication::RelevancyVerdicts,
+        _: &mut (),
+    ) {
+    }
+}
+
+/// SCRIPT-32: a replication sink and a relevancy policy pin their type's code while the client
+/// or server holds them, whether added directly or queued through the world, and the pin goes
+/// with the holder.
+#[test]
+fn sinks_and_relevancy_policies_pin_their_code_until_their_holder_drops() {
+    use euc_kernel::code_pin::{pins_in, CodePin};
+    use euc_replication::ReplicationCommandsExt;
+    let at = |pin: CodePin| pin.addr()..pin.addr() + 1;
+    let sink = at(CodePin::of_type::<PinnedSink>("probe"));
+
+    let (mut client, _world, _registry) = player();
+    client.add_sink(Box::new(PinnedSink)).unwrap();
+    client.add_sink(Box::new(PinnedSink)).unwrap();
+    assert_eq!(
+        pins_in(sink.clone()),
+        ["replication client sink 0", "replication client sink 1"]
+    );
+    drop(client);
+    assert!(pins_in(sink).is_empty());
+
+    // A policy's pin is on the replication crate's wrapper of its type, which the test cannot
+    // name, so it is found by its name.
+    let policies = || {
+        euc_kernel::code_pin::any()
+            .into_iter()
+            .filter(|name| name.starts_with("`pinned "))
+            .collect::<Vec<_>>()
+    };
+    let mut s = Session::with_builder(0, |_| None, &rpc_builder());
+    s.server.core.add_policy(PinnedPolicy("pinned direct"));
+    assert_eq!(policies(), ["`pinned direct` relevancy policy"]);
+    // Queued through the world, a policy is the world's until the server takes it at its next
+    // send, and is pinned from then on.
+    s.server
+        .world
+        .add_relevancy_policy(PinnedPolicy("pinned queued"));
+    assert_eq!(policies(), ["`pinned direct` relevancy policy"]);
+    s.step();
+    assert!(s.server.core.policies().any(|name| name == "pinned queued"));
+    assert_eq!(
+        policies(),
+        [
+            "`pinned direct` relevancy policy",
+            "`pinned queued` relevancy policy"
+        ]
+    );
+    drop(s);
+    assert!(policies().is_empty());
+}
+
+/// REPL-45: the trace the determinism step compares across processes and builds (VER-14). The
+/// hooked session above, recorded for `EUC_DETERMINISM_TRACE_TICKS` ticks (`xtask determinism`
+/// sets it from `verify.cross_build_ticks`; 600 without), then played back a tick at a time.
+/// It writes to the file `EUC_DETERMINISM_TRACE` names one line per tick played: the tick and a
+/// hash of the client's replicated state; then a line per keyframe, sought to, with that state
+/// and what the counter sink was handed; then a last line with the finished version 2 file's
+/// length and a hash of its bytes, so the step compares the file byte for byte. (The bytes
+/// written so far are not traced per tick: the recording's writer thread decides when they
+/// land.) Without that variable it does nothing. The hashes are std's `DefaultHasher` over the
+/// bytes alone, with no length prefix, so a trace compares runs and builds within one toolchain
+/// and target; it is not evidence across platforms or Rust releases.
+#[test]
+#[ignore = "xtask determinism runs it in two processes and two builds and compares the traces (REPL-45)"]
+fn hooked_replay_trace() {
+    use std::hash::{DefaultHasher, Hasher};
+
+    let Ok(path) = std::env::var("EUC_DETERMINISM_TRACE") else {
+        return;
+    };
+    let ticks: u64 = std::env::var("EUC_DETERMINISM_TRACE_TICKS")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(600);
+    // A fixed hasher: SipHash with zero keys over the bytes alone, the same in every build of
+    // one toolchain and target.
+    let hash = |bytes: &[u8]| {
+        let mut h = DefaultHasher::new();
+        h.write(bytes);
+        h.finish()
+    };
+    let (bytes, s) = run(hooked_session(), desc(), ticks);
+    let mut reader = open(&bytes, &s.server.registry);
+    assert_eq!(reader.header().format_version(), 2);
+    let (mut client, mut world, _) = player();
+    client.add_keyframe_sink(SOURCE, counter_sink).unwrap();
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    let state = |client: &ReplicationClient, world: &World| {
+        hash(format!("{:?}", client.state(world)).as_bytes())
+    };
+    while reader.step_into(&mut client, &mut world, 1).unwrap() == 1 {
+        let tick = reader.tick().unwrap();
+        writeln!(out, "{tick} state {:016x}", state(&client, &world)).unwrap();
+    }
+    let keyframes: Vec<u64> = reader.keyframes().collect();
+    assert!(keyframes.len() > 1, "{keyframes:?}");
+    for k in keyframes {
+        reader.seek(&mut client, &mut world, k).unwrap();
+        let sink = hash(format!("{:?}", seen(&world)).as_bytes());
+        writeln!(
+            out,
+            "seek{k} state {:016x} sink {sink:016x}",
+            state(&client, &world)
+        )
+        .unwrap();
+    }
+    writeln!(out, "end bytes {} file {:016x}", bytes.len(), hash(&bytes)).unwrap();
+    out.flush().unwrap();
 }

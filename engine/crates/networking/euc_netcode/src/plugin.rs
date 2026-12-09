@@ -367,8 +367,7 @@ pub struct SentInput {
     pub frames: u32,
     pub server_tick_estimate: f64,
     /// The hit claims the message carried: (tick, claims) for each frame that carried any
-    /// (every carried frame keeps its claims but those the byte guard gave up, NETC-55), oldest
-    /// first.
+    /// (only its newest [`crate::CLAIM_REDUNDANCY`] can), oldest first.
     pub claims: Vec<(u64, FrameClaims)>,
     /// The newest frame's buttons.
     pub buttons: u64,

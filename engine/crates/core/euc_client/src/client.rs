@@ -122,6 +122,12 @@ pub struct ClientDesc {
     /// Where the game's content comes from ([`crate::content_source`] finds it). `None` for a
     /// game that loads none.
     pub content: Option<ContentSource>,
+    /// The content paths a browser build fetches before the game starts, when its package is in
+    /// range chunks (the `web-client` cook, IO-17): each path comes with everything it needs, as
+    /// the cook's dependency index records it, and the rest is fetched as it is read. Empty
+    /// fetches the whole package first. A path the package lacks stops the start with its name.
+    /// Native builds read their package from disk and ignore it.
+    pub start_content: Vec<String>,
     /// The render pipeline (`r.pipeline`): `Deferred` for a 3D world with the world features,
     /// `Forward2d` for a pixel canvas. A game made as 2D in the new-game flow saves
     /// `forward2d` in its `config/renderer.ron` and sets this to match.
@@ -190,6 +196,7 @@ impl ClientDesc {
             input: InputDesc::default(),
             audio: AudioConfig::default(),
             content: None,
+            start_content: Vec::new(),
             pipeline: PipelineKind::Deferred,
             canvas: false,
             strict_math: false,
@@ -929,6 +936,9 @@ impl Client {
             .then(|| self.renderer.pass_timings())
             .flatten()
             .map(|(_, passes)| passes.iter().map(|(_, ms)| ms).sum());
+        // Reads parked on range chunks of a package over HTTP retry once their chunks are in
+        // (IO-17); with nothing parked it does nothing.
+        self.content.io().pump();
         self.overlay
             .frame(dt, self.latency.last(), gpu_ms, Some(self.content.io()));
         if let Some(capture) = &mut self.capture {

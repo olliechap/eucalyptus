@@ -5,8 +5,9 @@
 //! - `server_rpc` (VOX-08e, G6): one message of each client-to-server voxel RPC, through the
 //!   receive and then the voxel server's drain and resync handler;
 //! - `voxel_page_assembly` (VOX-08e, E11): operation sequences for a client's follow;
-//! - `voxel_replay_file` (VOX-16): a version 2 replay of a voxel server with the voxel keyframe
-//!   source, played with seeks through the voxel sink.
+//! - `voxel_replay_keyframes` (VOX-16): replay files of format version 2 with the voxel
+//!   keyframe source, one recorded and two crafted (empty pages, short pages), played and
+//!   sought with the voxel keyframe sink.
 //!
 //! An RPC seed's first byte is the target's flags: bit 0 says the message came on the events
 //! channel, bit 1 picks the voxel registry. Each seed is checked against the entry the target
@@ -15,7 +16,7 @@
 
 mod common;
 
-use common::fixture;
+use common as fixture;
 
 use std::path::{Path, PathBuf};
 
@@ -256,11 +257,42 @@ fn the_voxel_page_assembly_seeds_are_current() {
     check_seeds("voxel_page_assembly", &seeds);
 }
 
-/// The writer a recording goes into.
-#[derive(Clone, Default)]
-struct File(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+/// A replay file whose voxel keyframe source writes, at each keyframe, `records`.
+fn crafted_replay(records: fn(&euc_ecs::World, u64, &mut euc_replication::KeyframeOut)) -> Vec<u8> {
+    let mut s = common::Session::new(0);
+    s.server
+        .core
+        .add_keyframe_source(euc_voxel_net::VOXEL_KEYFRAME_SOURCE, records)
+        .unwrap();
+    recorded(s, 0, 130)
+}
 
-impl std::io::Write for File {
+/// Records `s` for `ticks`, with edits at tick `edit` when it has a client.
+fn recorded(mut s: common::Session, edit: u64, ticks: u64) -> Vec<u8> {
+    let file = ReplayFile::default();
+    let mut desc = euc_replication::ReplayDesc::new(0x16);
+    desc.chunk_ticks = Some(60);
+    s.server
+        .core
+        .start_replay(desc, Box::new(file.clone()))
+        .unwrap();
+    let end = s.tick + ticks;
+    while s.tick < end {
+        if s.tick == edit && !s.clients.is_empty() {
+            s.clients[0]
+                .request(&[common::set(2, 2, 20), common::set(40, 2, 21)])
+                .unwrap();
+        }
+        s.step();
+    }
+    s.server.core.finish_replay().unwrap().unwrap();
+    file.0.lock().unwrap().clone()
+}
+
+#[derive(Clone, Default)]
+struct ReplayFile(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for ReplayFile {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.0.lock().unwrap().extend_from_slice(buf);
         Ok(buf.len())
@@ -270,59 +302,92 @@ impl std::io::Write for File {
     }
 }
 
-/// VOX-16: the `voxel_replay_file` seed, a version 2 recording of a voxel server with the voxel
-/// keyframe source, chunks of 60 ticks and edits before the second and third keyframes, run
-/// through the target's entry with the voxel sink: it plays whole and its field converges.
-#[test]
-fn the_voxel_replay_file_seeds_are_current() {
-    let mut s = common::Session::new(1);
-    euc_voxel_net::add_voxel_keyframe_source(&mut s.server.core).unwrap();
-    let file = File::default();
-    let mut desc = euc_replication::ReplayDesc::new(0x16);
-    desc.chunk_ticks = Some(60);
-    s.server
-        .core
-        .start_replay(desc, Box::new(file.clone()))
-        .unwrap();
-    s.sync_all(300);
-    let first = s.tick;
-    while s.tick < first + 50 {
-        s.step();
-    }
-    s.clients[0]
-        .request(&[common::set(2, 2, 20), common::set(40, 2, 21)])
-        .unwrap();
-    while s.tick < first + 110 {
-        s.step();
-    }
-    s.clients[0].request(&[common::set(70, 40, 9)]).unwrap();
-    while s.tick < first + 150 {
-        s.step();
-    }
-    s.server.core.finish_replay().unwrap().unwrap();
-    let bytes = file.0.lock().unwrap().clone();
-    assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 2, "version 2");
+/// A page record as the voxel source lays it out: field 7, the region, seq 1, the page and the
+/// page count, then `len` bytes.
+fn page_record(region: u16, page: u16, pages: u16, len: usize) -> Vec<u8> {
+    let mut r = vec![1u8, fixture::ID];
+    r.extend_from_slice(&region.to_le_bytes());
+    r.extend_from_slice(&0u16.to_le_bytes());
+    r.extend_from_slice(&1u32.to_le_bytes());
+    r.extend_from_slice(&page.to_le_bytes());
+    r.extend_from_slice(&pages.to_le_bytes());
+    r.resize(14 + len, 0);
+    r
+}
 
-    let (mut world, registry) = fixture::voxel_replay_replication();
+/// A keyframe's `begin`, then a thousand empty pages, each of a new region.
+fn empty_pages(_: &euc_ecs::World, _: u64, out: &mut euc_replication::KeyframeOut) {
+    out.push(&[0]);
+    for region in 0..1_000 {
+        out.push(&page_record(region, 0, 1, 0));
+    }
+}
+
+/// A keyframe's `begin`, then first pages of two-page regions, each a byte short.
+fn short_pages(_: &euc_ecs::World, _: u64, out: &mut euc_replication::KeyframeOut) {
+    out.push(&[0]);
+    let full = euc_replication::MAX_KEYFRAME_RECORD_BYTES - 14;
+    for region in 0..4 {
+        out.push(&page_record(region, 0, 2, full - 1));
+    }
+}
+
+/// The voxel replay target's input through the entry it calls, with the voxel sink.
+fn play_with_voxel_sink(bytes: &[u8]) -> Result<u64, euc_replication::ReplicationError> {
+    let (mut world, registry) = fixture::voxel_replication();
     let channels = euc_replication::ReplicationChannels::from_layout(&common::layout()).unwrap();
-    let played = fuzz::replay_file_seeking(
+    fuzz::replay_file_seeking(
         &registry,
         channels,
         &mut world,
-        &bytes,
+        bytes,
         euc_voxel_net::add_voxel_keyframe_sink,
-        euc_ecs::World::run_schedule,
     )
-    .unwrap();
-    assert!(played > 0);
-    let player = world
-        .resource::<euc_voxel_net::VoxelNetFields>()
-        .unwrap()
-        .chunks(fixture::ID)
-        .unwrap();
-    let server = s.server.chunks();
-    for c in server.chunks() {
-        assert_eq!(server.chunk_bytes(c), player.chunk_bytes(c), "chunk {c:?}");
+}
+
+/// VOX-16: the `voxel_replay_keyframes` seeds. A recording with the voxel keyframe source and
+/// edits plays whole and seeks to each keyframe; the crafted files, a keyframe of empty pages
+/// and one of short pages, are refused by the sink, naming it.
+#[test]
+fn the_voxel_replay_keyframe_seeds_are_current() {
+    let mut s = common::Session::new(1);
+    euc_voxel_net::add_voxel_keyframe_source(&mut s.server.core).unwrap();
+    s.sync_all(300);
+    let edit = s.tick + 10;
+    let hooked = recorded(s, edit, 130);
+    assert!(play_with_voxel_sink(&hooked).unwrap() >= 130);
+    {
+        // Its last keyframe, after the edits, seeds both edited regions.
+        let (mut world, registry) = fixture::voxel_replication();
+        let channels =
+            euc_replication::ReplicationChannels::from_layout(&common::layout()).unwrap();
+        let mut client = euc_replication::ReplicationClient::new(registry.clone(), channels);
+        euc_voxel_net::add_voxel_keyframe_sink(&mut client).unwrap();
+        let source = euc_replication::ReplaySource::Bytes(hooked.clone().into());
+        let mut reader = euc_replication::ReplayReader::open(source, &registry).unwrap();
+        let last = reader.keyframes().last().unwrap();
+        reader.seek(&mut client, &mut world, last).unwrap();
+        let seed = world.resource::<euc_voxel_net::ReplayRegionSeed>().unwrap();
+        assert_eq!((seed.tick(), seed.regions()), (Some(last), 2));
     }
-    check_seeds("voxel_replay_file", &[("recorded", bytes)]);
+
+    let empty = crafted_replay(empty_pages);
+    let short = crafted_replay(short_pages);
+    for (what, bytes) in [("empty", &empty), ("short", &short)] {
+        match play_with_voxel_sink(bytes) {
+            Err(e) => assert!(
+                e.to_string().contains(euc_voxel_net::VOXEL_KEYFRAME_SOURCE),
+                "{what}: {e}"
+            ),
+            Ok(ticks) => panic!("{what} pages were read ({ticks} ticks)"),
+        }
+    }
+    check_seeds(
+        "voxel_replay_keyframes",
+        &[
+            ("recorded", hooked),
+            ("empty_pages", empty),
+            ("short_pages", short),
+        ],
+    );
 }

@@ -19,6 +19,32 @@
 //! to and is removed from that one, so ids, which each registry counts on its own, never meet. Both copies are built from
 //! the same source by the same toolchain (the plugin header's fingerprint proves it), so the
 //! registry has one layout on both sides.
+//!
+//! What must be pinned (SCRIPT-32, `reviews/p4m-script32-plan-ruling.md` R1): anything that
+//! plugin code can reach, through the world or through a value a host system takes from the
+//! world, and that can outlive the plugin's mapping in the host process. That covers a registry
+//! keeping a trait object or `fn`, an `Arc` clone the host keeps, a host static or thread-local
+//! a host code path writes, queued work (pinned, or drained at the swap's sync point), a
+//! `&'static` into a plugin's data (copy it, or pin its address: an image's range covers its
+//! data too), and the drop glue of a held value ([`Pinned`] keeps its pin until the value is
+//! gone). `xtask check-code-pins` lists every such holder in a classified allowlist.
+//!
+//! A process that loads no plugin library is out of scope, and so are a plugin's own statics:
+//! a plugin is a `cdylib` that links its own copy of every engine crate, so a static it writes
+//! is one the host never reads, and this module is the only one whose statics are linked to
+//! the host's ([`link`]). Two changes would bring those back into scope (R3): another crate
+//! that links its statics to the host's, whose statics then become host holders, and an engine
+//! built as a shared `dylib`, where [`CodePin::of_type`] for an engine type would resolve into
+//! the engine's image. `euc_script`'s plugin tests check that a pin a plugin takes lies inside
+//! its own image.
+//!
+//! How a holder takes a pin, inside its registration function, never in its caller's code:
+//! - a plugin `fn`: [`CodePin::new`] with its address;
+//! - a value of a generic type `P` (`add_policy(impl RelevancyPolicy)`): [`Pinned::of`], whose
+//!   [`CodePin::of_type`] is compiled with `P` in the caller's crate;
+//! - a `Box<dyn Trait>`: the trait carries [`code_pin_method!`](crate::code_pin_method), a provided method compiled
+//!   into the crate that implements the trait, and the holder calls it fully qualified
+//!   (`Trait::code_pin(&*value, HOLDER)`) and keeps the value in [`Pinned::new`].
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -130,6 +156,87 @@ impl Drop for CodePin {
     }
 }
 
+/// A held value and the pin on its code, so the pin lives exactly as long as the value. The
+/// value is dropped first (fields drop in declaration order), so its drop glue, which a plugin
+/// compiled, runs while the pin still refuses the unmap. Not `Clone`; share one as
+/// `Arc<Pinned<T>>`.
+pub struct Pinned<T> {
+    value: T,
+    pin: CodePin,
+}
+
+impl<T> Pinned<T> {
+    /// `value` kept with `pin`, the pin a holder took on its code, for example through the
+    /// value's trait's [`code_pin_method!`](crate::code_pin_method).
+    pub fn new(value: T, pin: CodePin) -> Self {
+        Self { value, pin }
+    }
+
+    /// `value` pinned by its own type: [`CodePin::of_type::<T>`], instantiated in the crate
+    /// that names `T`. A holder calls it inside its generic registration function, so for a
+    /// plugin's type the address is in the plugin's image.
+    pub fn of(value: T, holder: impl Into<String>) -> Self {
+        let pin = CodePin::of_type::<T>(holder);
+        Self { value, pin }
+    }
+
+    /// The pin.
+    pub fn pin(&self) -> &CodePin {
+        &self.pin
+    }
+}
+
+impl<T> std::ops::Deref for Pinned<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> std::ops::DerefMut for Pinned<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Pinned<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pinned")
+            .field("value", &self.value)
+            .field("pin", &self.pin)
+            .finish()
+    }
+}
+
+/// The provided method a trait whose objects a holder keeps outside the world carries
+/// (SCRIPT-32): `fn code_pin(&self, holder: &str) -> CodePin`, which pins the implementing
+/// type. Put it in the trait's body: `euc_kernel::code_pin_method!();`. A provided method is in
+/// the trait's vtable and compiled into the crate that implements the trait, so for a plugin's
+/// type the pin is in the plugin's image. It never carries `where Self: Sized`, which would
+/// take it out of the vtable, and a holder calls it fully qualified.
+#[macro_export]
+macro_rules! code_pin_method {
+    () => {
+        /// A pin on this value's code, which a holder outside the world keeps beside it
+        /// (`euc_kernel::code_pin`, SCRIPT-32). Provided: do not override it. The host relies
+        /// on it being compiled into the crate that implements the trait, so that a plugin's
+        /// pin is in the plugin's image; an override that pins anything else lets the host
+        /// unmap code this value still runs.
+        fn code_pin(&self, holder: &str) -> $crate::code_pin::CodePin {
+            $crate::code_pin::CodePin::of_type::<Self>(holder)
+        }
+    };
+}
+
+/// An engine trait that carries [`code_pin_method!`](crate::code_pin_method) and nothing else, for `euc_script`'s plugin
+/// tests: a plugin library implements it for its own type, so the host can check that a
+/// provided method of a trait defined in an engine crate pins code inside the plugin's image
+/// (SCRIPT-32, `reviews/p4m-script32-plan-ruling.md` R3). Not for games.
+#[doc(hidden)]
+pub trait CrossCrateProbe: Send {
+    crate::code_pin_method!();
+}
+
 impl std::fmt::Debug for Registry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Registry").finish_non_exhaustive()
@@ -196,6 +303,74 @@ mod tests {
         let block = vec![0u8; len];
         let start = block.as_ptr() as usize;
         (block, start..start + len)
+    }
+
+    trait Hook: Send {
+        crate::code_pin_method!();
+        fn run(&self) -> u32;
+    }
+
+    /// Asserts at its drop that its own pin is still live: a held value's drop glue runs
+    /// while its pin refuses the unmap.
+    struct Checks(&'static str, std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+    impl Hook for Checks {
+        fn run(&self) -> u32 {
+            7
+        }
+    }
+
+    impl Drop for Checks {
+        fn drop(&mut self) {
+            let live = any().iter().any(|name| name == self.0);
+            self.1.store(live, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_pinned_value_drops_before_its_pin() {
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let name = "code_pin test: pinned dyn hook";
+        let boxed: Box<dyn Hook> = Box::new(Checks(name, seen.clone()));
+        let pin = Hook::code_pin(&*boxed, name);
+        let held = Pinned::new(boxed, pin);
+        assert_eq!(
+            held.run(),
+            7,
+            "the value is reached through the pin's holder"
+        );
+        assert!(any().iter().any(|n| n == name));
+        drop(held);
+        assert!(
+            seen.load(Ordering::SeqCst),
+            "the pin outlived the value's drop"
+        );
+        assert!(!any().iter().any(|n| n == name), "and went with the holder");
+    }
+
+    #[test]
+    fn a_provided_method_and_pinned_of_pin_the_implementing_type() {
+        // Both resolve to `marker::<Checks>`, so the two pins share one address.
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dyn_name = "code_pin test: dyn path";
+        let boxed: Box<dyn Hook> = Box::new(Checks(dyn_name, seen.clone()));
+        let by_dyn = Hook::code_pin(&*boxed, dyn_name);
+        let by_type = Pinned::of(Checks("code_pin test: generic path", seen), "generic path");
+        let direct = CodePin::of_type::<Checks>("direct");
+        if cfg!(miri) {
+            // Rust does not promise one address per function instance, and Miri gives every
+            // `fn` pointer it makes an address of its own. What unloading relies on is that each
+            // address lies in the image that compiled `marker::<Checks>`, which holds for any
+            // of them; Miri runs no images, so here each path only has to pin a live address.
+            for addr in [by_dyn.addr(), by_type.pin().addr(), direct.addr()] {
+                assert_ne!(addr, 0);
+            }
+            assert!(any().iter().any(|n| n == dyn_name));
+            assert!(any().iter().any(|n| n == "generic path"));
+        } else {
+            assert_eq!(by_dyn.addr(), by_type.pin().addr());
+            assert_eq!(by_dyn.addr(), direct.addr());
+        }
     }
 
     #[test]
