@@ -408,9 +408,10 @@ fn run_pass<S: PieSimulation + ?Sized>(simulation: &mut S, ran: u32) -> Result<P
 /// the studio says stop or goes away. `name` is the game's, for the one line it prints when it
 /// cannot watch.
 pub fn watch_for_stop(link: PieLink, name: &str) {
-    let spawned = std::thread::Builder::new()
-        .name("pie-watch".into())
-        .spawn(move || loop {
+    // Guarded, so a stack overflow here writes a crash report (KERN-42).
+    let spawned = euc_platform::spawn_guarded(
+        std::thread::Builder::new().name("pie-watch".into()),
+        move || loop {
             match link.wait(Duration::from_secs(1)) {
                 Some(PieCommand::Stop) => {
                     link.bye(0, "stopped");
@@ -427,7 +428,8 @@ pub fn watch_for_stop(link: PieLink, name: &str) {
                 )
                 | None => {}
             }
-        });
+        },
+    );
     if let Err(e) = spawned {
         eprintln!("{name}: Play's stop will not reach the game: {e}");
     }

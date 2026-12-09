@@ -491,9 +491,10 @@ impl PieLink {
         write_line(&out, &hello.line());
         let (tx, commands) = channel();
         let unknown = Arc::clone(&out);
-        let spawned = std::thread::Builder::new()
-            .name("pie-stdin".into())
-            .spawn(move || {
+        // Guarded, so a stack overflow here writes a crash report (KERN-42).
+        let spawned = euc_platform::spawn_guarded(
+            std::thread::Builder::new().name("pie-stdin".into()),
+            move || {
                 for line in input.lines() {
                     let Ok(line) = line else { break };
                     if line.trim().is_empty() {
@@ -513,7 +514,8 @@ impl PieLink {
                 }
                 // The studio closed stdin or went away: stop.
                 let _ = tx.send(PieCommand::Stop);
-            });
+            },
+        );
         if spawned.is_err() {
             // No reader thread: nothing can ask this run to stop, so it ends with its window.
             write_line(&out, "pie: could not read the studio's commands");
