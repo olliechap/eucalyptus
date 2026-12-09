@@ -65,22 +65,36 @@ pub fn encode_media(
 
 /// Decodes all of encoded media to interleaved f32: at most
 /// `euc_audio_codec::MAX_WHOLE_DECODE_SAMPLES` samples, as the codec's own whole decode (AUD-17).
+/// The declared length is not reserved up front, since an Opus packet can be 3 bytes for 960
+/// frames: the output grows by what decodes, a second of frames at a time, its capacity
+/// doubling but never past the declared length (AUD-21). Media that ends before its declared
+/// length is refused.
 pub fn decode_media(bytes: &[u8]) -> Result<(Vec<f32>, StreamFormat), AudioError> {
     let format = media_format(bytes)?;
-    let mut decoder = open_decoder(Arc::from(bytes))?;
     let total = usize::try_from(format.frames)
         .ok()
         .and_then(|f| f.checked_mul(format.channels))
         .filter(|&n| n <= euc_audio_codec::MAX_WHOLE_DECODE_SAMPLES)
         .ok_or_else(|| bad("media too long to decode at once; stream it"))?;
-    let mut out = vec![0.0; total];
-    let mut at = 0;
-    while at < total {
-        let n = decoder.decode(&mut out[at..])?;
-        if n == 0 {
-            break;
+    let mut decoder = open_decoder(Arc::from(bytes))?;
+    let step = euc_audio_codec::FRAME_SAMPLES
+        * usize::from(euc_audio_codec::SEEK_INTERVAL)
+        * format.channels;
+    let mut out: Vec<f32> = Vec::new();
+    let mut buf = vec![0.0; step.min(total)];
+    while out.len() < total {
+        let room = (total - out.len()).min(buf.len());
+        match decoder.decode(&mut buf[..room])? {
+            0 => return Err(bad("media ended before its declared length")),
+            n => {
+                let need = out.len() + n * format.channels;
+                if need > out.capacity() {
+                    let grown = (2 * out.capacity()).max(step).max(need).min(total);
+                    out.reserve_exact(grown - out.len());
+                }
+                out.extend_from_slice(&buf[..n * format.channels]);
+            }
         }
-        at += n * format.channels;
     }
     Ok((out, format))
 }
