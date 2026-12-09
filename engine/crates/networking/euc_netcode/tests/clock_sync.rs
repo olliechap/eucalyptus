@@ -706,7 +706,11 @@ fn dropped_server_ticks_are_held_out_of_the_lead_at_once() {
             sync.on_server_report(&report(tick, base), &stats);
             assert!(matches!(sync.advance(), PredictedStep::Step { .. }));
         }
-        assert_eq!(sync.server_ticks_dropped(), 0, "the first count is a baseline");
+        assert_eq!(
+            sync.server_ticks_dropped(),
+            0,
+            "the first count is a baseline"
+        );
         sync
     };
     // The server stalls for 14 ticks and runs 8: its tick moves 8 for 14 of the client's.

@@ -723,7 +723,11 @@ mod tests {
         w.write_bits(0, 4).unwrap();
         w.write_varuint(6).unwrap();
         let used = w.finish();
-        assert_eq!(buf[..used], bytes[..], "the count is the report's last field");
+        assert_eq!(
+            buf[..used],
+            bytes[..],
+            "the count is the report's last field"
+        );
         let mut w = BitWriter::new(&mut buf);
         w.write_varuint(5).unwrap();
         w.write_varuint(0).unwrap();
