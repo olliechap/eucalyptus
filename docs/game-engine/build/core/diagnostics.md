@@ -605,7 +605,7 @@ which this rule redacts in a capture; no other message text formats an address.
   formatted into a message prints. Whether to scan messages too is for a person to decide.
 - The email pass keeps a quoted local part (`"jo doe"@example.com`) and an address written
   with "at" and "dot" (`jo at example dot com`).
-- (Filed as DIAG-15, batch45-ruling-a F1.) URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
+- (Filed as DIAG-15, batch45-ruling-a F1; built by DIAG-15, review.) URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
   `pw@host` only when the host has a dot and a letter label.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A7, #928 (`01d3b665`): merged tree 33ad5e41 = the final head 31e2b4e3, full ci `ci-logs/p4m/batch4-31e2b4e3-ci.log`; security review's M1 to M4 and M3b met; DIAG-15 filed; record `reviews/done-sweep/DIAG-13.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
@@ -638,7 +638,7 @@ a capture past it is refused; a hostile label (`../x`) stays inside the capture 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | DIAG-13 | todo |
+| P4m | XS | DIAG-13 | review |
 
 **Goal.** Filed by the DIAG-13 done ruling (`reviews/done-sweep/batch45-ruling-a.md` A7, F1), from
 DIAG-13's Still open. The capture log redacts IP and email addresses in field values by their
@@ -664,6 +664,30 @@ redaction tests pass unchanged; the cost per field stays linear (no backtracking
 **Done when.** `cargo test -p euc_diagnostics`; `cargo run -p xtask -- ci`.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture log, redaction).
+
+**Built (review).** `euc_diagnostics/src/session.rs`: `redact_url_userinfo` runs first in
+`redact_shapes`, before the IPv6, IPv4 and email passes, so every field value the capture log
+writes, and every `redact_text` (a crash upload's message, PLAT-30), has the userinfo of each
+`scheme://userinfo@host` replaced by `<redacted>`. The rule is MCP-25's, implemented here
+because `euc_diagnostics` sits below engine-mcp: a scheme is a letter, then letters, digits,
+`+`, `-` or `.`, right before `://`, in any case; the authority runs to the first `/`, `?`, `#`
+or whitespace, and the userinfo to its last `@`. The host is kept unless it is an address the
+address passes take (`http://<redacted>@<redacted>/` for `http://u:p@10.0.0.1:80/`). A URL with
+no userinfo, an `@` in a path, query or fragment, and text with no scheme (`user@host:path`) are
+left to DIAG-13's passes unchanged. Each `://` looks back only to the text already copied and to
+the `:` before it, and forward only to the next `/`, so the pass is linear.
+
+**Tests.** In `session.rs`:
+- `url_userinfo_is_redacted_before_the_address_passes`: `user:pw@` and `user@`, any scheme
+  case, a dotless host (DIAG-13's gap), several `@`, several URLs in one value, an IP or IPv6
+  host, quoted, and non-ASCII userinfo. Eleven values with no userinfo are left alone by the
+  pass and give DIAG-13's result.
+- `the_userinfo_pass_is_linear`: five shapes of 1 MiB repeats (many `://`, long schemes, an
+  authority with no end, `@` at the end of long authorities) run in the test's time.
+- `a_capture_log_writes_no_url_credentials`: a capture's `log.txt` holds neither `admin:…@` nor
+  `user@`, keeps a path `@` and the host, and redacts an email as before.
+- DIAG-13's `addresses_and_emails_are_redacted_by_their_shape` and every other redaction test
+  pass unchanged.
 
 ## Module rules for implementers
 
