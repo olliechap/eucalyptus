@@ -28,8 +28,23 @@ pub struct CodegenStep {
     pub out: &'static str,
 }
 
-/// The steps in the order the module spec gives (How it works, item 10).
-pub const CODEGEN_STEPS: &[CodegenStep] = &[
+/// The steps `xtask codegen` runs, in the order the module spec gives (How it works, item 10).
+/// The reflection steps before them, schema and cvar export, are in [`PLANNED_STEPS`] until
+/// their tools exist (REFL-22), so the command can pass.
+pub const CODEGEN_STEPS: &[CodegenStep] = &[CodegenStep {
+    name: "script-bindgen",
+    // The engine's own registry (SCRIPT-22): bindgen is a library, and the crate that
+    // assembles the engine's script API builds the tool.
+    package: "euc_script_engine_api",
+    bin: "euc-script-bindgen",
+    spec: "gameplay/scripting.md",
+    out: "script",
+}];
+
+/// Steps whose tools reflection has not built yet (REFL-22): `xtask codegen` leaves them out,
+/// and each goes back at the front of [`CODEGEN_STEPS`], in this order, in the change that
+/// builds its tool. `xtask schema` runs the first and names the missing tool.
+pub const PLANNED_STEPS: &[CodegenStep] = &[
     CodegenStep {
         name: "schema",
         package: "euc_reflect",
@@ -44,20 +59,11 @@ pub const CODEGEN_STEPS: &[CodegenStep] = &[
         spec: "core/reflection.md",
         out: "cvars",
     },
-    CodegenStep {
-        name: "script-bindgen",
-        // The engine's own registry (SCRIPT-22): bindgen is a library, and the crate that
-        // assembles the engine's script API builds the tool.
-        package: "euc_script_engine_api",
-        bin: "euc-script-bindgen",
-        spec: "gameplay/scripting.md",
-        out: "script",
-    },
 ];
 
 /// The step `xtask schema` runs.
 pub fn schema_step() -> &'static CodegenStep {
-    &CODEGEN_STEPS[0]
+    &PLANNED_STEPS[0]
 }
 
 impl CodegenStep {
@@ -127,9 +133,12 @@ mod tests {
     #[test]
     fn steps_run_in_the_spec_order_and_name_their_owner() {
         let names: Vec<&str> = CODEGEN_STEPS.iter().map(|s| s.name).collect();
-        assert_eq!(names, ["schema", "cvars", "script-bindgen"]);
+        assert_eq!(names, ["script-bindgen"]);
+        // REFL-22: the reflection steps wait for their tools, schema first.
+        let planned: Vec<&str> = PLANNED_STEPS.iter().map(|s| s.name).collect();
+        assert_eq!(planned, ["schema", "cvars"]);
         assert_eq!(schema_step().bin, "euc-schema");
-        let missing = CODEGEN_STEPS[2].missing();
+        let missing = CODEGEN_STEPS[0].missing();
         assert!(missing.contains("euc-script-bindgen"), "{missing}");
         assert!(missing.contains("gameplay/scripting.md"), "{missing}");
         let args = schema_step().cargo_args(Path::new("/ws"));

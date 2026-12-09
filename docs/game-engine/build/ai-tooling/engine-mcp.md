@@ -1835,7 +1835,7 @@ live call through the child keeps its budget; `cargo run -p xtask -- ci`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | MCP-35 | todo |
+| P4 | XS | MCP-35 | review |
 
 **Goal.** Filed by the MCP-35 done ruling (`reviews/done-sweep/batch49-ruling-b.md` B2), from
 the PR #937 review (`reviews/p4-pr937-review.md`, L5 and F3). Add a test that the largest
@@ -1845,6 +1845,16 @@ default `mcp.inline_result_max_bytes`. Otherwise lower `MAX_LIMIT` until it does
 **Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md), MCP-35.
+
+**Built.** `schema_catalogue::tests::the_largest_page_fits_the_inline_result_cap` reads, in each
+section, every page of `MAX_LIMIT` (200) entries the engine export has (every offset from 0 to
+`total - 200`, or the one page when a section is shorter, since a prefix's matches are a run of the
+path order), measures it as `mcp::tool_result` does (the value's compact JSON text), and fails,
+naming the section, offset and size, when the largest is over
+`euc_agent_surface::resources::DEFAULT_INLINE_MAX_BYTES` (32 KiB). It passes on today's registry:
+the largest pages are 8,773 bytes (`functions`, 12 entries), 2,364 (`script_types`, 6) and 4,311
+(`types`, 7), so `MAX_LIMIT` stays 200 and no tool schema changed. The test fails once the
+registry grows past the cap, and lowering `MAX_LIMIT` then is a schema change under invariant 5.
 
 ## Module rules for implementers
 

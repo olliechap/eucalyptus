@@ -199,4 +199,35 @@ mod tests {
         assert!(read(&surface, json!({ "section": "modules" })).is_err());
         assert!(read(&surface, json!({ "limit": 201 })).is_err());
     }
+
+    /// The largest page at `MAX_LIMIT`, in every section, fits `mcp.inline_result_max_bytes`'
+    /// default, so a full page is never moved to the resource store (MCP-41). Every window of
+    /// `MAX_LIMIT` entries is read, since a prefix's matches are a run of the path order.
+    #[test]
+    fn the_largest_page_fits_the_inline_result_cap() {
+        let surface = SchemaSurface::engine();
+        let cap = euc_agent_surface::resources::DEFAULT_INLINE_MAX_BYTES;
+        for section in SECTIONS {
+            let total = surface.entries(section).len() as u64;
+            let mut largest = (0, 0);
+            for offset in 0..=total.saturating_sub(MAX_LIMIT) {
+                let page = read(
+                    &surface,
+                    json!({ "section": section, "offset": offset, "limit": MAX_LIMIT }),
+                )
+                .unwrap();
+                // The text the server measures (`mcp::tool_result`).
+                let bytes = page.to_string().len();
+                if bytes > largest.0 {
+                    largest = (bytes, offset);
+                }
+            }
+            assert!(
+                largest.0 <= cap,
+                "the {section} page of {MAX_LIMIT} at offset {} is {} bytes, over the {cap}-byte inline cap",
+                largest.1,
+                largest.0
+            );
+        }
+    }
 }
