@@ -2524,7 +2524,7 @@ QA-lead sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cm
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | APIPE-37, IO-16, AUD-20 | todo |
+| P4w | M | APIPE-37, IO-16, AUD-20 | review |
 
 **Scope.** A `web` cook target: textures in BC where the adapter has `texture-compression-bc`
 (desktop Chrome) with an uncompressed or ETC2 fallback chosen at load, and the package laid out
@@ -2532,6 +2532,46 @@ in chunks sized for HTTP range reads, a layout IO-17's reader then follows. Soun
 one cooked format every platform shares; the browser decodes it through AUD-20.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets).
+
+**Goal (expanded at build time against the code).** A `web-client` cook preset whose package a
+browser reads with HTTP range requests, and whose textures and sounds need nothing the browser
+lacks.
+- Textures cook to BC as for `pc-client`. The uncompressed fallback is the one the renderer
+  already has: `upload_cooked_texture` uploads BC as it is where the device has
+  `texture_compression_bc` (which `euc_rhi` asks the adapter for, WebGPU included) and decodes the
+  levels to RGBA8, or RGBA16F for BC6H, on the CPU where it has not. So the package holds one
+  copy. ETC2 is not cooked: it needs an encoder and a second copy, and desktop Chrome, the target,
+  has BC.
+- The package: `.mpak` already puts the header and every table before the data
+  (`0..data_off`), so a reader fetches those first. New: range chunks. A writer given a chunk
+  size pads so that no block crosses a chunk's end, counting chunks from `data_off`; the header
+  records the size with an informational flag, so older readers read the package as before.
+
+**Done when.** `eucalyptus-cook --target web-client` writes a package with range chunks of
+`cook.web_range_chunk_kb`, BC textures and Opus sounds; a reader holding only the tables and a
+level's chunks reads that level; a header that claims chunks its blocks do not keep is refused;
+`cargo run -p xtask -- ci` passes.
+
+**Tests.** `euc_io` `package::tests`: `range_chunked_packages_keep_every_block_inside_one_chunk`
+(raw and zstd, 64 KiB and 1 MiB chunks; byte-identical; reads match an unchunked package; padding
+at most one block a chunk), `the_tables_and_a_levels_chunks_are_enough_to_read_it`,
+`range_chunk_sizes_and_layouts_are_checked`. `euc_asset_pipeline`:
+`the_web_client_cooks_bc_and_opus_in_range_chunks`,
+`the_web_range_chunk_setting_is_whole_4_kib_units_in_range`. The CPU fallback for BC is
+`euc_renderer`'s existing `tests/texture.rs`.
+
+**Built (review).**
+- `euc_io`: `FLAG_RANGE_CHUNKS` (bit 2, informational), `PackageHeader::range_chunk` (after
+  the path table's length in the header, so the signature covers it), `PackageWriter::
+  set_range_chunk` (a multiple of 4 KiB from 64 KiB to 64 MiB), and for readers
+  `PackageHeader::{read, table_len, range_chunks, chunks_for, chunk_range}` and
+  `PackageReader::{level_span, level_chunks}`. A package with the flag mounts only if every block
+  sits inside one chunk; a chunk size out of range is refused.
+- `euc_asset_pipeline`: `CookTarget::web_client()` (`web-client`, platform `web`, BC textures,
+  audio as every target cooks it) with `range_chunks: true`; other targets keep their keys and
+  build ids. The setting `cook.web_range_chunk_kb` (default 1024) sets the chunk.
+- No package format version change: a v2 reader without this change ignores the flag and the
+  field.
 
 ### APIPE-39 BC7 `balanced` meets its 4K cook budget
 
