@@ -1022,7 +1022,11 @@ writes a game workspace (an engine-like crate with `test-net` and `test-crash-ga
 with a binary) and runs the built `euc-package`: a game that turns `test-net` on is refused naming
 `fixture_engine/test-net (turned on by fixture_game)` with no build run and no target folder made;
 `--features fixture_engine/test-crash-gate` is refused naming `--features`; a clean game passes the
-check and goes on to `cargo build`.
+check and goes on to `cargo build`. The new edge widens `xtask`'s affected-crate selection: a
+change to `euc_build` now reaches `euc_package` and, through the dev edges that reach it
+(`euc_verify`, `euc_engine_mcp`), most of the workspace, which `euc_build`'s own manifest had
+avoided by keeping its `euc_package` edge a dev-dependency; `affected::tests` asserts the new
+reach.
 
 Still open:
 - Person check: architect approval of the `("euc_package", "euc_build")` peers entry in
