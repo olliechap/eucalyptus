@@ -4165,3 +4165,173 @@ fn the_web_range_chunk_setting_is_whole_4_kib_units_in_range() {
     }
     assert_eq!(PipelineSettings::default().web_range_chunk_kb, 1024);
 }
+
+/// IO-17: a web-client package carries a dependency index, and a browser fetches the start set
+/// from it: a scene with its sub-assets and the texture it samples, not the rest. A path the
+/// package lacks fails with its name; with no start content the whole package comes in.
+#[cfg(mesh)]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_web_client_start_set_is_its_paths_with_everything_they_need() {
+    use crate::content::{Content, ContentSource, DependencyIndex, DEPENDENCY_INDEX};
+    use euc_io::package::{PackageHeader, PackageReader, HEADER_SIZE};
+    use euc_io::ranged::{RangeFetcher, RangedBytes};
+    use std::ops::Range;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Later(Mutex<Vec<Range<u64>>>);
+    impl RangeFetcher for Later {
+        fn fetch(&self, range: Range<u64>) {
+            self.0.lock().unwrap().push(range);
+        }
+    }
+    fn open(file: &[u8]) -> (Content, Arc<RangedBytes>, Arc<Later>) {
+        let later = Arc::new(Later::default());
+        let header = PackageHeader::read(&file[..HEADER_SIZE as usize]).unwrap();
+        let bytes = Arc::new(
+            RangedBytes::new(
+                crate::PACKAGE_FILE,
+                file.len() as u64,
+                file[..header.table_len() as usize].into(),
+                Box::new(Arc::clone(&later)),
+            )
+            .unwrap(),
+        );
+        let content = Content::open(ContentSource::Ranged(Arc::clone(&bytes))).unwrap();
+        (content, bytes, later)
+    }
+    // One frame: the fetches asked so far come back.
+    fn frame(bytes: &RangedBytes, later: &Later, file: &[u8]) -> usize {
+        let asked = std::mem::take(&mut *later.0.lock().unwrap());
+        for range in &asked {
+            bytes.deliver(
+                range.start,
+                Ok(file[range.start as usize..range.end as usize].to_vec()),
+            );
+        }
+        asked.len()
+    }
+
+    let project = Project::new("web-start");
+    // Noise, so each texture spans chunks of its own.
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    let mut noise = |salt: u64| -> Vec<u8> {
+        x ^= salt;
+        (0..256 * 256 * 4)
+            .map(|i| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                if i % 4 == 3 {
+                    255
+                } else {
+                    (x >> 24) as u8
+                }
+            })
+            .collect()
+    };
+    let wall = gltf_with_missing_image().replace("gone.png", "wall.png");
+    project.write("props/wall.gltf", wall.as_bytes());
+    project.write("props/tri.bin", &tri_bin(1.0));
+    project.write("props/wall.png", &encode_png(256, 256, &noise(1)).unwrap());
+    project.write(
+        "textures/far.png",
+        &encode_png(256, 256, &noise(2)).unwrap(),
+    );
+    let settings = PipelineSettings {
+        local_parallelism: 2,
+        hot_reload_debounce_ms: 0,
+        ddc_local_max_gb: 1,
+        web_range_chunk_kb: 64,
+        ..PipelineSettings::default()
+    };
+    let cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+    let out = project.0.join("out");
+    let report = cooker
+        .cook(
+            &mut project.db(),
+            &CookTarget::web_client(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let file = std::fs::read(out.join("web-client").join(crate::PACKAGE_FILE)).unwrap();
+
+    // The index: the scene needs its own assets and the texture it samples.
+    let reader = PackageReader::from_bytes("p", file.clone(), VerifyMode::Always).unwrap();
+    let index_id = reader.lookup_path(DEPENDENCY_INDEX).unwrap();
+    let index = DependencyIndex::decode(&reader.read_level(index_id, 0).unwrap()).unwrap();
+    let ids = |path: &str| -> Vec<AssetId> {
+        let source = report.sources.iter().find(|s| s.path == path).unwrap();
+        source.artifacts.iter().map(|a| a.id).collect()
+    };
+    let scene = &index.assets["props/wall.gltf"];
+    assert!(ids("props/wall.gltf").len() > 1, "the scene has sub-assets");
+    for id in ids("props/wall.gltf")
+        .into_iter()
+        .chain(ids("props/wall.png"))
+    {
+        assert!(scene.contains(&id), "{id} missing from {scene:?}");
+    }
+    for id in ids("textures/far.png") {
+        assert!(!scene.contains(&id));
+    }
+    assert_eq!(index.assets["textures/far.png"], ids("textures/far.png"));
+    assert_eq!(DependencyIndex::decode(&index.encode()).unwrap(), index);
+    assert!(DependencyIndex::decode(&index.encode()[1..]).is_err());
+
+    // The start set comes in over a few frames and the scene then loads whole.
+    let (content, bytes, later) = open(&file);
+    assert!(
+        !content.exists(DEPENDENCY_INDEX),
+        "the index is not content"
+    );
+    let start = ["props/wall.gltf".to_string()];
+    let first = content.fetch_start(&start).unwrap();
+    assert!(!first.done);
+    assert_eq!(first.bytes_total, 0, "the index is still coming");
+    let mut frames = 0;
+    let progress = loop {
+        frame(&bytes, &later, &file);
+        frames += 1;
+        let progress = content.fetch_start(&start).unwrap();
+        if progress.done {
+            break progress;
+        }
+        assert!(frames < 4, "{progress:?}");
+    };
+    assert_eq!(frames, 2, "the index, then the start set");
+    assert_eq!(progress.bytes_in, progress.bytes_total);
+    assert!(progress.bytes_total > 0);
+    let header = bytes.header().clone();
+    let whole = file.len() as u64 - header.data_off;
+    assert!(progress.bytes_total < whole, "{progress:?} of {whole}");
+    let far = reader
+        .level_span(reader.lookup_path("textures/far.png").unwrap(), 0)
+        .unwrap();
+    assert!(
+        !bytes.has(far.start, far.end - far.start),
+        "far.png stays out"
+    );
+    assert_eq!(frame(&bytes, &later, &file), 0, "nothing more is asked for");
+    content.scene("props/wall.gltf").unwrap();
+    content.cooked_texture("props/wall.png").unwrap();
+
+    // A path the package does not hold fails with its name.
+    let (content, bytes, later) = open(&file);
+    let gone = ["props/gone.gltf".to_string()];
+    assert!(!content.fetch_start(&gone).unwrap().done);
+    frame(&bytes, &later, &file);
+    let error = content.fetch_start(&gone).unwrap_err().to_string();
+    assert!(error.contains("props/gone.gltf"), "{error}");
+
+    // No start content: the whole package.
+    let (content, bytes, later) = open(&file);
+    assert_eq!(content.fetch_start(&[]).unwrap().bytes_total, whole);
+    frame(&bytes, &later, &file);
+    let progress = content.fetch_start(&[]).unwrap();
+    assert!(progress.done && progress.bytes_in == whole, "{progress:?}");
+    content.cooked_texture("textures/far.png").unwrap();
+}

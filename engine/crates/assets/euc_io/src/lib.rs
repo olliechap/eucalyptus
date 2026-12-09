@@ -29,6 +29,7 @@ mod agent_surface;
 mod file_reads;
 mod overlay;
 pub mod package;
+pub mod ranged;
 mod residency;
 mod sched;
 mod settings;
@@ -101,6 +102,10 @@ pub enum IoError {
     Cancelled,
     #[error("timed out")]
     Timeout,
+    /// The bytes are being fetched (IO-17): the read completes once they are in, on a later
+    /// frame ([`Io::pump`]). A synchronous read gets this instead of waiting.
+    #[error("{package}: {bytes} bytes are still being fetched")]
+    Pending { package: String, bytes: u64 },
 }
 
 /// What a mount is, for listings.
@@ -160,6 +165,10 @@ pub trait MountSource: Send + Sync {
     fn stored_sizes(&self, _source: &IoSource) -> Option<(u64, u64)> {
         None
     }
+    /// What a mount read over HTTP has fetched (IO-17); `None` for any other mount.
+    fn fetch_stats(&self) -> Option<ranged::RangedStats> {
+        None
+    }
 }
 
 impl<T: MountSource + ?Sized> MountSource for Arc<T> {
@@ -191,6 +200,9 @@ impl<T: MountSource + ?Sized> MountSource for Arc<T> {
     }
     fn kind(&self) -> MountKind {
         (**self).kind()
+    }
+    fn fetch_stats(&self) -> Option<ranged::RangedStats> {
+        (**self).fetch_stats()
     }
 }
 
@@ -476,6 +488,10 @@ impl MountSource for PackageMount {
         }
     }
 
+    fn fetch_stats(&self) -> Option<ranged::RangedStats> {
+        self.reader.ranged().map(|bytes| bytes.stats())
+    }
+
     fn kind(&self) -> MountKind {
         MountKind::Package
     }
@@ -621,6 +637,49 @@ impl Vfs {
             PackageReader::from_shared(name, bytes, VerifyMode::FirstRead)?,
             key,
         )
+    }
+
+    /// Refuses: a signed package cannot yet be mounted verified over HTTP range requests. The
+    /// signature covers the tables and the Merkle root, but a ranged reader never holds every
+    /// block, so it cannot check the root, and the only per-block value in the signed tables is a
+    /// 32-bit non-cryptographic hash, which a forged block can match (`reviews/p4w-pr969-review.md`
+    /// R1). IO-22 stores each block's blake3 in the signed tables and checks it on every ranged
+    /// read; until then a package over HTTP mounts only unverified
+    /// ([`Vfs::mount_package_ranged`]).
+    pub fn mount_package_ranged_verified(
+        &self,
+        bytes: Arc<ranged::RangedBytes>,
+        _key: &VerifyingKey,
+    ) -> Result<MountId, IoError> {
+        Err(IoError::Unsupported(format!(
+            "{}: ranged verified mount needs per-block signed hashes (IO-22); mount it unverified or fetch it whole",
+            bytes.name()
+        )))
+    }
+
+    /// Mounts a package read over HTTP range requests (IO-17) at [`priority::BASE`], unverified:
+    /// no signature is checked. Every block is checked against its 32-bit hash on every read,
+    /// which catches a broken fetch, not a forged one.
+    pub fn mount_package_ranged(
+        &self,
+        bytes: Arc<ranged::RangedBytes>,
+    ) -> Result<MountId, IoError> {
+        let reader = PackageReader::from_ranged(bytes)?;
+        Ok(self.mount(Box::new(PackageMount::new(reader)), priority::BASE))
+    }
+
+    /// What every mount read over HTTP has fetched, summed (IO-17).
+    pub fn fetch_stats(&self) -> ranged::RangedStats {
+        let mut total = ranged::RangedStats::default();
+        for mount in self.read_mounts().iter() {
+            if let Some(stats) = mount.source.fetch_stats() {
+                total.bytes_in_flight += stats.bytes_in_flight;
+                total.bytes_fetched += stats.bytes_fetched;
+                total.chunks_in += stats.chunks_in;
+                total.fetches += stats.fetches;
+            }
+        }
+        total
     }
 
     fn mount_reader_verified(
