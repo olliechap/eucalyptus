@@ -613,14 +613,16 @@ fn miri(args: Vec<String>) {
         "euc_kernel",
         "--lib",
         "--",
-        // Every test in `scope.rs`, and the one in `lib.rs` that runs scopes in every mode.
+        // Every test in `scope.rs`, and the one in `lib.rs` that runs scopes in every mode,
+        // and the code pin registry's (SCRIPT-31).
         "scope::",
         "scopes_work_in_every_mode",
+        "code_pin::",
     ])
     .status()
     .is_ok_and(|status| status.success());
     if !ok {
-        eprintln!("ci: euc_kernel's scoped jobs failed under Miri");
+        eprintln!("ci: euc_kernel's scoped jobs or code pins failed under Miri");
         std::process::exit(1);
     }
     // `chunk.rs` is the only `unsafe` under the ECS (ECS-29).
