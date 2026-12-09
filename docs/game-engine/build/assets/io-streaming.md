@@ -1213,7 +1213,7 @@ either way" is claimed as met.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | IO-07 | todo |
+| P4 | XS | IO-07 | review |
 
 **Goal.** Filed by the IO-07 done ruling (`reviews/done-sweep/batch34-ruling.md` F2; `reviews/done-sweep/retro-b34-prs.md` N5).
 `Ring::reap(wait = true)` sets `unsubmitted = 0` after an `io_uring_enter` that may have consumed
@@ -1229,6 +1229,22 @@ unchanged. This changes `unsafe`-adjacent code in `euc_platform`, so a person re
 spec, Human review required).
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-07.
+
+**Built (review).** In `reads_uring.rs`, `Ring::reap(wait = true)` subtracts the count its
+`io_uring_enter` returns instead of setting `unsubmitted` to 0, and `Ring::submit` returns
+`EAGAIN` when `enter` consumes no SQE while some are written, rather than looping. The kernel
+does not wait after a partial submit, and the reap's own `submit` passes the rest, so
+`ReadQueue::wait_completions` keeps its contract unchanged. The `write_sqe` SAFETY comment now
+says why SQEs left by a partial submit cannot be overwritten (each slot has at most one SQE and
+the ring has as many entries as slots). The seam is a `cfg(test)` `submit_cap` that clamps what
+`enter` is asked to submit, and a `cfg(test)` pointer to the kernel's SQ head. Three unit tests:
+a waiting reap whose enter takes one of four SQEs keeps the other three counted (the count is
+checked against the kernel's head) and all four reads complete with the right bytes; a submit
+capped at three per enter consumes all eight; a submit the kernel takes none of is `EAGAIN`
+with the count kept, and both reads complete once the cap is lifted. Against the old `reap`,
+the first test fails with "the ring counts 0 SQEs unsubmitted; the kernel has 3". The parity,
+cancel and drop tests (`tests/read_queue.rs`) are unchanged and pass. Changes `unsafe`-adjacent
+code in `euc_platform`: a person reads it (module spec, Human review required).
 
 ## Module rules for implementers
 

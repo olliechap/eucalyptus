@@ -49,6 +49,7 @@ impl AgentSurface for MemorySurface {
                 "Every tag with a budget, a reservation or allocated bytes: reserved, allocated, soft and hard bytes and whether it is over its hard budget, with the total and the pressure level. tags limits it to those names, such as Ecs or Tools.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"level": {"type": "string"}, "platform_limit": {"type": "integer"}, "tags": {"type": "array"}, "total_reserved": {"type": "integer"}}, "required": ["level", "platform_limit", "tags", "total_reserved"]}))
             .input(json!({
                 "type": "object",
                 "properties": { "tags": { "type": "array", "items": { "type": "string" } } },
@@ -60,6 +61,7 @@ impl AgentSurface for MemorySurface {
                 "The tags with the most allocated (current) or reserved bytes, largest first.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "array"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -73,19 +75,22 @@ impl AgentSurface for MemorySurface {
                 "Memory pressure",
                 "The pressure level now: Ok, Soft, Hard or Critical. No history is kept yet.",
                 Permission::WorldRead,
-            ),
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"level": {"type": "string"}}, "required": ["level"]})),
             ToolDesc::new(
                 "mem_leak_status",
                 "Leak sampling status",
                 "The leak sample rate (0 is off), samples live and taken, samples dropped because the table was three quarters full, and the marks so far.",
                 Permission::WorldRead,
-            ),
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"dropped": {"type": "integer"}, "live_samples": {"type": "integer"}, "marks": {"type": "array", "items": {"type": "object", "properties": {"epoch": {"type": "integer"}, "name": {"type": "string"}}}}, "sample_rate": {"type": "integer"}, "taken": {"type": "integer"}}, "required": ["dropped", "live_samples", "marks", "sample_rate", "taken"]})),
             ToolDesc::new(
                 "mem_leak_sampling",
                 "Set leak sampling",
                 "Samples one in rate allocations, and every one of 64 KiB or more, with its call site from now on; 0 stops and clears the samples, so read a diff first. mem.leak_sample_rate for this process.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"ok": {"type": "boolean"}, "sample_rate": {"type": "integer"}}, "required": ["ok", "sample_rate"]}))
             .example("Sample one allocation in 64", serde_json::json!({"rate": 64}))
             .input(json!({
                 "type": "object",
@@ -99,6 +104,7 @@ impl AgentSurface for MemorySurface {
                 "Records a named marker: samples taken after it belong to it. Marking a name again moves it to now.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}))
             .example("Mark the heap", serde_json::json!({"name": "level-loaded"}))
             .input(json!({
                 "type": "object",
@@ -192,8 +198,9 @@ impl AgentSurface for MemorySurface {
 ///
 /// `diag_capture_start` starts a [`CaptureSession`] under the surface's root and returns its id;
 /// `diag_capture_stop` writes it and returns the files; `diag_captures` lists the captures in
-/// the root ([`list_captures`]). Start and stop take the `capture` permission, and the host's
-/// audit log records every call. One capture runs at a time per process, as
+/// the root ([`list_captures`]). Start and stop write into the project, so they take the
+/// `diag.write` permission, which `--read-only` refuses, and a stop's files count toward the
+/// token's capture quota (DIAG-14); the host's audit log records every call. One capture runs at a time per process, as
 /// [`CaptureSession::start`] holds.
 ///
 /// A capture samples metrics only when its host calls [`CaptureSurface::sample`] once a frame,
@@ -278,9 +285,10 @@ impl AgentSurface for CaptureSurface {
             ToolDesc::new(
                 "diag_capture_start",
                 "Start a capture",
-                "Starts a diagnostics capture of this process labelled label (cut to a-z, 0-9, - and _) and returns its capture_id. One capture runs at a time; stop it with diag_capture_stop.",
-                Permission::Capture,
+                "Starts a diagnostics capture of this process labelled label (cut to a-z, 0-9, - and _) and returns its capture_id. One capture runs at a time; stop it with diag_capture_stop. Refused once the token's capture quota (mcp.quota_capture_mb) is spent.",
+                Permission::DiagWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"capture_id": {"type": "string"}}, "required": ["capture_id"]}))
             .example("Capture a level load", json!({"label": "level-load"}))
             .input(json!({
                 "type": "object",
@@ -291,8 +299,8 @@ impl AgentSurface for CaptureSurface {
             ToolDesc::new(
                 "diag_capture_stop",
                 "Stop a capture",
-                "Stops the capture capture_id and writes its folder: trace.json, metrics.csv, log.txt, breaches.json and the capture.json manifest. Returns the folder and each file's path and bytes. The oldest captures past diag.capture_keep are removed.",
-                Permission::Capture,
+                "Stops the capture capture_id and writes its folder: trace.json, metrics.csv, log.txt, breaches.json and the capture.json manifest. Returns the folder and each file's path and bytes, which count toward the token's capture quota. The oldest captures past the project's diag.capture_keep are removed.",
+                Permission::DiagWrite,
             )
             .example("Stop the first capture", json!({"capture_id": "capture-1"}))
             .input(json!({
@@ -306,7 +314,8 @@ impl AgentSurface for CaptureSurface {
                 "List captures",
                 "The captures kept in this process's capture folder, newest first, each with its label, times, frames and files; and the running capture's id, if one is running.",
                 Permission::WorldRead,
-            ),
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"captures": {"type": "array"}, "running": {}}, "required": ["captures", "running"]})),
         ]
     }
 
@@ -361,7 +370,9 @@ impl AgentSurface for CaptureSurface {
                 let mut out = capture_json(&info);
                 out["capture_id"] = json!(id);
                 out["removed"] = json!(removed);
-                out
+                // What it wrote counts toward the token's capture quota (DIAG-14).
+                let written = info.files.iter().map(|f| f.bytes).sum();
+                return Ok(ToolOutput::new(out).with_written_bytes(written));
             }
             "diag_captures" => {
                 let captures =
@@ -403,8 +414,8 @@ mod tests {
         assert_eq!(
             tools,
             vec![
-                ("diag_capture_start", Permission::Capture),
-                ("diag_capture_stop", Permission::Capture),
+                ("diag_capture_start", Permission::DiagWrite),
+                ("diag_capture_stop", Permission::DiagWrite),
                 ("diag_captures", Permission::WorldRead),
             ]
         );
@@ -471,6 +482,85 @@ mod tests {
         let listed = call(&mut surface, "diag_captures", json!({})).unwrap();
         assert_eq!(listed["running"], Value::Null);
         assert_eq!(listed["captures"][0]["id"], stopped["id"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// DIAG-14: start and stop write into the project, so a read-only registry refuses them
+    /// and their hint is not read-only; a stop prunes to the surface's `diag.capture_keep`, not
+    /// the default 20; its answer charges the bytes it wrote; and a hostile label stays inside
+    /// the capture root.
+    #[test]
+    fn captures_write_keep_the_project_s_count_and_stay_in_their_root() {
+        let _turn = crate::session::tests::turn();
+        let root = std::env::temp_dir().join(format!("euc-diag-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for tool in CaptureSurface::new(&root).tools() {
+            let writes = tool.name != "diag_captures";
+            assert_eq!(tool.permission.changes_project(), writes, "{}", tool.name);
+            assert_eq!(tool.permission.is_read(), !writes, "{}", tool.name);
+            assert_eq!(
+                euc_agent_surface::Grants::read_only().allows(tool.permission),
+                !writes,
+                "{}",
+                tool.name
+            );
+        }
+        let settings = CaptureSettings {
+            keep: 2,
+            ..CaptureSettings::default()
+        };
+        let mut surface = CaptureSurface::new(&root).with_settings(settings);
+        let mut written = Vec::new();
+        for label in ["../x", "../../escape", "a/../../b"] {
+            let id = call(
+                &mut surface,
+                "diag_capture_start",
+                json!({ "label": label }),
+            )
+            .unwrap()["capture_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let out = surface
+                .call(
+                    "diag_capture_stop",
+                    Args(&json!({ "capture_id": id })),
+                    &CallContext::new("test"),
+                )
+                .unwrap();
+            let files: u64 = out.value["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["bytes"].as_u64().unwrap())
+                .sum();
+            assert!(files > 0);
+            assert_eq!(out.written_bytes, files, "the stop charges what it wrote");
+            let dir = PathBuf::from(out.value["dir"].as_str().unwrap());
+            let canon_root = std::fs::canonicalize(&root).unwrap();
+            assert!(
+                std::fs::canonicalize(&dir)
+                    .unwrap()
+                    .starts_with(&canon_root),
+                "{label}: {}",
+                dir.display()
+            );
+            assert!(!out.value["label"].as_str().unwrap().contains(['.', '/']));
+            written.push(out.value["id"].clone());
+            // Captures are ordered by their start in whole milliseconds, then by id; a later
+            // start keeps "the oldest" well defined on a fast machine.
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        let listed = call(&mut surface, "diag_captures", json!({})).unwrap();
+        let kept: Vec<_> = listed["captures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].clone())
+            .collect();
+        assert_eq!(kept.len(), 2, "pruned to the project's keep of 2");
+        assert!(!kept.contains(&written[0]), "the oldest went");
+        assert!(!root.parent().unwrap().join("x").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

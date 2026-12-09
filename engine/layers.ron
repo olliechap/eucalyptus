@@ -292,6 +292,9 @@
         ("euc_kernel", "euc_math"),
         // `AppDesc::from_settings` reads the kernel rows from resolved settings (KERN-05).
         ("euc_kernel", "euc_reflect"),
+        // `spawn_guarded` for the job workers and play in editor's threads (KERN-42; kernel spec,
+        // Interface requests; platform spec, Interface requests).
+        ("euc_kernel", "euc_platform"),
         ("euc_platform", "euc_reflect"),
         // `#[derive(Reflect)]`, re-exported by reflection (REFL-02).
         ("euc_reflect", "euc_reflect_macros"),
@@ -526,6 +529,11 @@
         // The game client runs the installed package's first-launch PSO warm-up (runtime-kernel
         // and packaging-deployment specs).
         ("euc_client", "euc_package"),
+        // `euc-package package` checks the build it makes with build-system's shipping feature
+        // rule, and the server image reads its test-only rule (`tools` only; PKG-29;
+        // packaging-deployment and build-system specs). euc_build reaches euc_package only as a
+        // dev-dependency.
+        ("euc_package", "euc_build"),
         // The game client forwards player settings' commits to telemetry (telemetry-liveops build
         // spec, TELE-02).
         ("euc_client", "euc_telemetry"),

@@ -329,6 +329,7 @@ memory and never touch the project.
 | `asset.write` | Writing project files: today, saved settings |
 | `editor.drive` | Driving a running studio through its `editor_*` tools. Its changes are staged for the person to accept |
 | `net.simulate` | Changing a networked session's link (`netcode_inject_latency`), running networked scenarios (`netcode_hitreg_scenario`), and opening and changing networked sessions (`netsim_open`, `netsim_link_set`, `netsim_disconnect`, `netsim_reconnect`, `netsim_run_until`, `netsim_close`) |
+| `diag.write` | Writing diagnostics captures into the project's capture folder and removing the oldest past `diag.capture_keep` (`diag_capture_start`, `diag_capture_stop`). What a capture writes counts toward the capture quota. `--read-only` refuses it |
 
 Paths are relative to the project root and cannot leave it.
 

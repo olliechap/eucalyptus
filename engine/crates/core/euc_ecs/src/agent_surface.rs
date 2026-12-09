@@ -321,6 +321,7 @@ impl AgentSurface for EcsSurface {
                 "Spawns an entity in a session, with optional components given by name. Returns its id.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"components": {"type": "object"}, "entity": {"type": "string"}}, "required": ["components", "entity"]}))
             .example("An empty entity", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -373,6 +374,7 @@ impl AgentSurface for EcsSurface {
                 "Lists live entities with their component values, optionally only those that have every listed component.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"entities": {"type": "array"}, "session": {"type": "string"}, "tick": {"type": "integer"}, "total": {"type": "integer"}}, "required": ["entities", "session", "tick", "total"]}))
             .example("Every entity", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -390,6 +392,7 @@ impl AgentSurface for EcsSurface {
                 "Returns the session's tick systems with what each reads and writes, the conflict-free waves they run in, and the pairs that conflict.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"conflicts": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}, "systems": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "reads": {"type": "array", "items": {"type": "string"}}, "writes": {"type": "array", "items": {"type": "string"}}}}}, "waves": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}}, "required": ["conflicts", "systems", "waves"]}))
             .example("The system schedule", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",

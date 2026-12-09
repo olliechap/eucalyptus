@@ -29,6 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 
+use zeroize::Zeroize;
+
 use euc_transport::{
     ClientId, ConnectionId, DisconnectReason, Endpoint, TransportEvents, USER_DATA_BYTES,
 };
@@ -65,6 +67,74 @@ impl std::fmt::Debug for JoinKey {
     }
 }
 
+/// Wipes a key's bytes when it is dropped (ONLN-20), through `zeroize`, so the write is not
+/// optimised away. In tests, `wipe_hook` sees the bytes after the wipe.
+impl Drop for JoinKey {
+    fn drop(&mut self) {
+        self.bytes.zeroize();
+        #[cfg(test)]
+        wipe_hook::seen(&self.bytes);
+    }
+}
+
+impl Drop for SessionJoinKey {
+    fn drop(&mut self) {
+        self.bytes.zeroize();
+        #[cfg(test)]
+        wipe_hook::seen(&self.bytes);
+    }
+}
+
+/// The test-only hook (ONLN-20): the bytes each key on this thread held after its drop wiped
+/// them.
+#[cfg(test)]
+pub(crate) mod wipe_hook {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static SEEN: RefCell<Vec<[u8; super::JOIN_KEY_BYTES]>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn seen(bytes: &[u8; super::JOIN_KEY_BYTES]) {
+        SEEN.with(|s| s.borrow_mut().push(*bytes));
+    }
+
+    pub(crate) fn take() -> Vec<[u8; super::JOIN_KEY_BYTES]> {
+        SEEN.with(|s| std::mem::take(&mut *s.borrow_mut()))
+    }
+
+    thread_local! {
+        static NEEDLE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        static HELD: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Watches for `needle` (a key's hex) in the buffers wiped on this thread.
+    pub(crate) fn watch(needle: &[u8]) {
+        NEEDLE.with(|n| *n.borrow_mut() = needle.to_vec());
+        HELD.with(|h| h.borrow_mut().clear());
+    }
+
+    /// Called at a wipe site just before it wipes `bytes`: records `site` when they hold the
+    /// needle.
+    pub(crate) fn wiping(site: &'static str, bytes: &[u8]) {
+        let held = NEEDLE.with(|n| {
+            let n = n.borrow();
+            !n.is_empty() && bytes.windows(n.len()).any(|w| w == n.as_slice())
+        });
+        if held {
+            HELD.with(|h| h.borrow_mut().push(site));
+        }
+    }
+
+    /// The sites that wiped a buffer holding the needle since [`watch`], sorted, once each.
+    pub(crate) fn held() -> Vec<&'static str> {
+        let mut sites = HELD.with(|h| std::mem::take(&mut *h.borrow_mut()));
+        sites.sort_unstable();
+        sites.dedup();
+        sites
+    }
+}
+
 impl JoinKey {
     /// The key `bytes`, under `key_id`.
     pub fn from_bytes(key_id: u8, bytes: [u8; JOIN_KEY_BYTES]) -> Self {
@@ -86,11 +156,14 @@ impl JoinKey {
         material[..JOIN_KEY_BYTES].copy_from_slice(&self.bytes);
         material[JOIN_KEY_BYTES] = self.key_id;
         material[JOIN_KEY_BYTES + 1..].copy_from_slice(&session.0.to_le_bytes());
-        SessionJoinKey {
+        let key = SessionJoinKey {
             key_id: self.key_id,
             session,
             bytes: blake3::derive_key(DERIVE_CONTEXT, &material),
-        }
+        };
+        // The master key's copy (ONLN-20).
+        material.zeroize();
+        key
     }
 }
 
@@ -130,9 +203,16 @@ impl SessionJoinKey {
     /// The key as 64 lowercase hex characters, for the `eucalyptus.dev/join-key` annotation of
     /// the allocation that hands it to the session's server (ONLN-05, R1), and nothing else:
     /// the services never log it, and the server reads it back with
-    /// [`SessionJoinKey::from_bytes`].
+    /// [`SessionJoinKey::from_bytes`]. Written into one allocation of exactly 64 bytes with no
+    /// intermediate string (ONLN-20); the caller wipes it once used.
     pub fn annotation_hex(&self) -> String {
-        self.bytes.iter().map(|b| format!("{b:02x}")).collect()
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(2 * JOIN_KEY_BYTES);
+        for b in self.bytes {
+            out.push(char::from(HEX[usize::from(b >> 4)]));
+            out.push(char::from(HEX[usize::from(b & 15)]));
+        }
+        out
     }
 
     fn tag(&self, signed: &[u8], client: ClientId) -> [u8; JOIN_TAG_BYTES] {
@@ -496,7 +576,9 @@ fn read_key_file_with(
             return Err(fail("others can read it; it must be mode 0600"));
         }
     }
-    let mut bytes = Vec::with_capacity(JOIN_KEY_BYTES + 1);
+    // `take` bounds the read to the capacity, so the buffer never moves; it is wiped once the
+    // key is copied out (ONLN-20).
+    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(JOIN_KEY_BYTES + 1));
     file.take(JOIN_KEY_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|err| fail(&err.to_string()))?;
@@ -558,6 +640,31 @@ mod tests {
 
     fn sealed() -> [u8; USER_DATA_BYTES] {
         JoinToken::seal(&key(), AccountId(0xacc), ClientId(77), NOW + 30)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    /// ONLN-20: a drop wipes a key's bytes, the master key's, a session key's and a clone's,
+    /// checked through the test-only hook; the hex for the annotation is the key's, in one
+    /// allocation of 64 bytes.
+    #[test]
+    fn a_drop_wipes_a_key_s_bytes() {
+        wipe_hook::take();
+        let master = JoinKey::from_bytes(JOIN_KEY_ID, [0x42; 32]);
+        let session = master.session_key(SessionId(9));
+        let copy = session.clone();
+        let hex = session.annotation_hex();
+        assert_eq!((hex.len(), hex.capacity()), (64, 64));
+        let back = crate::agones::key_from_annotations(
+            Some("00000000000000000000000000000009"),
+            Some("1"),
+            Some(&hex),
+        );
+        assert!(back.is_some_and(|k| k.bytes == session.bytes));
+        assert_eq!(wipe_hook::take(), [[0u8; 32]], "the key read back");
+        drop(master);
+        drop(session);
+        drop(copy);
+        assert_eq!(wipe_hook::take(), [[0u8; 32]; 3]);
     }
 
     #[test]

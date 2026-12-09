@@ -1,0 +1,16 @@
+cargo-fuzz: 12 targets in <repo>/engine/fuzz, 20 s each, hang after 10 s, on nightly-2026-10-01; corpus ~/.cache/eucalyptus/cargo-fuzz; reproducers under <repo>/engine/target/cargo-fuzz
+target                                     runs     ok
+client_batch                              18530    yes
+client_rpc                                41042    yes
+eam_decode                               303970    yes
+grpc_web_reply                           443873    yes
+memory_profile                           824631    yes
+mreg_from_bytes                         1508649    yes
+mvce_decode                              511479    yes
+pso_decode                              2847009    yes
+replay_file                               15408    yes
+server_rpc                                15130    yes
+voxel_page_assembly                       11525    yes
+world_manifest                          5394910    yes
+cargo-fuzz ok: 12 targets
+exit 0

@@ -411,6 +411,7 @@ impl AgentSurface for AssetSurface {
                 "Lists asset files (PNG, WAV, glTF, RON) under a folder, with kind and size. Skips hidden folders and build output.",
                 Permission::AssetRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"assets": {"type": "array"}, "total": {"type": "integer"}}, "required": ["assets", "total"]}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -468,6 +469,7 @@ impl AgentSurface for AssetSurface {
                 "Returns the project's derived-data cache: its entry count and size against cook.ddc_local_max_gb. Does not create the cache.",
                 Permission::AssetRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"bytes": {"type": "integer"}, "entries": {"type": "integer"}, "exists": {"type": "boolean"}, "max_bytes": {"type": "integer"}, "path": {"type": "string"}, "shared": {}}, "required": ["bytes", "entries", "exists", "max_bytes", "path", "shared"]}))
             .input(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
             ToolDesc::new(
                 "asset_validate",

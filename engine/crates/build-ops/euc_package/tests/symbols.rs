@@ -911,6 +911,168 @@ fn a_shipping_pack_publishes_then_strips_then_signs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Compiles a one-function shared library with the toolchain running the tests.
+fn compile_library(dir: &Path, name: &str, flags: &[&str]) -> Vec<u8> {
+    let source = dir.join("fixture_lib.rs");
+    std::fs::write(
+        &source,
+        "#[no_mangle] #[inline(never)] pub extern \"C\" fn fixture_lib_work(n: u32) -> u32 { n.wrapping_mul(37) }\n",
+    )
+    .unwrap();
+    let out = dir.join(name);
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let status = Command::new(rustc)
+        .args([
+            "--edition",
+            "2021",
+            "--crate-type",
+            "cdylib",
+            "-O",
+            "-C",
+            "debuginfo=0",
+        ])
+        .args(flags)
+        .arg(&source)
+        .arg("-o")
+        .arg(&out)
+        .status()
+        .unwrap();
+    assert!(status.success(), "rustc built the fixture library");
+    std::fs::read(out).unwrap()
+}
+
+/// PKG-26: a shared library a pack ships is published under its own build-id and stripped,
+/// with the executable's checks, and listed in the release beside the executable; a crash
+/// frame inside it is then named from its table. A library with no build-id is refused unless
+/// the pack declines symbols.
+#[test]
+fn a_shipped_shared_library_is_published_and_stripped() {
+    let dir = temp("library");
+    let store = dir.join("store");
+    let binary = compile(&dir, "game", &["-C", "strip=none"]);
+    let library = compile_library(&dir, "libfixture.so", &["-C", "strip=none"]);
+    let lib_id = build_id(&library).unwrap();
+    let key = SigningKey::from_seed(KeyKind::Release, Digest::of(b"library test").0);
+    let packer = Packager::new(&PackageSettings::default()).unwrap();
+    let linux = PlatformTarget::pc(PcOs::Linux, Arch::X86_64, PcStore::Sideload);
+    let codesign = CodeSignConfig::default();
+    let runtime = dir.join("inputs/runtime");
+    std::fs::create_dir_all(runtime.join("plugins")).unwrap();
+    std::fs::write(runtime.join("plugins/libfixture.so"), &library).unwrap();
+    std::fs::write(runtime.join("readme.txt"), b"not a library").unwrap();
+
+    let mut publish = request(&dir, linux, &binary);
+    publish.runtime_dir = Some(runtime.clone());
+    publish.symbols = SymbolsPolicy::Publish {
+        store: store.clone(),
+        debuginfo: true,
+    };
+    let image = packer
+        .pack(&publish, &dir.join("published.image"), &key, &codesign)
+        .unwrap();
+    let shipped = std::fs::read(image.dir.join("plugins/libfixture.so")).unwrap();
+    assert_eq!(unstripped_reason(&shipped).unwrap(), None);
+    assert_eq!(
+        build_id(&shipped).unwrap(),
+        lib_id,
+        "the id survives the strip"
+    );
+    let entry = image
+        .manifest
+        .files
+        .iter()
+        .find(|file| file.path == "plugins/libfixture.so")
+        .unwrap();
+    assert_eq!(
+        entry.hash,
+        Digest::of(&shipped),
+        "the manifest signs what ships"
+    );
+    assert_eq!(
+        std::fs::read(image.dir.join("readme.txt")).unwrap(),
+        b"not a library"
+    );
+    let table = read_table(&store, &lib_id).unwrap().unwrap();
+    assert_eq!(
+        std::fs::read(store.join(format!("buildid/{lib_id}/debuginfo"))).unwrap(),
+        library,
+        "with --debuginfo the unstripped library is kept"
+    );
+    let release = read_release(&store, image.manifest.build_id).unwrap();
+    let names: Vec<&str> = release.binaries.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["game", "plugins/libfixture.so"]);
+
+    // A crash frame inside the library, at its load address plus the function's offset, is
+    // named from the library's own table.
+    let work = table
+        .rows()
+        .iter()
+        .find(|row| row.name == "fixture_lib_work")
+        .expect("the library's function is in its table");
+    let base = 0x7f00_0000_0000;
+    let mut report = CrashReport::new(
+        CrashKind::Signal(11),
+        "SIGSEGV",
+        vec![format!("{:#x}", base + work.offset + 4)],
+    );
+    report.modules = vec![euc_diagnostics::CrashModule {
+        name: "libfixture.so".into(),
+        id: lib_id.clone(),
+        base,
+        start: work.offset,
+        size: work.size,
+    }];
+    let (named, count) = symbolicate_report(&store, &report).unwrap();
+    assert_eq!(count, 1, "{named:?}");
+    assert_eq!(named[0], "fixture_lib_work+0x4");
+
+    // Declined: the library ships stripped and nothing is published.
+    let mut declined = request(&dir, linux, &binary);
+    declined.runtime_dir = Some(runtime.clone());
+    declined.symbols = SymbolsPolicy::Declined;
+    let image = packer
+        .pack(&declined, &dir.join("declined.image"), &key, &codesign)
+        .unwrap();
+    let shipped = std::fs::read(image.dir.join("plugins/libfixture.so")).unwrap();
+    assert_eq!(unstripped_reason(&shipped).unwrap(), None);
+
+    // A library with no build-id is refused when symbols are published, by its path, and
+    // ships stripped when they are declined.
+    let no_id = compile_library(
+        &dir,
+        "libnoid.so",
+        &["-C", "strip=none", "-C", "link-arg=-Wl,--build-id=none"],
+    );
+    assert!(build_id(&no_id).is_err());
+    std::fs::write(runtime.join("plugins/libfixture.so"), &no_id).unwrap();
+    let mut publish = request(&dir, linux, &binary);
+    publish.runtime_dir = Some(runtime.clone());
+    publish.symbols = SymbolsPolicy::Publish {
+        store: dir.join("store2"),
+        debuginfo: false,
+    };
+    let err = packer
+        .pack(&publish, &dir.join("no_id.image"), &key, &codesign)
+        .unwrap_err();
+    assert!(err.to_string().contains("no GNU build-id"), "{err}");
+    assert!(err.to_string().contains("plugins/libfixture.so"), "{err}");
+    assert!(!dir.join("no_id.image").exists());
+    let mut declined = request(&dir, linux, &binary);
+    declined.runtime_dir = Some(runtime);
+    declined.symbols = SymbolsPolicy::Declined;
+    let image = packer
+        .pack(
+            &declined,
+            &dir.join("no_id_declined.image"),
+            &key,
+            &codesign,
+        )
+        .unwrap();
+    let shipped = std::fs::read(image.dir.join("plugins/libfixture.so")).unwrap();
+    assert_eq!(unstripped_reason(&shipped).unwrap(), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------- hostile input ----------
 
 /// xorshift64*, seeded: the same mutations on every run.

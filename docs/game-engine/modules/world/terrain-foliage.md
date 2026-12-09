@@ -149,6 +149,12 @@ vertices and draws them in the ground-cover and shadow passes, faded, swaying an
 tufts, each mesh type with its own material (`GroundCoverHandle::set_type_material`). What grows
 is unchanged; on the test adapter every chunk's list equals the CPU scatter's instances of each
 mesh type.
+**Review (TERR-35).** `bench_ground_cover` times a second dense meadow in which a pebble
+(224 triangles) and a flower (368) each take an eighth of the point tile and tufts the rest. It
+prints `foliage.scatter` (with the compaction) and `foliage.ground_cover` (tufts plus mesh draws)
+for both meadows; the all-tuft meadow is recorded under the budget row's name and the mesh meadow
+as `bench_ground_cover_meshes`, for the reference run to read against the same row. On lavapipe
+it records nothing; `the_mesh_meadow_grows_and_draws_its_meshes` checks its fixture there.
 
 Editing (TERR-12, done): `euc_terrain_cook::TerrainDocument` holds a world's authored
 inputs (float source tiles, the layer table, the splines and the persistent foliage's types,
@@ -226,6 +232,11 @@ strongest dab, or the region's strength) and is written to every tile that holds
 undone and redone like a stroke, deterministic in `f32`, and logged as `MTED` version 2; a log
 without erosion is still written as version 1. Its agent tools, `terrain_stroke` op `erode` and
 `terrain_erode`, came with TERR-24.
+**Review (TERR-36).** `erosion_bits_are_pinned` pins a BLAKE3 of the changed tiles' height
+bits after a thermal region across a tile edge, a hydraulic region over a cone and an eroding
+stroke across a hero tile's edge, so a run on another machine (VER-23) has bits to compare. Water
+and flux are clamped at zero with an explicit comparison, so a zero is `+0.0` on every machine;
+that moved no bit of today's output.
 
 Debug views as pictures (TERR-24, done): `euc_terrain_render::capture_debug_view` draws a
 `Terrain` offscreen with a `TerrainDebugView` (levels of detail, or the first three layer slots'

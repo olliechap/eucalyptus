@@ -1868,6 +1868,7 @@ dependencies = [
  "prost",
  "serde_json",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -1892,6 +1893,7 @@ dependencies = [
  "tonic-web",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
@@ -1906,6 +1908,7 @@ dependencies = [
  "euc_anticheat_integrity",
  "euc_anticheat_server",
  "euc_asset_db",
+ "euc_build",
  "euc_compress",
  "euc_diagnostics",
  "euc_io",
@@ -2419,6 +2422,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+ "zeroize",
 ]
 
 [[package]]

@@ -209,11 +209,58 @@ impl Packager {
             role: FileRole::Executable,
             executable: true,
         });
+        // The executable first, then each shipped ELF shared library under its own id
+        // (PKG-26), so a crash frame in a library is named too.
+        let mut published: Vec<ReleaseBinary> = prepared
+            .id
+            .iter()
+            .map(|id| ReleaseBinary {
+                name: layout.executable.clone(),
+                id: id.clone(),
+            })
+            .collect();
         if let Some(dir) = &req.runtime_dir {
             for rel in files_under(dir)? {
                 let source = dir.join(&rel);
                 let target = join_rel(&layout.runtime, &rel);
-                copy_in(image, &source, &target)?;
+                if req.target.os() == PcOs::Linux && is_shared_library_name(&rel) {
+                    let bytes =
+                        std::fs::read(&source).map_err(|err| PackageError::io(&source, err))?;
+                    if bytes.starts_with(b"\x7fELF") {
+                        // The same steps and checks as the executable: no build-machine folder,
+                        // publish under its own build-id, strip, and check it kept that id.
+                        let library = prepare_executable(
+                            &bytes,
+                            true,
+                            ships_symbols,
+                            &req.symbols,
+                            &MachinePaths::of_this_machine(Some(&req.executable)),
+                        )
+                        .map_err(|err| match err {
+                            PackageError::Invalid(why) => {
+                                PackageError::Invalid(format!("{target}: {why}"))
+                            }
+                            other => other,
+                        })?;
+                        check_rel_path(&target)?;
+                        if image.join(&target).exists() {
+                            return Err(PackageError::Invalid(format!(
+                                "two inputs both land at {target}"
+                            )));
+                        }
+                        write_in(image, &target, &library.bytes)?;
+                        if let Some(id) = library.id {
+                            published.push(ReleaseBinary {
+                                name: target.clone(),
+                                id,
+                            });
+                        }
+                    } else {
+                        copy_in(image, &source, &target)?;
+                    }
+                } else {
+                    copy_in(image, &source, &target)?;
+                }
                 let executable = is_executable(&source);
                 if executable {
                     set_executable(&image.join(&target))?;
@@ -356,15 +403,10 @@ impl Packager {
 
         let mut manifest = self.manifest(req, image, &layout, staged, pso_entries_count)?;
         manifest.symbols = prepared.record.clone();
-        if let (Some(id), SymbolsPolicy::Publish { store, .. }) = (&prepared.id, &req.symbols) {
-            publish_release(
-                store,
-                manifest.build_id,
-                vec![ReleaseBinary {
-                    name: layout.executable.clone(),
-                    id: id.clone(),
-                }],
-            )?;
+        if let SymbolsPolicy::Publish { store, .. } = &req.symbols
+            && !published.is_empty()
+        {
+            publish_release(store, manifest.build_id, published)?;
         }
         let manifest_bytes = manifest.seal()?;
         let signature = key.sign_manifest(&manifest, &manifest_bytes)?;
@@ -538,6 +580,22 @@ fn copy_in(image: &Path, source: &Path, rel: &str) -> Result<(), PackageError> {
     Ok(())
 }
 
+/// Whether a runtime file's name is a shared library's: `libfoo.so` or a versioned
+/// `libfoo.so.1.2` (PKG-26).
+fn is_shared_library_name(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    name.match_indices(".so").any(|(at, _)| {
+        let rest = &name[at + 3..];
+        at > 0
+            && (rest.is_empty()
+                || rest.strip_prefix('.').is_some_and(|version| {
+                    version
+                        .split('.')
+                        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+                }))
+    })
+}
+
 fn write_in(image: &Path, rel: &str, bytes: &[u8]) -> Result<(), PackageError> {
     check_rel_path(rel)?;
     crate::write_atomic(&image.join(rel), bytes)
@@ -605,6 +663,29 @@ fn xml_escape(text: &str) -> String {
 pub(crate) mod tests {
     use super::*;
     use crate::chunk::tests::noise;
+
+    #[test]
+    fn shared_libraries_are_known_by_name() {
+        for name in [
+            "libgame.so",
+            "lib/libfoo.so.1",
+            "libfoo.so.1.2.3",
+            "plugins/a.so",
+        ] {
+            assert!(is_shared_library_name(name), "{name}");
+        }
+        for name in [
+            ".so",
+            "libfoo.so.",
+            "libfoo.so.x",
+            "libfoo.solver",
+            "foo.sox",
+            "game",
+        ] {
+            assert!(!is_shared_library_name(name), "{name}");
+        }
+        assert!(is_shared_library_name("libso.solver.so"));
+    }
     use crate::notices::{ContentNotice, CrateNotice};
     use crate::sign::SigningKey;
     use crate::symbols::SymbolsPolicy;
