@@ -98,6 +98,21 @@
             spec: "Cook graph and cache keys",
         ),
         (
+            // APIPE-38: the web-client target lays its package out in chunks of this size,
+            // so a browser fetches the tables and then whole chunks with HTTP range requests.
+            key: "cook.web_range_chunk_kb",
+            name: "Web range chunk",
+            help: "The chunk a web-client package is laid out in: no block crosses a chunk's end, so a browser reads the package with one HTTP range request a chunk. Larger chunks mean fewer requests and more bytes fetched that a read did not need. A multiple of 4 from 64 to 65536.",
+            section: "Cooking",
+            kind: Int(min: 64, max: 65536),
+            default: 1024,
+            unit: "KiB",
+            scope: Project,
+            phase: 4,
+            live: true,
+            spec: "Cook graph and cache keys",
+        ),
+        (
             key: "cook.hot_reload_debounce_ms",
             name: "Hot reload delay",
             help: "How long to wait after a source file changes before re-importing it, so a burst of saves cooks once.",

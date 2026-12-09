@@ -35,12 +35,12 @@ use euc_asset_pipeline::{
 };
 
 const USAGE: &str = "usage:
-  eucalyptus-cook cook [--project DIR] [--content DIR] [--target editor|pc-client|pc-server] [--release|--playtest] [--out DIR]
+  eucalyptus-cook cook [--project DIR] [--content DIR] [--target editor|pc-client|pc-server|web-client] [--release|--playtest] [--out DIR]
   eucalyptus-cook validate [--project DIR] [--content DIR] [--ship]
   eucalyptus-cook provenance import|check [--project DIR] [--content DIR] [--list FILE]
   eucalyptus-cook provenance agent --role ROLE --run RUN [--task ID] --licence SPDX [--project DIR] [--content DIR] PATH...
   eucalyptus-cook provenance credits [--project DIR] [--content DIR] [--out FILE]
-  eucalyptus-cook double-cook [--project DIR] [--content DIR] [--target editor|pc-client|pc-server]
+  eucalyptus-cook double-cook [--project DIR] [--content DIR] [--target editor|pc-client|pc-server|web-client]
   eucalyptus-cook ddc-stats [--project DIR]
   eucalyptus-cook ddc prune --shared [--dry-run|--apply] [--max-age-days N] [--max-gb N] [--project DIR]
   eucalyptus-cook ddc lifecycle [--project DIR]
