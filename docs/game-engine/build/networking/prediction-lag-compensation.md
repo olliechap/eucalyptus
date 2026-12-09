@@ -2060,7 +2060,7 @@ Person checks carried from VER-41: settled by VER-41's marking (its Done line: t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NETC-45 | todo |
+| P4 | S | NETC-45 | review |
 
 **Goal.** Filed by NETC-45 (`reviews/netc45-fix-ruling.md`, Addendum 1, A3). A server stalled
 for more than `kernel.max_catchup_ticks` (8) ticks runs 8 when it wakes and drops the rest. Its
@@ -2080,6 +2080,12 @@ it counts against this WP and moves it to P3b.
 **Done when.** That test passes; `cargo run -p xtask -- ci`.
 
 **Review.** Networking code gets a person's review.
+
+**Built (review).**
+- The fix the scope proposed, put to review with the code: the timing report's layout moves to version 3 and ends with `server_ticks_dropped`, the server kernel's `TickClock::dropped_ticks` as a wrapping `u16` (varuint). `netcode.server.report` sets it from `ctx.clock` for every client. The worst report grows from 46 to 49 bytes of the 64-byte owner slot; a typical one by a byte.
+- `ClockSync` takes the count as a difference from the previous report (the first is a baseline; `wrapping_sub`). When it moved it holds the predicted tick for the ticks dropped, at once, before the margin filter and the cool-down, but no further than the lead target (`predicted − server estimate − lead target`, floored), so a client whose own frames dropped the same ticks holds nothing. A pending hold is lengthened; a pending forward resync is brought back by the ticks, or becomes a hold. Counted in `holds()` and the new `server_drop_holds()`, not `resyncs()`; `server_ticks_dropped()` counts what was heard. The hold's end restarts the filter as any hold does.
+- Tests: `euc_verify_bots`' `a_host_stall_that_drops_server_ticks_does_not_snap` runs without its ignore and passes; with the server's count forced to 0 it fails (the clients snap). `clock_sync.rs`'s `dropped_server_ticks_are_held_out_of_the_lead_at_once` (a 6-tick drop across the `u16` wrap holds 6 ticks, not a resync; a client whose lead never grew holds none). `report.rs` pins the new sizes (389 bits, 49 bytes) and the field's place and refusal; `channels.rs` and `input_pipeline.rs` pin version 3 and refuse versions 1 and 2.
+- Not changed: the `netcode_clock` tool's output (it still shows `holds`; the new counters are not on it).
 
 ### NETC-55 A claim rides as many messages as its frame
 
