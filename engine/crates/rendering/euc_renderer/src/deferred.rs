@@ -43,6 +43,7 @@
 //! G-buffer pass (shadow depth and overdraw still draw them): a material feature such as
 //! `euc_materials` draws them into the G-buffer at [`InsertionPoint::MaterialResolve`].
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use euc_math::Vec3;
@@ -70,7 +71,7 @@ use crate::shaders::{
     TONEMAP_WGSL, VIEW_WGSL,
 };
 use crate::translucency::{ForwardDirectional, ForwardLight};
-use crate::view::{View, ViewKind};
+use crate::view::{View, ViewId, ViewKind};
 use crate::RenderError;
 
 pub const GBUFFER_ALBEDO: &str = "gbuffer.albedo";
@@ -1002,6 +1003,15 @@ impl RenderFeature for DirectDrawFeature {
         Self::NAME
     }
 
+    /// Frees the draw arguments, counts and visible lists (REND-52).
+    fn destroy(&mut self, device: &Device) {
+        if let Some((args, counts, visible)) = self.buffers.take() {
+            device.destroy_buffer(args);
+            device.destroy_buffer(counts);
+            device.destroy_buffer(visible);
+        }
+    }
+
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let device = ctx.device;
         let scene = &*ctx.scene;
@@ -1155,8 +1165,11 @@ struct DeferredGpu {
     /// wireframe's is `None` on a device without line mode.
     mip_level: Option<BinPipelines>,
     wireframe: Option<Option<BinPipelines>>,
-    /// The GPU timings view's pipeline, layout and bar buffer, made the first time it shows.
-    timings: Option<(PipelineHandle, BindGroupLayout, Buffer)>,
+    /// The GPU timings view's pipeline and layout, made the first time it shows.
+    timings: Option<(PipelineHandle, BindGroupLayout)>,
+    /// Each view's GPU timings bars: a view's bars are its own passes, written as its pass is
+    /// built, so views may not share one buffer (REND-52). Freed with the view.
+    timing_bars: BTreeMap<ViewId, Buffer>,
     /// The [`crate::ShadingModelTable::generation`] `lighting` and `debug` were made for.
     models: u64,
     /// Replacements for `lighting` and `debug` made for a newer table, drawn once `Ready`.
@@ -1286,11 +1299,8 @@ impl DeferredGpu {
         }
     }
 
-    /// The GPU timings view's pipeline, layout and buffer, made on first use.
-    fn timings(
-        &mut self,
-        ctx: &BuildContext<'_>,
-    ) -> Option<(PipelineHandle, BindGroupLayout, Buffer)> {
+    /// The GPU timings view's pipeline and layout, made on first use.
+    fn timings(&mut self, ctx: &BuildContext<'_>) -> Option<(PipelineHandle, BindGroupLayout)> {
         if self.timings.is_none() {
             let made = (|| {
                 let layout = layout(
@@ -1307,18 +1317,36 @@ impl DeferredGpu {
                     vec![ctx.view_layout, ctx.scene.layout(), layout],
                     ctx.output_format,
                 )?;
-                let buffer = ctx.device.create_buffer(&BufferDesc::new(
-                    "renderer.gpu_timings",
-                    TIMINGS_BYTES,
-                    BufferUsage::UNIFORM,
-                ))?;
-                Ok::<_, RenderError>((pipeline, layout, buffer))
+                Ok::<_, RenderError>((pipeline, layout))
             })();
             self.timings = made
                 .inspect_err(|e| eprintln!("renderer: the GPU timings view is off: {e}"))
                 .ok();
         }
         self.timings
+    }
+
+    /// `view`'s GPU timings bar buffer, made the first time the view shows them.
+    fn timing_bars(&mut self, device: &Device, view: ViewId) -> Result<Buffer, RenderError> {
+        if let Some(buffer) = self.timing_bars.get(&view) {
+            return Ok(*buffer);
+        }
+        let buffer = device.create_buffer(&BufferDesc::new(
+            format!("renderer.gpu_timings.view{}", view.0),
+            TIMINGS_BYTES,
+            BufferUsage::UNIFORM,
+        ))?;
+        self.timing_bars.insert(view, buffer);
+        Ok(buffer)
+    }
+
+    /// Destroys the feature's buffers; the pipelines stay in the device's cache.
+    fn destroy(&mut self, device: &Device) {
+        device.destroy_buffer(self.light_buffer);
+        device.destroy_buffer(self.tonemap_buffer);
+        for (_, buffer) in std::mem::take(&mut self.timing_bars) {
+            device.destroy_buffer(buffer);
+        }
     }
 }
 
@@ -1400,6 +1428,24 @@ fn fullscreen(
 impl RenderFeature for DeferredFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Frees the gone view's GPU timings bars.
+    fn forget_view(&mut self, device: &Device, view: ViewId) {
+        if let Some(buffer) = self
+            .gpu
+            .as_mut()
+            .and_then(|gpu| gpu.timing_bars.remove(&view))
+        {
+            device.destroy_buffer(buffer);
+        }
+    }
+
+    /// Frees the light, tonemap and timings buffers (REND-52).
+    fn destroy(&mut self, device: &Device) {
+        if let Some(mut gpu) = self.gpu.take() {
+            gpu.destroy(device);
+        }
     }
 
     fn rebuilding(&self) -> bool {
@@ -1505,6 +1551,7 @@ impl RenderFeature for DeferredFeature {
             mip_level: None,
             wireframe: None,
             timings: None,
+            timing_bars: BTreeMap::new(),
             models: models.generation(),
             replacing: None,
         };
@@ -1736,16 +1783,21 @@ impl RenderFeature for DeferredFeature {
         }
         if ctx.debug_view == DebugView::GpuTimings {
             // The lit frame stays; the bars draw over it.
-            let Some((pipeline, timings_layout, buffer)) = gpu.timings(ctx) else {
+            let Some((pipeline, timings_layout)) = gpu.timings(ctx) else {
                 return;
             };
-            if let Err(e) =
+            let written = gpu.timing_bars(ctx.device, view.id).and_then(|buffer| {
                 ctx.device
-                    .write_buffer(buffer, 0, &timings_bytes(ctx.pass_timings, view))
-            {
-                eprintln!("renderer: GPU timings: {e}");
-                return;
-            }
+                    .write_buffer(buffer, 0, &timings_bytes(ctx.pass_timings, view))?;
+                Ok(buffer)
+            });
+            let buffer = match written {
+                Ok(buffer) => buffer,
+                Err(e) => {
+                    eprintln!("renderer: GPU timings: {e}");
+                    return;
+                }
+            };
             graph.add_pass(
                 "renderer.gpu_timings",
                 InsertionPoint::Debug,
@@ -2076,6 +2128,12 @@ impl SpriteFeature {
 impl RenderFeature for SpriteFeature {
     fn name(&self) -> &'static str {
         Self::NAME
+    }
+
+    /// Lets go of the sprite renderer, which frees its sampler once the last pass holding it
+    /// has recorded (REND-52).
+    fn destroy(&mut self, _device: &Device) {
+        self.sprites = None;
     }
 
     /// Draws over the output, clearing it first when nothing has drawn there.

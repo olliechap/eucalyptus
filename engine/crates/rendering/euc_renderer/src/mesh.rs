@@ -464,6 +464,19 @@ pub struct MeshPool {
 }
 
 impl MeshPool {
+    /// Destroys the pool's four buffers; the pool is not used again (REND-52, the GPU scene's
+    /// drop).
+    pub(crate) fn destroy(&self, device: &Device) {
+        for buffer in [
+            self.static_vertices,
+            self.skinned_vertices,
+            self.indices,
+            self.geometry_table,
+        ] {
+            device.destroy_buffer(buffer);
+        }
+    }
+
     pub fn new(device: &Device) -> Result<Self, RenderError> {
         // Storage too: the visibility buffer's fetch reads the vertices and indices.
         let vertex_usage = BufferUsage::VERTEX

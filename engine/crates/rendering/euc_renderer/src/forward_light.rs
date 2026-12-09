@@ -653,7 +653,38 @@ pub struct ForwardBindings {
 }
 
 impl ForwardBindings {
-    /// The fallbacks, created with the GPU scene; they live as long as the device.
+    /// Destroys the fallbacks, their samplers and the textures behind their views; not
+    /// [`Self::light`], which is the GPU scene's own (REND-52).
+    pub(crate) fn destroy(&self, device: &Device) {
+        for buffer in [
+            self.view_light,
+            self.lights,
+            self.froxel_grid,
+            self.froxel_lights,
+            self.probes,
+            self.fog,
+            self.volume,
+            self.captures,
+        ] {
+            device.destroy_buffer(buffer);
+        }
+        for view in [self.cascades, self.volume_texture, self.capture_cubes] {
+            let texture = device.view_texture(view);
+            device.destroy_texture_view(view);
+            if let Some(texture) = texture {
+                device.destroy_texture(texture);
+            }
+        }
+        for texture in [self.fog_volume, self.sun_occlusion] {
+            device.destroy_texture(texture);
+        }
+        for sampler in [self.shadow_sampler, self.fog_sampler, self.capture_sampler] {
+            device.destroy_sampler(sampler);
+        }
+    }
+
+    /// The fallbacks, created with the GPU scene, which frees them when dropped
+    /// ([`Self::destroy`]).
     pub(crate) fn new(device: &Device, light: Buffer) -> Result<Self, RenderError> {
         let zeros = |label: &str, size: u64, usage: BufferUsage| -> Result<Buffer, RenderError> {
             let buffer = device.create_buffer(&BufferDesc::new(
