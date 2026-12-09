@@ -747,6 +747,13 @@ VER-23 for other browsers and as a guard.
   N5); the measured values clear both.
 - Review (`reviews/p4w-pr953-review.md`): browser decode is not bit-identical to native (see the
   module spec); N1 to N3 are filed as AUD-22; the Chrome comparison carries to VER-23 (N4).
+- Gate (C1, ruled by the Decision Maker, 2026-12-09): at `16a49cb3`, `ci-logs/p4w/aud20-ci-16a49cb3-head.log`
+  is the full `xtask ci`, every step passing through the build plan check before the provenance
+  check stopped on a shallow clone; after `git fetch --unshallow`,
+  `ci-logs/p4w/aud20-ci-16a49cb3-tail.log` runs `ci/pre-merge.ron`'s steps from the provenance
+  check to cargo deny verbatim (`ci-logs/p4w/tail.ron`) and ends in `ci ok`. Same head, tree and
+  porcelain 0: together one full `xtask ci`. Main `7b1b145a` (#961) was merged in after it, under
+  a targeted re-gate at the merged head (`ci-logs/p4w/aud20-regate.log`).
 
 ### AUD-22 Browser Opus decoder hardening
 
