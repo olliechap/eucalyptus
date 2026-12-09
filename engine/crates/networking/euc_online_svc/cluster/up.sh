@@ -54,7 +54,8 @@ CALICO_IMAGES=(
   "node@sha256:92d8bcca3280cd27b9c98cb6e70c3af10ad6ff8accd288919b04ae0cd6021c2e"
   "kube-controllers@sha256:b9df43a10ec4cc40ab95779f646d1f9c1675259b3baacf883f5247333bb6385d"
 )
-# The chart's own hook image, also the fleet's init step that copies the key to a 0600 file.
+# The chart's own hook image, also the services test's `nc` probe pod. The init steps that copy
+# keys to 0600 files run the engine's static copier instead (PKG-16).
 INIT_IMAGE_TAG=alpine/kubectl:1.33.3
 INIT_IMAGE_DIGEST=sha256:2c59a3f0726c97a9c3b98d8b5321bbaf66694252c32727f1d8f721dba82f3af0
 
@@ -138,12 +139,34 @@ TARGET_DIR="$OUT/target"
 SHIP=(--release --config profile.release.opt-level=3 --config 'profile.release.lto="thin"'
       --config profile.release.codegen-units=16 --config profile.release.debug=0
       --config profile.release.strip=false --target x86_64-unknown-linux-gnu)
-say "building the fixture server, the beacon, the services and the fleet probe (static, no tools)"
-(cd "$ENGINE" && RUSTFLAGS="-C target-feature=+crt-static" CARGO_TARGET_DIR="$TARGET_DIR" \
+# The build machine's folders are remapped as a shipping plan remaps them (PKG-15), or the pack
+# refuses the binary for holding this machine's paths: least specific first, since rustc and the
+# C compilers apply the last mapping that matches.
+REMAP=()
+for pair in "${HOME:-}=/home" "${RUSTUP_HOME:-${HOME:-}/.rustup}=/rustup" \
+            "${CARGO_HOME:-${HOME:-}/.cargo}=/cargo" "$ENGINE=/build" "$TARGET_DIR=/target"; do
+  from="${pair%=*}"
+  case "$from" in ""|/|/.rustup|/.cargo) continue ;; esac
+  REMAP+=("$pair")
+done
+SHIP_RUSTFLAGS="-C target-feature=+crt-static"
+SHIP_CFLAGS=""
+for pair in "${REMAP[@]}"; do
+  SHIP_RUSTFLAGS="$SHIP_RUSTFLAGS --remap-path-prefix=$pair"
+  SHIP_CFLAGS="${SHIP_CFLAGS:+$SHIP_CFLAGS }-ffile-prefix-map=$pair"
+done
+say "building the fixture server, the beacon, the services, the fleet probe and the key copier (static, no tools)"
+(cd "$ENGINE" && RUSTFLAGS="$SHIP_RUSTFLAGS" CFLAGS="$SHIP_CFLAGS" CXXFLAGS="$SHIP_CFLAGS" \
+  CARGO_TARGET_DIR="$TARGET_DIR" \
   cargo build -q "${SHIP[@]}" -p euc_online --example fleet_fixture)
-(cd "$ENGINE" && RUSTFLAGS="-C target-feature=+crt-static" CARGO_TARGET_DIR="$TARGET_DIR" \
+(cd "$ENGINE" && RUSTFLAGS="$SHIP_RUSTFLAGS" CFLAGS="$SHIP_CFLAGS" CXXFLAGS="$SHIP_CFLAGS" \
+  CARGO_TARGET_DIR="$TARGET_DIR" \
   cargo build -q "${SHIP[@]}" -p euc_online_svc --bin online-beacon --bin online-accounts \
   --example fleet_probe)
+# The init steps' key copier (PKG-16): std and libc only, packed FROM scratch the same way.
+(cd "$ENGINE" && RUSTFLAGS="$SHIP_RUSTFLAGS" CFLAGS="$SHIP_CFLAGS" CXXFLAGS="$SHIP_CFLAGS" \
+  CARGO_TARGET_DIR="$TARGET_DIR" \
+  cargo build -q "${SHIP[@]}" -p euc_keycopy --bin euc-keycopy)
 # The local CA's tool: a tools build for the host only, never packed.
 (cd "$ENGINE" && cargo build -q -p euc_online_svc --features tools --bin euc-local-certs)
 CERTS="$ENGINE/target/debug/euc-local-certs"
@@ -164,6 +187,9 @@ rm -rf "$OUT/images"/*
 (cd "$ENGINE" && cargo run -q -p euc_package --bin euc-package -- package --target linux-server \
   --game euc_online_svc --product fleet-probe --binary "$REL/examples/fleet_probe" \
   --port 1 --no-symbols --out "$OUT/images")
+(cd "$ENGINE" && cargo run -q -p euc_package --bin euc-package -- package --target linux-server \
+  --game euc_keycopy --product key-copier --binary "$REL/euc-keycopy" \
+  --port 1 --no-symbols --out "$OUT/images")
 FIXTURE_OCI="$OUT/images/fleet-fixture-server-linux-x86_64.oci"
 BEACON_OCI="$OUT/images/online-beacon-server-linux-x86_64.oci"
 # descriptor <oci dir> <field>: one field of images/server.json.
@@ -178,8 +204,11 @@ SERVICES_OCI="$OUT/images/online-accounts-server-linux-x86_64.oci"
 PROBE_OCI="$OUT/images/fleet-probe-server-linux-x86_64.oci"
 SERVICES_DIGEST=$(descriptor "$SERVICES_OCI" oci_digest)
 PROBE_DIGEST=$(descriptor "$PROBE_OCI" oci_digest)
+KEYCOPY_OCI="$OUT/images/key-copier-server-linux-x86_64.oci"
+KEYCOPY_DIGEST=$(descriptor "$KEYCOPY_OCI" oci_digest)
 SERVICES_IMAGE="docker.io/euc/online-accounts@${SERVICES_DIGEST}"
 PROBE_IMAGE="docker.io/euc/fleet-probe@${PROBE_DIGEST}"
+KEYCOPY_IMAGE="docker.io/euc/key-copier@${KEYCOPY_DIGEST}"
 FIXTURE_IMAGE="docker.io/euc/fleet-fixture@${FIXTURE_DIGEST}"
 BEACON_IMAGE="docker.io/euc/online-beacon@${BEACON_DIGEST}"
 
@@ -232,6 +261,8 @@ tar -C "$SERVICES_OCI" -cf - . | docker exec -i "$NODE" ctr -n k8s.io images imp
   --base-name docker.io/euc/online-accounts --digests --platform linux/amd64 - >/dev/null
 tar -C "$PROBE_OCI" -cf - . | docker exec -i "$NODE" ctr -n k8s.io images import \
   --base-name docker.io/euc/fleet-probe --digests --platform linux/amd64 - >/dev/null
+tar -C "$KEYCOPY_OCI" -cf - . | docker exec -i "$NODE" ctr -n k8s.io images import \
+  --base-name docker.io/euc/key-copier --digests --platform linux/amd64 - >/dev/null
 
 say "installing Agones ${AGONES_VERSION}"
 "$KUBECTL" create namespace agones-system >/dev/null
@@ -298,7 +329,7 @@ say "the services' account may do (kubectl auth can-i --list):"
 # ---- fleets and beacons -----------------------------------------------------------------------
 render() {
   sed -e "s|@REGION@|$2|g" -e "s|@IMAGE@|$3|g" -e "s|@PORT@|$4|g" -e "s|@HOST_PORT@|${5:-}|g" \
-    -e "s|@PROTOCOL@|$PROTOCOL|g" -e "s|@UNJOINED@|$UNJOINED_S|g" -e "s|@INIT_IMAGE@|$INIT_IMAGE|g" \
+    -e "s|@PROTOCOL@|$PROTOCOL|g" -e "s|@UNJOINED@|$UNJOINED_S|g" -e "s|@KEYCOPY_IMAGE@|$KEYCOPY_IMAGE|g" \
     "$1"
 }
 REGION_ARGS=()
@@ -327,7 +358,7 @@ REGION_YAML=""
 for arg in "${REGION_ARGS[@]}"; do
   REGION_YAML="${REGION_YAML:+$REGION_YAML, }\"--region\", \"$arg\""
 done
-sed -e "s|@IMAGE@|$SERVICES_IMAGE|g" -e "s|@INIT_IMAGE@|$INIT_IMAGE|g" \
+sed -e "s|@IMAGE@|$SERVICES_IMAGE|g" -e "s|@KEYCOPY_IMAGE@|$KEYCOPY_IMAGE|g" \
   -e "s|@FLEET_IMAGE@|${FIXTURE_DIGEST#sha256:}|g" -e "s|@PROTOCOL@|$PROTOCOL|g" \
   -e "s|@REGION_ARGS@|$REGION_YAML|g" -e "s|@NODE_PORT@|$SVC_NODE_PORT|g" \
   "$HERE/services.yaml.in" > "$OUT/manifests/services.yaml"
@@ -357,6 +388,7 @@ tls_fingerprint=$TLS_FINGERPRINT
 services_image=$SERVICES_IMAGE
 probe_image=$PROBE_IMAGE
 init_image=$INIT_IMAGE
+keycopy_image=$KEYCOPY_IMAGE
 manifests=$OUT/manifests
 fleet=euc-fixture
 image=${FIXTURE_DIGEST#sha256:}
@@ -372,6 +404,7 @@ say "fixture image ${FIXTURE_IMAGE}"
 say "beacon image ${BEACON_IMAGE}"
 say "services image ${SERVICES_IMAGE}, on ${NODE_IP}:${SVC_NODE_PORT} over TLS (certificate ${TLS_FINGERPRINT})"
 say "fleet probe image ${PROBE_IMAGE}"
+say "key copier image ${KEYCOPY_IMAGE} (the init steps)"
 say "for ONLN-05's old-mode test, start kubectl proxy with cluster/proxy.sh first"
 say "run: EUC_ONLINE_CLUSTER=$OUT cargo test -p euc_online_svc --features tools --test cluster_services -- --ignored --test-threads 1"
 say "then, after proxy.sh: the same with --test cluster"

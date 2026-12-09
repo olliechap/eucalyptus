@@ -112,6 +112,9 @@ pub struct ReplicationClient {
     sinks: Sinks,
     /// Replay keyframe sinks, `(id, name, sink)` in ascending id order (REPL-41).
     keyframe_sinks: Vec<(u64, String, crate::KeyframeSink)>,
+    /// One code pin per keyframe sink, so a plugin host refuses to unmap the library a sink's
+    /// code lives in while this client holds it (SCRIPT-31).
+    keyframe_pins: Vec<euc_kernel::code_pin::CodePin>,
     /// A value read from an `events` message, re-encoded for a sink's record.
     value_buf: Vec<u8>,
     // RPCs (REPL-05).
@@ -275,6 +278,7 @@ impl ReplicationClient {
             slot_in: Vec::new(),
             sinks,
             keyframe_sinks: Vec::new(),
+            keyframe_pins: Vec::new(),
             value_buf: Vec::new(),
             tick: None,
             receives: 0,
@@ -435,7 +439,9 @@ impl ReplicationClient {
     /// Adds a sink: for each registered component, and for owned and unowned entities, the first
     /// sink that [`ReplicationSink::accepts`] it takes its decoded values instead of the world.
     /// Refused with [`ReplicationError::SinksClosed`] after the first `receive` and past 255
-    /// sinks.
+    /// sinks. The sink's code is pinned ([`euc_kernel::code_pin`], through
+    /// [`ReplicationSink::code_pin`]) while this client holds it, so a plugin host refuses to
+    /// unload the plugin it came from until the client is dropped (SCRIPT-32).
     pub fn add_sink(&mut self, sink: Box<dyn ReplicationSink>) -> Result<SinkId, ReplicationError> {
         let registry = Arc::clone(&self.registry);
         self.sinks.add(registry.components(), sink)
@@ -450,8 +456,9 @@ impl ReplicationClient {
     ///
     /// Refused with [`ReplicationError::KeyframeHooksClosed`] after the first `receive` or once
     /// playback has started, and with [`ReplicationError::KeyframeHook`] for a name that is
-    /// empty or over 255 bytes or whose id another sink already has. A plugin that adds one may
-    /// not be unloaded while this client lives.
+    /// empty or over 255 bytes or whose id another sink already has. The sink's code is pinned
+    /// ([`euc_kernel::code_pin`]) while this client lives, so a plugin host refuses to unload
+    /// the plugin it came from until the client is dropped (SCRIPT-31).
     pub fn add_keyframe_sink(
         &mut self,
         name: &str,
@@ -471,6 +478,10 @@ impl ReplicationClient {
             }
             Err(at) => at,
         };
+        self.keyframe_pins.push(euc_kernel::code_pin::CodePin::new(
+            format!("`{name}` keyframe sink"),
+            read as usize,
+        ));
         self.keyframe_sinks.insert(at, (id, name.to_string(), read));
         Ok(())
     }

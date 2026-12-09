@@ -94,6 +94,10 @@ pub struct AudioStats {
     /// The least lead any playing stream's ring had after a mixer block, in milliseconds of
     /// media; `None` before a stream plays.
     pub stream_min_lead_ms: Option<f32>,
+    /// Whole decodes at load still waiting for a browser's WebCodecs (AUD-20).
+    pub pending_decodes: u32,
+    /// Whole decodes at load that failed ([`AudioEngine::last_decode_error`] says why).
+    pub decode_failures: u64,
 }
 
 /// One voice, as [`AudioEngine::voices`] reports it.
@@ -162,6 +166,24 @@ enum MediaSlot {
     },
     /// Detached; waiting for the audio thread to give it back.
     Returning,
+    /// Resident Opus media a browser's WebCodecs is still decoding whole (AUD-20): voices of it
+    /// wait, unstarted, until [`AudioEngine::update`] finds the decode done and attaches it.
+    Decoding {
+        decode: Box<WholeDecode>,
+        name: Option<String>,
+    },
+}
+
+/// A whole decode by a decoder that answers later: every packet submitted at load, the frames
+/// gathered as they arrive.
+struct WholeDecode {
+    decoder: Box<dyn crate::codec::StreamDecoder>,
+    samples: Vec<f32>,
+    channels: usize,
+    sample_rate: u32,
+    loop_start: usize,
+    /// The bytes charged to the audio budget: the decoded samples' size.
+    bytes: u64,
 }
 
 enum FlatNode {
@@ -409,6 +431,11 @@ pub struct AudioEngine {
     master_sent: Option<(bool, bool, bool)>,
     captions: Vec<CaptionCue>,
     stats: AudioStats,
+    /// Why the last whole decode by WebCodecs failed (AUD-20).
+    last_decode_error: Option<String>,
+    /// Set by [`AudioEngine::answer_opus_later`]: Opus decoders answer only as far as it lets
+    /// them, as a browser's WebCodecs answers on later frames.
+    opus_gate: Option<crate::codec::OpusGate>,
     order: Vec<usize>,
     distance_bands: Option<DistanceBands>,
     /// Duck rules and the ducking each applies now, in dB.
@@ -500,6 +527,8 @@ impl AudioEngine {
             master_sent: None,
             captions: Vec::new(),
             stats: AudioStats::default(),
+            last_decode_error: None,
+            opus_gate: None,
             order: Vec::new(),
             distance_bands: None,
             ducks: Vec::new(),
@@ -783,10 +812,159 @@ impl AudioEngine {
         if let Some(old) = self.media_names.get(name).copied() {
             self.unload_media(old);
         }
+        let format = crate::codec::media_format(&bytes)?;
+        let later = euc_audio_codec::WEB_OPUS || self.opus_gate.is_some();
+        if !streamed && format.codec == crate::MediaCodec::Opus && later {
+            let id = self.start_whole_decode(name, bytes, format, loop_start)?;
+            self.media_names.insert(name.to_string(), id);
+            return Ok(id);
+        }
         let media = Media::encoded(bytes, streamed, loop_start)?;
         let id = self.attach(Some(name), media, false)?;
         self.media_names.insert(name.to_string(), id);
         Ok(id)
+    }
+
+    /// Resident Opus in a browser build (AUD-20): WebCodecs answers on later frames, so the whole
+    /// decode a short sound gets at load is started here, every packet at once, and finished by
+    /// [`AudioEngine::update`]. The decoded size is charged to the budget now.
+    fn start_whole_decode(
+        &mut self,
+        name: &str,
+        bytes: Arc<[u8]>,
+        format: crate::StreamFormat,
+        loop_start: usize,
+    ) -> Result<MediaId, AudioError> {
+        if self.opus_gate.is_none() && !euc_audio_codec::opus_decodes() {
+            return Err(AudioError::Decode(euc_audio_codec::no_opus_reason().into()));
+        }
+        let samples = usize::try_from(format.frames)
+            .ok()
+            .and_then(|f| f.checked_mul(format.channels))
+            .filter(|&n| n <= euc_audio_codec::MAX_WHOLE_DECODE_SAMPLES)
+            .ok_or_else(|| {
+                AudioError::Decode("media too long to decode at once; stream it".into())
+            })?;
+        let size = (samples * std::mem::size_of::<f32>()) as u64;
+        if self.media_bytes + self.stream_bytes() + size > self.config.memory_budget_bytes {
+            return Err(AudioError::BudgetExceeded);
+        }
+        let slot = self
+            .media
+            .iter()
+            .position(|m| matches!(m, MediaSlot::Free))
+            .ok_or_else(|| AudioError::Config("all media slots are in use".into()))?;
+        let mut decoder = crate::codec::open_decoder_held(bytes, self.opus_gate.as_ref())?;
+        decoder.set_lead(format.frames as usize)?;
+        self.media_bytes += size;
+        self.media[slot] = MediaSlot::Decoding {
+            decode: Box::new(WholeDecode {
+                decoder,
+                samples: Vec::with_capacity(samples),
+                channels: format.channels,
+                sample_rate: format.sample_rate,
+                loop_start,
+                bytes: size,
+            }),
+            name: Some(name.to_string()),
+        };
+        Ok(MediaId(slot as u32))
+    }
+
+    /// Whole decodes still waiting for a browser's WebCodecs (AUD-20). A game that wants every
+    /// sound ready before play waits for 0 after loading; a voice of media still decoding waits,
+    /// unstarted, and starts from its beginning once the media is in.
+    pub fn pending_decodes(&self) -> usize {
+        self.media
+            .iter()
+            .filter(|m| matches!(m, MediaSlot::Decoding { .. }))
+            .count()
+    }
+
+    /// Takes what WebCodecs has decoded into each whole decode and attaches those that are done.
+    /// A decode that fails frees its media and ends its voices, as an unload does.
+    fn finish_whole_decodes(&mut self) {
+        for slot in 0..self.media.len() {
+            let MediaSlot::Decoding { decode, .. } = &mut self.media[slot] else {
+                continue;
+            };
+            let d = &mut **decode;
+            let mut scratch = [0.0f32; 4096];
+            let result = loop {
+                let room = (d.samples.capacity() - d.samples.len()).min(scratch.len());
+                let room = room - room % d.channels;
+                if room == 0 {
+                    break Ok(true);
+                }
+                match d.decoder.decode(&mut scratch[..room]) {
+                    Ok(0) if d.decoder.waiting() => break Ok(false),
+                    Ok(0) => break Ok(true),
+                    Ok(n) => d.samples.extend_from_slice(&scratch[..n * d.channels]),
+                    Err(err) => break Err(err),
+                }
+            };
+            match result {
+                Ok(false) => {}
+                Ok(true) => {
+                    let MediaSlot::Decoding { decode, name } =
+                        std::mem::replace(&mut self.media[slot], MediaSlot::Free)
+                    else {
+                        unreachable!("matched above");
+                    };
+                    self.media_bytes = self.media_bytes.saturating_sub(decode.bytes);
+                    let media = Media::with_loop(
+                        &decode.samples,
+                        decode.channels,
+                        decode.sample_rate,
+                        decode.loop_start,
+                    )
+                    .expect("the header gave 1 or 2 channels and a rate");
+                    self.media_bytes += media.bytes();
+                    let media = Arc::new(media);
+                    self.send(RtCommand::AttachMedia {
+                        slot: slot as u32,
+                        media: Arc::clone(&media),
+                    });
+                    self.media[slot] = MediaSlot::Live {
+                        media,
+                        name,
+                        transient: false,
+                    };
+                    // Its waiting voices start from their beginning now, not from where a
+                    // virtual voice's clock would have them.
+                    let now = self.now();
+                    for v in &mut self.voices {
+                        if v.media.0 as usize == slot && v.rt.is_none() {
+                            v.clock = now;
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.decode_failed(err);
+                    self.unload_media(MediaId(slot as u32));
+                }
+            }
+        }
+    }
+
+    fn decode_failed(&mut self, err: AudioError) {
+        self.stats.decode_failures += 1;
+        self.last_decode_error = Some(err.to_string());
+    }
+
+    /// Has the Opus decoders of media loaded from now on answer as a browser's WebCodecs does,
+    /// on later frames (AUD-20): libopus decodes each packet when it is submitted, and it is
+    /// handed back only once the returned count lets it out (one packet a unit). For tests of
+    /// the browser's paths on native builds.
+    #[cfg(all(feature = "opus", not(target_arch = "wasm32")))]
+    #[doc(hidden)]
+    pub fn answer_opus_later(&mut self) -> Arc<std::sync::atomic::AtomicU64> {
+        Arc::clone(self.opus_gate.get_or_insert_with(Arc::default))
+    }
+
+    /// Why the last whole decode by a browser's WebCodecs failed, if one has (AUD-20).
+    pub fn last_decode_error(&self) -> Option<&str> {
+        self.last_decode_error.as_deref()
     }
 
     /// Runs stream refills on `jobs`. Without a job system they run in [`AudioEngine::update`].
@@ -841,6 +1019,22 @@ impl AudioEngine {
 
     /// Stops every voice using the media and frees it once the audio thread lets go.
     pub fn unload_media(&mut self, id: MediaId) {
+        if let Some(MediaSlot::Decoding { decode, name }) = self.media.get(id.0 as usize) {
+            // Nothing reached the audio thread: the slot is free at once.
+            self.media_bytes = self.media_bytes.saturating_sub(decode.bytes);
+            if let Some(name) = name
+                && self.media_names.get(name) == Some(&id)
+            {
+                self.media_names.remove(name);
+            }
+            for v in &mut self.voices {
+                if v.media == id {
+                    v.finished = true;
+                }
+            }
+            self.media[id.0 as usize] = MediaSlot::Free;
+            return;
+        }
         let Some(MediaSlot::Live { media, name, .. }) = self.media.get(id.0 as usize) else {
             return;
         };
@@ -862,6 +1056,14 @@ impl AudioEngine {
 
     pub fn media_named(&self, name: &str) -> Option<MediaId> {
         self.media_names.get(name).copied()
+    }
+
+    /// Whether `id` is resident Opus a browser's WebCodecs is still decoding (AUD-20).
+    fn decoding(&self, id: MediaId) -> bool {
+        matches!(
+            self.media.get(id.0 as usize),
+            Some(MediaSlot::Decoding { .. })
+        )
     }
 
     fn media_ref(&self, id: MediaId) -> Option<&Arc<Media>> {
@@ -1427,7 +1629,7 @@ impl AudioEngine {
         options: &PlayOptions,
     ) -> Result<EventInstance, AudioError> {
         self.bus(bus)?;
-        if self.media_ref(media).is_none() {
+        if self.media_ref(media).is_none() && !self.decoding(media) {
             return Err(AudioError::Config(format!("no media {}", media.0)));
         }
         Ok(self.start_2d(media, bus, options))
@@ -1683,6 +1885,7 @@ impl AudioEngine {
         self.last_frame = now;
         self.flush_overflow();
         self.read_events();
+        self.finish_whole_decodes();
         for ramp in self.globals.values_mut() {
             ramp.advance(elapsed);
         }
@@ -2126,8 +2329,14 @@ impl AudioEngine {
                 self.mix_for(v, chain, elapsed)
             });
         }
-        for (v, mix) in self.voices.iter_mut().zip(&mixes) {
+        let decoding: Vec<bool> = self.voices.iter().map(|v| self.decoding(v.media)).collect();
+        for ((v, mix), decoding) in self.voices.iter_mut().zip(&mixes).zip(decoding) {
             let Some(mix) = mix else {
+                if decoding && !v.finished {
+                    // Its media is still decoding: the voice waits at its start (AUD-20).
+                    v.clock = now;
+                    continue;
+                }
                 v.finished = true;
                 continue;
             };
@@ -2307,6 +2516,7 @@ impl AudioEngine {
                     v.looping,
                     loop_start,
                     self.config.stream_buffer_ms,
+                    self.opus_gate.as_ref(),
                 ) {
                     Ok(opened) => {
                         origin = start;
@@ -2441,6 +2651,7 @@ impl AudioEngine {
         stats.stream_bytes = self.stream_bytes();
         stats.streams = self.voices.iter().filter(|v| v.stream.is_some()).count() as u32;
         stats.stream_underruns = self.shared.stream_underruns.load(Ordering::Relaxed);
+        stats.pending_decodes = self.pending_decodes() as u32;
         stats.stream_min_lead_ms = match self.shared.stream_lead_us.load(Ordering::Relaxed) {
             0 => None,
             us => Some((us - 1) as f32 / 1000.0),

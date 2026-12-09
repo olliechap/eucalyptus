@@ -202,6 +202,9 @@ fn with_phys30_off_every_query_is_mains_bit_for_bit() {
         }
     }
     rotations.extend(seeded_rotations(8));
+    // PHYS-30's confinement, with PHYS-31's band off: below `CORE_EXACT_GAP` the band answers
+    // whatever `phys30` says (`phys31_paths` confines the band itself).
+    let _band = crate::faults::band_off_guard();
     let (mut same, mut moved, mut outside) = (0u32, 0u32, Vec::new());
     for case in cases(true) {
         for &(place, feature, out) in &case.places {

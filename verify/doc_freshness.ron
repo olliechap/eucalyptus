@@ -411,16 +411,10 @@
         ],
         "world/procedural-generation.md": [
             "procgen_bake",
-            "procgen_explain",
             "procgen_findings",
-            "procgen_graph_get",
             "procgen_graph_set_param",
-            "procgen_graph_validate",
-            "procgen_nodes",
             "procgen_orphans",
             "procgen_override",
-            "procgen_preview",
-            "procgen_result",
         ],
         "world/terrain-foliage.md": [
             "foliage_density_report",

@@ -40,6 +40,7 @@
 //! candidate's exact 3D distance, squared, with `≤` at both boundaries. Candidates are visited in
 //! NetEntity order, so the pass is deterministic.
 
+use euc_kernel::code_pin::Pinned;
 use std::any::Any;
 use std::collections::BTreeMap;
 
@@ -115,6 +116,8 @@ pub(crate) struct RelevancyRequests {
     pub wake: Vec<Entity>,
     /// Policies to add after the server's, in this order
     /// ([`crate::ReplicationCommandsExt::add_relevancy_policy`]).
+    /// Not pinned while queued: the queue is the world's, and goes with it. The server pins
+    /// each one as it takes it ([`Relevancy::add_policy`], SCRIPT-32).
     pub policies: Vec<Box<dyn ErasedPolicy>>,
 }
 
@@ -338,6 +341,7 @@ pub(crate) type PolicySlot = Box<dyn Any + Send>;
 
 /// [`RelevancyPolicy`] with its state type erased, so the chain is one list.
 pub(crate) trait ErasedPolicy: Send + Sync {
+    euc_kernel::code_pin_method!();
     fn name(&self) -> &'static str;
     fn cadence_ticks(&self) -> u32;
     fn new_state(&self) -> PolicySlot;
@@ -385,7 +389,8 @@ impl<P: RelevancyPolicy> ErasedPolicy for Erased<P> {
 
 /// A registered policy and the send at which it judges every candidate.
 struct PolicyEntry {
-    policy: Box<dyn ErasedPolicy>,
+    /// With the pin on the game's policy type (SCRIPT-32), dropped after the policy.
+    policy: Pinned<Box<dyn ErasedPolicy>>,
     /// `None` until its first send, then that send's tick.
     first_send: Option<u64>,
 }
@@ -1021,9 +1026,14 @@ impl Relevancy {
     }
 
     /// Adds a policy after the others; it judges every candidate at its first send.
+    /// The policy's code is pinned while it is held (SCRIPT-32), through
+    /// [`ErasedPolicy::code_pin`]: `Erased<P>`'s vtable, and so the pin's address, is compiled
+    /// with `P` in the crate that boxed the policy.
     pub fn add_policy(&mut self, policy: Box<dyn ErasedPolicy>) {
+        let pin =
+            ErasedPolicy::code_pin(&*policy, &format!("`{}` relevancy policy", policy.name()));
         self.policies.push(PolicyEntry {
-            policy,
+            policy: Pinned::new(policy, pin),
             first_send: None,
         });
     }

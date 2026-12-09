@@ -37,6 +37,19 @@
 //! then stays mapped until the process exits, so a world that still holds its code keeps
 //! running it.
 //!
+//! Code a plugin hands to a holder outside the world (a replication server's keyframe source,
+//! a replay client's keyframe sink) is not dropped when the world is replaced. Such a holder
+//! pins the code ([`euc_kernel::code_pin`]), and the host refuses to unmap a library while a
+//! live pin lies inside its image (SCRIPT-31): [`ScriptHost::unload_plugin`] and every swap
+//! check first and refuse, keeping the plugin running and the world untouched, and every path
+//! that unmaps a library checks again, under the registry's lock, at the moment it would. If
+//! that last check finds a pin (a `register` that panicked after pinning a hook, say), the
+//! library is leaked rather than unmapped, the error names the hooks, and the host refuses
+//! every later load and swap until the process restarts ([`ScriptHost::plugin_poisoned`]): a
+//! leaked library's hook keeps being called, and a new build of the plugin would give its
+//! components the old build's `TypeId`s, so the old hook would read the new layout. Where a
+//! library's image cannot be read (macOS, and Miri), any live pin in the process refuses.
+//!
 //! What a plugin allocates the host frees, which is sound only while both use one allocator.
 //! A plugin library allocates with the system allocator, so a host whose global allocator is
 //! `euc_memory::EucAllocator` refuses to load one (SCRIPT-14). A host that installs any other
@@ -46,8 +59,11 @@
 //! renamed, added and removed fields follow the new type's declarations and
 //! `script.migration_policy`, and a type with a missing migration refuses the swap.
 
+use std::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+
+use euc_kernel::code_pin;
 
 use euc_ecs::{World, WorldDesc};
 use euc_platform::{DynLib, PluginInstance, PluginSymbols};
@@ -63,14 +79,18 @@ include!(concat!(env!("OUT_DIR"), "/fingerprint.rs"));
 
 /// Version of the plugin entry point: 1 is `fn() -> Box<dyn GamePlugin>` with
 /// `register`/`unregister` on an `euc_ecs::World`; 2 adds [`PLUGIN_TYPE_NAME_SYMBOL`],
-/// `fn() -> &'static str` (SCRIPT-13).
-pub const PLUGIN_ABI: u32 = 2;
+/// `fn() -> &'static str` (SCRIPT-13); 3 adds [`PLUGIN_LINK_SYMBOL`],
+/// `fn(&'static code_pin::Registry)`, which the host calls before `create` (SCRIPT-31).
+pub const PLUGIN_ABI: u32 = 3;
 /// Name of the header static `export_plugin!` writes.
 pub const PLUGIN_HEADER_SYMBOL: &[u8] = b"EUC_PLUGIN_HEADER";
 /// Name of the entry point `export_plugin!` writes.
 pub const PLUGIN_CREATE_SYMBOL: &[u8] = b"euc_plugin_create";
 /// The `fn() -> &'static str` naming the type the entry point returns (SCRIPT-13).
 pub const PLUGIN_TYPE_NAME_SYMBOL: &[u8] = b"euc_plugin_type_name";
+/// The `fn(&'static code_pin::Registry)` that points the library's copy of
+/// [`euc_kernel::code_pin`] at the host's registry, called before `create` (SCRIPT-31).
+pub const PLUGIN_LINK_SYMBOL: &[u8] = b"euc_plugin_link_code_pins";
 
 /// The header this host accepts.
 pub const HOST_PLUGIN_HEADER: PluginHeader = PluginHeader {
@@ -87,7 +107,9 @@ pub const HOST_PLUGIN_HEADER: PluginHeader = PluginHeader {
 /// release what lives outside the world. Do not keep statics, thread-locals or `'static`
 /// references into the library: they dangle once it unloads. Start no thread that outlives
 /// `unregister`: a library is unloaded after it, and a thread still running its code would
-/// call into unmapped memory.
+/// call into unmapped memory. Code may be registered outside the World only through APIs that
+/// pin it ([`euc_kernel::code_pin`]), such as the replication keyframe hooks: the host refuses
+/// to unload a plugin while such code is held (SCRIPT-31).
 pub trait GamePlugin: Send + Sync + 'static {
     /// The game's name. For a library plugin the text lives in the library, so it is borrowed
     /// from the plugin and the host copies it (SCRIPT-15); an implementation may still return
@@ -112,10 +134,18 @@ pub trait GamePlugin: Send + Sync + 'static {
 }
 
 /// Exports a [`GamePlugin`] from a `cdylib`: `export_plugin!(MyGame)`, where `MyGame` is a
-/// unit struct or a constant expression.
+/// unit struct or an expression that makes the plugin.
+///
+/// It also exports the link the host calls before any of the library's code runs, which
+/// makes the library's code pins the host's (SCRIPT-31); a library without it is refused.
 #[macro_export]
 macro_rules! export_plugin {
     ($plugin:expr) => {
+        #[unsafe(no_mangle)]
+        pub fn euc_plugin_link_code_pins(host: &'static $crate::__private::code_pin::Registry) {
+            $crate::__private::code_pin::link(host);
+        }
+
         #[unsafe(no_mangle)]
         pub static EUC_PLUGIN_HEADER: $crate::PluginHeader = $crate::HOST_PLUGIN_HEADER;
 
@@ -154,25 +184,92 @@ pub struct PluginReport {
 /// A running plugin: statically linked, or made by a library it holds, which drops the plugin
 /// before the library ([`PluginInstance`]). Dropping it leaks the library; only
 /// [`LoadedPlugin::unload`] unmaps it (SCRIPT-14).
+/// A library plugin keeps its image's address span, read once at load: `None` where it
+/// cannot be read, which the pin checks treat as "anywhere" (SCRIPT-31).
 pub(crate) enum LoadedPlugin {
     Static(Box<dyn GamePlugin>),
-    Library(PluginInstance<dyn GamePlugin>),
+    Library(PluginInstance<dyn GamePlugin>, Option<Range<usize>>),
 }
 
 impl LoadedPlugin {
-    /// Drops the plugin and unmaps its library. Only a path that has just replaced the world
-    /// the plugin registered into calls this, so none of the library's code is left anywhere.
-    #[allow(unsafe_code)]
-    fn unload(self) {
+    /// The live code pins in this plugin's library, by name: every pin in the process when the
+    /// library's span is unknown, none for a static plugin (SCRIPT-31).
+    fn pinned(&self) -> Vec<String> {
         match self {
-            Self::Static(plugin) => drop(plugin),
-            // SAFETY: every caller has just replaced (and so dropped) the world the plugin
-            // registered into, which held every closure, vtable and `'static` reference from
-            // the library; `intern` copied the names the host keeps, panic payloads were turned
-            // into owned text while the library was mapped, and the `GamePlugin` contract says a
-            // plugin starts no thread that outlives `unregister` (SCRIPT-14). Exercised by `tests/plugin_reload.rs` with the fixture library.
-            Self::Library(instance) => unsafe { instance.unload() },
+            Self::Static(_) => Vec::new(),
+            Self::Library(_, Some(range)) => code_pin::pins_in(range.clone()),
+            Self::Library(_, None) => code_pin::any(),
         }
+    }
+
+    /// Drops the plugin and unmaps its library, unless a live code pin lies inside the library:
+    /// then the library is leaked and the pins are returned (SCRIPT-31). Every path that
+    /// unmaps a library comes through here. Only a path that has just replaced the world the
+    /// plugin registered into calls this, so none of the library's code is left in a world.
+    #[allow(unsafe_code)]
+    fn unload(self) -> Result<(), Vec<String>> {
+        match self {
+            Self::Static(plugin) => {
+                drop(plugin);
+                Ok(())
+            }
+            Self::Library(instance, range) => {
+                // The plugin value drops here, outside the registry's lock, while its library
+                // is mapped; a pin it held goes with it.
+                let library = instance.into_library();
+                // Refused, the closure drops uncalled and the library with it, leaked.
+                code_pin::unmap_if_clear(range, || {
+                    // SAFETY: every caller has just replaced (and so dropped) the world the
+                    // plugin registered into, which held every closure, vtable and `'static`
+                    // reference from the library; `intern` copied the names the host keeps,
+                    // panic payloads were turned into owned text while the library was mapped,
+                    // and the `GamePlugin` contract says a plugin starts no thread that
+                    // outlives `unregister` (SCRIPT-14) and registers code outside the world
+                    // only through APIs that pin it, and no pin lies in the library: the
+                    // registry's lock is held across the check and this unmap (SCRIPT-31).
+                    // Exercised by `tests/plugin_reload.rs` with the fixture library.
+                    unsafe { library.unload() }
+                })
+            }
+        }
+    }
+}
+
+/// "`a` keyframe source is" or "`a` keyframe source, `b` keyframe sink are".
+fn held(pins: &[String]) -> String {
+    let verb = if pins.len() == 1 { "is" } else { "are" };
+    format!("{} {verb}", pins.join(", "))
+}
+
+/// Refuses to unload or swap out `plugin` while code pins lie in its library (SCRIPT-31).
+fn refuse_if_pinned(plugin: &LoadedPlugin) -> Result<(), ScriptError> {
+    let pins = plugin.pinned();
+    if pins.is_empty() {
+        return Ok(());
+    }
+    let unread = match plugin {
+        LoadedPlugin::Library(_, None) => {
+            " (this platform cannot read a library's address range, so any held code refuses)"
+        }
+        _ => "",
+    };
+    Err(ScriptError::Load(format!(
+        "the plugin `{}` cannot be unloaded or swapped out while {} held outside the world{unread}; drop what \
+         holds that code first (a replication server or client, say). The plugin keeps running",
+        plugin.name(),
+        held(&pins)
+    )))
+}
+
+/// `err`, with a leaked library's report after it.
+fn and_leak(err: ScriptError, leak: Result<(), ScriptError>) -> ScriptError {
+    let text = |err: ScriptError| match err {
+        ScriptError::Load(text) => text,
+        other => other.to_string(),
+    };
+    match leak {
+        Ok(()) => err,
+        Err(leak) => ScriptError::Load(format!("{}; and {}", text(err), text(leak))),
     }
 }
 
@@ -182,7 +279,7 @@ impl std::ops::Deref for LoadedPlugin {
     fn deref(&self) -> &(dyn GamePlugin + 'static) {
         match self {
             Self::Static(plugin) => &**plugin,
-            Self::Library(plugin) => &**plugin,
+            Self::Library(plugin, _) => &**plugin,
         }
     }
 }
@@ -220,11 +317,17 @@ fn open(path: &Path) -> Result<LoadedPlugin, ScriptError> {
         header: PLUGIN_HEADER_SYMBOL,
         create: PLUGIN_CREATE_SYMBOL,
         type_name: PLUGIN_TYPE_NAME_SYMBOL,
+        link: PLUGIN_LINK_SYMBOL,
     };
     let plugin = lib
-        .create_plugin::<dyn GamePlugin>(&symbols, &HOST_PLUGIN_HEADER)
+        .create_plugin::<dyn GamePlugin, code_pin::Registry>(
+            &symbols,
+            &HOST_PLUGIN_HEADER,
+            code_pin::host_registry(),
+        )
         .map_err(|err| ScriptError::Load(err.to_string()))?;
-    Ok(LoadedPlugin::Library(plugin))
+    let range = plugin.image_range(PLUGIN_HEADER_SYMBOL);
+    Ok(LoadedPlugin::Library(plugin, range))
 }
 
 fn register(plugin: &dyn GamePlugin, world: &mut World) -> Result<(), ScriptError> {
@@ -242,6 +345,37 @@ impl ScriptHost {
     /// and systems. Without one, a swap starts from `World::new(WorldDesc::default())`.
     pub fn set_world_setup(&mut self, setup: impl Fn() -> World + Send + Sync + 'static) {
         self.world_setup = Some(Box::new(setup));
+    }
+
+    /// Why this host refuses every plugin load and swap, once a library was left loaded
+    /// because code in it was still held outside the world (SCRIPT-31); `None` while it
+    /// loads normally. Only a restart clears it.
+    pub fn plugin_poisoned(&self) -> Option<&str> {
+        self.plugin_poisoned.as_deref()
+    }
+
+    pub(crate) fn refuse_if_poisoned(&self) -> Result<(), ScriptError> {
+        match &self.plugin_poisoned {
+            Some(why) => Err(ScriptError::Load(format!(
+                "plugin loads and swaps are off until the process restarts: {why}"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Unloads `plugin` through the pin check. A library still pinned is leaked, the host is
+    /// poisoned, and the error names the pins (SCRIPT-31).
+    fn unload_checked(&mut self, plugin: LoadedPlugin) -> Result<(), ScriptError> {
+        let name = plugin.name().to_string();
+        plugin.unload().map_err(|pins| {
+            let why = format!(
+                "the library of plugin `{name}` was left loaded, not unmapped, because {} \
+                 held outside the world",
+                held(&pins)
+            );
+            self.plugin_poisoned = Some(why.clone());
+            ScriptError::Load(format!("{why}; no plugin loads or swaps until a restart"))
+        })
     }
 
     fn fresh_world(&self) -> World {
@@ -287,6 +421,7 @@ impl ScriptHost {
         plugin: Box<dyn GamePlugin>,
         world: &mut World,
     ) -> Result<PluginReport, ScriptError> {
+        self.refuse_if_poisoned()?;
         self.install(LoadedPlugin::Static(plugin), world, ModuleKind::Native, 0)
     }
 
@@ -306,6 +441,7 @@ impl ScriptHost {
         path: &Path,
         world: &mut World,
     ) -> Result<PluginReport, ScriptError> {
+        self.refuse_if_poisoned()?;
         let started = euc_kernel::Stopwatch::start();
         let loaded = open(path)?;
         let load_us = started.elapsed().as_micros() as u64;
@@ -327,9 +463,9 @@ impl ScriptHost {
         if let Err(err) = register(&*loaded, world) {
             // What `register` added before it panicked drops here, while its library is loaded.
             *world = self.fresh_world();
-            loaded.unload();
+            let leak = self.unload_checked(loaded);
             world.restore_ron_known(&snap).map_err(snapshot_err)?;
-            return Err(err);
+            return Err(and_leak(err, leak));
         }
         let report = PluginReport {
             name: loaded.name().into(),
@@ -356,6 +492,7 @@ impl ScriptHost {
         if !self.settings.hot_reload {
             return Err(ScriptError::HotReloadOff);
         }
+        self.refuse_if_poisoned()?;
         let started = euc_kernel::Stopwatch::start();
         let loaded = open(path)?;
         let load_us = started.elapsed().as_micros() as u64;
@@ -368,8 +505,20 @@ impl ScriptHost {
         world: &mut World,
         load_us: u64,
     ) -> Result<PluginReport, ScriptError> {
+        // Refused before anything changes while the running plugin's code is held outside the
+        // world: it keeps running (SCRIPT-31). The new library ran no registration yet.
+        if let Some(Err(err)) = self.plugin.as_ref().map(refuse_if_pinned) {
+            let leak = self.unload_checked(new);
+            return Err(and_leak(err, leak));
+        }
         let started = euc_kernel::Stopwatch::start();
-        let snap = world.snapshot_ron().map_err(snapshot_err)?;
+        let snap = match world.snapshot_ron() {
+            Ok(snap) => snap,
+            Err(err) => {
+                let leak = self.unload_checked(new);
+                return Err(and_leak(snapshot_err(err), leak));
+            }
+        };
         self.capture(&snap);
         let old = self.plugin.take();
         if let Some(old) = &old {
@@ -396,28 +545,32 @@ impl ScriptHost {
                     swap_us: started.elapsed().as_micros() as u64,
                 };
                 // The world holding the old code was replaced before `register`.
-                if let Some(old) = old {
-                    old.unload();
-                }
+                let leak = match old {
+                    Some(old) => self.unload_checked(old),
+                    None => Ok(()),
+                };
                 self.set_plugin(new, ModuleKind::Native);
-                Ok(report)
+                leak.map(|()| report)
             }
             Err(err) => {
                 *world = self.fresh_world();
-                new.unload();
+                let err = and_leak(err, self.unload_checked(new));
                 if let Some(old) = old {
                     if let Err(rollback) = register(&*old, world) {
                         // The old plugin cannot come back. What its second `register` added
                         // drops here, before its library unloads, and no plugin runs.
                         *world = self.fresh_world();
-                        old.unload();
+                        let leak = self.unload_checked(old);
                         self.native = None;
                         self.loaded_version = None;
                         world.restore_ron_known(&snap).map_err(snapshot_err)?;
-                        return Err(ScriptError::Load(format!(
-                            "{err}; and the plugin that was running could not be put back, \
-                             so none runs now: {rollback}"
-                        )));
+                        return Err(and_leak(
+                            ScriptError::Load(format!(
+                                "{err}; and the plugin that was running could not be put back, \
+                                 so none runs now: {rollback}"
+                            )),
+                            leak,
+                        ));
                     }
                     self.plugin = Some(old);
                 }
@@ -429,10 +582,16 @@ impl ScriptHost {
 
     /// Unregisters and unloads the running plugin. The world is rebuilt from the host's
     /// world setup with the snapshot of the components that are still registered.
+    ///
+    /// Refused, with the plugin running and the world untouched, while code from the plugin's
+    /// library is held outside the world: a replication server's keyframe source or relevancy
+    /// policy, or a client's keyframe sink or replication sink, say. Drop the holder, then
+    /// unload (SCRIPT-31, SCRIPT-32).
     pub fn unload_plugin(&mut self, world: &mut World) -> Result<(), ScriptError> {
-        if self.plugin.is_none() {
+        let Some(plugin) = &self.plugin else {
             return Ok(());
-        }
+        };
+        refuse_if_pinned(plugin)?;
         // Snapshot before the plugin is taken: an error here leaves it running and loaded.
         let snap = world.snapshot_ron().map_err(snapshot_err)?;
         let Some(old) = self.plugin.take() else {
@@ -440,10 +599,10 @@ impl ScriptHost {
         };
         let _ = old.try_unregister(world);
         *world = self.fresh_world();
-        old.unload();
+        let leak = self.unload_checked(old);
         self.native = None;
         self.loaded_version = None;
         world.restore_ron_known(&snap).map_err(snapshot_err)?;
-        Ok(())
+        leak
     }
 }

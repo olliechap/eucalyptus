@@ -966,8 +966,9 @@ impl ReplicationServer {
     ///
     /// Refused with [`ReplicationError::KeyframeHooksClosed`] once a recording has started, and
     /// with [`ReplicationError::KeyframeHook`] for a name that is empty or over 255 bytes or
-    /// whose id another source already has. A plugin that adds one may not be unloaded while
-    /// this server lives.
+    /// whose id another source already has. The source's code is pinned
+    /// ([`euc_kernel::code_pin`]) while this server lives, so a plugin host refuses to unload
+    /// the plugin it came from until the server is dropped (SCRIPT-31).
     pub fn add_keyframe_source(
         &mut self,
         name: &str,
@@ -987,6 +988,10 @@ impl ReplicationServer {
             }
             Err(at) => at,
         };
+        self.keyframe_pins.push(euc_kernel::code_pin::CodePin::new(
+            format!("`{name}` keyframe source"),
+            write as usize,
+        ));
         self.keyframe_sources
             .insert(at, (id, name.to_string(), write));
         Ok(())
