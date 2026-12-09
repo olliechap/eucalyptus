@@ -488,8 +488,8 @@ fn check_determinism() {
     }
 }
 
-/// The networked scene's comparison across two builds (VER-14): the nightly half of the
-/// determinism step.
+/// The networked scene's and the hooked replay's comparison across two builds (VER-14,
+/// REPL-45): the nightly half of the determinism step.
 fn check_determinism_net() {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let root = workspace_root();
@@ -499,7 +499,14 @@ fn check_determinism_net() {
             cargo: &cargo,
             root: &root,
         };
-        cross_build::check(&mut runner, &target, &[cross_build::NET], false, ticks)
+        cross_build::check(
+            &mut runner,
+            &target,
+            &[cross_build::NET, cross_build::REPLAY],
+            &[],
+            false,
+            ticks,
+        )
     });
     match result {
         Ok(verdict) => println!("{verdict}"),
