@@ -109,6 +109,7 @@ impl AgentSurface for SchemaSurface {
             "Reflection's schema export (format euc.reflect.schema_export, version 1) of the engine's script API registry. `section` picks `functions` (each script API function's path, id, signature, parameters, stability, since, docs and deprecation), `script_types` or `types` (every reflected type's JSON Schema at its `$id`, euc://schema/<path>/<version>), in path order, filtered by a path `prefix` and paged with `offset` and `limit` (next_offset is null on the last page). `id` returns one type by its `$id` instead. A game's own items are not in it.",
             Permission::CatalogueRead,
         )
+        .output(serde_json::json!({"type": "object", "properties": {"format": {"type": "string"}, "items": {"type": "array", "items": {"type": "object", "properties": {"attrs": {"type": "array", "items": {"type": "object"}}, "callable": {"type": "boolean"}, "context": {"type": "array", "items": {"type": "object"}}, "deprecated": {}, "doc": {"type": "string"}, "fallible": {"type": "boolean"}, "id": {"type": "string"}, "name": {"type": "string"}, "owner": {}, "params": {"type": "array", "items": {"type": "object"}}, "path": {"type": "string"}, "receiver": {"type": "string"}, "returns": {"type": "object", "properties": {"schema": {"type": "object"}, "type": {"type": "string"}}}, "signature": {"type": "string"}, "since": {"type": ["null", "string"]}, "stability": {"type": "string"}, "kind": {"type": "string"}, "schema": {"type": "object", "properties": {"$id": {"type": "string"}, "$schema": {"type": "string"}, "oneOf": {"type": "array"}, "title": {"type": "string"}, "additionalProperties": {"type": "boolean"}, "properties": {"type": "object"}, "required": {"type": "array"}, "type": {"type": "string"}}}, "version": {"type": "integer"}}}}, "next_offset": {}, "offset": {"type": "integer"}, "prefix": {"type": "string"}, "section": {"type": "string"}, "total": {"type": "integer"}, "version": {"type": "integer"}}, "required": ["format", "items", "next_offset", "offset", "prefix", "section", "total", "version"]}))
         .example("The script API's functions", json!({}))
         .example("Weather's types", json!({ "section": "types", "prefix": "euc_weather" }))
         .input(json!({
@@ -197,5 +198,36 @@ mod tests {
         assert!(read(&surface, json!({ "id": "euc://schema/nope/1" })).is_err());
         assert!(read(&surface, json!({ "section": "modules" })).is_err());
         assert!(read(&surface, json!({ "limit": 201 })).is_err());
+    }
+
+    /// The largest page at `MAX_LIMIT`, in every section, fits `mcp.inline_result_max_bytes`'
+    /// default, so a full page is never moved to the resource store (MCP-41). Every window of
+    /// `MAX_LIMIT` entries is read, since a prefix's matches are a run of the path order.
+    #[test]
+    fn the_largest_page_fits_the_inline_result_cap() {
+        let surface = SchemaSurface::engine();
+        let cap = euc_agent_surface::resources::DEFAULT_INLINE_MAX_BYTES;
+        for section in SECTIONS {
+            let total = surface.entries(section).len() as u64;
+            let mut largest = (0, 0);
+            for offset in 0..=total.saturating_sub(MAX_LIMIT) {
+                let page = read(
+                    &surface,
+                    json!({ "section": section, "offset": offset, "limit": MAX_LIMIT }),
+                )
+                .unwrap();
+                // The text the server measures (`mcp::tool_result`).
+                let bytes = page.to_string().len();
+                if bytes > largest.0 {
+                    largest = (bytes, offset);
+                }
+            }
+            assert!(
+                largest.0 <= cap,
+                "the {section} page of {MAX_LIMIT} at offset {} is {} bytes, over the {cap}-byte inline cap",
+                largest.1,
+                largest.0
+            );
+        }
     }
 }

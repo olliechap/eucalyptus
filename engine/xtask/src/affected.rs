@@ -123,7 +123,13 @@ euc_f = []
         let changed = vec!["engine/crates/build-ops/euc_build/src/ci.rs".to_string()];
         let hit = affected_crates(&members, &changed).unwrap();
         assert!(hit.contains("euc_build") && hit.contains("xtask"));
-        assert!(!hit.contains("euc_math"));
+        // The packer checks its build with euc_build's feature rule (PKG-29), so a change
+        // there reaches euc_package and, through dev edges, most of the workspace.
+        assert!(hit.contains("euc_package"));
+        let changed = vec!["engine/xtask/src/affected.rs".to_string()];
+        let hit = affected_crates(&members, &changed).unwrap();
+        assert!(hit.contains("xtask"));
+        assert!(!hit.contains("euc_math") && !hit.contains("euc_build"));
     }
 
     #[test]

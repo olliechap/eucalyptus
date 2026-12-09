@@ -257,11 +257,16 @@ pub enum Permission {
     /// Simulate network conditions on a session's transport (`netcode_inject_latency`, NETC-08).
     /// Dev and test builds only: the tools that need it exist only with a `tools` feature.
     NetSimulate,
+    /// Write diagnostics captures into the project's capture folder, and remove the oldest
+    /// past `diag.capture_keep` (`diag_capture_start`, `diag_capture_stop`; DIAG-14). It
+    /// changes the project, so `--read-only` refuses it, and what a capture writes counts
+    /// toward the token's capture quota.
+    DiagWrite,
 }
 
 impl Permission {
     /// In token bit order: a new permission goes last, so earlier tokens keep their bits.
-    pub const ALL: [Permission; 10] = [
+    pub const ALL: [Permission; 11] = [
         Permission::CatalogueRead,
         Permission::AssetRead,
         Permission::Capture,
@@ -272,6 +277,7 @@ impl Permission {
         Permission::AssetWrite,
         Permission::EditorDrive,
         Permission::NetSimulate,
+        Permission::DiagWrite,
     ];
 
     /// The scope name used in docs, logs and protocol metadata: `asset.read`.
@@ -287,6 +293,7 @@ impl Permission {
             Permission::AssetWrite => "asset.write",
             Permission::EditorDrive => "editor.drive",
             Permission::NetSimulate => "net.simulate",
+            Permission::DiagWrite => "diag.write",
         }
     }
 
@@ -309,7 +316,10 @@ impl Permission {
     pub fn changes_project(self) -> bool {
         matches!(
             self,
-            Permission::TaskWrite | Permission::AssetWrite | Permission::EditorDrive
+            Permission::TaskWrite
+                | Permission::AssetWrite
+                | Permission::EditorDrive
+                | Permission::DiagWrite
         )
     }
 }
@@ -389,6 +399,10 @@ pub struct ToolDesc {
     /// Calls that show how the tool is used. Each one must pass the input schema; the contract
     /// tests check them ([`check_contract`]).
     pub examples: Vec<ToolExample>,
+    /// JSON Schema of the result's value, when the tool declares one (MCP-38): exported as the
+    /// catalogue entry's `output`, and checked by verification's surface gate against what each
+    /// example returns. Same keywords as [`ToolDesc::input`] ([`validate`]).
+    pub output: Option<Value>,
 }
 
 /// One example call of a tool: what it shows, and its arguments.
@@ -414,6 +428,7 @@ impl ToolDesc {
             permission,
             version: 1,
             examples: Vec::new(),
+            output: None,
         }
     }
 
@@ -444,6 +459,12 @@ impl ToolDesc {
         self
     }
 
+    /// Declares the JSON Schema of the result's value (MCP-38).
+    pub fn output(mut self, schema: Value) -> Self {
+        self.output = Some(schema);
+        self
+    }
+
     /// The part of the name before the first `_`.
     pub fn namespace(&self) -> &'static str {
         self.name.split('_').next().unwrap_or(self.name)
@@ -455,6 +476,9 @@ impl ToolDesc {
 pub struct ToolOutput {
     pub value: Value,
     pub images: Vec<Image>,
+    /// Bytes the call wrote to disk that count toward the token's capture quota, beside its
+    /// images: a stopped diagnostics capture's files (DIAG-14).
+    pub written_bytes: u64,
 }
 
 impl ToolOutput {
@@ -462,7 +486,14 @@ impl ToolOutput {
         Self {
             value,
             images: Vec::new(),
+            written_bytes: 0,
         }
+    }
+
+    /// Charges `bytes` written to disk to the caller's capture quota (DIAG-14).
+    pub fn with_written_bytes(mut self, bytes: u64) -> Self {
+        self.written_bytes = bytes;
+        self
     }
 
     pub fn with_image(mut self, image: Image) -> Self {

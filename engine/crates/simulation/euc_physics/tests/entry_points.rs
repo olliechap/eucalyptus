@@ -1,8 +1,10 @@
 //! PHYS-24's C8: the other entry points that test shapes against static geometry, measured on
 //! the same rows as the character capsule's contact (`reviews/phys24-plan-review.md`, C8 and the
-//! addendum's §8). PHYS-24 does not change either path: projectile sweeps cast a ball through
-//! parry's shape cast, and overlaps use parry's intersection test (GJK only). These rows say how
-//! exact they are, so a later change to either is measured against them.
+//! addendum's §8). PHYS-24 does not change either path. Since PHYS-27 a projectile's ball is
+//! swept exactly in `f64` (`ball_cast.rs`), with parry's shape cast under the `phys27` switch;
+//! overlaps use parry's intersection test (GJK only, a height field triangle by triangle since
+//! PHYS-28). These rows say how exact they are, so a later change to either is measured against
+//! them.
 
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_physics::*;
@@ -264,14 +266,34 @@ const OVERLAP_GAPS: [f64; 8] = [-1e-2, -1e-3, -1e-4, -1e-5, 1e-5, 1e-4, 1e-3, 1e
 
 #[test]
 fn canary_a_ball_cast_stops_short_of_a_large_wall() {
-    // PHYS-27: parry's ball cast stops short of a 200 m cuboid wall, more so the larger the wall
-    // (`ci-logs/phys24-entry-points.md`). It pins parry's wrong value on purpose: a parry bump
-    // that moves it fails here and gets looked at.
+    // parry's ball cast stops short of a 200 m cuboid wall, more so the larger the wall
+    // (`ci-logs/phys24-entry-points.md`); since PHYS-27 projectiles no longer take it, and its
+    // `phys27` switch puts it back. It pins parry's wrong value on purpose: a parry bump that
+    // moves it fails here and gets looked at.
+    let was = euc_physics::faults::set_exact_ball_off(true);
     let mut row = Row::default();
     for yaw in YAWS {
         sweep(&faces(yaw).swap_remove(0), 0.02, 0.1, 90.0, &mut row);
     }
+    euc_physics::faults::set_exact_ball_off(was);
     assert!(row.missed == 0 && row.short > 5e-3, "{row:?}");
+}
+
+#[test]
+fn a_ball_sweep_is_exact_on_a_large_surface() {
+    // PHYS-27: every projectile row of PHYS-24's C8 (a 200 m cuboid and trimesh wall, a hull at
+    // its 10 m cap and an 800 m height-field floor; balls of 2, 5 and 20 cm; three yaws; five
+    // angles from 1° to 90°) touches the face within 0.1 mm along the normal with the face's
+    // normal within 0.1°, from 1 m to 1 cm away and from a muzzle 2 mm to 0.1 mm off it, and
+    // none is missed.
+    for (gaps, angles) in [(&FAR_GAPS[..], &ANGLES[..]), (&NEAR_GAPS[..], &ANGLES[..])] {
+        for (label, row) in sweep_rows(gaps, angles) {
+            assert!(
+                row.missed == 0 && row.short <= 1e-4 && row.through <= 1e-4 && row.deg <= 0.1,
+                "{label}, gaps {gaps:?}: {row:?}"
+            );
+        }
+    }
 }
 
 #[test]

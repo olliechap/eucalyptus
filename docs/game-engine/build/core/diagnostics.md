@@ -614,7 +614,7 @@ which this rule redacts in a capture; no other message text formats an address.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | DIAG-11 | todo |
+| P4 | S | DIAG-11 | review |
 
 **Goal.** Filed by the #930 post-merge security read (`reviews/p4-pr930-postmerge-sec.md`, L1
 and L2). `diag_capture_start` and `diag_capture_stop` sit under `Permission::Capture`, which
@@ -633,6 +633,19 @@ prunes to the project's `diag.capture_keep`, not 20; a capture's bytes count tow
 a capture past it is refused; a hostile label (`../x`) stays inside the capture root.
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (Agent surface).
+
+**Built.** One commit in the group A PR. A new `Permission::DiagWrite` (`diag.write`, the last
+token bit, so earlier tokens keep theirs), counted by `changes_project`, so `Grants::read_only()`
+drops it and MCP's `readOnlyHint` is false; start and stop take it. `ToolOutput::written_bytes`
+(new) carries what a call wrote to disk, and the token ledger adds it to the capture bytes; the
+capture quota check covers `DiagWrite` as well as `Capture`, so a start past the quota is refused.
+A stop reports its files' bytes. `euc_engine_mcp` registers the surface with
+`capture_settings(root, catalogue)`: the project's saved `config/` values through
+`CaptureSettings::from_lookup`. Tests: `captures_write_keep_the_project_s_count_and_stay_in_their_root`
+(read-only refuses both, keep 2 prunes to 2, the stop charges its bytes, `../x`, `../../escape` and
+`a/../../b` stay inside the root), `a_capture_s_bytes_count_toward_the_capture_quota`
+(`euc_agent_surface` `tests/token.rs`), `the_capture_tools_take_the_project_s_capture_settings`
+(`euc_engine_mcp`). Docs: the permission tables in `docs/agents.md` and the engine MCP spec.
 
 ### DIAG-15 The capture log redacts URL credentials
 

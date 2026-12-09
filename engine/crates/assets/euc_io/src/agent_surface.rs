@@ -294,6 +294,7 @@ impl AgentSurface for IoSurface {
                 "The IO service's counters: requests submitted, completed, failed and cancelled, the queue and reads in flight, bytes read, unclaimed and stored awaiting decode, decodes (and those on IO threads) with their time, device reads and coalesced requests, the prefetch share against io.prefetch_bandwidth_pct, promotions and deadline misses by priority.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"bytes_read": {"type": "integer"}, "cancelled": {"type": "integer"}, "coalesce_gap_bytes": {"type": "integer"}, "coalesced": {"type": "integer"}, "completed": {"type": "integer"}, "deadline_misses": {"type": "object", "properties": {"background": {"type": "integer"}, "critical": {"type": "integer"}, "near": {"type": "integer"}, "prefetch": {"type": "integer"}, "visible": {"type": "integer"}}}, "decode_ns": {"type": "integer"}, "decodes": {"type": "integer"}, "device_reads": {"type": "integer"}, "failed": {"type": "integer"}, "in_flight": {"type": "integer"}, "io_thread_decodes": {"type": "integer"}, "max_in_flight_bytes": {"type": "integer"}, "prefetch_bandwidth_pct": {"type": "integer"}, "prefetch_share_pct": {"type": "integer"}, "promotions": {"type": "integer"}, "queued": {"type": "integer"}, "stored_bytes": {"type": "integer"}, "submitted": {"type": "integer"}, "threads": {"type": "integer"}, "unclaimed_bytes": {"type": "integer"}}, "required": ["bytes_read", "cancelled", "coalesce_gap_bytes", "coalesced", "completed", "deadline_misses", "decode_ns", "decodes", "device_reads", "failed", "in_flight", "io_thread_decodes", "max_in_flight_bytes", "prefetch_bandwidth_pct", "prefetch_share_pct", "promotions", "queued", "stored_bytes", "submitted", "threads", "unclaimed_bytes"]}))
             .input(session_only()),
             ToolDesc::new(
                 "io_residency",
@@ -301,6 +302,7 @@ impl AgentSurface for IoSurface {
                 "Each streaming category's budget and use, and the largest resident assets with their finest level, bytes, eviction score (lower goes first) and whether they are pinned. `category` keeps one category; `top` caps the assets (default 50).",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"budget": {"type": "integer"}, "categories": {"type": "array", "items": {"type": "object", "properties": {"budget": {"type": "integer"}, "category": {"type": "string"}, "items": {"type": "integer"}, "over_budget": {"type": "boolean"}, "pinned_bytes": {"type": "integer"}, "used": {"type": "integer"}}}}, "evicted_bytes": {"type": "integer"}, "evictions": {"type": "integer"}, "residents": {"type": "array"}, "used": {"type": "integer"}}, "required": ["budget", "categories", "evicted_bytes", "evictions", "residents", "used"]}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -316,6 +318,7 @@ impl AgentSurface for IoSurface {
                 "The most recent requests that finished after their deadline, newest first: what was read, its priority, category and tag, and how late it was.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"misses": {"type": "array"}}, "required": ["misses"]}))
             .input(session_only()),
             ToolDesc::new(
                 "io_mounts",
@@ -323,6 +326,7 @@ impl AgentSurface for IoSurface {
                 "The IO service's mounts, highest priority first: id, name, priority and kind (package, loose, memory, mod or custom).",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"mounts": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "kind": {"type": "string"}, "name": {"type": "string"}, "priority": {"type": "integer"}}}}}, "required": ["mounts"]}))
             .input(session_only()),
             ToolDesc::new(
                 "io_overlay",
@@ -330,6 +334,7 @@ impl AgentSurface for IoSurface {
                 "The diagnostics overlay's streaming page as data and as text lines: residency per category with fill, the queue, the prefetch share and the newest deadline misses.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"categories": {"type": "array", "items": {"type": "object", "properties": {"budget_mb": {"type": "number"}, "category": {"type": "string"}, "fill_pct": {"type": "integer"}, "items": {"type": "integer"}, "over_budget": {"type": "boolean"}, "used_mb": {"type": "number"}}}}, "in_flight": {"type": "integer"}, "lines": {"type": "array", "items": {"type": "string"}}, "prefetch_share_pct": {"type": "integer"}, "queued": {"type": "integer"}, "recent_misses": {"type": "array"}}, "required": ["categories", "in_flight", "lines", "prefetch_share_pct", "queued", "recent_misses"]}))
             .input(session_only()),
         ]
     }

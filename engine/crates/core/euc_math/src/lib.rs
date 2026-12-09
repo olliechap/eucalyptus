@@ -416,6 +416,25 @@ impl Quat {
     /// operation order is that of the copies this replaced in physics and netcode, whose
     /// results are simulation and replicated state, so changing it changes their bits.
     pub fn slerp(self, rhs: Quat, t: f32) -> Quat {
+        self.slerp_by(rhs, t, det::atan2, det::sin)
+    }
+
+    /// [`Quat::slerp`] in strict mode whatever [`det::set_strict`] says: the same operations on
+    /// [`det::soft::atan2`] and [`det::soft::sin`], so the same bits on every platform. For a
+    /// tool whose output is keyed by content and shared between hosts, such as the asset
+    /// pipeline's animation resampling (APIPE-48), which must not switch the process-wide mode.
+    pub fn slerp_strict(self, rhs: Quat, t: f32) -> Quat {
+        self.slerp_by(rhs, t, det::soft::atan2, det::soft::sin)
+    }
+
+    #[inline(always)]
+    fn slerp_by(
+        self,
+        rhs: Quat,
+        t: f32,
+        atan2: impl Fn(f32, f32) -> f32,
+        sin_of: impl Fn(f32) -> f32,
+    ) -> Quat {
         let mut dot = self.dot(rhs);
         let mut rhs = rhs;
         if dot < 0.0 {
@@ -431,8 +450,8 @@ impl Quat {
             (1.0 - t, t)
         } else {
             let sin = (1.0 - dot * dot).max(0.0).sqrt();
-            let theta = det::atan2(sin, dot);
-            (det::sin((1.0 - t) * theta) / sin, det::sin(t * theta) / sin)
+            let theta = atan2(sin, dot);
+            (sin_of((1.0 - t) * theta) / sin, sin_of(t * theta) / sin)
         };
         let q = Quat {
             x: self.x * wa + rhs.x * wb,

@@ -3563,7 +3563,7 @@ Still open: none. (Delegated, Decision Maker, 2026-12-08: the step approved by q
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MATH-11 | todo |
+| P4 | S | MATH-11 | review |
 
 **Goal.** Filed by the MATH-11 done ruling (`reviews/done-sweep/batch42-ruling-a.md` R1, F1),
 from MATH-11's Still open. `ir.rs` `slerp` resamples animation clips with the platform's `acos`
@@ -3589,11 +3589,27 @@ a texture.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cache keys), MATH-11.
 
+**Built (review).** Option (a). `ir::slerp` is `euc_math`'s `Quat::slerp_strict` (new, MATH-11's
+`Quat::slerp` on `det::soft::atan2` and `det::soft::sin` whatever the process-wide mode, so a cook
+never switches strict mode for the game or editor it runs in; the two share one body, and
+`quat_tests::slerp_strict_is_slerp_in_strict_mode` checks them bit for bit). The quantiser's
+starting width was `ceil(log2(x))` on the platform's `log2`; it now counts exact powers of two,
+so every host starts its search at the same width (the same width wherever `log2` was right).
+`ANIM_PROCESSOR_VERSION` is 2. Its slot in every source's `versions` input is frozen at 1, as the
+sprite sheet importer's is, and scenes, the only sources with clips, key on their own
+`anim-processor` input. So this bump moved the scene key of
+`png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default` (re-pinned) and not the
+PNG's or the sound's. Tests: `anim::tests::resampled_rotations_cook_to_pinned_bytes` (a clip of
+literal keys, at least one 30 fps frame where the old `acos` slerp rounds apart, pins the cooked
+`MANI` hash) and `cook_tests::the_anim_version_keys_scenes_only` (another anim version moves a
+scene's key and not a texture's or a sound's). `euc_asset_pipeline` now depends on `euc_math`
+(L0 under L1, no peer edge).
+
 ### APIPE-49 Packages carry baked voxel files
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VOX-06 | todo |
+| P4 | S | VOX-06 | review |
 
 **Goal.** Filed by the VOX-06 done ruling (`reviews/done-sweep/batch48-ruling-a.md` A9). A cook
 records a `.voxbaked` file (`euc.voxel.baked`, `MVXB`) in the asset database, but the pipeline has
@@ -3605,6 +3621,26 @@ loads them; `cargo run -p xtask -- ci`.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md),
 [voxel.md](../../modules/rendering/voxel.md).
+
+**Built (review).** A format row: `AssetFormat::VoxelBaked` (`.voxbaked`, kind data, not
+imported) and an `importer_for` row `(euc.voxel.baked, "voxbaked", VOXEL_BAKED_IMPORTER_VERSION
+= 1)`. The type id moved into `euc_asset_db::types::VOXEL_BAKED` (same string), and
+`euc_voxel_bake::BAKED_TYPE` is that constant. The cook packs the source's bytes unchanged under
+its own type, as it packs a plain file, so no other source's key or bytes change. `Content::read`
+gives a `.voxbaked` from the folder or the package, and `euc_voxel::BakedVoxels::load(content,
+path)` reads and decodes it, with a new `VoxelError::Content` for a path the content cannot give
+(`euc_voxel` now depends on `euc_asset_pipeline` directly, with no features; it already linked it
+through `euc_materials`). A record the generator makes from now on names the `voxbaked` importer,
+since a generator's record takes the importer of the row that reads its path; records made
+before keep `voxel.bake`, and both key and cook the same. A `.voxbaked` checked in by hand,
+without a bake file, is packed the same way. Test: `euc_voxel_bake` `tests/cook.rs`
+`a_package_carries_the_baked_file` (a playtest cook to a package; the package's bytes equal the
+baked file's, and `BakedVoxels::load` from the package equals the load from the folder and the
+decode of the file; a missing path is `VoxelError::Content` naming it).
+
+Still open:
+- A dedicated server reads the base field with `euc_voxel_data` from bytes it is handed; loading
+  those from a server's package is the server's packaging work, not done here.
 
 ## Module rules for implementers
 

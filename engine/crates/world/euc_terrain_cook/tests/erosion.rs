@@ -473,3 +473,82 @@ fn the_log_is_version_1_without_erosion_and_2_with_it() {
         TerrainCookError::EditLogDecode("unknown erosion kind")
     );
 }
+
+/// A BLAKE3 of every changed tile's height bits, the tiles in cell order and each tile's
+/// samples in its own order.
+fn changed_hash(doc: &TerrainDocument, changed: &[CellId]) -> String {
+    let mut cells = changed.to_vec();
+    cells.sort();
+    let mut hasher = blake3::Hasher::new();
+    for cell in cells {
+        for h in &doc.sources().tile(cell).unwrap().heights {
+            hasher.update(&h.to_bits().to_le_bytes());
+        }
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+/// TERR-36: an erosion gives the same bits on every machine (TERR-25's Goal), so the bits of
+/// one thermal region, one hydraulic region and one eroding stroke on this file's fixed worlds
+/// are pinned here. A run on another machine (VER-23: ARM, Windows) that disagrees has found a
+/// platform difference in the erosion, not a reason to re-pin.
+#[test]
+fn erosion_bits_are_pinned() {
+    let probe = world(1, None, |_, _| 0.0);
+    let (cx, cz) = corner(&probe);
+
+    // One thermal region across a tile edge.
+    let mut thermal = world(3, None, cone(cx, cz));
+    let receipt = thermal
+        .apply(region(
+            [cx - 60.0, cz - 60.0],
+            [cx + 60.0, cz + 60.0],
+            THERMAL,
+            1.0,
+        ))
+        .unwrap();
+    assert_eq!(receipt.changed_cells.len(), 4);
+    let thermal = changed_hash(&thermal, &receipt.changed_cells);
+
+    // One hydraulic region over the cone.
+    let mut hydraulic = world(2, None, cone(cx, cz));
+    let receipt = hydraulic
+        .apply(region(
+            [cx - 50.0, cz - 50.0],
+            [cx + 50.0, cz + 50.0],
+            HYDRAULIC,
+            1.0,
+        ))
+        .unwrap();
+    assert!(!receipt.changed_cells.is_empty());
+    let hydraulic = changed_hash(&hydraulic, &receipt.changed_cells);
+
+    // One eroding stroke across a hero tile's edge.
+    let mut stroke = world(2, Some((1, 1)), cone(cx, cz));
+    let receipt = stroke
+        .apply(erode_stroke(
+            &[(cx - 6.0, cz + 3.0), (cx + 6.0, cz + 5.0)],
+            16.0,
+            1.0,
+        ))
+        .unwrap();
+    assert!(receipt
+        .changed_cells
+        .contains(&CellId::new(0, 1, 1, 0).unwrap()));
+    assert!(receipt
+        .changed_cells
+        .contains(&CellId::new(0, 0, 1, 0).unwrap()));
+    let stroke = changed_hash(&stroke, &receipt.changed_cells);
+
+    assert_eq!(
+        (thermal.as_str(), hydraulic.as_str(), stroke.as_str()),
+        (
+            "a3111832d5d3b328d6d54de03d1a28e8391b2e4dedebce003c75e9ac67f42244",
+            "b6573b54eeb918288aa652aebc7380f4ef7a521f775dac17b5262c95f5e9032f",
+            "60202e9732a187fac16c14732b94d1237a0a24e51372deebeb8762511719b12e",
+        ),
+        "the erosion's output bits moved. Re-pin only with a person's approval: an erosion must \
+         give the same bits on every machine, so a replayed or collaborator's log builds the \
+         same world (TERR-25, TERR-36)"
+    );
+}

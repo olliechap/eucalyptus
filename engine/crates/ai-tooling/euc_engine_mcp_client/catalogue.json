@@ -61,6 +61,21 @@
             "type": "object"
           },
           "name": "ai_emit_stimulus",
+          "output": {
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Sends a gunshot, footstep, explosion or shout that brains within `radius_m` (30 by default) hear next tick.",
           "title": "Emit a stimulus",
@@ -128,6 +143,25 @@
             "type": "object"
           },
           "name": "ai_list_brains",
+          "output": {
+            "properties": {
+              "brains": {
+                "type": "array"
+              },
+              "session": {
+                "type": "string"
+              },
+              "total": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "brains",
+              "session",
+              "total"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Every brain in the session in entity order: its asset, AI LOD, state path, highest awareness of any target, squad and whether it is traced.",
           "title": "List brains",
@@ -220,10 +254,10 @@
           "examples": [
             {
               "args": {
-                "asset": "content/ai/guard.btree.ron",
+                "asset": "example_guard",
                 "session": "s1"
               },
-              "title": "A brain from a behaviour asset"
+              "title": "A built-in guard brain"
             }
           ],
           "input": {
@@ -268,6 +302,25 @@
             "type": "object"
           },
           "name": "ai_spawn_brain",
+          "output": {
+            "properties": {
+              "asset": {
+                "type": "string"
+              },
+              "entity": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "asset",
+              "entity",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Spawns an entity with a brain, perception and a transform. `asset` is a built-in brain (`example_guard`, `example_soldier`) or `.brain.ron` text. The first call adds behaviour to the session; brains see only with physics in the session.",
           "title": "Spawn a brain",
@@ -309,6 +362,21 @@
             "type": "object"
           },
           "name": "ai_spawn_target",
+          "output": {
+            "properties": {
+              "entity": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entity",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Spawns an entity brains can perceive, of `faction` (1 by default).",
           "title": "Spawn a target",
@@ -371,6 +439,54 @@
             "type": "object"
           },
           "name": "ai_stats",
+          "output": {
+            "properties": {
+              "brains": {
+                "type": "integer"
+              },
+              "brains_by_lod": {
+                "type": "object"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "in_combat": {
+                "type": "integer"
+              },
+              "perception": {
+                "properties": {
+                  "candidates": {
+                    "type": "integer"
+                  },
+                  "checked": {
+                    "type": "integer"
+                  },
+                  "deferred": {
+                    "type": "integer"
+                  },
+                  "heard": {
+                    "type": "integer"
+                  },
+                  "rays": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "brains",
+              "brains_by_lod",
+              "enabled",
+              "in_combat",
+              "perception",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Brains by AI LOD, how many are in combat, and last tick's perception counts (candidates, sight checks, rays, deferred, heard).",
           "title": "AI stats",
@@ -437,6 +553,32 @@
             "type": "object"
           },
           "name": "ai_validate_asset",
+          "output": {
+            "properties": {
+              "issues": {
+                "items": {
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "severity": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "issues",
+              "ok"
+            ],
+            "type": "object"
+          },
           "permission": "asset.read",
           "summary": "Parses and cooks `.brain.ron` text against the built-in tasks. Returns its trees, keys and states, or the errors.",
           "title": "Validate a brain asset",
@@ -573,6 +715,21 @@
             "type": "object"
           },
           "name": "anim_list",
+          "output": {
+            "properties": {
+              "entities": {
+                "type": "array"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entities",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The entities with an animation graph in entity order, with the graph's name and each state machine's current state.",
           "title": "List animated entities",
@@ -651,6 +808,74 @@
             "type": "object"
           },
           "name": "anim_spawn_demo",
+          "output": {
+            "properties": {
+              "entity": {
+                "type": "string"
+              },
+              "installed_systems": {
+                "type": "boolean"
+              },
+              "session": {
+                "type": "string"
+              },
+              "state": {
+                "properties": {
+                  "graph": {
+                    "type": "string"
+                  },
+                  "machines": {
+                    "items": {
+                      "properties": {
+                        "crossfade": {
+                          "type": "number"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "time_in_state": {
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "montages": {
+                    "type": "array"
+                  },
+                  "params": {
+                    "items": {
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "read": {
+                          "type": "object"
+                        },
+                        "value": {
+                          "type": "object"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "entity",
+              "installed_systems",
+              "session",
+              "state"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Installs the animation systems in a session if it has none, and spawns the neutral fixture biped playing the walker graph (a `speed` float and a `still` toggle) with foot IK, at a position (default the origin). Returns the entity. Step the session to evaluate it.",
           "title": "Spawn a demo character",
@@ -675,6 +900,35 @@
             "type": "object"
           },
           "name": "asset_cache_stats",
+          "output": {
+            "properties": {
+              "bytes": {
+                "type": "integer"
+              },
+              "entries": {
+                "type": "integer"
+              },
+              "exists": {
+                "type": "boolean"
+              },
+              "max_bytes": {
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              },
+              "shared": {}
+            },
+            "required": [
+              "bytes",
+              "entries",
+              "exists",
+              "max_bytes",
+              "path",
+              "shared"
+            ],
+            "type": "object"
+          },
           "permission": "asset.read",
           "summary": "Returns the project's derived-data cache: its entry count and size against cook.ddc_local_max_gb. Does not create the cache.",
           "title": "Read the cook cache",
@@ -945,6 +1199,21 @@
             "type": "object"
           },
           "name": "asset_list",
+          "output": {
+            "properties": {
+              "assets": {
+                "type": "array"
+              },
+              "total": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "assets",
+              "total"
+            ],
+            "type": "object"
+          },
           "permission": "asset.read",
           "summary": "Lists asset files (PNG, WAV, glTF, RON) under a folder, with kind and size. Skips hidden folders and build output.",
           "title": "List assets",
@@ -1241,6 +1510,45 @@
             "type": "object"
           },
           "name": "audio_capture",
+          "output": {
+            "properties": {
+              "bytes": {
+                "type": "integer"
+              },
+              "channels": {
+                "type": "integer"
+              },
+              "frames": {
+                "type": "integer"
+              },
+              "ms": {
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              },
+              "peak": {
+                "type": "number"
+              },
+              "rms": {
+                "type": "number"
+              },
+              "sample_rate": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "bytes",
+              "channels",
+              "frames",
+              "ms",
+              "path",
+              "peak",
+              "rms",
+              "sample_rate"
+            ],
+            "type": "object"
+          },
           "permission": "capture",
           "summary": "Renders the next milliseconds of the mix on the calling thread, off the real-time path, and writes it as 16-bit WAV under .eucalyptus/captures/audio/. Returns the file, the peak and the RMS level.",
           "title": "Record the mix",
@@ -1300,6 +1608,49 @@
             "type": "object"
           },
           "name": "audio_list",
+          "output": {
+            "properties": {
+              "banks": {
+                "type": "array"
+              },
+              "buses": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "parent": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    },
+                    "volume_db": {
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "events": {
+                "type": "array"
+              },
+              "voices": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "banks",
+              "buses",
+              "events",
+              "voices"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Lists the loaded banks and events, the bus tree with volumes, and every voice playing or virtual, with its event, media, bus and priority.",
           "title": "List buses and voices",
@@ -1354,6 +1705,61 @@
             "type": "object"
           },
           "name": "audio_mix",
+          "output": {
+            "properties": {
+              "frames": {
+                "type": "integer"
+              },
+              "ms": {
+                "type": "integer"
+              },
+              "peak": {
+                "type": "number"
+              },
+              "stats": {
+                "properties": {
+                  "frames_rendered": {
+                    "type": "integer"
+                  },
+                  "instances": {
+                    "type": "integer"
+                  },
+                  "max_real_voices": {
+                    "type": "integer"
+                  },
+                  "max_virtual_voices": {
+                    "type": "integer"
+                  },
+                  "media_bytes": {
+                    "type": "integer"
+                  },
+                  "posts_refused": {
+                    "type": "integer"
+                  },
+                  "real_voices": {
+                    "type": "integer"
+                  },
+                  "virtual_voices": {
+                    "type": "integer"
+                  },
+                  "voices_dropped": {
+                    "type": "integer"
+                  },
+                  "voices_stolen": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "frames",
+              "ms",
+              "peak",
+              "stats"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Renders some milliseconds of the mix and drops it, so voices advance and end. Returns the peak and the stats after.",
           "title": "Advance the mix",
@@ -1441,6 +1847,31 @@
             "type": "object"
           },
           "name": "audio_set_param",
+          "output": {
+            "properties": {
+              "instance": {},
+              "interp_ms": {
+                "type": "integer"
+              },
+              "param": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string"
+              },
+              "value": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "instance",
+              "interp_ms",
+              "param",
+              "scope",
+              "value"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Sets a parameter on one playing instance, or globally (read by every event and bus bound to it) when instance is left out, reaching value over interp_ms.",
           "title": "Set a parameter",
@@ -1459,6 +1890,53 @@
             "type": "object"
           },
           "name": "audio_stats",
+          "output": {
+            "properties": {
+              "frames_rendered": {
+                "type": "integer"
+              },
+              "instances": {
+                "type": "integer"
+              },
+              "max_real_voices": {
+                "type": "integer"
+              },
+              "max_virtual_voices": {
+                "type": "integer"
+              },
+              "media_bytes": {
+                "type": "integer"
+              },
+              "posts_refused": {
+                "type": "integer"
+              },
+              "real_voices": {
+                "type": "integer"
+              },
+              "virtual_voices": {
+                "type": "integer"
+              },
+              "voices_dropped": {
+                "type": "integer"
+              },
+              "voices_stolen": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "frames_rendered",
+              "instances",
+              "max_real_voices",
+              "max_virtual_voices",
+              "media_bytes",
+              "posts_refused",
+              "real_voices",
+              "virtual_voices",
+              "voices_dropped",
+              "voices_stolen"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Real and virtual voices against their limits, instances, frames rendered, media memory, and refused, stolen and dropped voices.",
           "title": "Read voice stats",
@@ -1524,6 +2002,70 @@
             "type": "object"
           },
           "name": "char_capture",
+          "output": {
+            "properties": {
+              "arms": {
+                "items": {
+                  "properties": {
+                    "method": {
+                      "type": "string"
+                    },
+                    "middle_ring_ratio": {
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "characters": {
+                "type": "integer"
+              },
+              "drawn": {
+                "items": {
+                  "properties": {
+                    "characters": {
+                      "type": "integer"
+                    },
+                    "view": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "methods": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "skinned_vertices": {
+                "type": "integer"
+              },
+              "twist_deg": {
+                "type": "number"
+              },
+              "width": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "arms",
+              "characters",
+              "drawn",
+              "height",
+              "methods",
+              "skinned_vertices",
+              "twist_deg",
+              "width"
+            ],
+            "type": "object"
+          },
           "permission": "capture",
           "summary": "Renders the built-in arm twisted about its length on this machine's adapter: linear blending on the left, dual quaternions on the right. Returns each arm's middle cross-section against its rest size (1 keeps it, 0 collapses), the characters each view drew, the skinned vertices and the image.",
           "title": "Capture the twist comparison",
@@ -1557,6 +2099,21 @@
             "type": "object"
           },
           "name": "char_list",
+          "output": {
+            "properties": {
+              "characters": {
+                "type": "array"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "characters",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The session's entities with a SkinnedCharacter: mesh id, position, scale, fade, whether it casts shadows, its pose's joint count and its LOD (always full until the LOD chain lands).",
           "title": "List characters",
@@ -1592,8 +2149,19 @@
             "type": "object"
           },
           "name": "diag_capture_start",
-          "permission": "capture",
-          "summary": "Starts a diagnostics capture of this process labelled label (cut to a-z, 0-9, - and _) and returns its capture_id. One capture runs at a time; stop it with diag_capture_stop.",
+          "output": {
+            "properties": {
+              "capture_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "capture_id"
+            ],
+            "type": "object"
+          },
+          "permission": "diag.write",
+          "summary": "Starts a diagnostics capture of this process labelled label (cut to a-z, 0-9, - and _) and returns its capture_id. One capture runs at a time; stop it with diag_capture_stop. Refused once the token's capture quota (mcp.quota_capture_mb) is spent.",
           "title": "Start a capture",
           "version": 1
         },
@@ -1621,8 +2189,8 @@
             "type": "object"
           },
           "name": "diag_capture_stop",
-          "permission": "capture",
-          "summary": "Stops the capture capture_id and writes its folder: trace.json, metrics.csv, log.txt, breaches.json and the capture.json manifest. Returns the folder and each file's path and bytes. The oldest captures past diag.capture_keep are removed.",
+          "permission": "diag.write",
+          "summary": "Stops the capture capture_id and writes its folder: trace.json, metrics.csv, log.txt, breaches.json and the capture.json manifest. Returns the folder and each file's path and bytes, which count toward the token's capture quota. The oldest captures past the project's diag.capture_keep are removed.",
           "title": "Stop a capture",
           "version": 1
         },
@@ -1639,6 +2207,19 @@
             "type": "object"
           },
           "name": "diag_captures",
+          "output": {
+            "properties": {
+              "captures": {
+                "type": "array"
+              },
+              "running": {}
+            },
+            "required": [
+              "captures",
+              "running"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The captures kept in this process's capture folder, newest first, each with its label, times, frames and files; and the running capture's id, if one is running.",
           "title": "List captures",
@@ -1725,6 +2306,29 @@
             "type": "object"
           },
           "name": "ecs_query",
+          "output": {
+            "properties": {
+              "entities": {
+                "type": "array"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              },
+              "total": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "entities",
+              "session",
+              "tick",
+              "total"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Lists live entities with their component values, optionally only those that have every listed component.",
           "title": "Query entities",
@@ -1753,6 +2357,57 @@
             "type": "object"
           },
           "name": "ecs_schedule",
+          "output": {
+            "properties": {
+              "conflicts": {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "systems": {
+                "items": {
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "reads": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "writes": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "waves": {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "conflicts",
+              "systems",
+              "waves"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Returns the session's tick systems with what each reads and writes, the conflict-free waves they run in, and the pairs that conflict.",
           "title": "Show the schedule",
@@ -1932,6 +2587,21 @@
             "type": "object"
           },
           "name": "ecs_spawn",
+          "output": {
+            "properties": {
+              "components": {
+                "type": "object"
+              },
+              "entity": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "components",
+              "entity"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Spawns an entity in a session, with optional components given by name. Returns its id.",
           "title": "Spawn an entity",
@@ -2011,6 +2681,63 @@
             "type": "object"
           },
           "name": "engine_status",
+          "output": {
+            "properties": {
+              "engine": {
+                "type": "string"
+              },
+              "games": {
+                "type": "array"
+              },
+              "modules": {
+                "properties": {
+                  "not_started": {
+                    "type": "integer"
+                  },
+                  "started": {
+                    "type": "integer"
+                  },
+                  "total": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "next": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              },
+              "tasks": {
+                "properties": {
+                  "in_progress": {
+                    "type": "integer"
+                  },
+                  "review": {
+                    "type": "integer"
+                  },
+                  "todo": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "engine",
+              "games",
+              "modules",
+              "next",
+              "project",
+              "tasks",
+              "version"
+            ],
+            "type": "object"
+          },
           "permission": "catalogue.read",
           "summary": "Summarises the engine and this project: version, how many modules are started, the games, and the open tasks. Call it first.",
           "title": "Engine status",
@@ -2407,6 +3134,93 @@
             "type": "object"
           },
           "name": "env_setup",
+          "output": {
+            "properties": {
+              "day_of_year": {
+                "type": "integer"
+              },
+              "game_seconds": {
+                "type": "number"
+              },
+              "hour": {
+                "type": "number"
+              },
+              "moon": {
+                "properties": {
+                  "azimuth_deg": {
+                    "type": "number"
+                  },
+                  "elevation_deg": {
+                    "type": "number"
+                  },
+                  "illumination": {
+                    "type": "number"
+                  },
+                  "phase": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "paused": {
+                "type": "boolean"
+              },
+              "regions": {
+                "properties": {
+                  "cell_m": {
+                    "type": "integer"
+                  },
+                  "height": {
+                    "type": "integer"
+                  },
+                  "seed": {
+                    "type": "integer"
+                  },
+                  "width": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "season": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              },
+              "sun": {
+                "properties": {
+                  "azimuth_deg": {
+                    "type": "number"
+                  },
+                  "elevation_deg": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "time_scale": {
+                "type": "number"
+              },
+              "year": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "day_of_year",
+              "game_seconds",
+              "hour",
+              "moon",
+              "paused",
+              "regions",
+              "season",
+              "session",
+              "sun",
+              "time_scale",
+              "year"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Puts time and weather in a session's world: the clock, the sun and moon, a grid of weather regions centred on the origin under the engine's temperate climate, a wind field that follows it and surface wetness, and a system that moves them on every tick the session steps. Call it once per session before the other env_* tools. Returns the starting time.",
           "title": "Give a session weather",
@@ -2728,8 +3542,10 @@
         {
           "examples": [
             {
-              "args": {},
-              "title": "No arguments"
+              "args": {
+                "scenario": "(version: 1, name: \"vault\", lane: Vault, steps: [(ticks: 200, forward: 1.0, until_x: Some(8.9)), (ticks: 1, forward: 1.0, jump: true), (ticks: 60, forward: 1.0)], expect: [ReachesMode(Mantling), EndsPastX(10.65), EndsGrounded])"
+              },
+              "title": "Vault the low wall, as RON text"
             }
           ],
           "input": {
@@ -2759,6 +3575,85 @@
             "type": "object"
           },
           "name": "gameplay_run_scenario",
+          "output": {
+            "properties": {
+              "assertions": {
+                "items": {
+                  "properties": {
+                    "actual": {
+                      "type": "string"
+                    },
+                    "expect": {
+                      "type": "string"
+                    },
+                    "passed": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "end": {
+                "properties": {
+                  "mode": {
+                    "type": "string"
+                  },
+                  "position": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "max_y": {
+                "type": "number"
+              },
+              "modes": {
+                "items": {
+                  "properties": {
+                    "first_tick": {
+                      "type": "integer"
+                    },
+                    "mode": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "passed": {
+                "type": "boolean"
+              },
+              "seed": {
+                "type": "integer"
+              },
+              "ticks": {
+                "type": "integer"
+              },
+              "trace_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "assertions",
+              "end",
+              "max_y",
+              "modes",
+              "name",
+              "passed",
+              "seed",
+              "ticks",
+              "trace_hash"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Runs a movement scenario in a world of its own: a pawn on a lane of the standard traversal course holds the scenario's intents on the fixed tick, then each expectation is checked. Returns pass or fail per expectation with what happened, the modes the pawn went through, where it ended and a hash of the trace, which is the same on every run; with strict maths (`math.strict`) it is the same on every platform.",
           "title": "Run a scenario",
@@ -2789,6 +3684,25 @@
             "type": "object"
           },
           "name": "gameplay_validate_assets",
+          "output": {
+            "properties": {
+              "checked": {
+                "type": "integer"
+              },
+              "findings": {
+                "type": "array"
+              },
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "checked",
+              "findings",
+              "ok"
+            ],
+            "type": "object"
+          },
           "permission": "asset.read",
           "summary": "Parses and checks every movement params file (.move.ron) and scenario file (.scenario.ron) under content/, and returns a finding for each that is broken: an out-of-range number, an unknown movement mode, a scenario that checks nothing.",
           "title": "Validate gameplay assets",
@@ -3004,6 +3918,59 @@
             "type": "object"
           },
           "name": "input_action_state",
+          "output": {
+            "properties": {
+              "actions": {
+                "properties": {
+                  "sandbox.fire": {
+                    "type": "boolean"
+                  },
+                  "sandbox.interact": {
+                    "type": "boolean"
+                  },
+                  "sandbox.jump": {
+                    "type": "boolean"
+                  },
+                  "sandbox.look": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  "sandbox.move": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  "sandbox.pause": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "player": {
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              },
+              "synthesized": {
+                "type": "boolean"
+              },
+              "tick": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "actions",
+              "player",
+              "session",
+              "synthesized",
+              "tick"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "A player's action values at the session's current tick, from the frame injected for it, and whether that frame is synthesized. `actions` limits the names.",
           "title": "Read action values",
@@ -3044,6 +4011,29 @@
             "type": "object"
           },
           "name": "input_aim_assist_trace",
+          "output": {
+            "properties": {
+              "active": {
+                "type": "boolean"
+              },
+              "player": {
+                "type": "integer"
+              },
+              "rows": {
+                "type": "array"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "active",
+              "player",
+              "rows",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "A player's last ticks of aim assist in this headless session, oldest first: the look source, whether they moved (their look, or the move and look axes the game named), the held target's net id, the slowdown on their own look, the rotation that follows the target and the delta (radians). The session runs the aim assist its game's plugin set each tick on every player's injected frame. `active` is false and the rows are empty when the game set none: the engine sets none itself.",
           "title": "Trace aim assist",
@@ -3086,8 +4076,8 @@
             {
               "args": {
                 "actions": {
-                  "jump": true,
-                  "move": [
+                  "sandbox.jump": true,
+                  "sandbox.move": [
                     1.0,
                     0.0
                   ]
@@ -3126,6 +4116,37 @@
             "type": "object"
           },
           "name": "input_inject",
+          "output": {
+            "properties": {
+              "applied_ticks": {
+                "properties": {
+                  "from": {
+                    "type": "integer"
+                  },
+                  "to": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "player": {
+                "type": "integer"
+              },
+              "queued": {
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "applied_ticks",
+              "player",
+              "queued",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Queues frames holding these action values for a player from the session's current tick for `ticks` ticks, in place of devices. Every injected frame carries the SYNTHESIZED flag. Actions not named are at rest; at most three buttons may change in one tick.",
           "title": "Inject input",
@@ -3154,6 +4175,44 @@
             "type": "object"
           },
           "name": "input_list_actions",
+          "output": {
+            "properties": {
+              "actions": {
+                "items": {
+                  "properties": {
+                    "buffer_secs": {
+                      "type": "number"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "net": {
+                      "type": "boolean"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "actions",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The session's input actions: id, name, kind, whether it goes into a network frame, required, and buffer window. A session no game gave a map uses the sandbox actions.",
           "title": "List input actions",
@@ -3187,6 +4246,52 @@
             "type": "object"
           },
           "name": "input_list_contexts",
+          "output": {
+            "properties": {
+              "contexts": {
+                "items": {
+                  "properties": {
+                    "bindings": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "consume": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "priority": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "player": {
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              },
+              "stack": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "contexts",
+              "player",
+              "session",
+              "stack"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "A player's active context stack, highest priority first, with each context's bindings.",
           "title": "List input contexts",
@@ -3220,6 +4325,24 @@
             "type": "object"
           },
           "name": "input_overlay",
+          "output": {
+            "properties": {
+              "lines": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "lines",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The input debug overlay's page for a player as text lines: tick, synthesized flag, context stack and every action's live value.",
           "title": "Input debug overlay",
@@ -3260,6 +4383,21 @@
             "type": "object"
           },
           "name": "input_record_start",
+          "output": {
+            "properties": {
+              "session": {
+                "type": "string"
+              },
+              "start_tick": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "session",
+              "start_tick"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Starts recording the frames of these players (player 0 by default) from the current tick.",
           "title": "Start an input recording",
@@ -3316,6 +4454,43 @@
             "type": "object"
           },
           "name": "input_schema",
+          "output": {
+            "properties": {
+              "axes": {
+                "items": {
+                  "properties": {
+                    "bits": {
+                      "type": "integer"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "buttons": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "hash": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "axes",
+              "buttons",
+              "hash",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The net buttons and axes every input frame follows, and the schema hash netcode and recordings check.",
           "title": "Input frame schema",
@@ -3345,6 +4520,17 @@
             "type": "object"
           },
           "name": "io_misses",
+          "output": {
+            "properties": {
+              "misses": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "misses"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The most recent requests that finished after their deadline, newest first: what was read, its priority, category and tag, and how late it was.",
           "title": "Recent deadline misses",
@@ -3368,6 +4554,34 @@
             "type": "object"
           },
           "name": "io_mounts",
+          "output": {
+            "properties": {
+              "mounts": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "priority": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "mounts"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The IO service's mounts, highest priority first: id, name, priority and kind (package, loose, memory, mod or custom).",
           "title": "Mount stack",
@@ -3391,6 +4605,63 @@
             "type": "object"
           },
           "name": "io_overlay",
+          "output": {
+            "properties": {
+              "categories": {
+                "items": {
+                  "properties": {
+                    "budget_mb": {
+                      "type": "number"
+                    },
+                    "category": {
+                      "type": "string"
+                    },
+                    "fill_pct": {
+                      "type": "integer"
+                    },
+                    "items": {
+                      "type": "integer"
+                    },
+                    "over_budget": {
+                      "type": "boolean"
+                    },
+                    "used_mb": {
+                      "type": "number"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "in_flight": {
+                "type": "integer"
+              },
+              "lines": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "prefetch_share_pct": {
+                "type": "integer"
+              },
+              "queued": {
+                "type": "integer"
+              },
+              "recent_misses": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "categories",
+              "in_flight",
+              "lines",
+              "prefetch_share_pct",
+              "queued",
+              "recent_misses"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The diagnostics overlay's streaming page as data and as text lines: residency per category with fill, the queue, the prefetch share and the newest deadline misses.",
           "title": "Streaming overlay page",
@@ -3430,6 +4701,60 @@
             "type": "object"
           },
           "name": "io_residency",
+          "output": {
+            "properties": {
+              "budget": {
+                "type": "integer"
+              },
+              "categories": {
+                "items": {
+                  "properties": {
+                    "budget": {
+                      "type": "integer"
+                    },
+                    "category": {
+                      "type": "string"
+                    },
+                    "items": {
+                      "type": "integer"
+                    },
+                    "over_budget": {
+                      "type": "boolean"
+                    },
+                    "pinned_bytes": {
+                      "type": "integer"
+                    },
+                    "used": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "evicted_bytes": {
+                "type": "integer"
+              },
+              "evictions": {
+                "type": "integer"
+              },
+              "residents": {
+                "type": "array"
+              },
+              "used": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "budget",
+              "categories",
+              "evicted_bytes",
+              "evictions",
+              "residents",
+              "used"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Each streaming category's budget and use, and the largest resident assets with their finest level, bytes, eviction score (lower goes first) and whether they are pinned. `category` keeps one category; `top` caps the assets (default 50).",
           "title": "Residency by category",
@@ -3453,6 +4778,114 @@
             "type": "object"
           },
           "name": "io_stats",
+          "output": {
+            "properties": {
+              "bytes_read": {
+                "type": "integer"
+              },
+              "cancelled": {
+                "type": "integer"
+              },
+              "coalesce_gap_bytes": {
+                "type": "integer"
+              },
+              "coalesced": {
+                "type": "integer"
+              },
+              "completed": {
+                "type": "integer"
+              },
+              "deadline_misses": {
+                "properties": {
+                  "background": {
+                    "type": "integer"
+                  },
+                  "critical": {
+                    "type": "integer"
+                  },
+                  "near": {
+                    "type": "integer"
+                  },
+                  "prefetch": {
+                    "type": "integer"
+                  },
+                  "visible": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "decode_ns": {
+                "type": "integer"
+              },
+              "decodes": {
+                "type": "integer"
+              },
+              "device_reads": {
+                "type": "integer"
+              },
+              "failed": {
+                "type": "integer"
+              },
+              "in_flight": {
+                "type": "integer"
+              },
+              "io_thread_decodes": {
+                "type": "integer"
+              },
+              "max_in_flight_bytes": {
+                "type": "integer"
+              },
+              "prefetch_bandwidth_pct": {
+                "type": "integer"
+              },
+              "prefetch_share_pct": {
+                "type": "integer"
+              },
+              "promotions": {
+                "type": "integer"
+              },
+              "queued": {
+                "type": "integer"
+              },
+              "stored_bytes": {
+                "type": "integer"
+              },
+              "submitted": {
+                "type": "integer"
+              },
+              "threads": {
+                "type": "integer"
+              },
+              "unclaimed_bytes": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "bytes_read",
+              "cancelled",
+              "coalesce_gap_bytes",
+              "coalesced",
+              "completed",
+              "deadline_misses",
+              "decode_ns",
+              "decodes",
+              "device_reads",
+              "failed",
+              "in_flight",
+              "io_thread_decodes",
+              "max_in_flight_bytes",
+              "prefetch_bandwidth_pct",
+              "prefetch_share_pct",
+              "promotions",
+              "queued",
+              "stored_bytes",
+              "submitted",
+              "threads",
+              "unclaimed_bytes"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The IO service's counters: requests submitted, completed, failed and cancelled, the queue and reads in flight, bytes read, unclaimed and stored awaiting decode, decodes (and those on IO threads) with their time, device reads and coalesced requests, the prefetch share against io.prefetch_bandwidth_pct, promotions and deadline misses by priority.",
           "title": "IO stats",
@@ -3487,6 +4920,33 @@
             "type": "object"
           },
           "name": "kernel_job_stats",
+          "output": {
+            "properties": {
+              "completed": {
+                "type": "integer"
+              },
+              "panicked": {
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              },
+              "submitted": {
+                "type": "integer"
+              },
+              "workers": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "completed",
+              "panicked",
+              "session",
+              "submitted",
+              "workers"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Jobs the session's pool has taken, finished and seen panic, and its workers. Per-priority wait times are not recorded yet.",
           "title": "Job pool stats",
@@ -3515,6 +4975,29 @@
             "type": "object"
           },
           "name": "kernel_latency",
+          "output": {
+            "properties": {
+              "frame": {
+                "type": "integer"
+              },
+              "points_ns": {
+                "type": "object"
+              },
+              "session": {
+                "type": "string"
+              },
+              "spans_us": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "frame",
+              "points_ns",
+              "session",
+              "spans_us"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The last finished frame's latency markers, in nanoseconds of wall time, and each span between them in microseconds. A headless session marks only its sim start and end.",
           "title": "Latency markers",
@@ -3543,6 +5026,25 @@
             "type": "object"
           },
           "name": "kernel_pause",
+          "output": {
+            "properties": {
+              "paused": {
+                "type": "boolean"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "paused",
+              "session",
+              "tick"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Pauses the session's tick loop: kernel_step_frames still runs frames, but they run no ticks. Sessions open paused.",
           "title": "Pause the tick loop",
@@ -3571,6 +5073,21 @@
             "type": "object"
           },
           "name": "kernel_plugins",
+          "output": {
+            "properties": {
+              "plugins": {
+                "type": "array"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "plugins",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The engine plugins the session's app runs, in the order they were added.",
           "title": "Kernel plugins",
@@ -3599,6 +5116,25 @@
             "type": "object"
           },
           "name": "kernel_resume",
+          "output": {
+            "properties": {
+              "paused": {
+                "type": "boolean"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "paused",
+              "session",
+              "tick"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Resumes the tick loop, so each frame from kernel_step_frames runs the ticks its time covers.",
           "title": "Resume the tick loop",
@@ -3634,6 +5170,25 @@
             "type": "object"
           },
           "name": "kernel_set_tick_rate",
+          "output": {
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tick_rate": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ok",
+              "session",
+              "tick_rate"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Changes the session's fixed tick rate, 10 to 240 Hz. Systems read it as the TickRate resource, so each tick covers 1/hz seconds.",
           "title": "Set the tick rate",
@@ -3669,6 +5224,25 @@
             "type": "object"
           },
           "name": "kernel_set_time_scale",
+          "output": {
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "session": {
+                "type": "string"
+              },
+              "time_scale": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "ok",
+              "session",
+              "time_scale"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Scales the game time each frame from kernel_step_frames covers: 0.5 is half speed, 2 double. Ticks keep their length.",
           "title": "Set the time scale",
@@ -3697,6 +5271,61 @@
             "type": "object"
           },
           "name": "kernel_status",
+          "output": {
+            "properties": {
+              "deterministic": {
+                "type": "boolean"
+              },
+              "dropped_ticks": {
+                "type": "integer"
+              },
+              "frame": {
+                "type": "integer"
+              },
+              "frames_in_flight": {
+                "type": "integer"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "paused": {
+                "type": "boolean"
+              },
+              "session": {
+                "type": "string"
+              },
+              "shuffle_seed": {
+                "type": "integer"
+              },
+              "tick": {
+                "type": "integer"
+              },
+              "tick_rate": {
+                "type": "integer"
+              },
+              "time_scale": {
+                "type": "number"
+              },
+              "workers": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "deterministic",
+              "dropped_ticks",
+              "frame",
+              "frames_in_flight",
+              "mode",
+              "paused",
+              "session",
+              "shuffle_seed",
+              "tick",
+              "tick_rate",
+              "time_scale",
+              "workers"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The session kernel's mode, worker count, tick rate, tick, frame, frames in flight, whether it is paused, whether its jobs are deterministic, the seed that shuffles them (0 for none), and its time scale.",
           "title": "Kernel status",
@@ -3738,6 +5367,33 @@
             "type": "object"
           },
           "name": "kernel_step_frames",
+          "output": {
+            "properties": {
+              "frame": {
+                "type": "integer"
+              },
+              "hash": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              },
+              "ticks_run": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "frame",
+              "hash",
+              "session",
+              "tick",
+              "ticks_run"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Runs a number of frames of frame_dt seconds (default 1/60) through every phase. A running session ticks as often as the time, times the time scale, covers, up to the catch-up limit; a paused one does not tick.",
           "title": "Step frames",
@@ -3773,6 +5429,25 @@
             "type": "object"
           },
           "name": "kernel_step_ticks",
+          "output": {
+            "properties": {
+              "hash": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hash",
+              "session",
+              "tick"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Advances the session by a number of fixed ticks, paused or not. Returns the tick and a state hash.",
           "title": "Step ticks",
@@ -3807,6 +5482,97 @@
             "type": "object"
           },
           "name": "light_get_settings",
+          "output": {
+            "properties": {
+              "gi": {
+                "properties": {
+                  "ao": {
+                    "type": "string"
+                  },
+                  "ao_directions": {
+                    "type": "integer"
+                  },
+                  "ao_radius_m": {
+                    "type": "number"
+                  },
+                  "ao_steps": {
+                    "type": "integer"
+                  },
+                  "denoise_passes": {
+                    "type": "integer"
+                  },
+                  "method": {
+                    "type": "string"
+                  },
+                  "screen_rays": {
+                    "type": "integer"
+                  },
+                  "screen_steps": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "max_lights_per_froxel": {
+                "type": "integer"
+              },
+              "shadow": {
+                "properties": {
+                  "cascades": {
+                    "type": "integer"
+                  },
+                  "distance_m": {
+                    "type": "number"
+                  },
+                  "local_resolution": {
+                    "type": "integer"
+                  },
+                  "max_local_lights": {
+                    "type": "integer"
+                  },
+                  "pcf_samples": {
+                    "type": "integer"
+                  },
+                  "raster_bias": {
+                    "properties": {
+                      "constant": {
+                        "type": "integer"
+                      },
+                      "slope_scale": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "receiver_bias_texels": {
+                    "properties": {
+                      "constant": {
+                        "type": "number"
+                      },
+                      "normal": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "resolution": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "tier": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "gi",
+              "max_lights_per_froxel",
+              "shadow",
+              "tier"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The lighting settings a quality tier gives (default high): sun and lamp shadow resolution, cascades, distance and filtering, the receiver and raster shadow biases, and the GI and AO methods with their sample counts.",
           "title": "Read shadow and GI settings",
@@ -3840,6 +5606,21 @@
             "type": "object"
           },
           "name": "light_list",
+          "output": {
+            "properties": {
+              "lights": {
+                "type": "array"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "lights",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The light entities in a session's world in entity order: kind (point, spot, directional, sky), intensity and its unit (lumens, lux, or the sky's scale), mobility, whether it casts shadows, and its position when it has a WorldTransform.",
           "title": "List lights",
@@ -3873,6 +5654,51 @@
             "type": "object"
           },
           "name": "light_pass_timings",
+          "output": {
+            "properties": {
+              "adapter": {
+                "type": "string"
+              },
+              "frames": {
+                "type": "integer"
+              },
+              "passes": {
+                "items": {
+                  "properties": {
+                    "frames": {
+                      "type": "integer"
+                    },
+                    "mean_ms": {
+                      "type": "number"
+                    },
+                    "pass": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "software": {
+                "type": "boolean"
+              },
+              "tier": {
+                "type": "string"
+              },
+              "timestamps": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "adapter",
+              "frames",
+              "passes",
+              "software",
+              "tier",
+              "timestamps"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Renders a built-in scene (a floor, a box, a sun and two lamps) through the lighting feature for a number of frames (default 4) at a quality tier, on this machine's GPU, and returns each pass's mean GPU milliseconds. Software adapters time a CPU rasteriser, not a frame budget. Fails without an adapter; passes are empty without timestamp support.",
           "title": "Lighting pass timings",
@@ -3887,8 +5713,10 @@
         {
           "examples": [
             {
-              "args": {},
-              "title": "No arguments"
+              "args": {
+                "material": "standard.opaque"
+              },
+              "title": "The standard opaque material"
             }
           ],
           "input": {
@@ -3914,6 +5742,84 @@
             "type": "object"
           },
           "name": "mat_compile",
+          "output": {
+            "properties": {
+              "domain": {
+                "type": "string"
+              },
+              "limits": {
+                "properties": {
+                  "alu": {
+                    "type": "integer"
+                  },
+                  "texture_samples": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "material": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "permutations": {
+                "items": {
+                  "properties": {
+                    "cost": {
+                      "properties": {
+                        "alu": {
+                          "type": "integer"
+                        },
+                        "texture_samples": {
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "diagnostics": {
+                      "type": "array"
+                    },
+                    "hash": {
+                      "type": "string"
+                    },
+                    "lines": {
+                      "type": "integer"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "switches": {
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "worst_cost": {
+                "properties": {
+                  "alu": {
+                    "type": "integer"
+                  },
+                  "texture_samples": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "domain",
+              "limits",
+              "material",
+              "ok",
+              "permutations",
+              "worst_cost"
+            ],
+            "type": "object"
+          },
           "permission": "asset.read",
           "summary": "Compiles a material by name, a graph as JSON (MaterialGraph), or a material or graph as RON, in every static-switch permutation or the one `switches` picks, with the project's includes and cost limits. Returns each permutation's hash, line count, cost and diagnostics by node and pin, or by include and line.",
           "title": "Compile a material graph",
@@ -4006,6 +5912,55 @@
             "type": "object"
           },
           "name": "mat_list",
+          "output": {
+            "properties": {
+              "dir": {
+                "type": "string"
+              },
+              "errors": {
+                "type": "array"
+              },
+              "instances": {
+                "type": "array"
+              },
+              "materials": {
+                "items": {
+                  "properties": {
+                    "domain": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "parameters": {
+                      "type": "integer"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "static_switches": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "two_sided": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "dir",
+              "errors",
+              "instances",
+              "materials"
+            ],
+            "type": "object"
+          },
           "permission": "asset.read",
           "summary": "The standard materials and the material and instance files in content/materials/: each material's domain, parameter count and static switches, each instance's parent, material and overrides, and files that do not load.",
           "title": "List materials and instances",
@@ -4024,6 +5979,71 @@
             "type": "object"
           },
           "name": "mat_permutation_report",
+          "output": {
+            "properties": {
+              "error": {},
+              "errors": {
+                "type": "array"
+              },
+              "materials": {
+                "items": {
+                  "properties": {
+                    "count": {
+                      "type": "integer"
+                    },
+                    "cull_states": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "domain": {
+                      "type": "string"
+                    },
+                    "material": {
+                      "type": "string"
+                    },
+                    "over_budget": {
+                      "type": "boolean"
+                    },
+                    "pipelines": {
+                      "type": "integer"
+                    },
+                    "static_switches": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "max_permutations": {
+                "type": "integer"
+              },
+              "pipelines": {
+                "type": "integer"
+              },
+              "surface": {
+                "type": "integer"
+              },
+              "surface_budget": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "error",
+              "errors",
+              "materials",
+              "max_permutations",
+              "pipelines",
+              "surface",
+              "surface_budget"
+            ],
+            "type": "object"
+          },
           "permission": "asset.read",
           "summary": "Each material's permutations (static-switch combinations times the two vertex paths) against mat.max_permutations, the pipelines the PSO cook writes for it in the cull states its instances use, and the Surface domain's total against mat.surface_permutation_budget.",
           "title": "Report permutation counts",
@@ -4141,6 +6161,17 @@
             "type": "object"
           },
           "name": "mem_leak_mark",
+          "output": {
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Records a named marker: samples taken after it belong to it. Marking a name again moves it to now.",
           "title": "Mark the live set",
@@ -4170,6 +6201,21 @@
             "type": "object"
           },
           "name": "mem_leak_sampling",
+          "output": {
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "sample_rate": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "ok",
+              "sample_rate"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Samples one in rate allocations, and every one of 64 KiB or more, with its call site from now on; 0 stops and clears the samples, so read a diff first. mem.leak_sample_rate for this process.",
           "title": "Set leak sampling",
@@ -4188,6 +6234,44 @@
             "type": "object"
           },
           "name": "mem_leak_status",
+          "output": {
+            "properties": {
+              "dropped": {
+                "type": "integer"
+              },
+              "live_samples": {
+                "type": "integer"
+              },
+              "marks": {
+                "items": {
+                  "properties": {
+                    "epoch": {
+                      "type": "integer"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "sample_rate": {
+                "type": "integer"
+              },
+              "taken": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dropped",
+              "live_samples",
+              "marks",
+              "sample_rate",
+              "taken"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The leak sample rate (0 is off), samples live and taken, samples dropped because the table was three quarters full, and the marks so far.",
           "title": "Leak sampling status",
@@ -4206,6 +6290,17 @@
             "type": "object"
           },
           "name": "mem_pressure",
+          "output": {
+            "properties": {
+              "level": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "level"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The pressure level now: Ok, Soft, Hard or Critical. No history is kept yet.",
           "title": "Memory pressure",
@@ -4231,6 +6326,29 @@
             "type": "object"
           },
           "name": "mem_report",
+          "output": {
+            "properties": {
+              "level": {
+                "type": "string"
+              },
+              "platform_limit": {
+                "type": "integer"
+              },
+              "tags": {
+                "type": "array"
+              },
+              "total_reserved": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "level",
+              "platform_limit",
+              "tags",
+              "total_reserved"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Every tag with a budget, a reservation or allocated bytes: reserved, allocated, soft and hard bytes and whether it is over its hard budget, with the total and the pressure level. tags limits it to those names, such as Ecs or Tools.",
           "title": "Memory report",
@@ -4263,6 +6381,9 @@
             "type": "object"
           },
           "name": "mem_top_tags",
+          "output": {
+            "type": "array"
+          },
           "permission": "world.read",
           "summary": "The tags with the most allocated (current) or reserved bytes, largest first.",
           "title": "Top memory tags",
@@ -4385,8 +6506,10 @@
         {
           "examples": [
             {
-              "args": {},
-              "title": "No arguments"
+              "args": {
+                "mission": "(version: 1, title: 1, objectives: [], nodes: [(id: 1, kind: Start), (id: 2, kind: Succeed)], edges: [(1, 2)])"
+              },
+              "title": "A one-step mission, as RON text"
             }
           ],
           "input": {
@@ -4424,6 +6547,71 @@
             "type": "object"
           },
           "name": "narrative_run_mission",
+          "output": {
+            "properties": {
+              "end": {
+                "type": "string"
+              },
+              "journal": {
+                "properties": {
+                  "armed": {
+                    "type": "array"
+                  },
+                  "checkpoint": {},
+                  "checkpoints": {
+                    "type": "array"
+                  },
+                  "choices": {
+                    "type": "array"
+                  },
+                  "journal_hash": {
+                    "type": "string"
+                  },
+                  "latched": {
+                    "items": {
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "objectives": {
+                    "type": "array"
+                  },
+                  "run": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "run": {
+                "type": "string"
+              },
+              "steps": {
+                "items": {
+                  "properties": {
+                    "effects": {
+                      "type": "array"
+                    },
+                    "event": {
+                      "type": "string"
+                    },
+                    "node": {}
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "end",
+              "journal",
+              "run",
+              "steps"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Plays a mission headless with a bot that does whatever the journal waits for next: it enters the trigger volume, uses the prompt, holds enough of the item, raises the event, and answers each branch from `choices` (option 0 otherwise). Returns each step with its effects, how the run ended and the journal, and keeps the run for the other narrative tools. The same mission, seed and choices give the same journal hash.",
           "title": "Run a mission",
@@ -4531,6 +6719,25 @@
             "type": "object"
           },
           "name": "narrative_validate_challenges",
+          "output": {
+            "properties": {
+              "checked": {
+                "type": "integer"
+              },
+              "findings": {
+                "type": "array"
+              },
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "checked",
+              "findings",
+              "ok"
+            ],
+            "type": "object"
+          },
           "permission": "asset.read",
           "summary": "Cooks every race and challenge (.mchal) under content/ and returns a finding for each that fails: a parse error, a newer version, a gate, route, pickup, tier or reward that cannot work.",
           "title": "Validate challenges",
@@ -4549,6 +6756,29 @@
             "type": "object"
           },
           "name": "narrative_validate_missions",
+          "output": {
+            "properties": {
+              "checked": {
+                "type": "integer"
+              },
+              "findings": {
+                "type": "array"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "warnings": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "checked",
+              "findings",
+              "ok",
+              "warnings"
+            ],
+            "type": "object"
+          },
           "permission": "asset.read",
           "summary": "Cooks every mission (.mquest) under content/ and returns a finding for each that fails: a parse error, a cycle with the node on it, an unreachable node, a gate or branch that cannot work. Warns about a mission with more objectives than a replicated journal carries.",
           "title": "Validate missions",
@@ -4801,6 +7031,28 @@
             "type": "object"
           },
           "name": "net_list_profiles",
+          "output": {
+            "properties": {
+              "profiles": {
+                "items": {
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "summary": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "profiles"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The named network conditioner profiles net.conditioner accepts, with what each simulates.",
           "title": "Conditioner profiles",
@@ -5107,6 +7359,158 @@
             "type": "object"
           },
           "name": "netcode_hitreg_scenario",
+          "output": {
+            "properties": {
+              "agreement": {
+                "type": "number"
+              },
+              "disagreements": {
+                "type": "array"
+              },
+              "p99_rewind_us": {
+                "type": "number"
+              },
+              "players": {
+                "type": "integer"
+              },
+              "profile": {
+                "type": "string"
+              },
+              "scenario": {
+                "type": "string"
+              },
+              "shooters": {
+                "items": {
+                  "properties": {
+                    "adjusted": {
+                      "type": "integer"
+                    },
+                    "agreement": {
+                      "type": "number"
+                    },
+                    "confirmed": {
+                      "type": "integer"
+                    },
+                    "fire_rate": {
+                      "type": "integer"
+                    },
+                    "in_cover": {
+                      "type": "integer"
+                    },
+                    "misses": {
+                      "type": "integer"
+                    },
+                    "no_hit": {
+                      "type": "integer"
+                    },
+                    "origin_mismatch": {
+                      "type": "integer"
+                    },
+                    "projectile_hits": {
+                      "type": "integer"
+                    },
+                    "projectile_in_cover": {
+                      "type": "integer"
+                    },
+                    "server_only": {
+                      "type": "integer"
+                    },
+                    "too_old": {
+                      "type": "integer"
+                    },
+                    "unclaimed": {
+                      "type": "integer"
+                    },
+                    "unmatched": {
+                      "type": "integer"
+                    },
+                    "warmup": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "tick_hz": {
+                "type": "integer"
+              },
+              "ticks": {
+                "type": "integer"
+              },
+              "timing_note": {
+                "type": "string"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "verdicts": {
+                "properties": {
+                  "adjusted": {
+                    "type": "integer"
+                  },
+                  "agreement": {
+                    "type": "number"
+                  },
+                  "confirmed": {
+                    "type": "integer"
+                  },
+                  "fire_rate": {
+                    "type": "integer"
+                  },
+                  "in_cover": {
+                    "type": "integer"
+                  },
+                  "misses": {
+                    "type": "integer"
+                  },
+                  "no_hit": {
+                    "type": "integer"
+                  },
+                  "origin_mismatch": {
+                    "type": "integer"
+                  },
+                  "projectile_hits": {
+                    "type": "integer"
+                  },
+                  "projectile_in_cover": {
+                    "type": "integer"
+                  },
+                  "server_only": {
+                    "type": "integer"
+                  },
+                  "too_old": {
+                    "type": "integer"
+                  },
+                  "unclaimed": {
+                    "type": "integer"
+                  },
+                  "unmatched": {
+                    "type": "integer"
+                  },
+                  "warmup": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "agreement",
+              "disagreements",
+              "p99_rewind_us",
+              "players",
+              "profile",
+              "scenario",
+              "shooters",
+              "tick_hz",
+              "ticks",
+              "timing_note",
+              "truncated",
+              "verdicts"
+            ],
+            "type": "object"
+          },
           "permission": "net.simulate",
           "summary": "Runs a hit-registration scenario headless: a server and its clients in worlds of their own on a loopback network the runner builds (never a session the host has open), pairs of shooters firing at strafing targets through the transport profile's link. Answers the claim agreement, the verdict counts summed and per shooter, the p99 cost of the server's rewound trace in µs (wall time on shared cores), up to 16 disagreement samples (connection ids, entity bits, shot numbers and verdicts only), and whether the run was cut short by `max_ticks` or `budget_s`. 128 Hz with more than 48 players is refused unless `phase` is \"P7\".",
           "title": "Hit-registration scenario",
@@ -5200,6 +7604,21 @@
             "type": "object"
           },
           "name": "netsim_close",
+          "output": {
+            "properties": {
+              "closed": {
+                "type": "string"
+              },
+              "open": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "closed",
+              "open"
+            ],
+            "type": "object"
+          },
           "permission": "net.simulate",
           "summary": "Closes a networked session and frees its place in the server's count. It closes only networked sessions, so whoever may open one may close it; `session_close` works too, for a caller with `session.manage`.",
           "title": "Close a networked session",
@@ -5236,6 +7655,25 @@
             "type": "object"
           },
           "name": "netsim_disconnect",
+          "output": {
+            "properties": {
+              "client": {
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "client",
+              "session",
+              "tick"
+            ],
+            "type": "object"
+          },
           "permission": "net.simulate",
           "summary": "Closes one client's connection, as a player leaving does. Its pawn stays in the server's world without an owner.",
           "title": "Disconnect a client",
@@ -5307,6 +7745,46 @@
             "type": "object"
           },
           "name": "netsim_link_set",
+          "output": {
+            "properties": {
+              "clients": {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "link": {
+                "properties": {
+                  "jitter_ms": {
+                    "type": "number"
+                  },
+                  "latency_ms": {
+                    "type": "number"
+                  },
+                  "loss_pct": {
+                    "type": "number"
+                  },
+                  "reorder_pct": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "clients",
+              "link",
+              "session",
+              "tick"
+            ],
+            "type": "object"
+          },
           "permission": "net.simulate",
           "summary": "Sets the simulated link of one client, or of every client when `client` is left out: latency each way, jitter, loss and reorder. Datagrams already in flight keep their schedule. The change is in the call log.",
           "title": "Change a client's link",
@@ -5342,6 +7820,50 @@
             "type": "object"
           },
           "name": "netsim_observe",
+          "output": {
+            "properties": {
+              "hash": {
+                "type": "string"
+              },
+              "pawns": {
+                "items": {
+                  "properties": {
+                    "entity": {
+                      "type": "string"
+                    },
+                    "pos": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "predicted": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "session": {
+                "type": "string"
+              },
+              "side": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hash",
+              "pawns",
+              "session",
+              "side",
+              "tick"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The pawns in the server's world or one client's, with each one's position and whether that side predicts it, and that side's state hash. A client draws other players behind the server, so the sides differ while pawns move and agree at rest.",
           "title": "Read one side's pawns",
@@ -5459,6 +7981,87 @@
             "type": "object"
           },
           "name": "netsim_open",
+          "output": {
+            "properties": {
+              "clients": {
+                "type": "integer"
+              },
+              "hashes": {
+                "properties": {
+                  "client:0": {
+                    "type": "string"
+                  },
+                  "client:1": {
+                    "type": "string"
+                  },
+                  "client:2": {
+                    "type": "string"
+                  },
+                  "client:3": {
+                    "type": "string"
+                  },
+                  "server": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "link": {
+                "properties": {
+                  "jitter_ms": {
+                    "type": "number"
+                  },
+                  "latency_ms": {
+                    "type": "number"
+                  },
+                  "loss_pct": {
+                    "type": "number"
+                  },
+                  "reorder_pct": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "scene": {
+                "type": "string"
+              },
+              "seed": {
+                "type": "integer"
+              },
+              "server_tick": {
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              },
+              "sides": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tick": {
+                "type": "integer"
+              },
+              "tick_hz": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "clients",
+              "hashes",
+              "link",
+              "scene",
+              "seed",
+              "server_tick",
+              "session",
+              "sides",
+              "tick",
+              "tick_hz"
+            ],
+            "type": "object"
+          },
           "permission": "net.simulate",
           "summary": "Opens a server and `clients` clients on a simulated network, every client connected, synced and predicting its pawn, paused at tick 0. The scene is the engine's network test scene with its production transport, replication and netcode; the result names it. Each client has its own seeded link. Returns the session id and every side's state hash. session_step, session_call_log and session_close work on it; session_snapshot and session_restore do not (replay the call log instead). Up to 2 are open at once. On `eucalyptus-mcp serve` it runs in its own child process unless mode is `in_process`. With transport `udp` the server and every client run as separate child processes over real UDP on 127.0.0.1 and free-run on the wall clock: the open returns once every client is connected, synced and predicting (or fails and stops every child after mcp.netsim_udp_open_budget_s); session_step(n) waits for n server ticks and returns the ticks run; every result says clock `wall`, and its hashes are marked deterministic false with the tick each was taken at; replay_calls and snapshots are refused.",
           "title": "Open a networked session",
@@ -5568,6 +8171,62 @@
             "type": "object"
           },
           "name": "netsim_run_until",
+          "output": {
+            "properties": {
+              "hashes": {
+                "properties": {
+                  "client:0": {
+                    "type": "string"
+                  },
+                  "client:1": {
+                    "type": "string"
+                  },
+                  "client:2": {
+                    "type": "string"
+                  },
+                  "client:3": {
+                    "type": "string"
+                  },
+                  "server": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "met": {
+                "type": "boolean"
+              },
+              "server_tick": {
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              },
+              "ticks_run": {
+                "type": "integer"
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "value": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "hashes",
+              "met",
+              "server_tick",
+              "session",
+              "tick",
+              "ticks_run",
+              "truncated",
+              "value"
+            ],
+            "type": "object"
+          },
           "permission": "net.simulate",
           "summary": "Steps a networked session tick by tick until a player's pawn, as the server or as that player's own client has it, is above or below a value on one axis, or `max_ticks` pass. Returns whether it was met, the last value, the ticks run and every side's state hash. Over UDP the session free-runs: the condition is checked on every tick in the child that owns the view, and the result gives the tick it was met at.",
           "title": "Step until a pawn passes a line",
@@ -5596,6 +8255,122 @@
             "type": "object"
           },
           "name": "netsim_stats",
+          "output": {
+            "properties": {
+              "clients": {
+                "items": {
+                  "properties": {
+                    "client": {
+                      "type": "integer"
+                    },
+                    "connected": {
+                      "type": "boolean"
+                    },
+                    "down_bytes": {
+                      "type": "integer"
+                    },
+                    "down_bytes_per_s": {
+                      "type": "integer"
+                    },
+                    "interp_delay_ms": {
+                      "type": "number"
+                    },
+                    "interp_frames": {
+                      "type": "integer"
+                    },
+                    "interp_starved_frames": {
+                      "type": "integer"
+                    },
+                    "jitter_ms": {
+                      "type": "number"
+                    },
+                    "link": {
+                      "properties": {
+                        "jitter_ms": {
+                          "type": "number"
+                        },
+                        "latency_ms": {
+                          "type": "number"
+                        },
+                        "loss_pct": {
+                          "type": "number"
+                        },
+                        "reorder_pct": {
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "loss_pct": {
+                      "type": "number"
+                    },
+                    "owns_pawn": {
+                      "type": "boolean"
+                    },
+                    "resimulated_ticks": {
+                      "type": "integer"
+                    },
+                    "resyncs": {
+                      "type": "integer"
+                    },
+                    "rollbacks": {
+                      "type": "integer"
+                    },
+                    "rtt_ms": {
+                      "type": "number"
+                    },
+                    "synced": {
+                      "type": "boolean"
+                    },
+                    "up_bytes": {
+                      "type": "integer"
+                    },
+                    "up_bytes_per_s": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "scene": {
+                "type": "string"
+              },
+              "server": {
+                "properties": {
+                  "connections": {
+                    "type": "integer"
+                  },
+                  "down_bytes_per_s": {
+                    "type": "integer"
+                  },
+                  "tick_time": {},
+                  "up_bytes_per_s": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "server_tick": {
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "clients",
+              "scene",
+              "server",
+              "server_tick",
+              "session",
+              "tick"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "For each client: whether it is connected, synced and predicting its pawn, its link, round-trip time, jitter, loss, bytes up and down (a second's rate and the total), rollbacks, re-simulated ticks, resyncs, and its interpolation delay and starved frames. For the server: connections, bytes a second, and its own tick time (p50, p95, p99 in µs: wall time on this host, reported and never judged).",
           "title": "Read a networked session's net stats",
@@ -5843,6 +8618,21 @@
             "type": "object"
           },
           "name": "physics_spawn_test_body",
+          "output": {
+            "properties": {
+              "entity": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "entity",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Spawns an entity with a body and a box or sphere collider; physics_stats and physics_raycast see it after the next step. `size` is the box's half extents or the sphere's radius. The first call adds physics to the session.",
           "title": "Spawn a test body",
@@ -5871,6 +8661,21 @@
             "type": "object"
           },
           "name": "physics_stats",
+          "output": {
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "enabled",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The session's physics bodies by kind, sleeping and awake dynamic bodies against the physics.max_active_bodies limit, colliders, joints, the physics tick and a state hash. `enabled` is false until a body is spawned.",
           "title": "Physics stats",
@@ -6336,6 +9141,151 @@
             "type": "object"
           },
           "name": "pop_setup",
+          "output": {
+            "properties": {
+              "agents": {
+                "properties": {
+                  "pedestrians": {
+                    "type": "integer"
+                  },
+                  "vehicles": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "bounds": {
+                "properties": {
+                  "max": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  "min": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "cells_per_side": {
+                "type": "integer"
+              },
+              "districts": {
+                "items": {
+                  "properties": {
+                    "capacity": {
+                      "properties": {
+                        "lane_m": {
+                          "type": "number"
+                        },
+                        "sidewalk_m2": {
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "id": {
+                      "type": "integer"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "profile": {
+                      "type": "string"
+                    },
+                    "ring": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "leaf_m": {
+                "type": "number"
+              },
+              "rules": {
+                "properties": {
+                  "band": {
+                    "type": "number"
+                  },
+                  "despawns_per_tick": {
+                    "type": "integer"
+                  },
+                  "dwell_ticks": {
+                    "type": "integer"
+                  },
+                  "min_spawn_m": {
+                    "type": "number"
+                  },
+                  "spawns_per_tick": {
+                    "type": "integer"
+                  },
+                  "tier_distances_m": {
+                    "properties": {
+                      "active": {
+                        "type": "number"
+                      },
+                      "minimal": {
+                        "type": "number"
+                      },
+                      "reduced": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "virtual": {
+                    "properties": {
+                      "far_hz": {
+                        "type": "number"
+                      },
+                      "near_hz": {
+                        "type": "number"
+                      },
+                      "near_radius_m": {
+                        "type": "number"
+                      },
+                      "tick_hz": {
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              "seed": {
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              },
+              "tile_m": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "agents",
+              "bounds",
+              "cells_per_side",
+              "districts",
+              "leaf_m",
+              "rules",
+              "seed",
+              "session",
+              "tick",
+              "tile_m"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Generates a city in a session's world and puts population on it: a square of 128 m leaf cells centred on the origin, painted with districts in square rings (the first district in the middle), spawn capacity per district, a store of virtual agents spread over it that wander from errand to errand, and a system that runs population (the virtual simulation, then tiers) on every tick the session steps. With no tables it uses the engine's four test districts (core, mixed, residential, parkland); give `profiles` and `districts` to paint a game's own. Nothing comes alive until a source is placed (pop_set_sources). Call it once per session. Returns the bounds, the districts and the agents made.",
           "title": "Give a session a population",
@@ -6493,6 +9443,70 @@
             "type": "object"
           },
           "name": "post_capture",
+          "output": {
+            "properties": {
+              "adapter": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "software": {
+                    "type": "boolean"
+                  },
+                  "timestamps": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "exposure": {
+                "properties": {
+                  "ev100": {
+                    "type": "number"
+                  },
+                  "exposure": {
+                    "type": "number"
+                  },
+                  "metered_ev100": {
+                    "type": "number"
+                  },
+                  "target_ev100": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "format": {
+                "type": "string"
+              },
+              "frames": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "profile": {
+                "type": "string"
+              },
+              "stage": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "adapter",
+              "exposure",
+              "format",
+              "frames",
+              "height",
+              "profile",
+              "stage",
+              "width"
+            ],
+            "type": "object"
+          },
           "permission": "capture",
           "summary": "Renders the built-in scene for a number of frames (default 4) and returns one stage of the last as a PNG: pre_upscale (the lit HDR post starts from), post_upscale (after TAA), pre_grade (after bloom) or final (the output). HDR stages are clamped to 0..1 and sRGB-encoded. Also returns the exposure the view reached.",
           "title": "Capture a post stage",
@@ -6520,6 +9534,216 @@
             "type": "object"
           },
           "name": "post_get_stack",
+          "output": {
+            "properties": {
+              "access": {
+                "properties": {
+                  "colorblind_filter": {
+                    "type": "string"
+                  },
+                  "colorblind_simulation": {
+                    "type": "string"
+                  },
+                  "colorblind_strength": {
+                    "type": "number"
+                  },
+                  "flash_limiter": {
+                    "type": "boolean"
+                  },
+                  "sharpen": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "bloom": {
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "intensity": {
+                    "type": "number"
+                  },
+                  "max_levels": {
+                    "type": "integer"
+                  },
+                  "threshold": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "dof": {
+                "properties": {
+                  "aperture_f": {
+                    "type": "number"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "focal_length_mm": {
+                    "type": "number"
+                  },
+                  "focus_distance_m": {
+                    "type": "number"
+                  },
+                  "max_coc": {
+                    "type": "number"
+                  },
+                  "quality": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "exposure": {
+                "properties": {
+                  "compensation_ev": {
+                    "type": "number"
+                  },
+                  "high_percent": {
+                    "type": "number"
+                  },
+                  "low_percent": {
+                    "type": "number"
+                  },
+                  "metering": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "properties": {
+                      "max_ev100": {
+                        "type": "number"
+                      },
+                      "min_ev100": {
+                        "type": "number"
+                      },
+                      "mode": {
+                        "type": "string"
+                      },
+                      "speed_down": {
+                        "type": "number"
+                      },
+                      "speed_up": {
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              "grade": {
+                "properties": {
+                  "contrast": {
+                    "type": "number"
+                  },
+                  "lut": {
+                    "type": "boolean"
+                  },
+                  "lut_size": {
+                    "type": "integer"
+                  },
+                  "saturation": {
+                    "type": "number"
+                  },
+                  "tint": {
+                    "type": "number"
+                  },
+                  "tonemapper": {
+                    "type": "string"
+                  },
+                  "white_balance_k": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "lens": {
+                "properties": {
+                  "chromatic_aberration": {
+                    "type": "boolean"
+                  },
+                  "dirt": {
+                    "type": "boolean"
+                  },
+                  "flare": {
+                    "type": "boolean"
+                  },
+                  "grain": {
+                    "type": "boolean"
+                  },
+                  "vignette": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "motion_blur": {
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "max_blur": {
+                    "type": "number"
+                  },
+                  "samples": {
+                    "type": "integer"
+                  },
+                  "shutter_angle_deg": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "output": {
+                "properties": {
+                  "mode": {
+                    "type": "string"
+                  },
+                  "paper_white_nits": {
+                    "type": "number"
+                  },
+                  "peak_nits": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "profile": {
+                "type": "string"
+              },
+              "rules_hash": {},
+              "taa": {
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "gamma": {
+                    "type": "number"
+                  },
+                  "max_history": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "access",
+              "bloom",
+              "dof",
+              "exposure",
+              "grade",
+              "lens",
+              "motion_blur",
+              "output",
+              "profile",
+              "rules_hash",
+              "taa"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The post stack a profile installs (default single_player): exposure mode and metering, TAA, bloom, the grade with its tonemapper and LUT size, sharpening and the accessibility filters, and the hash of the profile's rules when it has any.",
           "title": "Read the post stack",
@@ -6552,6 +9776,72 @@
             "type": "object"
           },
           "name": "post_pass_timings",
+          "output": {
+            "properties": {
+              "adapter": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "software": {
+                    "type": "boolean"
+                  },
+                  "timestamps": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "exposure": {
+                "properties": {
+                  "ev100": {
+                    "type": "number"
+                  },
+                  "exposure": {
+                    "type": "number"
+                  },
+                  "metered_ev100": {
+                    "type": "number"
+                  },
+                  "target_ev100": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "frames": {
+                "type": "integer"
+              },
+              "passes": {
+                "items": {
+                  "properties": {
+                    "frames": {
+                      "type": "integer"
+                    },
+                    "mean_ms": {
+                      "type": "number"
+                    },
+                    "pass": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "profile": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "adapter",
+              "exposure",
+              "frames",
+              "passes",
+              "profile"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Renders a built-in scene (a floor, a bright and a dark box) through the post feature for a number of frames (default 4) with a profile's stack, on this machine's GPU, and returns each post pass's mean GPU milliseconds and the exposure the view reached. Software adapters time a CPU rasteriser, not a frame budget. Fails without an adapter; passes are empty without timestamp support.",
           "title": "Post pass timings and exposure",
@@ -6678,6 +9968,32 @@
             "type": "object"
           },
           "name": "procgen_nodes",
+          "output": {
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "nodes": {
+                "items": {
+                  "properties": {
+                    "category": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "count",
+              "nodes"
+            ],
+            "type": "object"
+          },
           "permission": "asset.read",
           "summary": "Every node type the server can run (built-in and offline), each with its name@version, category, input and output pins with their types, and parameters with defaults, ranges, units and help. `category` keeps one palette group (`noise`, `mask`, `erosion`, ...).",
           "title": "List procgen node types",
@@ -6851,6 +10167,75 @@
             "type": "object"
           },
           "name": "render_capture_frame",
+          "output": {
+            "properties": {
+              "session": {
+                "type": "string"
+              },
+              "sidecar": {
+                "properties": {
+                  "adapter": {
+                    "properties": {
+                      "backend": {
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "software": {
+                        "type": "boolean"
+                      }
+                    },
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "build": {
+                    "type": "string"
+                  },
+                  "debug_view": {
+                    "type": "string"
+                  },
+                  "exposure": {
+                    "type": "number"
+                  },
+                  "format": {
+                    "type": "string"
+                  },
+                  "frame": {
+                    "type": "integer"
+                  },
+                  "jitter": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  "view": {
+                    "properties": {
+                      "height": {
+                        "type": "integer"
+                      },
+                      "id": {
+                        "type": "integer"
+                      },
+                      "width": {
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "session",
+              "sidecar"
+            ],
+            "type": "object"
+          },
           "permission": "capture",
           "summary": "Renders the shared test scene with the session's debug view at a size (default 124 by 92) and returns it as a PNG, with a sidecar: the view, frame, jitter, exposure, build and adapter. Writes nothing to disk.",
           "title": "Capture a frame",
@@ -6874,6 +10259,60 @@
             "type": "object"
           },
           "name": "render_debug_views",
+          "output": {
+            "properties": {
+              "adapter": {
+                "properties": {
+                  "backend": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "software": {
+                    "type": "boolean"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "session_view": {},
+              "views": {
+                "items": {
+                  "properties": {
+                    "built": {
+                      "type": "boolean"
+                    },
+                    "legend": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "supported": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "view": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "adapter",
+              "session_view",
+              "views"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Every `r.debug_view` value with whether the renderer draws it and whether this machine's adapter can (the wireframe needs line mode, the GPU timings overlay needs timestamps), and the view a session shows when `session` is given.",
           "title": "List debug views",
@@ -6902,6 +10341,107 @@
             "type": "object"
           },
           "name": "render_graph_dump",
+          "output": {
+            "properties": {
+              "counters": {
+                "type": "array"
+              },
+              "debug_view": {
+                "type": "string"
+              },
+              "graph": {
+                "properties": {
+                  "allocated_bytes": {
+                    "type": "integer"
+                  },
+                  "frame": {
+                    "type": "integer"
+                  },
+                  "passes": {
+                    "items": {
+                      "properties": {
+                        "barriers": {
+                          "type": "array"
+                        },
+                        "culled": {
+                          "type": "boolean"
+                        },
+                        "gpu_us": {
+                          "type": "number"
+                        },
+                        "inputs": {
+                          "type": "array"
+                        },
+                        "measured": {
+                          "type": "boolean"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "outputs": {
+                          "type": "array"
+                        },
+                        "point": {
+                          "type": "string"
+                        },
+                        "queue": {
+                          "type": "string"
+                        },
+                        "view": {
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "resources": {
+                    "items": {
+                      "properties": {
+                        "aliased_with": {
+                          "type": "array"
+                        },
+                        "desc": {
+                          "type": "string"
+                        },
+                        "first": {
+                          "type": "integer"
+                        },
+                        "last": {
+                          "type": "integer"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "slot": {
+                          "type": [
+                            "null",
+                            "integer"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "transient_bytes": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "counters",
+              "debug_view",
+              "graph",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Renders the shared test scene with the session's debug view and returns that frame's render graph: passes with their insertion point, inputs, outputs, barriers and GPU microseconds (measured where the adapter has timestamps), resources with lifetimes and aliasing, and culled passes.",
           "title": "Dump the render graph",
@@ -6935,6 +10475,68 @@
             "type": "object"
           },
           "name": "render_pass_timings",
+          "output": {
+            "properties": {
+              "adapter": {
+                "properties": {
+                  "backend": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "software": {
+                    "type": "boolean"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "debug_view": {
+                "type": "string"
+              },
+              "frames": {
+                "type": "integer"
+              },
+              "passes": {
+                "items": {
+                  "properties": {
+                    "frames": {
+                      "type": "integer"
+                    },
+                    "gpu_ms_mean": {
+                      "type": "number"
+                    },
+                    "gpu_ms_p99": {
+                      "type": "number"
+                    },
+                    "pass": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "session": {
+                "type": "string"
+              },
+              "timestamps": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "adapter",
+              "debug_view",
+              "frames",
+              "passes",
+              "session",
+              "timestamps"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Renders the shared test scene with the session's debug view for a number of frames (default 8) on this machine's GPU and returns each pass's mean and 99th percentile GPU milliseconds, in recording order. Software adapters time a CPU rasteriser, not a frame budget. Passes are empty without timestamp support.",
           "title": "Render pass timings",
@@ -6986,6 +10588,32 @@
             "type": "object"
           },
           "name": "render_set_debug_view",
+          "output": {
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "session": {
+                "type": "string"
+              },
+              "supported": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "view": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok",
+              "session",
+              "supported",
+              "view"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Sets the debug view a session's captures, graph dumps and timings draw with (`r.debug_view`): `none` for the lit frame, a G-buffer channel, IDs, overdraw, mip level, wireframe or the GPU timings overlay. Nothing else changes.",
           "title": "Set the debug view",
@@ -7226,6 +10854,33 @@
             "type": "object"
           },
           "name": "resource_list",
+          "output": {
+            "properties": {
+              "max_bytes": {
+                "type": "integer"
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "resources": {
+                "type": "array"
+              },
+              "total": {
+                "type": "integer"
+              },
+              "used_bytes": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "max_bytes",
+              "offset",
+              "resources",
+              "total",
+              "used_bytes"
+            ],
+            "type": "object"
+          },
           "permission": "catalogue.read",
           "summary": "Lists the stored results too large to return inline, most recent first: URI, what made it, type and size, with the store's use against its cap.",
           "title": "List stored results",
@@ -7323,6 +10978,147 @@
             "type": "object"
           },
           "name": "schema_read",
+          "output": {
+            "properties": {
+              "format": {
+                "type": "string"
+              },
+              "items": {
+                "items": {
+                  "properties": {
+                    "attrs": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "callable": {
+                      "type": "boolean"
+                    },
+                    "context": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "deprecated": {},
+                    "doc": {
+                      "type": "string"
+                    },
+                    "fallible": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "owner": {},
+                    "params": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "path": {
+                      "type": "string"
+                    },
+                    "receiver": {
+                      "type": "string"
+                    },
+                    "returns": {
+                      "properties": {
+                        "schema": {
+                          "type": "object"
+                        },
+                        "type": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "schema": {
+                      "properties": {
+                        "$id": {
+                          "type": "string"
+                        },
+                        "$schema": {
+                          "type": "string"
+                        },
+                        "additionalProperties": {
+                          "type": "boolean"
+                        },
+                        "oneOf": {
+                          "type": "array"
+                        },
+                        "properties": {
+                          "type": "object"
+                        },
+                        "required": {
+                          "type": "array"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "signature": {
+                      "type": "string"
+                    },
+                    "since": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "stability": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "next_offset": {},
+              "offset": {
+                "type": "integer"
+              },
+              "prefix": {
+                "type": "string"
+              },
+              "section": {
+                "type": "string"
+              },
+              "total": {
+                "type": "integer"
+              },
+              "version": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "format",
+              "items",
+              "next_offset",
+              "offset",
+              "prefix",
+              "section",
+              "total",
+              "version"
+            ],
+            "type": "object"
+          },
           "permission": "catalogue.read",
           "summary": "Reflection's schema export (format euc.reflect.schema_export, version 1) of the engine's script API registry. `section` picks `functions` (each script API function's path, id, signature, parameters, stability, since, docs and deprecation), `script_types` or `types` (every reflected type's JSON Schema at its `$id`, euc://schema/<path>/<version>), in path order, filtered by a path `prefix` and paged with `offset` and `limit` (next_offset is null on the last page). `id` returns one type by its `$id` instead. A game's own items are not in it.",
           "title": "Read the script API and type schemas",
@@ -7424,6 +11220,21 @@
             "type": "object"
           },
           "name": "script_errors",
+          "output": {
+            "properties": {
+              "failing": {
+                "type": "integer"
+              },
+              "graphs": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "failing",
+              "graphs"
+            ],
+            "type": "object"
+          },
           "permission": "asset.read",
           "summary": "Checks every .mgraph file under a folder and lists each with its error count and diagnostics.",
           "title": "List graph errors",
@@ -7487,6 +11298,29 @@
             "type": "object"
           },
           "name": "session_call_log",
+          "output": {
+            "properties": {
+              "calls": {
+                "type": "array"
+              },
+              "hash": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "calls",
+              "hash",
+              "session",
+              "tick"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Every call that changed the session, with the tick it ran at, and the session's tick and state hash now. Replaying the calls on a fresh session gives the same hash (`eucalyptus-mcp replay`).",
           "title": "Read a session's call log",
@@ -7515,6 +11349,21 @@
             "type": "object"
           },
           "name": "session_close",
+          "output": {
+            "properties": {
+              "closed": {
+                "type": "string"
+              },
+              "open": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "closed",
+              "open"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Closes a session and frees its world and snapshots.",
           "title": "Close a session",
@@ -7543,6 +11392,21 @@
             "type": "object"
           },
           "name": "session_get",
+          "output": {
+            "properties": {
+              "session": {
+                "type": "string"
+              },
+              "settings": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "session",
+              "settings"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The `Session` settings an open session was given, by `session_open` or `session_set`. A setting not listed has the game's value.",
           "title": "Read a session's settings",
@@ -7672,6 +11536,43 @@
             "type": "object"
           },
           "name": "session_open",
+          "output": {
+            "properties": {
+              "components": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "session": {
+                "type": "string"
+              },
+              "settings": {
+                "type": "object"
+              },
+              "systems": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "tick": {
+                "type": "integer"
+              },
+              "tick_hz": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "components",
+              "session",
+              "settings",
+              "systems",
+              "tick",
+              "tick_hz"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Opens a headless world, paused at tick 0, with the sandbox components and systems. Returns its id. Up to 8 sessions stay open at once. With mode `process` the world runs in its own child process, from a warm pool when one is ready: a game plugin library, a crash or a runaway world cannot take the server down, and the session has a memory and wall-time limit. Process session ids start with `p`; every session tool works on them the same way. `settings` sets the session's `Session` settings: each must be one the engine reads (`live`), and a `restart` one keeps its value while the session is open.",
           "title": "Open a session",
@@ -7789,18 +11690,18 @@
           "examples": [
             {
               "args": {
-                "key": "net.lag_ms",
+                "key": "gameplay.competitive",
                 "session": "s1",
-                "value": 80
+                "value": true
               },
-              "title": "Add lag to a session"
+              "title": "Competitive rules for a session"
             }
           ],
           "input": {
             "additionalProperties": false,
             "properties": {
               "key": {
-                "description": "A `Session` setting's key, such as `net.lag_ms`.",
+                "description": "A `Session` setting's key, such as `gameplay.competitive`.",
                 "minLength": 1,
                 "type": "string"
               },
@@ -7825,6 +11726,33 @@
             "type": "object"
           },
           "name": "session_set",
+          "output": {
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              },
+              "settings": {
+                "type": "object"
+              },
+              "value": {
+                "type": [
+                  "boolean",
+                  "number",
+                  "string"
+                ]
+              }
+            },
+            "required": [
+              "key",
+              "session",
+              "settings",
+              "value"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Changes one `Session` setting of an open session, for the rest of the session; nothing is saved. The setting must be one the engine reads (`live`), and a `restart` setting keeps the value it opened with. Returns the value the session now has.",
           "title": "Change a session setting",
@@ -7853,6 +11781,29 @@
             "type": "object"
           },
           "name": "session_snapshot",
+          "output": {
+            "properties": {
+              "bytes": {
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              },
+              "snapshot": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "bytes",
+              "session",
+              "snapshot",
+              "tick"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Saves the session's state in memory and returns a snapshot id for session_restore.",
           "title": "Snapshot a session",
@@ -7887,6 +11838,29 @@
             "type": "object"
           },
           "name": "session_step",
+          "output": {
+            "properties": {
+              "alive": {
+                "type": "integer"
+              },
+              "hash": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tick": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "alive",
+              "hash",
+              "session",
+              "tick"
+            ],
+            "type": "object"
+          },
           "permission": "session.manage",
           "summary": "Runs the session's systems for a number of ticks (60 per simulated second). Returns the tick, the live entity count, and a state hash: equal hashes mean equal state.",
           "title": "Step a session",
@@ -7930,6 +11904,36 @@
             "type": "object"
           },
           "name": "settings_apply",
+          "output": {
+            "properties": {
+              "applied": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "display_staged": {
+                "type": "boolean"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "pending_restart": {
+                "type": "array"
+              },
+              "refused": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "applied",
+              "display_staged",
+              "ok",
+              "pending_restart",
+              "refused"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Writes rows in the headless store as the Settings screen does: display rows are staged (settings_revert_display puts them back), others are saved. Session locks refuse what they forbid; refused rows come back with the reason.",
           "title": "Change player settings",
@@ -7948,6 +11952,55 @@
             "type": "object"
           },
           "name": "settings_catalogue",
+          "output": {
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "rows": {
+                "items": {
+                  "properties": {
+                    "cost": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "lock_reason": {},
+                    "locked": {
+                      "type": "boolean"
+                    },
+                    "page": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean"
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "count",
+              "rows"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Lists the player's Settings rows in a headless store: key, page, value, machine or profile, whether the engine reads it, cost tags, and any session lock.",
           "title": "List player settings rows",
@@ -7979,6 +12032,23 @@
             "type": "object"
           },
           "name": "settings_document",
+          "output": {
+            "properties": {
+              "probe": {},
+              "schema_version": {
+                "type": "integer"
+              },
+              "values": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "probe",
+              "schema_version",
+              "values"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Reads the headless store's machine document (display, graphics, the GPU probe) or profile document (controls, audio, interface, bindings), non-default values only.",
           "title": "Read a player settings document",
@@ -8021,6 +12091,35 @@
             "type": "object"
           },
           "name": "settings_get",
+          "output": {
+            "properties": {
+              "broken_rules": {
+                "type": "array"
+              },
+              "game": {},
+              "note": {
+                "type": "string"
+              },
+              "preset": {
+                "type": "string"
+              },
+              "previewing": {
+                "type": "boolean"
+              },
+              "values": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "broken_rules",
+              "game",
+              "note",
+              "preset",
+              "previewing",
+              "values"
+            ],
+            "type": "object"
+          },
           "permission": "catalogue.read",
           "summary": "Reads effective values for a game (default, then the quality preset, then saved files), and every rule the values break. With no keys or module it lists the saved values. One key also returns its full declaration and rules. preset previews a quality preset without saving it.",
           "title": "Read setting values",
@@ -8065,6 +12164,71 @@
             "type": "object"
           },
           "name": "settings_list",
+          "output": {
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "next": {
+                "type": "string"
+              },
+              "settings": {
+                "items": {
+                  "properties": {
+                    "default": {
+                      "type": [
+                        "boolean",
+                        "number",
+                        "string"
+                      ]
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "live": {
+                      "type": "boolean"
+                    },
+                    "module": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "phase": {
+                      "type": "integer"
+                    },
+                    "player": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "scope": {
+                      "type": "string"
+                    },
+                    "section": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "count",
+              "next",
+              "settings",
+              "truncated"
+            ],
+            "type": "object"
+          },
           "permission": "catalogue.read",
           "summary": "Lists declared settings with their kind, default, scope, phase and whether the engine reads them yet (live). Filter by module, scope, words, player-facing rows or live settings.",
           "title": "List settings",
@@ -8138,6 +12302,17 @@
             "type": "object"
           },
           "name": "settings_locks",
+          "output": {
+            "properties": {
+              "applied": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "applied"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Replaces the headless store's session locks, as a game mode would: pin a value, keep a number between min and max, or forbid choices. input.bindings locks every binding. An empty list lifts them all. Refused over a running game's store, whose locks are the game's.",
           "title": "Set session locks",
@@ -8156,6 +12331,21 @@
             "type": "object"
           },
           "name": "settings_revert_display",
+          "output": {
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "reverted": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "ok",
+              "reverted"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Puts back the last confirmed display mode in the headless store.",
           "title": "Revert a staged display mode",
@@ -8239,6 +12429,68 @@
             "type": "object"
           },
           "name": "surface_describe",
+          "output": {
+            "properties": {
+              "namespace": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "tools": {
+                "items": {
+                  "properties": {
+                    "allowed": {
+                      "type": "boolean"
+                    },
+                    "examples": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "input": {
+                      "properties": {
+                        "additionalProperties": {
+                          "type": "boolean"
+                        },
+                        "properties": {
+                          "type": "object"
+                        },
+                        "required": {
+                          "type": "array"
+                        },
+                        "type": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "summary": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "namespace",
+              "summary",
+              "tools"
+            ],
+            "type": "object"
+          },
           "permission": "catalogue.read",
           "summary": "Lists the tools in one namespace with their summaries, permissions and input schemas.",
           "title": "Describe a namespace",
@@ -8257,6 +12509,31 @@
             "type": "object"
           },
           "name": "surface_namespaces",
+          "output": {
+            "properties": {
+              "namespaces": {
+                "items": {
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "summary": {
+                      "type": "string"
+                    },
+                    "tools": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "namespaces"
+            ],
+            "type": "object"
+          },
           "permission": "catalogue.read",
           "summary": "Lists every tool namespace with a one-line summary and its tool count. Start here when you do not know which tools exist.",
           "title": "List tool namespaces",
@@ -8292,6 +12569,64 @@
             "type": "object"
           },
           "name": "surface_search",
+          "output": {
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "tools": {
+                "items": {
+                  "properties": {
+                    "allowed": {
+                      "type": "boolean"
+                    },
+                    "examples": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "input": {
+                      "properties": {
+                        "additionalProperties": {
+                          "type": "boolean"
+                        },
+                        "properties": {
+                          "type": "object"
+                        },
+                        "required": {
+                          "type": "array"
+                        },
+                        "type": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "summary": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "query",
+              "tools"
+            ],
+            "type": "object"
+          },
           "permission": "catalogue.read",
           "summary": "Finds tools whose name, title or summary match the query words, best first.",
           "title": "Search tools",
@@ -8428,6 +12763,49 @@
             "type": "object"
           },
           "name": "tasks_create",
+          "output": {
+            "properties": {
+              "created_by": {
+                "type": "string"
+              },
+              "created_ms": {
+                "type": "integer"
+              },
+              "id": {
+                "type": "integer"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "notes": {
+                "type": "array"
+              },
+              "state": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "updated_ms": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "created_by",
+              "created_ms",
+              "id",
+              "intent",
+              "kind",
+              "notes",
+              "state",
+              "title",
+              "updated_ms"
+            ],
+            "type": "object"
+          },
           "permission": "task.write",
           "summary": "Adds a task to the board in the todo state, for work you found but should not do now.",
           "title": "File a task",
@@ -8532,6 +12910,27 @@
             "type": "object"
           },
           "name": "tasks_list",
+          "output": {
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "next_offset": {},
+              "tasks": {
+                "type": "array"
+              },
+              "total": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "count",
+              "next_offset",
+              "tasks",
+              "total"
+            ],
+            "type": "object"
+          },
           "permission": "catalogue.read",
           "summary": "Lists tasks on the board with their state, newest first. By default only open tasks (todo, in_progress, review), 200 at a time; pass offset for the next page. Filter by kind, game, milestone, area, chapter, assignee or text.",
           "title": "List tasks",
@@ -9664,6 +14063,173 @@
             "type": "object"
           },
           "name": "terrain_setup",
+          "output": {
+            "properties": {
+              "bounds": {
+                "properties": {
+                  "max": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  "min": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "cells": {
+                "type": "integer"
+              },
+              "created": {
+                "type": "boolean"
+              },
+              "foliage": {
+                "properties": {
+                  "exclusions": {
+                    "type": "integer"
+                  },
+                  "instances": {
+                    "type": "integer"
+                  },
+                  "placements": {
+                    "type": "integer"
+                  },
+                  "rules": {
+                    "type": "integer"
+                  },
+                  "types": {
+                    "items": {
+                      "properties": {
+                        "collision": {
+                          "type": "string"
+                        },
+                        "cull_distance_m": {
+                          "type": "number"
+                        },
+                        "min_spacing_m": {
+                          "type": "number"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "tier": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "history": {
+                "properties": {
+                  "redo": {
+                    "type": "integer"
+                  },
+                  "undo": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "layers": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "type": "integer"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "nav_area": {
+                      "type": "string"
+                    },
+                    "surface": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "leaf_size_m": {
+                "type": "number"
+              },
+              "revision": {
+                "type": "integer"
+              },
+              "splines": {
+                "items": {
+                  "properties": {
+                    "flatten_falloff_m": {
+                      "type": "number"
+                    },
+                    "id": {
+                      "type": "integer"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "lanes": {
+                      "type": "integer"
+                    },
+                    "points": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "priority": {
+                      "type": "integer"
+                    },
+                    "shoulder_layer": {},
+                    "surface_layer": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "stale": {
+                "properties": {
+                  "foliage": {
+                    "type": "integer"
+                  },
+                  "tiles": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "bounds",
+              "cells",
+              "created",
+              "foliage",
+              "history",
+              "layers",
+              "leaf_size_m",
+              "revision",
+              "splines",
+              "stale"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Puts the engine's forest test world in a session as an editable terrain document and cooks it: rolling hills of 128 m cells from the world origin towards +X and +Z, four layers (forest floor 0, rock 1, meadow 2, road 3), a road along X through the middle (spline 1), and persistent foliage (five tree, bush and rock types and a grass) unless foliage is false. The session's world then holds the Terrain and FoliageInstances resources other systems read. Call it once per session before the other terrain_* tools. Returns what terrain_info returns.",
           "title": "Give a session a terrain",
@@ -10150,6 +14716,79 @@
             "type": "object"
           },
           "name": "ui_dump",
+          "output": {
+            "properties": {
+              "focused": {},
+              "frames": {
+                "type": "integer"
+              },
+              "nodes": {
+                "items": {
+                  "properties": {
+                    "checked": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
+                    "depth": {
+                      "type": "integer"
+                    },
+                    "disabled": {
+                      "type": "boolean"
+                    },
+                    "focusable": {
+                      "type": "boolean"
+                    },
+                    "focused": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "label": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "node": {
+                      "type": "integer"
+                    },
+                    "rect": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "value": {},
+                    "widget": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "screen": {
+                "type": "string"
+              },
+              "wants_input": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "focused",
+              "frames",
+              "nodes",
+              "screen",
+              "wants_input"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "Every node of the open screen in tree order: widget type, #id, label, value, checked state, rectangle, and whether it takes focus, has it, or is disabled.",
           "title": "Dump the widget tree",
@@ -10218,6 +14857,79 @@
             "type": "object"
           },
           "name": "ui_open",
+          "output": {
+            "properties": {
+              "focused": {},
+              "frames": {
+                "type": "integer"
+              },
+              "nodes": {
+                "items": {
+                  "properties": {
+                    "checked": {
+                      "type": [
+                        "null",
+                        "boolean"
+                      ]
+                    },
+                    "depth": {
+                      "type": "integer"
+                    },
+                    "disabled": {
+                      "type": "boolean"
+                    },
+                    "focusable": {
+                      "type": "boolean"
+                    },
+                    "focused": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "label": {
+                      "type": [
+                        "null",
+                        "string"
+                      ]
+                    },
+                    "node": {
+                      "type": "integer"
+                    },
+                    "rect": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "value": {},
+                    "widget": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "screen": {
+                "type": "string"
+              },
+              "wants_input": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "focused",
+              "frames",
+              "nodes",
+              "screen",
+              "wants_input"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Opens the sample menu or HUD fresh, at a size in pixels, and returns its tree. The menu is open until another call opens a screen.",
           "title": "Open a sample screen",
@@ -10259,6 +14971,44 @@
             "type": "object"
           },
           "name": "ui_press",
+          "output": {
+            "properties": {
+              "commands": {
+                "type": "array"
+              },
+              "focused": {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "node": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "key": {
+                "type": "string"
+              },
+              "times": {
+                "type": "integer"
+              },
+              "wants_input": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "commands",
+              "focused",
+              "key",
+              "times",
+              "wants_input"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Presses and releases a menu key through the menu input context and the UI input bridge, as a player's keyboard does: up, down, left, right, accept (Enter) or back (Escape). Returns the commands the UI sent the game and the focus after.",
           "title": "Press a menu key",
@@ -10288,6 +15038,35 @@
             "type": "object"
           },
           "name": "ui_text",
+          "output": {
+            "properties": {
+              "selector": {
+                "type": "string"
+              },
+              "texts": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "node": {
+                      "type": "integer"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "selector",
+              "texts"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The label or text, in the current locale, of every node matching a selector.",
           "title": "Read text",
@@ -10334,6 +15113,72 @@
             "type": "object"
           },
           "name": "vfx_capture",
+          "output": {
+            "properties": {
+              "effect": {
+                "type": "string"
+              },
+              "emitters": {
+                "items": {
+                  "properties": {
+                    "declared_m": {
+                      "type": "number"
+                    },
+                    "emitter": {
+                      "type": "string"
+                    },
+                    "max": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "min": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "frames": {
+                "type": "integer"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "pages_used": {
+                "type": "integer"
+              },
+              "running": {
+                "type": "integer"
+              },
+              "seconds": {
+                "type": "number"
+              },
+              "view": {
+                "type": "string"
+              },
+              "width": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "effect",
+              "emitters",
+              "frames",
+              "height",
+              "pages_used",
+              "running",
+              "seconds",
+              "view",
+              "width"
+            ],
+            "type": "object"
+          },
           "permission": "capture",
           "summary": "Renders an effect (default the built-in example) at the origin for a number of 60 Hz frames (default 30) on this machine's GPU with a vfx.debug_view overlay (off, overdraw, emitter_bounds or budgets) and returns the last frame as a PNG, with its emitters' bounds.",
           "title": "Capture an effect",
@@ -10362,6 +15207,54 @@
             "type": "object"
           },
           "name": "vfx_get_budgets",
+          "output": {
+            "properties": {
+              "culled": {
+                "type": "integer"
+              },
+              "lod1": {
+                "type": "integer"
+              },
+              "rows": {
+                "items": {
+                  "properties": {
+                    "budget": {
+                      "type": "integer"
+                    },
+                    "fraction": {
+                      "type": "number"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "used": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "running": {
+                "type": "integer"
+              },
+              "session": {
+                "type": "string"
+              },
+              "tier_scale": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "culled",
+              "lod1",
+              "rows",
+              "running",
+              "session",
+              "tier_scale"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The session's heap pages and each capped category's particles against their budgets, as the budgets debug view draws them, with running, LOD 1 and culled counts.",
           "title": "Read effect budgets",
@@ -10390,6 +15283,21 @@
             "type": "object"
           },
           "name": "vfx_list_active",
+          "output": {
+            "properties": {
+              "active": {
+                "type": "array"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "active",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.read",
           "summary": "The session's running effects with their LOD, capacity per emitter and each emitter's bounds in world space.",
           "title": "List running effects",
@@ -10408,6 +15316,51 @@
             "type": "object"
           },
           "name": "vfx_list_effects",
+          "output": {
+            "properties": {
+              "dir": {
+                "type": "string"
+              },
+              "effects": {
+                "items": {
+                  "properties": {
+                    "bounds_m": {
+                      "type": "number"
+                    },
+                    "category": {
+                      "type": "string"
+                    },
+                    "emitters": {
+                      "items": {
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "params": {
+                      "type": "array"
+                    },
+                    "source": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "errors": {
+                "type": "array"
+              }
+            },
+            "required": [
+              "dir",
+              "effects",
+              "errors"
+            ],
+            "type": "object"
+          },
           "permission": "asset.read",
           "summary": "The built-in example effect and the .mvfx files in content/vfx/: each effect's category, authored bounds, user parameters (type, default, and whether vfx_spawn can set it) and emitters with their particle caps, spawn schedule, longest life and bounds, and the files that do not load.",
           "title": "List effects",
@@ -11260,6 +16213,71 @@
             "type": "object"
           },
           "name": "world_setup",
+          "output": {
+            "properties": {
+              "bounds": {
+                "properties": {
+                  "max": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  "min": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "cells": {
+                "type": "integer"
+              },
+              "disk": {
+                "type": "string"
+              },
+              "entities": {
+                "type": "integer"
+              },
+              "layers": {
+                "type": "array"
+              },
+              "leaf_size_m": {
+                "type": "number"
+              },
+              "load_radius_m": {
+                "type": "number"
+              },
+              "lookahead_s": {
+                "type": "number"
+              },
+              "max_resident_cells": {
+                "type": "integer"
+              },
+              "role": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "bounds",
+              "cells",
+              "disk",
+              "entities",
+              "layers",
+              "leaf_size_m",
+              "load_radius_m",
+              "lookahead_s",
+              "max_resident_cells",
+              "role",
+              "session"
+            ],
+            "type": "object"
+          },
           "permission": "world.write",
           "summary": "Generates a world in a session and streams it: a square of 128 m leaf cells centred on the origin, each with a few entities, read from a scripted disk that answers after a set number of ticks, or with disk io from a real IO service that the io_* tools then read. A system then runs world partition on every tick the session steps. Nothing loads until a source is placed (world_drive_source) or a region is pinned (world_load_region). Call it once per session before the other world_* tools. Returns the world's bounds and the settings in use.",
           "title": "Give a session a streamed world",

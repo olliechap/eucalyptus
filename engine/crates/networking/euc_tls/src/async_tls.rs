@@ -103,12 +103,14 @@ fn load_pair(cert_pem: &[u8], key_pem: &[u8]) -> Result<Pair, TlsError> {
         not_after_unix_s: not_after(leaf.as_ref())
             .ok_or_else(|| TlsError::Config("the certificate's validity does not parse".into()))?,
     };
-    let key = PrivateKeyDer::from_pem_slice(key_pem)
+    let mut key = PrivateKeyDer::from_pem_slice(key_pem)
         .map_err(|_| TlsError::Config("the key PEM does not parse".into()))?;
-    let signing = provider()
-        .key_provider
-        .load_private_key(key)
-        .map_err(|_| TlsError::Config("the key is not a usable private key".into()))?;
+    // ring's signer is built from a borrow, so the DER this parse made is ours to wipe once
+    // ring holds the key (ONLN-20); the caller wipes the PEM.
+    let signing = rustls::crypto::ring::sign::any_supported_type(&key)
+        .map_err(|_| TlsError::Config("the key is not a usable private key".into()));
+    zeroize::Zeroize::zeroize(&mut key);
+    let signing = signing?;
     let certified = CertifiedKey::new(chain, signing);
     // Strict: an unknown consistency is refused too, unlike rustls's `with_single_cert`.
     certified

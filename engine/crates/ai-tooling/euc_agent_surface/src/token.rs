@@ -395,8 +395,9 @@ impl Authority {
         let mut ledger = self.usage.lock();
         let usage = ledger.entry(claims.token_id).or_default();
         check_calls(usage, quotas, now_ms)?;
+        // Images and diagnostics captures share the quota (DIAG-14).
         if usage.capture_bytes >= u64::from(quotas.capture_mb) << 20
-            && permission == Permission::Capture
+            && matches!(permission, Permission::Capture | Permission::DiagWrite)
         {
             return Err(ToolError::QuotaExceeded {
                 quota: format!("mcp.quota_capture_mb ({})", quotas.capture_mb),
@@ -446,7 +447,7 @@ impl Authority {
         let usage = ledger.entry(claims.token_id).or_default();
         if let Some(output) = output {
             let bytes: usize = output.images.iter().map(|image| image.bytes.len()).sum();
-            usage.capture_bytes += bytes as u64;
+            usage.capture_bytes += bytes as u64 + output.written_bytes;
         }
         if is_session(permission) {
             usage.session_us += duration_us;
