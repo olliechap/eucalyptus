@@ -9967,6 +9967,32 @@
             "type": "object"
           },
           "name": "procgen_nodes",
+          "output": {
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "nodes": {
+                "items": {
+                  "properties": {
+                    "category": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "count",
+              "nodes"
+            ],
+            "type": "object"
+          },
           "permission": "asset.read",
           "summary": "Every node type the server can run (built-in and offline), each with its name@version, category, input and output pins with their types, and parameters with defaults, ranges, units and help. `category` keeps one palette group (`noise`, `mask`, `erosion`, ...).",
           "title": "List procgen node types",
