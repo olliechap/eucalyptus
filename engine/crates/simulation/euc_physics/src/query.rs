@@ -335,7 +335,56 @@ pub(crate) fn core_contact(
     shape2: &dyn Shape,
     prediction: f32,
 ) -> Option<pq::Contact> {
-    core_contact_within(at, capsule, pose2, shape2, prediction, single_handover())
+    HANDED_OVER.set(false);
+    let c = core_contact_within(at, capsule, pose2, shape2, prediction, single_handover());
+    // PHYS-31: where the query above handed a flat-faced shape over to the whole capsule (its
+    // core under `CORE_EXACT_GAP`, or inside), the `f64` band (`local_frame::band`) answers; a
+    // shape it does not cover keeps the result above. The test is the core's own distance at
+    // the handover, not the result's, which can be 0.3 m off there.
+    // A lone triangle's segment query can also find nothing a few 1e-5 m off its edge (GJK on
+    // two flat shapes; `phys31_rows`): the band, which measures it in `f64`, takes it too.
+    let lost = c.is_none() && shape2.as_triangle().is_some();
+    // A core wholly under a height field is clear of it, so no handover happens, and the core's
+    // own result points down, through the world: a height field's front is its top, so the band
+    // takes any result that points under it.
+    let under = shape2.as_heightfield().is_some()
+        && c.is_some_and(|c| c.normal2.dot(pose2.rotation * Vector::Y) < 0.0);
+    if (HANDED_OVER.get() || lost || under)
+        && exact_band()
+        && hands_over(shape2)
+        && let Some(band) =
+            crate::local_frame::band::band_contact(at, capsule, pose2, shape2, prediction)
+    {
+        #[cfg(feature = "test-faults")]
+        crate::faults::count_band();
+        return band;
+    }
+    c
+}
+
+thread_local! {
+    /// Set when a query handed a flat-faced shape over to the whole capsule's query (its core
+    /// within the handover distance of a part), for [`core_contact`]'s PHYS-31 band.
+    static HANDED_OVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Notes a handover to the whole capsule's query for [`core_contact`] (PHYS-31).
+pub(crate) fn note_handover() {
+    HANDED_OVER.set(true);
+}
+
+/// Whether PHYS-31's band runs below `CORE_EXACT_GAP`. Off only under the `test-faults` token
+/// `phys31`, and whenever PHYS-30's handover or PHYS-29's rebase is off (`phys30`, `phys24`,
+/// `clip`, `rebase`), so each older token still shows the values it pinned.
+fn exact_band() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::band_off()
+        || crate::faults::exact_handover_off()
+        || !crate::local_frame::composite::rebases()
+    {
+        return false;
+    }
+    true
 }
 
 /// [`core_contact`] with a single shape's handover given: `single_handover()` from a caller,
@@ -480,6 +529,7 @@ fn core_contact_within(
         crate::faults::count_old_epa();
     }
     if c.dist < handover && hands_over(shape2) {
+        note_handover();
         #[cfg(feature = "test-faults")]
         crate::faults::count_handover();
         // The segment is inside the shape, or within `CORE_EXACT_GAP` of it: GJK on the segment loses its
@@ -3050,12 +3100,19 @@ mod core_tests {
         // PHYS-29's moved hull support map (D6) moved it; with `hullshift` off it is PHYS-24's.
         // PHYS-30's handover at `CORE_EXACT_GAP` moved it again; with `phys30` off it is PHYS-29's.
         // PHYS-26's closed form for the upright cylinder moved it again (below).
+        // PHYS-31's band below `CORE_EXACT_GAP` moved it again; with `phys31` off it is the
+        // value before (56e02747…), and each older token below is as it was.
         assert_eq!(
             seeded_core_hash(&shapes),
-            "56e02747073b5775f1cdb4983601d039e322c58a9323018dfd5dfe9bbc0faa02"
+            "c3e674ccad3e7fbd98ec81ddd0086adca0ef8b867ff81b7f976e85f50d8f81bc"
         );
         #[cfg(feature = "test-faults")]
         {
+            let _band = crate::faults::band_off_guard();
+            assert_eq!(
+                seeded_core_hash(&shapes),
+                "56e02747073b5775f1cdb4983601d039e322c58a9323018dfd5dfe9bbc0faa02"
+            );
             // PHYS-26's closed form for the cylinder moved it; with `phys26` off it is PHYS-30's.
             let was26 = crate::faults::set_parallel_cylinder_off(true);
             assert_eq!(
@@ -3087,12 +3144,18 @@ mod core_tests {
         // (PR #443's delta review, G5; PHYS-29's D10 and D25): under `rebase`, `triclip` and
         // `handover`, recorded with each token off in turn; with `rebase` off it is PHYS-24's.
         let shapes: [(Box<dyn Shape>, f32); 1] = [(Box::new(wall_mesh(4.0)), 0.0)];
+        // PHYS-31's band moved it; with `phys31` off it is the value before (0bb74a5b…).
         assert_eq!(
             seeded_core_hash(&shapes),
-            "0bb74a5b4cbcb05d1f5a22ce11142b35e6b59afa77e2ef934b4a43e417209405"
+            "8cfb180c51ebbd0dd7b3dd0cc2d724e97b3c2eaaf6e94c457b716788fff259de"
         );
         #[cfg(feature = "test-faults")]
         {
+            let _band = crate::faults::band_off_guard();
+            assert_eq!(
+                seeded_core_hash(&shapes),
+                "0bb74a5b4cbcb05d1f5a22ce11142b35e6b59afa77e2ef934b4a43e417209405"
+            );
             let off = |set: fn(bool) -> bool| {
                 let was = set(true);
                 let h = seeded_core_hash(&shapes);
@@ -3629,6 +3692,10 @@ mod core_tests {
         // angle bar is reported per row, not asserted: on the grid mesh and the height field it
         // is broken by main's path (up to 90° at the shared vertex and deeper than 1 cm), which
         // is PHYS-31's input (`ci-logs/phys29-d17-below-a-sheet.log`).
+        // With PHYS-31's band off this is the record of the rule before it; the band's own bar is
+        // `phys31_rows::below_a_sheet_the_push_is_never_through`.
+        #[cfg(feature = "test-faults")]
+        let _band = crate::faults::band_off_guard();
         let r = R - SKIN;
         let mut failed = Vec::new();
         let (mut up, mut down) = (0usize, 0usize);
@@ -3723,6 +3790,8 @@ mod core_tests {
     #[cfg(feature = "test-faults")]
     #[test]
     fn below_the_exact_gap_a_composite_is_phys24s_bit_for_bit() {
+        // With PHYS-31's band off: the band now answers below `CORE_EXACT_GAP`.
+        let _band = crate::faults::band_off_guard();
         // D28's attribution: with the nearest part's core under `CORE_EXACT_GAP`, a composite's
         // contact is PHYS-24's composite path exactly (here: with PHYS-29's rebase switched off,
         // which is main's), at the shared features and faces, at 0 and 500 m, and with the
@@ -3817,7 +3886,17 @@ mod core_tests {
                 "272f0fa7785a79a8287f5174a9d2e904e746cec6a461d2f002f58a7f5c824349",
             ),
         ];
-        for (offset, on, _no_handover, _before) in pins {
+        // PHYS-31's band below `CORE_EXACT_GAP` moved both; with `phys31` off they are the values
+        // before, and each of PHYS-29's tokens is as it was.
+        let band = [
+            "616f983d6c1b3c7212655ba724ded84e9092bd5195ad21abaf4ff152245015a3",
+            "4a45389043b3ab09fd67523ef814273e38c3cc65e46af622a8540f5083554e68",
+        ];
+        for ((offset, on, _no_handover, _before), band) in pins.into_iter().zip(band) {
+            assert_eq!(shared_feature_hash(offset), band, "at {offset}");
+            #[cfg(feature = "test-faults")]
+            let _band = crate::faults::band_off_guard();
+            #[cfg(feature = "test-faults")]
             assert_eq!(shared_feature_hash(offset), on, "at {offset}");
             #[cfg(feature = "test-faults")]
             for (off, want) in [
@@ -3835,5 +3914,262 @@ mod core_tests {
                 assert_eq!(got, want, "at {offset}");
             }
         }
+    }
+
+    /// PHYS-31: the capsule's contact with each floor at `gaps` over every spot, with its worst
+    /// normal off straight up (°) and worst |dist − (gap − r)| (m), per floor.
+    fn band_floor_rows(
+        floors: &[(&'static str, Box<dyn Shape>, Pose)],
+        offset: Vector,
+        gaps: &[f32],
+        failed: &mut Vec<String>,
+        dist_bar: f32,
+    ) {
+        let r = R - SKIN;
+        for (label, shape, pose2) in floors {
+            for &gap in gaps {
+                for (spot_label, spot) in SPOTS {
+                    let (mut deg, mut dist, mut none) = (0.0f32, 0.0f32, 0u32);
+                    for at in over_spot(offset, spot, gap) {
+                        let Some(c) = core(&at, &**shape, pose2) else {
+                            none += 1;
+                            continue;
+                        };
+                        let again = core(&at, &**shape, pose2).unwrap();
+                        if c.dist.to_bits() != again.dist.to_bits()
+                            || c.normal2.to_array().map(f32::to_bits)
+                                != again.normal2.to_array().map(f32::to_bits)
+                        {
+                            failed.push(format!("{label} {spot_label} {gap}: not deterministic"));
+                        }
+                        let n = c.normal2.normalize_or_zero();
+                        if !(c.dist.is_finite() && n.is_finite()) {
+                            failed.push(format!("{label} {spot_label} {gap}: not finite"));
+                            continue;
+                        }
+                        // Never through: the push is out of the floor's top.
+                        let off = if n.y > 0.0 {
+                            n.y.clamp(-1.0, 1.0).acos().to_degrees()
+                        } else {
+                            180.0
+                        };
+                        deg = deg.max(off);
+                        dist = dist.max((c.dist - (gap - r)).abs());
+                    }
+                    if none > 0 || deg > 0.1 || dist > dist_bar {
+                        failed.push(format!(
+                            "{label} {spot_label} gap {gap} offset {}: {none} none, {deg}°, {dist} m",
+                            offset.length()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn below_the_exact_gap_composite_rows_are_exact() {
+        // PHYS-31 (D23): PHYS-29's shared-feature rows (a 1 m grid mesh, a height field, a
+        // two-cuboid compound; the vertex of six, the height field's vertex, the seam, two face
+        // spots; offsets 0 and 500 m; tilts 0, 30 and 60° at 24 yaws) below `CORE_EXACT_GAP` to
+        // 1e-5 m, at PR 1's bars: the normal straight up within 0.1°, the distance within 2e-7 m.
+        let mut failed = Vec::new();
+        for offset in [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)] {
+            let floors = shared_feature_floors(offset);
+            band_floor_rows(
+                &floors,
+                offset,
+                &[CORE_EXACT_GAP * 0.99, 1e-3, 3e-4, 1e-4, 3e-5, 1e-5],
+                &mut failed,
+                2e-7,
+            );
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// The floors of [`shared_feature_floors`] that are sheets, and a one-triangle mesh.
+    fn sheets(offset: Vector) -> Vec<(&'static str, Box<dyn Shape>, Pose)> {
+        let mut floors: Vec<(&str, Box<dyn Shape>, Pose)> = shared_feature_floors(offset)
+            .into_iter()
+            .filter(|(label, ..)| *label != "compound")
+            .collect();
+        floors.push((
+            "one triangle",
+            Box::new(
+                TriMesh::new(
+                    vec![
+                        Vector::new(-6.0, 0.0, -4.0),
+                        Vector::new(0.0, 0.0, 8.0),
+                        Vector::new(6.0, 0.0, -4.0),
+                    ],
+                    vec![[0, 1, 2]],
+                )
+                .unwrap(),
+            ),
+            Pose::from_translation(offset),
+        ));
+        floors
+    }
+
+    #[test]
+    fn below_a_sheet_the_push_is_never_through() {
+        // PHYS-31 (D17, Amendment 5): the core's low end under a sheet, the segment crossing it,
+        // at −1e-5, −1e-3, −1 cm and −r/2, at every spot, tilts 0, 30 and 60° at 24 yaws, offsets
+        // 0 and 500 m: the push is straight up out of the sheet's top (within 0.1°), by the
+        // depth (the distance within 1e-6 m of h − r), finite and the same on a second query.
+        // The rule before it pushed down through the sheet in some of these.
+        let r = R - SKIN;
+        let mut failed = Vec::new();
+        for offset in [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)] {
+            band_floor_rows(
+                &sheets(offset),
+                offset,
+                &[-1e-5, -1e-3, -1e-2, -r / 2.0],
+                &mut failed,
+                1e-6,
+            );
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    #[test]
+    fn a_segment_wholly_under_a_height_field_is_pushed_up() {
+        // A height field's front is its top: a core wholly under it (its top end 5 cm below the
+        // surface, upright) is pushed up by its whole depth, never down.
+        let r = R - SKIN;
+        for offset in [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)] {
+            let floors = shared_feature_floors(offset);
+            let (_, field, pose2) = floors.iter().find(|(l, ..)| *l == "height field").unwrap();
+            let gap = -(2.0 * HH + 0.05);
+            for (spot_label, spot) in SPOTS {
+                for at in over_spot(offset, spot, gap).take(24) {
+                    let c = core(&at, &**field, pose2).expect("a contact");
+                    let n = c.normal2.normalize_or_zero();
+                    assert!(n.y > 0.9999, "{spot_label}: {n:?}");
+                    assert!(
+                        (c.dist - (gap - r)).abs() < 1e-5,
+                        "{spot_label}: {}",
+                        c.dist
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_compound_entered_at_its_seam_is_pushed_out_of_its_top() {
+        // PHYS-31 (D14's seam rows): the two-cuboid compound entered at its seam and at two face
+        // spots, at −1e-5, −1e-3, −1 cm and −r/2, every tilt and yaw, offsets 0 and 500 m: the
+        // push clears both parts at once, straight up out of the top, never sideways into the
+        // neighbour (1 to 33 of 72 went through before).
+        let r = R - SKIN;
+        let mut failed = Vec::new();
+        for offset in [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)] {
+            let floors: Vec<_> = shared_feature_floors(offset)
+                .into_iter()
+                .filter(|(label, ..)| *label == "compound")
+                .collect();
+            band_floor_rows(
+                &floors,
+                offset,
+                &[-1e-5, -1e-3, -1e-2, -r / 2.0],
+                &mut failed,
+                1e-6,
+            );
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    #[test]
+    fn a_segment_inside_a_single_solid_leaves_by_the_nearest_face() {
+        // PHYS-31: a cuboid and its hull, 4 × 1 × 4 m, entered from the top over a face spot by
+        // 1e-5 m to r/2 at every tilt and yaw, offsets 0 and 500 m: the push is straight up out of
+        // the top by the depth, never through the bottom or out of a far side.
+        let r = R - SKIN;
+        let half = Vector::new(2.0, 0.5, 2.0);
+        let mut failed = Vec::new();
+        for offset in [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)] {
+            let at = Pose::from_translation(offset + Vector::new(0.0, -half.y, 0.0));
+            let floors: Vec<(&'static str, Box<dyn Shape>, Pose)> = vec![
+                ("cuboid", Box::new(Cuboid::new(half)), at),
+                (
+                    "hull",
+                    Box::new(ConvexPolyhedron::from_convex_hull(&box_points(half)).unwrap()),
+                    at,
+                ),
+            ];
+            band_floor_rows(
+                &floors,
+                offset,
+                &[-1e-5, -1e-3, -1e-2, -r / 2.0],
+                &mut failed,
+                1e-6,
+            );
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    #[cfg(feature = "test-faults")]
+    #[test]
+    fn the_band_answers_below_the_exact_gap_and_nowhere_else() {
+        // PHYS-31's path and confinement: over every floor, sheet and solid above, the band
+        // answers at core gaps under `CORE_EXACT_GAP` and inside, and never at or above it; there
+        // every result is bit for bit the one with the band off.
+        let r = R - SKIN;
+        let bits = |c: Option<pq::Contact>| {
+            c.map(|c| {
+                (
+                    c.dist.to_bits(),
+                    [c.normal1, c.normal2, c.point1, c.point2]
+                        .map(|v| v.to_array().map(f32::to_bits)),
+                    c.subshape2,
+                )
+            })
+        };
+        let half = Vector::new(2.0, 0.5, 2.0);
+        let (mut below, mut above) = (0u32, 0u32);
+        for offset in [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)] {
+            let mut floors = shared_feature_floors(offset);
+            floors.extend(
+                sheets(offset)
+                    .into_iter()
+                    .filter(|(l, ..)| *l == "one triangle"),
+            );
+            let at = Pose::from_translation(offset + Vector::new(0.0, -half.y, 0.0));
+            floors.push(("cuboid", Box::new(Cuboid::new(half)), at));
+            floors.push((
+                "hull",
+                Box::new(ConvexPolyhedron::from_convex_hull(&box_points(half)).unwrap()),
+                at,
+            ));
+            for (label, shape, pose2) in &floors {
+                for gap in [-r / 2.0, -1e-3, 1e-4, CORE_EXACT_GAP * 0.99] {
+                    for (_, spot) in SPOTS {
+                        for at in over_spot(offset, spot, gap).step_by(5) {
+                            let n = crate::faults::bands();
+                            let _ = core(&at, &**shape, pose2);
+                            assert!(crate::faults::bands() > n, "{label} {gap}");
+                            below += 1;
+                        }
+                    }
+                }
+                for gap in [CORE_EXACT_GAP * 1.01, 5e-3, 1e-2, 0.1, r] {
+                    for (_, spot) in SPOTS {
+                        for at in over_spot(offset, spot, gap).step_by(5) {
+                            let n = crate::faults::bands();
+                            let on = core(&at, &**shape, pose2);
+                            assert_eq!(crate::faults::bands(), n, "{label} {gap}");
+                            let off = {
+                                let _band = crate::faults::band_off_guard();
+                                core(&at, &**shape, pose2)
+                            };
+                            assert_eq!(bits(on), bits(off), "{label} {gap}");
+                            above += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(below > 1000 && above > 1000, "{below} {above}");
     }
 }
