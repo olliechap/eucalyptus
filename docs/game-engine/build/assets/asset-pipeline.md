@@ -2570,8 +2570,18 @@ at most one block a chunk), `the_tables_and_a_levels_chunks_are_enough_to_read_i
 - `euc_asset_pipeline`: `CookTarget::web_client()` (`web-client`, platform `web`, BC textures,
   audio as every target cooks it) with `range_chunks: true`; other targets keep their keys and
   build ids. The setting `cook.web_range_chunk_kb` (default 1024) sets the chunk.
-- No package format version change: a v2 reader without this change ignores the flag and the
-  field.
+- No package format version change. A v2 build without this change ignores the flag and the
+  field on unverified reads only: a build before APIPE-38 refuses a signed range-chunked package
+  at verified mount, because the signature covers the re-serialised header, which that build
+  writes without the field. Packages need an engine build that matches them, as they ship
+  together (`reviews/p4w-pr967-review.md` C1). `tests/signing.rs`
+  `a_signed_packages_range_chunk_is_covered_by_its_signature` holds the coverage (C2).
+- Cost of BC only (review C4): `web-client` is for desktop browsers whose adapters have BC. On an
+  adapter without it every texture takes the CPU decode, which costs 4 times the memory for BC7
+  and BC5 (to RGBA8) and 8 times for BC6H (to RGBA16F), a 2048 x 2048 BC7 texture with mips
+  growing from about 5.6 MB to about 22 MB, plus decode time on the page's one thread. Mobile
+  browsers' adapters mostly offer ETC2 and ASTC rather than BC; APIPE-50 adds a package variant
+  for them.
 
 ### APIPE-39 BC7 `balanced` meets its 4K cook budget
 
@@ -3604,3 +3614,26 @@ loads them; `cargo run -p xtask -- ci`.
 4. USD and Alembic are not dependencies until a person decides their licences. zstd goes through
    `euc_compress`.
 5. No third-party files are committed as test fixtures; tests generate their own.
+
+### APIPE-50 A web package for adapters without BC
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | APIPE-38 | todo |
+
+**Goal.** Filed by APIPE-38's review (`reviews/p4w-pr967-review.md` C4). `web-client` cooks BC
+only, and an adapter without `texture-compression-bc` decodes every texture on the CPU at load: 4
+times the memory for BC7 and BC5, 8 times for BC6H, and decode time on the page's one thread.
+Mobile browsers' adapters mostly offer ETC2 and ASTC instead. Add a second texture family for
+web adapters without BC, ASTC (the spec's mobile encoder, astc-encoder) or ETC2, cooked as a
+separate package variant (for example `web-client-astc`) that the page picks at load from the
+adapter's features, so range reads fetch one family only. Measure it against the CPU decode
+(memory and load time on a phone). Required before any mobile-browser target. Whether Basis or
+KTX2 transcoding is allowed beyond mods is an Open question for a person, not decided here.
+
+**Tests.** The variant cooks and its package is range-chunked as `web-client`'s; the page picks
+the variant from the adapter's features; on an adapter without BC the variant uploads as it is.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets);
+[web-play.md](../../web-play.md) ("Content").
+

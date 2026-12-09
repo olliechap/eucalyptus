@@ -237,10 +237,11 @@ impl PackageHeader {
         let names_len = r.u64()?;
         let range_chunk = r.u32()?;
         if flags & FLAG_RANGE_CHUNKS != 0
-            && !(MIN_RANGE_CHUNK..=MAX_RANGE_CHUNK).contains(&range_chunk)
+            && (!(MIN_RANGE_CHUNK..=MAX_RANGE_CHUNK).contains(&range_chunk)
+                || !u64::from(range_chunk).is_multiple_of(BLOCK_ALIGN))
         {
             return Err(IoError::Package(format!(
-                "range chunks of {range_chunk} bytes; {MIN_RANGE_CHUNK} to {MAX_RANGE_CHUNK} are allowed"
+                "range chunks of {range_chunk} bytes; a multiple of {BLOCK_ALIGN} from {MIN_RANGE_CHUNK} to {MAX_RANGE_CHUNK} is allowed"
             )));
         }
         Ok(Self {
@@ -1966,9 +1967,17 @@ mod tests {
             u32::from_le_bytes(chunked[CHUNK..CHUNK + 4].try_into().unwrap()),
             MIN_RANGE_CHUNK
         );
-        let mut tiny = chunked.clone();
-        tiny[CHUNK..CHUNK + 4].copy_from_slice(&100u32.to_le_bytes());
-        assert!(PackageReader::from_bytes("t.mpak", tiny, VerifyMode::Always).is_err());
+        for bad in [100, MIN_RANGE_CHUNK + 1, MAX_RANGE_CHUNK + 4096] {
+            let mut tiny = chunked.clone();
+            tiny[CHUNK..CHUNK + 4].copy_from_slice(&bad.to_le_bytes());
+            assert!(
+                matches!(
+                    PackageReader::from_bytes("t.mpak", tiny, VerifyMode::Always),
+                    Err(IoError::Package(_))
+                ),
+                "{bad}"
+            );
+        }
         // A plain package that claims range chunks it does not keep is corrupt.
         let mut claimed = pack(sample());
         let flags = u16::from_le_bytes([claimed[FLAGS], claimed[FLAGS + 1]]) | FLAG_RANGE_CHUNKS;

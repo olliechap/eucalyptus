@@ -708,7 +708,8 @@
                 "enum": [
                   "editor",
                   "pc-client",
-                  "pc-server"
+                  "pc-server",
+                  "web-client"
                 ]
               }
             },
