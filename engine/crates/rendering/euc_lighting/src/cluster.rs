@@ -56,6 +56,18 @@ impl ClusterGrid {
         self.x * self.y * self.z
     }
 
+    /// The grid's columns and rows over a `width` × `height` render rectangle at its top left,
+    /// with every slice: what the cluster pass builds when the grid covers a larger
+    /// allocation (POST-27). The whole grid when the rectangle is the grid's own size.
+    pub fn drawn(&self, config: &ClusterConfig, width: u32, height: u32) -> Self {
+        let tile = config.tile_px.max(1);
+        Self {
+            x: width.div_ceil(tile).min(self.x),
+            y: height.div_ceil(tile).min(self.y),
+            z: self.z,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

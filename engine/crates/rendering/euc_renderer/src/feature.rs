@@ -348,6 +348,13 @@ pub trait RenderFeature: Send {
     /// answer.
     fn forget_view(&mut self, _device: &Device, _view: ViewId) {}
 
+    /// The renderer is being dropped (REND-52): destroy every GPU resource the feature made
+    /// and still holds (its buffers, textures, views, samplers and bind groups). Called once,
+    /// on every feature, enabled or not, after [`Self::forget_view`] for each view the renderer
+    /// still knew. The feature is not used again. A feature that holds no GPU resource need not
+    /// answer.
+    fn destroy(&mut self, _device: &Device) {}
+
     /// Once per frame, after the GPU scene upload and before any view is built.
     fn prepare(&mut self, _ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         Ok(())

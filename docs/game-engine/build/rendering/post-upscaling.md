@@ -2082,7 +2082,7 @@ and ghost bounds hold; `cargo run -p xtask -- ci` passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POST-18 | todo |
+| P4 | S | POST-18 | review |
 
 **Goal.** Filed by the POST-18 done ruling (`reviews/done-sweep/batch42-ruling-a.md` R2, F2),
 from POST-18's named follow-up. Since POST-18, render-size targets are allocated at the largest
@@ -2108,6 +2108,45 @@ is re-timed.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (dynamic resolution),
 [renderer.md](../../modules/rendering/renderer.md) (render targets at the largest scale).
+
+**Built.** The grids keep covering the allocation; their dispatches cover the rectangle:
+- Fog (`euc_env_render`): the light and integrate passes dispatch `FroxelGrid::drawn(width,
+  height)`, the columns and rows over the rectangle and one more each, with every slice;
+  `FogOutputs::dispatched` reports it.
+- Clusters (`euc_lighting`): `lighting.clusters` dispatches `ClusterGrid::drawn`, and
+  `build_clusters` takes the drawn columns and rows from `u_view.viewport` and the tile size and
+  maps its invocation onto the grid's index; `LightingStats::cluster_froxels` counts them.
+- Clouds (`euc_env_render`): the march dispatches the texels over the rectangle, the ones
+  `cs_clouds` already drew; `CloudOutputs::dispatched` reports it.
+
+Tests on lavapipe (64-pixel view, clusters 8 pixels a tile):
+`at_half_scale_fog_clusters_and_clouds_dispatch_only_the_render_rectangle` (at 1.0 every dispatch
+is its whole grid; at 0.5 fog `[3, 3, 64]` of `[4, 4, 64]`, clusters 4 × 4 × 32 of 8 × 8 × 32,
+clouds 8 × 8 of 16 × 16; the built froxels hold exactly the lights `assign_lights` gives a native
+32-pixel view, which fails if the shader writes its invocation index instead of the grid's) and
+`a_frame_is_the_same_reached_by_a_sweep_or_set` (fog and clouds, no histories: at 75% and at 50%,
+after a sweep that drew larger frames just before, the rectangle of the lit HDR equals the frame
+set to that scale from the start, texel for texel). POST-18's sweep tests pass unchanged
+(`a_scale_sweep_keeps_the_lit_scene_and_its_histories`, `a_scale_sweep_allocates_nothing_after_the_first_pass`,
+`dynamic_resolution_sweeps_without_allocating`).
+
+Choices made:
+- **The fog fills one more column and row than the rectangle covers.** The forward fog lookup
+  (`fwd_fog_at`) samples the integrated volume bilinearly, so a pixel near the rectangle's right
+  or bottom edge reads the next froxel; the history filter does too. That froxel is computed as
+  POST-18 left it (its pixel clamped to the rectangle's edge). At a 1080p allocation and 0.5 that is 61 of 120
+  columns rather than 60. The identity test did not tell the two apart on a 64-pixel view, so the
+  extra column is kept on the reading of the shaders rather than on a failing test.
+- **Clusters take no extra column**: they are read by pixel (`fwd_froxel`), never filtered.
+- **The extent is derived in the shader** from `u_view.viewport` and the tile, with the same
+  integer formula as `ClusterGrid::drawn`, rather than a new uniform lane.
+- The fog's material inject dispatches (one per volume over its own froxel range) and lighting's
+  forward volume are unchanged: the WP names the fog, cluster and cloud passes.
+
+Still open:
+- Person check: VER-20's POST-18 line is re-timed on the reference GPU (4K, DRS held at 0.5):
+  the fog, cluster and cloud passes against the same passes at a native 0.5 render size. Nothing
+  here was timed; the dispatch counts are what changed.
 
 ### POST-28 Colour-vision filters: hue-preserving range, a simulation severity, tritan checked
 

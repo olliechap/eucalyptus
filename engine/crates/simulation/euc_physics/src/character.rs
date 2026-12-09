@@ -489,6 +489,7 @@ impl Ctx<'_> {
                 skin: 0.0,
                 stop_at_penetration: false,
                 statics_only: false,
+                exact_ball: false,
             },
         )
     }
