@@ -200,6 +200,25 @@
         hidden_variants: true,
         run: Cargo(["run", "--release", "-q", "-p", "xtask", "--", "fuzz"]),
     ),
+    // Added in VER-45, waiting for the qa-lead's approval. The nightly coverage-guided run over
+    // engine/fuzz: `xtask cargo-fuzz` builds the fuzz workspace with `cargo fuzz` on its pinned
+    // nightly and runs every target from its checked-in seeds for verify.cargo_fuzz_seconds (each
+    // input bounded by verify.fuzz_hang_s), keeping each target's corpus between runs outside the
+    // repository. A crash, hang or out-of-memory fails the gate with the target's name and
+    // libFuzzer's reproducer under engine/target/cargo-fuzz/<target>/. The gate passes
+    // --require, so a machine without the pinned nightly or cargo-fuzz fails it rather than
+    // skipping (a skip proves nothing); run by hand, without --require, the run skips. Placement
+    // approved by the qa-lead (delegated) in reviews/p4-batch957-965-architect.md, with C3.
+    (
+        id: "gate.cargo_fuzz",
+        kind: Fuzz,
+        scope: (crates: ["*"]),
+        triggers: [Nightly],
+        owner: "qa-lead",
+        timeout_s: 3600,
+        flake_policy: (retries: Some(0)),
+        run: Cargo(["run", "--release", "-q", "-p", "xtask", "--", "cargo-fuzz", "--require"]),
+    ),
     // Added in VER-37, waiting for the qa-lead's approval. The nightly mutation run: the code a
     // day's changes touched (HEAD's first-parent history back to a day before HEAD's commit) is
     // mutated one change at a time in a copy of the tree, and each changed crate's own tests run

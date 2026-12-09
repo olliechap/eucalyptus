@@ -219,6 +219,27 @@ impl Rig {
         settings: &[(&str, f64)],
         draw_ground: bool,
     ) -> Option<Rig> {
+        Rig::with_types(
+            &types(),
+            terrain,
+            rules,
+            draw,
+            meshes,
+            settings,
+            draw_ground,
+        )
+    }
+
+    /// [`Rig::with_meshes`] over the foliage table `types` in place of [`types`].
+    fn with_types(
+        types: &[FoliageType],
+        terrain: Terrain,
+        rules: &[ScatterRule],
+        draw: Vec<Option<GroundCoverTypeDraw>>,
+        meshes: Vec<GroundCoverMesh>,
+        settings: &[(&str, f64)],
+        draw_ground: bool,
+    ) -> Option<Rig> {
         let device = Device::headless_for_test()?;
         let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
         let shared = MaterialRuntime::new(&device, MaterialSettings::default())
@@ -238,7 +259,7 @@ impl Rig {
             );
             r.add_feature(Box::new(ground)).expect("terrain");
         }
-        let rules = GroundCoverRules::new(42, &types(), rules).unwrap();
+        let rules = GroundCoverRules::new(42, types, rules).unwrap();
         let mut feature = GroundCoverFeature::new(shared.clone(), grid(), rules, draw)
             .unwrap()
             .with_meshes(meshes)
@@ -1012,9 +1033,267 @@ fn setting_splines_scatters_the_chunks_again() {
     }
 }
 
+/// The bench's meadow: 8 × 8 flat tiles over cells 4..12, all layer 0.
+fn meadow_terrain() -> Terrain {
+    let mut terrain = Terrain::new(grid());
+    for cz in 4..12 {
+        for cx in 4..12 {
+            terrain
+                .insert_tile(tile(cx, cz, &|_, _| 0.0, &|_, _| 1.0, &|_, _| false))
+                .unwrap();
+        }
+    }
+    terrain
+}
+
+/// The mesh meadow's foliage table: grass, a pebble and a flower, all ground cover.
+fn meadow_types() -> Vec<FoliageType> {
+    vec![
+        FoliageType::new("grass", FoliageTier::GroundCover, 0.25),
+        FoliageType {
+            scale_range: (0.7, 1.3),
+            ..FoliageType::new("pebble", FoliageTier::GroundCover, 0.25)
+        },
+        FoliageType {
+            scale_range: (0.8, 1.2),
+            ..FoliageType::new("flower", FoliageTier::GroundCover, 0.25)
+        },
+    ]
+}
+
+/// The mesh meadow's rules: the pebble and the flower take an eighth of the point tile each,
+/// the grass every point left (TERR-35: about a quarter of the density as meshes).
+fn meadow_mesh_rules() -> Vec<ScatterRule> {
+    let eighth = (euc_terrain::GroundCoverPoints::get().per_m2() / 8.0) as f32;
+    vec![
+        ScatterRule::new(1, eighth, 12),
+        ScatterRule::new(2, eighth, 13),
+        ScatterRule::new(0, 4.0, 11),
+    ]
+}
+
+/// A pebble 0.16 m wide and 7 cm tall: a squashed sphere of 16 segments and 8 rings (224
+/// triangles), with its normals.
+fn pebble_mesh() -> GroundCoverMesh {
+    const SEGMENTS: u32 = 16;
+    const RINGS: u32 = 8;
+    let (radius, height) = (0.08f32, 0.07f32);
+    let mut mesh = GroundCoverMesh::default();
+    for ring in 0..=RINGS {
+        let polar = std::f32::consts::PI * ring as f32 / RINGS as f32;
+        for seg in 0..=SEGMENTS {
+            let azimuth = std::f32::consts::TAU * seg as f32 / SEGMENTS as f32;
+            let n = [
+                polar.sin() * azimuth.cos(),
+                polar.cos(),
+                polar.sin() * azimuth.sin(),
+            ];
+            mesh.positions
+                .push([n[0] * radius, (n[1] + 1.0) * 0.5 * height, n[2] * radius]);
+            mesh.normals.push(n);
+        }
+    }
+    let row = SEGMENTS + 1;
+    for ring in 0..RINGS {
+        for seg in 0..SEGMENTS {
+            let (a, b) = (ring * row + seg, (ring + 1) * row + seg);
+            if ring != 0 {
+                mesh.indices.extend([a, a + 1, b]);
+            }
+            if ring != RINGS - 1 {
+                mesh.indices.extend([a + 1, b + 1, b]);
+            }
+        }
+    }
+    mesh
+}
+
+/// A flower 0.3 m tall: an eight-sided stem of four sections (64 triangles), and a head of six
+/// petals, each a fan of 24 triangles drawn from both sides (288 triangles), round a centre of
+/// 16 (368 in all). Its colours are white on the stem and the petals, yellow in the centre.
+fn flower_mesh() -> GroundCoverMesh {
+    let mut mesh = GroundCoverMesh::default();
+    let vertex = |mesh: &mut GroundCoverMesh, p: [f32; 3], colour: [f32; 4]| {
+        mesh.positions.push(p);
+        mesh.colours.push(colour);
+        mesh.positions.len() as u32 - 1
+    };
+    let (white, yellow) = ([1.0; 4], [1.0, 0.85, 0.1, 1.0]);
+    // The stem.
+    const SIDES: u32 = 8;
+    const SECTIONS: u32 = 4;
+    let (stem_r, stem_h) = (0.006f32, 0.3f32);
+    let base = mesh.positions.len() as u32;
+    for level in 0..=SECTIONS {
+        for side in 0..SIDES {
+            let a = std::f32::consts::TAU * side as f32 / SIDES as f32;
+            let y = stem_h * level as f32 / SECTIONS as f32;
+            vertex(&mut mesh, [a.cos() * stem_r, y, a.sin() * stem_r], white);
+        }
+    }
+    for level in 0..SECTIONS {
+        for side in 0..SIDES {
+            let (s0, s1) = (side, (side + 1) % SIDES);
+            let (a0, a1) = (base + level * SIDES + s0, base + level * SIDES + s1);
+            let (b0, b1) = (a0 + SIDES, a1 + SIDES);
+            mesh.indices.extend([a0, b0, a1, a1, b0, b1]);
+        }
+    }
+    // The centre: a fan of 16 round the top of the stem.
+    const CENTRE: u32 = 16;
+    let centre = vertex(&mut mesh, [0.0, stem_h + 0.01, 0.0], yellow);
+    let rim = mesh.positions.len() as u32;
+    for k in 0..CENTRE {
+        let a = std::f32::consts::TAU * k as f32 / CENTRE as f32;
+        vertex(
+            &mut mesh,
+            [a.cos() * 0.015, stem_h + 0.005, a.sin() * 0.015],
+            yellow,
+        );
+    }
+    for k in 0..CENTRE {
+        mesh.indices
+            .extend([centre, rim + (k + 1) % CENTRE, rim + k]);
+    }
+    // Six petals, each a fan of 12 round its own middle, drawn from both sides.
+    const PETALS: u32 = 6;
+    const PETAL_FAN: u32 = 24;
+    for petal in 0..PETALS {
+        let a = std::f32::consts::TAU * petal as f32 / PETALS as f32;
+        let (dx, dz) = (a.cos(), a.sin());
+        let mid = vertex(&mut mesh, [dx * 0.04, stem_h + 0.01, dz * 0.04], white);
+        let edge = mesh.positions.len() as u32;
+        for k in 0..PETAL_FAN {
+            let t = std::f32::consts::TAU * k as f32 / PETAL_FAN as f32;
+            // An ellipse 6 cm along the petal and 2.4 cm across, its outer end tipped up.
+            let (along, across) = (t.cos() * 0.03, t.sin() * 0.012);
+            let r = 0.04 + along;
+            vertex(
+                &mut mesh,
+                [
+                    dx * r - dz * across,
+                    stem_h + 0.01 + along * 0.3,
+                    dz * r + dx * across,
+                ],
+                white,
+            );
+        }
+        for k in 0..PETAL_FAN {
+            let (e0, e1) = (edge + k, edge + (k + 1) % PETAL_FAN);
+            mesh.indices.extend([mid, e0, e1, mid, e1, e0]);
+        }
+    }
+    mesh
+}
+
+/// A tuft draw for the mesh meadow's grass, and mesh draws for its pebble and flower.
+fn meadow_mesh_draws() -> Vec<Option<GroundCoverTypeDraw>> {
+    let types = meadow_types();
+    vec![
+        Some(green_draw(0.5)),
+        Some(GroundCoverTypeDraw {
+            base_colour: [0.45, 0.43, 0.4],
+            tip_colour: [0.45, 0.43, 0.4],
+            stiffness_m_s: f32::INFINITY,
+            interaction: 0.0,
+            ..GroundCoverTypeDraw::mesh(&types[1], 0)
+        }),
+        Some(GroundCoverTypeDraw {
+            base_colour: [0.9, 0.3, 0.6],
+            tip_colour: [0.9, 0.3, 0.6],
+            ..GroundCoverTypeDraw::mesh(&types[2], 1)
+        }),
+    ]
+}
+
+/// The bench's two meadows (TERR-35): every point of the point tile grows a tuft; or a quarter
+/// of the points grow the two meshes (a pebble and a flower) and the rest tufts.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Meadow {
+    Tufts,
+    Meshes,
+}
+
+impl Meadow {
+    fn rig(self) -> Option<Rig> {
+        match self {
+            Meadow::Tufts => Rig::new(
+                meadow_terrain(),
+                &[ScatterRule::new(0, 4.0, 11)],
+                vec![Some(green_draw(0.5))],
+                &[],
+                true,
+            ),
+            Meadow::Meshes => Rig::with_types(
+                &meadow_types(),
+                meadow_terrain(),
+                &meadow_mesh_rules(),
+                meadow_mesh_draws(),
+                vec![pebble_mesh(), flower_mesh()],
+                &[],
+                true,
+            ),
+        }
+    }
+}
+
+#[test]
+fn the_mesh_meadow_grows_and_draws_its_meshes() {
+    // The bench's meshes are a few hundred triangles each.
+    for (mesh, triangles) in [(pebble_mesh(), 224), (flower_mesh(), 368)] {
+        mesh.validate().unwrap();
+        assert_eq!(mesh.indices.len() / 3, triangles);
+    }
+    let Some(mut rig) = Meadow::Meshes.rig() else {
+        return;
+    };
+    let rules = GroundCoverRules::new(42, &meadow_types(), &meadow_mesh_rules()).unwrap();
+    // Looking along the meadow from inside it, as the bench does, at the test's size.
+    let view = View::perspective(ViewId(0), at(0.0, 1.7, 0.0), 1.2, SIZE, SIZE)
+        .looking_at(at(30.0, 0.0, 0.0));
+    for f in 0..24 {
+        rig.frame(&view, f as f32 / 60.0);
+    }
+    let chunks = rig.check_against_cpu(&rules);
+    assert!(!chunks.is_empty());
+    let mut by_type = [0usize; 3];
+    for chunk in chunks {
+        for (ty, list) in rig
+            .handle
+            .read_mesh_instances(rig.r.device(), chunk)
+            .expect("mesh lists")
+        {
+            by_type[usize::from(ty)] += list.len();
+        }
+        let tile = rig.terrain().tile(chunk.cell(&grid())).unwrap();
+        let mut cpu = Vec::new();
+        scatter_ground_cover(
+            &GroundCoverTile::new(tile, &grid()).unwrap(),
+            &rules,
+            chunk,
+            &grid(),
+            &mut cpu,
+        );
+        by_type[0] += cpu.iter().filter(|i| i.type_index() == 0).count();
+    }
+    // An eighth of the points each for the pebble and the flower, the rest grass.
+    let all = by_type.iter().sum::<usize>() as f64;
+    for (ty, want) in [(0, 0.75), (1, 0.125), (2, 0.125)] {
+        let got = by_type[ty] as f64 / all;
+        assert!((got - want).abs() < 0.01, "{by_type:?}");
+    }
+    assert!(rig.counter("ground_cover.drawn") > 0);
+    assert!(rig.counter("ground_cover.mesh_drawn") > 0);
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
 /// GPU milliseconds of `foliage.scatter` and `foliage.ground_cover` per frame over a dense
 /// meadow at the default 80 m, at 1440p, with the camera moving at 300 km/h so chunks are
-/// scattered every frame: the budget row (at most 1.2 ms, hard 2.0 ms).
+/// scattered every frame: the budget row (at most 1.2 ms, hard 2.0 ms). Two meadows (TERR-35):
+/// all tufts, recorded under the budget row's name; and a quarter of the points as two meshes
+/// (the scatter then includes the compaction, the ground cover the mesh draws), recorded as
+/// `bench_ground_cover_meshes`, which no budget row names, for the reference run to read
+/// against the same row. Each prints both passes' medians.
 #[test]
 #[ignore = "a benchmark"]
 fn bench_ground_cover() {
@@ -1037,48 +1316,53 @@ fn bench_ground_cover() {
         println!("{NAME}: not measured: no timestamps inside encoders");
         return;
     }
-    // The densest meadow: every point of the point tile grows a tuft.
-    let mut terrain = Terrain::new(grid());
-    for cz in 4..12 {
-        for cx in 4..12 {
-            terrain
-                .insert_tile(tile(cx, cz, &|_, _| 0.0, &|_, _| 1.0, &|_, _| false))
-                .unwrap();
+    for (meadow, name) in [
+        (Meadow::Tufts, NAME.to_string()),
+        (Meadow::Meshes, format!("{NAME}_meshes")),
+    ] {
+        let Some(mut rig) = meadow.rig() else {
+            return;
+        };
+        rig.r.set_pass_timing(true);
+        let (mut samples, mut scatter, mut cover) = (Vec::new(), Vec::new(), Vec::new());
+        for f in 0..16 + euc_verify_harness::bench::sample_count() {
+            // 300 km/h at 60 fps: 1.39 m a frame along X.
+            let x = -200.0 + 1.39 * f as f64;
+            let eye = at(x, 1.7, 0.0);
+            let view = View::perspective(ViewId(0), eye, 1.2, 2560, 1440).looking_at(at(
+                x + 30.0,
+                0.0,
+                0.0,
+            ));
+            rig.frame(&view, f as f32 / 60.0);
+            if f >= 16
+                && let Some((_, passes)) = rig.r.wait_pass_timings()
+            {
+                let pass_ms = |pass: &str| -> f64 {
+                    passes
+                        .iter()
+                        .filter(|(name, _)| name.ends_with(&format!("/{pass}")))
+                        .map(|(_, ms)| ms)
+                        .sum()
+                };
+                let (s, c) = (pass_ms(SCATTER_PASS), pass_ms(GROUND_COVER_PASS));
+                scatter.push(s);
+                cover.push(c);
+                samples.push(s + c);
+            }
         }
+        let median = |v: &[f64]| {
+            let mut sorted = v.to_vec();
+            sorted.sort_by(f64::total_cmp);
+            sorted.get(sorted.len() / 2).copied().unwrap_or(f64::NAN)
+        };
+        println!(
+            "{name} ({meadow:?}): {SCATTER_PASS} {:.3} ms, {GROUND_COVER_PASS} {:.3} ms (medians)",
+            median(&scatter),
+            median(&cover)
+        );
+        euc_verify_harness::bench::record(&name, "ms", &samples);
     }
-    let Some(mut rig) = Rig::new(
-        terrain,
-        &[ScatterRule::new(0, 4.0, 11)],
-        vec![Some(green_draw(0.5))],
-        &[],
-        true,
-    ) else {
-        return;
-    };
-    rig.r.set_pass_timing(true);
-    let mut samples = Vec::new();
-    for f in 0..16 + euc_verify_harness::bench::sample_count() {
-        // 300 km/h at 60 fps: 1.39 m a frame along X.
-        let x = -200.0 + 1.39 * f as f64;
-        let eye = at(x, 1.7, 0.0);
-        let view =
-            View::perspective(ViewId(0), eye, 1.2, 2560, 1440).looking_at(at(x + 30.0, 0.0, 0.0));
-        rig.frame(&view, f as f32 / 60.0);
-        if f >= 16
-            && let Some((_, passes)) = rig.r.wait_pass_timings()
-        {
-            let ms: f64 = passes
-                .iter()
-                .filter(|(name, _)| {
-                    name.ends_with(&format!("/{SCATTER_PASS}"))
-                        || name.ends_with(&format!("/{GROUND_COVER_PASS}"))
-                })
-                .map(|(_, ms)| ms)
-                .sum();
-            samples.push(ms);
-        }
-    }
-    euc_verify_harness::bench::record(NAME, "ms", &samples);
 }
 
 // ---------- TERR-21: the material and shadows ----------
