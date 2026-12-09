@@ -1019,6 +1019,24 @@ pub struct TimestampReadback {
 }
 
 impl TimestampReadback {
+    /// The raw `u64` ticks, one per slot read, once the GPU has finished; `None` while it has
+    /// not, and after the first `Some`. Subtract two before converting the difference to
+    /// nanoseconds with [`Self::period_ns`]: a tick count past 2^53 is not exact as an `f64`
+    /// (REND-52).
+    pub fn try_take_ticks(&mut self) -> Option<Result<Vec<u64>, RhiError>> {
+        Some(self.readback.try_take()?.map(|bytes| ticks(&bytes)))
+    }
+
+    /// Blocks until the raw ticks are ready ([`Self::try_take_ticks`]).
+    pub fn wait_ticks(self, device: &Device) -> Result<Vec<u64>, RhiError> {
+        self.readback.wait(device).map(|bytes| ticks(&bytes))
+    }
+
+    /// Nanoseconds per tick on this device's GPU clock.
+    pub fn period_ns(&self) -> f64 {
+        self.period_ns
+    }
+
     /// Nanoseconds on the GPU clock, one per slot read, once the GPU has finished; `None`
     /// while it has not, and after the first `Some`.
     pub fn try_take(&mut self) -> Option<Result<Vec<f64>, RhiError>> {
@@ -1057,6 +1075,16 @@ impl std::future::Future for TimestampReadback {
             .poll(cx)
             .map(|result| result.map(|bytes| ticks_to_ns(&bytes, period_ns)))
     }
+}
+
+/// Resolved timestamp bytes as their little-endian `u64` ticks.
+fn ticks(bytes: &[u8]) -> Vec<u64> {
+    bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| u64::from_le_bytes(*b))
+        .collect()
 }
 
 /// Resolved timestamp bytes (little-endian `u64` ticks) as nanoseconds.

@@ -178,6 +178,11 @@ pub struct FogOutputs {
     /// Per froxel: the light scattered toward the eye (rgb) and the transmittance (a) from
     /// the eye to the far side of the froxel's slice.
     pub integrated: Texture,
+    /// The froxels the light and integrate passes filled this frame
+    /// ([`FroxelGrid::drawn`]): the grid's columns and rows over the render rectangle, which
+    /// is smaller than the grid while dynamic resolution draws below its largest scale
+    /// (POST-27).
+    pub dispatched: [u32; 3],
     /// The frame's jitter in froxels ([`crate::fog_jitter`]); 0 with temporal fog off.
     pub jitter: [f32; 3],
     /// Whether the view published a media target (`euc_renderer::MEDIA_TARGET`) that the
@@ -193,6 +198,9 @@ pub struct FogOutputs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CloudOutputs {
     pub size: [u32; 2],
+    /// The texels the march covered this frame: those of `size` over the render rectangle,
+    /// fewer while dynamic resolution draws below its largest scale (POST-27).
+    pub dispatched: [u32; 2],
     /// Scattered light in nits before the air in front (rgb), transmittance (a);
     /// [`crate::clouds_gpu::CLOUD_FORMAT`].
     pub clouds: Texture,
@@ -1963,6 +1971,9 @@ impl EnvironmentFeature {
             frame.slices,
             frame.far_m,
         );
+        // The light and integrate passes fill only the froxels over the render rectangle
+        // (POST-27).
+        let drawn = grid.drawn(view.width, view.height);
         let fog_view = match self.fog_views.get(&view.id) {
             Some(v) if v.grid == grid => v,
             _ => {
@@ -2117,6 +2128,7 @@ impl EnvironmentFeature {
                 view.id,
                 FogOutputs {
                     grid,
+                    dispatched: drawn,
                     lit_media: lit,
                     integrated,
                     jitter: temporal.unwrap_or([0.0; 3]),
@@ -2303,7 +2315,7 @@ impl EnvironmentFeature {
                         ),
                     );
                     ctx.encoder.bind_transient(2, &forward);
-                    let [x, y, z] = grid.size;
+                    let [x, y, z] = drawn;
                     ctx.encoder
                         .dispatch(x.div_ceil(4), y.div_ceil(4), z.div_ceil(4));
                     ctx.encoder.end_compute_pass();
@@ -2364,7 +2376,7 @@ impl EnvironmentFeature {
                             ],
                         ),
                     );
-                    let [x, y, _] = grid.size;
+                    let [x, y, _] = drawn;
                     ctx.encoder.dispatch(x.div_ceil(8), y.div_ceil(8), 1);
                     ctx.encoder.end_compute_pass();
                     if let Some((pool, slot)) = slot {
@@ -2961,6 +2973,12 @@ impl EnvironmentFeature {
             alloc_w.max(view.width).div_ceil(div).max(1),
             alloc_h.max(view.height).div_ceil(div).max(1),
         ];
+        // The march covers only the texels over the render rectangle, as `cs_clouds` draws
+        // (POST-27).
+        let drawn = [
+            view.width.div_ceil(div).clamp(1, size[0]),
+            view.height.div_ceil(div).clamp(1, size[1]),
+        ];
         let cloud_view = match self.cloud_views.get(&view.id) {
             Some(v) if v.size == size => v,
             _ => {
@@ -3022,6 +3040,7 @@ impl EnvironmentFeature {
             view.id,
             CloudOutputs {
                 size,
+                dispatched: drawn,
                 clouds: color,
                 distance,
                 update,
@@ -3142,7 +3161,7 @@ impl EnvironmentFeature {
                         ),
                     );
                     ctx.encoder
-                        .dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+                        .dispatch(drawn[0].div_ceil(8), drawn[1].div_ceil(8), 1);
                     ctx.encoder.end_compute_pass();
                     if let Some((pool, slot)) = slot {
                         ctx.encoder.write_timestamp(pool.at(slot + 1));
