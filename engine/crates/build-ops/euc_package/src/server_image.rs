@@ -33,6 +33,9 @@ use sha2::{Digest as _, Sha256};
 use crate::digest::hex_encode;
 pub use crate::elf::{elf_info, elf_machine, ElfInfo, Linkage};
 use euc_anticheat::integrity::{BuildManifest, ACCEPTED_MANIFESTS_DIR, ACCEPTED_MANIFESTS_ENV};
+// The one rule for which features exist only for tests (BUILD-24, PKG-29): every feature whose
+// name starts with `test-`, and the ECS determinism fixtures.
+use euc_build::is_test_only_feature;
 
 use crate::{Arch, BuildId, Digest, PackageError};
 
@@ -68,25 +71,6 @@ pub struct FeatureProof {
     pub tools: bool,
     /// Whether any test-only feature is on (PKG-18).
     pub test_only: bool,
-}
-
-/// Features that exist only for tests, refused on any crate of a server image (PKG-18): every
-/// feature whose name starts with [`TEST_FEATURE_PREFIX`], and the ECS determinism fixtures. A
-/// `cargo build --all-targets` unifies dev-dependency features into the binary, so a server
-/// built beside tests would carry them: the `test-faults` switches that turn PHYS-21, PHYS-22
-/// and ACHT-12's credit rule off, the `test-net` seams of the platform, transport and netcode,
-/// the `test-hooks` tap that records each UDP session's key, the platform's `test-crash-gate`
-/// and the renderer's `test-scene`. `xtask check-test-hooks` applies the same rule to the
-/// session hosts, which no server image holds.
-pub const TEST_FEATURE_PREFIX: &str = "test-";
-
-/// Test-only features whose names do not start with [`TEST_FEATURE_PREFIX`].
-pub const TEST_ONLY_FIXTURES: [&str; 2] = ["determinism-fixture", "cross-build-fixture"];
-
-/// Whether `feature` (a name, or `crate/name`) exists only for tests.
-pub fn is_test_only_feature(feature: &str) -> bool {
-    let name = feature.rsplit('/').next().unwrap_or(feature);
-    name.starts_with(TEST_FEATURE_PREFIX) || TEST_ONLY_FIXTURES.contains(&name)
 }
 
 /// The base image a dynamically linked server is assembled onto, from

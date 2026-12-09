@@ -640,6 +640,7 @@ impl AgentSurface for EnvSurface {
                 "Puts time and weather in a session's world: the clock, the sun and moon, a grid of weather regions centred on the origin under the engine's temperate climate, a wind field that follows it and surface wetness, and a system that moves them on every tick the session steps. Call it once per session before the other env_* tools. Returns the starting time.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"day_of_year": {"type": "integer"}, "game_seconds": {"type": "number"}, "hour": {"type": "number"}, "moon": {"type": "object", "properties": {"azimuth_deg": {"type": "number"}, "elevation_deg": {"type": "number"}, "illumination": {"type": "number"}, "phase": {"type": "number"}}}, "paused": {"type": "boolean"}, "regions": {"type": "object", "properties": {"cell_m": {"type": "integer"}, "height": {"type": "integer"}, "seed": {"type": "integer"}, "width": {"type": "integer"}}}, "season": {"type": "string"}, "session": {"type": "string"}, "sun": {"type": "object", "properties": {"azimuth_deg": {"type": "number"}, "elevation_deg": {"type": "number"}}}, "time_scale": {"type": "number"}, "year": {"type": "integer"}}, "required": ["day_of_year", "game_seconds", "hour", "moon", "paused", "regions", "season", "session", "sun", "time_scale", "year"]}))
             .example("An 8 by 8 grid at noon on day 100", json!({ "session": "s1", "game_seconds": 8596800, "seed": 7 }))
             .input(json!({
                 "type": "object",

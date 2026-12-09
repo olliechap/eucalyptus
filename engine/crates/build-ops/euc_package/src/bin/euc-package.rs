@@ -882,6 +882,7 @@ fn symbolicate(args: &Args) -> Result<(), String> {
 
 /// Builds the game's binary in release for the target and returns its path.
 fn build_release(args: &Args, game: &Game) -> Result<PathBuf, String> {
+    check_ship_features(game)?;
     if !game.has_bin {
         return Err(format!(
             "{} has no binary target to build; pass a built binary with --binary",
@@ -921,6 +922,43 @@ fn build_release(args: &Args, game: &Game) -> Result<PathBuf, String> {
         return Err(format!("the build left no binary at {}", path.display()));
     }
     Ok(path)
+}
+
+/// The shipping feature rule on the build [`build_release`] is about to make (PKG-29): no dev-only
+/// or test-only feature of an engine or workspace crate, however it is turned on, so
+/// `euc-package package` run directly is checked as `xtask package` is. The game's own
+/// `Cargo.lock` is read and never rewritten when there is one.
+fn check_ship_features(game: &Game) -> Result<(), String> {
+    let manifest = game.engine.join("Cargo.toml");
+    let packages = [game.name.clone()];
+    let tree = euc_build::ShipTree {
+        manifest: Some(&manifest),
+        packages: &packages,
+        target: Some(game.target.triple()),
+        features: &game.features,
+        no_default_features: false,
+        locked: game.engine.join("Cargo.lock").is_file(),
+    };
+    euc_build::check_shipped_features(&tree, |args| {
+        let out = std::process::Command::new(cargo())
+            .current_dir(&game.engine)
+            .args(&args)
+            .output()
+            .map_err(|err| format!("could not run cargo tree: {err}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "cargo {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        String::from_utf8(out.stdout).map_err(|err| format!("cargo tree: {err}"))
+    })?;
+    println!(
+        "ship features ok: {} turns on no dev-only or test-only engine or workspace feature",
+        game.name
+    );
+    Ok(())
 }
 
 fn notices_only(args: &Args) -> Result<(), String> {

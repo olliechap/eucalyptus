@@ -1213,7 +1213,7 @@ direction: the push now points the shorter way, so a wrong-way pop no longer hap
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-24 | todo |
+| P4 | S | PHYS-24 | review |
 
 **Goal.** `SceneQuery::sweep_projectile` reports a ball's hit where the ball touches the
 surface, to 0.1 mm along the normal and 0.1°. Today it is parry's shape cast of a ball
@@ -1241,6 +1241,44 @@ within about 1.5 cm of it (more at a glancing angle), so a fair hit is counted a
 `projectile_in_cover`. That costs a legitimate shooter, not the server. A hit reported past a
 face, from a start against a wall, could let a projectile reach a target behind cover thinner
 than about 1 cm. The reviewer judges at the WP's review whether that touches anti-cheat.
+
+**Built (review).** Provisional on: nothing.
+- `ball_cast.rs`: a projectile's ball is a ray from its centre against the target grown by the
+  ball's radius, solved in closed form in `f64` in the collider's own frame (its rotation
+  normalised, `local_frame::rotate`): faces moved out by the radius where the foot is on the
+  face, cylinders round the edges along their length, spheres round the vertices; the first of
+  those the ray meets is the first touch. A cuboid takes a slab test of the grown box and its
+  edges and corners only when the entry is off a face; a hull its polygon faces, edges and
+  vertices; a triangle both sides; a mesh or height field its triangles under the ray in 2 m
+  pieces, nearest first, stopping once a touch is within the pieces done; a compound its parts
+  in `f64`-composed frames, the touch with its part index; a ball and a capsule their own closed
+  forms; round forms their inner shape with the border added. A start within the radius is a
+  hit at 0, `penetrating`, along the direction out of the nearest point (the near-start rows).
+  Ties go to the lower triangle or part. A cylinder or cone, or a compound with one, still goes
+  to parry. `+ − × ÷ sqrt` and conversions only; nothing allocated.
+- `sweep_projectile` sets `SweepOptions::exact_ball`; every other sweep (cameras, NETC-46's
+  extrapolation, `sweep`) is unchanged. The `test-faults` token `phys27`
+  (`faults::set_exact_ball_off`) restores parry's cast.
+- C8's rows (`tests/entry_points.rs`, `a_ball_sweep_is_exact_on_a_large_surface`): every
+  projectile row, 0.01 to 1 m and 1e-4 to 2e-3 m from the 200 m cuboid and trimesh walls, the
+  10 m hull and the 800 m height field, balls of 2, 5 and 20 cm, three yaws and five angles,
+  stops within 4e-6 m along the normal with the normal within 0.02° (the test's own `f32` face
+  normal), none missed (`ci-logs/phys27/entry-points.md`; parry's was 1.5 cm short, 2.5 mm
+  past, 31° off and 2 of 75 missed). The canary keeps pinning parry's short stop under `phys27`.
+- Unit tests (`ball_cast::tests`): box face, edge and corner by hand; a hull box against the box
+  on 2,000 random rays; 3,000 random triangles against a reference marched in 1 mm steps and
+  bisected on the exact distance (within 1e-9 m); a 0.25 m mesh swept by pieces against every
+  triangle alone; a turned compound 300 m out against its parts alone.
+- Cost: `bench_projectile_sweeps` (city scene, 2,000 rounds, half 2 cm balls), `phys27` and the
+  head interleaved three times on a 4-vCPU host at load under 1: serial 1.65 to 2.18 ms → 0.90 to
+  1.26 ms, on 3 workers 0.70 to 0.78 ms → 0.39 to 0.54 ms, the same 1,578 hits
+  (`ci-logs/phys27/bench.md`).
+- Security note: the hit is no longer short of a wall, so a target standing against cover is
+  judged against the wall's true face, and a muzzle against a wall reports the wall at 0, never
+  past it.
+
+Still open:
+- Person check: whether the exact hit changes anything for anti-cheat (the paragraph above).
 
 ### PHYS-28 Overlaps against a height field
 
@@ -1733,7 +1771,7 @@ paths as cut (N11).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-25 | todo |
+| P4 | S | PHYS-25 | review |
 
 **Goal.** A character on a dense mesh floor (0.25 m triangles and finer) costs no more per tick
 than today's controller, with PHYS-25 PR B's mover. Filed by R77 of
@@ -1746,6 +1784,45 @@ mover's proof.
 
 **Done when.** Dense floors and row M meet R84(4)'s 2× of today's, measured as R76 says;
 `cargo run -p xtask -- ci`.
+
+**Built (review).** Provisional on: nothing.
+- Measured first (main d82d9b5; the same figures under `phys35` in `ci-logs/phys35/cost-phys35.md`):
+  on dense floors the mover made
+  171 (0.25 m) and 771 (0.1 m) part-queries a pawn-tick, nearly all in the three downward probes
+  (the `was_grounded` probe, the snap and the ground probe): every triangle under the capsule's
+  box was sampled at t = 0, then bounded and placed, though the probe stops at t = 0 on the
+  triangle under its axis. Row M made about 20. The lever is candidate culling.
+- The reach bound (`Ctx::reach_bound`): the distance between a part's box and the box of the
+  capsule's core segment swept over `[0, t]` on the exact line, in `f64`, less the radius and a
+  pad of 1e-6 m plus 16 `f32` ulps of the largest coordinate (the part box's rounding and the
+  assigned pose's offset from the line). An advance detects its candidates nearest first by
+  the bound over the whole move; once a stop is found at t, a part whose bound over `[0, t]` is
+  above the skin is left out, as a part outside the candidates' box is. It is at least the skin
+  away at every pose up to the stop, and t only falls in the final check, so it can be neither
+  the stop nor under the level at the checked pose. The stop is still the least t and, among
+  equal t, the first in collider-then-part order, and the parts reach the final check in that
+  order. The probe's start pass skips a part whose bound at the centre is at or above its bar,
+  as it skips one its lines bound there, which leaves its answer unchanged. Counted as
+  `MoverCounters::reach_culled`; the `test-faults` token `phys35`
+  (`faults::set_reach_cull_off`) restores every candidate.
+- Dense floors and row M are now under R84(4)'s `Stress` bar in `phys25_cost` (they were
+  `Reported`). Result on a 4-vCPU host at load under 1 (`ci-logs/phys35/cost-head.md`, and
+  `cost-phys35.md` for the same run without the cull): the dense floors make 11 to 30
+  part-queries a pawn-tick (171 and 771 without), with mean 0.16× to 0.24×, p99 0.10× to 0.30×
+  and replay 0.12× to 0.25× today's controller's (0.85× to 1.26× without); row M 7 to 8
+  part-queries (about 20), mean 0.58× and 0.61×, p99 0.55× and 0.52×, replay 0.43× and 0.49×
+  (about 1.0× without). The run's other failures are main's, in both arms: PHYS-39's crowds and
+  stairs at 1,000 m and the crowd valve uses at 0 m.
+- `tests/phys35_cull.rs`: on 21 cost scenes (dense floors, row M, the 2 m trimesh, the wall, the
+  corner, stairs and the crowd of 16, at 0 and 1,000 m, the wall at 1,088 m) every pawn-tick ends
+  at the same feet bit for bit, grounded alike, with the cull and under `phys35`; on the dense
+  floors the part-queries fall from over 100 to under 40 a pawn-tick.
+- The mover's rows and grader (all 17 `rows_*`, R5's mutations among them) pass with the cull
+  and under `phys35` (`ci-logs/phys35/rows-head.log`, `rows-phys35.log`): every error, false-stop
+  and miss column is the same in both; only the query and graded-line counts fall. No pin moved:
+  the whole `euc_physics` suite passes unchanged but `reused_samples_are_lower_bounds_along_a_later_advance`,
+  which now runs with the cull on and off (with it, a wall out of reach is left unsampled, so
+  fewer lines are reused: the floor is 50 on, 100 off).
 
 ### PHYS-36 Projectile sweep budget
 

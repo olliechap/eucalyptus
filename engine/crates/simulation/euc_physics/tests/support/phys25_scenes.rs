@@ -1,9 +1,10 @@
 //! PHYS-25 PR B's cost scenes (R84 of `reviews/phys25-prb-measurement-plan-review.md`), shared
 //! by the cost bench (`phys25_cost.rs`) and the allocation count (`mover_alloc.rs`): the open
-//! field, a wall, a 90° corner, a crease, stairs, a 2 m trimesh and crowds of 16 and 150, at
-//! 0 and 1,000 m; the reported ones (R84(7)): the same open field and wall at 1,088 m (R85),
-//! dense floors, and row M's floors 1,088 m from their own origin; and one all-axes row, the crowd
-//! of 16 at (1000, 1000, 1000).
+//! field, a wall, a 90° corner, a crease, stairs, a 2 m trimesh, dense floors (0.25 m and 0.1 m
+//! meshes and height fields) and crowds of 16 and 150, at 0 and 1,000 m, and row M's floors
+//! 1,088 m from their own origin (the dense floors and row M under R84(4) since PHYS-35); the
+//! reported ones (R84(7)): the same open field and wall at 1,088 m (R85); and
+//! one all-axes row, the crowd of 16 at (1000, 1000, 1000).
 //!
 //! Every other offset is along x and z only, with the height near 0: the far-field case of R162, where
 //! the axes' ulps differ (R164(3)).
@@ -267,10 +268,11 @@ pub fn scenes() -> Vec<Scene> {
         });
         for (name, kind, edge, bar) in [
             ("2 m trimesh", "mesh", 2.0f32, Bar::Stress),
-            ("dense 0.25 m mesh", "mesh", 0.25, Bar::Reported),
-            ("dense 0.1 m mesh", "mesh", 0.1, Bar::Reported),
-            ("height field 0.25 m", "height field", 0.25, Bar::Reported),
-            ("height field 0.1 m", "height field", 0.1, Bar::Reported),
+            // PHYS-35: dense floors are under R84(4)'s bar at every offset.
+            ("dense 0.25 m mesh", "mesh", 0.25, Bar::Stress),
+            ("dense 0.1 m mesh", "mesh", 0.1, Bar::Stress),
+            ("height field 0.25 m", "height field", 0.25, Bar::Stress),
+            ("height field 0.1 m", "height field", 0.1, Bar::Stress),
         ] {
             out.push(Scene {
                 name: name.into(),
@@ -305,7 +307,8 @@ pub fn scenes() -> Vec<Scene> {
         out.push(Scene {
             name: format!("row M {kind}"),
             off: 1088.0,
-            bar: Bar::Reported,
+            // PHYS-35: under R84(4)'s bar.
+            bar: Bar::Stress,
             bodies: vec![far_floor(kind, from)],
             feet: vec![wp(rad(0.03), skin, 0.0)],
             wish: circle(0.03),
@@ -404,6 +407,9 @@ pub struct Tick {
     pub probed: u64,
     /// The move's counters.
     pub c: MoverCounters,
+    /// Where the move ended (the feet), and whether it ended grounded.
+    pub at: [f64; 3],
+    pub grounded: bool,
 }
 
 /// Runs the scene `passes` times over in one world, each pass going on from where the last
@@ -425,7 +431,7 @@ pub fn run(sc: &Scene, passes: usize, probe: impl Fn() -> u64) -> Vec<Tick> {
                 filter.exclude[0] = Some(*h);
             }
             let wish = (sc.wish)(p, i);
-            let (position, secs, probed) = {
+            let (position, grounded, secs, probed) = {
                 let q = w.query();
                 let before = probe();
                 // A measurement of wall time, outside the simulation.
@@ -435,7 +441,7 @@ pub fn run(sc: &Scene, passes: usize, probe: impl Fn() -> u64) -> Vec<Tick> {
                 // The same measurement.
                 #[allow(clippy::disallowed_methods)]
                 let secs = t0.elapsed().as_secs_f64();
-                (r.position, secs, probe() - before)
+                (r.position, r.grounded.is_some(), secs, probe() - before)
             };
             let c = take_mover_counters();
             out.push(Tick {
@@ -444,6 +450,8 @@ pub fn run(sc: &Scene, passes: usize, probe: impl Fn() -> u64) -> Vec<Tick> {
                 advances: c.advances,
                 probed,
                 c,
+                at: [position.0.x, position.0.y, position.0.z],
+                grounded,
             });
             feet[p] = position;
             if let Some(h) = handles.get(p) {

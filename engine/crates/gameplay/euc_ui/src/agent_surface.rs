@@ -221,6 +221,7 @@ impl AgentSurface for UiSurface {
                 "Opens the sample menu or HUD fresh, at a size in pixels, and returns its tree. The menu is open until another call opens a screen.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"focused": {}, "frames": {"type": "integer"}, "nodes": {"type": "array", "items": {"type": "object", "properties": {"checked": {"type": ["null", "boolean"]}, "depth": {"type": "integer"}, "disabled": {"type": "boolean"}, "focusable": {"type": "boolean"}, "focused": {"type": "boolean"}, "id": {"type": ["null", "string"]}, "label": {"type": ["null", "string"]}, "node": {"type": "integer"}, "rect": {"type": "array", "items": {"type": "number"}}, "value": {}, "widget": {"type": "string"}}}}, "screen": {"type": "string"}, "wants_input": {"type": "boolean"}}, "required": ["focused", "frames", "nodes", "screen", "wants_input"]}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -236,6 +237,7 @@ impl AgentSurface for UiSurface {
                 "Every node of the open screen in tree order: widget type, #id, label, value, checked state, rectangle, and whether it takes focus, has it, or is disabled.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"focused": {}, "frames": {"type": "integer"}, "nodes": {"type": "array", "items": {"type": "object", "properties": {"checked": {"type": ["null", "boolean"]}, "depth": {"type": "integer"}, "disabled": {"type": "boolean"}, "focusable": {"type": "boolean"}, "focused": {"type": "boolean"}, "id": {"type": ["null", "string"]}, "label": {"type": ["null", "string"]}, "node": {"type": "integer"}, "rect": {"type": "array", "items": {"type": "number"}}, "value": {}, "widget": {"type": "string"}}}}, "screen": {"type": "string"}, "wants_input": {"type": "boolean"}}, "required": ["focused", "frames", "nodes", "screen", "wants_input"]}))
             .input(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
             ToolDesc::new(
                 "ui_focus",
@@ -251,6 +253,7 @@ impl AgentSurface for UiSurface {
                 "Presses and releases a menu key through the menu input context and the UI input bridge, as a player's keyboard does: up, down, left, right, accept (Enter) or back (Escape). Returns the commands the UI sent the game and the focus after.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"commands": {"type": "array"}, "focused": {"type": "object", "properties": {"id": {"type": "string"}, "label": {"type": "string"}, "node": {"type": "integer"}}}, "key": {"type": "string"}, "times": {"type": "integer"}, "wants_input": {"type": "boolean"}}, "required": ["commands", "focused", "key", "times", "wants_input"]}))
             .example("Accept", serde_json::json!({"key": "accept"}))
             .input(json!({
                 "type": "object",
@@ -267,6 +270,7 @@ impl AgentSurface for UiSurface {
                 "The label or text, in the current locale, of every node matching a selector.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"selector": {"type": "string"}, "texts": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "node": {"type": "integer"}, "text": {"type": "string"}}}}}, "required": ["selector", "texts"]}))
             .example("Every button's label", serde_json::json!({"selector": "Button"}))
             .input(selector),
         ]

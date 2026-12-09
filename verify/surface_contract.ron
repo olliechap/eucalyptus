@@ -25,12 +25,6 @@
             reason: "refused (not_found): entity `3v1` not found. It was despawned, or belongs to another session. Call ecs_query to list entities.",
         ),
         (
-            tool: "ai_spawn_brain",
-            example: "A brain from a behaviour asset",
-            code: "invalid_input",
-            reason: "the tool refuses its own example (invalid_input): invalid input at `/asset`: InvalidAsset(\"brain: ron: 1:1-1:8: Expected struct `BrainAssetDef` but found `co...",
-        ),
-        (
             tool: "ai_squad_info",
             example: "A squad\'s members and orders",
             code: "not_found",
@@ -259,12 +253,6 @@
             reason: "refused (not_found): weather in session `s1` not found. Call env_setup on the session first.",
         ),
         (
-            tool: "gameplay_run_scenario",
-            example: "No arguments",
-            code: "invalid_input",
-            reason: "the tool refuses its own example (invalid_input): invalid input at `/scenario_asset`: give scenario_asset (a .scenario.ron path) or scenario (its RON text), ...",
-        ),
-        (
             tool: "games_create",
             example: "A new game",
             code: "not_found",
@@ -289,22 +277,10 @@
             reason: "refused (not_found): recording r1 not found. Recordings kept: .",
         ),
         (
-            tool: "input_inject",
-            example: "Jump and move right",
-            code: "invalid_input",
-            reason: "the tool refuses its own example (invalid_input): invalid input at `/actions/jump`: unknown action; actions: sandbox.move, sandbox.interact, sandbox.look, sa...",
-        ),
-        (
             tool: "input_record_stop",
             example: "Stop recording",
             code: "failed",
             reason: "refused (failed): no recording is running; input_record_start starts one",
-        ),
-        (
-            tool: "mat_compile",
-            example: "No arguments",
-            code: "invalid_input",
-            reason: "the tool refuses its own example (invalid_input): invalid input: give exactly one of material, graph or graph_ron",
         ),
         (
             tool: "mat_create_instance",
@@ -341,12 +317,6 @@
             example: "Two racers on a course",
             code: "not_found",
             reason: "refused (not_found): `content/races/sprint.mchal` not found. Call narrative_validate_challenges to list the challenges.",
-        ),
-        (
-            tool: "narrative_run_mission",
-            example: "No arguments",
-            code: "invalid_input",
-            reason: "the tool refuses its own example (invalid_input): invalid input at `/mission_asset`: give mission_asset (a .mquest path) or mission (its RON text), not both",
         ),
         (
             tool: "narrative_set_flag",
@@ -677,12 +647,6 @@
             example: "Until the crate has fallen below 1 m",
             code: "not_found",
             reason: "refused (not_found): entity `0v1` not found. Call ecs_query to list the session\'s entities.",
-        ),
-        (
-            tool: "session_set",
-            example: "Add lag to a session",
-            code: "invalid_input",
-            reason: "the tool refuses its own example (invalid_input): invalid input at `/key`: `net.lag_ms` no module declares this setting",
         ),
         (
             tool: "settings_set",
