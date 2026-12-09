@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use euc_asset_db::AssetId;
+
 use crate::package::{PackageHeader, HEADER_SIZE};
 use crate::IoError;
 
@@ -316,5 +318,75 @@ impl RangedBytes {
             at = chunk_start + to as u64;
         }
         Ok(out)
+    }
+}
+
+/// The package path of the dependency index a package with range chunks carries (IO-17).
+pub const DEPENDENCY_INDEX: &str = "euc/dependencies";
+/// The dependency index's asset type.
+pub const DEPENDENCY_INDEX_TYPE: &str = "euc.dependencies";
+
+/// For each content path in a package with range chunks, every asset the path needs: its own
+/// asset and sub-assets and those of its hard dependencies, as the cook recorded them. A browser
+/// fetches a start set with it (`Content::fetch_start`) so a named asset never arrives without what it needs (IO-17).
+///
+/// Encoded little-endian: a `u32` count of paths, then per path a `u32` length, its UTF-8
+/// bytes, a `u32` count of ids and 16 bytes per id. Paths and ids are sorted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DependencyIndex {
+    pub assets: BTreeMap<String, Vec<AssetId>>,
+}
+
+impl DependencyIndex {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&(self.assets.len() as u32).to_le_bytes());
+        for (path, ids) in &self.assets {
+            out.extend_from_slice(&(path.len() as u32).to_le_bytes());
+            out.extend_from_slice(path.as_bytes());
+            out.extend_from_slice(&(ids.len() as u32).to_le_bytes());
+            for id in ids {
+                out.extend_from_slice(&id.to_bytes());
+            }
+        }
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, IoError> {
+        struct Reader<'a>(&'a [u8]);
+        impl<'a> Reader<'a> {
+            fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+                (n <= self.0.len()).then(|| {
+                    let (head, rest) = self.0.split_at(n);
+                    self.0 = rest;
+                    head
+                })
+            }
+            fn u32(&mut self) -> Option<usize> {
+                self.take(4)
+                    .map(|b| u32::from_le_bytes(b.try_into().expect("4")) as usize)
+            }
+        }
+        let parse = || -> Option<Self> {
+            let mut reader = Reader(bytes);
+            let mut assets = BTreeMap::new();
+            for _ in 0..reader.u32()? {
+                let len = reader.u32()?;
+                let path = std::str::from_utf8(reader.take(len)?).ok()?.to_owned();
+                let count = reader.u32()?;
+                let ids = reader.take(count.checked_mul(16)?)?;
+                let ids = ids
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|id| AssetId::from_bytes(*id))
+                    .collect();
+                assets.insert(path, ids);
+            }
+            reader.0.is_empty().then_some(Self { assets })
+        };
+        parse().ok_or_else(|| {
+            IoError::Package(format!("{DEPENDENCY_INDEX}: malformed dependency index"))
+        })
     }
 }

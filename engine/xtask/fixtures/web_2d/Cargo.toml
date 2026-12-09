@@ -18,6 +18,10 @@ euc_input = { workspace = true }
 euc_platform = { workspace = true }
 euc_renderer = { workspace = true }
 
+# The page's query, which says whether the smoke wants start content (IO-17).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { workspace = true, features = ["Location", "Window"] }
+
 [[bin]]
 name = "web-smoke-2d"
 path = "src/main.rs"

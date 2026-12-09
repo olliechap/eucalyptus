@@ -51,73 +51,7 @@ use crate::{
 #[cfg(mesh)]
 use crate::{import_gltf_scene, import_obj, AssetFormat, FbxWorker};
 
-/// The package path of the dependency index a package with range chunks carries (IO-17).
-pub const DEPENDENCY_INDEX: &str = "euc/dependencies";
-/// The dependency index's asset type.
-pub const DEPENDENCY_INDEX_TYPE: &str = "euc.dependencies";
-
-/// For each content path in a package with range chunks, every asset the path needs: its own
-/// asset and sub-assets and those of its hard dependencies, as the cook recorded them. A browser
-/// fetches a start set with it so a named asset never arrives without what it needs (IO-17).
-///
-/// Encoded little-endian: a `u32` count of paths, then per path a `u32` length, its UTF-8
-/// bytes, a `u32` count of ids and 16 bytes per id. Paths and ids are sorted.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DependencyIndex {
-    pub assets: BTreeMap<String, Vec<AssetId>>,
-}
-
-impl DependencyIndex {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&(self.assets.len() as u32).to_le_bytes());
-        for (path, ids) in &self.assets {
-            out.extend_from_slice(&(path.len() as u32).to_le_bytes());
-            out.extend_from_slice(path.as_bytes());
-            out.extend_from_slice(&(ids.len() as u32).to_le_bytes());
-            for id in ids {
-                out.extend_from_slice(&id.to_bytes());
-            }
-        }
-        out
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self, AssetError> {
-        struct Reader<'a>(&'a [u8]);
-        impl<'a> Reader<'a> {
-            fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-                (n <= self.0.len()).then(|| {
-                    let (head, rest) = self.0.split_at(n);
-                    self.0 = rest;
-                    head
-                })
-            }
-            fn u32(&mut self) -> Option<usize> {
-                self.take(4)
-                    .map(|b| u32::from_le_bytes(b.try_into().expect("4")) as usize)
-            }
-        }
-        let parse = || -> Option<Self> {
-            let mut reader = Reader(bytes);
-            let mut assets = BTreeMap::new();
-            for _ in 0..reader.u32()? {
-                let len = reader.u32()?;
-                let path = std::str::from_utf8(reader.take(len)?).ok()?.to_owned();
-                let count = reader.u32()?;
-                let ids = reader.take(count.checked_mul(16)?)?;
-                let ids = ids
-                    .chunks_exact(16)
-                    .map(|id| AssetId::from_bytes(id.try_into().expect("16")))
-                    .collect();
-                assets.insert(path, ids);
-            }
-            reader.0.is_empty().then_some(Self { assets })
-        };
-        parse().ok_or_else(|| {
-            AssetError::Cook(format!("{DEPENDENCY_INDEX}: malformed dependency index"))
-        })
-    }
-}
+pub use euc_io::ranged::{DependencyIndex, DEPENDENCY_INDEX, DEPENDENCY_INDEX_TYPE};
 
 /// Where a game's content comes from.
 #[derive(Clone)]
@@ -403,7 +337,7 @@ impl Content {
     ) -> Result<Option<Vec<std::ops::Range<u64>>>, AssetError> {
         let header = bytes.header();
         if paths.is_empty() {
-            return Ok(Some(vec![header.data_off..bytes.len()]));
+            return Ok(Some(std::iter::once(header.data_off..bytes.len()).collect()));
         }
         let mount = self.ranged_reader()?;
         let missing = |what: String| AssetError::Io(euc_io::IoError::NotFound(what));
