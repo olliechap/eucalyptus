@@ -425,6 +425,9 @@ pub struct SceneStats {
 
 /// Persistent instance, material, geometry and skinning data on the GPU.
 pub struct GpuScene {
+    /// The device the scene made its buffers, textures and bind group on, which it frees them
+    /// on when dropped (REND-52).
+    device: Device,
     meshes: MeshPool,
     materials: Vec<MaterialParams>,
     /// `MATERIAL_FLAG_*` bits per material.
@@ -496,6 +499,23 @@ pub struct GpuScene {
 
 const NO_SLOT: u32 = u32::MAX;
 
+impl Drop for GpuScene {
+    /// Frees every GPU resource the scene made (REND-52): its mesh pool, data and material
+    /// buffers, its bind group and the forward fallbacks. The device destroys each once the GPU
+    /// has finished the work submitted so far.
+    fn drop(&mut self) {
+        let device = &self.device;
+        if let Some(group) = self.bind_group.take() {
+            device.destroy_bind_group(group);
+        }
+        self.meshes.destroy(device);
+        device.destroy_buffer(self.data);
+        device.destroy_buffer(self.material_buffer);
+        self.forward_fallbacks.destroy(device);
+        device.destroy_buffer(self.forward_light_buffer);
+    }
+}
+
 fn storage(device: &Device, label: &str, size: u64) -> Result<Buffer, RenderError> {
     Ok(device.create_buffer(&BufferDesc::new(
         label,
@@ -537,6 +557,7 @@ impl GpuScene {
         };
         let tables = DataTables::new(plan_tables(initial, initial, max_instances, data_limit)?);
         let mut scene = Self {
+            device: device.clone(),
             meshes: MeshPool::new(device)?,
             materials: vec![MaterialParams::default()],
             material_flags: vec![0],
