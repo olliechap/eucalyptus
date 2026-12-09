@@ -68,7 +68,7 @@ impl std::fmt::Debug for JoinKey {
 }
 
 /// Wipes a key's bytes when it is dropped (ONLN-20), through `zeroize`, so the write is not
-/// optimised away. In tests, [`wipe_hook`] sees the bytes after the wipe.
+/// optimised away. In tests, `wipe_hook` sees the bytes after the wipe.
 impl Drop for JoinKey {
     fn drop(&mut self) {
         self.bytes.zeroize();

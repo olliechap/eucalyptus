@@ -47,7 +47,7 @@ const REGION_CHARGE: usize = 128;
 /// table's slot (VOX-16).
 const PAGE_SLOT_CHARGE: usize = std::mem::size_of::<Option<Vec<u8>>>();
 /// The most a seed holds, its tables and entries charged with its pages' bytes (VOX-16): five
-/// times [`MAX_SEED_BYTES`], so a keyframe at the largest cap whose every region is a single
+/// times `MAX_SEED_BYTES`, so a keyframe at the largest cap whose every region is a single
 /// chunk edit (28 bytes, 42 with its page header) still fits whole, and a crafted file of tiny
 /// or empty pages under new keys is refused at it, before anything is allocated.
 pub const MAX_SEED_HELD: usize = 5 * MAX_SEED_BYTES;
