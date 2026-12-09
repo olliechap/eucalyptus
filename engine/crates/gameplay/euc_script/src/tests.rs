@@ -1268,6 +1268,16 @@ fn library_with_wrong_fingerprint_is_refused_and_nothing_changes() {
             "none",
             "#[no_mangle] pub extern \"C\" fn nothing() {}\n".to_string(),
         ),
+        // SCRIPT-31: a library without the code pin link is refused before its entry point
+        // runs, so no pin it makes can miss the host's registry.
+        (
+            "unlinked",
+            header(BUILD_FINGERPRINT, PLUGIN_ABI)
+                + &format!(
+                    "#[no_mangle] pub fn euc_plugin_type_name() -> &'static str {{ {:?} }}\n",
+                    std::any::type_name::<dyn GamePlugin>()
+                ),
+        ),
     ];
     let mut host = ScriptHost::new();
     let mut world = World::new(WorldDesc::default());
@@ -1285,6 +1295,7 @@ fn library_with_wrong_fingerprint_is_refused_and_nothing_changes() {
             "fingerprint" => assert!(text.contains("fingerprint mismatch"), "{text}"),
             "abi" => assert!(text.contains("plugin ABI"), "{text}"),
             "type" => assert!(text.contains("does not return"), "{text}"),
+            "unlinked" => assert!(text.contains("no euc_plugin_link_code_pins"), "{text}"),
             _ => assert!(text.contains("EUC_PLUGIN_HEADER"), "{text}"),
         }
         assert_eq!(host.plugin(), Some(("static_game", 1)));

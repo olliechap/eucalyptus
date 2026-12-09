@@ -398,7 +398,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PKG-03, ONLN-05 | todo |
+| P4 | S | PKG-03, ONLN-05 | review |
 
 Filed from reviews/onln05-pr432-review.md (ruling 1). ONLN-05's local cluster copies the
 connect-token key from its Secret into a 0600 file owned by 65532 with an `alpine/kubectl` init
@@ -412,6 +412,37 @@ and the fleet's init step switched to it. Before any deployment beyond the local
 passes PKG-03's proof; the cluster test runs with it.
 
 **Done when.** `cargo test -p euc_package`; the ONLN-05 cluster script runs; `cargo run -p xtask -- ci`.
+
+**Built (review).** A new crate, `engine/crates/build-ops/euc_keycopy` (side `server`, ships,
+std and libc only; layer 5 beside `euc_package` in `engine/layers.ron`, a protected file whose
+one new line needs the architect's approval), with the binary `euc-keycopy SRC DST [SRC DST ...]`.
+"Refuse a symlink" is read as: never create, replace or write through a link at the target
+(`O_CREAT | O_EXCL | O_NOFOLLOW`), and follow a source link only within the source's own folder.
+A Kubernetes Secret volume's files are links into its `..data` folder, so refusing every source
+link would refuse every Secret. The source must be a regular file of at most 64 KiB, checked
+on the handle opened with `O_NOFOLLOW | O_NONBLOCK`; the target is set to 0600 on its handle
+and synced, and removed if the copy fails after creating it. Several pairs are allowed, for the
+services' init step, which copies two keys.
+
+The cluster files (`euc_online_svc/cluster`): `up.sh` builds `euc-keycopy` static with the
+other images, packs it with `euc-package package --target linux-server --game euc_keycopy
+--product key-copier --port 1`, imports it by digest and renders `@KEYCOPY_IMAGE@` into
+`fleet.yaml.in`'s and `services.yaml.in`'s init steps, which now pass the paths as `args`.
+`alpine/kubectl` is still pulled by digest as the Agones chart's hook image and the services
+test's `nc` probe pod (`init_image` in the cluster file); `keycopy_image` is added beside it.
+
+Evidence on the cloud container: `cargo test -p euc_keycopy` (9 tests in `tests/copy.rs`,
+listed in the module spec) and `cargo test -p euc_package --test server_image
+the_key_copier_s_closure_packs` pass; clippy, check-deps (layers and sides) and check-server
+are clean. A static build packed as above gave a FROM scratch image (user 65532, entrypoint
+`/server/euc-keycopy`, `features_proof` all false); loaded into Docker and run read-only with
+no capabilities as 65532, it copied a Secret-style key to a 0600 file owned by 65532, refused
+the same target a second time (exit 1) and printed its usage on one argument (exit 2).
+
+Not run: the cluster script. `up.sh` stopped at the helm download, which this container's network
+policy refuses (HTTP 403 from `get.helm.sh`); kind and kubectl had downloaded and checked. The
+"cluster script runs" check is a person's step on a machine that can reach the pinned downloads:
+`cluster/run.sh 2>&1 | tee pkg16-cluster.log` from `engine/`.
 
 ### PKG-17 A `services-ship` profile for the online services' image
 

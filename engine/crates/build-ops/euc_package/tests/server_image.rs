@@ -549,3 +549,21 @@ fn the_shipping_closure_packs() {
     let proof = prove_features(&crates, &features).unwrap();
     assert!(!proof.test_only && !proof.tools && !proof.editor);
 }
+
+#[test]
+fn the_key_copier_s_closure_packs() {
+    // PKG-16: the copier a server pod's init step runs is packed FROM scratch like the server,
+    // so its build passes the same proof: no client or tool crate, no tools, editor or
+    // test-only feature.
+    let (crates, features) =
+        build_closure(&engine_root(), "euc_keycopy", SERVER_TRIPLE, &[]).unwrap();
+    assert_eq!(
+        crates,
+        [LinkedCrate {
+            name: "euc_keycopy".into(),
+            side: "server".into()
+        }]
+    );
+    let proof = prove_features(&crates, &features).unwrap();
+    assert!(!proof.test_only && !proof.tools && !proof.editor);
+}
