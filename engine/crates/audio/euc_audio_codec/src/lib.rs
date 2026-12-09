@@ -4,7 +4,10 @@
 //! only crate that may depend on it, and no `opus` type crosses its API. The decoder sits behind
 //! the `opus` feature (on by default, AUD-12), and the encoder and the cook's 48 kHz resampler
 //! behind `encode`. A build without `opus` reads Opus headers but refuses to decode them, with
-//! [`NO_OPUS`].
+//! [`NO_OPUS`]. A browser build, where libopus cannot build, decodes Opus with the browser's
+//! WebCodecs `AudioDecoder` instead (the same `opus` feature on wasm32, AUD-20): there [`OpusStream`] is
+//! an [`AsyncOpus`], whose samples arrive on later frames, and a browser without WebCodecs
+//! refuses Opus with [`NO_WEBCODECS`].
 //!
 //! Media starts with a 20-byte header: `EAM1`, the codec id, the channel count, two reserved
 //! bytes, the sample rate and the frame count (little-endian), then the codec's data. Codec ids:
@@ -12,12 +15,21 @@
 //! codecs. A build that cannot decode an id refuses the media; nothing falls back silently.
 
 mod adpcm;
-#[cfg(feature = "encode")]
+mod async_opus;
+#[cfg(all(feature = "encode", not(target_arch = "wasm32")))]
 mod encode;
 mod opus_media;
+#[cfg(all(feature = "opus", target_arch = "wasm32"))]
+mod webcodecs;
+
+#[cfg(all(feature = "opus", not(target_arch = "wasm32")))]
+pub use async_opus::HeldOpus;
+pub use async_opus::{packet_shape, AsyncOpus, PacketDecoder, DEFAULT_LEAD_FRAMES};
+#[cfg(all(feature = "opus", target_arch = "wasm32"))]
+pub use webcodecs::WebCodecs;
 
 pub use adpcm::{decode_adpcm_block, ADPCM_BLOCK_FRAMES, ADPCM_CHANNEL_BYTES};
-#[cfg(feature = "encode")]
+#[cfg(all(feature = "encode", not(target_arch = "wasm32")))]
 pub use encode::{
     encode_opus, host_math_fingerprint, resample_to_48k, OpusEncodeSettings, OpusSignal,
 };
@@ -46,8 +58,38 @@ pub mod setting_keys {
     pub const COOK_OPUS: &str = "snd.cook_opus";
 }
 
-/// Whether this build decodes Opus (the `opus` feature).
-pub const OPUS: bool = cfg!(feature = "opus");
+/// Whether this build links libopus (the `opus` feature). A browser build may still decode Opus
+/// through WebCodecs: [`opus_decodes`] says whether this one can.
+pub const OPUS: bool = cfg!(all(feature = "opus", not(target_arch = "wasm32")));
+
+/// Whether this is a browser build that decodes Opus through WebCodecs (the `opus` feature on
+/// wasm32, where libopus cannot build).
+pub const WEB_OPUS: bool = cfg!(all(feature = "opus", target_arch = "wasm32"));
+
+/// Whether this build, here, can decode Opus: with libopus always; in a browser build when the
+/// page has WebCodecs' `AudioDecoder`.
+pub fn opus_decodes() -> bool {
+    #[cfg(all(feature = "opus", not(target_arch = "wasm32")))]
+    return true;
+    #[cfg(all(feature = "opus", target_arch = "wasm32"))]
+    return webcodecs::available();
+    #[allow(unreachable_code)]
+    false
+}
+
+/// Why Opus media is refused where [`opus_decodes`] is `false`.
+pub fn no_opus_reason() -> &'static str {
+    if WEB_OPUS {
+        NO_WEBCODECS
+    } else {
+        NO_OPUS
+    }
+}
+
+/// What decoding Opus media says in a browser without WebCodecs' `AudioDecoder` (AUD-20).
+pub const NO_WEBCODECS: &str =
+    "Opus media needs the browser's WebCodecs AudioDecoder, which this browser does not have; \
+     Opus sounds are refused and the rest plays";
 
 /// What decoding Opus media says in a build without the `opus` feature.
 pub const NO_OPUS: &str =
@@ -72,7 +114,7 @@ pub const FINGERPRINT: &str =
     "libopus 1.6.1; float scalar; eam-opus 1; params 1; resample eam-sinc 1 (N256 P1024 BH4 fc0.95); pcm16 scale 32768";
 
 /// The libopus this build linked.
-#[cfg(feature = "opus")]
+#[cfg(all(feature = "opus", not(target_arch = "wasm32")))]
 pub fn libopus_version() -> &'static str {
     opus::version()
 }
@@ -315,5 +357,7 @@ pub fn media_data(bytes: &[u8]) -> &[u8] {
     &bytes[HEADER_BYTES.min(bytes.len())..]
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
+#[cfg(all(test, target_arch = "wasm32"))]
+mod web_tests;

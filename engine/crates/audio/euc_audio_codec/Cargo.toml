@@ -12,19 +12,28 @@ ships = true
 
 [features]
 default = ["opus"]
-# The Opus decoder: libopus, built by CMake (AUD-12). Without it, PCM16 and IMA ADPCM work as
-# always, Opus headers still read, and decoding Opus media fails with `NO_OPUS`.
-opus = ["dep:opus", "dep:opusic-sys"]
+# The Opus decoder: libopus, built by CMake (AUD-12); in a browser build (wasm32), where libopus
+# cannot build, the browser's WebCodecs `AudioDecoder` (AUD-20). Without it, PCM16 and IMA ADPCM
+# work as always, Opus headers still read, and decoding Opus media fails with `NO_OPUS`.
+opus = ["dep:opus", "dep:opusic-sys", "dep:js-sys", "dep:wasm-bindgen"]
 # The Opus encoder and the 48 kHz resampler: the cook and tools only.
 encode = ["opus", "dep:blake3"]
 
 [dependencies]
-opus = { workspace = true, optional = true }
-# Listed only to hold the features and the pin (APIPE-08 decision).
-opusic-sys = { workspace = true, optional = true }
 thiserror = { workspace = true }
 # The host math fingerprint (encode only).
 blake3 = { workspace = true, optional = true }
+
+# libopus, everywhere but a browser.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+opus = { workspace = true, optional = true }
+# Listed only to hold the features and the pin (APIPE-08 decision).
+opusic-sys = { workspace = true, optional = true }
+
+# WebCodecs, reached by name through js-sys (AUD-20).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The unit tests encode.
@@ -34,6 +43,13 @@ blake3 = { workspace = true }
 euc_memory = { workspace = true }
 # The fuzz targets (VER-07).
 euc_verify_harness = { workspace = true, default-features = false }
+
+# The browser tests (AUD-20).
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
+wasm-bindgen-test = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

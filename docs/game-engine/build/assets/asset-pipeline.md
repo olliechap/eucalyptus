@@ -2524,7 +2524,7 @@ QA-lead sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cm
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | APIPE-37, IO-16, AUD-20 | todo |
+| P4w | M | APIPE-37, IO-16, AUD-20 | review |
 
 **Scope.** A `web` cook target: textures in BC where the adapter has `texture-compression-bc`
 (desktop Chrome) with an uncompressed or ETC2 fallback chosen at load, and the package laid out
@@ -2532,6 +2532,56 @@ in chunks sized for HTTP range reads, a layout IO-17's reader then follows. Soun
 one cooked format every platform shares; the browser decodes it through AUD-20.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets).
+
+**Goal (expanded at build time against the code).** A `web-client` cook preset whose package a
+browser reads with HTTP range requests, and whose textures and sounds need nothing the browser
+lacks.
+- Textures cook to BC as for `pc-client`. The uncompressed fallback is the one the renderer
+  already has: `upload_cooked_texture` uploads BC as it is where the device has
+  `texture_compression_bc` (which `euc_rhi` asks the adapter for, WebGPU included) and decodes the
+  levels to RGBA8, or RGBA16F for BC6H, on the CPU where it has not. So the package holds one
+  copy. ETC2 is not cooked: it needs an encoder and a second copy, and desktop Chrome, the target,
+  has BC.
+- The package: `.mpak` already puts the header and every table before the data
+  (`0..data_off`), so a reader fetches those first. New: range chunks. A writer given a chunk
+  size pads so that no block crosses a chunk's end, counting chunks from `data_off`; the header
+  records the size with an informational flag, so older readers read the package as before.
+
+**Done when.** `eucalyptus-cook --target web-client` writes a package with range chunks of
+`cook.web_range_chunk_kb`, BC textures and Opus sounds; a reader holding only the tables and a
+level's chunks reads that level; a header that claims chunks its blocks do not keep is refused;
+`cargo run -p xtask -- ci` passes.
+
+**Tests.** `euc_io` `package::tests`: `range_chunked_packages_keep_every_block_inside_one_chunk`
+(raw and zstd, 64 KiB and 1 MiB chunks; byte-identical; reads match an unchunked package; padding
+at most one block a chunk), `the_tables_and_a_levels_chunks_are_enough_to_read_it`,
+`range_chunk_sizes_and_layouts_are_checked`. `euc_asset_pipeline`:
+`the_web_client_cooks_bc_and_opus_in_range_chunks`,
+`the_web_range_chunk_setting_is_whole_4_kib_units_in_range`. The CPU fallback for BC is
+`euc_renderer`'s existing `tests/texture.rs`.
+
+**Built (review).**
+- `euc_io`: `FLAG_RANGE_CHUNKS` (bit 2, informational), `PackageHeader::range_chunk` (after
+  the path table's length in the header, so the signature covers it), `PackageWriter::
+  set_range_chunk` (a multiple of 4 KiB from 64 KiB to 64 MiB), and for readers
+  `PackageHeader::{read, table_len, range_chunks, chunks_for, chunk_range}` and
+  `PackageReader::{level_span, level_chunks}`. A package with the flag mounts only if every block
+  sits inside one chunk; a chunk size out of range is refused.
+- `euc_asset_pipeline`: `CookTarget::web_client()` (`web-client`, platform `web`, BC textures,
+  audio as every target cooks it) with `range_chunks: true`; other targets keep their keys and
+  build ids. The setting `cook.web_range_chunk_kb` (default 1024) sets the chunk.
+- No package format version change. A v2 build without this change ignores the flag and the
+  field on unverified reads only: a build before APIPE-38 refuses a signed range-chunked package
+  at verified mount, because the signature covers the re-serialised header, which that build
+  writes without the field. Packages need an engine build that matches them, as they ship
+  together (`reviews/p4w-pr967-review.md` C1). `tests/signing.rs`
+  `a_signed_packages_range_chunk_is_covered_by_its_signature` holds the coverage (C2).
+- Cost of BC only (review C4): `web-client` is for desktop browsers whose adapters have BC. On an
+  adapter without it every texture takes the CPU decode, which costs 4 times the memory for BC7
+  and BC5 (to RGBA8) and 8 times for BC6H (to RGBA16F), a 2048 x 2048 BC7 texture with mips
+  growing from about 5.6 MB to about 22 MB, plus decode time on the page's one thread. Mobile
+  browsers' adapters mostly offer ETC2 and ASTC rather than BC; APIPE-50 adds a package variant
+  for them.
 
 ### APIPE-39 BC7 `balanced` meets its 4K cook budget
 
@@ -3564,3 +3614,26 @@ loads them; `cargo run -p xtask -- ci`.
 4. USD and Alembic are not dependencies until a person decides their licences. zstd goes through
    `euc_compress`.
 5. No third-party files are committed as test fixtures; tests generate their own.
+
+### APIPE-50 A web package for adapters without BC
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | APIPE-38 | todo |
+
+**Goal.** Filed by APIPE-38's review (`reviews/p4w-pr967-review.md` C4). `web-client` cooks BC
+only, and an adapter without `texture-compression-bc` decodes every texture on the CPU at load: 4
+times the memory for BC7 and BC5, 8 times for BC6H, and decode time on the page's one thread.
+Mobile browsers' adapters mostly offer ETC2 and ASTC instead. Add a second texture family for
+web adapters without BC, ASTC (the spec's mobile encoder, astc-encoder) or ETC2, cooked as a
+separate package variant (for example `web-client-astc`) that the page picks at load from the
+adapter's features, so range reads fetch one family only. Measure it against the CPU decode
+(memory and load time on a phone). Required before any mobile-browser target. Whether Basis or
+KTX2 transcoding is allowed beyond mods is an Open question for a person, not decided here.
+
+**Tests.** The variant cooks and its package is range-chunked as `web-client`'s; the page picks
+the variant from the adapter's features; on an adapter without BC the variant uploads as it is.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets);
+[web-play.md](../../web-play.md) ("Content").
+

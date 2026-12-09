@@ -2387,6 +2387,7 @@ Still open:
 - Person check: VER-40 (after #910): the smoke now pins its page to 960x340 through CDP, so its runs no longer show how the page sizes itself in a real window. In the same macOS and Windows runs, build and serve the fixture (`cargo run -p xtask -- web --manifest-path xtask/fixtures/web_2d/Cargo.toml --out <dir> --serve`), open it in desktop Chrome at your own window size, resize the window and go full screen, and confirm the canvas fills the window without stretching or a blurry frame.
   - Windows (Ollie, 2026-12-01, `ci-logs/p4w/ver40-windows-ollie-7ff32c04.log`): at `7ff32c04` the frame checks passed on WebGPU (`intel gen-12lp`) and on WebGL2 (SwiftShader, the default then), with no golden yet. Since `13cce910` the default WebGL2 run draws on D3D11, which has not run on hardware; one Windows re-run at the merged head closes that and RHI-34's WebGL2 half together. The Windows canvas was not the golden's size (about 936 wide), so the golden is compared only as the #907 review's R1 rules (VER-43). macOS is still to run.
 - Person check: AUD-19: in desktop Chrome on real hardware, sound starts after the first click or key press and not before, with no autoplay warning in the console; on a phone, a touch's end starts it, on Android Chrome and on iOS Safari. If iOS Safari stays silent, file a WP that opens the output inside the event that carries the gesture (reviews/done-sweep/retro-AUD-19.md S1).
+- Person check: AUD-20: in desktop Chrome, Edge, Firefox and Safari, and on Android Chrome and iOS Safari, run `euc_audio_codec`'s `webcodecs_decodes_the_cooked_packets_as_libopus_does` (`wasm-bindgen-test-runner` with `WASM_BINDGEN_USE_BROWSER=1`, a visible browser); it must match libopus with the exact frame count and at least 120 dB for the whole fixture and each seek, and a browser without WebCodecs must refuse Opus with `NO_WEBCODECS` and play the rest. Record each browser's dB. Node has no WebCodecs, so the gate has no browser-decode guard; if a headless browser with WebCodecs can run it, file a WP that adds it to the gate (reviews/p4w-pr953-review.md N4, N5).
 - Person check: GEOM-22: look at a real tree's and a real building's impostor shadow on the ground in a viewport against its mesh's.
 - Person check: GEOM-22, GEOM-23, GEOM-24, GEOM-27: run `euc_geometry` `tests/impostor.rs` and `euc_terrain_render` `far_trees_cast_their_impostors_shadow` on real GPU hardware; GEOM-23's byte-for-byte GPU and CPU comparisons must hold.
 - Person check: LGT-08, LGT-29, LGT-30: run `euc_lighting_bake` `the_field_bytes_are_pinned` and `the_card_bytes_are_pinned` on an ARM machine and on Windows; the pinned bytes must hold there (if the field's differ, see reviews/done-sweep/retro-b30-prs.md LGT-08 N1).
@@ -3579,3 +3580,27 @@ Still open:
 3. Hard limits fail a gate even when the result improves on an over-budget baseline.
 4. `#![forbid(unsafe_code)]` in every verification crate.
 5. Hidden variant sources never appear in a finding, a log or a context pack.
+
+### VER-47 `xtask ci` resumes from a stage
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | — | todo |
+
+**Goal.** Filed by the Decision Maker's ruling on AUD-20's gate (2026-12-09). A full `xtask ci`
+takes about two hours in a cloud container, and on 2026-12-09 container restarts killed five runs
+in a row partway through the test stage, with no test failing. Add a way to resume: `xtask ci`
+records each finished stage, stamped with HEAD, the tree and an empty porcelain, and
+`--resume-from-stage <name>` (or a resume of the last run) skips stages already passed at the same
+stamp and runs the rest in order. A resumed run's last line says it was resumed and names the logs
+of the stages it skipped, so a reviewer can tell it from one unbroken run. Whether a resumed run
+meets the merge rule is a person's call.
+
+**Done when.** A run killed during a stage and resumed at the same stamp runs only that stage and
+the ones after it, and ends in `ci ok` with the resume named; a resume at a different HEAD, tree
+or a dirty tree is refused.
+
+**Tests.** xtask unit tests on the stage record: same stamp resumes, a changed HEAD, tree or
+porcelain refuses, and the stage order is the one `ci` runs.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md).

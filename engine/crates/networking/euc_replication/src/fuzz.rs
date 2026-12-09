@@ -78,6 +78,44 @@ pub fn replay_file(
     played
 }
 
+/// The most keyframes [`replay_file_seeking`] seeks to, so an input's run time stays bounded.
+const MAX_FUZZ_SEEKS: usize = 16;
+
+/// A replay file (VOX-16) opened into a client that `install` gives its keyframe sinks, played
+/// to its end, then sought to each keyframe in turn (up to 16), so every keyframe's records
+/// reach their sinks; the client is then emptied. The ticks played, or the first refusal.
+pub fn replay_file_seeking(
+    registry: &std::sync::Arc<ReplicationRegistry>,
+    channels: ReplicationChannels,
+    world: &mut World,
+    bytes: &[u8],
+    install: impl FnOnce(&mut ReplicationClient) -> Result<(), ReplicationError>,
+) -> Result<u64, ReplicationError> {
+    let mut reader = ReplayReader::open(ReplaySource::Bytes(bytes.into()), registry)?;
+    let mut client = ReplicationClient::new(std::sync::Arc::clone(registry), channels);
+    install(&mut client)?;
+    let mut ticks = 0;
+    let mut played = loop {
+        match reader.step_into(&mut client, world, 64) {
+            Ok(0) => break Ok(ticks),
+            Ok(n) => ticks += u64::from(n),
+            Err(e) => break Err(e),
+        }
+    };
+    if played.is_ok() {
+        let keyframes: Vec<u64> = reader.keyframes().take(MAX_FUZZ_SEEKS).collect();
+        for tick in keyframes {
+            if let Err(e) = reader.seek(&mut client, world, tick) {
+                played = Err(e);
+                break;
+            }
+        }
+    }
+    client.playback_clear(world);
+    clear(registry, world);
+    played
+}
+
 /// A server's `SpawnBatch` (REPL-10) on a fresh client that has not joined yet, which is then
 /// emptied: the entities it spawned, or the refusal. Checked whole before anything is applied.
 pub fn client_batch(

@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 
 use euc_asset_db::ImporterMeta;
 use euc_audio_codec::{setting_keys as keys, MediaCodec};
-#[cfg(feature = "opus")]
+#[cfg(opus_encode)]
 use euc_audio_codec::{OpusEncodeSettings, OpusSignal};
 use euc_reflect::settings::{SettingValue, Values};
 
@@ -295,7 +295,7 @@ pub const NO_OPUS_COOK: &str = "audio: this sound cooks to Opus, but this build 
      encoder; enable the `opus` feature of euc_asset_pipeline (on by default), or set \
      `snd.cook_opus: false` in config/audio-engine.ron so the project cooks no Opus";
 
-#[cfg(not(feature = "opus"))]
+#[cfg(not(opus_encode))]
 fn cook_opus(
     _wav: &PcmWav,
     _settings: &AudioCookSettings,
@@ -304,7 +304,7 @@ fn cook_opus(
     Err(AssetError::Format(NO_OPUS_COOK.into()))
 }
 
-#[cfg(feature = "opus")]
+#[cfg(opus_encode)]
 fn cook_opus(
     wav: &PcmWav,
     settings: &AudioCookSettings,
@@ -359,7 +359,7 @@ pub fn opus_kbps(settings: &AudioCookSettings, opus: &OpusCookSettings, channels
 }
 
 /// Whether every sample is a 16-bit value, so the source had 16 bits.
-#[cfg(feature = "opus")]
+#[cfg(opus_encode)]
 fn is_16_bit(samples: &[f32]) -> bool {
     samples
         .iter()
@@ -386,12 +386,12 @@ pub fn audio_host_key() -> &'static str {
 pub fn host_math_hex() -> &'static str {
     static HEX: OnceLock<String> = OnceLock::new();
     HEX.get_or_init(|| {
-        #[cfg(feature = "opus")]
+        #[cfg(opus_encode)]
         let hex = euc_audio_codec::host_math_fingerprint()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        #[cfg(not(feature = "opus"))]
+        #[cfg(not(opus_encode))]
         let hex = "none".to_string();
         hex
     })

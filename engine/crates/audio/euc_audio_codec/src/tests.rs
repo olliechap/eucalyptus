@@ -870,3 +870,169 @@ fn pcm16_is_exact_at_a_wavs_scale() {
     let media = encode_media(MediaCodec::Pcm16, &[1.0], 1, 48_000).unwrap();
     assert_eq!(decode_media(&media).unwrap().0, [32767.0 / 32768.0]);
 }
+
+/// Reads `frames` from a stream over [`HeldOpus`] in chunks of `chunk` frames, letting `release`
+/// packets out before each read, as a browser's event loop lets WebCodecs' outputs out between
+/// frames. Returns the samples and how many reads came back short of what was asked.
+fn read_held(
+    stream: &mut AsyncOpus<HeldOpus>,
+    frames: usize,
+    chunk: usize,
+    release: u64,
+) -> (Vec<f32>, usize) {
+    let channels = stream.info().channels;
+    let mut out = vec![0.0; frames * channels];
+    let mut at = 0;
+    let mut short = 0;
+    while at < out.len() {
+        stream.decoder_mut().release(release);
+        let end = (at + chunk * channels).min(out.len());
+        let n = stream.decode(&mut out[at..end]).expect("decodes");
+        if n * channels < end - at {
+            assert!(stream.waiting(), "ended early");
+            short += 1;
+            assert!(short < 100_000, "never answered");
+        }
+        at += n * channels;
+    }
+    (out, short)
+}
+
+fn held(media: &[u8]) -> AsyncOpus<HeldOpus> {
+    let info = OpusInfo::parse(media).unwrap();
+    AsyncOpus::with_decoder(Arc::from(media), HeldOpus::new(info.channels).unwrap()).unwrap()
+}
+
+/// AUD-20: a decoder that answers later gives the frames libopus gives when asked, bit for bit,
+/// however its answers and the reads are paced, and says it is waiting, not ended, until they
+/// come.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_later_answering_decoder_gives_libopus_frames_bit_for_bit() {
+    for channels in [1, 2] {
+        let source = tonal(48_000 * 3 + 123, channels, OPUS_RATE);
+        let media = encode_opus(&source, channels, None, music(96)).unwrap();
+        let linear = decode_all(&media);
+        let frames = linear.len() / channels;
+        for (chunk, release) in [(1024, 1), (37, 2), (4800, 0), (960, 3)] {
+            let mut stream = held(&media);
+            if release == 0 {
+                // Nothing has answered: no frames, still waiting.
+                assert_eq!(stream.decode(&mut [0.0; 64]).unwrap(), 0);
+                assert!(stream.waiting());
+            }
+            let (out, short) = read_held(&mut stream, frames, chunk, release.max(1));
+            assert!(
+                out.iter()
+                    .zip(&linear)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "{channels} channels, reads of {chunk}, {release} a read"
+            );
+            assert_eq!(stream.decode(&mut [0.0; 64]).unwrap(), 0);
+            assert!(!stream.waiting(), "the end reads as the end");
+            if release == 1 && chunk > FRAME_SAMPLES {
+                assert!(short > 0, "a slow decoder leaves reads short");
+            }
+        }
+    }
+}
+
+/// AUD-20: seeks, and a prepared loop entry, land on the same samples as libopus's stream.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_later_answering_decoder_seeks_as_libopus_does() {
+    let (source, loop_start) = looped_music();
+    let media = encode_opus(&source, 2, Some(loop_start), music(128)).unwrap();
+    for target in [0, 1, 959, 960, 20_000, loop_start, loop_start + 4321] {
+        let reference = decode_from(&media, target, 4800);
+        let mut stream = held(&media);
+        // Read a little first, so the seek drops frames in flight.
+        read_held(&mut stream, 3000, 512, 2);
+        stream.seek(target).unwrap();
+        let (out, _) = read_held(&mut stream, 4800, 700, 1);
+        assert!(
+            out.iter()
+                .zip(&reference)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "seek to {target}"
+        );
+    }
+}
+
+/// AUD-20: the decoder is kept a lead ahead of what has been read, and no further.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_later_answering_decoder_runs_its_lead_ahead() {
+    let source = tonal(48_000 * 4, 2, OPUS_RATE);
+    let media = encode_opus(&source, 2, None, music(96)).unwrap();
+    let mut stream = held(&media);
+    // The default lead, a second, is submitted at open.
+    assert_eq!(
+        stream.in_flight(),
+        DEFAULT_LEAD_FRAMES.div_ceil(FRAME_SAMPLES) as u64
+    );
+    let lead = 72_000;
+    stream.set_lead(lead).unwrap();
+    let packets = lead.div_ceil(FRAME_SAMPLES) as u64;
+    assert_eq!(stream.in_flight(), packets);
+    for _ in 0..60 {
+        stream.decoder_mut().release(3);
+        let mut out = vec![0.0; 1500 * 2];
+        stream.decode(&mut out).unwrap();
+        // What is in flight covers the lead past what was read, and one packet more at most.
+        let ahead = stream.in_flight() as usize * FRAME_SAMPLES;
+        assert!(
+            ahead >= lead && stream.in_flight() <= packets + 1,
+            "{ahead}"
+        );
+    }
+    assert!(stream.decoder_mut().submitted > packets);
+}
+
+/// AUD-20: the table of contents read without libopus gives what libopus gives.
+#[test]
+fn packet_shapes_match_libopus() {
+    for toc in 0..=255u8 {
+        for second in [0u8, 1, 2, 3, 0x3f, 0x85] {
+            let packet = [toc, second, 0, 0];
+            let libopus = opus::packet::get_nb_samples(&packet, OPUS_RATE).ok();
+            let stereo = matches!(
+                opus::packet::get_nb_channels(&packet),
+                Ok(opus::Channels::Stereo)
+            );
+            let ours = packet_shape(&packet);
+            if let Some(samples) = libopus {
+                assert_eq!(
+                    ours,
+                    Some((samples, stereo)),
+                    "toc {toc:#04x} {second:#04x}"
+                );
+            }
+        }
+    }
+    assert_eq!(packet_shape(&[]), None);
+}
+
+/// AUD-20: the browser test's fixture (`tests/fixtures/webcodecs.eam`, a quarter second of
+/// stereo tones at 96 kbps) and the samples it holds as libopus's decode of it, which the browser
+/// test compares WebCodecs' decode with. Made by encoding `tonal(12_000, 2, 48_000)` with
+/// `music(96)` and writing `decode_all`'s samples as little-endian `f32`.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn the_webcodecs_fixture_holds_libopus_decode() {
+    let media = include_bytes!("../tests/fixtures/webcodecs.eam");
+    let reference: Vec<f32> = include_bytes!("../tests/fixtures/webcodecs-libopus.f32")
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    let pcm = decode_all(media);
+    assert!(
+        pcm.len() == reference.len()
+            && pcm
+                .iter()
+                .zip(&reference)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
+}

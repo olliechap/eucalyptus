@@ -1120,9 +1120,13 @@ dependencies = [
  "euc_audio_codec",
  "euc_memory",
  "euc_verify_harness",
+ "js-sys",
  "opus",
  "opusic-sys",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
@@ -6431,6 +6435,7 @@ dependencies = [
  "euc_input",
  "euc_platform",
  "euc_renderer",
+ "web-sys",
 ]
 
 [[package]]

@@ -23,6 +23,11 @@ impl Audio {
     /// opens. A device that will not open is reported on stderr after `program`, and the game
     /// plays silently.
     pub fn open(config: AudioConfig, silent: bool, program: &str) -> Result<Self, String> {
+        // A browser without WebCodecs refuses the game's Opus sounds and plays the rest; the
+        // console says why once, here (AUD-20).
+        if euc_audio::WEB_OPUS && !euc_audio::opus_decodes() {
+            report!("{program}: {}", euc_audio::NO_WEBCODECS);
+        }
         if silent {
             return Self::headless(config);
         }

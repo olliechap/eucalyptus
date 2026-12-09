@@ -1,0 +1,432 @@
+//! A package read over HTTP range requests (IO-17). A browser cannot hold a 3D game's package
+//! whole before play, so it fetches the package's tables first (`0..data_off`, which the header
+//! names) and then whole range chunks as reads need them (APIPE-38's layout). [`RangedBytes`]
+//! holds the tables and the chunks fetched so far; a read whose chunks are not in asks its
+//! [`RangeFetcher`] for them and fails with [`IoError::Pending`], which the IO service parks
+//! until [`crate::Io::pump`] finds the chunks in.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use euc_asset_db::AssetId;
+
+use crate::package::{PackageHeader, HEADER_SIZE};
+use crate::IoError;
+
+/// Starts fetches of a package's bytes. A fetch completes later, on any thread or on a later
+/// frame, by [`RangedBytes::deliver`] with the bytes or why they could not be fetched.
+pub trait RangeFetcher: Send + Sync {
+    /// Starts fetching the file bytes `range` (one range chunk, clipped to the file).
+    fn fetch(&self, range: Range<u64>);
+}
+
+impl<T: RangeFetcher + ?Sized> RangeFetcher for Arc<T> {
+    fn fetch(&self, range: Range<u64>) {
+        (**self).fetch(range);
+    }
+}
+
+#[derive(Default)]
+struct Chunks {
+    /// Chunks in, by index.
+    have: BTreeMap<u64, Arc<[u8]>>,
+    /// Chunks asked for and not in yet.
+    asked: BTreeSet<u64>,
+    /// Chunks whose fetch failed, with why. A later read asks again.
+    failed: BTreeMap<u64, String>,
+    in_flight_bytes: u64,
+    fetched_bytes: u64,
+    fetches: u64,
+}
+
+/// A package's tables and the range chunks fetched so far.
+pub struct RangedBytes {
+    name: String,
+    len: u64,
+    /// The end of the last block, from the tables: what the package's data claims.
+    data_end: u64,
+    header: PackageHeader,
+    chunk: u64,
+    tables: Arc<[u8]>,
+    fetcher: Box<dyn RangeFetcher>,
+    chunks: Mutex<Chunks>,
+}
+
+impl std::fmt::Debug for RangedBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RangedBytes")
+            .field("name", &self.name)
+            .field("len", &self.len)
+            .field("chunk", &self.chunk)
+            .finish()
+    }
+}
+
+/// What a [`RangedBytes`] has fetched, for the IO overlay and tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RangedStats {
+    /// Bytes asked for and not in yet.
+    pub bytes_in_flight: u64,
+    /// Bytes of the chunks that are in.
+    pub bytes_fetched: u64,
+    /// Chunks in.
+    pub chunks_in: u64,
+    /// Fetches started.
+    pub fetches: u64,
+}
+
+impl RangedBytes {
+    /// A package of `len` bytes whose first bytes, at least up to the end of its tables, are
+    /// `tables`; later bytes come through `fetcher`. The package must be laid out in range
+    /// chunks ([`crate::package::FLAG_RANGE_CHUNKS`]).
+    pub fn new(
+        name: &str,
+        len: u64,
+        tables: Arc<[u8]>,
+        fetcher: Box<dyn RangeFetcher>,
+    ) -> Result<Self, IoError> {
+        let bad = |what: String| IoError::Package(format!("{name}: {what}"));
+        if (tables.len() as u64) < HEADER_SIZE {
+            return Err(bad(format!(
+                "{} bytes given; the header alone is {HEADER_SIZE}",
+                tables.len()
+            )));
+        }
+        let header = PackageHeader::read(&tables[..HEADER_SIZE as usize])?;
+        let Some(chunk) = header.range_chunks() else {
+            return Err(bad(
+                "the package has no range chunks: fetch it whole, or cook it for web-client".into(),
+            ));
+        };
+        if header.table_len() > len || (tables.len() as u64) < header.table_len() {
+            return Err(bad(format!(
+                "its tables end at {} of {len} bytes, and {} are given",
+                header.table_len(),
+                tables.len()
+            )));
+        }
+        // The length comes from the server, so it is bounded by what the tables claim: the
+        // last block's end, the file's end but for the last chunk's padding at most. A length
+        // a broken or hostile server makes up would otherwise ask for chunks without end.
+        let data_end = Self::last_block_end(&header, &tables)
+            .ok_or_else(|| bad("its block table does not fit in its tables".into()))?;
+        let chunk = u64::from(chunk);
+        let padded = (data_end - header.data_off)
+            .div_ceil(chunk)
+            .saturating_mul(chunk)
+            .saturating_add(header.data_off);
+        if len < data_end || len > padded {
+            return Err(bad(format!(
+                "the server gives its length as {len} bytes, but its blocks end at {data_end}"
+            )));
+        }
+        Ok(Self {
+            name: name.to_string(),
+            len,
+            data_end,
+            header,
+            chunk,
+            tables,
+            fetcher,
+            chunks: Mutex::new(Chunks::default()),
+        })
+    }
+
+    /// The end of the last block, as the tables say: `data_off..data_end()` is every block.
+    pub fn data_end(&self) -> u64 {
+        self.data_end
+    }
+
+    /// Blocks follow each other in the file, so the last block table entry ends the data.
+    fn last_block_end(header: &PackageHeader, tables: &[u8]) -> Option<u64> {
+        const BLOCK_ENTRY: u64 = 24;
+        let Some(last) = header.block_count.checked_sub(1) else {
+            return Some(header.data_off);
+        };
+        let at = header
+            .block_off
+            .checked_add(u64::from(last).checked_mul(BLOCK_ENTRY)?)?;
+        let entry = tables.get(usize::try_from(at).ok()?..usize::try_from(at + 12).ok()?)?;
+        let offset = u64::from_le_bytes(entry[..8].try_into().ok()?);
+        let csize = u32::from_le_bytes(entry[8..12].try_into().ok()?);
+        offset
+            .checked_add(u64::from(csize))
+            .filter(|end| *end >= header.data_off)
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn header(&self) -> &PackageHeader {
+        &self.header
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Chunks> {
+        self.chunks.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The bytes of a fetch that finished: `start` is the range's start as
+    /// [`RangeFetcher::fetch`] was given it. Bytes for a chunk not asked for, or of the wrong
+    /// length, are dropped as a failed fetch.
+    pub fn deliver(&self, start: u64, result: Result<Vec<u8>, String>) {
+        let Some(index) = start
+            .checked_sub(self.header.data_off)
+            .filter(|offset| offset % self.chunk == 0)
+            .map(|offset| offset / self.chunk)
+        else {
+            return;
+        };
+        let expected = self
+            .header
+            .chunk_range(index, self.len)
+            .map_or(0, |range| range.end - range.start);
+        let mut chunks = self.lock();
+        if !chunks.asked.remove(&index) {
+            return;
+        }
+        chunks.in_flight_bytes = chunks.in_flight_bytes.saturating_sub(expected);
+        match result {
+            Ok(bytes) if bytes.len() as u64 == expected => {
+                chunks.fetched_bytes += expected;
+                chunks.failed.remove(&index);
+                chunks.have.insert(index, Arc::from(bytes));
+            }
+            Ok(bytes) => {
+                chunks.failed.insert(
+                    index,
+                    format!(
+                        "chunk {index} came back {} bytes, not {expected}",
+                        bytes.len()
+                    ),
+                );
+            }
+            Err(why) => {
+                chunks.failed.insert(index, why);
+            }
+        }
+    }
+
+    /// Asks for every chunk of the file bytes `offset..offset + len` that is not in or asked
+    /// for. True when all of them are in.
+    pub fn want(&self, offset: u64, len: u64) -> bool {
+        let Some(range) = self.header.chunks_for(offset, len) else {
+            return true;
+        };
+        let mut start = Vec::new();
+        let all_in = {
+            let mut chunks = self.lock();
+            let mut all_in = true;
+            for index in range {
+                if chunks.have.contains_key(&index) {
+                    continue;
+                }
+                all_in = false;
+                if chunks.asked.contains(&index) {
+                    continue;
+                }
+                let Some(bytes) = self.header.chunk_range(index, self.len) else {
+                    continue;
+                };
+                chunks.asked.insert(index);
+                chunks.in_flight_bytes += bytes.end - bytes.start;
+                chunks.fetches += 1;
+                start.push(bytes);
+            }
+            all_in
+        };
+        // Outside the lock: a fetcher may deliver at once.
+        for bytes in start {
+            self.fetcher.fetch(bytes);
+        }
+        all_in
+    }
+
+    /// Whether the bytes `offset..offset + len` can be read now. A chunk whose last fetch failed
+    /// fails this read with why, and the next read asks for it again; a chunk not in is asked
+    /// for, and the read is [`IoError::Pending`].
+    pub fn ready(&self, offset: u64, len: u64) -> Result<(), IoError> {
+        let Some(range) = self.header.chunks_for(offset, len) else {
+            return Ok(());
+        };
+        let failed = {
+            let mut chunks = self.lock();
+            let failed: Vec<u64> = range
+                .clone()
+                .filter(|index| chunks.failed.contains_key(index))
+                .collect();
+            let why: Vec<String> = failed
+                .iter()
+                .filter_map(|index| chunks.failed.remove(index))
+                .collect();
+            why
+        };
+        if let Some(why) = failed.into_iter().next() {
+            return Err(IoError::Read {
+                path: self.name.clone(),
+                message: why,
+            });
+        }
+        if self.want(offset, len) {
+            Ok(())
+        } else {
+            Err(IoError::Pending {
+                package: self.name.clone(),
+                bytes: len,
+            })
+        }
+    }
+
+    /// Whether every chunk of `offset..offset + len` is in, without asking for any.
+    pub fn has(&self, offset: u64, len: u64) -> bool {
+        let Some(range) = self.header.chunks_for(offset, len) else {
+            return true;
+        };
+        let chunks = self.lock();
+        range
+            .into_iter()
+            .all(|index| chunks.have.contains_key(&index))
+    }
+
+    /// Drops the chunks holding `offset..offset + len`, so the next read fetches them again: a
+    /// block in them failed its hash check.
+    pub fn forget(&self, offset: u64, len: u64) {
+        let Some(range) = self.header.chunks_for(offset, len) else {
+            return;
+        };
+        let mut chunks = self.lock();
+        for index in range {
+            if let Some(bytes) = chunks.have.remove(&index) {
+                chunks.fetched_bytes = chunks.fetched_bytes.saturating_sub(bytes.len() as u64);
+            }
+        }
+    }
+
+    pub fn stats(&self) -> RangedStats {
+        let chunks = self.lock();
+        RangedStats {
+            bytes_in_flight: chunks.in_flight_bytes,
+            bytes_fetched: chunks.fetched_bytes,
+            chunks_in: chunks.have.len() as u64,
+            fetches: chunks.fetches,
+        }
+    }
+
+    /// The bytes `offset..offset + len`: from the tables, or from chunks that are in. A range
+    /// with a chunk not in asks for it and fails with [`IoError::Pending`]; one whose last
+    /// fetch failed fails with that reason (and asks again).
+    pub(crate) fn bytes_at(&self, offset: u64, len: u64) -> Result<Vec<u8>, IoError> {
+        let end = offset
+            .checked_add(len)
+            .filter(|end| *end <= self.len)
+            .ok_or_else(|| IoError::Package(format!("{}: read past the end", self.name)))?;
+        if end <= self.tables.len() as u64 {
+            return Ok(self.tables[offset as usize..end as usize].to_vec());
+        }
+        if offset < self.header.data_off {
+            return Err(IoError::Package(format!(
+                "{}: a read across the tables' end",
+                self.name
+            )));
+        }
+        self.ready(offset, len)?;
+        let chunks = self.lock();
+        let mut out = Vec::with_capacity(len as usize);
+        let mut at = offset;
+        while at < end {
+            let index = (at - self.header.data_off) / self.chunk;
+            let chunk_start = self.header.data_off + index * self.chunk;
+            // Dropped since `ready` (a block in it failed its hash on another thread).
+            let Some(bytes) = chunks.have.get(&index) else {
+                return Err(IoError::Pending {
+                    package: self.name.clone(),
+                    bytes: len,
+                });
+            };
+            let from = (at - chunk_start) as usize;
+            let to = ((end - chunk_start) as usize).min(bytes.len());
+            out.extend_from_slice(&bytes[from..to]);
+            at = chunk_start + to as u64;
+        }
+        Ok(out)
+    }
+}
+
+/// The package path of the dependency index a package with range chunks carries (IO-17).
+pub const DEPENDENCY_INDEX: &str = "euc/dependencies";
+/// The dependency index's asset type.
+pub const DEPENDENCY_INDEX_TYPE: &str = "euc.dependencies";
+
+/// For each content path in a package with range chunks, every asset the path needs: its own
+/// asset and sub-assets and those of its hard dependencies, as the cook recorded them. A browser
+/// fetches a start set with it (`Content::fetch_start`) so a named asset never arrives without what it needs (IO-17).
+///
+/// Encoded little-endian: a `u32` count of paths, then per path a `u32` length, its UTF-8
+/// bytes, a `u32` count of ids and 16 bytes per id. Paths and ids are sorted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DependencyIndex {
+    pub assets: BTreeMap<String, Vec<AssetId>>,
+}
+
+impl DependencyIndex {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&(self.assets.len() as u32).to_le_bytes());
+        for (path, ids) in &self.assets {
+            out.extend_from_slice(&(path.len() as u32).to_le_bytes());
+            out.extend_from_slice(path.as_bytes());
+            out.extend_from_slice(&(ids.len() as u32).to_le_bytes());
+            for id in ids {
+                out.extend_from_slice(&id.to_bytes());
+            }
+        }
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, IoError> {
+        struct Reader<'a>(&'a [u8]);
+        impl<'a> Reader<'a> {
+            fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+                (n <= self.0.len()).then(|| {
+                    let (head, rest) = self.0.split_at(n);
+                    self.0 = rest;
+                    head
+                })
+            }
+            fn u32(&mut self) -> Option<usize> {
+                self.take(4)
+                    .map(|b| u32::from_le_bytes(b.try_into().expect("4")) as usize)
+            }
+        }
+        let parse = || -> Option<Self> {
+            let mut reader = Reader(bytes);
+            let mut assets = BTreeMap::new();
+            for _ in 0..reader.u32()? {
+                let len = reader.u32()?;
+                let path = std::str::from_utf8(reader.take(len)?).ok()?.to_owned();
+                let count = reader.u32()?;
+                let ids = reader.take(count.checked_mul(16)?)?;
+                let ids = ids
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|id| AssetId::from_bytes(*id))
+                    .collect();
+                assets.insert(path, ids);
+            }
+            reader.0.is_empty().then_some(Self { assets })
+        };
+        parse().ok_or_else(|| {
+            IoError::Package(format!("{DEPENDENCY_INDEX}: malformed dependency index"))
+        })
+    }
+}

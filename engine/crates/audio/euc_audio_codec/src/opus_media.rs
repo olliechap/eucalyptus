@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-#[cfg(feature = "opus")]
+#[cfg(all(feature = "opus", not(target_arch = "wasm32")))]
 use opus::{Channels, Decoder};
 
 use crate::{bad, CodecError, MediaCodec, HEADER_BYTES, MAGIC};
@@ -56,7 +56,7 @@ pub struct OpusInfo {
     data_at: usize,
 }
 
-fn u16_at(bytes: &[u8], at: usize) -> u16 {
+pub(crate) fn u16_at(bytes: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([bytes[at], bytes[at + 1]])
 }
 
@@ -176,8 +176,7 @@ impl OpusInfo {
     }
 
     /// The byte offset of packet `packet`'s length prefix.
-    #[cfg(feature = "opus")]
-    fn packet_at(&self, bytes: &[u8], packet: u64) -> usize {
+    pub(crate) fn packet_at(&self, bytes: &[u8], packet: u64) -> usize {
         let interval = u64::from(self.seek_interval);
         let entry = (packet / interval) as usize;
         let mut at = self.data_at + u32_at(bytes, self.index_at + entry * 4) as usize;
@@ -190,7 +189,7 @@ impl OpusInfo {
 
 /// Decodes Opus media to interleaved f32 at 48 kHz, seeking to the sample. One per stream; it
 /// allocates its decoder and a 20 ms buffer when it opens, and nothing as it decodes.
-#[cfg(feature = "opus")]
+#[cfg(all(feature = "opus", not(target_arch = "wasm32")))]
 pub struct OpusStream {
     bytes: Arc<[u8]>,
     info: OpusInfo,
@@ -208,7 +207,7 @@ pub struct OpusStream {
     at: u64,
 }
 
-#[cfg(feature = "opus")]
+#[cfg(all(feature = "opus", not(target_arch = "wasm32")))]
 impl std::fmt::Debug for OpusStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OpusStream")
@@ -218,12 +217,12 @@ impl std::fmt::Debug for OpusStream {
     }
 }
 
-#[cfg(feature = "opus")]
+#[cfg(all(feature = "opus", not(target_arch = "wasm32")))]
 fn opus_error(err: opus::Error) -> CodecError {
     bad(format!("Opus: {}", err.description()))
 }
 
-#[cfg(feature = "opus")]
+#[cfg(all(feature = "opus", not(target_arch = "wasm32")))]
 impl OpusStream {
     pub fn open(bytes: Arc<[u8]>) -> Result<Self, CodecError> {
         let info = OpusInfo::parse(&bytes)?;
@@ -255,6 +254,17 @@ impl OpusStream {
 
     pub fn info(&self) -> OpusInfo {
         self.info
+    }
+
+    /// libopus decodes as it is asked, so [`OpusStream::decode`] returning no frames is always
+    /// the end ([`crate::AsyncOpus::waiting`] is the browser's counterpart).
+    pub fn waiting(&self) -> bool {
+        false
+    }
+
+    /// Nothing to keep ahead: libopus decodes as it is asked ([`crate::AsyncOpus::set_lead`]).
+    pub fn set_lead(&mut self, _frames: usize) -> Result<(), CodecError> {
+        Ok(())
     }
 
     /// The next decode starts at `frame`, to the sample.
@@ -344,6 +354,21 @@ impl OpusStream {
     }
 }
 
+/// Opus media in a browser build: decoded by WebCodecs, its frames arriving on later turns of
+/// the page's event loop (AUD-20).
+#[cfg(all(feature = "opus", target_arch = "wasm32"))]
+pub type OpusStream = crate::AsyncOpus<crate::WebCodecs>;
+
+#[cfg(all(feature = "opus", target_arch = "wasm32"))]
+impl crate::AsyncOpus<crate::WebCodecs> {
+    /// Opus media over the page's WebCodecs decoder, refused with [`crate::NO_WEBCODECS`] in
+    /// a browser without one.
+    pub fn open(bytes: Arc<[u8]>) -> Result<Self, CodecError> {
+        let info = OpusInfo::parse(&bytes)?;
+        Self::with_decoder(bytes, crate::WebCodecs::new(info.channels)?)
+    }
+}
+
 /// Opus media in a build without the `opus` feature: [`OpusStream::open`] checks the media and
 /// then refuses it with [`crate::NO_OPUS`], so no stream is ever made.
 #[cfg(not(feature = "opus"))]
@@ -360,6 +385,14 @@ impl OpusStream {
     }
 
     pub fn info(&self) -> OpusInfo {
+        match self.never {}
+    }
+
+    pub fn waiting(&self) -> bool {
+        match self.never {}
+    }
+
+    pub fn set_lead(&mut self, _frames: usize) -> Result<(), CodecError> {
         match self.never {}
     }
 
