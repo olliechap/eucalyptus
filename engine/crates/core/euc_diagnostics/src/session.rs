@@ -800,8 +800,54 @@ fn value_names_private(value: &str, extra: &[String]) -> bool {
 ///   non-ASCII with a dot, whose last label is two letters or more, `xn--…`, or holds
 ///   non-ASCII; or `local@[address literal]`, redacted whole. A quoted local part
 ///   (`"jo doe"@example.com`) is not caught.
+///
+/// Before those passes, a URL's userinfo goes (DIAG-15): see [`redact_url_userinfo`].
 fn redact_shapes(value: &str) -> String {
-    redact_emails(&redact_ipv4(&redact_ipv6(value)))
+    redact_emails(&redact_ipv4(&redact_ipv6(&redact_url_userinfo(value))))
+}
+
+/// `value` with the userinfo of every `scheme://userinfo@host` in it replaced by `<redacted>`,
+/// the rule engine-mcp's audit applies (MCP-25): a scheme is a letter, then letters, digits,
+/// `+`, `-` or `.`, right before `://`, matched in any case; the authority runs to the first
+/// `/`, `?`, `#` or whitespace, and the userinfo to its last `@` (RFC 3986). So
+/// `https://user:pw@host/x` is written `https://<redacted>@host/x`, while a URL with no
+/// userinfo, an `@` in its path or query, and text with no scheme (`user@host:path`) are left
+/// to the address passes. Each `://` looks back only to the `:` before it and forward only to
+/// the next `/`, so the pass is linear in the value's length.
+fn redact_url_userinfo(value: &str) -> String {
+    let b = value.as_bytes();
+    let scheme = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.');
+    let mut out = String::with_capacity(value.len());
+    // The end of the value already copied to `out`.
+    let mut copied = 0;
+    let mut search = 0;
+    while let Some(found) = value[search..].find("://") {
+        let at = search + found;
+        let authority = at + 3;
+        search = authority;
+        let mut start = at;
+        while start > copied && scheme(b[start - 1]) {
+            start -= 1;
+        }
+        if start == at || !b[start].is_ascii_alphabetic() {
+            continue;
+        }
+        let len = value[authority..]
+            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .unwrap_or(b.len() - authority);
+        let Some(userinfo) = b[authority..authority + len]
+            .iter()
+            .rposition(|&c| c == b'@')
+        else {
+            continue;
+        };
+        out.push_str(&value[copied..authority]);
+        out.push_str(REDACTED);
+        copied = authority + userinfo;
+        search = copied;
+    }
+    out.push_str(&value[copied..]);
+    out
 }
 
 /// Free text reduced to its shape before it leaves the device (PLAT-30): every `home` folder
@@ -1643,6 +1689,129 @@ pub(crate) mod tests {
             "fe80",
             "eth0",
         ] {
+            assert!(!text.contains(private), "{private} in {text}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn url_userinfo_is_redacted_before_the_address_passes() {
+        let redacted = [
+            (
+                "https://user:pw@example.com/e",
+                "https://<redacted>@example.com/e",
+            ),
+            ("HTTPS://user@example.com", "HTTPS://<redacted>@example.com"),
+            // A host with no dot: the email pass alone kept `pw@db` (DIAG-13's Still open).
+            ("url=http://user:pw@db/app", "url=http://<redacted>@db/app"),
+            (
+                "git+ssh://a@b@host.test:22?x#y",
+                "git+ssh://<redacted>@host.test:22?x#y",
+            ),
+            (
+                "clone https://t@h/a then file:///tmp/x and http://u:p@h2",
+                "clone https://<redacted>@h/a then file:///tmp/x and http://<redacted>@h2",
+            ),
+            // The userinfo goes first; the address passes still take the host.
+            ("http://u:p@10.0.0.1:80/", "http://<redacted>@<redacted>/"),
+            ("ws://u:p@[::1]:9/", "ws://<redacted>@<redacted>/"),
+            // Userinfo that is itself an address or an email is taken whole.
+            (
+                "https://jo@example.com:pw@example.org",
+                "https://<redacted>@example.org",
+            ),
+            (
+                "Db { url: \"pg://a:b@h\" }",
+                "Db { url: \"pg://<redacted>@h\" }",
+            ),
+            ("https://ö:ü@h.test", "https://<redacted>@h.test"),
+        ];
+        for (value, shown) in redacted {
+            assert_eq!(redact_shapes(value), shown, "{value}");
+        }
+        // No userinfo, an `@` past the authority, no scheme: the userinfo pass leaves them,
+        // and the address passes do what DIAG-13 does.
+        for (value, shown) in [
+            ("https://example.com/e", "https://example.com/e"),
+            ("https://example.com/a@b", "https://example.com/a@b"),
+            // DIAG-13's email pass takes `/`, `?` and `=` as atext, so the local part runs
+            // back to the scheme's `:`; more is hidden, nothing private is kept.
+            ("https://example.com/?to=jo@example.org", "https:<redacted>"),
+            ("https://example.com#jo@h", "https://example.com#jo@h"),
+            ("user@host:path", "user@host:path"),
+            ("jo@example.com", "<redacted>"),
+            ("://x@y", "://x@y"),
+            ("1http://x@y", "1http://x@y"),
+            ("a://", "a://"),
+            ("ö://x@y", "ö://x@y"),
+            ("", ""),
+        ] {
+            assert_eq!(redact_url_userinfo(value), value, "{value}");
+            assert_eq!(redact_shapes(value), shown, "{value}");
+        }
+    }
+
+    #[test]
+    fn the_userinfo_pass_is_linear() {
+        // Shapes that would make a backtracking scan quadratic: many `://` with no `@`, a long
+        // scheme before each, and one long authority with no end. Each value is several MiB, so
+        // a pass that rescans would not finish in the test's time.
+        let n = if cfg!(miri) { 64 } else { 1 << 20 };
+        let values = [
+            "a://".repeat(n),
+            format!("{}://", "a".repeat(n)).repeat(4),
+            format!("a://{}", "b:".repeat(n)),
+            format!("a://{}@", ":".repeat(n)).repeat(4),
+            "x://@".repeat(n),
+        ];
+        for value in values {
+            let out = redact_url_userinfo(&value);
+            assert!(
+                out.len() <= value.len() + n * REDACTED.len(),
+                "{}",
+                value.len()
+            );
+        }
+        assert_eq!(
+            redact_url_userinfo(&"x://@".repeat(3)),
+            "x://<redacted>@".repeat(3)
+        );
+    }
+
+    #[test]
+    fn a_capture_log_writes_no_url_credentials() {
+        let _turn = turn();
+        let root = temp("userinfo");
+        let log: &'static LogCapture = Box::leak(Box::new(LogCapture::new(100)));
+        let session = CaptureSession::start(&root, "userinfo", CaptureSettings::default())
+            .unwrap()
+            .with_log(log);
+        let fields = [
+            ("db", "postgres://admin:not-a-pw@db:5432/app"),
+            ("hook", "https://only-a-user@hooks.example/x"),
+            ("page", "https://example.com/a@b?q=1"),
+            ("reply", "sent to jo@example.com"),
+        ];
+        log.push(
+            LogLevel::Info,
+            "game.net",
+            "joined",
+            fields
+                .iter()
+                .map(|(n, v)| ((*n).to_string(), (*v).to_string()))
+                .collect(),
+        );
+        let info = session.stop().unwrap();
+        let text = std::fs::read_to_string(info.path(CAPTURE_LOG)).unwrap();
+        for shown in [
+            "db=postgres://<redacted>@db:5432/app ",
+            "hook=https://<redacted>@hooks.example/x ",
+            "page=https://example.com/a@b?q=1 ",
+            "reply=sent to <redacted>}",
+        ] {
+            assert!(text.contains(shown), "{shown} in {text}");
+        }
+        for private in ["admin", "not-a-pw", "only-a-user", "jo@"] {
             assert!(!text.contains(private), "{private} in {text}");
         }
         let _ = std::fs::remove_dir_all(&root);
