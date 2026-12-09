@@ -1662,6 +1662,9 @@ stack on a one-worker pool; the parent finds `report.json` and, on Linux, its `t
 the change: std's own 8 KiB signal stack happened to be enough for the handler there, which
 PLAT-20 calls too small to be sure of, so the test pins the report and the guard is what makes
 it dependable.
+`euc_platform::guard_current_thread` now does nothing under Miri, which delivers no signals and
+cannot map a signal stack: without that, the guarded workers stopped the kernel's scoped-job
+tests in the Miri step (`sigaltstack` is unsupported there). `xtask miri` passes.
 
 ## Module rules for implementers
 

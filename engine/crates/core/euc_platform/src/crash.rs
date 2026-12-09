@@ -88,20 +88,22 @@ pub const CRASH_SIGNAL_STACK_BYTES: usize = 64 * 1024;
 /// the stack. It works whether or not a [`CrashHook`] is installed, so a thread can be guarded
 /// before the hook is. On Windows it reserves [`CRASH_SIGNAL_STACK_BYTES`] past the thread's
 /// guard page for the exception handler (`SetThreadStackGuarantee`) and records the thread's
-/// name for a report (PLAT-21). Elsewhere it does nothing.
+/// name for a report (PLAT-21). Elsewhere it does nothing, and so it does under Miri, which
+/// delivers no signals and cannot map a signal stack: the kernel's job workers start through
+/// [`spawn_guarded`], and its scoped-job tests run under Miri (KERN-42).
 ///
 /// Call it at the top of a thread the engine did not start, such as a C library's worker or an
 /// audio driver's callback thread; [`spawn_guarded`] calls it for threads the caller starts.
 pub fn guard_current_thread() -> Result<(), PlatformError> {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(miri)))]
     {
         unix::guard_current_thread()
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, not(miri)))]
     {
         windows::guard_current_thread()
     }
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(any(miri, not(any(unix, windows))))]
     {
         Ok(())
     }
