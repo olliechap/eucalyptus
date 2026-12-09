@@ -99,6 +99,9 @@
         // Shared and server crates call euc_math::det, not platform transcendentals: a clippy pass
         // of its own over them (VER-41; ci/det-math/).
         (name: "det math check", step: Xtask(["check-det-math"])),
+        // Every place a plugin's code or data can be held outside the world is classified, and
+        // holders outside it pin what they keep (SCRIPT-32; ci/code-pins/allow.ron).
+        (name: "code pin check", step: Xtask(["check-code-pins"])),
         // No session host's normal build has the test-hooks tap (MCP-23 L7).
         (name: "test-hooks check", step: Xtask(["check-test-hooks"])),
         // The checked-in protobuf code and field lock match the protos (ONLN-01).

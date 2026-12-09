@@ -5,6 +5,7 @@
 //! component on `Spawn` and when it appears, and removes it on the server's removal. A sink owns
 //! a routed component's value: replication never writes it while it is routed.
 
+use euc_kernel::code_pin::Pinned;
 use std::any::Any;
 use std::collections::BTreeMap;
 
@@ -37,6 +38,9 @@ pub trait ReplicationSink: Send + Sync + 'static {
         component: ComponentNetId,
         why: SinkRemoval,
     );
+
+    // The client keeps a sink outside the world and pins its code with this (SCRIPT-32).
+    euc_kernel::code_pin_method!();
 }
 
 /// Why a sink lost a component.
@@ -142,7 +146,8 @@ pub(crate) struct Record {
 /// The client's sinks, their routes and records.
 #[derive(Default)]
 pub(crate) struct Sinks {
-    pub sinks: Vec<Box<dyn ReplicationSink>>,
+    /// Each with the pin on its code (SCRIPT-32), dropped after the sink.
+    pub sinks: Vec<Pinned<Box<dyn ReplicationSink>>>,
     /// Per component by net id: the sink for `[not owned, owned]`; `None`: the world.
     routes: Vec<[Option<u8>; 2]>,
     pub records: BTreeMap<(NetEntity, ComponentNetId), Record>,
@@ -174,7 +179,8 @@ impl Sinks {
                 }
             }
         }
-        self.sinks.push(sink);
+        let pin = ReplicationSink::code_pin(&*sink, &format!("replication client sink {id}"));
+        self.sinks.push(Pinned::new(sink, pin));
         Ok(SinkId(id))
     }
 

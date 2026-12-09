@@ -401,16 +401,23 @@ fn a_plugin_whose_hook_is_pinned_is_refused_an_unload_and_a_swap_until_the_pin_d
     let (lines, dir) = run_host("pins", "--pins", &["pin", "1"]);
     assert_eq!(lines[0], "load fixture v0");
     if cfg!(target_os = "linux") {
-        // The library's span holds the pinned function, and not the host's code.
+        // The library's span holds the pinned function, and not the host's code. It also holds
+        // the SCRIPT-32 pins on the plugin's own type, through an engine trait's provided
+        // method and by type: the address of code compiled in the plugin, not in the engine
+        // crates the host links (`reviews/p4m-script32-plan-ruling.md` R3).
         assert_eq!(
             lines[1],
-            "pins in image [`fixture::Doors` keyframe hook] host code inside false"
+            "pins in image [`fixture::Doors` keyframe hook,`fixture::Hook` pinned by its type,\
+             `fixture::Hook` trait object] host code inside false"
         );
     }
     assert!(lines[2].starts_with("unload refused: "), "{}", lines[2]);
     assert!(
-        lines[2].contains("`fixture::Doors` keyframe hook is held outside the world"),
-        "the refusal names the hook: {}",
+        lines[2].contains(
+            "`fixture::Doors` keyframe hook, `fixture::Hook` pinned by its type, \
+             `fixture::Hook` trait object are held outside the world"
+        ),
+        "the refusal names every holder: {}",
         lines[2]
     );
     assert_eq!(lines[3], "running true", "the plugin keeps running");

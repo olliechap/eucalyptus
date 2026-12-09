@@ -254,8 +254,8 @@ fn refuse_if_pinned(plugin: &LoadedPlugin) -> Result<(), ScriptError> {
         _ => "",
     };
     Err(ScriptError::Load(format!(
-        "the plugin `{}` cannot be unloaded or swapped out while {} held outside the world{unread}; drop the \
-         replication server or client that holds it first. The plugin keeps running",
+        "the plugin `{}` cannot be unloaded or swapped out while {} held outside the world{unread}; drop what \
+         holds that code first (a replication server or client, say). The plugin keeps running",
         plugin.name(),
         held(&pins)
     )))
@@ -584,8 +584,9 @@ impl ScriptHost {
     /// world setup with the snapshot of the components that are still registered.
     ///
     /// Refused, with the plugin running and the world untouched, while code from the plugin's
-    /// library is held outside the world: a replication server's keyframe source or a client's
-    /// keyframe sink, say. Drop the holder, then unload (SCRIPT-31).
+    /// library is held outside the world: a replication server's keyframe source or relevancy
+    /// policy, or a client's keyframe sink or replication sink, say. Drop the holder, then
+    /// unload (SCRIPT-31, SCRIPT-32).
     pub fn unload_plugin(&mut self, world: &mut World) -> Result<(), ScriptError> {
         let Some(plugin) = &self.plugin else {
             return Ok(());

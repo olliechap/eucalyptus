@@ -164,6 +164,11 @@ owned)`, `receive(world, entity, tick, SinkValue)`, `remove(.., SinkRemoval)`) a
 - **Routes.** Each component has an owned and an unowned route, built at `add_sink`. The first
   sink that accepts wins, and unrouted components go to the world. `add_sink` is closed at the
   first `receive` and after 255 sinks (`SinksClosed`).
+- **Pinned** (SCRIPT-32a, review). `ReplicationSink` carries `euc_kernel::code_pin_method!()`,
+  and the client keeps each sink with the pin on its type's code until it drops, so a plugin
+  host refuses to unload the plugin a sink came from while the client lives. A relevancy policy
+  is pinned the same way from when the server holds it (added with `add_policy`, or queued
+  through the world and taken at the next send).
 - **Ownership at the value's tick.** A value at `T` routes by ownership at `T`, counting an
   announced change from its `at_tick`. Both streams route, including an oversize entity's
   snapshot-stream components on `events`.

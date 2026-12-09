@@ -439,7 +439,9 @@ impl ReplicationClient {
     /// Adds a sink: for each registered component, and for owned and unowned entities, the first
     /// sink that [`ReplicationSink::accepts`] it takes its decoded values instead of the world.
     /// Refused with [`ReplicationError::SinksClosed`] after the first `receive` and past 255
-    /// sinks.
+    /// sinks. The sink's code is pinned ([`euc_kernel::code_pin`], through
+    /// [`ReplicationSink::code_pin`]) while this client holds it, so a plugin host refuses to
+    /// unload the plugin it came from until the client is dropped (SCRIPT-32).
     pub fn add_sink(&mut self, sink: Box<dyn ReplicationSink>) -> Result<SinkId, ReplicationError> {
         let registry = Arc::clone(&self.registry);
         self.sinks.add(registry.components(), sink)

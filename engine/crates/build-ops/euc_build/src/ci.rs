@@ -724,6 +724,7 @@ mod tests {
                 "layer check",
                 "server check",
                 "det math check",
+                "code pin check",
                 "test-hooks check",
                 "proto check",
                 "settings check",
