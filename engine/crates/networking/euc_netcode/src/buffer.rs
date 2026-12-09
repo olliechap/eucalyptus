@@ -47,7 +47,7 @@ pub const MAX_MESSAGES_PER_TICK: u32 = 4;
 
 /// The target's range (module spec: adaptive 0.5 to 3 ticks).
 const MIN_TARGET_TICKS: f64 = 0.5;
-const MAX_TARGET_TICKS: f64 = 3.0;
+pub(crate) const MAX_TARGET_TICKS: f64 = 3.0;
 /// RFC 3550's jitter gain.
 const JITTER_GAIN: f64 = 1.0 / 16.0;
 /// Ticks of buffer per tick of jitter: under Normal jitter, 2·J is about 2.26σ.
@@ -663,7 +663,7 @@ impl ServerInputBuffer {
 
     /// After a take: the place of the returned frame's first kept copy in its message (0 for
     /// the message's newest frame), or `None` when synthesised. A place at or past
-    /// [`crate::input::CLAIM_REDUNDANCY`] carried no claims (NETC-25).
+    /// [`crate::input::CLAIM_REDUNDANCY`] carried no claims (NETC-25); since NETC-55 no place is.
     pub fn taken_first_index(&self) -> Option<u8> {
         self.taken_first_index
     }
