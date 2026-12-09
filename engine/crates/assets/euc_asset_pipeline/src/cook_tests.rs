@@ -15,7 +15,7 @@ use euc_io::package::VerifyMode;
 #[cfg(mesh)]
 use euc_io::{PackageMount, Vfs};
 
-#[cfg(any(mesh, feature = "opus"))]
+#[cfg(any(mesh, opus_encode))]
 use crate::cook::decode_audio;
 use crate::cook::{CookMode, CookTarget, Cooker};
 use crate::decode_wav;
@@ -1517,7 +1517,7 @@ fn cook_opus_off_rejects_an_opus_asset() {
 /// A build without `opus` refuses a sound that resolves to Opus instead of cooking it as
 /// something else, and still writes PCM and ADPCM.
 #[test]
-#[cfg(not(feature = "opus"))]
+#[cfg(not(opus_encode))]
 #[cfg_attr(miri, ignore)]
 fn no_opus_build_refuses_opus_cook() {
     // A dev-dependency that turned Opus back on would make this test hollow, so it fails instead.
@@ -1569,7 +1569,7 @@ fn no_mesh_build_refuses_scenes() {
 }
 
 #[test]
-#[cfg(feature = "opus")]
+#[cfg(opus_encode)]
 #[cfg_attr(miri, ignore)]
 fn long_sounds_cook_to_opus() {
     let project = Project::new("audio-long");
@@ -1598,7 +1598,7 @@ fn long_sounds_cook_to_opus() {
 }
 
 #[test]
-#[cfg(feature = "opus")]
+#[cfg(opus_encode)]
 #[cfg_attr(miri, ignore)]
 fn dialogue_cooks_to_opus_at_any_length() {
     let project = Project::new("audio-dialogue");
@@ -1631,7 +1631,7 @@ fn dialogue_cooks_to_opus_at_any_length() {
 }
 
 #[test]
-#[cfg(feature = "opus")]
+#[cfg(opus_encode)]
 #[cfg_attr(miri, ignore)]
 fn audio_cache_key_tracks_settings_and_fingerprint() {
     let project = Project::new("audio-key");
@@ -1689,7 +1689,7 @@ fn audio_cache_key_tracks_settings_and_fingerprint() {
 }
 
 #[test]
-#[cfg(feature = "opus")]
+#[cfg(opus_encode)]
 #[cfg_attr(miri, ignore)]
 fn cook_twice_identical() {
     // Two projects, so the second cook shares no cache with the first.
@@ -3578,7 +3578,7 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
             // every processor's version, and again with version 5 (APIPE-14, multi-mode BC7)
             // and version 6 (APIPE-40, BC6H nudges more modes).
             // A build without `opus` keys sounds on no Opus maths fingerprint (APIPE-41).
-            if cfg!(feature = "opus") {
+            if cfg!(opus_encode) {
                 "f982db619526ad6f6e2e43001636b1390d7ec63c87555109893737054bac1a39"
             } else {
                 "69d70290e9f617cd242e304a4e2719bf12c85231babb456af5a186d246cc2910"
