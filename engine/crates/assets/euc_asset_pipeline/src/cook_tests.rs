@@ -4063,3 +4063,105 @@ fn bad_mesh_processor_outputs_fail_the_source() {
         );
     }
 }
+
+/// APIPE-38: the `web-client` target cooks BC textures as on PC, keeps sounds Opus, and writes
+/// its package in range chunks of `cook.web_range_chunk_kb`, no block crossing a chunk's end.
+#[cfg(all(mesh, opus_encode))]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn the_web_client_cooks_bc_and_opus_in_range_chunks() {
+    use crate::content::{Content, ContentSource};
+    use euc_io::package::{PackageReader, VerifyMode};
+    let project = Project::new("web-client");
+    let texels: Vec<u8> = (0..64 * 64)
+        .flat_map(|i| [(i * 5) as u8, 255 - (i * 3) as u8, (i * 7) as u8, 255])
+        .collect();
+    project.write("textures/wall.png", &encode_png(64, 64, &texels).unwrap());
+    project.write("textures/wall_n.png", &encode_png(64, 64, &texels).unwrap());
+    project.write("sounds/wind.wav", &tone_wav(96_000, 48_000, 2, false));
+    audio_meta(&project, "sounds/wind.wav", &[("codec", text("opus"))]);
+    let settings = PipelineSettings {
+        local_parallelism: 2,
+        hot_reload_debounce_ms: 0,
+        ddc_local_max_gb: 1,
+        web_range_chunk_kb: 64,
+        ..PipelineSettings::default()
+    };
+    let cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+    let out = project.0.join("out");
+    let target = CookTarget::preset("web-client").unwrap();
+    assert_eq!(target, CookTarget::web_client());
+    assert_ne!(target.key(), CookTarget::pc_client().key());
+    let report = cooker
+        .cook(&mut project.db(), &target, CookMode::Playtest, Some(&out))
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    assert_eq!(
+        cooked_format(&report, "sounds/wind.wav").codec,
+        euc_audio_codec::MediaCodec::Opus
+    );
+
+    let dir = out.join("web-client");
+    let reader = PackageReader::open(&dir.join(crate::PACKAGE_FILE), VerifyMode::Always).unwrap();
+    let header = reader.header().clone();
+    assert_eq!(header.range_chunks(), Some(64 * 1024));
+    assert_eq!(header.platform, euc_io::package::type_code("web"));
+    for block in reader.blocks() {
+        let chunks = header
+            .chunks_for(block.offset, u64::from(block.csize))
+            .unwrap();
+        assert_eq!(chunks.end - chunks.start, 1, "{block:?} crosses a chunk");
+    }
+    let package = Content::open(ContentSource::at(&dir)).unwrap();
+    for (path, format) in [
+        ("textures/wall.png", TextureFormat::Bc7Srgb),
+        ("textures/wall_n.png", TextureFormat::Bc5),
+    ] {
+        assert_eq!(
+            package.cooked_texture(path).unwrap().format,
+            format,
+            "{path}"
+        );
+    }
+
+    // The same content for PC writes a package without range chunks.
+    let pc = Cooker::with_settings(&project.0, &project.content(), PipelineSettings::default())
+        .unwrap()
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(pc.errors().is_empty(), "{:?}", pc.errors());
+    let pc = PackageReader::open(
+        &out.join("pc-client").join(crate::PACKAGE_FILE),
+        VerifyMode::Always,
+    )
+    .unwrap();
+    assert_eq!(pc.header().range_chunks(), None);
+    assert_ne!(pc.header().build_id, header.build_id);
+}
+
+#[test]
+fn the_web_range_chunk_setting_is_whole_4_kib_units_in_range() {
+    for (saved, read) in [
+        (1024, 1024),
+        (128, 128),
+        (99, 96),
+        (10, 64),
+        (1 << 20, 65536),
+    ] {
+        let values = euc_reflect::settings::Values::from_ron(&format!(
+            "{{\"cook.web_range_chunk_kb\": {saved}}}"
+        ))
+        .unwrap();
+        assert_eq!(
+            PipelineSettings::from_values(&values).web_range_chunk_kb,
+            read,
+            "{saved}"
+        );
+    }
+    assert_eq!(PipelineSettings::default().web_range_chunk_kb, 1024);
+}

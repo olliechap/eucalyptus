@@ -186,3 +186,53 @@ fn a_corrupt_package_is_not_signed() {
     std::fs::write(&path, &bytes).unwrap();
     assert!(sign_package(&path, &TestKey::new(5)).is_err());
 }
+
+/// APIPE-38 review C2: a signed range-chunked package's chunk size and flag are signed, so
+/// changing either refuses the verified mount.
+#[test]
+fn a_signed_packages_range_chunk_is_covered_by_its_signature() {
+    use euc_io::package::{FLAG_RANGE_CHUNKS, MIN_RANGE_CHUNK};
+    let scratch = Scratch::new("range-chunks");
+    let path = scratch.0.join("chunked.mpak");
+    let mut writer = PackageWriter::new(7, 0);
+    writer.set_range_chunk(MIN_RANGE_CHUNK).unwrap();
+    for (name, len) in [("a/small.bin", 100usize), ("a/large.bin", 200_000)] {
+        writer
+            .add(PackageAsset {
+                id: AssetId::from_path(name),
+                type_name: "file".into(),
+                path: Some(name.into()),
+                locality: 0,
+                levels: vec![(0..len).map(|i| (i * 31 % 251) as u8).collect()],
+            })
+            .unwrap();
+    }
+    writer.write_to(&path).unwrap();
+    let key = TestKey::new(5);
+    sign_package(&path, &key).unwrap();
+    let signed = std::fs::read(&path).unwrap();
+    Vfs::new()
+        .mount_package_verified(&path, &key.verifying())
+        .unwrap();
+
+    // The header's flags (byte 6) and range chunk (bytes 194 to 197).
+    const FLAGS: usize = 6;
+    const CHUNK: usize = 194;
+    let mut bigger = signed.clone();
+    bigger[CHUNK..CHUNK + 4].copy_from_slice(&(2 * MIN_RANGE_CHUNK).to_le_bytes());
+    let mut unflagged = signed;
+    let flags = u16::from_le_bytes([unflagged[FLAGS], unflagged[FLAGS + 1]]) & !FLAG_RANGE_CHUNKS;
+    unflagged[FLAGS..FLAGS + 2].copy_from_slice(&flags.to_le_bytes());
+    for (what, bytes) in [("a larger chunk", bigger), ("the flag cleared", unflagged)] {
+        std::fs::write(&path, &bytes).unwrap();
+        let vfs = Vfs::new();
+        let err = vfs
+            .mount_package_verified(&path, &key.verifying())
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("signature does not match"),
+            "{what}: {err}"
+        );
+        assert!(vfs.mounts().is_empty(), "{what}");
+    }
+}
