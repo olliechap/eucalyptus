@@ -547,3 +547,59 @@ fn sinks_and_relevancy_policies_pin_their_code_until_their_holder_drops() {
     drop(s);
     assert!(policies().is_empty());
 }
+
+/// REPL-45: the trace the determinism step compares across processes and builds (VER-14). The
+/// hooked session above, recorded for `EUC_DETERMINISM_TRACE_TICKS` ticks (`xtask determinism`
+/// sets it from `verify.cross_build_ticks`; 600 without), then played back a tick at a time.
+/// It writes to the file `EUC_DETERMINISM_TRACE` names one line per tick played: the tick and a
+/// hash of the client's replicated state; then a line per keyframe, sought to, with that state
+/// and what the counter sink was handed; then a last line with the finished version 2 file's
+/// length and a hash of its bytes, so the step compares the file byte for byte. (The bytes
+/// written so far are not traced per tick: the recording's writer thread decides when they
+/// land.) Without that variable it does nothing.
+#[test]
+#[ignore = "xtask determinism runs it in two processes and two builds and compares the traces (REPL-45)"]
+fn hooked_replay_trace() {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let Ok(path) = std::env::var("EUC_DETERMINISM_TRACE") else {
+        return;
+    };
+    let ticks: u64 = std::env::var("EUC_DETERMINISM_TRACE_TICKS")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(600);
+    // A fixed hasher: SipHash with zero keys, the same in every build.
+    let hash = |bytes: &[u8]| {
+        let mut h = DefaultHasher::new();
+        bytes.hash(&mut h);
+        h.finish()
+    };
+    let (bytes, s) = run(hooked_session(), desc(), ticks);
+    let mut reader = open(&bytes, &s.server.registry);
+    assert_eq!(reader.header().format_version(), 2);
+    let (mut client, mut world, _) = player();
+    client.add_keyframe_sink(SOURCE, counter_sink).unwrap();
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    let state = |client: &ReplicationClient, world: &World| {
+        hash(format!("{:?}", client.state(world)).as_bytes())
+    };
+    while reader.step_into(&mut client, &mut world, 1).unwrap() == 1 {
+        let tick = reader.tick().unwrap();
+        writeln!(out, "{tick} state {:016x}", state(&client, &world)).unwrap();
+    }
+    let keyframes: Vec<u64> = reader.keyframes().collect();
+    assert!(keyframes.len() > 1, "{keyframes:?}");
+    for k in keyframes {
+        reader.seek(&mut client, &mut world, k).unwrap();
+        let sink = hash(format!("{:?}", seen(&world)).as_bytes());
+        writeln!(
+            out,
+            "seek{k} state {:016x} sink {sink:016x}",
+            state(&client, &world)
+        )
+        .unwrap();
+    }
+    writeln!(out, "end bytes {} file {:016x}", bytes.len(), hash(&bytes)).unwrap();
+    out.flush().unwrap();
+}

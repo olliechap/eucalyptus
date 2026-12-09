@@ -6,7 +6,8 @@
 //! N threads, and with a run whose pool starts each wave's jobs in a seeded shuffled order
 //! (VER-24); both must hold. Then the headless world's trace is compared across two builds of
 //! its test, and the `cross-build-fixture` must differ across them (VER-14,
-//! [`crate::cross_build`]).
+//! [`crate::cross_build`]); so is a replay recorded with a keyframe source, whose version 2
+//! file's bytes are compared across two processes of build A and across builds (REPL-45).
 
 use std::process::{Command, Stdio};
 
@@ -104,7 +105,7 @@ pub fn run(
     let across = crate::cross_build::check(
         &mut runner,
         workspace_target,
-        &[crate::cross_build::ECS],
+        &[crate::cross_build::ECS, crate::cross_build::REPLAY],
         true,
         ticks,
     )?;

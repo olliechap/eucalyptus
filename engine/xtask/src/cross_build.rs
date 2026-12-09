@@ -12,7 +12,8 @@
 //! tick that differs. A trace shorter than the ticks asked for fails the step, so a test that
 //! ran nothing cannot pass.
 //!
-//! The pre-merge determinism step compares the ECS scene and the fixture; the networked scene,
+//! The pre-merge determinism step compares the ECS scene, a hooked replay (its file's bytes and
+//! its playback, REPL-45) and the fixture; the networked scene,
 //! a server and two predicting clients, runs nightly (`xtask determinism-net`), since its second
 //! release build adds over a minute to every change.
 //!
@@ -53,6 +54,16 @@ pub const NET: Scene = Scene {
     test_target: "prediction",
     test: "prediction_trace",
     variant: &["tools", "euc_replication/tools"],
+};
+
+/// A replay recorded with a keyframe source (REPL-41's hooked session), played back a tick at a
+/// time and sought to each keyframe, then the version 2 file's bytes (REPL-45).
+pub const REPLAY: Scene = Scene {
+    name: "euc_replication hooked replay",
+    package: "euc_replication",
+    test_target: "keyframe_hooks",
+    test: "hooked_replay_trace",
+    variant: &["tools"],
 };
 
 /// The feature that must make A and B differ.
@@ -287,7 +298,8 @@ pub fn check_fixture(
 }
 
 /// Runs `scenes` and, with `fixture`, the fixture, then removes build B's directory and the
-/// traces, whatever happened. The pre-merge determinism step runs [`ECS`] and the fixture;
+/// traces, whatever happened. The pre-merge determinism step runs [`ECS`], [`REPLAY`] and the
+/// fixture;
 /// `xtask determinism-net`, a nightly step, runs [`NET`], whose second release build of the
 /// netcode stack is too slow for every change.
 ///
