@@ -639,22 +639,27 @@ impl Vfs {
         )
     }
 
-    /// Mounts a signed package read over HTTP range requests (IO-17) at [`priority::BASE`],
-    /// after checking its signature, which covers the header, every table and the Merkle root,
-    /// from the tables alone. Its blocks are not in yet, so the whole-package Merkle check cannot
-    /// run here: each block is checked against its hash in those signed tables on every read.
+    /// Refuses: a signed package cannot yet be mounted verified over HTTP range requests. The
+    /// signature covers the tables and the Merkle root, but a ranged reader never holds every
+    /// block, so it cannot check the root, and the only per-block value in the signed tables is a
+    /// 32-bit non-cryptographic hash, which a forged block can match (`reviews/p4w-pr969-review.md`
+    /// R1). IO-22 stores each block's blake3 in the signed tables and checks it on every ranged
+    /// read; until then a package over HTTP mounts only unverified
+    /// ([`Vfs::mount_package_ranged`]).
     pub fn mount_package_ranged_verified(
         &self,
         bytes: Arc<ranged::RangedBytes>,
-        key: &VerifyingKey,
+        _key: &VerifyingKey,
     ) -> Result<MountId, IoError> {
-        let reader = PackageReader::from_ranged(bytes)?;
-        verify_package_signature(&reader, key)?;
-        Ok(self.mount(Box::new(PackageMount::new(reader)), priority::BASE))
+        Err(IoError::Unsupported(format!(
+            "{}: ranged verified mount needs per-block signed hashes (IO-22); mount it unverified or fetch it whole",
+            bytes.name()
+        )))
     }
 
-    /// Mounts a package read over HTTP range requests (IO-17) at [`priority::BASE`] without a
-    /// signature check; every block is still checked against its hash on every read.
+    /// Mounts a package read over HTTP range requests (IO-17) at [`priority::BASE`], unverified:
+    /// no signature is checked. Every block is checked against its 32-bit hash on every read,
+    /// which catches a broken fetch, not a forged one.
     pub fn mount_package_ranged(
         &self,
         bytes: Arc<ranged::RangedBytes>,

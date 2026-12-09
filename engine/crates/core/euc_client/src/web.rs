@@ -305,6 +305,10 @@ async fn fetch_range(
         .map_err(|e| failed("the fetch gave no response", e))?;
     if response.status() != 206 {
         if response.ok() {
+            // The whole file is coming: stop it, since it is fetched whole again.
+            if let Some(body) = response.body() {
+                let _ = body.cancel();
+            }
             return Ok(None);
         }
         return Err(format!(
@@ -313,13 +317,22 @@ async fn fetch_range(
             response.status_text()
         ));
     }
-    // "bytes 0-4095/1048576".
-    let len = response
+    // "bytes 0-4095/1048576": the range must be the one asked for, so a proxy that answers
+    // another is caught here, not by a block's hash.
+    let content_range = response
         .headers()
         .get("content-range")
         .ok()
         .flatten()
-        .and_then(|range| range.rsplit_once('/').and_then(|(_, len)| len.parse().ok()));
+        .unwrap_or_default();
+    let (answered, len) = crate::content::parse_content_range(&content_range).ok_or_else(|| {
+        format!("the content package {url} bytes {range:?}: the server answered with Content-Range {content_range:?}")
+    })?;
+    if answered != range {
+        return Err(format!(
+            "the content package {url}: bytes {range:?} were asked for and {answered:?} came back"
+        ));
+    }
     let buffer = JsFuture::from(
         response
             .array_buffer()
@@ -377,6 +390,12 @@ async fn ranged_package(url: &str, start: &[String]) -> Result<Option<Arc<Ranged
     let header = PackageHeader::read(&first).map_err(|e| format!("{url}: {e}"))?;
     if header.range_chunks().is_none() {
         return Ok(None);
+    }
+    if header.table_len() > len {
+        return Err(format!(
+            "{url}: its tables end at {} but the server gives its length as {len} bytes",
+            header.table_len()
+        ));
     }
     let Some((tables, _)) = fetch_range(url, 0..header.table_len()).await? else {
         return Ok(None);

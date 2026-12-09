@@ -894,7 +894,9 @@ impl PackageReader {
 
     /// Reads a package over HTTP range requests (IO-17): `bytes` holds its tables, and its
     /// blocks arrive a range chunk at a time. Every block's hash is checked on every read, so a
-    /// refetched chunk is checked again whatever `io.verify_blocks` says.
+    /// refetched chunk is checked again whatever `io.verify_blocks` says. The hash is a 32-bit
+    /// non-cryptographic one: it catches a broken fetch, not a forged block, so this reader is
+    /// unverified (signed per-block hashes are IO-22).
     pub fn from_ranged(bytes: Arc<crate::ranged::RangedBytes>) -> Result<Self, IoError> {
         let name = bytes.name().to_string();
         let len = bytes.len();

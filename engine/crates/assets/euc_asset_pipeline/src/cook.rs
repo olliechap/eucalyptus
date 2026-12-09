@@ -793,16 +793,20 @@ impl Cooker {
         target: &CookTarget,
         db: &AssetDb,
         report: &CookReport,
-    ) -> ReleaseLayout {
-        ReleaseLayout {
+    ) -> Result<ReleaseLayout, AssetError> {
+        Ok(ReleaseLayout {
             zstd_level: self.zstd_level,
             range_chunk: if target.range_chunks {
                 self.settings.web_range_chunk_kb * 1024
             } else {
                 0
             },
-            dependencies: target.range_chunks.then(|| dependency_index(db, report)),
-        }
+            dependencies: if target.range_chunks {
+                Some(dependency_index(db, report)?)
+            } else {
+                None
+            },
+        })
     }
 
     /// The zstd level release packages are written at (`io.zstd_level`, 0 to 19); 0 stores
@@ -1059,7 +1063,7 @@ impl Cooker {
                 &report,
                 target,
                 &dir,
-                self.release_layout(target, db, &report),
+                self.release_layout(target, db, &report)?,
                 &self.jobs,
             )?;
             report.package = Some(package);
@@ -2669,7 +2673,7 @@ struct ReleaseLayout {
 /// The dependency index of a package read over HTTP (IO-17): for each content path, every
 /// asset its source's hard dependency closure cooked to, its own sub-assets included, so a
 /// browser fetches an asset with everything it needs.
-fn dependency_index(db: &AssetDb, report: &CookReport) -> Vec<u8> {
+fn dependency_index(db: &AssetDb, report: &CookReport) -> Result<Vec<u8>, AssetError> {
     let by_source: BTreeMap<AssetId, Vec<AssetId>> = report
         .sources
         .iter()
@@ -2685,6 +2689,16 @@ fn dependency_index(db: &AssetDb, report: &CookReport) -> Vec<u8> {
         })
         .collect();
     let mut index = crate::content::DependencyIndex::default();
+    if let Some(source) = report
+        .sources
+        .iter()
+        .find(|source| source.path == crate::content::DEPENDENCY_INDEX)
+    {
+        return Err(AssetError::Cook(format!(
+            "{}: the web-client package keeps this path for its dependency index; move the file",
+            source.path
+        )));
+    }
     for source in &report.sources {
         if source.artifacts.is_empty() {
             continue;
@@ -2700,7 +2714,7 @@ fn dependency_index(db: &AssetDb, report: &CookReport) -> Vec<u8> {
             .assets
             .insert(source.path.clone(), ids.into_iter().collect());
     }
-    index.encode()
+    Ok(index.encode())
 }
 
 fn write_release(
@@ -2728,6 +2742,11 @@ fn write_release(
     if range_chunk > 0 {
         build.field(b"range chunks");
         build.field(&range_chunk.to_le_bytes());
+    }
+    // The dependency index: a changed hard edge changes it without changing any asset's bytes.
+    if let Some(index) = &dependencies {
+        build.field(b"dependencies");
+        build.field(index);
     }
     // The id and type too: an asset that changes either keeps its bytes but not its build.
     for artifact in report.artifacts() {
@@ -2778,8 +2797,8 @@ fn write_release(
         }
     }
     if let Some(index) = dependencies {
-        // Signed with the rest through its block hashes, and in the build id through its
-        // assets' hashes above.
+        // In the package's block hashes and Merkle root as every asset is, and in the build id
+        // above.
         writer
             .add(PackageAsset {
                 id: AssetId::from_path(crate::content::DEPENDENCY_INDEX),

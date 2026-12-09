@@ -65,7 +65,15 @@ pub enum ContentSource {
     Memory(Arc<[u8]>),
     /// The cook's package in range chunks, read over HTTP a chunk at a time (IO-17): a browser
     /// build fetches its tables, then the start set ([`Content::fetch_start`]) before the game
-    /// starts, and the rest as it is read. Every block is checked against its hash.
+    /// starts, and the rest as it is read. It is mounted unverified: every block is checked
+    /// against its 32-bit hash, which catches a broken fetch, not a forged block (IO-22).
+    ///
+    /// A read of content outside the start set whose chunks are not in yet fails with
+    /// `AssetError::Io(IoError::Pending)`, from every synchronous call (`read`, `read_id`,
+    /// `text`, `scene`, `cooked_texture`, `sounds` and the rest) and from a request's inline
+    /// wait. That read has asked for its chunks: retry it on a later frame, after
+    /// [`Io::pump`] (the client pumps each frame). A threaded IO service parks such a read
+    /// until something calls `pump`, so a wait on it from another thread blocks until then.
     Ranged(Arc<RangedBytes>),
 }
 
@@ -337,8 +345,9 @@ impl Content {
     ) -> Result<Option<Vec<std::ops::Range<u64>>>, AssetError> {
         let header = bytes.header();
         if paths.is_empty() {
+            // To the last block's end, which the tables give, not the length the server gave.
             return Ok(Some(
-                std::iter::once(header.data_off..bytes.len()).collect(),
+                std::iter::once(header.data_off..bytes.data_end()).collect(),
             ));
         }
         let mount = self.ranged_reader()?;

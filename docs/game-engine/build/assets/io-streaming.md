@@ -1086,13 +1086,17 @@ chunks a chunk at a time, and starts once what it names is in. The design ruling
   the cook records it. A named asset never comes in without its sub-assets. A named path the
   package lacks fails the start with its name. With no start content the whole package is
   fetched, in chunks, before the start.
-- Every block read over HTTP is hash-checked before use, a refetched one too.
+- Every block read over HTTP is hash-checked before use, a refetched one too. That hash is a
+  32-bit non-cryptographic one, so it catches broken fetches, not forged blocks: the ranged mount
+  is unverified, and a verified ranged mount refuses until IO-22 (review ruling R1).
 - Filed as follow-ups: a start set the cook derives from locality (IO-20), and chunk cache
   eviction under a budget setting (IO-21).
 - The Chrome smoke covers a game with start content and one without.
 
 **Done when.** A read whose chunks are not in parks and completes on a later frame once they
-are; a block that fails its hash is fetched again; the `web-client` cook writes a dependency
+are; a block that fails its hash is fetched again; a verified ranged mount refuses; a length the
+server gives that the tables do not bear out is refused, and an answered range that is not the
+one asked for fails the fetch; the `web-client` cook writes a dependency
 index; `Content::fetch_start` brings in the start set, or the whole package with none; the browser
 client reads a range-chunked package over HTTP and the dev server answers range requests;
 `xtask web --smoke` passes with and without start content; `cargo run -p xtask -- ci` passes.
@@ -1100,7 +1104,10 @@ client reads a range-chunked package over HTTP and the dev server answers range 
 **Tests.** `euc_io` `tests/ranged.rs`:
 `reads_complete_on_a_later_frame_once_their_chunks_are_in` (with the overlay's fetch line),
 the threaded park and pump, a block that fails its hash fetched again, a failed or wrong-length
-fetch, packages without chunks or tables refused, and a signed package checked from its tables.
+fetch, packages without chunks or tables refused,
+`a_verified_ranged_mount_refuses_until_blocks_have_signed_hashes` and
+`a_length_the_tables_do_not_bear_out_is_refused` (`u64::MAX / 2` among them). `euc_client`
+`a_content_range_gives_the_range_and_the_length`.
 `euc_asset_pipeline` `a_web_client_start_set_is_its_paths_with_everything_they_need` (the index,
 the start set over frames, a missing path, the whole package). xtask
 `the_server_answers_a_byte_range_from_the_file_itself`. `xtask web --smoke` plays the fixture's
@@ -1110,11 +1117,17 @@ package in range chunks over HTTP with and without start content.
 - `euc_io`: `ranged::RangedBytes`, a package of which the tables are held and range chunks
   arrive through a `RangeFetcher` (`deliver`, `want`, `ready`, `has`, `forget`, `stats`).
   `PackageReader::from_ranged` reads it with every block checked whatever `io.verify_blocks`
-  says; a block that fails its hash drops its chunks, so the next read fetches them again. A read
+  says; a block that fails its hash drops its chunks, so the next read fetches them again. The
+  block hash is 32-bit xxh3, not cryptographic: the reader is unverified.
+  `RangedBytes::new` refuses a length below the last block's end or past that end's chunk
+  (`data_end`), since the length comes from the server. A read
   whose chunks are not in is `IoError::Pending`: the scheduler parks it, releasing its admission
   charge, and `Io::pump` (which the client calls each frame) retries parked reads; a failed fetch
-  fails the read once with why, and the next read asks again. `Vfs::mount_package_ranged` and
-  `mount_package_ranged_verified` (the signature checked from the tables). `IoStats` and the IO
+  fails the read once with why, and the next read asks again. `Vfs::mount_package_ranged` mounts
+  it unverified; `mount_package_ranged_verified` refuses ("ranged verified mount needs per-block
+  signed hashes"): the signature covers the tables and the Merkle root, but a ranged reader holds
+  no whole package to check the root against, and a forged block matched the 32-bit hash in
+  1.6 s in review (`reviews/p4w-pr969-review.md` R1). IO-22 is the fix. `IoStats` and the IO
   overlay show bytes in flight, bytes held and reads waiting ("fetching X MB over HTTP"); the
   client's overlay adds `euc.io.fetch_in_flight` and `euc.io.parked`.
 - `ranged::DependencyIndex` (`euc/dependencies`, type `euc.dependencies`): for each content path,
@@ -1122,17 +1135,24 @@ package in range chunks over HTTP with and without start content.
   `web-client` cook writes it into the package, so its block hashes and the signature cover it.
 - `euc_asset_pipeline`: `ContentSource::Ranged` and `Content::fetch_start(paths) ->
   StartProgress { bytes_in, bytes_total, done }`, polled until done: the index's chunks first,
-  then the chunks of each path's closure, or every data chunk with no paths.
+  then the chunks of each path's closure, or every data chunk to `data_end` with no paths. A
+  synchronous read of content outside the start set whose chunks are not in fails with
+  `IoError::Pending` and has asked for them; the caller retries on a later frame after
+  `Io::pump` (documented on `ContentSource::Ranged`).
 - `euc_client`: `ClientDesc::start_content`. In a browser `with_content` asks for the package's
   first 4 KiB with a `Range` header; a 206 for a package in range chunks fetches the tables, then
   the start set with its progress on the loading line, and the game starts on
-  `ContentSource::Ranged` with later chunks fetched as reads need them. A server without range
-  requests, or a package without range chunks, is fetched whole as in IO-16.
+  `ContentSource::Ranged` with later chunks fetched as reads need them. Each 206's
+  `Content-Range` must name the range asked for. A server without range requests (its 200's
+  body cancelled), or a package without range chunks, is fetched whole as in IO-16.
 - xtask: `web`'s dev server answers single byte ranges of the file itself (206, 416), and the
   smoke plays the fixture's range-chunked package (cells, 256 KiB of filler it never reads, and
   the index) with start content, where the filler stays out, and with `?start-content=none`, where
   all of it comes in.
-- The chunks fetched are kept for the session: nothing evicts them yet (IO-21).
+- The chunks fetched are kept for the session: nothing evicts them yet (IO-21), and every
+  missing chunk a read needs is asked for at once.
+- The `web-client` cook refuses a content file at `euc/dependencies`, and the index is hashed
+  into the build id.
 
 ### IO-20 A start set from the cook's locality
 
@@ -1157,7 +1177,35 @@ into the dependency index. Keep the rule that a named asset comes with its closu
 session, so a long browser session holds the whole package in the end. Evict chunks no parked or
 in-flight read needs, least recently used first, under a budget declared in
 `io-streaming.settings.ron` (not live until read), and show the held bytes against it on the IO
-overlay.
+overlay. Cap the range fetches in flight too (review N2).
+
+**Ship precondition** (`reviews/p4w-pr969-review.md` C2). This must land before a 3D web game
+ships whose package is over about 1 GiB, and before VER-33's slice if that slice's package is.
+wasm32 has at most 4 GiB of address space and Chrome caps a tab below that.
+
+### IO-22 Signed per-block hashes for packages read over HTTP
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | IO-17 | todo |
+
+**Goal.** Filed by the IO-17 review as a security ship-blocker (`reviews/p4w-pr969-review.md`
+R1). A signed package's signature covers its tables and Merkle root, but the root is a hash over
+every block's blake3, which a reader over HTTP never holds, and the only per-block value in the
+tables is a 32-bit xxh3, which a forged block matched in 1.6 s. So
+`Vfs::mount_package_ranged_verified` refuses today. Store each block's 32-byte blake3 (the
+Merkle leaves) in a table before `data_off`, where the signature covers it. Check at mount that
+the leaves hash to the signed root, and check each ranged block's blake3 against its leaf on
+every read, a refetched one too. Then the verified ranged mount can mount.
+
+This changes the package format and the signed message, which are cryptographic and protected:
+a security plan is read and approved before code. It must land before any signed web package
+ships, before `Content` mounts with a trusted key in a browser, before a package is served from
+an origin other than the page's, and before web-play.md's "the package's signature check runs
+either way" is claimed as met.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-17;
+`reviews/p4w-pr969-review.md` section 3.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-17.
 

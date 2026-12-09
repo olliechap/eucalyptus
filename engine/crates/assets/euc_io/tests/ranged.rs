@@ -276,11 +276,12 @@ impl PackageSigner for TestKey {
     }
 }
 
-/// The signature covers the header, the tables and the Merkle root, so a ranged mount checks it
-/// from the tables alone, before any chunk is fetched (APIPE-38 review F2).
+/// A ranged reader cannot check the Merkle root, and the signed tables hold only a 32-bit
+/// non-cryptographic hash a block, so a verified ranged mount refuses until IO-22 signs per-block
+/// hashes (`reviews/p4w-pr969-review.md` R1), signed package or not.
 #[test]
 #[cfg_attr(miri, ignore)]
-fn a_signed_package_is_checked_from_its_tables_before_any_chunk() {
+fn a_verified_ranged_mount_refuses_until_blocks_have_signed_hashes() {
     let dir = std::env::temp_dir().join(format!("euc-io-ranged-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("signed.mpak");
@@ -292,25 +293,45 @@ fn a_signed_package_is_checked_from_its_tables_before_any_chunk() {
     let _ = std::fs::remove_dir_all(&dir);
 
     let (bytes, later) = ranged(&file);
-    let vfs = Vfs::new();
-    vfs.mount_package_ranged_verified(Arc::clone(&bytes), &verifying)
-        .unwrap();
-    assert!(later.take().is_empty(), "no chunk fetched to mount");
+    let error = Vfs::new()
+        .mount_package_ranged_verified(Arc::clone(&bytes), &verifying)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("ranged verified mount needs per-block signed hashes"),
+        "{error}"
+    );
+    assert!(later.take().is_empty(), "nothing fetched");
+    // Unverified, it mounts.
+    Vfs::new().mount_package_ranged(bytes).unwrap();
+}
 
-    // A changed table byte is refused at mount.
-    let mut changed = file.clone();
-    changed[HEADER_SIZE as usize + 3] ^= 0x01;
-    let (bytes, _) = ranged(&changed);
-    assert!(Vfs::new()
-        .mount_package_ranged_verified(bytes, &verifying)
-        .is_err());
-    // Another key is refused.
-    let other = TestKey(ed25519_dalek::SigningKey::from_bytes(&[8; 32]));
-    let (bytes, _) = ranged(&file);
-    assert!(Vfs::new()
-        .mount_package_ranged_verified(
-            bytes,
-            &VerifyingKey::from_bytes(other.public_key()).unwrap()
+/// The package's length comes from the server, so one the tables do not bear out is refused
+/// before anything is fetched: a made-up length would ask for chunks without end
+/// (`reviews/p4w-pr969-review.md` R2).
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_length_the_tables_do_not_bear_out_is_refused() {
+    let file = package();
+    let header = euc_io::package::PackageHeader::read(&file[..HEADER_SIZE as usize]).unwrap();
+    let tables: Arc<[u8]> = file[..header.table_len() as usize].into();
+    let open = |len: u64| {
+        RangedBytes::new(
+            "content.mpak",
+            len,
+            Arc::clone(&tables),
+            Box::new(Later::default()),
         )
-        .is_err());
+    };
+    let bytes = open(file.len() as u64).unwrap();
+    assert_eq!(bytes.data_end(), file.len() as u64);
+    for len in [
+        u64::MAX / 2,
+        u64::MAX,
+        file.len() as u64 + u64::from(MIN_RANGE_CHUNK),
+        file.len() as u64 - 1,
+    ] {
+        let error = open(len).unwrap_err().to_string();
+        assert!(error.contains("its blocks end at"), "{len}: {error}");
+    }
 }

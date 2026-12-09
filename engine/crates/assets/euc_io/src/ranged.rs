@@ -44,6 +44,8 @@ struct Chunks {
 pub struct RangedBytes {
     name: String,
     len: u64,
+    /// The end of the last block, from the tables: what the package's data claims.
+    data_end: u64,
     header: PackageHeader,
     chunk: u64,
     tables: Arc<[u8]>,
@@ -104,15 +106,53 @@ impl RangedBytes {
                 tables.len()
             )));
         }
+        // The length comes from the server, so it is bounded by what the tables claim: the
+        // last block's end, the file's end but for the last chunk's padding at most. A length
+        // a broken or hostile server makes up would otherwise ask for chunks without end.
+        let data_end = Self::last_block_end(&header, &tables)
+            .ok_or_else(|| bad("its block table does not fit in its tables".into()))?;
+        let chunk = u64::from(chunk);
+        let padded = (data_end - header.data_off)
+            .div_ceil(chunk)
+            .saturating_mul(chunk)
+            .saturating_add(header.data_off);
+        if len < data_end || len > padded {
+            return Err(bad(format!(
+                "the server gives its length as {len} bytes, but its blocks end at {data_end}"
+            )));
+        }
         Ok(Self {
             name: name.to_string(),
             len,
+            data_end,
             header,
-            chunk: u64::from(chunk),
+            chunk,
             tables,
             fetcher,
             chunks: Mutex::new(Chunks::default()),
         })
+    }
+
+    /// The end of the last block, as the tables say: `data_off..data_end()` is every block.
+    pub fn data_end(&self) -> u64 {
+        self.data_end
+    }
+
+    /// Blocks follow each other in the file, so the last block table entry ends the data.
+    fn last_block_end(header: &PackageHeader, tables: &[u8]) -> Option<u64> {
+        const BLOCK_ENTRY: u64 = 24;
+        let Some(last) = header.block_count.checked_sub(1) else {
+            return Some(header.data_off);
+        };
+        let at = header
+            .block_off
+            .checked_add(u64::from(last).checked_mul(BLOCK_ENTRY)?)?;
+        let entry = tables.get(usize::try_from(at).ok()?..usize::try_from(at + 12).ok()?)?;
+        let offset = u64::from_le_bytes(entry[..8].try_into().ok()?);
+        let csize = u32::from_le_bytes(entry[8..12].try_into().ok()?);
+        offset
+            .checked_add(u64::from(csize))
+            .filter(|end| *end >= header.data_off)
     }
 
     pub fn name(&self) -> &str {
