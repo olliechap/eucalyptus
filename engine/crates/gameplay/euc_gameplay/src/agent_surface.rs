@@ -226,6 +226,7 @@ impl AgentSurface for GameplaySurface {
                 "Parses and checks every movement params file (.move.ron) and scenario file (.scenario.ron) under content/, and returns a finding for each that is broken: an out-of-range number, an unknown movement mode, a scenario that checks nothing.",
                 Permission::AssetRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"checked": {"type": "integer"}, "findings": {"type": "array"}, "ok": {"type": "boolean"}}, "required": ["checked", "findings", "ok"]}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -243,6 +244,11 @@ impl AgentSurface for GameplaySurface {
                 "Run a scenario",
                 "Runs a movement scenario in a world of its own: a pawn on a lane of the standard traversal course holds the scenario's intents on the fixed tick, then each expectation is checked. Returns pass or fail per expectation with what happened, the modes the pawn went through, where it ended and a hash of the trace, which is the same on every run; with strict maths (`math.strict`) it is the same on every platform.",
                 Permission::SessionManage,
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"assertions": {"type": "array", "items": {"type": "object", "properties": {"actual": {"type": "string"}, "expect": {"type": "string"}, "passed": {"type": "boolean"}}}}, "end": {"type": "object", "properties": {"mode": {"type": "string"}, "position": {"type": "array", "items": {"type": "number"}}}}, "max_y": {"type": "number"}, "modes": {"type": "array", "items": {"type": "object", "properties": {"first_tick": {"type": "integer"}, "mode": {"type": "string"}}}}, "name": {"type": "string"}, "passed": {"type": "boolean"}, "seed": {"type": "integer"}, "ticks": {"type": "integer"}, "trace_hash": {"type": "string"}}, "required": ["assertions", "end", "max_y", "modes", "name", "passed", "seed", "ticks", "trace_hash"]}))
+            .example(
+                "Vault the low wall, as RON text",
+                json!({ "scenario": "(version: 1, name: \"vault\", lane: Vault, steps: [(ticks: 200, forward: 1.0, until_x: Some(8.9)), (ticks: 1, forward: 1.0, jump: true), (ticks: 60, forward: 1.0)], expect: [ReachesMode(Mantling), EndsPastX(10.65), EndsGrounded])" }),
             )
             .input(json!({
                 "type": "object",
