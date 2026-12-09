@@ -2782,7 +2782,7 @@ Split by the plan ruling (`reviews/p4m-script32-plan-ruling.md` R7): this WP is 
 replication's sinks and policies, the end-to-end test, the lint and the full classified
 inventory; SCRIPT-32b pins the rest.
 
-**Built (review).**
+**Built (review).** Provisional on: SCRIPT-31 (review), and through it REPL-41 (done).
 - `euc_kernel::code_pin`: `Pinned<T>` (a value and its pin; the value drops first; `new`, and
   `of` for a value pinned by its own type) and `code_pin_method!()`, the provided method
   `fn code_pin(&self, holder: &str) -> CodePin` a trait carries, with no `where Self: Sized`.
@@ -2800,20 +2800,29 @@ inventory; SCRIPT-32b pins the rest.
   replication: that links Tracy's C++ runtime, whose static TLS keeps a library mapped after
   `dlclose`.
 - `xtask check-code-pins` (`code pin check` in the gate, after the det math check): every
-  struct and enum field and every public function's parameters and generic bounds in each
-  crate's `src` that can hold a `Box`/`Arc`/`Rc<dyn …>`, a `fn`, `impl Fn*`, an `F: Fn*` bound
-  or a `&'static` other than `str` (type arguments of `PhantomData`, `QueryState` and `Query`
-  are skipped: they hold no value). Each needs a row in `engine/ci/code-pins/allow.ron` with a
-  class and a reason; a row whose item is gone fails, and a `provided-method` row's trait must
-  carry the macro. `--list` prints the unclassified items as rows.
-- The inventory, `engine/ci/code-pins/allow.ron`: 579 rows in 106 crates, and 4 crates linked
+  struct and enum field, every public function's parameters and generic bounds, and every
+  `static` (function-local ones too) in each crate's `src` that can hold a `Box`/`Arc`/`Rc<dyn
+  …>`, a `fn`, `impl Fn*`, an `F: Fn*` bound, a `&'static` other than `str` (in a static, any
+  reference but `&str`), or a type alias of the crate whose type holds one of these (a first
+  pass per crate finds them, through other aliases too). Type arguments of `PhantomData`,
+  `QueryState` and `Query` are skipped: they hold no value. Each needs a row in
+  `engine/ci/code-pins/allow.ron` with a class and a reason; a row whose item is gone fails, a
+  `provided-method` row's trait must carry the macro, and more `pending` rows than the file's
+  `pending_max` fail. `--list` prints the unclassified items as rows.
+- The inventory, `engine/ci/code-pins/allow.ron`: 701 rows in 106 crates, and 4 crates linked
   only by processes that load no plugin (`euc_build`, `euc_engine_mcp_client`,
-  `euc_online_svc`, `euc_verify_bots`). Classes: 5 pinned and 3 provided-method (this WP), 46
-  world-owned, 2 per-library, 138 host-only, 209 call-only, 56 static-descriptor and 120
-  pending SCRIPT-32b. `host-only`, `call-only` and `static-descriptor` are classes beyond the
-  ruling's list, for the reviewer: a holder only host code sets, a function that uses a closure
-  during the call and keeps nothing, and a static descriptor whose holder is classified where it
-  is held.
+  `euc_online_svc`, `euc_verify_bots`). Classes: 11 pinned (5 this WP's, 6 SCRIPT-31's keyframe
+  hooks) and 3 provided-method, 62 world-owned, 3 per-library, 168 host-only, 210 call-only, 59
+  static-descriptor and 185 pending SCRIPT-32b, with `pending_max: 185`. The classes beyond
+  the ruling's list, as the review accepted them (`reviews/p4m-pr968-review.md` (a)):
+  `host-only`, set only by host code from values that never come from a world, which rests on
+  the plugin ABI passing a plugin nothing but the World: if that ABI ever passes anything
+  beyond the World, every host-only row is judged again; `call-only`, a function that uses the
+  value during the call and keeps nothing past it; and `static-descriptor`, a `&'static` table
+  or descriptor whose holder has a row of its own, where it is judged.
+- **A `pending` row is not pinned.** Until SCRIPT-32b, a hot reload while one of those holders
+  keeps a plugin's code is as unsound as it was before this WP; the cap only stops the number
+  rising.
 
 **Tests.**
 - `euc_kernel` `code_pin`: `a_pinned_value_drops_before_its_pin` (a held value's `Drop` sees its
@@ -2825,8 +2834,13 @@ inventory; SCRIPT-32b pins the rest.
   provided method of an engine trait and by type, lie inside the plugin's image
   (`reviews/p4m-script32-plan-ruling.md` R3), and the refusal names every holder.
 - `xtask` `code_pins`: every shape of held code is found and markers and queries are not; a
-  trait carrying the macro is seen; an unclassified item, a stale row, a trait without the
-  macro and a doubled row fail; classes read by their text; the allow file parses.
+  field, parameter or alias typed by an alias that holds code is found, and one that holds none
+  is not; a static that holds code is found at file level and in a function or method body,
+  and a `&str` or atomic static is not; a trait carrying the macro is seen; an unclassified
+  item, a stale row, a trait without the macro, a doubled row and pending rows above
+  `pending_max` fail; classes read by their text; the allow file parses and is under its cap.
+- Under Miri, which gives every `fn` pointer an address of its own, the provided-method test
+  checks each path pins a live address; the equal-address check runs on native builds.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
 
@@ -2849,6 +2863,14 @@ descriptors, script host bindings and compiled graphs, UI widgets and reactive v
 collision and graph modules, world activation's payload kinds and placers, animation graph
 bindings, narrative saves and save migrations. The rhi rows are host-only; any change in
 `euc_rhi` or `euc_memory` is a protected change a person signs off in the PR body.
+
+Also from the review of SCRIPT-32a (`reviews/p4m-pr968-review.md`, F1 and F2): a comment on
+`RelevancyRequests` that it must never be carried across a plugin swap, and one fixture test
+that a world resource's `Drop` runs while the library is still mapped, through an unload and a
+swap, covering the `world-owned` rows; and the scanner sees `thread_local!` bodies and `dyn`
+under any wrapper (`Weak`, `NonNull`, …), fails a `call-only` row whose parameter is a boxed
+`dyn` or bound `'static` unless its reason says why, and records each row's found kinds and
+fails when they change. `pending_max` comes down with each row and the field goes at 0.
 
 **Tests.** Per pinned holder, a pin while it holds a value and none after it drops; per
 `drained-at-sync` row, a test that the sync point drains it. `xtask check-code-pins` reports 0

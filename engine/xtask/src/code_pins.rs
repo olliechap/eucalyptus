@@ -5,9 +5,11 @@
 //! outside the `World` that keeps a plugin's trait object, `fn`, closure or `&'static` data
 //! must pin it (`euc_kernel::code_pin`, `reviews/p4m-script32-plan-ruling.md` R6). This
 //! check finds where such a value can be held: in every struct and enum field, and in every
-//! public function's parameters and generic bounds, of every crate's `src`, a type holding
-//! `Box<dyn …>`, `Arc<dyn …>` or `Rc<dyn …>`, a `fn(…)` pointer, `impl Fn*`, an `F: Fn*` bound
-//! or a `&'static` reference other than `&'static str` literals. Each such item must have a
+//! public function's parameters and generic bounds, and in every `static` (function-local ones
+//! too), of every crate's `src`, a type holding `Box<dyn …>`, `Arc<dyn …>` or `Rc<dyn …>`, a
+//! `fn(…)` pointer, `impl Fn*`, an `F: Fn*` bound, a `&'static` reference other than
+//! `&'static str` literals (in a static, any reference but `&str`), or a type alias of the
+//! crate whose type holds one of these. Each such item must have a
 //! row in `ci/code-pins/allow.ron` with its class and a reason, and every row must still name
 //! an item the check finds; a trait classed `provided-method` must carry
 //! `euc_kernel::code_pin_method!()`. Crates whose processes load no plugin are named once, as
@@ -32,6 +34,9 @@ pub struct Allow {
     /// Crates linked only by processes that load no plugin library, each with the reason.
     /// Their sources are not scanned.
     pub no_plugin_process: BTreeMap<String, String>,
+    /// The most `pending: SCRIPT-32b` rows there may be. A new holder can be classed pending
+    /// only by raising this, which a reviewer sees; SCRIPT-32b brings it to 0.
+    pub pending_max: usize,
     pub rows: Vec<Row>,
 }
 
@@ -69,7 +74,8 @@ pub enum Class {
     CallOnly,
     /// A static descriptor or table; whoever holds it is classified where it is held.
     StaticDescriptor,
-    /// Still to pin, or to show is one of the others, in SCRIPT-32b.
+    /// Not pinned and not shown safe: SCRIPT-32b pins it or shows it is one of the others.
+    /// Until then a hot reload while it keeps a plugin's code is as unsound as before.
     Pending,
 }
 
@@ -120,13 +126,20 @@ fn find(root: &Path, crates: &BTreeMap<String, String>, allow: &Allow) -> Result
         if allow.no_plugin_process.contains_key(name) {
             continue;
         }
+        let mut parsed = Vec::new();
         for file in sources(&root.join(dir).join("src")) {
             let rel = rel(root, &file);
             let text = std::fs::read_to_string(&file)
                 .map_err(|err| format!("{}: {err}", file.display()))?;
-            let parsed = syn::parse_file(&text).map_err(|err| format!("{rel}: {err}"))?;
-            let mut scan = Scan::new(&rel);
-            scan.visit_file(&parsed);
+            parsed.push((
+                syn::parse_file(&text).map_err(|err| format!("{rel}: {err}"))?,
+                rel,
+            ));
+        }
+        let aliases = aliases(parsed.iter().map(|(file, _)| file));
+        for (parsed, rel) in &parsed {
+            let mut scan = Scan::new(rel, &aliases);
+            scan.visit_file(parsed);
             hits.extend(scan.hits);
             for (name, has) in scan.traits {
                 traits.insert((rel.clone(), format!("trait {name}")), has);
@@ -183,11 +196,7 @@ pub fn check_code_pins(root: &Path) -> Result<String, String> {
         ));
         return Err(errors.join("\n"));
     }
-    let pending = allow
-        .rows
-        .iter()
-        .filter(|r| r.class == Class::Pending)
-        .count();
+    let pending = pending(&allow);
     Ok(format!(
         "code pin check ok: {} holders in {} crates classified, {} crates with no plugin process, \
          {pending} pending",
@@ -197,13 +206,22 @@ pub fn check_code_pins(root: &Path) -> Result<String, String> {
     ))
 }
 
+/// How many rows are `pending: SCRIPT-32b`.
+pub fn pending(allow: &Allow) -> usize {
+    allow
+        .rows
+        .iter()
+        .filter(|r| r.class == Class::Pending)
+        .count()
+}
+
 pub fn read_allow(path: &Path) -> Result<Allow, String> {
     let text = crate::layers::read(path)?;
     ron::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))
 }
 
 /// Every hit has a row, every row a hit (or, for `provided-method`, a trait carrying the
-/// macro), and no item has two rows.
+/// macro), no item has two rows, and no more rows are pending than `pending_max`.
 pub fn judge(
     hits: &[Hit],
     traits: &BTreeMap<(String, String), bool>,
@@ -239,6 +257,14 @@ pub fn judge(
                 hit.file, hit.line, hit.item, hit.kind
             ));
         }
+    }
+    let pending = pending(allow);
+    if pending > allow.pending_max {
+        errors.push(format!(
+            "{ALLOW_FILE}: {pending} rows are pending, more than pending_max ({}); a pending row \
+             pins nothing",
+            allow.pending_max
+        ));
     }
     let mut reported = BTreeSet::new();
     errors.retain(|e| reported.insert(e.clone()));
@@ -333,19 +359,65 @@ fn is_test(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
-/// The kinds of holding `ty` contains, outermost first.
-pub fn holds(ty: &syn::Type) -> Vec<&'static str> {
-    let mut find = Holds::default();
+/// The kinds of holding `ty` contains, outermost first. A path naming one of `aliases`, a
+/// crate's type aliases that hold something, counts as holding.
+pub fn holds(ty: &syn::Type, aliases: &BTreeSet<String>) -> Vec<&'static str> {
+    holds_in(ty, aliases, false)
+}
+
+/// As [`holds`]; in a static's type (`in_static`) a reference with no lifetime is `'static`.
+fn holds_in(ty: &syn::Type, aliases: &BTreeSet<String>, in_static: bool) -> Vec<&'static str> {
+    let mut find = Holds {
+        kinds: Vec::new(),
+        aliases,
+        in_static,
+    };
     find.visit_type(ty);
     find.kinds
 }
 
-#[derive(Default)]
-struct Holds {
-    kinds: Vec<&'static str>,
+/// The names of a crate's type aliases (`type X = …;`, at any depth) whose types hold
+/// something, directly or through another such alias.
+pub fn aliases<'a>(files: impl IntoIterator<Item = &'a syn::File>) -> BTreeSet<String> {
+    #[derive(Default)]
+    struct All(Vec<(String, syn::Type)>);
+    impl<'ast> Visit<'ast> for All {
+        fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+            if !is_test(&item.attrs) {
+                self.0.push((item.ident.to_string(), (*item.ty).clone()));
+            }
+        }
+        fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+            if !is_test(&item.attrs) {
+                syn::visit::visit_item_mod(self, item);
+            }
+        }
+    }
+    let mut all = All::default();
+    for file in files {
+        all.visit_file(file);
+    }
+    let mut found = BTreeSet::new();
+    loop {
+        let before = found.len();
+        for (name, ty) in &all.0 {
+            if !found.contains(name) && !holds(ty, &found).is_empty() {
+                found.insert(name.clone());
+            }
+        }
+        if found.len() == before {
+            return found;
+        }
+    }
 }
 
-impl Holds {
+struct Holds<'a> {
+    kinds: Vec<&'static str>,
+    aliases: &'a BTreeSet<String>,
+    in_static: bool,
+}
+
+impl Holds<'_> {
     fn push(&mut self, kind: &'static str) {
         if !self.kinds.contains(&kind) {
             self.kinds.push(kind);
@@ -364,7 +436,7 @@ fn fn_bound(bounds: &syn::punctuated::Punctuated<syn::TypeParamBound, syn::Token
     })
 }
 
-impl<'ast> Visit<'ast> for Holds {
+impl<'ast> Visit<'ast> for Holds<'_> {
     fn visit_type_path(&mut self, ty: &'ast syn::TypePath) {
         // A type argument of a marker or a query names types and holds no value of them:
         // `PhantomData<fn() -> T>`, `QueryState<(&'static mut A, &'static B)>`.
@@ -385,6 +457,12 @@ impl<'ast> Visit<'ast> for Holds {
         {
             self.push("dyn");
         }
+        if ty.qself.is_none()
+            && let Some(last) = ty.path.segments.last()
+            && self.aliases.contains(&last.ident.to_string())
+        {
+            self.push("type alias");
+        }
         syn::visit::visit_type_path(self, ty);
     }
 
@@ -401,7 +479,10 @@ impl<'ast> Visit<'ast> for Holds {
     }
 
     fn visit_type_reference(&mut self, ty: &'ast syn::TypeReference) {
-        let is_static = ty.lifetime.as_ref().is_some_and(|l| l.ident == "static");
+        let is_static = ty
+            .lifetime
+            .as_ref()
+            .map_or(self.in_static, |l| l.ident == "static");
         let is_str = matches!(&*ty.elem, syn::Type::Path(p) if p.path.is_ident("str"));
         if is_static && !is_str {
             self.push("&'static");
@@ -413,15 +494,18 @@ impl<'ast> Visit<'ast> for Holds {
 /// One file's items.
 struct Scan<'a> {
     file: &'a str,
+    /// The crate's type aliases that hold something.
+    aliases: &'a BTreeSet<String>,
     hits: Vec<Hit>,
     /// Each trait's name and whether it carries `code_pin_method!()`.
     traits: Vec<(String, bool)>,
 }
 
 impl<'a> Scan<'a> {
-    fn new(file: &'a str) -> Self {
+    fn new(file: &'a str, aliases: &'a BTreeSet<String>) -> Self {
         Self {
             file,
+            aliases,
             hits: Vec::new(),
             traits: Vec::new(),
         }
@@ -445,7 +529,7 @@ impl<'a> Scan<'a> {
                 .ident
                 .as_ref()
                 .map_or_else(|| i.to_string(), ToString::to_string);
-            let kinds = holds(&field.ty);
+            let kinds = holds(&field.ty, self.aliases);
             self.hit(format!("{owner}.{name}"), &kinds, field.ty_span());
         }
     }
@@ -461,7 +545,7 @@ impl<'a> Scan<'a> {
         };
         for input in &sig.inputs {
             if let syn::FnArg::Typed(arg) = input {
-                add(holds(&arg.ty));
+                add(holds(&arg.ty, self.aliases));
             }
         }
         for param in &sig.generics.params {
@@ -537,23 +621,37 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     }
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        if !is_test(&item.attrs) && is_pub(&item.vis) {
+        if is_test(&item.attrs) {
+            return;
+        }
+        if is_pub(&item.vis) {
             self.signature(format!("fn {}", item.sig.ident), &item.sig);
+        }
+        // Items declared in a body, such as a function-local registry `static`.
+        self.visit_block(&item.block);
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        if !is_test(&item.attrs) {
+            let kinds = holds_in(&item.ty, self.aliases, true);
+            self.hit(format!("static {}", item.ident), &kinds, item.ident.span());
         }
     }
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         // A trait impl's signatures are the trait's, found at the trait.
-        if is_test(&item.attrs) || item.trait_.is_some() {
+        if is_test(&item.attrs) {
             return;
         }
         let owner = type_name(&item.self_ty);
         for inner in &item.items {
             if let syn::ImplItem::Fn(f) = inner
-                && is_pub(&f.vis)
                 && !is_test(&f.attrs)
             {
-                self.signature(format!("{owner}::{}", f.sig.ident), &f.sig);
+                if item.trait_.is_none() && is_pub(&f.vis) {
+                    self.signature(format!("{owner}::{}", f.sig.ident), &f.sig);
+                }
+                self.visit_block(&f.block);
             }
         }
     }
@@ -568,6 +666,9 @@ impl<'ast> Visit<'ast> for Scan<'_> {
             match inner {
                 syn::TraitItem::Fn(f) => {
                     self.signature(format!("{name}::{}", f.sig.ident), &f.sig);
+                    if let Some(body) = &f.default {
+                        self.visit_block(body);
+                    }
                 }
                 syn::TraitItem::Macro(m)
                     if m.mac
@@ -591,7 +692,8 @@ mod tests {
 
     fn scan(src: &str) -> (Vec<Hit>, Vec<(String, bool)>) {
         let parsed = syn::parse_file(src).unwrap();
-        let mut scan = Scan::new("x.rs");
+        let parsed_aliases = aliases([&parsed]);
+        let mut scan = Scan::new("x.rs", &parsed_aliases);
         scan.visit_file(&parsed);
         (scan.hits, scan.traits)
     }
@@ -654,6 +756,69 @@ mod tests {
     }
 
     #[test]
+    fn a_type_alias_that_holds_code_is_seen_through() {
+        let found = items(
+            r#"
+            pub type Callback = Box<dyn Fn(u32) + Send>;
+            type Callbacks<T> = Vec<(T, Callback)>;
+            type Plain = Vec<u8>;
+            pub struct Bus {
+                one: Callback,
+                many: Callbacks<u8>,
+                plain: Plain,
+            }
+            impl Bus {
+                pub fn listen(&mut self, f: Callback) {}
+            }
+            "#,
+        );
+        assert_eq!(
+            found,
+            [
+                ("Bus.one", "type alias"),
+                ("Bus.many", "type alias"),
+                ("Bus::listen", "type alias"),
+            ]
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+        );
+    }
+
+    #[test]
+    fn a_static_that_holds_code_is_seen_at_any_depth() {
+        let found = items(
+            r#"
+            static HOOKS: Mutex<Vec<Box<dyn Fn() + Send>>> = Mutex::new(Vec::new());
+            pub static TABLE: &[fn(u8) -> u8] = &[];
+            static BYTES: &[u8] = b"x";
+            static NAME: &str = "x";
+            static COUNT: AtomicU64 = AtomicU64::new(0);
+            pub fn registry() -> &'static Registry {
+                static REGISTRY: OnceLock<Vec<Arc<dyn Any>>> = OnceLock::new();
+                todo!()
+            }
+            impl Bus {
+                fn local(&self) {
+                    static TIMER: OnceLock<fn() -> u64> = OnceLock::new();
+                }
+            }
+            #[cfg(test)]
+            mod tests { static T: fn() = f; }
+            "#,
+        );
+        assert_eq!(
+            found,
+            [
+                ("static HOOKS", "dyn"),
+                ("static TABLE", "&'static, fn"),
+                ("static BYTES", "&'static"),
+                ("static REGISTRY", "dyn"),
+                ("static TIMER", "fn"),
+            ]
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+        );
+    }
+
+    #[test]
     fn a_trait_carrying_the_macro_is_seen() {
         let (_, traits) = scan(
             "pub trait A { euc_kernel::code_pin_method!(); fn f(&self); }
@@ -665,6 +830,7 @@ mod tests {
     fn allow(rows: &[(&str, &str, Class)]) -> Allow {
         Allow {
             no_plugin_process: BTreeMap::new(),
+            pending_max: 0,
             rows: rows
                 .iter()
                 .map(|(file, item, class)| Row {
@@ -731,6 +897,18 @@ mod tests {
         assert!(judge(&[hit("Holder.sinks")], &traits, &twice)
             .iter()
             .any(|e| e.contains("two rows")));
+
+        let mut over = allow(&[
+            ("x.rs", "Holder.sinks", Class::Pending),
+            ("x.rs", "Holder.hooks", Class::Pending),
+        ]);
+        over.pending_max = 1;
+        let hits = [hit("Holder.sinks"), hit("Holder.hooks")];
+        let errors = judge(&hits, &traits, &over);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("2 rows are pending, more than pending_max (1)"));
+        over.pending_max = 2;
+        assert!(judge(&hits, &traits, &over).is_empty());
     }
 
     #[test]
@@ -754,5 +932,11 @@ mod tests {
         for name in allow.no_plugin_process.keys() {
             assert!(crates.contains_key(name), "{name}");
         }
+        assert!(
+            pending(&allow) <= allow.pending_max,
+            "{} pending rows, pending_max {}",
+            pending(&allow),
+            allow.pending_max
+        );
     }
 }

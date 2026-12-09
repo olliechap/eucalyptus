@@ -356,8 +356,21 @@ mod tests {
         let boxed: Box<dyn Hook> = Box::new(Checks(dyn_name, seen.clone()));
         let by_dyn = Hook::code_pin(&*boxed, dyn_name);
         let by_type = Pinned::of(Checks("code_pin test: generic path", seen), "generic path");
-        assert_eq!(by_dyn.addr(), by_type.pin().addr());
-        assert_eq!(by_dyn.addr(), CodePin::of_type::<Checks>("direct").addr());
+        let direct = CodePin::of_type::<Checks>("direct");
+        if cfg!(miri) {
+            // Rust does not promise one address per function instance, and Miri gives every
+            // `fn` pointer it makes an address of its own. What unloading relies on is that each
+            // address lies in the image that compiled `marker::<Checks>`, which holds for any
+            // of them; Miri runs no images, so here each path only has to pin a live address.
+            for addr in [by_dyn.addr(), by_type.pin().addr(), direct.addr()] {
+                assert_ne!(addr, 0);
+            }
+            assert!(any().iter().any(|n| n == dyn_name));
+            assert!(any().iter().any(|n| n == "generic path"));
+        } else {
+            assert_eq!(by_dyn.addr(), by_type.pin().addr());
+            assert_eq!(by_dyn.addr(), direct.addr());
+        }
     }
 
     #[test]
