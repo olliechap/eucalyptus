@@ -18,7 +18,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// and with one test thread a later test would otherwise run with it on.
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
-/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`, `phys30`, `phys26`) names
+/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`, `phys30`, `phys26`, `phys31`) names
 /// `change`: every thread then starts with that change switched off, so a whole test run shows
 /// the values main had before it (the pin proof's matrix). The switches below still set it per
 /// thread.
@@ -31,6 +31,11 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// PHYS-30's `phys30` puts a single flat-faced shape's handover back at `CORE_HANDOVER` (1 cm)
 /// from `CORE_EXACT_GAP`. Anything that turns off the rebase (`phys24`, `clip`, `rebase`) turns
 /// it off too, since the handover asks `rebases()` first.
+///
+/// PHYS-31's `phys31` puts a flat-faced shape's contact below `CORE_EXACT_GAP` (and with the
+/// segment inside) back on the previous rule: the whole capsule's query for a single shape,
+/// PHYS-24's path for a composite. `phys30` and anything that turns off the rebase turn it off
+/// too, since the band asks for both first.
 ///
 /// PHYS-26's `phys26` takes a capsule inside a parallel cylinder back to the core's segment
 /// query. `phys24` turns it off too, since the closed form is on the core path.
@@ -58,6 +63,8 @@ thread_local! {
     static TRICLIPPED: Cell<u64> = const { Cell::new(0) };
     static HANDOVER_OFF: Cell<bool> = Cell::new(before("handover"));
     static EXACT_HANDOVER_OFF: Cell<bool> = Cell::new(before("phys30"));
+    static BAND_OFF: Cell<bool> = Cell::new(before("phys31"));
+    static BANDS: Cell<u64> = const { Cell::new(0) };
     static PARALLEL_CYLINDER_OFF: Cell<bool> = Cell::new(before("phys24") || before("phys26"));
     static CLIP_OVERFLOW: Cell<u64> = const { Cell::new(0) };
     static MOVER_OFF: Cell<bool> = Cell::new(before("phys25"));
@@ -560,4 +567,39 @@ pub fn set_parallel_cylinder_off(off: bool) -> bool {
 
 pub(crate) fn parallel_cylinder_off() -> bool {
     PARALLEL_CYLINDER_OFF.with(Cell::get)
+}
+
+/// Puts a flat-faced shape's contact below `CORE_EXACT_GAP` back on the rule before PHYS-31 on
+/// this thread (`true`), or on PHYS-31's `f64` band and depenetration (`false`). Only for the pin
+/// proofs and the rows that show what PHYS-31 moved.
+pub fn set_band_off(off: bool) -> bool {
+    BAND_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn band_off() -> bool {
+    BAND_OFF.with(Cell::get)
+}
+
+/// PHYS-31's path test: how many queries this thread answered from the band.
+pub fn bands() -> u64 {
+    BANDS.with(Cell::get)
+}
+
+pub(crate) fn count_band() {
+    BANDS.with(|c| c.set(c.get() + 1));
+}
+
+/// Turns PHYS-31's band off on this thread until it is dropped, then puts the previous value
+/// back: for the pins that show what PHYS-31 moved.
+pub fn band_off_guard() -> BandOffGuard {
+    BandOffGuard(set_band_off(true))
+}
+
+/// See [`band_off_guard`].
+pub struct BandOffGuard(bool);
+
+impl Drop for BandOffGuard {
+    fn drop(&mut self) {
+        set_band_off(self.0);
+    }
 }
