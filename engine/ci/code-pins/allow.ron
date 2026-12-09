@@ -119,6 +119,8 @@
         (file: "crates/assets/euc_io/src/lib.rs", item: "Mount.source", class: "pending: SCRIPT-32b", reason: "mount sources the host's file system keeps"),
         (file: "crates/assets/euc_io/src/lib.rs", item: "Vfs::mount", class: "pending: SCRIPT-32b", reason: "mount sources the host's file system keeps"),
         (file: "crates/assets/euc_io/src/lib.rs", item: "Vfs::mount_mod", class: "pending: SCRIPT-32b", reason: "mount sources the host's file system keeps"),
+        (file: "crates/assets/euc_io/src/ranged.rs", item: "RangedBytes.fetcher", class: "host-only", reason: "the web client's package fetcher, made by euc_client's browser start; a plugin gets only the world"),
+        (file: "crates/assets/euc_io/src/ranged.rs", item: "RangedBytes::new", class: "host-only", reason: "the web client's package fetcher, made by euc_client's browser start; a plugin gets only the world"),
         (file: "crates/assets/euc_io/src/sched.rs", item: "Io::with_backend", class: "host-only", reason: "the IO scheduler's backend, set by the host"),
         (file: "crates/assets/euc_io/src/sched.rs", item: "Shared.backend", class: "host-only", reason: "the IO scheduler's backend, set by the host"),
         (file: "crates/audio/euc_audio/src/engine.rs", item: "AudioEngine.acoustics", class: "pending: SCRIPT-32b", reason: "an acoustics query the audio engine keeps"),

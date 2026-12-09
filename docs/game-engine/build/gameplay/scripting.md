@@ -2809,10 +2809,10 @@ inventory; SCRIPT-32b pins the rest.
   `engine/ci/code-pins/allow.ron` with a class and a reason; a row whose item is gone fails, a
   `provided-method` row's trait must carry the macro, and more `pending` rows than the file's
   `pending_max` fail. `--list` prints the unclassified items as rows.
-- The inventory, `engine/ci/code-pins/allow.ron`: 701 rows in 106 crates, and 4 crates linked
+- The inventory, `engine/ci/code-pins/allow.ron`: 703 rows in 106 crates, and 4 crates linked
   only by processes that load no plugin (`euc_build`, `euc_engine_mcp_client`,
   `euc_online_svc`, `euc_verify_bots`). Classes: 11 pinned (5 this WP's, 6 SCRIPT-31's keyframe
-  hooks) and 3 provided-method, 62 world-owned, 3 per-library, 168 host-only, 210 call-only, 59
+  hooks) and 3 provided-method, 62 world-owned, 3 per-library, 170 host-only, 210 call-only, 59
   static-descriptor and 185 pending SCRIPT-32b, with `pending_max: 185`. The classes beyond
   the ruling's list, as the review accepted them (`reviews/p4m-pr968-review.md` (a)):
   `host-only`, set only by host code from values that never come from a world, which rests on
