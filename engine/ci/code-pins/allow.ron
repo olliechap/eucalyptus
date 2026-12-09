@@ -30,7 +30,6 @@
 // scripting; a change of class needs a reviewer, and the file is a protected ci file.
 (
     no_plugin_process: {
-        "euc_build": "the build and CI pipeline, run by xtask",
         "euc_engine_mcp_client": "the engine tools' client, a process of its own that loads no plugin",
         "euc_online_svc": "the online services, which load no game plugin",
         "euc_verify_bots": "playtest and soak bots, run as their own processes by the gate",
@@ -135,6 +134,8 @@
         (file: "crates/audio/euc_audio/src/stream.rs", item: "Fill.decoder", class: "host-only", reason: "the engine's own codecs"),
         (file: "crates/audio/euc_audio_chip/src/chip.rs", item: "ChipSynth::render_frames", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/audio/euc_audio_chip/src/lib.rs", item: "fn load_effect", class: "call-only", reason: "called during the call; nothing kept"),
+        (file: "crates/build-ops/euc_build/src/profile.rs", item: "BuildProfile::check_features", class: "call-only", reason: "calls cargo_tree during the check and keeps nothing"),
+        (file: "crates/build-ops/euc_build/src/ship.rs", item: "fn check_shipped_features", class: "call-only", reason: "calls cargo_tree during the check and keeps nothing"),
         (file: "crates/build-ops/euc_package/src/integrity.rs", item: "fn build_manifest", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/build-ops/euc_telemetry/src/config.rs", item: "ConfigCache::accept", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/build-ops/euc_telemetry/src/config.rs", item: "ConfigCache::fetch", class: "call-only", reason: "called during the call; nothing kept"),

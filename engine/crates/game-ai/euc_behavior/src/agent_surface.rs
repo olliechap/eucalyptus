@@ -144,6 +144,18 @@ fn spawn_brain(world: &mut World, args: Args<'_>) -> Result<Value, ToolError> {
         .iter()
         .find(|(name, _)| *name == asset)
         .map_or(asset, |(_, text)| *text);
+    // A file name is not RON text: name what is missing rather than reporting a parse error
+    // (MCP-38).
+    if text == asset && !asset.contains('(') && asset.ends_with(".ron") {
+        let builtins: Vec<&str> = BUILTIN_BRAINS.iter().map(|(name, _)| *name).collect();
+        return Err(ToolError::not_found(
+            format!("brain `{asset}`"),
+            format!(
+                "`asset` is a built-in brain ({}) or `.brain.ron` text, not a file path.",
+                builtins.join(", ")
+            ),
+        ));
+    }
     let cooked = cook(world, text)?;
     let name = cooked.name.clone();
     let library = world
@@ -485,6 +497,7 @@ impl AgentSurface for AiSurface {
                 "Every brain in the session in entity order: its asset, AI LOD, state path, highest awareness of any target, squad and whether it is traced.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"brains": {"type": "array"}, "session": {"type": "string"}, "total": {"type": "integer"}}, "required": ["brains", "session", "total"]}))
             .example("Every brain", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -544,6 +557,7 @@ impl AgentSurface for AiSurface {
                 "Sends a gunshot, footstep, explosion or shout that brains within `radius_m` (30 by default) hear next tick.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"ok": {"type": "boolean"}, "session": {"type": "string"}}, "required": ["ok", "session"]}))
             .example("A gunshot near the origin", serde_json::json!({"session": "s1", "kind": "gunshot", "pos": [4.0, 0.0, 2.0]}))
             .input(json!({
                 "type": "object",
@@ -576,6 +590,7 @@ impl AgentSurface for AiSurface {
                 "Brains by AI LOD, how many are in combat, and last tick's perception counts (candidates, sight checks, rays, deferred, heard).",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"brains": {"type": "integer"}, "brains_by_lod": {"type": "object"}, "enabled": {"type": "boolean"}, "in_combat": {"type": "integer"}, "perception": {"type": "object", "properties": {"candidates": {"type": "integer"}, "checked": {"type": "integer"}, "deferred": {"type": "integer"}, "heard": {"type": "integer"}, "rays": {"type": "integer"}}}, "session": {"type": "string"}}, "required": ["brains", "brains_by_lod", "enabled", "in_combat", "perception", "session"]}))
             .example("Brain timings", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -589,6 +604,7 @@ impl AgentSurface for AiSurface {
                 "Parses and cooks `.brain.ron` text against the built-in tasks. Returns its trees, keys and states, or the errors.",
                 Permission::AssetRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"issues": {"type": "array", "items": {"type": "object", "properties": {"message": {"type": "string"}, "severity": {"type": "string"}}}}, "ok": {"type": "boolean"}}, "required": ["issues", "ok"]}))
             .example("Check a behaviour asset", serde_json::json!({"asset": "content/ai/guard.btree.ron"}))
             .input(json!({
                 "type": "object",
@@ -602,7 +618,8 @@ impl AgentSurface for AiSurface {
                 "Spawns an entity with a brain, perception and a transform. `asset` is a built-in brain (`example_guard`, `example_soldier`) or `.brain.ron` text. The first call adds behaviour to the session; brains see only with physics in the session.",
                 Permission::WorldWrite,
             )
-            .example("A brain from a behaviour asset", serde_json::json!({"session": "s1", "asset": "content/ai/guard.btree.ron"}))
+            .output(serde_json::json!({"type": "object", "properties": {"asset": {"type": "string"}, "entity": {"type": "string"}, "session": {"type": "string"}}, "required": ["asset", "entity", "session"]}))
+            .example("A built-in guard brain", serde_json::json!({"session": "s1", "asset": "example_guard"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -622,6 +639,7 @@ impl AgentSurface for AiSurface {
                 "Spawns an entity brains can perceive, of `faction` (1 by default).",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"entity": {"type": "string"}, "session": {"type": "string"}}, "required": ["entity", "session"]}))
             .example("A target to perceive", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",

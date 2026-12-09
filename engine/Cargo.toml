@@ -290,6 +290,10 @@ miniz_oxide = "0.8"
 parry3d = { version = "=0.31.1", default-features = false, features = ["required-features", "std", "alloc", "enhanced-determinism"] }
 rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f32", "std", "enhanced-determinism"] }
 blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
+# Wiping join keys, session keys and their transient copies (ONLN-20; Apache-2.0 OR MIT, already
+# linked through rustls-pki-types). Plain functions over bytes, like blake3: its types never cross
+# a public API. Used by euc_online, euc_online_svc and euc_tls; needs the qa-lead's sign-off.
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 tracy-client = { version = "0.19", default-features = false, features = ["enable", "ondemand", "only-localhost"] }
 ed25519-dalek = "3"
 sha2 = "0.11"

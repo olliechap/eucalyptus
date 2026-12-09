@@ -951,7 +951,7 @@ The release gate (batch27-ruling-B C1) is met.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-17 | todo |
+| P4 | S | PLAT-17 | review |
 
 **Scope.** Since PLAT-17 a Linux crash report lists every loaded shared library with its GNU
 build-id, so a frame in a game's plugin or an engine `.so` is rebased to that library. The packer
@@ -966,6 +966,30 @@ named through `symbolicate_report`.
 
 **Spec.** Module spec, symbols and crash reports; PLAT-17's Built paragraph in the platform build
 spec.
+
+**Built.** `pack` (`src/pack.rs`) takes each runtime file of a Linux pack whose name is a shared
+library's (`*.so`, or `*.so.` and dot-separated numbers: `is_shared_library_name`) and whose bytes
+start with the ELF magic through `symbols::prepare_executable`, the executable's one path: a
+shipping pack refuses one that holds a build-machine folder (PKG-15, against the executable's
+workspace); `--symbols` publishes its table, and with `--debuginfo` the unstripped file, under its
+own GNU build-id, strips it with `llvm-objcopy` and refuses it if it kept a `.symtab` or a
+`.debug_*` section or changed id; `--no-symbols` strips it; a dev pack with no choice copies it as
+built. This happens as it is staged, before anything is hashed or signed. A library with no
+build-id is refused when symbols are published, the error naming its path in the image, and is
+stripped when they are declined. `builds/<build id>.json` lists each published library beside the
+executable under its path in the image (`plugins/libgame.so`), so `symbolicate_report` names a
+frame in it from its own table. Runtime files that are not ELF shared libraries are copied as
+before. `build_server_image` ships only the server binary and its notices, so it has no shared
+library to publish; a server assembled onto a base image is P3 work (module spec, Still to do).
+Tests: `tests/symbols.rs` `a_shipped_shared_library_is_published_and_stripped` (a one-function
+`cdylib` the test compiles with the toolchain, beside a text file: published and stripped with the
+same id, signed as shipped, kept whole with `--debuginfo`, listed in the release after the
+executable; a crash report whose frame is at the library's load address plus its function's
+offset is named `fixture_lib_work+0x4`; declined, it ships stripped; a library linked with
+`--build-id=none` is refused by path when publishing and ships stripped when declined) and
+`pack::tests::shared_libraries_are_known_by_name`. The crash frame is a report the test writes,
+not a live crash: a crash inside a loaded library is PLAT-17's `euc_platform` test, and loading
+one here would need `unsafe`, which this crate forbids.
 
 ### PKG-27 A minimum wasm-opt version
 
@@ -1004,13 +1028,40 @@ the wasm, the report names 108 and 110, and the release packs). CONTRIBUTING.md 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | BUILD-24 | todo |
+| P4 | S | BUILD-24 | review |
 
 **Goal.** Filed by the BUILD-24 done ruling (`reviews/done-sweep/batch36-ruling-a.md`, § BUILD-24). `euc-package`'s `build_release` (`src/bin/euc-package.rs`) calls `euc_build::check_shipped_features` on the build it is about to make, so `euc-package package` run directly (not through `xtask package`) is checked too. `server_image` reads `euc_build::is_test_only_feature` instead of its own copy, and the copy and its pin test go. The `euc_package` → `euc_build` peers entry in `engine/layers.ron` gets its architect approval at this WP.
 
 **Done when.** A fixture game with a test-only feature fails `euc-package package` naming the feature; `cargo run -p xtask -- ci` passes.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md), BUILD-24.
+
+**Built.** `build_release` (`src/bin/euc-package.rs`) calls `check_ship_features` first, before the
+binary-target check and the `cargo build`: `euc_build::check_shipped_features` over a `ShipTree`
+of the game's workspace (`<engine>/Cargo.toml`, the game crate, the pack's target triple, the
+`--features` as the packer passes them to cargo, and `--locked` when the workspace has a
+`Cargo.lock`), running `cargo tree` in that workspace. A refusal names each feature and what turned
+it on and ends the command before anything is built; a pass prints `ship features ok: <game> ...`.
+A pack given `--binary` builds nothing and is not checked here (`xtask package` still checks it).
+`server_image` imports `euc_build::is_test_only_feature`; its `TEST_FEATURE_PREFIX`,
+`TEST_ONLY_FIXTURES` and `is_test_only_feature` copies are gone, and so is xtask's
+`soak::tests::the_rule_matches_the_server_images`, which pinned them. `euc_package` gains
+`euc_build` as an optional dependency under `tools`; `engine/layers.ron` lists
+`("euc_package", "euc_build")` as an L5 peer edge, and both module specs name it
+(packaging-deployment Depends on, build-system Used by). Tests: `tests/ship_features.rs`, which
+writes a game workspace (an engine-like crate with `test-net` and `test-crash-gate`, and a game
+with a binary) and runs the built `euc-package`: a game that turns `test-net` on is refused naming
+`fixture_engine/test-net (turned on by fixture_game)` with no build run and no target folder made;
+`--features fixture_engine/test-crash-gate` is refused naming `--features`; a clean game passes the
+check and goes on to `cargo build`. The new edge widens `xtask`'s affected-crate selection: a
+change to `euc_build` now reaches `euc_package` and, through the dev edges that reach it
+(`euc_verify`, `euc_engine_mcp`), most of the workspace, which `euc_build`'s own manifest had
+avoided by keeping its `euc_package` edge a dev-dependency; `affected::tests` asserts the new
+reach.
+
+Still open:
+- Person check: architect approval of the `("euc_package", "euc_build")` peers entry in
+  `engine/layers.ron` (the WP's Goal asks for it at this WP).
 
 ### PKG-30 The packer reads line tables
 

@@ -175,6 +175,14 @@ pub(crate) struct Ring {
     free: Vec<u32>,
     /// A probe no-op is outstanding.
     probing: bool,
+    /// The test seam (IO-19): when set, `io_uring_enter` is asked to consume at most this many
+    /// SQEs, so a test sees the kernel take fewer than were written.
+    #[cfg(test)]
+    submit_cap: Option<u32>,
+    /// The submission ring's head, which the kernel moves as it consumes SQEs: tests compare
+    /// what it has not consumed with `unsubmitted`.
+    #[cfg(test)]
+    sq_head: *const AtomicU32,
 }
 
 // SAFETY: the raw pointers point into mappings this value owns, and the buffers they name are
@@ -232,6 +240,8 @@ impl Ring {
         let capacity = params.sq_entries as usize;
         let mut ring = Self {
             sq_tail: sq_map.at(params.sq_off.tail),
+            #[cfg(test)]
+            sq_head: sq_map.at(params.sq_off.head),
             sq_mask,
             sq_array: sq_map.at(params.sq_off.array),
             sqes: sqe_map.ptr.cast(),
@@ -255,6 +265,8 @@ impl Ring {
             .into_boxed_slice(),
             free: (0..capacity as u32).rev().collect(),
             probing: false,
+            #[cfg(test)]
+            submit_cap: None,
         };
         // A filter may allow setup and refuse enter; find that now, not on the first read.
         ring.write_sqe(Sqe {
@@ -323,9 +335,10 @@ impl Ring {
         let tail = unsafe { (*self.sq_tail).load(Ordering::Relaxed) };
         let index = tail & self.sq_mask;
         // SAFETY: `index` is masked to the ring, so the SQE and array slots lie inside their
-        // mappings. Every slot holds at most one SQE and the ring has as many entries as
-        // slots, and each `io_uring_enter` consumes all written SQEs, so the kernel is not
-        // reading this entry. The release store of the tail publishes both writes.
+        // mappings. Every slot holds at most one SQE, written or on the device, and the ring
+        // has as many entries as slots, so the SQEs the kernel has not consumed yet (a partial
+        // submit leaves some, IO-19) never reach this entry: the kernel is not reading it. The
+        // release store of the tail publishes both writes.
         unsafe {
             self.sqes.add(index as usize).write(sqe);
             self.sq_array.add(index as usize).write(index);
@@ -334,16 +347,23 @@ impl Ring {
         self.unsubmitted += 1;
     }
 
-    /// Passes every written SQE to the kernel.
+    /// Passes every written SQE to the kernel. The kernel may consume fewer than it is given;
+    /// the rest stay counted and go with the next call. A call that consumes none while some
+    /// are written is an `EAGAIN` error rather than a spin (IO-19).
     pub(crate) fn submit(&mut self) -> io::Result<()> {
         while self.unsubmitted > 0 {
             let done = self.enter(self.unsubmitted, 0, 0)?;
+            if done == 0 {
+                return Err(io::Error::from_raw_os_error(libc::EAGAIN));
+            }
             self.unsubmitted -= done.min(self.unsubmitted);
         }
         Ok(())
     }
 
     fn enter(&self, to_submit: u32, min_complete: u32, flags: u32) -> io::Result<u32> {
+        #[cfg(test)]
+        let to_submit = self.submit_cap.map_or(to_submit, |cap| to_submit.min(cap));
         loop {
             // SAFETY: `io_uring_enter` on our ring fd with no signal mask; the kernel reads
             // the SQEs we published and the buffers their iovecs name, which the slots own.
@@ -372,8 +392,10 @@ impl Ring {
     /// in the ring first. Short reads are submitted again for the rest.
     pub(crate) fn reap(&mut self, out: &mut Vec<ReadCompletion>, wait: bool) -> io::Result<()> {
         if wait && !self.has_completion() {
-            self.enter(self.unsubmitted, 1, IORING_ENTER_GETEVENTS)?;
-            self.unsubmitted = 0;
+            // Only what the kernel consumed is submitted; it does not wait after a partial
+            // submit, and `submit` below passes the rest (IO-19).
+            let done = self.enter(self.unsubmitted, 1, IORING_ENTER_GETEVENTS)?;
+            self.unsubmitted -= done.min(self.unsubmitted);
         }
         // SAFETY: `cq_head` and `cq_tail` point into the completion ring's mapping. We are its
         // only consumer, so our relaxed load of the head reads our own last store; the acquire
@@ -458,5 +480,141 @@ impl Drop for Ring {
             }
             sink.clear();
         }
+    }
+}
+
+#[cfg(all(test, not(miri)))]
+mod tests {
+    use std::fs::File;
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// SQEs written that the kernel has not consumed: what `unsubmitted` must count.
+    fn unconsumed(ring: &Ring) -> u32 {
+        // SAFETY: `sq_head` and `sq_tail` point into the submission ring's mapping, which the
+        // ring owns; the acquire load of the head sees the kernel's last consume.
+        unsafe {
+            (*ring.sq_tail)
+                .load(Ordering::Relaxed)
+                .wrapping_sub((*ring.sq_head).load(Ordering::Acquire))
+        }
+    }
+
+    /// A ring of `depth`, or `None` (printed) where io_uring is refused here.
+    fn ring(depth: u32) -> Option<Ring> {
+        match Ring::new(depth) {
+            Ok(ring) => Some(ring),
+            Err(err) => {
+                eprintln!("io_uring unavailable, skipped: {err}");
+                None
+            }
+        }
+    }
+
+    fn file(name: &str, len: usize) -> (euc_verify_harness::ScratchDir, Arc<File>, Vec<u8>) {
+        let dir = euc_verify_harness::scratch_dir(name);
+        let bytes: Vec<u8> = (0..len).map(|i| (i * 7 + i / 251) as u8).collect();
+        std::fs::write(dir.join("f.bin"), &bytes).unwrap();
+        let file = Arc::new(File::open(dir.join("f.bin")).unwrap());
+        (dir, file, bytes)
+    }
+
+    fn read(file: &Arc<File>, offset: u64, len: u32, user: u64) -> ReadOp {
+        ReadOp {
+            file: Arc::clone(file),
+            offset,
+            len,
+            buf: Vec::new(),
+            user,
+        }
+    }
+
+    /// Reaps with `wait` until `n` reads completed, at most `n * 4` waits: a read whose SQE
+    /// was lost would otherwise block the wait for ever.
+    fn reap_all(ring: &mut Ring, n: usize) -> Vec<ReadCompletion> {
+        let mut out = Vec::new();
+        for _ in 0..n * 4 {
+            if out.len() == n {
+                break;
+            }
+            assert!(
+                ring.unsubmitted > 0 || ring.in_flight() > 0,
+                "{} of {n} reads completed and nothing is left to wait on",
+                out.len()
+            );
+            ring.reap(&mut out, true).unwrap();
+        }
+        out
+    }
+
+    fn check(out: &mut [ReadCompletion], bytes: &[u8], chunk: usize) {
+        out.sort_by_key(|c| c.user);
+        for (i, c) in out.iter().enumerate() {
+            assert_eq!(c.user, i as u64);
+            assert_eq!(c.result, Ok(chunk as u32), "read {i}");
+            assert_eq!(c.buf, bytes[i * chunk..(i + 1) * chunk], "read {i}'s bytes");
+        }
+    }
+
+    #[test]
+    fn a_partial_submit_in_a_waiting_reap_leaves_the_rest_counted() {
+        let Some(mut ring) = ring(4) else { return };
+        let (_dir, file, bytes) = file("uring_partial_reap", 4 * 4096);
+        // The kernel takes one SQE per `io_uring_enter`.
+        ring.submit_cap = Some(1);
+        for i in 0..4u64 {
+            ring.push(read(&file, i * 4096, 4096, i));
+        }
+        assert_eq!(ring.unsubmitted, 4);
+        // The waiting reap's enter consumes one SQE; the other three stay counted, and the
+        // reap's own submit passes them one at a time.
+        let mut out = Vec::new();
+        ring.reap(&mut out, true).unwrap();
+        let (counted, actual) = (ring.unsubmitted, unconsumed(&ring));
+        if counted != actual {
+            // Put the true count back and let the kernel take every SQE, so that the ring's
+            // drop can still wait for every read instead of blocking on SQEs it lost.
+            ring.unsubmitted = actual;
+            ring.submit_cap = None;
+            panic!("the ring counts {counted} SQEs unsubmitted; the kernel has {actual}");
+        }
+        assert_eq!(ring.unsubmitted, 0, "every SQE reached the kernel");
+        out.extend(reap_all(&mut ring, 4 - out.len()));
+        check(&mut out, &bytes, 4096);
+        assert_eq!(ring.in_flight(), 0);
+    }
+
+    #[test]
+    fn a_partial_submit_is_continued_until_every_sqe_is_consumed() {
+        let Some(mut ring) = ring(8) else { return };
+        let (_dir, file, bytes) = file("uring_partial_submit", 8 * 1000);
+        ring.submit_cap = Some(3);
+        for i in 0..8u64 {
+            ring.push(read(&file, i * 1000, 1000, i));
+        }
+        ring.submit().unwrap();
+        assert_eq!(ring.unsubmitted, 0);
+        assert_eq!(unconsumed(&ring), 0);
+        let mut out = reap_all(&mut ring, 8);
+        check(&mut out, &bytes, 1000);
+    }
+
+    #[test]
+    fn a_submit_the_kernel_takes_none_of_is_an_error_not_a_spin() {
+        let Some(mut ring) = ring(2) else { return };
+        let (_dir, file, bytes) = file("uring_zero_submit", 2 * 512);
+        ring.submit_cap = Some(0);
+        ring.push(read(&file, 0, 512, 0));
+        ring.push(read(&file, 512, 512, 1));
+        let err = ring.submit().unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::EAGAIN));
+        assert_eq!(ring.unsubmitted, 2, "nothing was lost from the count");
+        assert_eq!(unconsumed(&ring), 2);
+        // Once the kernel takes SQEs again, both reads complete.
+        ring.submit_cap = None;
+        ring.submit().unwrap();
+        let mut out = reap_all(&mut ring, 2);
+        check(&mut out, &bytes, 512);
     }
 }
