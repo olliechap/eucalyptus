@@ -137,6 +137,8 @@ fn compound_neighbour_hash() -> (String, u32) {
 
 #[test]
 fn below_the_exact_gap_a_compounds_neighbour_keeps_phys24s_handover() {
+    // PHYS-30's literal, with PHYS-31's band off: below `CORE_EXACT_GAP` the band now answers.
+    let _band = crate::faults::band_off_guard();
     let (hash, contacts) = compound_neighbour_hash();
     assert_eq!(contacts, 6480, "{hash}");
     assert_eq!(

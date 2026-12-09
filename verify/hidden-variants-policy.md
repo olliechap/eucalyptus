@@ -1,12 +1,10 @@
 # Hidden-variant access policy
 
-> **DRAFT for the owner to sign. Not in force. Not Decided.**
->
-> Written by an agent with VER-38 (verification build spec). Nothing in this file is decided
-> until the repository's owner reviews it, edits it as they see fit and signs it in the
-> "Sign-off" section. Until a gate host carries a signed marker
-> (`EUC_HIDDEN_VARIANTS_POLICY=1:<signer>`), the engine refuses to open any hidden-variant
-> store, and no variant may be stored anywhere.
+> **In force, version 1.** Ollie, the repository's owner, approved this policy as written in the
+> project chat on 2026-12-08 (cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd); an agent recorded the sign-off below. No store is chosen
+> and no gate host is signed yet, so for now the policy only sets the rules: until a gate host
+> carries a signed marker (`EUC_HIDDEN_VARIANTS_POLICY=1:<signer>`), the engine refuses to open
+> any hidden-variant store, and no variant may be stored anywhere.
 
 Policy version: **1** (`euc_verify_harness::hidden::POLICY_VERSION`). A change to anything
 below that loosens who may read variants, where they live or what a failure may show bumps
@@ -100,8 +98,9 @@ and whenever a curator or gate host is added or removed.
 
 ## Sign-off
 
-_Not signed._
+Signed for version 1. The store and the gate hosts are chosen later, by the owner, and written
+here when they are; each gate host is signed then.
 
 | Version | Signed by | Date | Store chosen | Gate hosts |
 |---|---|---|---|---|
-| 1 | | | | |
+| 1 | Ollie (owner), approved in the project chat 2026-12-08, recorded by an agent (cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd) | 2026-12-08 | none yet | none yet |

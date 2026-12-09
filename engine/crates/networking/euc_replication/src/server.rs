@@ -552,6 +552,9 @@ pub struct ReplicationServer {
     replay_keyframe_ext_max_bytes: u32,
     /// Keyframe sources, `(id, name, source)` in ascending id order (REPL-41).
     keyframe_sources: Vec<(u64, String, crate::KeyframeSource)>,
+    /// One code pin per keyframe source, so a plugin host refuses to unmap the library a
+    /// source's code lives in while this server holds it (SCRIPT-31).
+    keyframe_pins: Vec<euc_kernel::code_pin::CodePin>,
     /// Set when a recording starts: no source is added after.
     keyframe_hooks_closed: bool,
     table: Table<Record>,
@@ -731,6 +734,7 @@ impl ReplicationServer {
             replay_headroom_s: config.replay_headroom_s,
             replay_keyframe_ext_max_bytes: config.replay_keyframe_ext_max_bytes,
             keyframe_sources: Vec::new(),
+            keyframe_pins: Vec::new(),
             keyframe_hooks_closed: false,
             table: Table::default(),
             by_entity: ByEntity::default(),

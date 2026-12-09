@@ -1,4 +1,13 @@
 {
+  "permissions": {
+    "allow": [
+      "Bash(gh pr merge:*)",
+      "Bash(gh api -X PUT repos/olliechap/*/pulls/*/merge*)",
+      "Bash(gh api --method PUT repos/olliechap/*/pulls/*/merge*)",
+      "Bash(gh api -X PUT repos/olliechap/*/pulls/*/ccr/auto_merge*)",
+      "mcp__github__merge_pull_request"
+    ]
+  },
   "hooks": {
     "SessionStart": [
       {

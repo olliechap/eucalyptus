@@ -997,7 +997,7 @@ more so farther away (0.14, 0.20, 0.25 before; the bound counts the frame).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | REND-48 | review |
+| P4w | M | REND-48 | done |
 
 **Goal.** Filed by the RHI-35 audit (`plans/p4w-rhi35-audit.md`; ruling
 `reviews/p4w-rhi35-plan-ruling.md` Q1 and Q2). Each pass keeps its own bindings within the 5
@@ -1042,7 +1042,7 @@ buffers and 5 of its own:
 - Evidence (`ci-logs/p4w/geom28-*.log`): euc_geometry's tests pass natively and under
   `EUC_RHI_WEB_PROFILE=1` without a lifted count; `xtask web-storage` finds no pipeline over 8.
 
-**Held.** Marked on `reviews/done-sweep/batch36-ruling-a.md` § GEOM-28 only once a strict `cargo run -p xtask -- web-storage --full` exits 0 on main. That waits on VER-46, which regenerates `ci/web-storage-targets.ron` to cover `euc_rhi.timed_pass`; the `.ron` edit waits on Ollie.
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch36-ruling-a.md` § GEOM-28; record `reviews/done-sweep/GEOM-28.md`. Its condition is met: with VER-46's regenerated `ci/web-storage-targets.ron` (approved by Ollie, cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd), a strict `cargo run -p xtask -- web-storage --full` exits 0 at `204f1654` (the PR head's `engine/` tree is the same) (`ci-logs/sweep2/web-storage-full-ver46.log`). Filed GEOM-29 (S1).
 
 ### GEOM-29 Cull stats buffers are replaced create first
 
