@@ -69,7 +69,8 @@ pub use follow::{
     RESYNC_CALLBACK, RESYNC_ORDER,
 };
 pub use keyframe::{
-    add_voxel_keyframe_sink, add_voxel_keyframe_source, ReplayRegionSeed, VOXEL_KEYFRAME_SOURCE,
+    add_voxel_keyframe_sink, add_voxel_keyframe_source, read_voxel_keyframe_record,
+    ReplayRegionSeed, MAX_SEED_HELD_BYTES, VOXEL_KEYFRAME_SOURCE,
 };
 pub use server::{
     add_voxel_server, apply_requests, flush_voxel_server, server_arrivals, VoxelNetServer,

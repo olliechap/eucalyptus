@@ -272,7 +272,10 @@ impl ReplayHeader {
                 at += len;
                 let name = std::str::from_utf8(name)
                     .map_err(|_| format("a keyframe source name that is not UTF-8"))?;
-                if name.is_empty() || super::keyframe::keyframe_hook_id(name) != id {
+                if super::keyframe::check_name(name).is_err() {
+                    return Err(format("a keyframe source name that is not `module::Name`"));
+                }
+                if super::keyframe::keyframe_hook_id(name) != id {
                     return Err(format("a keyframe source whose id is not its name's"));
                 }
                 if keyframe_sources
@@ -1330,6 +1333,41 @@ mod tests {
         let mut swapped = hooked.clone();
         swapped.keyframe_sources.reverse();
         assert!(swapped.encode(&mut Vec::new()).is_err(), "out of order");
+    }
+
+    /// VOX-16: a file's source names follow the hook name rule (`module::Name`, no control
+    /// character), as registration does, so a name that reaches a log or an error prints as
+    /// itself; one that does not is refused at the header, even with its own id.
+    #[test]
+    fn a_source_name_that_is_not_module_name_is_refused() {
+        let mut v1 = Vec::new();
+        header_at_60().encode(&mut v1).unwrap();
+        let with_source = |name: &str| {
+            let mut b = v1.clone();
+            b[4] = 2;
+            b.extend_from_slice(&1u16.to_le_bytes());
+            let id = super::super::keyframe::keyframe_hook_id(name);
+            b.extend_from_slice(&id.to_le_bytes());
+            b.push(name.len() as u8);
+            b.extend_from_slice(name.as_bytes());
+            b
+        };
+        assert!(ReplayHeader::decode(&with_source("test::Alpha")).is_ok());
+        for name in [
+            "",
+            "Alpha",
+            "test::",
+            "::Alpha",
+            "test::Al\u{1b}[2Jpha",
+            "test::Al\npha",
+        ] {
+            match ReplayHeader::decode(&with_source(name)) {
+                Err(ReplicationError::ReplayFormat(why)) => {
+                    assert!(why.contains("not `module::Name`"), "{name:?}: {why}")
+                }
+                other => panic!("{name:?}: {other:?}"),
+            }
+        }
     }
 
     /// One tick of about 4 KB of stream: 60 of them are about 241 KB a second.

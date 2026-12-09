@@ -1239,7 +1239,30 @@ fn play(bytes: &[u8]) -> Result<u64, ReplicationError> {
 
 /// A short recording: three chunks of 20 ticks.
 fn short() -> Vec<u8> {
+    short_with(|_| {})
+}
+
+/// Two keyframe records: the keyframe's tick and a fixed word.
+fn tick_source(_: &World, tick: u64, out: &mut euc_replication::KeyframeOut) {
+    out.push(&tick.to_le_bytes());
+    out.push(b"seed");
+}
+
+/// [`short`] with a keyframe source, so the file is format version 2 (VOX-16's fuzz seed).
+fn short_hooked() -> Vec<u8> {
+    short_with(|scene| {
+        scene
+            .s
+            .server
+            .core
+            .add_keyframe_source("test::TickSeed", tick_source)
+            .unwrap();
+    })
+}
+
+fn short_with(setup: impl FnOnce(&mut Scene)) -> Vec<u8> {
     let mut scene = Scene::new(0, |_| None);
+    setup(&mut scene);
     let file = File::default();
     let mut d = desc();
     d.chunk_ticks = Some(20);
@@ -2318,8 +2341,10 @@ fn a_write_error_stops_the_recording_and_is_reported() {
 
 /// REPL-28: the replay reader's fuzz seeds (`engine/fuzz/seeds/replay_file/`): the short
 /// recording, which plays whole, and the batch 15 H3 case, an index entry and a chunk header
-/// that agree on a first tick near `u64::MAX`, which random bytes would not reach. The
-/// checked-in files must match what this test writes today; `EUC_FUZZ_BLESS=1` rewrites them.
+/// that agree on a first tick near `u64::MAX`, which random bytes would not reach; and (VOX-16)
+/// the short recording with a keyframe source, format version 2, which plays whole with its
+/// records skipped. The checked-in files must match what this test writes today;
+/// `EUC_FUZZ_BLESS=1` rewrites them.
 #[test]
 fn the_replay_fuzz_seeds_are_current() {
     let recording = short();
@@ -2330,10 +2355,21 @@ fn the_replay_fuzz_seeds_are_current() {
     let crafted = chunk_of(first, 3, &block(&raw));
     let near_max = file_of(&header, &[crafted], &[first], true);
     let _ = play(&near_max);
+    let hooked = short_hooked();
+    assert_eq!(
+        u16::from_le_bytes([hooked[4], hooked[5]]),
+        2,
+        "format version 2"
+    );
+    assert_eq!(play(&hooked).unwrap(), 60);
     let dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fuzz/seeds/replay_file");
     let bless = std::env::var_os("EUC_FUZZ_BLESS").is_some();
-    for (name, bytes) in [("short", &recording), ("index_near_u64_max", &near_max)] {
+    for (name, bytes) in [
+        ("short", &recording),
+        ("index_near_u64_max", &near_max),
+        ("short_hooked", &hooked),
+    ] {
         let path = dir.join(name);
         if bless {
             std::fs::create_dir_all(&dir).unwrap();
