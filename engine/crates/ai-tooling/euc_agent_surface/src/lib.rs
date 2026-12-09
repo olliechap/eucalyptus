@@ -257,11 +257,16 @@ pub enum Permission {
     /// Simulate network conditions on a session's transport (`netcode_inject_latency`, NETC-08).
     /// Dev and test builds only: the tools that need it exist only with a `tools` feature.
     NetSimulate,
+    /// Write diagnostics captures into the project's capture folder, and remove the oldest
+    /// past `diag.capture_keep` (`diag_capture_start`, `diag_capture_stop`; DIAG-14). It
+    /// changes the project, so `--read-only` refuses it, and what a capture writes counts
+    /// toward the token's capture quota.
+    DiagWrite,
 }
 
 impl Permission {
     /// In token bit order: a new permission goes last, so earlier tokens keep their bits.
-    pub const ALL: [Permission; 10] = [
+    pub const ALL: [Permission; 11] = [
         Permission::CatalogueRead,
         Permission::AssetRead,
         Permission::Capture,
@@ -272,6 +277,7 @@ impl Permission {
         Permission::AssetWrite,
         Permission::EditorDrive,
         Permission::NetSimulate,
+        Permission::DiagWrite,
     ];
 
     /// The scope name used in docs, logs and protocol metadata: `asset.read`.
@@ -287,6 +293,7 @@ impl Permission {
             Permission::AssetWrite => "asset.write",
             Permission::EditorDrive => "editor.drive",
             Permission::NetSimulate => "net.simulate",
+            Permission::DiagWrite => "diag.write",
         }
     }
 
@@ -309,7 +316,10 @@ impl Permission {
     pub fn changes_project(self) -> bool {
         matches!(
             self,
-            Permission::TaskWrite | Permission::AssetWrite | Permission::EditorDrive
+            Permission::TaskWrite
+                | Permission::AssetWrite
+                | Permission::EditorDrive
+                | Permission::DiagWrite
         )
     }
 }
@@ -466,6 +476,9 @@ impl ToolDesc {
 pub struct ToolOutput {
     pub value: Value,
     pub images: Vec<Image>,
+    /// Bytes the call wrote to disk that count toward the token's capture quota, beside its
+    /// images: a stopped diagnostics capture's files (DIAG-14).
+    pub written_bytes: u64,
 }
 
 impl ToolOutput {
@@ -473,7 +486,14 @@ impl ToolOutput {
         Self {
             value,
             images: Vec::new(),
+            written_bytes: 0,
         }
+    }
+
+    /// Charges `bytes` written to disk to the caller's capture quota (DIAG-14).
+    pub fn with_written_bytes(mut self, bytes: u64) -> Self {
+        self.written_bytes = bytes;
+        self
     }
 
     pub fn with_image(mut self, image: Image) -> Self {

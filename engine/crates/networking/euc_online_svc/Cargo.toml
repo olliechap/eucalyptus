@@ -38,6 +38,8 @@ prost = { workspace = true }
 # The Kubernetes API's JSON (ONLN-05; reviews/onln05-expansion-review.md, licence sign-off).
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["sync", "io-util"] }
+# Session keys, bearer tokens and TLS key PEM wiped once used (ONLN-20).
+zeroize = { workspace = true }
 tonic = { workspace = true }
 tonic-prost = { workspace = true }
 tonic-web = { workspace = true }

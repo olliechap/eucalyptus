@@ -302,6 +302,7 @@ Scopes are coarse and few, so humans can reason about them:
 | `editor.drive` | Editor automation in a bound editor instance |
 | `task.write` | Filing and updating tasks on the shared task board (added in v1; an agent cannot mark a task done) |
 | `net.simulate` | Networked sessions and conditioner control |
+| `diag.write` | Writing diagnostics captures into the project and pruning old ones (`diag_capture_start`, `diag_capture_stop`; DIAG-14); counted toward the capture quota, refused under `--read-only` |
 | `perf.measure` | Perf probes that need dedicated cores |
 | `admin` | Registry reload, audit export; humans and the orchestrator service only |
 

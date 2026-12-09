@@ -1867,6 +1867,7 @@ dependencies = [
  "prost",
  "serde_json",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -1891,6 +1892,7 @@ dependencies = [
  "tonic-web",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
@@ -2419,6 +2421,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+ "zeroize",
 ]
 
 [[package]]

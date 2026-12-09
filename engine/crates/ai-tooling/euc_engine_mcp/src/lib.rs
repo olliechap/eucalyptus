@@ -207,6 +207,21 @@ fn with_resources(registry: Registry, root: &Path) -> Result<Registry, RegistryE
     Ok(registry)
 }
 
+/// The project's `diag.capture_*` settings as saved under `root` (its `config/` values over the
+/// defaults), for the capture tools (DIAG-14). With no catalogue, or none of the keys saved,
+/// the defaults.
+pub(crate) fn capture_settings(
+    root: &Path,
+    catalogue: Option<&euc_reflect::settings::Catalogue>,
+) -> euc_diagnostics::CaptureSettings {
+    let Some(catalogue) = catalogue else {
+        return euc_diagnostics::CaptureSettings::default();
+    };
+    let dir = root.join(euc_reflect::settings::files::PROJECT_CONFIG_DIR);
+    let (saved, _) = euc_reflect::settings::files::load_values(&dir, catalogue);
+    euc_diagnostics::CaptureSettings::from_lookup(&|key| saved.get(key).cloned())
+}
+
 /// What a process session's child (`eucalyptus-session`) serves its host: every engine surface over
 /// `sessions`, unaudited, since the host audits each call it forwards.
 pub fn headless_registry(root: &Path, sessions: SharedSessions) -> Result<Registry, RegistryError> {
@@ -272,10 +287,13 @@ fn with_surfaces_at(
     registry.register(KernelSurface::new(sessions.clone()))?;
     registry.register(MemorySurface)?;
     // Captures of this process, in `<root>/.eucalyptus/captures` unless `EUC_DIAG_CAPTURE_DIR`
-    // names another folder (DIAG-11).
-    registry.register(CaptureSurface::new(euc_diagnostics::capture_root(
-        &root.join(".eucalyptus"),
-    )))?;
+    // names another folder (DIAG-11), bounded and kept by the project's `diag.capture_*`
+    // settings (DIAG-14).
+    let capture = capture_settings(root, sessions.settings_catalogue().as_deref());
+    registry.register(
+        CaptureSurface::new(euc_diagnostics::capture_root(&root.join(".eucalyptus")))
+            .with_settings(capture),
+    )?;
     registry.register(PhysicsSurface::new(sessions.clone()))?;
     registry.register(EnvSurface::new(sessions.clone()))?;
     registry.register(PopSurface::new(sessions.clone()))?;
@@ -367,4 +385,36 @@ pub fn serve_registry_with(
     registry.register(StudioSurface::collab(root, grants))?;
     registry.refresh();
     Ok(registry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use euc_reflect::settings::{SettingValue, Values};
+
+    /// DIAG-14: the capture tools are registered with the project's saved `diag.capture_*`
+    /// values, not the defaults: a project that keeps 2 captures keeps 2.
+    #[test]
+    fn the_capture_tools_take_the_project_s_capture_settings() {
+        let root = std::env::temp_dir().join(format!("euc-mcp-capture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let catalogue = euc_settings::engine_catalogue::engine_catalogue();
+        let defaults = capture_settings(&root, Some(&catalogue));
+        assert_eq!(defaults, euc_diagnostics::CaptureSettings::default());
+        assert_eq!(defaults.keep, 20);
+        let dir = root.join(euc_reflect::settings::files::PROJECT_CONFIG_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut values = Values::new();
+        values.set(euc_diagnostics::CAPTURE_KEEP_KEY, SettingValue::Int(2));
+        values.set(euc_diagnostics::CAPTURE_MAX_MB_KEY, SettingValue::Int(8));
+        std::fs::write(dir.join("diagnostics.ron"), values.to_ron("")).unwrap();
+        let saved = capture_settings(&root, Some(&catalogue));
+        assert_eq!(saved.keep, 2);
+        assert_eq!(saved.max_bytes, 8 << 20);
+        assert_eq!(
+            capture_settings(&root, None),
+            euc_diagnostics::CaptureSettings::default()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
