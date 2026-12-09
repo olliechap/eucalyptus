@@ -547,6 +547,9 @@ mod tests {
             );
             assert!(!out.value["label"].as_str().unwrap().contains(['.', '/']));
             written.push(out.value["id"].clone());
+            // Captures are ordered by their start in whole milliseconds, then by id; a later
+            // start keeps "the oldest" well defined on a fast machine.
+            std::thread::sleep(std::time::Duration::from_millis(3));
         }
         let listed = call(&mut surface, "diag_captures", json!({})).unwrap();
         let kept: Vec<_> = listed["captures"]
