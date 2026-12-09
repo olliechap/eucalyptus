@@ -1684,12 +1684,49 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-10 | todo |
+| P4 | S | PROC-10 | review |
 
-**Scope.** `procgen.*` tools (run, inspect a tile, `procgen.explain` for any output) with contract
-tests. Editor previews are graph-tools WPs.
+**Goal.** An agent can list node types, read and check a graph, run it over a region or one tile,
+read what came out, and ask where any generated element came from, without writing anything.
 
-**Spec.** Task slicing step 12.
+**Scope.** In `euc_procgen_bake` behind a `tools` feature, registered by the engine MCP server with
+the built-in and offline node types:
+- `procgen_nodes {category?}` (asset.read): node descriptions.
+- `procgen_graph_get {graph}` (asset.read): the graph as JSON and its content hash.
+- `procgen_graph_validate {graph | json, runtime?, resolution_m?, exposed?}` (world.read): structure
+  checks, then every compile error (`diagnose`).
+- `procgen_preview {graph, outputs, bounds | tile, seed?, resolution_m?, exposed?}` (world.read): an
+  offline, in-memory run on kernel jobs, at most `MAX_PREVIEW_SAMPLES` (2^20) samples; returns an
+  `eval_id`. Graphs with `source.*` nodes are refused (their rasters come from a bake file).
+- `procgen_result {eval_id, image?}` (world.read): region, seed, piece counts, per-output stats
+  (field min, max, mean; element count and the first 64 ids and positions; spline ids and tags), and
+  a grey PNG of a field output.
+- `procgen_explain {element_id}` (world.read): the run, output, node, type, parameters, upstream
+  pins, tile and seed of an element, searching the last `MAX_EVALS` (8) runs.
+
+Graph paths are relative to the project root, end in `.procgraph.ron`, and are canonicalised and
+checked to stay under it; a graph is read from the opened handle, bounded to its size limit. Out of
+scope: `procgen_bake`, `procgen_graph_set_param`, `procgen_override` (they write assets),
+`procgen_findings` and `procgen_orphans`; editor previews are graph-tools WPs.
+
+**Tests.** `euc_procgen_bake/tests/agent_surface.rs`: the six tools are declared; node lists filter
+by category; a graph reads back with its hash; a good graph validates from a file and from its JSON,
+a broken one lists errors; two runs with one seed give the same outputs and another seed different
+ones; a field gives a PNG, an element set does not; a tile run covers one square tile; explain traces
+a point to node 2 with its position, seed and parameters, and refuses an unknown or malformed id;
+only the last 8 runs are kept; oversized regions, missing regions and unknown pins are refused at
+their pointers; `..`, absolute paths, other extensions, symlinks out of the root and folders are
+refused. The surface contract runs every example.
+
+**Spec.** Task slicing step 12; the module spec's Agent surface.
+
+**Built (review).** `euc_procgen_bake::ProcgenSurface` (`src/agent_surface.rs`) with the six tools
+above, registered in `euc_engine_mcp` (`procgen_nodes()` registers both node sets); the catalogue is
+regenerated, `verify/doc_freshness.ron` loses the six names from its gaps and
+`verify/surface_contract.ron` records the examples, which name the reference graph by its path from
+the repository root and so refuse as not found in the contract's empty scratch root. Ten tests pass;
+clippy and the layer check are clean. The module spec's Agent surface gains an as-built note
+(underscored names, `{graph}` or `{json}` for validate, `tile` for preview, no session cache).
 
 ### PROC-13 City layout
 

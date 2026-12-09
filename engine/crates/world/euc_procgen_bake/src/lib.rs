@@ -35,6 +35,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+mod agent_surface;
 mod bake;
 mod error;
 mod generator;
@@ -47,6 +49,8 @@ mod sets;
 mod spec;
 mod terrain;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::{ProcgenSurface, MAX_EVALS, MAX_PREVIEW_SAMPLES};
 pub use bake::{BakeResult, BakedFile, Baker, BAKE_STEP, BAKE_STEP_VERSION, MANIFEST_FILE};
 pub use error::BakeError;
 pub use generator::{BakeGenerator, BAKE_EXTENSION, FIELD_TYPE, GENERATOR_NAME, NO_LICENCE};

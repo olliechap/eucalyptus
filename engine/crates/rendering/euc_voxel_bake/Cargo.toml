@@ -13,7 +13,7 @@ ships = false
 
 [features]
 # The `voxel_*` agent tools (VOX-10), which the engine MCP server registers.
-tools = ["dep:euc_agent_surface", "dep:serde_json"]
+tools = ["dep:euc_agent_surface", "dep:serde_json", "dep:libc"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
@@ -30,6 +30,10 @@ euc_voxel = { workspace = true }
 ron = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+
+# The tools open files with O_NOFOLLOW and O_NONBLOCK on unix (VOX-15).
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 euc_agent_surface = { workspace = true, features = ["host"] }
