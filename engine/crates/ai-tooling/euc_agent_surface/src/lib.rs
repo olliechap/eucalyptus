@@ -399,6 +399,10 @@ pub struct ToolDesc {
     /// Calls that show how the tool is used. Each one must pass the input schema; the contract
     /// tests check them ([`check_contract`]).
     pub examples: Vec<ToolExample>,
+    /// JSON Schema of the result's value, when the tool declares one (MCP-38): exported as the
+    /// catalogue entry's `output`, and checked by verification's surface gate against what each
+    /// example returns. Same keywords as [`ToolDesc::input`] ([`validate`]).
+    pub output: Option<Value>,
 }
 
 /// One example call of a tool: what it shows, and its arguments.
@@ -424,6 +428,7 @@ impl ToolDesc {
             permission,
             version: 1,
             examples: Vec::new(),
+            output: None,
         }
     }
 
@@ -451,6 +456,12 @@ impl ToolDesc {
 
     pub fn input(mut self, schema: Value) -> Self {
         self.input = schema;
+        self
+    }
+
+    /// Declares the JSON Schema of the result's value (MCP-38).
+    pub fn output(mut self, schema: Value) -> Self {
+        self.output = Some(schema);
         self
     }
 

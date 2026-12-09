@@ -49,6 +49,7 @@ impl AgentSurface for MemorySurface {
                 "Every tag with a budget, a reservation or allocated bytes: reserved, allocated, soft and hard bytes and whether it is over its hard budget, with the total and the pressure level. tags limits it to those names, such as Ecs or Tools.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"level": {"type": "string"}, "platform_limit": {"type": "integer"}, "tags": {"type": "array"}, "total_reserved": {"type": "integer"}}, "required": ["level", "platform_limit", "tags", "total_reserved"]}))
             .input(json!({
                 "type": "object",
                 "properties": { "tags": { "type": "array", "items": { "type": "string" } } },
@@ -60,6 +61,7 @@ impl AgentSurface for MemorySurface {
                 "The tags with the most allocated (current) or reserved bytes, largest first.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "array"}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -73,19 +75,22 @@ impl AgentSurface for MemorySurface {
                 "Memory pressure",
                 "The pressure level now: Ok, Soft, Hard or Critical. No history is kept yet.",
                 Permission::WorldRead,
-            ),
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"level": {"type": "string"}}, "required": ["level"]})),
             ToolDesc::new(
                 "mem_leak_status",
                 "Leak sampling status",
                 "The leak sample rate (0 is off), samples live and taken, samples dropped because the table was three quarters full, and the marks so far.",
                 Permission::WorldRead,
-            ),
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"dropped": {"type": "integer"}, "live_samples": {"type": "integer"}, "marks": {"type": "array", "items": {"type": "object", "properties": {"epoch": {"type": "integer"}, "name": {"type": "string"}}}}, "sample_rate": {"type": "integer"}, "taken": {"type": "integer"}}, "required": ["dropped", "live_samples", "marks", "sample_rate", "taken"]})),
             ToolDesc::new(
                 "mem_leak_sampling",
                 "Set leak sampling",
                 "Samples one in rate allocations, and every one of 64 KiB or more, with its call site from now on; 0 stops and clears the samples, so read a diff first. mem.leak_sample_rate for this process.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"ok": {"type": "boolean"}, "sample_rate": {"type": "integer"}}, "required": ["ok", "sample_rate"]}))
             .example("Sample one allocation in 64", serde_json::json!({"rate": 64}))
             .input(json!({
                 "type": "object",
@@ -99,6 +104,7 @@ impl AgentSurface for MemorySurface {
                 "Records a named marker: samples taken after it belong to it. Marking a name again moves it to now.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}))
             .example("Mark the heap", serde_json::json!({"name": "level-loaded"}))
             .input(json!({
                 "type": "object",
@@ -282,6 +288,7 @@ impl AgentSurface for CaptureSurface {
                 "Starts a diagnostics capture of this process labelled label (cut to a-z, 0-9, - and _) and returns its capture_id. One capture runs at a time; stop it with diag_capture_stop. Refused once the token's capture quota (mcp.quota_capture_mb) is spent.",
                 Permission::DiagWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"capture_id": {"type": "string"}}, "required": ["capture_id"]}))
             .example("Capture a level load", json!({"label": "level-load"}))
             .input(json!({
                 "type": "object",
@@ -307,7 +314,8 @@ impl AgentSurface for CaptureSurface {
                 "List captures",
                 "The captures kept in this process's capture folder, newest first, each with its label, times, frames and files; and the running capture's id, if one is running.",
                 Permission::WorldRead,
-            ),
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"captures": {"type": "array"}, "running": {}}, "required": ["captures", "running"]})),
         ]
     }
 

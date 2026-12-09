@@ -662,6 +662,7 @@ impl AgentSurface for ProcgenSurface {
                 "Every node type the server can run (built-in and offline), each with its name@version, category, input and output pins with their types, and parameters with defaults, ranges, units and help. `category` keeps one palette group (`noise`, `mask`, `erosion`, ...).",
                 Permission::AssetRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"count": {"type": "integer"}, "nodes": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "category": {"type": "string"}}}}}, "required": ["count", "nodes"]}))
             .example("Every node type", json!({}))
             .input(object(json!({ "category": { "type": "string" } }), &[])),
             ToolDesc::new(

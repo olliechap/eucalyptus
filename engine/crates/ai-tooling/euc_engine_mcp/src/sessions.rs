@@ -746,6 +746,7 @@ impl AgentSurface for SessionSurface {
                 "Opens a headless world, paused at tick 0, with the sandbox components and systems. Returns its id. Up to 8 sessions stay open at once. With mode `process` the world runs in its own child process, from a warm pool when one is ready: a game plugin library, a crash or a runaway world cannot take the server down, and the session has a memory and wall-time limit. Process session ids start with `p`; every session tool works on them the same way. `settings` sets the session's `Session` settings: each must be one the engine reads (`live`), and a `restart` one keeps its value while the session is open.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"components": {"type": "array", "items": {"type": "string"}}, "session": {"type": "string"}, "settings": {"type": "object"}, "systems": {"type": "array", "items": {"type": "string"}}, "tick": {"type": "integer"}, "tick_hz": {"type": "integer"}}, "required": ["components", "session", "settings", "systems", "tick", "tick_hz"]}))
             .version(2)
             .example("A sandbox world", serde_json::json!({}))
             .example(
@@ -803,6 +804,7 @@ impl AgentSurface for SessionSurface {
                 "Every call that changed the session, with the tick it ran at, and the session's tick and state hash now. Replaying the calls on a fresh session gives the same hash (`eucalyptus-mcp replay`).",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"calls": {"type": "array"}, "hash": {"type": "string"}, "session": {"type": "string"}, "tick": {"type": "integer"}}, "required": ["calls", "hash", "session", "tick"]}))
             .example("A session's calls", serde_json::json!({"session": "s1"}))
             .input(only_session.clone()),
             ToolDesc::new(
@@ -811,6 +813,7 @@ impl AgentSurface for SessionSurface {
                 "Runs the session's systems for a number of ticks (60 per simulated second). Returns the tick, the live entity count, and a state hash: equal hashes mean equal state.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"alive": {"type": "integer"}, "hash": {"type": "string"}, "session": {"type": "string"}, "tick": {"type": "integer"}}, "required": ["alive", "hash", "session", "tick"]}))
             .example("Step a session", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -827,6 +830,7 @@ impl AgentSurface for SessionSurface {
                 "Saves the session's state in memory and returns a snapshot id for session_restore.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"bytes": {"type": "integer"}, "session": {"type": "string"}, "snapshot": {"type": "string"}, "tick": {"type": "integer"}}, "required": ["bytes", "session", "snapshot", "tick"]}))
             .example("Snapshot a session", serde_json::json!({"session": "s1"}))
             .input(only_session.clone()),
             ToolDesc::new(
@@ -874,15 +878,16 @@ impl AgentSurface for SessionSurface {
                 "Changes one `Session` setting of an open session, for the rest of the session; nothing is saved. The setting must be one the engine reads (`live`), and a `restart` setting keeps the value it opened with. Returns the value the session now has.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"key": {"type": "string"}, "session": {"type": "string"}, "settings": {"type": "object"}, "value": {"type": ["boolean", "number", "string"]}}, "required": ["key", "session", "settings", "value"]}))
             .example(
-                "Add lag to a session",
-                serde_json::json!({"session": "s1", "key": "net.lag_ms", "value": 80}),
+                "Competitive rules for a session",
+                serde_json::json!({"session": "s1", "key": "gameplay.competitive", "value": true}),
             )
             .input(json!({
                 "type": "object",
                 "properties": {
                     "session": session_arg(),
-                    "key": { "type": "string", "minLength": 1, "description": "A `Session` setting's key, such as `net.lag_ms`." },
+                    "key": { "type": "string", "minLength": 1, "description": "A `Session` setting's key, such as `gameplay.competitive`." },
                     "value": { "type": ["boolean", "number", "string"], "description": "The new value, as the setting's kind takes it." }
                 },
                 "required": ["session", "key", "value"],
@@ -894,6 +899,7 @@ impl AgentSurface for SessionSurface {
                 "The `Session` settings an open session was given, by `session_open` or `session_set`. A setting not listed has the game's value.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"session": {"type": "string"}, "settings": {"type": "object"}}, "required": ["session", "settings"]}))
             .example("A session's settings", serde_json::json!({"session": "s1"}))
             .input(only_session.clone()),
             ToolDesc::new(
@@ -902,6 +908,7 @@ impl AgentSurface for SessionSurface {
                 "Closes a session and frees its world and snapshots.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"closed": {"type": "string"}, "open": {"type": "array"}}, "required": ["closed", "open"]}))
             .example("Close a session", serde_json::json!({"session": "s1"}))
             .input(only_session),
         ]
