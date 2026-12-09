@@ -84,6 +84,9 @@ pub struct MoverCounters {
     pub probe_overlap: u64,
     /// The probe's start pass skipped on face-plane lines.
     pub start_pass_screened: u64,
+    /// PHYS-35: candidate parts left out of an advance or the probe's start pass by their reach
+    /// bound, with no query and no face-plane lines.
+    pub reach_culled: u64,
     /// Parts whose face-plane lines were taken from earlier in the call at the same centre.
     pub reused_faces: u64,
     /// Advances that started overlapping another character (its gap under 0), and the deepest
@@ -114,6 +117,8 @@ thread_local! {
     /// part states (kept empty, their lifetimes renewed by [`recycle`]), and parts' lines and
     /// samples.
     static CANDS: Cell<Vec<(&'static QueryEntry, u32)>> = const { Cell::new(Vec::new()) };
+    /// An advance's detection order (PHYS-35): each candidate's reach bound and its index.
+    static ORDER: Cell<Vec<(f64, u32)>> = const { Cell::new(Vec::new()) };
     static PARTS: Cell<Vec<PartState<'static>>> = const { Cell::new(Vec::new()) };
     static LINES: RefCell<Vec<Vec<Line>>> = const { RefCell::new(Vec::new()) };
     static SAMPLES: RefCell<Vec<Vec<Sample>>> = const { RefCell::new(Vec::new()) };
@@ -637,6 +642,35 @@ fn is_composite(s: &dyn Shape) -> bool {
     s.as_trimesh().is_some() || s.as_heightfield().is_some() || s.as_compound().is_some()
 }
 
+/// Whether PHYS-35's reach cull is on: always, but under the `test-faults` switch that restores
+/// the mover before it for the pins and the cost rows.
+fn reach_cull() -> bool {
+    #[cfg(feature = "test-faults")]
+    {
+        !crate::faults::reach_cull_off()
+    }
+    #[cfg(not(feature = "test-faults"))]
+    {
+        true
+    }
+}
+
+/// The bounds of one part in the query's frame (`f32`, as parry computes them): a mesh's or a
+/// height field's triangle, a compound's part, or the collider's own box.
+fn part_box(e: &QueryEntry, part: u32) -> Option<Aabb> {
+    if let Some(mesh) = e.shape.as_trimesh() {
+        Some(mesh.triangle(part).compute_aabb(&e.pose))
+    } else if let Some(field) = e.shape.as_heightfield() {
+        field.triangle_at_id(part).map(|t| t.compute_aabb(&e.pose))
+    } else if let Some(c) = e.shape.as_compound() {
+        c.shapes()
+            .get(part as usize)
+            .map(|(pose, shape)| shape.compute_aabb(&(e.pose * *pose)))
+    } else {
+        Some(e.aabb)
+    }
+}
+
 /// What the advance knows about one part.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
@@ -669,6 +703,8 @@ impl Kind {
 pub(super) struct PartState<'a> {
     entry: &'a QueryEntry,
     part: u32,
+    /// The part's index among the advance's candidates, in collider-then-part order.
+    idx: u32,
     kind: Kind,
     lines: Vec<Line>,
     /// This advance's own samples, with their `t`.
@@ -731,6 +767,44 @@ enum Outcome {
 }
 
 impl<'a> Ctx<'a> {
+    /// PHYS-35's reach bound: a lower bound on the part's gap at every pose the move reaches from
+    /// t = 0 to `t`, the exact line's and the assigned `f32` pose's alike, with no query. It is
+    /// the distance between the part's box and the box of the capsule's core segment swept over
+    /// `[0, t]` (each of the four ends on the exact line in `f64`), less the radius and a pad:
+    /// 1e-6 m plus 16 `f32` ulps of the largest coordinate either box reaches, which holds the
+    /// rounding of the part's `f32` box (a few ulps of its corners) and the assigned pose's offset
+    /// from the exact line (one ulp an axis). −∞ when the part has no box.
+    fn reach_bound(&self, e: &QueryEntry, part: u32, start: Vector, dir: Vector, t: f32) -> f64 {
+        let Some(bx) = part_box(e, part) else {
+            return f64::NEG_INFINITY;
+        };
+        let seg = &self.capsule.segment;
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for x in [0.0, t] {
+            let c = on_line(start, dir, x);
+            for p in [seg.a, seg.b] {
+                for k in 0..3 {
+                    let v = c[k] + f64::from(p[k]);
+                    lo[k] = lo[k].min(v);
+                    hi[k] = hi[k].max(v);
+                }
+            }
+        }
+        let (mut d2, mut big) = (0.0f64, 0.0f64);
+        for k in 0..3 {
+            let (bl, bh) = (f64::from(bx.mins[k]), f64::from(bx.maxs[k]));
+            let g = (bl - hi[k]).max(lo[k] - bh).max(0.0);
+            d2 += g * g;
+            big = big
+                .max(bl.abs())
+                .max(bh.abs())
+                .max(lo[k].abs())
+                .max(hi[k].abs());
+        }
+        let pad = 1e-6 + 16.0 * f64::from(ulp(f32_down(big).max(1.0)));
+        d2.sqrt() - f64::from(self.capsule.radius) - pad
+    }
+
     /// The parts whose bounds meet `aabb`, in collider-then-part order.
     fn candidates(&self, aabb: &Aabb, out: &mut Vec<(&'a QueryEntry, u32)>) {
         out.clear();
@@ -884,6 +958,7 @@ impl<'a> Ctx<'a> {
         let mut ps = PartState {
             entry: e,
             part,
+            idx: 0,
             kind: Kind::Clear,
             lines: pooled(&LINES, 16),
             samples: pooled(&SAMPLES, 8),
@@ -1369,17 +1444,52 @@ impl<'a> Ctx<'a> {
             .compute_aabb(&Pose::from_translation(pose_at(start, dir, len)));
         let mut cands = take_cands();
         self.candidates(&a.merged(&b).loosened(self.skin), &mut cands);
+        // PHYS-35: the parts are detected nearest first by their reach bound over the whole
+        // move, and once a stop is found at t, a part whose reach bound over [0, t] is above the
+        // skin is left out, as a part outside the candidates' box is: it is at least the skin away
+        // at every pose up to the stop, so it can be neither the stop nor under the level at the
+        // final check's pose (t only falls there). The stop is the least t and, among equal t,
+        // the first in collider-then-part order, as before; the parts go to the final check in
+        // that order.
+        let cull = reach_cull();
+        let mut order = ORDER.with(Cell::take);
+        order.clear();
+        for (i, &(e, part)) in cands.iter().enumerate() {
+            let lo = if cull {
+                self.reach_bound(e, part, start, dir, len)
+            } else {
+                f64::NEG_INFINITY
+            };
+            order.push((lo, i as u32));
+        }
+        if cull {
+            order.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        }
         let mut parts = take_parts();
         let mut best: Option<Stop<'a>> = None;
-        for &(e, part) in &cands {
+        let mut best_idx = 0u32;
+        for &(lo, i) in &order {
+            let (e, part) = cands[i as usize];
+            let guarded = guard == Some((e.collider, part));
+            if cull && !guarded {
+                let lo = match best {
+                    Some(b) if b.t < len => self.reach_bound(e, part, start, dir, b.t),
+                    _ => lo,
+                };
+                if lo > f64::from(self.skin) {
+                    count(|c| c.reach_culled += 1);
+                    continue;
+                }
+            }
             let mut ps = self.part_state(e, part, start, dir);
-            if guard == Some((e.collider, part)) {
+            ps.idx = i;
+            if guarded {
                 ps.kind = Kind::Guarded;
                 parts.push(ps);
                 continue;
             }
             if let Some(at) = self.detect(&mut ps, start, dir, len)
-                && best.is_none_or(|b| at.t < b.t)
+                && best.is_none_or(|b| at.t < b.t || (at.t == b.t && i < best_idx))
             {
                 best = Some(Stop {
                     t: at.t,
@@ -1387,9 +1497,14 @@ impl<'a> Ctx<'a> {
                     entry: e,
                     part,
                 });
+                best_idx = i;
             }
             parts.push(ps);
         }
+        if cull {
+            parts.sort_unstable_by_key(|p| p.idx);
+        }
+        ORDER.with(|o| o.set(order));
         let t = best.map_or(len, |b| b.t);
         let adv = self.final_check(start, dir, len, t, best, &mut parts);
         give_parts(parts);
@@ -1695,7 +1810,14 @@ impl<'a> Ctx<'a> {
         let bar = f64::from(skin - RAISE_EPS);
         let mut least: Option<Sample> = None;
         let mut screened = true;
+        let cull = reach_cull();
         for &(e, part) in &cands {
+            // PHYS-35: a part whose reach bound at the centre is at or above the bar is skipped,
+            // as one its lines bound there is.
+            if cull && self.reach_bound(e, part, center, -UP, 0.0) >= bar {
+                count(|c| c.reach_culled += 1);
+                continue;
+            }
             let ps = self.part_state(e, part, center, -UP);
             let wrong = mutant() == 35;
             let lower = if wrong {

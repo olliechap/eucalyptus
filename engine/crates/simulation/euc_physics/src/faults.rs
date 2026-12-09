@@ -18,7 +18,8 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 /// and with one test thread a later test would otherwise run with it on.
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
-/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`, `phys30`, `phys26`, `phys31`) names
+/// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`, `phys30`, `phys26`, `phys31`,
+/// `phys27`, `phys35`) names
 /// `change`: every thread then starts with that change switched off, so a whole test run shows
 /// the values main had before it (the pin proof's matrix). The switches below still set it per
 /// thread.
@@ -39,6 +40,11 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 ///
 /// PHYS-26's `phys26` takes a capsule inside a parallel cylinder back to the core's segment
 /// query. `phys24` turns it off too, since the closed form is on the core path.
+///
+/// PHYS-27's `phys27` sweeps a projectile's ball with parry's shape cast again.
+///
+/// PHYS-35's `phys35` gives the mover's advance and start pass every candidate part again, in
+/// collider-then-part order, with none left out by its reach bound.
 fn before(change: &str) -> bool {
     std::env::var("EUC_PHYSICS_BEFORE").is_ok_and(|v| v.split(',').any(|c| c.trim() == change))
 }
@@ -68,6 +74,8 @@ thread_local! {
     static PARALLEL_CYLINDER_OFF: Cell<bool> = Cell::new(before("phys24") || before("phys26"));
     static CLIP_OVERFLOW: Cell<u64> = const { Cell::new(0) };
     static MOVER_OFF: Cell<bool> = Cell::new(before("phys25"));
+    static REACH_CULL_OFF: Cell<bool> = Cell::new(before("phys35"));
+    static EXACT_BALL_OFF: Cell<bool> = Cell::new(before("phys27"));
     static HULLSHIFT_OFF: Cell<bool> =
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
 }
@@ -137,6 +145,29 @@ pub fn set_mover_off(off: bool) -> bool {
 
 pub(crate) fn mover_off() -> bool {
     MOVER_OFF.with(Cell::get)
+}
+
+/// Restores the mover before PHYS-35 on this thread (`true`), or turns it back off: every
+/// candidate part of an advance and of the probe's start pass is detected, in collider-then-part
+/// order, with none left out by its reach bound. Only for the pins and the cost rows that show
+/// what PHYS-35 moved.
+pub fn set_reach_cull_off(off: bool) -> bool {
+    REACH_CULL_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn reach_cull_off() -> bool {
+    REACH_CULL_OFF.with(Cell::get)
+}
+
+/// Restores projectile sweeps before PHYS-27 on this thread (`true`), or turns it back off: a
+/// projectile's ball is swept with parry's shape cast, which stops short of a large surface.
+/// Only for the pins and the rows that show what PHYS-27 moved.
+pub fn set_exact_ball_off(off: bool) -> bool {
+    EXACT_BALL_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn exact_ball_off() -> bool {
+    EXACT_BALL_OFF.with(Cell::get)
 }
 
 /// How many times this thread's credit rule zeroed a credit across that still pointed out of a

@@ -21,6 +21,7 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+mod ball_cast;
 mod capsule_pair;
 mod character;
 mod convert;

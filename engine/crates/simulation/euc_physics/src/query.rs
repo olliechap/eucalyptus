@@ -1197,6 +1197,9 @@ pub(crate) struct SweepOptions {
     pub stop_at_penetration: bool,
     /// Only static colliders (NETC-46's extrapolation sweep).
     pub statics_only: bool,
+    /// A ball swept exactly in `f64` (PHYS-27, `ball_cast`) where the target's shape allows:
+    /// projectile sweeps only.
+    pub exact_ball: bool,
 }
 
 impl Default for SweepOptions {
@@ -1205,6 +1208,7 @@ impl Default for SweepOptions {
             skin: 0.0,
             stop_at_penetration: true,
             statics_only: false,
+            exact_ball: false,
         }
     }
 }
@@ -1556,7 +1560,10 @@ impl SceneQuery {
             v3(dir),
             dist,
             filter,
-            SweepOptions::default(),
+            SweepOptions {
+                exact_ball: true,
+                ..SweepOptions::default()
+            },
         )
     }
 
@@ -1711,12 +1718,45 @@ impl SceneQuery {
             }
         }
         let mut best: Option<(f32, ColliderHandle, SweepHit)> = None;
+        // PHYS-27: a projectile's ball is swept exactly where the target's shape allows.
+        let exact = options
+            .exact_ball
+            .then(|| shape.as_ball())
+            .flatten()
+            .filter(|_| crate::ball_cast::exact_balls());
+        let pair = |e: &QueryEntry| {
+            if let Some(ball) = exact {
+                use crate::ball_cast::{cast, Cast};
+                let f = |v: [f64; 3]| Vector::new(v[0] as f32, v[1] as f32, v[2] as f32);
+                match cast(
+                    start.translation,
+                    dir,
+                    dist,
+                    ball.radius + options.skin,
+                    &e.pose,
+                    &*e.shape,
+                ) {
+                    Cast::Hit(t) => {
+                        return Some(PairHit {
+                            toi: (t.t as f32).min(dist),
+                            normal: f(t.n),
+                            point: f(t.p),
+                            subshape: t.sub,
+                            penetrating: t.pen,
+                        });
+                    }
+                    Cast::Miss => return None,
+                    Cast::Unsupported => {}
+                }
+            }
+            cast_pair(start, dir, shape, e, &opts, filter)
+        };
         let consider =
             |entry: f32, e: &QueryEntry, best: &mut Option<(f32, ColliderHandle, SweepHit)>| {
                 if best.as_ref().is_some_and(|(toi, _, _)| entry > *toi) {
                     return;
                 }
-                let Some(hit) = cast_pair(start, dir, shape, e, &opts, filter) else {
+                let Some(hit) = pair(e) else {
                     return;
                 };
                 let better = match &*best {

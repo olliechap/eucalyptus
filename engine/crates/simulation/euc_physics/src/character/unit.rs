@@ -102,9 +102,24 @@ fn the_prefix_of_random_envelopes_is_proven_and_exact() {
 /// R75(1): within one call, a later advance reuses every earlier sample of the same part as a
 /// line along its own direction. Every reused line is at or under the part's exact gap (the
 /// grader's f64 reference) along that advance, on a cuboid, a hull and a trimesh wall at 0 and
-/// 1,088 m.
+/// 1,088 m. With PHYS-35's reach cull and without it: the cull leaves a wall out of reach
+/// unsampled in the first advance, so fewer samples are reused with it on.
 #[test]
 fn reused_samples_are_lower_bounds_along_a_later_advance() {
+    #[cfg(feature = "test-faults")]
+    for off in [false, true] {
+        let was = crate::faults::set_reach_cull_off(off);
+        let reused = reused_samples_checked();
+        crate::faults::set_reach_cull_off(was);
+        let least = if off { 100 } else { 50 };
+        assert!(reused > least, "cull off {off}: reused {reused}");
+    }
+    #[cfg(not(feature = "test-faults"))]
+    assert!(reused_samples_checked() > 50);
+}
+
+/// The samples reused, each line checked against the grader's reference.
+fn reused_samples_checked() -> u64 {
     let settings = MoveSettings::default();
     let shape = CharacterShape::default();
     let (hh, r) = (f64::from(shape.half_height), f64::from(shape.radius));
@@ -146,10 +161,8 @@ fn reused_samples_are_lower_bounds_along_a_later_advance() {
             }
         }
     }
-    assert!(
-        reused > 100 && checked >= reused,
-        "reused {reused}, checked {checked}"
-    );
+    assert!(checked >= reused, "reused {reused}, checked {checked}");
+    reused
 }
 
 /// H12: the end pose's query at the `f32` P differs from the line's `f64` point E. A stop on a
