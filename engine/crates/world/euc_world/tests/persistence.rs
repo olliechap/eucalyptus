@@ -1876,3 +1876,50 @@ fn a_delta_written_before_refl14_reads_the_same() {
     let again = sample_delta().encode().unwrap();
     assert_eq!(CellDelta::decode(&again).unwrap(), sample_delta());
 }
+
+/// The type version a delta's bytes were written at: the two bytes after its type path.
+fn delta_version_at(bytes: &[u8]) -> (usize, u16) {
+    let path = CELL_DELTA_TYPE_PATH.as_bytes();
+    let at = bytes
+        .windows(path.len())
+        .position(|window| window == path)
+        .unwrap()
+        + path.len();
+    (at, u16::from_le_bytes([bytes[at], bytes[at + 1]]))
+}
+
+/// WPART-36 (reviews/p4-batch957-965-architect.md, C2): `sample_delta` as main wrote it at
+/// `CellDelta` version 1, before WPART-36 (main 64c7ba2b, today's header format), not
+/// regenerated. It decodes through the migration to the same delta with no removed
+/// components, and writes again at version 2.
+#[test]
+fn a_version_1_delta_reads_through_the_migration() {
+    let v1 = unhex(include_str!("goldens/cell_delta_v1.hex"));
+    let (at, version) = delta_version_at(&v1);
+    assert_eq!(version, 1, "written before WPART-36");
+    let delta = CellDelta::decode(&v1).unwrap();
+    assert_eq!(delta, sample_delta());
+    assert!(delta.removed_components.is_empty());
+    let again = delta.encode().unwrap();
+    assert_eq!(delta_version_at(&again), (at, CELL_DELTA_VERSION));
+    assert_ne!(again, v1);
+    assert_eq!(CellDelta::decode(&again).unwrap(), delta);
+}
+
+/// WPART-36 (C2): bytes that say version 1 but already hold `removed_components` are refused
+/// by the migration step, not read as a version 2 delta.
+#[test]
+fn a_version_1_delta_that_already_removes_components_is_refused() {
+    let mut delta = sample_delta();
+    delta.removed_components.insert(
+        EntityGuid(0x0b),
+        BTreeSet::from([label_path().to_string()]),
+    );
+    let mut bytes = delta.encode().unwrap();
+    let (at, version) = delta_version_at(&bytes);
+    assert_eq!(version, CELL_DELTA_VERSION);
+    bytes[at..at + 2].copy_from_slice(&1u16.to_le_bytes());
+    let err = CellDelta::decode(&bytes).unwrap_err();
+    assert!(matches!(err, WorldError::BadDelta(_)), "{err}");
+    assert!(err.to_string().contains("removed_components"), "{err}");
+}

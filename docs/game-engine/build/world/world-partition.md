@@ -4054,10 +4054,40 @@ does; `tests/persistence.rs` `removed_components_read_back_and_bad_ones_are_refu
 `a_component_a_layer_added_and_took_away_is_not_a_removal`; the delta fuzz seed holds a
 removal.
 
+Review (`reviews/p4-batch957-965-architect.md` §3, the Decision Maker as architect,
+delegated, 2026-12-09): the migration is sound, and forward refusal is the engine's policy for
+versioned saves. C2, its test, is met: `tests/goldens/cell_delta_v1.hex` holds `sample_delta`
+as main wrote it at version 1 (main 64c7ba2b), and
+`a_version_1_delta_reads_through_the_migration` decodes it to the same delta with no removed
+components and re-encodes it at version 2;
+`a_version_1_delta_that_already_removes_components_is_refused` patches a version 2 delta's
+header to 1 and the step refuses it; euc_gameplay's
+`a_version_1_save_loads_and_the_next_save_writes_version_2` loads the REFL-14 golden save,
+whose deltas are version 1, through `load_partition_cells` and saves version 2 with the same
+deltas. A delta from a newer build is still `SaveError::Corrupt` to a game: WPART-37.
+
 Still open:
 - Person check: the delta layout change (version 2, `removed_components`, the 1-to-2 step).
   A save a build with this change writes holds version 2 deltas, which an older build refuses
-  as from a newer build.
+  as from a newer build. Approved in the review above.
+
+### WPART-37 A save from a newer build is not a corrupt save
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | WPART-36 | todo |
+
+**Goal.** Filed by `reviews/p4-batch957-965-architect.md` (F4, WPART-36's review). A cell
+delta from a newer build (a version past `CELL_DELTA_VERSION`) surfaces as
+`SaveError::Corrupt`, which a game shows as a corrupt save and may offer to delete. Add a
+distinct error, for example `SaveError::TooNew { found, supported }`, carried from the delta
+decode through `load_partition_cells`, so a game can say the save was made by a newer version.
+It matters most after a live rollback, now that the format has started to move.
+
+**Tests.** A save holding a delta at `CELL_DELTA_VERSION + 1` loads as `TooNew` naming both
+versions, and a damaged save is still `Corrupt`.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (persistence).
 
 ## Module rules for implementers
 
