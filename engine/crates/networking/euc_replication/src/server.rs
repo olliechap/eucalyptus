@@ -1065,6 +1065,11 @@ impl ReplicationServer {
     /// Adds a policy after the ones already added; every client's candidates go through each in
     /// order. Whenever it is added, it judges every candidate at its first send, so an entity it
     /// drops leaves at that send; after that, new candidates at once and the rest on its cadence.
+    ///
+    /// The policy's code is pinned ([`euc_kernel::code_pin`]) while this server holds it, so a
+    /// plugin host refuses to unload the plugin it came from until the server is dropped
+    /// (SCRIPT-32). The pin is on `Erased<P>`, whose code is compiled with `P` in the caller's
+    /// crate, as is a policy queued through [`crate::ReplicationCommandsExt::add_relevancy_policy`].
     pub fn add_policy(&mut self, policy: impl RelevancyPolicy) {
         self.relevancy.add_policy(Box::new(Erased(policy)));
     }

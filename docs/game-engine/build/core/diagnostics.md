@@ -730,6 +730,40 @@ non-empty `y`) has `x:y` redacted. Keep `http://h:8080/a@b`, `https://x.test/@me
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture log, redaction); the
 engine-mcp audit (MCP-25).
 
+### DIAG-17 A plugin library starts no second profiler and can be unmapped
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | SCRIPT-32a | todo |
+
+**Scope.** Filed by the review of SCRIPT-32a (`reviews/p4m-pr968-review.md` (c)).
+`euc_diagnostics` links Tracy's C++ client on every native target. Its static TLS keeps a
+plugin library mapped after `dlclose`, so on Linux a real game plugin is never unmapped. Each
+reload leaks an image and static TLS, and a second Tracy client runs in the process with a
+thread in the plugin's code.
+1. **Measure,** with a fixture build that links `euc_diagnostics`, per platform: whether an
+   unload unmaps (`DynLib::is_loaded`); how many reloads succeed before static TLS runs out;
+   whether a swap that reopens the same path runs the new build's code.
+2. **Fix: one profiler per process, the host's.** A plugin's copy of `euc_diagnostics` starts
+   no Tracy client and no profiler thread. Its span and frame calls reach the host's profiler
+   through a link made at plugin load, as `code_pin::link` does. That crate's linked statics
+   then come into scope under the SCRIPT-32 ruling's R3 and get rows in
+   `ci/code-pins/allow.ron`. Fallback if the link is too large: a `tracy` feature, off in
+   plugin builds and on in host and shipping builds. Leaving plugins mapped forever is not an
+   option.
+3. **The host notices.** After an unload, if `DynLib::is_loaded` says the image is still
+   mapped, the unload result says so by name, never silently. The hot-reload driver loads each
+   build from a path of its own, so a still-mapped image is never handed back for a new build.
+4. **The spec's R3 assumption gains threads.** A plugin's copy of an engine crate may keep
+   statics the host never reads, but no thread it started may run after the unmap: the unload
+   joins it or refuses.
+
+**Test.** A fixture that links `euc_diagnostics` unloads and is no longer mapped (Linux). 50
+reloads succeed. After a swap, the new build's code runs. `plugin_reload` keeps passing.
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (profiler);
+[scripting.md](../../modules/gameplay/scripting.md) (native plugins).
+
 ## Module rules for implementers
 
 1. Diagnostics never allocates in a crash path.

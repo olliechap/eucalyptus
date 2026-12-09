@@ -448,3 +448,102 @@ fn each_keyframe_hook_pins_its_code_until_its_holder_drops() {
     drop(client);
     assert!(pins_in(at(sink)).is_empty());
 }
+
+/// A sink of a type no other test uses, so its pin's address is its own.
+struct PinnedSink;
+
+impl euc_replication::ReplicationSink for PinnedSink {
+    fn accepts(&self, _: &euc_replication::RegisteredComponent, _: bool) -> bool {
+        false
+    }
+
+    fn receive(
+        &mut self,
+        _: &mut World,
+        _: euc_ecs::Entity,
+        _: u64,
+        _: euc_replication::SinkValue<'_>,
+    ) {
+    }
+
+    fn remove(
+        &mut self,
+        _: &mut World,
+        _: euc_ecs::Entity,
+        _: u64,
+        _: euc_replication::ComponentNetId,
+        _: euc_replication::SinkRemoval,
+    ) {
+    }
+}
+
+/// A relevancy policy of a type no other test uses, as [`PinnedSink`].
+struct PinnedPolicy(&'static str);
+
+impl euc_replication::RelevancyPolicy for PinnedPolicy {
+    type ClientState = ();
+
+    fn name(&self) -> &'static str {
+        self.0
+    }
+
+    fn filter(
+        &self,
+        _: &euc_replication::ClientView<'_>,
+        _: &World,
+        _: &mut [euc_replication::RelevancyCandidate],
+        _: &mut euc_replication::RelevancyVerdicts,
+        _: &mut (),
+    ) {
+    }
+}
+
+/// SCRIPT-32: a replication sink and a relevancy policy pin their type's code while the client
+/// or server holds them, whether added directly or queued through the world, and the pin goes
+/// with the holder.
+#[test]
+fn sinks_and_relevancy_policies_pin_their_code_until_their_holder_drops() {
+    use euc_kernel::code_pin::{pins_in, CodePin};
+    use euc_replication::ReplicationCommandsExt;
+    let at = |pin: CodePin| pin.addr()..pin.addr() + 1;
+    let sink = at(CodePin::of_type::<PinnedSink>("probe"));
+
+    let (mut client, _world, _registry) = player();
+    client.add_sink(Box::new(PinnedSink)).unwrap();
+    client.add_sink(Box::new(PinnedSink)).unwrap();
+    assert_eq!(
+        pins_in(sink.clone()),
+        ["replication client sink 0", "replication client sink 1"]
+    );
+    drop(client);
+    assert!(pins_in(sink).is_empty());
+
+    // A policy's pin is on the replication crate's wrapper of its type, which the test cannot
+    // name, so it is found by its name.
+    let policies = || {
+        euc_kernel::code_pin::any()
+            .into_iter()
+            .filter(|name| name.starts_with("`pinned "))
+            .collect::<Vec<_>>()
+    };
+    let mut s = Session::with_builder(0, |_| None, &rpc_builder());
+    s.server.core.add_policy(PinnedPolicy("pinned direct"));
+    assert_eq!(policies(), ["`pinned direct` relevancy policy"]);
+    // Queued through the world, a policy is the world's until the server takes it at its next
+    // send, and is pinned from then on.
+    s.server
+        .world
+        .add_relevancy_policy(PinnedPolicy("pinned queued"));
+    assert_eq!(policies(), ["`pinned direct` relevancy policy"]);
+    s.step();
+    assert!(s.server.core.policies().any(|name| name == "pinned queued"));
+    assert_eq!(
+        policies(),
+        [
+            "`pinned direct` relevancy policy",
+            "`pinned queued` relevancy policy"
+        ]
+    );
+    drop(s);
+    assert!(policies().is_empty());
+}
