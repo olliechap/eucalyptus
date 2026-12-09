@@ -196,6 +196,11 @@ fn cell_deltas() -> Vec<Vec<u8>> {
         BTreeMap::from([("game::Prop".to_string(), prop(5))]),
     );
     rich.added.insert(EntityGuid(0x31), BTreeMap::new());
+    // WPART-36: a component the game took away.
+    rich.removed_components.insert(
+        EntityGuid(0x21),
+        std::collections::BTreeSet::from(["game::Pos".to_string()]),
+    );
     vec![
         CellDelta::default().encode().unwrap(),
         rich.encode().unwrap(),
