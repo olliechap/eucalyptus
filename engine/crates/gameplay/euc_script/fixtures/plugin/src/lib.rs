@@ -4,11 +4,21 @@
 //! component and its system, and `crash` scores 1 a tick and panics in its system when a
 //! score reaches 5, as a game with a bug does mid-run (engine MCP's process session tests).
 //!
+//! `pin` plays as `1` and also pins one of its functions ([`euc_kernel::code_pin`]) as a hook
+//! held outside the world would (SCRIPT-31); its system drops the pin when only one entity is
+//! left, which is how the host lets the holder go. `pin-panic` pins a hook whose holder never
+//! lets it go (the pin is forgotten) and then panics in `register`, so the pin outlives its
+//! refused load. `pin-early` pins a hook when the entry point makes the plugin, before any
+//! `register`, and keeps it for as long as the plugin lives.
+//!
 //! Every build also keeps a reflected `Lap` (SCRIPT-16), whose layout changes in `2`: `count` is
 //! renamed `laps`, `best` is added with a default and `label` is removed on purpose, so a swap
 //! from `1` to `2` migrates it.
 
+use std::sync::{Arc, Mutex};
+
 use euc_ecs::{Component, World};
+use euc_kernel::code_pin::CodePin;
 use euc_script::{export_plugin, GamePlugin};
 use serde::{Deserialize, Serialize};
 
@@ -54,9 +64,29 @@ pub mod lap_v2 {
     impl euc_ecs::Component for Lap {}
 }
 
-pub struct Fixture;
+/// The pinned hook. Never called: only its address matters.
+pub fn doors_hook(tick: u64) -> u64 {
+    tick.wrapping_mul(0x5c31)
+}
+
+/// A pin on [`doors_hook`], as a holder outside the world keeps one.
+fn doors_pin() -> CodePin {
+    let hook: fn(u64) -> u64 = doors_hook;
+    CodePin::new("`fixture::Doors` keyframe hook", hook as usize)
+}
+
+pub struct Fixture {
+    /// The `pin-early` build's pin, made in the entry point.
+    _early: Option<CodePin>,
+}
 
 impl Fixture {
+    fn new() -> Self {
+        Self {
+            _early: (VERSION == "pin-early").then(doors_pin),
+        }
+    }
+
     fn step() -> i64 {
         if VERSION == "2" {
             10
@@ -77,6 +107,20 @@ impl GamePlugin for Fixture {
 
     fn register(&self, world: &mut World) {
         assert!(VERSION != "panic", "the fixture refuses to register");
+        // The pin stands for a hook held outside the world; the system lets it go.
+        let held = Arc::new(Mutex::new(Vec::new()));
+        if VERSION == "pin" {
+            held.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(doors_pin());
+        }
+        if VERSION == "pin-panic" {
+            std::mem::forget(doors_pin());
+        }
+        assert!(
+            VERSION != "pin-panic",
+            "the fixture fails after pinning a hook"
+        );
         world.register_reflected::<Score>("Score");
         let spin = VERSION == "1";
         if spin {
@@ -112,6 +156,9 @@ impl GamePlugin for Fixture {
                 }
                 return;
             }
+            if world.alive_count() == 1 {
+                held.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            }
             let mut scores = world.query::<&mut Score>();
             for score in scores.iter_mut(world) {
                 score.points += Fixture::step();
@@ -128,4 +175,4 @@ impl GamePlugin for Fixture {
     }
 }
 
-export_plugin!(Fixture);
+export_plugin!(Fixture::new());

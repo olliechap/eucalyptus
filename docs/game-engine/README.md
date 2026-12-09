@@ -342,7 +342,7 @@ engine/
 │   ├── ai-tooling/(euc_agent_surface (L0) + euc_agent_surface_macros, euc_agents, euc_engine_mcp + euc_knowledge,
 │   │              euc_engine_mcp_client, euc_verify + euc_verify_harness, euc_verify_bots,
 │   │              euc_verify_scenes)
-│   └── build-ops/(euc_build, euc_package, euc_telemetry + euc_telemetry_svc)
+│   └── build-ops/(euc_build, euc_package + euc_keycopy, euc_telemetry + euc_telemetry_svc)
 ├── content/                    # engine sample content (meshes/box.gltf)
 ├── games/                      # games made by games_create with in_workspace, for the engine's own tests; none are kept here
 ├── services/                   # planned: backend deployables (matchmaker, fleet, telemetry ingest)

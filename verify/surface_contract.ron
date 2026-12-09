@@ -553,6 +553,36 @@
             reason: "refused (not_found): population in session `s1` not found. Call pop_setup on the session first.",
         ),
         (
+            tool: "procgen_explain",
+            example: "An element",
+            code: "not_found",
+            reason: "refused (not_found): element 00000000000000ff not found. Explain reads the last 8 runs: call procgen_preview over the element\'s region first.",
+        ),
+        (
+            tool: "procgen_graph_get",
+            example: "The reference graph",
+            code: "not_found",
+            reason: "refused (not_found): `engine/content/world/reference/pg_valley.procgraph.ron` not found. Graphs are `.procgraph.ron` files under the project root.",
+        ),
+        (
+            tool: "procgen_graph_validate",
+            example: "The reference graph",
+            code: "not_found",
+            reason: "refused (not_found): `engine/content/world/reference/pg_valley.procgraph.ron` not found. Graphs are `.procgraph.ron` files under the project root.",
+        ),
+        (
+            tool: "procgen_preview",
+            example: "A corner of the reference valley",
+            code: "not_found",
+            reason: "refused (not_found): `engine/content/world/reference/pg_valley.procgraph.ron` not found. Graphs are `.procgraph.ron` files under the project root.",
+        ),
+        (
+            tool: "procgen_result",
+            example: "A run\'s numbers",
+            code: "not_found",
+            reason: "refused (not_found): eval 1 not found. Only the last 8 runs are kept; call procgen_preview again.",
+        ),
+        (
             tool: "repl_bandwidth",
             example: "Every client",
             code: "not_found",

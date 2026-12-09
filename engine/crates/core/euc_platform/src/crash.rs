@@ -323,6 +323,9 @@ pub fn gnu_build_id(notes: &[u8]) -> Option<&[u8]> {
     }
 }
 
+#[cfg(not(any(windows, target_arch = "wasm32")))]
+pub(crate) use modules::image_containing;
+
 mod modules {
     /// A loaded image as a crash report names it.
     #[derive(Debug, Default)]
@@ -337,6 +340,9 @@ mod modules {
         pub start: u64,
         /// From `start` to the end of the highest executable segment.
         pub size: u64,
+        /// Every loadable segment, before the bias: its start and end (SCRIPT-31).
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+        pub loads: Vec<(u64, u64)>,
     }
 
     impl Module {
@@ -368,13 +374,7 @@ mod modules {
     pub(super) fn loaded() -> Vec<Module> {
         #[cfg(target_os = "linux")]
         {
-            let mut found: Vec<Module> = Vec::new();
-            // SAFETY: the callback only reads the `dl_phdr_info` it is handed and the program
-            // headers, name and note segments of a loaded image, which stay mapped while the
-            // loader's lock is held for the walk, and `found` outlives the call.
-            unsafe {
-                libc::dl_iterate_phdr(Some(linux::visit), (&raw mut found).cast());
-            }
+            let mut found = walk();
             let exe = std::env::current_exe()
                 .ok()
                 .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()));
@@ -394,6 +394,51 @@ mod modules {
         #[cfg(not(target_os = "linux"))]
         {
             Vec::new()
+        }
+    }
+
+    /// Every image the loader reports, in its order, unfiltered.
+    #[cfg(target_os = "linux")]
+    fn walk() -> Vec<Module> {
+        let mut found: Vec<Module> = Vec::new();
+        // SAFETY: the callback only reads the `dl_phdr_info` it is handed and the program
+        // headers, name and note segments of a loaded image, which stay mapped while the
+        // loader's lock is held for the walk, and `found` outlives the call.
+        unsafe {
+            libc::dl_iterate_phdr(Some(linux::visit), (&raw mut found).cast());
+        }
+        found
+    }
+
+    /// The address span of the loaded image one of whose loadable segments holds `addr`: from
+    /// its lowest loadable segment to the end of its highest (SCRIPT-31). The loader reserves
+    /// the gaps between one image's segments, so no other image lies inside the span. `None`
+    /// where this is not read (anything but Linux) or when no image holds `addr`.
+    #[cfg(not(any(windows, target_arch = "wasm32")))]
+    pub(crate) fn image_containing(addr: usize) -> Option<std::ops::Range<usize>> {
+        #[cfg(all(target_os = "linux", not(miri)))]
+        {
+            let addr = addr as u64;
+            walk().into_iter().find_map(|module| {
+                let base = module.base;
+                let holds = module.loads.iter().any(|&(start, end)| {
+                    (base.wrapping_add(start)..base.wrapping_add(end)).contains(&addr)
+                });
+                if !holds {
+                    return None;
+                }
+                let start = module.loads.iter().map(|load| load.0).min()?;
+                let end = module.loads.iter().map(|load| load.1).max()?;
+                Some(
+                    usize::try_from(base.wrapping_add(start)).ok()?
+                        ..usize::try_from(base.wrapping_add(end)).ok()?,
+                )
+            })
+        }
+        #[cfg(not(all(target_os = "linux", not(miri))))]
+        {
+            let _ = addr;
+            None
         }
     }
 
@@ -434,6 +479,9 @@ mod modules {
             for header in headers {
                 let vaddr = header.p_vaddr as u64;
                 let memsz = header.p_memsz as u64;
+                if header.p_type == libc::PT_LOAD {
+                    module.loads.push((vaddr, vaddr.saturating_add(memsz)));
+                }
                 if header.p_type == libc::PT_LOAD && header.p_flags & libc::PF_X != 0 {
                     start = start.min(vaddr);
                     end = end.max(vaddr.saturating_add(memsz));

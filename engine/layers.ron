@@ -252,6 +252,10 @@
         "euc_online_svc": 5,
         "euc_build": 5,
         "euc_package": 5,
+        // The key copier a server pod's init step runs (PKG-16): std and libc only, packed FROM
+        // scratch beside the dedicated server. Approved with conditions (architect and security,
+        // delegated review 2026-12-08; reviews/pr947-keycopy-layers-review.md).
+        "euc_keycopy": 5,
         // harness:soak, and the networked-session process runtime (launcher, UDP host side, its
         // stdin/stdout protocol), shared by euc_engine_mcp and net-soak (MCP-23 C3, C4).
         "euc_verify_scenes": 5,

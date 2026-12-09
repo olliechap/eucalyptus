@@ -1,5 +1,5 @@
 # The online services in the cluster (ONLN-18; reviews/onln18-plan-review.md, C13, C14, C18 and
-# the addendum's D6), rendered by up.sh: @IMAGE@, @INIT_IMAGE@, @FLEET_IMAGE@, @PROTOCOL@,
+# the addendum's D6), rendered by up.sh: @IMAGE@, @KEYCOPY_IMAGE@, @FLEET_IMAGE@, @PROTOCOL@,
 # @REGION_ARGS@ and @NODE_PORT@ are filled in. Nothing secret is in this file: the keys and the TLS
 # pair are Secrets up.sh makes at run time.
 #
@@ -8,8 +8,8 @@
 #   reaches the service (C7): defaultMode 0440 with runAsGroup and fsGroup 65532, so the key is
 #   readable by the service's group and no one else.
 # - The connect-token key and the master join key, each in its own Secret in euc-online, copied by
-#   the init step into 0600 files owned by 65532 in a memory emptyDir (C14; PKG-16 replaces the
-#   alpine/kubectl step before any deployment beyond the local cluster).
+#   the init step into 0600 files owned by 65532 in a memory emptyDir (C14), with the engine's
+#   static key copier, euc-keycopy, packed FROM scratch (PKG-16).
 # - The service account's token and the cluster CA through one explicit projected volume, mounted
 #   only in the services container; the account and the pod set automountServiceAccountToken
 #   false (C13).
@@ -71,9 +71,10 @@ spec:
                 path: ca.crt
       initContainers:
       - name: keys
-        image: @INIT_IMAGE@
+        # The engine's static key copier (PKG-16), FROM scratch: no shell, new 0600 files.
+        image: @KEYCOPY_IMAGE@
         imagePullPolicy: Never
-        command: ["/bin/sh", "-c", "umask 077 && cp /secret/token/token-key /keys/token-key && cp /secret/join/join-key /keys/join-key && chmod 0600 /keys/token-key /keys/join-key"]
+        args: ["/secret/token/token-key", "/keys/token-key", "/secret/join/join-key", "/keys/join-key"]
         securityContext:
           runAsNonRoot: true
           runAsUser: 65532

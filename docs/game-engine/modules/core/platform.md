@@ -73,6 +73,8 @@
 
 **Built (held input released on focus loss, UI-17, done).** `RawInput` tracks every key and mouse button pushed as down; `set_window_focused(false)` pushes a release for each still down, once (buttons the raw input thread left down are released first, so none twice), so a key or button whose release went to another app does not stick for the UI or the action map.
 
+**Built (a library's address span, SCRIPT-31, review).** `DynLib::image_range(symbol)` and `PluginInstance::image_range` give the span of the loaded image that holds an exported symbol: on Linux the `dl_iterate_phdr` record one of whose `PT_LOAD` segments holds it, from its lowest to its highest `PT_LOAD` (the crash handler's module walk, which now also records every `PT_LOAD`); on Windows `GetModuleHandleExW` and `K32GetModuleInformation`; `None` on macOS and under Miri. `create_plugin` also calls a link symbol, `fn(&'static L)` (`PluginSymbols::link`), with a value the caller passes, after the checks and before `create`, and refuses a library without it (SCRIPT-31: the host's code pin registry). `PluginInstance::into_library` drops the plugin value and returns a `PluginLibrary`, which leaks on a plain drop and unmaps only in its `unsafe fn unload`, so a host can check something between the two.
+
 ## Purpose and scope
 
 `euc_platform` is the only place in Eucalyptus that talks to the operating system (graphics APIs
