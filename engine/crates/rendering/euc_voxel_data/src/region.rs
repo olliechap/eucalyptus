@@ -39,6 +39,8 @@ pub const MAX_REGION_CHUNK_SIZE: u32 = 256;
 
 /// The header: magic, version, chunk size, chunk count.
 const HEADER_BYTES: usize = 4 + 2 + 4 + 2;
+/// The fewest bytes a region's chunk edits take: the header of a region with no edited chunk.
+pub const CHUNK_EDITS_MIN_BYTES: usize = HEADER_BYTES;
 /// A chunk's entry before its columns and texels: its coordinate and both counts.
 const ENTRY_BYTES: usize = 2 + 2 + 4 + 4;
 /// One column: an index and a height.
