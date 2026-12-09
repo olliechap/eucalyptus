@@ -19,10 +19,13 @@
 //! | each confirm: low 8 bits of the fire event's first shot number | 8 bits |
 //! | each confirm: pellets that hit | 6 bits, 0 to [`MAX_CONFIRM_HITS`] |
 //! | each confirm, when it hit: the best zone | 3 bits (`HitZone` order) |
+//! | `server_ticks_dropped` (NETC-54) | varuint, at most `u16::MAX` |
 //!
 //! The layout is versioned once per connection by the channel layout schema
 //! [`TIMING_REPORT_SCHEMA_NAME`] at [`TIMING_REPORT_SCHEMA_VERSION`], not by a byte in the report.
-//! Version 1 ended at `inputs_dropped`; 2 adds the hit confirms.
+//! Version 1 ended at `inputs_dropped`; 2 adds the hit confirms; 3 adds the server's dropped
+//! ticks (NETC-54), so a client's clock sync takes a server catch-up's dropped ticks back out
+//! of its lead at once.
 //!
 //! A hit confirm is all a shooter's hit marker needs, and no more (the NETC-32 ruling's leak
 //! bound): which of its fire events it is, how many pellets hit, and the best zone they hit. It
@@ -37,8 +40,8 @@ use crate::NetcodeError;
 pub const TIMING_REPORT_SCHEMA_NAME: &str = "euc.netcode.timing";
 /// The schema's hash in the channel layout. Bump it on any change to the report's encoding, so a
 /// build that reads another layout fails at connect with a layout mismatch. 2 (NETC-32): the
-/// report carries hit confirms.
-pub const TIMING_REPORT_SCHEMA_VERSION: u64 = 2;
+/// report carries hit confirms. 3 (NETC-54): it carries the server's dropped ticks.
+pub const TIMING_REPORT_SCHEMA_VERSION: u64 = 3;
 /// The most hit confirms one report carries: the server's ring of unacked confirms.
 pub const MAX_HIT_CONFIRMS: usize = 8;
 /// The most pellets a fire event hits: `euc_gameplay_weapons`'s `MAX_PELLET` (31) plus one.
@@ -176,6 +179,11 @@ pub struct ServerTimingReport {
     /// The shooter's fire events the server has judged and the client has not yet acked a
     /// snapshot carrying, oldest first (NETC-32). Each repeats in every report until then.
     pub confirms: HitConfirms,
+    /// Server ticks its kernel dropped after a stall longer than its catch-up
+    /// (`TickClock::dropped_ticks`), cumulative and wrapping; compare with `wrapping_sub`
+    /// (NETC-54). The server's tick falls behind its clients' estimate by each one, so clock sync
+    /// takes them out of the lead at once. Not on the wire in version 1.
+    pub server_ticks_dropped: u16,
 }
 
 /// A refusal: why, and the bit error a `NetCodec` caller sees.
@@ -209,9 +217,14 @@ impl ServerTimingReport {
     /// The most bits a hit confirm takes: slot, shot, hits and zone.
     const CONFIRM_MAX_BITS: u32 =
         CONFIRM_SLOT_BITS + CONFIRM_SHOT_BITS + CONFIRM_HITS_BITS + CONFIRM_ZONE_BITS;
-    /// The most bits [`NetCodec::encode`] writes: version 1's, the count and eight confirms.
-    const ENCODED_MAX_BITS: u32 =
-        Self::V1_MAX_BITS + CONFIRM_COUNT_BITS + MAX_HIT_CONFIRMS as u32 * Self::CONFIRM_MAX_BITS;
+    /// The most bits the dropped-tick count takes: a 16-bit varuint, 3 groups.
+    const DROPPED_MAX_BITS: u32 = 3 * 8;
+    /// The most bits [`NetCodec::encode`] writes: version 1's, the count and eight confirms, and
+    /// the dropped ticks.
+    const ENCODED_MAX_BITS: u32 = Self::V1_MAX_BITS
+        + CONFIRM_COUNT_BITS
+        + MAX_HIT_CONFIRMS as u32 * Self::CONFIRM_MAX_BITS
+        + Self::DROPPED_MAX_BITS;
     /// The most bytes [`Self::to_bytes`] appends.
     pub const MAX_BYTES: usize = Self::ENCODED_MAX_BITS.div_ceil(8) as usize;
 
@@ -295,6 +308,7 @@ impl ServerTimingReport {
         let inputs_late = count()?;
         let inputs_dropped = count()?;
         let mut confirms = HitConfirms::NONE;
+        let mut server_ticks_dropped = 0;
         if !confirms_off() {
             let n = r.read_bits(CONFIRM_COUNT_BITS).map_err(bits)?;
             if n > MAX_HIT_CONFIRMS as u64 {
@@ -319,6 +333,8 @@ impl ServerTimingReport {
                     zone,
                 });
             }
+            server_ticks_dropped = u16::try_from(r.read_varuint().map_err(bits)?)
+                .map_err(|_| out_of_range("a count past u16"))?;
         }
         Ok(Self {
             server_tick,
@@ -328,6 +344,7 @@ impl ServerTimingReport {
             inputs_late,
             inputs_dropped,
             confirms,
+            server_ticks_dropped,
         })
     }
 }
@@ -372,6 +389,7 @@ impl NetCodec for ServerTimingReport {
                 w.write_bits(u64::from(c.zone), CONFIRM_ZONE_BITS)?;
             }
         }
+        w.write_varuint(u64::from(self.server_ticks_dropped))?;
         Ok(())
     }
 
@@ -394,6 +412,7 @@ mod tests {
             inputs_late: 3,
             inputs_dropped: 1,
             confirms: HitConfirms::NONE,
+            server_ticks_dropped: 6,
         }
     }
 
@@ -436,8 +455,9 @@ mod tests {
         for v in tail {
             w.write_varuint(*v).unwrap();
         }
-        // No hit confirms.
+        // No hit confirms and no dropped ticks.
         w.write_bits(0, 4).unwrap();
+        w.write_varuint(0).unwrap();
         let used = w.finish();
         buf[..used].to_vec()
     }
@@ -464,6 +484,8 @@ mod tests {
                 w.write_bits(zone, 3).unwrap();
             }
         }
+        // No dropped ticks.
+        w.write_varuint(0).unwrap();
         let used = w.finish();
         buf[..used].to_vec()
     }
@@ -513,8 +535,8 @@ mod tests {
     #[test]
     fn sizes_are_pinned() {
         assert_eq!(ServerTimingReport::V1_MAX_BITS, 201);
-        assert_eq!(<ServerTimingReport as NetCodec>::MAX_BITS, 365);
-        assert_eq!(ServerTimingReport::MAX_BYTES, 46);
+        assert_eq!(<ServerTimingReport as NetCodec>::MAX_BITS, 389);
+        assert_eq!(ServerTimingReport::MAX_BYTES, 49);
         // Fits replication's 64-byte owner slot.
         const { assert!(ServerTimingReport::MAX_BYTES <= 64) };
         let mut bytes = Vec::new();
@@ -539,6 +561,7 @@ mod tests {
                     zone: 7,
                 }; MAX_HIT_CONFIRMS],
             ),
+            server_ticks_dropped: u16::MAX,
         };
         let mut buf = [0u8; 64];
         let mut w = BitWriter::new(&mut buf);
@@ -547,13 +570,14 @@ mod tests {
             w.bits_written(),
             u64::from(ServerTimingReport::ENCODED_MAX_BITS)
         );
-        assert_eq!(TIMING_REPORT_SCHEMA_VERSION, 2);
-        assert_eq!(timing_report_schema_version(), 2);
+        assert_eq!(TIMING_REPORT_SCHEMA_VERSION, 3);
+        assert_eq!(timing_report_schema_version(), 3);
         assert_eq!(TIMING_REPORT_SCHEMA_NAME, "euc.netcode.timing");
-        // The worst case fits the owner slot (NETC-32 ruling L3): 46 of its 64 bytes.
+        // The worst case fits the owner slot (NETC-32 ruling L3): 49 of its 64 bytes (46 before
+        // NETC-54's dropped-tick count).
         let mut bytes = Vec::new();
         worst.to_bytes(&mut bytes);
-        assert_eq!(bytes.len(), 46);
+        assert_eq!(bytes.len(), 49);
         assert!(bytes.len() <= 64 /* replication's owner slot */);
         assert_eq!(round_trip(&worst), worst);
     }
@@ -674,6 +698,45 @@ mod tests {
         assert_eq!(refusal(&good), "bytes after the report");
     }
 
+    /// NETC-54: the server's dropped ticks round-trip at the end of the report, wrap as a `u16`,
+    /// and a count past it is refused.
+    #[test]
+    fn dropped_server_ticks_round_trip() {
+        let mut r = report();
+        for dropped in [0, 1, 6, 300, u16::MAX] {
+            r.server_ticks_dropped = dropped;
+            assert_eq!(round_trip(&r), r);
+        }
+        let mut bytes = Vec::new();
+        report().to_bytes(&mut bytes);
+        let mut buf = [0u8; 64];
+        let mut w = BitWriter::new(&mut buf);
+        let r = report();
+        w.write_varuint(r.server_tick).unwrap();
+        w.write_varuint(r.server_tick - r.last_input_tick_applied)
+            .unwrap();
+        w.write_bool(true).unwrap();
+        w.write_varint(20).unwrap();
+        for v in [16, 3, 1] {
+            w.write_varuint(v).unwrap();
+        }
+        w.write_bits(0, 4).unwrap();
+        w.write_varuint(6).unwrap();
+        let used = w.finish();
+        assert_eq!(buf[..used], bytes[..], "the count is the report's last field");
+        let mut w = BitWriter::new(&mut buf);
+        w.write_varuint(5).unwrap();
+        w.write_varuint(0).unwrap();
+        w.write_bool(false).unwrap();
+        for v in [16, 0, 0] {
+            w.write_varuint(v).unwrap();
+        }
+        w.write_bits(0, 4).unwrap();
+        w.write_varuint(65_536).unwrap();
+        let used = w.finish();
+        assert_eq!(refusal(&buf[..used]), "a count past u16");
+    }
+
     /// NETC-32's leak bound, field by field: a confirm names its fire event, the pellets that
     /// hit and the best zone, and nothing else (no target, claim, reason, rewind or damage).
     #[test]
@@ -710,6 +773,7 @@ mod tests {
         // Version 1's bytes for `report()`, as pinned before NETC-32.
         let mut expected = report();
         expected.confirms = HitConfirms::NONE;
+        expected.server_ticks_dropped = 0;
         assert_eq!(back, expected);
         assert_eq!(v1, [192, 196, 7, 1, 81, 32, 6, 2, 0]);
     }

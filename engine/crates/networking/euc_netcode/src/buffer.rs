@@ -622,6 +622,8 @@ impl ServerInputBuffer {
             inputs_late: self.stats.late as u16,
             inputs_dropped: self.stats.dropped_out_of_window as u16,
             confirms: crate::HitConfirms::NONE,
+            // The caller sets the kernel's count (NETC-54).
+            server_ticks_dropped: 0,
         }
     }
 
