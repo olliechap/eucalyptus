@@ -296,7 +296,7 @@ impl Registry {
                 let tools: Vec<Value> = tools
                     .into_iter()
                     .map(|tool| {
-                        json!({
+                        let mut entry = json!({
                             "name": tool.name,
                             "title": tool.title,
                             "summary": tool.summary,
@@ -304,7 +304,12 @@ impl Registry {
                             "version": tool.version,
                             "input": tool.input,
                             "examples": examples_json(tool),
-                        })
+                        });
+                        // Only a tool that declares one has `output` (MCP-38).
+                        if let Some(output) = &tool.output {
+                            entry["output"] = output.clone();
+                        }
+                        entry
                     })
                     .collect();
                 json!({ "name": entry.namespace, "summary": entry.summary, "tools": tools })
@@ -555,13 +560,15 @@ fn discovery_tools() -> Vec<ToolDesc> {
             "List tool namespaces",
             "Lists every tool namespace with a one-line summary and its tool count. Start here when you do not know which tools exist.",
             Permission::CatalogueRead,
-        ),
+        )
+        .output(serde_json::json!({"type": "object", "properties": {"namespaces": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "summary": {"type": "string"}, "tools": {"type": "integer"}}}}}, "required": ["namespaces"]})),
         ToolDesc::new(
             "surface_describe",
             "Describe a namespace",
             "Lists the tools in one namespace with their summaries, permissions and input schemas.",
             Permission::CatalogueRead,
         )
+        .output(serde_json::json!({"type": "object", "properties": {"namespace": {"type": "string"}, "summary": {"type": "string"}, "tools": {"type": "array", "items": {"type": "object", "properties": {"allowed": {"type": "boolean"}, "examples": {"type": "array", "items": {"type": "object"}}, "input": {"type": "object", "properties": {"additionalProperties": {"type": "boolean"}, "properties": {"type": "object"}, "type": {"type": "string"}, "required": {"type": "array"}}}, "name": {"type": "string"}, "permission": {"type": "string"}, "summary": {"type": "string"}, "title": {"type": "string"}}}}}, "required": ["namespace", "summary", "tools"]}))
         .example("The asset tools", serde_json::json!({"namespace": "asset"}))
         .input(json!({
             "type": "object",
@@ -577,6 +584,7 @@ fn discovery_tools() -> Vec<ToolDesc> {
             "Finds tools whose name, title or summary match the query words, best first.",
             Permission::CatalogueRead,
         )
+        .output(serde_json::json!({"type": "object", "properties": {"query": {"type": "string"}, "tools": {"type": "array", "items": {"type": "object", "properties": {"allowed": {"type": "boolean"}, "examples": {"type": "array", "items": {"type": "object"}}, "input": {"type": "object", "properties": {"additionalProperties": {"type": "boolean"}, "properties": {"type": "object"}, "required": {"type": "array"}, "type": {"type": "string"}}}, "name": {"type": "string"}, "permission": {"type": "string"}, "summary": {"type": "string"}, "title": {"type": "string"}}}}}, "required": ["query", "tools"]}))
         .example("Tools that preview meshes", serde_json::json!({"query": "mesh preview"}))
         .input(json!({
             "type": "object",
@@ -620,6 +628,11 @@ mod tests {
                     "properties": { "text": { "type": "string" } },
                     "required": ["text"],
                     "additionalProperties": false
+                }))
+                .output(json!({
+                    "type": "object",
+                    "properties": { "text": { "type": "string" }, "by": { "type": "string" } },
+                    "required": ["text", "by"]
                 })),
                 ToolDesc::new("echo_note", "Note", "Writes a note.", Permission::TaskWrite),
             ]
@@ -690,6 +703,31 @@ mod tests {
         fn call(&mut self, _: &str, _: Args<'_>, _: &CallContext) -> Result<ToolOutput, ToolError> {
             Ok(ToolOutput::default())
         }
+    }
+
+    /// MCP-38: a tool that declares an output schema exports it as `output`; one that does not
+    /// has no `output` key.
+    #[test]
+    fn the_catalogue_exports_declared_output_schemas() {
+        let mut registry = Registry::new(Grants::read_only());
+        registry.register(Echo { calls: 0 }).unwrap();
+        let catalogue = registry.export_catalogue("test");
+        let tools = catalogue["namespaces"][0]["tools"].as_array().unwrap();
+        let tool = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap();
+        assert_eq!(
+            tool("echo_say")["output"]["required"],
+            json!(["text", "by"])
+        );
+        assert!(tool("echo_note").get("output").is_none());
+        // The declared schema holds for what the tool returns.
+        let out = registry
+            .call(
+                "echo_say",
+                &json!({ "text": "hi" }),
+                &CallContext::new("test"),
+            )
+            .unwrap();
+        crate::validate(&tool("echo_say")["output"], &out.value).unwrap();
     }
 
     #[test]

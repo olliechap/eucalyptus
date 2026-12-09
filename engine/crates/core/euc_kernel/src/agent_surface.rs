@@ -147,6 +147,7 @@ impl AgentSurface for KernelSurface {
                 "The session kernel's mode, worker count, tick rate, tick, frame, frames in flight, whether it is paused, whether its jobs are deterministic, the seed that shuffles them (0 for none), and its time scale.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"deterministic": {"type": "boolean"}, "dropped_ticks": {"type": "integer"}, "frame": {"type": "integer"}, "frames_in_flight": {"type": "integer"}, "mode": {"type": "string"}, "paused": {"type": "boolean"}, "session": {"type": "string"}, "shuffle_seed": {"type": "integer"}, "tick": {"type": "integer"}, "tick_rate": {"type": "integer"}, "time_scale": {"type": "number"}, "workers": {"type": "integer"}}, "required": ["deterministic", "dropped_ticks", "frame", "frames_in_flight", "mode", "paused", "session", "shuffle_seed", "tick", "tick_rate", "time_scale", "workers"]}))
             .example("The session's clock", serde_json::json!({"session": "s1"}))
             .input(session_only()),
             ToolDesc::new(
@@ -155,6 +156,7 @@ impl AgentSurface for KernelSurface {
                 "Jobs the session's pool has taken, finished and seen panic, and its workers. Per-priority wait times are not recorded yet.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"completed": {"type": "integer"}, "panicked": {"type": "integer"}, "session": {"type": "string"}, "submitted": {"type": "integer"}, "workers": {"type": "integer"}}, "required": ["completed", "panicked", "session", "submitted", "workers"]}))
             .example("Job system counters", serde_json::json!({"session": "s1"}))
             .input(session_only()),
             ToolDesc::new(
@@ -163,6 +165,7 @@ impl AgentSurface for KernelSurface {
                 "The last finished frame's latency markers, in nanoseconds of wall time, and each span between them in microseconds. A headless session marks only its sim start and end.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"frame": {"type": "integer"}, "points_ns": {"type": "object"}, "session": {"type": "string"}, "spans_us": {"type": "object"}}, "required": ["frame", "points_ns", "session", "spans_us"]}))
             .example("Input to display latency", serde_json::json!({"session": "s1"}))
             .input(session_only()),
             ToolDesc::new(
@@ -171,6 +174,7 @@ impl AgentSurface for KernelSurface {
                 "The engine plugins the session's app runs, in the order they were added.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"plugins": {"type": "array"}, "session": {"type": "string"}}, "required": ["plugins", "session"]}))
             .example("Loaded plugins", serde_json::json!({"session": "s1"}))
             .input(session_only()),
             ToolDesc::new(
@@ -179,6 +183,7 @@ impl AgentSurface for KernelSurface {
                 "Pauses the session's tick loop: kernel_step_frames still runs frames, but they run no ticks. Sessions open paused.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"paused": {"type": "boolean"}, "session": {"type": "string"}, "tick": {"type": "integer"}}, "required": ["paused", "session", "tick"]}))
             .example("Pause the session", serde_json::json!({"session": "s1"}))
             .input(session_only()),
             ToolDesc::new(
@@ -187,6 +192,7 @@ impl AgentSurface for KernelSurface {
                 "Resumes the tick loop, so each frame from kernel_step_frames runs the ticks its time covers.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"paused": {"type": "boolean"}, "session": {"type": "string"}, "tick": {"type": "integer"}}, "required": ["paused", "session", "tick"]}))
             .example("Resume the session", serde_json::json!({"session": "s1"}))
             .input(session_only()),
             ToolDesc::new(
@@ -195,6 +201,7 @@ impl AgentSurface for KernelSurface {
                 "Advances the session by a number of fixed ticks, paused or not. Returns the tick and a state hash.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"hash": {"type": "string"}, "session": {"type": "string"}, "tick": {"type": "integer"}}, "required": ["hash", "session", "tick"]}))
             .example("Ten ticks", serde_json::json!({"session": "s1", "count": 10}))
             .input(session_and("count", count.clone())),
             ToolDesc::new(
@@ -203,6 +210,7 @@ impl AgentSurface for KernelSurface {
                 "Runs a number of frames of frame_dt seconds (default 1/60) through every phase. A running session ticks as often as the time, times the time scale, covers, up to the catch-up limit; a paused one does not tick.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"frame": {"type": "integer"}, "hash": {"type": "string"}, "session": {"type": "string"}, "tick": {"type": "integer"}, "ticks_run": {"type": "integer"}}, "required": ["frame", "hash", "session", "tick", "ticks_run"]}))
             .example("One second of frames", serde_json::json!({"session": "s1", "count": 60}))
             .input(json!({
                 "type": "object",
@@ -220,6 +228,7 @@ impl AgentSurface for KernelSurface {
                 "Changes the session's fixed tick rate, 10 to 240 Hz. Systems read it as the TickRate resource, so each tick covers 1/hz seconds.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"ok": {"type": "boolean"}, "session": {"type": "string"}, "tick_rate": {"type": "integer"}}, "required": ["ok", "session", "tick_rate"]}))
             .example("Tick at 30 Hz", serde_json::json!({"session": "s1", "hz": 30}))
             .input(session_and(
                 "hz",
@@ -231,6 +240,7 @@ impl AgentSurface for KernelSurface {
                 "Scales the game time each frame from kernel_step_frames covers: 0.5 is half speed, 2 double. Ticks keep their length.",
                 Permission::SessionManage,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"ok": {"type": "boolean"}, "session": {"type": "string"}, "time_scale": {"type": "number"}}, "required": ["ok", "session", "time_scale"]}))
             .example("Half speed", serde_json::json!({"session": "s1", "scale": 0.5}))
             .input(session_and(
                 "scale",

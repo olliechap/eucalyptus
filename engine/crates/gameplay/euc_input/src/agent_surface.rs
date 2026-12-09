@@ -518,6 +518,7 @@ impl AgentSurface for InputSurface {
                 "The session's input actions: id, name, kind, whether it goes into a network frame, required, and buffer window. A session no game gave a map uses the sandbox actions.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"actions": {"type": "array", "items": {"type": "object", "properties": {"buffer_secs": {"type": "number"}, "id": {"type": "string"}, "kind": {"type": "string"}, "name": {"type": "string"}, "net": {"type": "boolean"}, "required": {"type": "boolean"}}}}, "session": {"type": "string"}}, "required": ["actions", "session"]}))
             .example("The actions", serde_json::json!({"session": "s1"}))
             .input(session_only.clone()),
             ToolDesc::new(
@@ -526,6 +527,7 @@ impl AgentSurface for InputSurface {
                 "A player's active context stack, highest priority first, with each context's bindings.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"contexts": {"type": "array", "items": {"type": "object", "properties": {"bindings": {"type": "array", "items": {"type": "object"}}, "consume": {"type": "string"}, "name": {"type": "string"}, "priority": {"type": "integer"}}}}, "player": {"type": "integer"}, "session": {"type": "string"}, "stack": {"type": "array", "items": {"type": "string"}}}, "required": ["contexts", "player", "session", "stack"]}))
             .example("The input contexts", serde_json::json!({"session": "s1"}))
             .input(with_player.clone()),
             ToolDesc::new(
@@ -534,6 +536,7 @@ impl AgentSurface for InputSurface {
                 "The net buttons and axes every input frame follows, and the schema hash netcode and recordings check.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"axes": {"type": "array", "items": {"type": "object", "properties": {"bits": {"type": "integer"}, "name": {"type": "string"}}}}, "buttons": {"type": "array", "items": {"type": "string"}}, "hash": {"type": "string"}, "session": {"type": "string"}}, "required": ["axes", "buttons", "hash", "session"]}))
             .example("The input schema", serde_json::json!({"session": "s1"}))
             .input(session_only.clone()),
             ToolDesc::new(
@@ -542,6 +545,7 @@ impl AgentSurface for InputSurface {
                 "A player's action values at the session's current tick, from the frame injected for it, and whether that frame is synthesized. `actions` limits the names.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"actions": {"type": "object", "properties": {"sandbox.fire": {"type": "boolean"}, "sandbox.interact": {"type": "boolean"}, "sandbox.jump": {"type": "boolean"}, "sandbox.look": {"type": "array", "items": {"type": "number"}}, "sandbox.move": {"type": "array", "items": {"type": "number"}}, "sandbox.pause": {"type": "boolean"}}}, "player": {"type": "integer"}, "session": {"type": "string"}, "synthesized": {"type": "boolean"}, "tick": {"type": "integer"}}, "required": ["actions", "player", "session", "synthesized", "tick"]}))
             .example("Every action's value", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -559,7 +563,8 @@ impl AgentSurface for InputSurface {
                 "Queues frames holding these action values for a player from the session's current tick for `ticks` ticks, in place of devices. Every injected frame carries the SYNTHESIZED flag. Actions not named are at rest; at most three buttons may change in one tick.",
                 Permission::WorldWrite,
             )
-            .example("Jump and move right", serde_json::json!({"session": "s1", "actions": {"jump": true, "move": [1.0, 0.0]}}))
+            .output(serde_json::json!({"type": "object", "properties": {"applied_ticks": {"type": "object", "properties": {"from": {"type": "integer"}, "to": {"type": "integer"}}}, "player": {"type": "integer"}, "queued": {"type": "integer"}, "session": {"type": "string"}}, "required": ["applied_ticks", "player", "queued", "session"]}))
+            .example("Jump and move right", serde_json::json!({"session": "s1", "actions": {"sandbox.jump": true, "sandbox.move": [1.0, 0.0]}}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -577,6 +582,7 @@ impl AgentSurface for InputSurface {
                 "Starts recording the frames of these players (player 0 by default) from the current tick.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"session": {"type": "string"}, "start_tick": {"type": "integer"}}, "required": ["session", "start_tick"]}))
             .example("Start recording", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -618,6 +624,7 @@ impl AgentSurface for InputSurface {
                 "A player's last ticks of aim assist in this headless session, oldest first: the look source, whether they moved (their look, or the move and look axes the game named), the held target's net id, the slowdown on their own look, the rotation that follows the target and the delta (radians). The session runs the aim assist its game's plugin set each tick on every player's injected frame. `active` is false and the rows are empty when the game set none: the engine sets none itself.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"active": {"type": "boolean"}, "player": {"type": "integer"}, "rows": {"type": "array"}, "session": {"type": "string"}}, "required": ["active", "player", "rows", "session"]}))
             .example("The last second of assist", serde_json::json!({"session": "s1", "ticks": 60}))
             .input(json!({
                 "type": "object",
@@ -635,6 +642,7 @@ impl AgentSurface for InputSurface {
                 "The input debug overlay's page for a player as text lines: tick, synthesized flag, context stack and every action's live value.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"lines": {"type": "array", "items": {"type": "string"}}, "session": {"type": "string"}}, "required": ["lines", "session"]}))
             .example("What the player is pressing", serde_json::json!({"session": "s1"}))
             .input(with_player),
         ]

@@ -399,6 +399,7 @@ impl AgentSurface for ScriptSurface {
                 "Checks every .mgraph file under a folder and lists each with its error count and diagnostics.",
                 Permission::AssetRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"failing": {"type": "integer"}, "graphs": {"type": "array"}}, "required": ["failing", "graphs"]}))
             .input(json!({
                 "type": "object",
                 "properties": { "dir": { "type": "string", "default": "content", "description": "Folder relative to the project root." } },

@@ -1104,6 +1104,7 @@ impl AgentSurface for WorldSurface {
                 "Generates a world in a session and streams it: a square of 128 m leaf cells centred on the origin, each with a few entities, read from a scripted disk that answers after a set number of ticks, or with disk io from a real IO service that the io_* tools then read. A system then runs world partition on every tick the session steps. Nothing loads until a source is placed (world_drive_source) or a region is pinned (world_load_region). Call it once per session before the other world_* tools. Returns the world's bounds and the settings in use.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"bounds": {"type": "object", "properties": {"max": {"type": "array", "items": {"type": "number"}}, "min": {"type": "array", "items": {"type": "number"}}}}, "cells": {"type": "integer"}, "disk": {"type": "string"}, "entities": {"type": "integer"}, "layers": {"type": "array"}, "leaf_size_m": {"type": "number"}, "load_radius_m": {"type": "number"}, "lookahead_s": {"type": "number"}, "max_resident_cells": {"type": "integer"}, "role": {"type": "string"}, "session": {"type": "string"}}, "required": ["bounds", "cells", "disk", "entities", "layers", "leaf_size_m", "load_radius_m", "lookahead_s", "max_resident_cells", "role", "session"]}))
             .example("A 2 km square on a slow disk", json!({ "session": "s1", "cells_per_side": 16, "read_latency_ticks": 20 }))
             .input(object(
                 json!({

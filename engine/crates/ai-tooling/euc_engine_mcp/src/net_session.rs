@@ -941,6 +941,7 @@ impl AgentSurface for NetSimSurface {
                 "Opens a server and `clients` clients on a simulated network, every client connected, synced and predicting its pawn, paused at tick 0. The scene is the engine's network test scene with its production transport, replication and netcode; the result names it. Each client has its own seeded link. Returns the session id and every side's state hash. session_step, session_call_log and session_close work on it; session_snapshot and session_restore do not (replay the call log instead). Up to 2 are open at once. On `eucalyptus-mcp serve` it runs in its own child process unless mode is `in_process`. With transport `udp` the server and every client run as separate child processes over real UDP on 127.0.0.1 and free-run on the wall clock: the open returns once every client is connected, synced and predicting (or fails and stops every child after mcp.netsim_udp_open_budget_s); session_step(n) waits for n server ticks and returns the ticks run; every result says clock `wall`, and its hashes are marked deterministic false with the tick each was taken at; replay_calls and snapshots are refused.",
                 Permission::NetSimulate,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"clients": {"type": "integer"}, "hashes": {"type": "object", "properties": {"client:0": {"type": "string"}, "client:1": {"type": "string"}, "client:2": {"type": "string"}, "client:3": {"type": "string"}, "server": {"type": "string"}}}, "link": {"type": "object", "properties": {"jitter_ms": {"type": "number"}, "latency_ms": {"type": "number"}, "loss_pct": {"type": "number"}, "reorder_pct": {"type": "number"}}}, "scene": {"type": "string"}, "seed": {"type": "integer"}, "server_tick": {"type": "integer"}, "session": {"type": "string"}, "sides": {"type": "array", "items": {"type": "string"}}, "tick": {"type": "integer"}, "tick_hz": {"type": "integer"}}, "required": ["clients", "hashes", "link", "scene", "seed", "server_tick", "session", "sides", "tick", "tick_hz"]}))
             .example("Four clients on a 100 ms round trip with 1% loss", json!({"clients": 4, "link": {"latency_ms": 50, "loss_pct": 1}, "seed": 7}))
             .input(open_schema()),
             ToolDesc::new(
@@ -949,6 +950,7 @@ impl AgentSurface for NetSimSurface {
                 "For each client: whether it is connected, synced and predicting its pawn, its link, round-trip time, jitter, loss, bytes up and down (a second's rate and the total), rollbacks, re-simulated ticks, resyncs, and its interpolation delay and starved frames. For the server: connections, bytes a second, and its own tick time (p50, p95, p99 in µs: wall time on this host, reported and never judged).",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"clients": {"type": "array", "items": {"type": "object", "properties": {"client": {"type": "integer"}, "connected": {"type": "boolean"}, "down_bytes": {"type": "integer"}, "down_bytes_per_s": {"type": "integer"}, "interp_delay_ms": {"type": "number"}, "interp_frames": {"type": "integer"}, "interp_starved_frames": {"type": "integer"}, "jitter_ms": {"type": "number"}, "link": {"type": "object", "properties": {"jitter_ms": {"type": "number"}, "latency_ms": {"type": "number"}, "loss_pct": {"type": "number"}, "reorder_pct": {"type": "number"}}}, "loss_pct": {"type": "number"}, "owns_pawn": {"type": "boolean"}, "resimulated_ticks": {"type": "integer"}, "resyncs": {"type": "integer"}, "rollbacks": {"type": "integer"}, "rtt_ms": {"type": "number"}, "synced": {"type": "boolean"}, "up_bytes": {"type": "integer"}, "up_bytes_per_s": {"type": "integer"}}}}, "scene": {"type": "string"}, "server": {"type": "object", "properties": {"connections": {"type": "integer"}, "down_bytes_per_s": {"type": "integer"}, "tick_time": {}, "up_bytes_per_s": {"type": "integer"}}}, "server_tick": {"type": "integer"}, "session": {"type": "string"}, "tick": {"type": "integer"}}, "required": ["clients", "scene", "server", "server_tick", "session", "tick"]}))
             .example("A session's stats", json!({"session": "n1"}))
             .input(json!({
                 "type": "object",
@@ -962,6 +964,7 @@ impl AgentSurface for NetSimSurface {
                 "The pawns in the server's world or one client's, with each one's position and whether that side predicts it, and that side's state hash. A client draws other players behind the server, so the sides differ while pawns move and agree at rest.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"hash": {"type": "string"}, "pawns": {"type": "array", "items": {"type": "object", "properties": {"entity": {"type": "string"}, "pos": {"type": "array", "items": {"type": "number"}}, "predicted": {"type": "boolean"}}}}, "session": {"type": "string"}, "side": {"type": "string"}, "tick": {"type": "integer"}}, "required": ["hash", "pawns", "session", "side", "tick"]}))
             .example("What client 0 sees", json!({"session": "n1", "side": "client:0"}))
             .input(json!({
                 "type": "object",
@@ -975,6 +978,7 @@ impl AgentSurface for NetSimSurface {
                 "Sets the simulated link of one client, or of every client when `client` is left out: latency each way, jitter, loss and reorder. Datagrams already in flight keep their schedule. The change is in the call log.",
                 Permission::NetSimulate,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"clients": {"type": "array", "items": {"type": "integer"}}, "link": {"type": "object", "properties": {"jitter_ms": {"type": "number"}, "latency_ms": {"type": "number"}, "loss_pct": {"type": "number"}, "reorder_pct": {"type": "number"}}}, "session": {"type": "string"}, "tick": {"type": "integer"}}, "required": ["clients", "link", "session", "tick"]}))
             .example("A bad link for client 2", json!({"session": "n1", "client": 2, "link": {"latency_ms": 150, "loss_pct": 5}}))
             .input(json!({
                 "type": "object",
@@ -988,6 +992,7 @@ impl AgentSurface for NetSimSurface {
                 "Closes one client's connection, as a player leaving does. Its pawn stays in the server's world without an owner.",
                 Permission::NetSimulate,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"client": {"type": "integer"}, "session": {"type": "string"}, "tick": {"type": "integer"}}, "required": ["client", "session", "tick"]}))
             .example("Drop client 1", json!({"session": "n1", "client": 1}))
             .input(json!({
                 "type": "object",
@@ -1019,6 +1024,7 @@ impl AgentSurface for NetSimSurface {
                 "Closes a networked session and frees its place in the server's count. It closes only networked sessions, so whoever may open one may close it; `session_close` works too, for a caller with `session.manage`.",
                 Permission::NetSimulate,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"closed": {"type": "string"}, "open": {"type": "array"}}, "required": ["closed", "open"]}))
             .example("Close a session", json!({"session": "n1"}))
             .input(json!({
                 "type": "object",
@@ -1032,6 +1038,7 @@ impl AgentSurface for NetSimSurface {
                 "Steps a networked session tick by tick until a player's pawn, as the server or as that player's own client has it, is above or below a value on one axis, or `max_ticks` pass. Returns whether it was met, the last value, the ticks run and every side's state hash. Over UDP the session free-runs: the condition is checked on every tick in the child that owns the view, and the result gives the tick it was met at.",
                 Permission::NetSimulate,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"hashes": {"type": "object", "properties": {"client:0": {"type": "string"}, "client:1": {"type": "string"}, "client:2": {"type": "string"}, "client:3": {"type": "string"}, "server": {"type": "string"}}}, "met": {"type": "boolean"}, "server_tick": {"type": "integer"}, "session": {"type": "string"}, "tick": {"type": "integer"}, "ticks_run": {"type": "integer"}, "truncated": {"type": "boolean"}, "value": {"type": "number"}}, "required": ["hashes", "met", "server_tick", "session", "tick", "ticks_run", "truncated", "value"]}))
             .example("Until the server has player 0 past x = 5", json!({"session": "n1", "player": 0, "axis": "x", "above": 5.0, "max_ticks": 600}))
             .input(json!({
                 "type": "object",

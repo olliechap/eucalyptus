@@ -652,7 +652,8 @@ impl AgentSurface for MaterialSurface {
                 "List materials and instances",
                 "The standard materials and the material and instance files in content/materials/: each material's domain, parameter count and static switches, each instance's parent, material and overrides, and files that do not load.",
                 Permission::AssetRead,
-            ),
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"dir": {"type": "string"}, "errors": {"type": "array"}, "instances": {"type": "array"}, "materials": {"type": "array", "items": {"type": "object", "properties": {"domain": {"type": "string"}, "name": {"type": "string"}, "parameters": {"type": "integer"}, "source": {"type": "string"}, "static_switches": {"type": "array", "items": {"type": "string"}}, "two_sided": {"type": "boolean"}}}}}, "required": ["dir", "errors", "instances", "materials"]})),
             ToolDesc::new(
                 "mat_get",
                 "Read a material or instance",
@@ -708,6 +709,8 @@ impl AgentSurface for MaterialSurface {
                 "Compiles a material by name, a graph as JSON (MaterialGraph), or a material or graph as RON, in every static-switch permutation or the one `switches` picks, with the project's includes and cost limits. Returns each permutation's hash, line count, cost and diagnostics by node and pin, or by include and line.",
                 Permission::AssetRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"domain": {"type": "string"}, "limits": {"type": "object", "properties": {"alu": {"type": "integer"}, "texture_samples": {"type": "integer"}}}, "material": {"type": "string"}, "ok": {"type": "boolean"}, "permutations": {"type": "array", "items": {"type": "object", "properties": {"cost": {"type": "object", "properties": {"alu": {"type": "integer"}, "texture_samples": {"type": "integer"}}}, "diagnostics": {"type": "array"}, "hash": {"type": "string"}, "lines": {"type": "integer"}, "ok": {"type": "boolean"}, "switches": {"type": "object"}}}}, "worst_cost": {"type": "object", "properties": {"alu": {"type": "integer"}, "texture_samples": {"type": "integer"}}}}, "required": ["domain", "limits", "material", "ok", "permutations", "worst_cost"]}))
+            .example("The standard opaque material", json!({ "material": "standard.opaque" }))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -723,7 +726,8 @@ impl AgentSurface for MaterialSurface {
                 "Report permutation counts",
                 "Each material's permutations (static-switch combinations times the two vertex paths) against mat.max_permutations, the pipelines the PSO cook writes for it in the cull states its instances use, and the Surface domain's total against mat.surface_permutation_budget.",
                 Permission::AssetRead,
-            ),
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"error": {}, "errors": {"type": "array"}, "materials": {"type": "array", "items": {"type": "object", "properties": {"count": {"type": "integer"}, "cull_states": {"type": "array", "items": {"type": "string"}}, "domain": {"type": "string"}, "material": {"type": "string"}, "over_budget": {"type": "boolean"}, "pipelines": {"type": "integer"}, "static_switches": {"type": "array", "items": {"type": "string"}}}}}, "max_permutations": {"type": "integer"}, "pipelines": {"type": "integer"}, "surface": {"type": "integer"}, "surface_budget": {"type": "integer"}}, "required": ["error", "errors", "materials", "max_permutations", "pipelines", "surface", "surface_budget"]})),
         ]
     }
 

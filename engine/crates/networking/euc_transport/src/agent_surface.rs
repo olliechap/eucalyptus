@@ -291,7 +291,8 @@ impl AgentSurface for NetSurface {
                 "Conditioner profiles",
                 "The named network conditioner profiles net.conditioner accepts, with what each simulates.",
                 Permission::WorldRead,
-            ),
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"profiles": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "summary": {"type": "string"}}}}}, "required": ["profiles"]})),
             ToolDesc::new(
                 "net_packet_log",
                 "Packet log",

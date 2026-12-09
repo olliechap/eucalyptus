@@ -430,7 +430,8 @@ impl AgentSurface for VfxSurface {
                 "List effects",
                 "The built-in example effect and the .mvfx files in content/vfx/: each effect's category, authored bounds, user parameters (type, default, and whether vfx_spawn can set it) and emitters with their particle caps, spawn schedule, longest life and bounds, and the files that do not load.",
                 Permission::AssetRead,
-            ),
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"dir": {"type": "string"}, "effects": {"type": "array", "items": {"type": "object", "properties": {"bounds_m": {"type": "number"}, "category": {"type": "string"}, "emitters": {"type": "array", "items": {"type": "object"}}, "name": {"type": "string"}, "params": {"type": "array"}, "source": {"type": "string"}}}}, "errors": {"type": "array"}}, "required": ["dir", "effects", "errors"]})),
             ToolDesc::new(
                 "vfx_spawn",
                 "Spawn an effect in a session",
@@ -483,6 +484,7 @@ impl AgentSurface for VfxSurface {
                 "The session's running effects with their LOD, capacity per emitter and each emitter's bounds in world space.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"active": {"type": "array"}, "session": {"type": "string"}}, "required": ["active", "session"]}))
             .example("Running effects", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -496,6 +498,7 @@ impl AgentSurface for VfxSurface {
                 "The session's heap pages and each capped category's particles against their budgets, as the budgets debug view draws them, with running, LOD 1 and culled counts.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"culled": {"type": "integer"}, "lod1": {"type": "integer"}, "rows": {"type": "array", "items": {"type": "object", "properties": {"budget": {"type": "integer"}, "fraction": {"type": "number"}, "name": {"type": "string"}, "used": {"type": "integer"}}}}, "running": {"type": "integer"}, "session": {"type": "string"}, "tier_scale": {"type": "number"}}, "required": ["culled", "lod1", "rows", "running", "session", "tier_scale"]}))
             .example("Particle budgets", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -509,6 +512,7 @@ impl AgentSurface for VfxSurface {
                 "Renders an effect (default the built-in example) at the origin for a number of 60 Hz frames (default 30) on this machine's GPU with a vfx.debug_view overlay (off, overdraw, emitter_bounds or budgets) and returns the last frame as a PNG, with its emitters' bounds.",
                 Permission::Capture,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"effect": {"type": "string"}, "emitters": {"type": "array", "items": {"type": "object", "properties": {"declared_m": {"type": "number"}, "emitter": {"type": "string"}, "max": {"type": "array", "items": {"type": "number"}}, "min": {"type": "array", "items": {"type": "number"}}}}}, "frames": {"type": "integer"}, "height": {"type": "integer"}, "pages_used": {"type": "integer"}, "running": {"type": "integer"}, "seconds": {"type": "number"}, "view": {"type": "string"}, "width": {"type": "integer"}}, "required": ["effect", "emitters", "frames", "height", "pages_used", "running", "seconds", "view", "width"]}))
             .input(json!({
                 "type": "object",
                 "properties": {

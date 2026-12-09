@@ -181,6 +181,7 @@ impl AgentSurface for CharSurface {
                 "The session's entities with a SkinnedCharacter: mesh id, position, scale, fade, whether it casts shadows, its pose's joint count and its LOD (always full until the LOD chain lands).",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"characters": {"type": "array"}, "session": {"type": "string"}}, "required": ["characters", "session"]}))
             .example("Characters in a session", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -197,6 +198,7 @@ impl AgentSurface for CharSurface {
                 "Renders the built-in arm twisted about its length on this machine's adapter: linear blending on the left, dual quaternions on the right. Returns each arm's middle cross-section against its rest size (1 keeps it, 0 collapses), the characters each view drew, the skinned vertices and the image.",
                 Permission::Capture,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"arms": {"type": "array", "items": {"type": "object", "properties": {"method": {"type": "string"}, "middle_ring_ratio": {"type": "number"}}}}, "characters": {"type": "integer"}, "drawn": {"type": "array", "items": {"type": "object", "properties": {"characters": {"type": "integer"}, "view": {"type": "integer"}}}}, "height": {"type": "integer"}, "methods": {"type": "array", "items": {"type": "string"}}, "skinned_vertices": {"type": "integer"}, "twist_deg": {"type": "number"}, "width": {"type": "integer"}}, "required": ["arms", "characters", "drawn", "height", "methods", "skinned_vertices", "twist_deg", "width"]}))
             .input(json!({
                 "type": "object",
                 "properties": {

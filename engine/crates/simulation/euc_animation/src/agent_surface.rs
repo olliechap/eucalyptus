@@ -230,6 +230,7 @@ impl AgentSurface for AnimSurface {
                 "Installs the animation systems in a session if it has none, and spawns the neutral fixture biped playing the walker graph (a `speed` float and a `still` toggle) with foot IK, at a position (default the origin). Returns the entity. Step the session to evaluate it.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"entity": {"type": "string"}, "installed_systems": {"type": "boolean"}, "session": {"type": "string"}, "state": {"type": "object", "properties": {"graph": {"type": "string"}, "machines": {"type": "array", "items": {"type": "object", "properties": {"crossfade": {"type": "number"}, "name": {"type": "string"}, "state": {"type": "string"}, "time_in_state": {"type": "number"}}}}, "montages": {"type": "array"}, "params": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "read": {"type": "object"}, "value": {"type": "object"}}}}}}}, "required": ["entity", "installed_systems", "session", "state"]}))
             .example("The locomotion demo", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -246,6 +247,7 @@ impl AgentSurface for AnimSurface {
                 "The entities with an animation graph in entity order, with the graph's name and each state machine's current state.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"entities": {"type": "array"}, "session": {"type": "string"}}, "required": ["entities", "session"]}))
             .example("Animated entities", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",

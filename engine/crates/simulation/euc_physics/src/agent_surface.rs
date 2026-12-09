@@ -115,6 +115,7 @@ impl AgentSurface for PhysicsSurface {
                 "The session's physics bodies by kind, sleeping and awake dynamic bodies against the physics.max_active_bodies limit, colliders, joints, the physics tick and a state hash. `enabled` is false until a body is spawned.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"enabled": {"type": "boolean"}, "session": {"type": "string"}}, "required": ["enabled", "session"]}))
             .example("Step timings", serde_json::json!({"session": "s1"}))
             .input(session_only()),
             ToolDesc::new(
@@ -149,6 +150,7 @@ impl AgentSurface for PhysicsSurface {
                 "Spawns an entity with a body and a box or sphere collider; physics_stats and physics_raycast see it after the next step. `size` is the box's half extents or the sphere's radius. The first call adds physics to the session.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"entity": {"type": "string"}, "session": {"type": "string"}}, "required": ["entity", "session"]}))
             .example("A box above the floor", serde_json::json!({"session": "s1", "shape": "box", "at": [0.0, 5.0, 0.0]}))
             .input(json!({
                 "type": "object",

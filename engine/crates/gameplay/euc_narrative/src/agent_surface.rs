@@ -544,7 +544,8 @@ fn challenge_tools() -> Vec<ToolDesc> {
         "Validate challenges",
         "Cooks every race and challenge (.mchal) under content/ and returns a finding for each that fails: a parse error, a newer version, a gate, route, pickup, tier or reward that cannot work.",
         Permission::AssetRead,
-    ));
+    )
+    .output(serde_json::json!({"type": "object", "properties": {"checked": {"type": "integer"}, "findings": {"type": "array"}, "ok": {"type": "boolean"}}, "required": ["checked", "findings", "ok"]})));
     tools.push(
         ToolDesc::new(
             "narrative_run_challenge",
@@ -609,12 +610,18 @@ impl AgentSurface for NarrativeSurface {
                 "Validate missions",
                 "Cooks every mission (.mquest) under content/ and returns a finding for each that fails: a parse error, a cycle with the node on it, an unreachable node, a gate or branch that cannot work. Warns about a mission with more objectives than a replicated journal carries.",
                 Permission::AssetRead,
-            ),
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"checked": {"type": "integer"}, "findings": {"type": "array"}, "ok": {"type": "boolean"}, "warnings": {"type": "array"}}, "required": ["checked", "findings", "ok", "warnings"]})),
             ToolDesc::new(
                 "narrative_run_mission",
                 "Run a mission",
                 "Plays a mission headless with a bot that does whatever the journal waits for next: it enters the trigger volume, uses the prompt, holds enough of the item, raises the event, and answers each branch from `choices` (option 0 otherwise). Returns each step with its effects, how the run ended and the journal, and keeps the run for the other narrative tools. The same mission, seed and choices give the same journal hash.",
                 Permission::SessionManage,
+            )
+            .output(serde_json::json!({"type": "object", "properties": {"end": {"type": "string"}, "journal": {"type": "object", "properties": {"armed": {"type": "array"}, "checkpoint": {}, "checkpoints": {"type": "array"}, "choices": {"type": "array"}, "journal_hash": {"type": "string"}, "latched": {"type": "array", "items": {"type": "integer"}}, "objectives": {"type": "array"}, "run": {"type": "string"}, "state": {"type": "string"}}}, "run": {"type": "string"}, "steps": {"type": "array", "items": {"type": "object", "properties": {"effects": {"type": "array"}, "event": {"type": "string"}, "node": {}}}}}, "required": ["end", "journal", "run", "steps"]}))
+            .example(
+                "A one-step mission, as RON text",
+                json!({ "mission": "(version: 1, title: 1, objectives: [], nodes: [(id: 1, kind: Start), (id: 2, kind: Succeed)], edges: [(1, 2)])" }),
             )
             .input(json!({
                 "type": "object",

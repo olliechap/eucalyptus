@@ -229,6 +229,7 @@ impl AgentSurface for LightSurface {
                 "The light entities in a session's world in entity order: kind (point, spot, directional, sky), intensity and its unit (lumens, lux, or the sky's scale), mobility, whether it casts shadows, and its position when it has a WorldTransform.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"lights": {"type": "array"}, "session": {"type": "string"}}, "required": ["lights", "session"]}))
             .example("Lights in a session", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -245,6 +246,7 @@ impl AgentSurface for LightSurface {
                 "The lighting settings a quality tier gives (default high): sun and lamp shadow resolution, cascades, distance and filtering, the receiver and raster shadow biases, and the GI and AO methods with their sample counts.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"gi": {"type": "object", "properties": {"ao": {"type": "string"}, "ao_directions": {"type": "integer"}, "ao_radius_m": {"type": "number"}, "ao_steps": {"type": "integer"}, "denoise_passes": {"type": "integer"}, "method": {"type": "string"}, "screen_rays": {"type": "integer"}, "screen_steps": {"type": "integer"}}}, "max_lights_per_froxel": {"type": "integer"}, "shadow": {"type": "object", "properties": {"cascades": {"type": "integer"}, "distance_m": {"type": "number"}, "local_resolution": {"type": "integer"}, "max_local_lights": {"type": "integer"}, "pcf_samples": {"type": "integer"}, "raster_bias": {"type": "object", "properties": {"constant": {"type": "integer"}, "slope_scale": {"type": "number"}}}, "receiver_bias_texels": {"type": "object", "properties": {"constant": {"type": "number"}, "normal": {"type": "number"}}}, "resolution": {"type": "integer"}}}, "tier": {"type": "string"}}, "required": ["gi", "max_lights_per_froxel", "shadow", "tier"]}))
             .input(json!({
                 "type": "object",
                 "properties": { "tier": tier_arg() },
@@ -256,6 +258,7 @@ impl AgentSurface for LightSurface {
                 "Renders a built-in scene (a floor, a box, a sun and two lamps) through the lighting feature for a number of frames (default 4) at a quality tier, on this machine's GPU, and returns each pass's mean GPU milliseconds. Software adapters time a CPU rasteriser, not a frame budget. Fails without an adapter; passes are empty without timestamp support.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"adapter": {"type": "string"}, "frames": {"type": "integer"}, "passes": {"type": "array", "items": {"type": "object", "properties": {"frames": {"type": "integer"}, "mean_ms": {"type": "number"}, "pass": {"type": "string"}}}}, "software": {"type": "boolean"}, "tier": {"type": "string"}, "timestamps": {"type": "boolean"}}, "required": ["adapter", "frames", "passes", "software", "tier", "timestamps"]}))
             .input(json!({
                 "type": "object",
                 "properties": {

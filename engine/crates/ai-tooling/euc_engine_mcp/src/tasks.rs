@@ -229,6 +229,7 @@ impl AgentSurface for TaskSurface {
                 "Lists tasks on the board with their state, newest first. By default only open tasks (todo, in_progress, review), 200 at a time; pass offset for the next page. Filter by kind, game, milestone, area, chapter, assignee or text.",
                 Permission::CatalogueRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"count": {"type": "integer"}, "next_offset": {}, "tasks": {"type": "array"}, "total": {"type": "integer"}}, "required": ["count", "next_offset", "tasks", "total"]}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -265,6 +266,7 @@ impl AgentSurface for TaskSurface {
                 "Adds a task to the board in the todo state, for work you found but should not do now.",
                 Permission::TaskWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"created_by": {"type": "string"}, "created_ms": {"type": "integer"}, "id": {"type": "integer"}, "intent": {"type": "string"}, "kind": {"type": "string"}, "notes": {"type": "array"}, "state": {"type": "string"}, "title": {"type": "string"}, "updated_ms": {"type": "integer"}}, "required": ["created_by", "created_ms", "id", "intent", "kind", "notes", "state", "title", "updated_ms"]}))
             .example("File a bug", serde_json::json!({"title": "Crate falls through the dock"}))
             .input({
                 let mut props = meta_schema();

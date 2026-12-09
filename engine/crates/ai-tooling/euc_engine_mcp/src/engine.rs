@@ -161,7 +161,7 @@ impl AgentSurface for EngineSurface {
 
     fn tools(&self) -> Vec<ToolDesc> {
         vec![
-            Self::engine_status_tool(),
+            Self::engine_status_tool().output(serde_json::json!({"type": "object", "properties": {"engine": {"type": "string"}, "games": {"type": "array"}, "modules": {"type": "object", "properties": {"not_started": {"type": "integer"}, "started": {"type": "integer"}, "total": {"type": "integer"}}}, "next": {"type": "string"}, "project": {"type": "string"}, "tasks": {"type": "object", "properties": {"in_progress": {"type": "integer"}, "review": {"type": "integer"}, "todo": {"type": "integer"}}}, "version": {"type": "string"}}, "required": ["engine", "games", "modules", "next", "project", "tasks", "version"]})),
             Self::engine_modules_tool(),
             Self::engine_module_tool(),
         ]
@@ -283,7 +283,11 @@ mod tests {
             }))
             .example("Example", json!({ "name": "ecs" })),
         ];
-        assert_eq!(surface().tools(), by_hand);
+        // The output schema is added beside the macro's descriptor (MCP-38).
+        let mut tools = surface().tools();
+        assert!(tools[0].output.is_some());
+        tools[0].output = None;
+        assert_eq!(tools, by_hand);
         for info in [
             StatusArgs::type_info(),
             ModulesArgs::type_info(),

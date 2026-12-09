@@ -572,6 +572,7 @@ impl AgentSurface for SettingsSurface {
                 "Lists declared settings with their kind, default, scope, phase and whether the engine reads them yet (live). Filter by module, scope, words, player-facing rows or live settings.",
                 Permission::CatalogueRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"count": {"type": "integer"}, "next": {"type": "string"}, "settings": {"type": "array", "items": {"type": "object", "properties": {"default": {"type": ["boolean", "number", "string"]}, "key": {"type": "string"}, "kind": {"type": "string"}, "live": {"type": "boolean"}, "module": {"type": "string"}, "name": {"type": "string"}, "phase": {"type": "integer"}, "player": {"type": ["null", "string"]}, "scope": {"type": "string"}, "section": {"type": "string"}}}}, "truncated": {"type": "boolean"}}, "required": ["count", "next", "settings", "truncated"]}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -589,6 +590,7 @@ impl AgentSurface for SettingsSurface {
                 "Reads effective values for a game (default, then the quality preset, then saved files), and every rule the values break. With no keys or module it lists the saved values. One key also returns its full declaration and rules. preset previews a quality preset without saving it.",
                 Permission::CatalogueRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"broken_rules": {"type": "array"}, "game": {}, "note": {"type": "string"}, "preset": {"type": "string"}, "previewing": {"type": "boolean"}, "values": {"type": "array"}}, "required": ["broken_rules", "game", "note", "preset", "previewing", "values"]}))
             .input(json!({
                 "type": "object",
                 "properties": {
@@ -626,6 +628,7 @@ impl AgentSurface for SettingsSurface {
                 "Lists the player's Settings rows in a headless store: key, page, value, machine or profile, whether the engine reads it, cost tags, and any session lock.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"count": {"type": "integer"}, "rows": {"type": "array", "items": {"type": "object", "properties": {"cost": {"type": "array", "items": {"type": "string"}}, "key": {"type": "string"}, "lock_reason": {}, "locked": {"type": "boolean"}, "page": {"type": "string"}, "scope": {"type": "string"}, "state": {"type": "string"}, "value": {"type": ["string", "number", "boolean"]}}}}}, "required": ["count", "rows"]}))
             .input(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
             ToolDesc::new(
                 "settings_document",
@@ -633,6 +636,7 @@ impl AgentSurface for SettingsSurface {
                 "Reads the headless store's machine document (display, graphics, the GPU probe) or profile document (controls, audio, interface, bindings), non-default values only.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"probe": {}, "schema_version": {"type": "integer"}, "values": {"type": "object"}}, "required": ["probe", "schema_version", "values"]}))
             .example("This machine's settings", serde_json::json!({"store": "machine"}))
             .input(json!({
                 "type": "object",
@@ -646,6 +650,7 @@ impl AgentSurface for SettingsSurface {
                 "Writes rows in the headless store as the Settings screen does: display rows are staged (settings_revert_display puts them back), others are saved. Session locks refuse what they forbid; refused rows come back with the reason.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"applied": {"type": "array", "items": {"type": "string"}}, "display_staged": {"type": "boolean"}, "ok": {"type": "boolean"}, "pending_restart": {"type": "array"}, "refused": {"type": "array"}}, "required": ["applied", "display_staged", "ok", "pending_restart", "refused"]}))
             .example("Cap frames at 60", serde_json::json!({"patch": {"kernel.pacing_hz": 60}}))
             .input(json!({
                 "type": "object",
@@ -665,6 +670,7 @@ impl AgentSurface for SettingsSurface {
                 "Puts back the last confirmed display mode in the headless store.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"ok": {"type": "boolean"}, "reverted": {"type": "boolean"}}, "required": ["ok", "reverted"]}))
             .input(json!({ "type": "object", "properties": {}, "additionalProperties": false })),
             ToolDesc::new(
                 "settings_locks",
@@ -672,6 +678,7 @@ impl AgentSurface for SettingsSurface {
                 "Replaces the headless store's session locks, as a game mode would: pin a value, keep a number between min and max, or forbid choices. input.bindings locks every binding. An empty list lifts them all. Refused over a running game's store, whose locks are the game's.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"applied": {"type": "integer"}}, "required": ["applied"]}))
             .example("Pin the frame cap", serde_json::json!({"locks": [{"key": "kernel.pacing", "value": "low_latency", "reason": "settings.locked_by_mode"}]}))
             .input(json!({
                 "type": "object",

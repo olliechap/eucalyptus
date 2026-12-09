@@ -79,3 +79,43 @@ fn every_tool_example_runs_in_a_fresh_session() {
             .join("\n")
     );
 }
+
+/// MCP-38: a real tool's output is checked against the schema it declares. `kernel_status`
+/// passes its own schema, and fails one that requires a field its output does not have.
+#[test]
+fn a_real_tools_output_is_checked_against_its_declared_schema() {
+    use euc_agent_surface::contract_examples;
+    use euc_verify::surface::{run_example, Outcome};
+
+    let root = std::env::temp_dir().join(format!("euc-surface-real-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let registry = || euc_engine_mcp::engine_registry(&root, Grants::all()).unwrap();
+    let tool = registry()
+        .tools()
+        .into_iter()
+        .find(|tool| tool.name == "kernel_status")
+        .cloned()
+        .unwrap();
+    let declared = tool
+        .output
+        .clone()
+        .expect("kernel_status declares its output");
+    let example = contract_examples(&tool).remove(0);
+    let outcome = run_example(
+        &mut registry(),
+        &tool,
+        &example,
+        &fixtures(),
+        Some(&declared),
+    );
+    assert_eq!(outcome, Outcome::Checked);
+    let mut broken = declared.clone();
+    broken["required"] = json!(["no_such_field"]);
+    let outcome = run_example(&mut registry(), &tool, &example, &fixtures(), Some(&broken));
+    assert!(
+        matches!(outcome, Outcome::BrokeSchema { .. }),
+        "{outcome:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
