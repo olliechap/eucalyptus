@@ -77,7 +77,8 @@ mesh = [
 # Native only, like the importers.
 remote = ["dep:euc_ddc_remote"]
 # Cooks sounds to Opus (the encoder and the 48 kHz resampler; AUD-12). Without it, a sound that
-# resolves to Opus is a cook error that names this feature and `snd.cook_opus`.
+# resolves to Opus is a cook error that names this feature and `snd.cook_opus`. Native only: a
+# browser build cooks nothing and decodes Opus with WebCodecs (AUD-20).
 opus = ["euc_audio_codec/encode"]
 # The `asset_*` agent surface (APIPE-13): tools builds only. `euc_engine_mcp` registers it. Its
 # mesh previews import scenes, so it turns on `mesh`.

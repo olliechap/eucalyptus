@@ -14,8 +14,9 @@ ships = true
 default = ["device", "opus"]
 # Opens the output device and runs the real-time thread through cpal.
 device = ["dep:cpal", "dep:web-sys"]
-# Decodes Opus media through libopus, which CMake builds (AUD-12). Without it the mixer plays
-# PCM16 and IMA ADPCM, and Opus media is refused with `euc_audio_codec::NO_OPUS`.
+# Decodes Opus media through libopus, which CMake builds (AUD-12), and in a browser build through
+# the browser's WebCodecs (AUD-20). Without it the mixer plays PCM16 and IMA ADPCM, and Opus
+# media is refused with `euc_audio_codec::NO_OPUS`.
 opus = ["euc_audio_codec/opus"]
 # The `audio_*` agent surface (AUD-11): tools builds only. `euc_engine_mcp` registers it.
 tools = ["dep:euc_agent_surface", "dep:euc_asset_pipeline", "dep:serde_json"]

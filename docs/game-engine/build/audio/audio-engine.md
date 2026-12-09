@@ -678,7 +678,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | AUD-19 | todo |
+| P4w | L | AUD-19 | review |
 
 **Scope.** libopus needs a C toolchain and libc that `wasm32-unknown-unknown` lacks. Decode the
 cooked Opus packets with the browser's WebCodecs `AudioDecoder` (Chrome has it), behind
@@ -690,7 +690,94 @@ counts in the stream stats, as a slow native refill does. A browser without WebC
 path a build without Opus takes today (`NO_OPUS`): Opus sounds are refused, the rest plays, and
 the console says why.
 
+**Done when.** With the `opus` feature, a browser build decodes cooked Opus through WebCodecs
+into the same stream ring as native; a stream's decoder runs at least its ring ahead; resident
+Opus is decoded whole at load and a voice posted before then waits and starts from its
+beginning; a stream whose decode falls behind plays silence and counts an underrun without ending;
+a browser without WebCodecs refuses Opus with a reason, plays everything else and says why on the
+console; and in Chrome the decode matches libopus within the floor below, seeks included.
+
+**Tests.** Natively, through `HeldOpus` (libopus answering later): the paced walk is bit for bit
+libopus for any pacing and read size, with seeks and loop entries; the lead is kept; a resident
+sound waits then sounds like libopus; a stalled stream under-runs, counts and does not end
+(`euc_audio_codec` tests, `euc_audio`'s `tests/streaming.rs`). In `xtask wasm-test` (node, no
+WebCodecs): `a_page_without_webcodecs_refuses_opus` (REQUIRED). In Chrome, by hand:
+`webcodecs_decodes_the_cooked_packets_as_libopus_does`, exact frame count and at least 120 dB
+against libopus for the whole fixture and for seeks to 0, 1, 961 and 5,000 frames; carried to
+VER-23 for other browsers and as a guard.
+
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (decoding); [web-play.md](../../web-play.md) ("Sound").
+
+**Built (review).**
+- `euc_audio_codec`'s `opus` feature means libopus natively and WebCodecs on wasm32, so a game
+  turns on one feature for every platform. On wasm32 `OpusStream` is `AsyncOpus<WebCodecs>`:
+  `AsyncOpus` walks the same `EAM1` packets as the libopus stream (pre-skip, 16-packet seek
+  pre-roll, prepared loop entries), checks each packet's table of contents without libopus
+  (`packet_shape`), and keeps the decoder fed `set_lead` frames ahead of what has been read.
+  `decode` returning no frames while `waiting()` means "not decoded yet", not the end.
+  `WebCodecs` reaches `AudioDecoder` and `EncodedAudioChunk` by name through `js_sys`, so no
+  unstable `web-sys` API is needed. Its output callback copies each `AudioData`, plane by plane, into an
+  inbox, and a seek starts a fresh decoder so late outputs are never read. The JS objects stay in
+  a per-thread table, so the stream stays `Send`.
+- `StreamDecoder` gained `waiting` and `set_lead`. A stream sets its ring's length as the lead, so
+  WebCodecs decodes a ring ahead of the mixer. A refill that finds nothing decoded yet returns
+  without ending the stream; a looping stream still seeks only at the real end. The audio thread
+  counts an underrun only once a stream has played a frame, so the first frames arriving a frame
+  after the voice starts is a start, not an underrun.
+- Resident Opus in a browser is decoded whole at load: `load_media_encoded` submits every packet,
+  charges the decoded size to the budget, and `update` attaches the media once it is in
+  (`pending_decodes`, `AudioStats::pending_decodes` and `decode_failures`,
+  `last_decode_error`). A voice posted before then waits, silent and not ended, and starts from its
+  beginning.
+- A browser without `AudioDecoder` refuses Opus with `NO_WEBCODECS` (`opus_decodes`,
+  `no_opus_reason`), as a build without the feature refuses it with `NO_OPUS`. `euc_client`'s
+  `Audio::open` reports it to the console once. The asset pipeline's Opus encoder is native only
+  (`cfg(opus_encode)`), so a 3D client with `opus` now builds for wasm32.
+- Tests. Natively, `HeldOpus` (libopus answering only as a test releases packets, and the engine's
+  doc-hidden `answer_opus_later`) shows the paced walk gives libopus's samples bit for bit for
+  any pacing and read size, with seeks and the loop entry. It also shows the lead is kept, a
+  resident sound waits then plays exactly as libopus's, a looping stream matches libopus's stream
+  for ten seconds with no underrun, and a decoder that stops answering under-runs the stream
+  without ending it. On wasm32 (`xtask wasm-test`, in node, which has no WebCodecs) Opus is
+  refused with `NO_WEBCODECS`. In Chrome 158, the same `web_tests` run by `wasm-bindgen-test-runner`
+  (`WASM_BINDGEN_USE_BROWSER=1 NO_HEADLESS=1`, opened by Playwright) decode the fixture
+  `tests/fixtures/webcodecs.eam` to its libopus samples at 141.6 dB, worst sample 1.2e-7, and
+  seeks to 0, 1, 961 and 5,000 frames at 141 dB or more (`ci-logs/p4w/aud20-chrome.log`).
+  The test's floor was 60 dB in that run and is 120 dB since review (`reviews/p4w-pr953-review.md`
+  N5); the measured values clear both.
+- Review (`reviews/p4w-pr953-review.md`): browser decode is not bit-identical to native (see the
+  module spec); N1 to N3 are filed as AUD-22; the Chrome comparison carries to VER-23 (N4).
+- Gate (C1, ruled by the Decision Maker, 2026-12-09): at `16a49cb3`, `ci-logs/p4w/aud20-ci-16a49cb3-head.log`
+  is the full `xtask ci`, every step passing through the build plan check before the provenance
+  check stopped on a shallow clone; after `git fetch --unshallow`,
+  `ci-logs/p4w/aud20-ci-16a49cb3-tail.log` runs `ci/pre-merge.ron`'s steps from the provenance
+  check to cargo deny verbatim (`ci-logs/p4w/tail.ron`) and ends in `ci ok`. Same head, tree and
+  porcelain 0: together one full `xtask ci`. Main `7b1b145a` (#961) was merged in after it, under
+  a targeted re-gate at the merged head (`ci-logs/p4w/aud20-regate.log`).
+
+### AUD-22 Browser Opus decoder hardening
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | AUD-20 | todo |
+
+**Goal.** Filed by AUD-20's review (`reviews/p4w-pr953-review.md`, N1 to N3). Three items in the
+WebCodecs path:
+- `WebCodecs::reset` closes the old decoder before it builds the new one, so if building fails
+  the stream keeps a removed id and later calls report "used off the thread" instead of the real
+  failure. Build the new decoder first and swap it in, or keep the error.
+- Opus stream refills must stay on the thread that opened the stream, because the stream's JS
+  objects live in that thread's table. Today's web build is single-threaded; a threaded browser
+  build (KERN-33) must keep these refills there. Say so in the module spec's web section and in
+  KERN-33.
+- During a whole decode, the JS-side chunk queue and the inbox together briefly hold up to about
+  twice the decoded size, which is not charged to the audio budget. Charge it, or state it in the
+  spec's memory section.
+
+**Tests.** A reset whose new decoder fails reports that failure on every later call; the memory
+item is either charged (a budget test) or written down.
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (decoding, memory).
 
 ## Module rules for implementers
 

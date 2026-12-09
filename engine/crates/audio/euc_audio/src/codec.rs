@@ -7,8 +7,11 @@
 use std::sync::Arc;
 
 pub(crate) use euc_audio_codec::{decode_adpcm_block, media_data};
+pub use euc_audio_codec::{
+    no_opus_reason, opus_decodes, MediaCodec, StreamFormat, ADPCM_BLOCK_FRAMES, NO_OPUS,
+    NO_WEBCODECS, OPUS, WEB_OPUS,
+};
 use euc_audio_codec::{CodecError, OpusStream, HEADER_BYTES};
-pub use euc_audio_codec::{MediaCodec, StreamFormat, ADPCM_BLOCK_FRAMES, NO_OPUS, OPUS};
 
 use crate::AudioError;
 
@@ -22,6 +25,17 @@ pub trait StreamDecoder: Send + 'static {
     fn decode(&mut self, out: &mut [f32]) -> Result<usize, AudioError>;
     /// The next decode starts at `frame`, to the sample.
     fn seek(&mut self, frame: u64) -> Result<(), AudioError>;
+    /// After [`StreamDecoder::decode`] returned no frames: `true` when they are still being
+    /// decoded rather than the media having ended. Only a browser's Opus decoder, WebCodecs,
+    /// answers later (AUD-20); every other decoder decodes as it is asked.
+    fn waiting(&self) -> bool {
+        false
+    }
+    /// Keeps at least `frames` decoding ahead of what has been read, for a decoder that answers
+    /// later: a stream sets its ring's length, so decoding runs a ring ahead of the mixer.
+    fn set_lead(&mut self, _frames: usize) -> Result<(), AudioError> {
+        Ok(())
+    }
 }
 
 fn decode_error(err: CodecError) -> AudioError {
@@ -73,7 +87,32 @@ pub fn decode_media(bytes: &[u8]) -> Result<(Vec<f32>, StreamFormat), AudioError
 
 /// A decoder for encoded media, by the codec its header names.
 pub fn open_decoder(bytes: Arc<[u8]>) -> Result<Box<dyn StreamDecoder>, AudioError> {
+    open_decoder_held(bytes, None)
+}
+
+/// Packets an engine's Opus decoders may still answer with, when a test has them answer later
+/// as a browser's WebCodecs does ([`crate::AudioEngine::answer_opus_later`]).
+pub(crate) type OpusGate = Arc<std::sync::atomic::AtomicU64>;
+
+/// [`open_decoder`], with Opus answered later through `gate` when one is given (tests only;
+/// without libopus there is no gate).
+pub(crate) fn open_decoder_held(
+    bytes: Arc<[u8]>,
+    gate: Option<&OpusGate>,
+) -> Result<Box<dyn StreamDecoder>, AudioError> {
     let format = media_format(&bytes)?;
+    #[cfg(all(feature = "opus", not(target_arch = "wasm32")))]
+    if let (Some(gate), MediaCodec::Opus) = (gate, format.codec) {
+        let decoder = euc_audio_codec::HeldOpus::with_gate(format.channels, Arc::clone(gate))
+            .map_err(decode_error)?;
+        return Ok(Box::new(HeldDecoder {
+            stream: euc_audio_codec::AsyncOpus::with_decoder(bytes, decoder)
+                .map_err(decode_error)?,
+            format,
+        }));
+    }
+    #[cfg(not(all(feature = "opus", not(target_arch = "wasm32"))))]
+    let _ = gate;
     Ok(match format.codec {
         MediaCodec::Pcm16 => Box::new(Pcm16Decoder {
             bytes,
@@ -186,6 +225,44 @@ impl StreamDecoder for OpusDecoder {
 
     fn seek(&mut self, frame: u64) -> Result<(), AudioError> {
         self.stream.seek(frame).map_err(decode_error)
+    }
+
+    fn waiting(&self) -> bool {
+        self.stream.waiting()
+    }
+
+    fn set_lead(&mut self, frames: usize) -> Result<(), AudioError> {
+        self.stream.set_lead(frames).map_err(decode_error)
+    }
+}
+
+/// Opus answered later through a test's gate, as a browser's WebCodecs answers.
+#[cfg(all(feature = "opus", not(target_arch = "wasm32")))]
+struct HeldDecoder {
+    stream: euc_audio_codec::AsyncOpus<euc_audio_codec::HeldOpus>,
+    format: StreamFormat,
+}
+
+#[cfg(all(feature = "opus", not(target_arch = "wasm32")))]
+impl StreamDecoder for HeldDecoder {
+    fn format(&self) -> StreamFormat {
+        self.format
+    }
+
+    fn decode(&mut self, out: &mut [f32]) -> Result<usize, AudioError> {
+        self.stream.decode(out).map_err(decode_error)
+    }
+
+    fn seek(&mut self, frame: u64) -> Result<(), AudioError> {
+        self.stream.seek(frame).map_err(decode_error)
+    }
+
+    fn waiting(&self) -> bool {
+        self.stream.waiting()
+    }
+
+    fn set_lead(&mut self, frames: usize) -> Result<(), AudioError> {
+        self.stream.set_lead(frames).map_err(decode_error)
     }
 }
 
