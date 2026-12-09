@@ -451,3 +451,43 @@ fn the_version_2_replay_fuzz_seed_is_current() {
         path.display()
     );
 }
+
+/// Used by one test only, so no other test's pin shares its address.
+fn pinned_source(_: &World, tick: u64, out: &mut KeyframeOut) {
+    out.push(&(tick ^ 0x5c31).to_le_bytes());
+}
+
+/// As [`pinned_source`].
+fn pinned_sink(_: &mut World, tick: u64, record: &[u8]) -> Result<(), String> {
+    if record.len() as u64 == tick ^ 0x5c31 {
+        return Err("pinned".into());
+    }
+    Ok(())
+}
+
+/// SCRIPT-31: a keyframe source or sink pins its code while its server or client lives, so a
+/// plugin host refuses to unmap the library it came from; the pin goes with the holder.
+#[test]
+fn each_keyframe_hook_pins_its_code_until_its_holder_drops() {
+    use euc_kernel::code_pin::pins_in;
+    let at = |f: usize| f..f + 1;
+    let source = pinned_source as euc_replication::KeyframeSource as usize;
+    let sink = pinned_sink as euc_replication::KeyframeSink as usize;
+
+    let mut s = Session::with_builder(0, |_| None, &rpc_builder());
+    s.server
+        .core
+        .add_keyframe_source("test::Pinned", pinned_source)
+        .unwrap();
+    assert_eq!(pins_in(at(source)), ["`test::Pinned` keyframe source"]);
+    drop(s);
+    assert!(pins_in(at(source)).is_empty());
+
+    let (mut client, _world, _registry) = player();
+    client
+        .add_keyframe_sink("test::Pinned", pinned_sink)
+        .unwrap();
+    assert_eq!(pins_in(at(sink)), ["`test::Pinned` keyframe sink"]);
+    drop(client);
+    assert!(pins_in(at(sink)).is_empty());
+}

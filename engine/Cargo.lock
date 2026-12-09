@@ -5282,6 +5282,7 @@ name = "script_fixture_plugin"
 version = "0.1.0"
 dependencies = [
  "euc_ecs",
+ "euc_kernel",
  "euc_reflect",
  "euc_script",
  "serde",
