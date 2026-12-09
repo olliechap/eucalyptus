@@ -2062,7 +2062,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | VOX-10 | todo |
+| P4 | XS | VOX-10 | review |
 
 **Goal.** Filed by the #941 re-review (`reviews/p4-pr941-review.md`, addendum; not blocking).
 VOX-10's `read_regular` in `euc_voxel_bake/src/agent_surface.rs` checks the file type with
@@ -2079,6 +2079,19 @@ check and the open is still read.
 non-regular file where the platform allows it.
 
 **Done when.** `cargo test -p euc_voxel_bake`; `cargo run -p xtask -- ci`.
+
+**Built (review).** `read_regular` checks the opened handle's own metadata instead of the path's.
+It must be a regular file of at most `MAX_VOXEL_FILE_BYTES`, and the read stays bounded in case
+the file grows. On unix it opens with `O_NOFOLLOW | O_NONBLOCK` (`libc`, unix only, behind
+`tools`):
+- A link swapped in after the path resolved fails with `ELOOP` and is refused as not regular.
+- A FIFO opens without waiting for a writer and is refused by the handle check.
+
+The baked-file comparison checks lengths before bytes.
+
+Tests: the existing link and FIFO tests pass. The new unit test
+`the_handle_check_refuses_what_is_not_a_regular_file` calls `read_regular` directly on a
+regular file, a FIFO, a folder and a link.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md); VOX-10 above.
 

@@ -49,9 +49,10 @@ spec:
               sizeLimit: 1Ki
           initContainers:
           - name: key
-            image: @INIT_IMAGE@
+            # The engine's static key copier (PKG-16), FROM scratch: no shell, a new 0600 file.
+            image: @KEYCOPY_IMAGE@
             imagePullPolicy: Never
-            command: ["/bin/sh", "-c", "umask 077 && cp /secret/token-key /keys/token-key && chmod 0600 /keys/token-key"]
+            args: ["/secret/token-key", "/keys/token-key"]
             securityContext:
               runAsNonRoot: true
               runAsUser: 65532
