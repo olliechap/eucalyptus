@@ -1269,9 +1269,10 @@ than about 1 cm. The reviewer judges at the WP's review whether that touches ant
   on 2,000 random rays; 3,000 random triangles against a reference marched in 1 mm steps and
   bisected on the exact distance (within 1e-9 m); a 0.25 m mesh swept by pieces against every
   triangle alone; a turned compound 300 m out against its parts alone.
-- Cost: `bench_projectile_sweeps` (city scene, 2,000 rounds, half 2 cm balls) on the same
-  loaded host, `phys27` on then off: serial 1.62 → 0.90 ms, on 3 workers 1.19 → 0.55 ms, the same
-  1,578 hits (`ci-logs/phys27/bench.md`).
+- Cost: `bench_projectile_sweeps` (city scene, 2,000 rounds, half 2 cm balls), `phys27` and the
+  head interleaved three times on a 4-vCPU host at load under 1: serial 1.65 to 2.18 ms → 0.90 to
+  1.26 ms, on 3 workers 0.70 to 0.78 ms → 0.39 to 0.54 ms, the same 1,578 hits
+  (`ci-logs/phys27/bench.md`).
 - Security note: the hit is no longer short of a wall, so a target standing against cover is
   judged against the wall's true face, and a muzzle against a wall reports the wall at 0, never
   past it.
@@ -1785,7 +1786,8 @@ mover's proof.
 `cargo run -p xtask -- ci`.
 
 **Built (review).** Provisional on: nothing.
-- Measured first (main d82d9b5, `ci-logs/phys35/cost-before.md`): on dense floors the mover made
+- Measured first (main d82d9b5; the same figures under `phys35` in `ci-logs/phys35/cost-phys35.md`):
+  on dense floors the mover made
   171 (0.25 m) and 771 (0.1 m) part-queries a pawn-tick, nearly all in the three downward probes
   (the `was_grounded` probe, the snap and the ground probe): every triangle under the capsule's
   box was sampled at t = 0, then bounded and placed, though the probe stops at t = 0 on the
@@ -1804,12 +1806,21 @@ mover's proof.
   `MoverCounters::reach_culled`; the `test-faults` token `phys35`
   (`faults::set_reach_cull_off`) restores every candidate.
 - Dense floors and row M are now under R84(4)'s `Stress` bar in `phys25_cost` (they were
-  `Reported`). Result (`ci-logs/phys35/cost-after.md`): the dense floors make 11 to 30
-  part-queries a pawn-tick, and their mean is 0.11× to 0.29× today's controller's; row M 0.41×
-  to 0.59×; every replay within 2×.
-- The mover's rows and grader pass with the cull (`ci-logs/phys35/rows.md`, the same rows under
-  `phys35` beside them), the dense-floor row with 0 false stops and misses. No pin moved: the
-  whole `euc_physics` suite passes unchanged but `reused_samples_are_lower_bounds_along_a_later_advance`,
+  `Reported`). Result on a 4-vCPU host at load under 1 (`ci-logs/phys35/cost-head.md`, and
+  `cost-phys35.md` for the same run without the cull): the dense floors make 11 to 30
+  part-queries a pawn-tick (171 and 771 without), with mean 0.16× to 0.24×, p99 0.10× to 0.30×
+  and replay 0.12× to 0.25× today's controller's (0.85× to 1.26× without); row M 7 to 8
+  part-queries (about 20), mean 0.58× and 0.61×, p99 0.55× and 0.52×, replay 0.43× and 0.49×
+  (about 1.0× without). The run's other failures are main's, in both arms: PHYS-39's crowds and
+  stairs at 1,000 m and the crowd valve uses at 0 m.
+- `tests/phys35_cull.rs`: on 21 cost scenes (dense floors, row M, the 2 m trimesh, the wall, the
+  corner, stairs and the crowd of 16, at 0 and 1,000 m, the wall at 1,088 m) every pawn-tick ends
+  at the same feet bit for bit, grounded alike, with the cull and under `phys35`; on the dense
+  floors the part-queries fall from over 100 to under 40 a pawn-tick.
+- The mover's rows and grader (all 17 `rows_*`, R5's mutations among them) pass with the cull
+  and under `phys35` (`ci-logs/phys35/rows-head.log`, `rows-phys35.log`): every error, false-stop
+  and miss column is the same in both; only the query and graded-line counts fall. No pin moved:
+  the whole `euc_physics` suite passes unchanged but `reused_samples_are_lower_bounds_along_a_later_advance`,
   which now runs with the cull on and off (with it, a wall out of reach is left unsampled, so
   fewer lines are reused: the floor is 50 on, 100 off).
 
