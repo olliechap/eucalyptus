@@ -59,7 +59,9 @@ const HELD_PER_WRITTEN: usize = (REGION_ENTRY_BYTES + PAGE_SLOT_BYTES + CHUNK_ED
     .div_ceil(PAGE_HEADER + CHUNK_EDITS_MIN_BYTES);
 /// The most a seed holds, charged as it is read (VOX-16): what the records of a keyframe at the
 /// largest cap can cost, so whatever a source writes is read whole and no file grows the seed
-/// past it.
+/// past it. 80 MiB. The charge counts the bytes asked of the allocator, not its rounding: the
+/// process's resident memory grows about 1.3 times what is charged, about 107 MB at the bound
+/// (`reviews/p4m-pr961-review-sec.md`, C2).
 #[doc(hidden)]
 pub const MAX_SEED_HELD_BYTES: usize = MAX_SEED_BYTES * HELD_PER_WRITTEN;
 

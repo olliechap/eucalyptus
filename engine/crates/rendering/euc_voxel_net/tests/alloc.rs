@@ -123,10 +123,13 @@ fn main() {
 /// are made as the crafted file's would be; the sink reads them one at a time as a seek does.
 fn keyframe_seed() -> (u64, u64, u64, u64) {
     const PAGE_HEADER: usize = 14;
+    // Region `k` is field 0 at (k >> 16, k & 0xffff), so the keys come in ascending order:
+    // the order that leaves B-tree nodes emptiest and costs the most per region (C1 of the
+    // security review).
     fn page(region: u32, len: usize) -> Vec<u8> {
-        let mut r = vec![1u8, (region >> 24) as u8];
+        let mut r = vec![1u8, 0];
+        r.extend_from_slice(&((region >> 16) as u16).to_le_bytes());
         r.extend_from_slice(&(region as u16).to_le_bytes());
-        r.extend_from_slice(&((region >> 16) as u16 & 0xff).to_le_bytes());
         r.extend_from_slice(&1u32.to_le_bytes());
         r.extend_from_slice(&0u16.to_le_bytes());
         r.extend_from_slice(&1u16.to_le_bytes());

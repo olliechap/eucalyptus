@@ -2134,7 +2134,9 @@ review. Must land before a game loads replays it did not record.
   one written byte can cost held: a one-page region of 12 bytes is a 26-byte record held as
   an entry, a slot and 12 bytes, 5 to 1 rounded up. So it is 80 MiB, a keyframe the source
   writes at any cap is read whole, and no file grows a seed past it. The source's output does
-  not change.
+  not change. The charge counts the bytes asked of the allocator, not its rounding: resident
+  memory grows about 1.3 times the charged figure, about 107 MB at the bound (security review
+  C2).
 - *Names.* `ReplayHeader::decode` holds a file's source names to `check_name`, which now also
   refuses a control character (registration too), so a name that reaches a log or an error
   prints as itself.
@@ -2145,9 +2147,10 @@ review. Must land before a game loads replays it did not record.
   its last keyframe seeds both edited regions), a keyframe of a thousand empty pages and one of
   short first pages (each refused by the sink, naming it). `replay_file` gains a version 2
   seed, `short_hooked`, written by `tests/replay.rs`.
-- *For review.* 80 MiB is the bound because the source may write 16 MiB of 12-byte regions; a
-  smaller bound would need a per-file cap the sink can read, or a source that never writes
-  regions that small.
+- *Security review.* `reviews/p4m-pr961-review-sec.md`: approved with conditions, the 80 MiB
+  bound kept (a smaller one would need a per-file cap the sink can read, or a source that never
+  writes regions that small). C1: the allocation test adds its regions in ascending key order,
+  the order that costs the most per region. C2: the resident-memory note above.
 
 Tests: `keyframe.rs`: `empty_and_short_pages_are_refused` (and a refused page charges and
 holds nothing), `new_regions_are_refused_once_the_charged_bound_is_reached` (regions each the
@@ -2155,8 +2158,8 @@ last page of a 65-page table, refused at the bound and not before), and
 `the_largest_keyframe_of_the_shortest_regions_is_read_whole`; the existing `keyframe.rs`
 tests with regions of at least 12 bytes. `tests/alloc.rs`: 200,000 empty pages, each of a new
 region, are refused and grow the client by under 4 KiB; crafted one-page regions are read
-until the bound refuses one, and the seed then holds, counted by the allocator, no more than
-it charged (65 MB live, 84 MB charged). `container.rs`:
+in ascending key order until the bound refuses one, and the seed then holds, counted by the
+allocator, no more than it charged. `container.rs`:
 `a_source_name_that_is_not_module_name_is_refused`. `tests/fuzz_seeds.rs`:
 `the_voxel_replay_keyframe_seeds_are_current`. `tests/edits_net.rs`'s
 `a_seek_shows_the_field_as_it_was_at_the_tick_sought` passes unchanged.
