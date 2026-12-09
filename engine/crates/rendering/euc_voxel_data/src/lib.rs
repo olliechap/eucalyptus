@@ -43,7 +43,7 @@ pub use edit::{
 };
 pub use region::{
     decode_chunk_edits, encode_chunk_edits, fnv1a64, region_base_hash, ChunkRegion,
-    CHUNK_EDITS_MAGIC, CHUNK_EDITS_VERSION, MAX_REGION_CHUNK_SIZE,
+    CHUNK_EDITS_MAGIC, CHUNK_EDITS_MIN_BYTES, CHUNK_EDITS_VERSION, MAX_REGION_CHUNK_SIZE,
 };
 
 use thiserror::Error;

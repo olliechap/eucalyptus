@@ -72,8 +72,10 @@ impl Media {
         let format = media_format(&bytes)?;
         // Streamed media is decoded only when a voice starts, so a build without the decoder
         // refuses Opus here rather than playing it as silence.
-        if format.codec == MediaCodec::Opus && !euc_audio_codec::OPUS {
-            return Err(crate::AudioError::Decode(euc_audio_codec::NO_OPUS.into()));
+        if format.codec == MediaCodec::Opus && !euc_audio_codec::opus_decodes() {
+            return Err(crate::AudioError::Decode(
+                euc_audio_codec::no_opus_reason().into(),
+            ));
         }
         let frames = usize::try_from(format.frames)
             .map_err(|_| crate::AudioError::Decode("media too long".into()))?;
@@ -913,7 +915,12 @@ impl AudioRenderer {
                 Fetch::Ended => return Some(true),
                 Fetch::Starved => {
                     // An underrun: silence until the decoder catches up, never a decode here.
-                    self.shared.stream_underruns.fetch_add(1, Ordering::Relaxed);
+                    // A stream whose first frames have not arrived is still starting, not
+                    // under-run: a browser's WebCodecs answers a frame after the stream opens
+                    // (AUD-20); natively the ring is filled before the voice starts.
+                    if v.popped > 0 {
+                        self.shared.stream_underruns.fetch_add(1, Ordering::Relaxed);
+                    }
                     break;
                 }
             };

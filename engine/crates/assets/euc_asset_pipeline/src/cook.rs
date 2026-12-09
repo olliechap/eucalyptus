@@ -110,10 +110,13 @@ pub struct CookTarget {
     /// Servers skip textures and audio.
     pub textures: bool,
     pub audio: bool,
+    /// The package is laid out in range chunks of `cook.web_range_chunk_kb` (APIPE-38), so a
+    /// browser reads it with HTTP range requests (IO-17).
+    pub range_chunks: bool,
 }
 
 impl CookTarget {
-    pub const PRESETS: [&'static str; 3] = ["editor", "pc-client", "pc-server"];
+    pub const PRESETS: [&'static str; 4] = ["editor", "pc-client", "pc-server", "web-client"];
 
     /// Fast cooks for the studio: uncompressed textures.
     pub fn editor() -> Self {
@@ -126,6 +129,7 @@ impl CookTarget {
             mips: true,
             textures: true,
             audio: true,
+            range_chunks: false,
         }
     }
 
@@ -150,18 +154,39 @@ impl CookTarget {
         }
     }
 
+    /// A game in a browser (APIPE-38): BC7, BC5 and BC6H textures as on PC, which desktop
+    /// Chrome samples as they are where the adapter has `texture-compression-bc`; on one without
+    /// it the renderer decodes them on the CPU at load (`upload_cooked_texture`), so the package
+    /// holds one copy. Sounds stay Opus, which the browser decodes through WebCodecs (AUD-20).
+    /// The package is laid out in range chunks for HTTP range reads.
+    pub fn web_client() -> Self {
+        Self {
+            name: "web-client".into(),
+            platform: "web".into(),
+            range_chunks: true,
+            ..Self::pc_client()
+        }
+    }
+
     pub fn preset(name: &str) -> Option<Self> {
         match name {
             "editor" => Some(Self::editor()),
             "pc-client" => Some(Self::pc_client()),
             "pc-server" => Some(Self::pc_server()),
+            "web-client" => Some(Self::web_client()),
             _ => None,
         }
     }
 
     fn fingerprint(&self) -> Vec<u8> {
+        // Range chunks name themselves only when on, so every other target keeps its key.
+        let chunks = if self.range_chunks {
+            "|range-chunks"
+        } else {
+            ""
+        };
         format!(
-            "{}|{}|{}|{}|{:?}|{}|{}|{}",
+            "{}|{}|{}|{}|{:?}|{}|{}|{}{chunks}",
             self.name,
             self.platform,
             self.tier,
@@ -765,6 +790,31 @@ impl Cooker {
         crate::generate::run(&self.generators, &self.content_root, &runner, &self.ddc, db)
     }
 
+    /// How `target`'s release package is written (APIPE-38): the zstd level, and range chunks of
+    /// `cook.web_range_chunk_kb` when the target asks for them.
+    /// Such a package also carries the dependency index a browser uses to fetch a start set
+    /// (IO-17).
+    fn release_layout(
+        &self,
+        target: &CookTarget,
+        db: &AssetDb,
+        report: &CookReport,
+    ) -> Result<ReleaseLayout, AssetError> {
+        Ok(ReleaseLayout {
+            zstd_level: self.zstd_level,
+            range_chunk: if target.range_chunks {
+                self.settings.web_range_chunk_kb * 1024
+            } else {
+                0
+            },
+            dependencies: if target.range_chunks {
+                Some(dependency_index(db, report)?)
+            } else {
+                None
+            },
+        })
+    }
+
     /// The zstd level release packages are written at (`io.zstd_level`, 0 to 19); 0 stores
     /// every block raw.
     pub fn set_zstd_level(&mut self, level: u8) {
@@ -1015,8 +1065,13 @@ impl Cooker {
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| self.project_root.join(COOKED_DIR))
                 .join(&target.name);
-            let (package, registry, manifest) =
-                write_release(&report, target, &dir, self.zstd_level, &self.jobs)?;
+            let (package, registry, manifest) = write_release(
+                &report,
+                target,
+                &dir,
+                self.release_layout(target, db, &report)?,
+                &self.jobs,
+            )?;
             report.package = Some(package);
             report.registry = Some(registry);
             report.manifest = Some(manifest);
@@ -2647,13 +2702,74 @@ pub(crate) fn build_id_fields(zstd_level: u8, colliders: bool) -> Vec<Vec<u8>> {
     fields
 }
 
+/// How a release package is written: its zstd level and, for a target with range chunks, the
+/// chunk size in bytes (0 for none) and the dependency index it carries (IO-17).
+#[derive(Clone, Debug)]
+struct ReleaseLayout {
+    zstd_level: u8,
+    range_chunk: u32,
+    dependencies: Option<Vec<u8>>,
+}
+
+/// The dependency index of a package read over HTTP (IO-17): for each content path, every
+/// asset its source's hard dependency closure cooked to, its own sub-assets included, so a
+/// browser fetches an asset with everything it needs.
+fn dependency_index(db: &AssetDb, report: &CookReport) -> Result<Vec<u8>, AssetError> {
+    let by_source: BTreeMap<AssetId, Vec<AssetId>> = report
+        .sources
+        .iter()
+        .map(|source| {
+            (
+                source.id,
+                source
+                    .artifacts
+                    .iter()
+                    .map(|artifact| artifact.id)
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut index = crate::content::DependencyIndex::default();
+    if let Some(source) = report
+        .sources
+        .iter()
+        .find(|source| source.path == crate::content::DEPENDENCY_INDEX)
+    {
+        return Err(AssetError::Cook(format!(
+            "{}: the web-client package keeps this path for its dependency index; move the file",
+            source.path
+        )));
+    }
+    for source in &report.sources {
+        if source.artifacts.is_empty() {
+            continue;
+        }
+        let mut ids: BTreeSet<AssetId> = BTreeSet::new();
+        for dep in db
+            .graph()
+            .closure(&[source.id], euc_asset_db::EdgeMask::HARD, u32::MAX)
+        {
+            ids.extend(by_source.get(&dep).into_iter().flatten().copied());
+        }
+        index
+            .assets
+            .insert(source.path.clone(), ids.into_iter().collect());
+    }
+    Ok(index.encode())
+}
+
 fn write_release(
     report: &CookReport,
     target: &CookTarget,
     dir: &Path,
-    zstd_level: u8,
+    layout: ReleaseLayout,
     jobs: &JobSystem,
 ) -> Result<(PathBuf, PathBuf, PathBuf), AssetError> {
+    let ReleaseLayout {
+        zstd_level,
+        range_chunk,
+        dependencies,
+    } = layout;
     std::fs::create_dir_all(dir)
         .map_err(|e| AssetError::Cook(format!("{}: {e}", dir.display())))?;
     let mut build = ContentHash::hasher();
@@ -2662,6 +2778,16 @@ fn write_release(
         .any(|artifact| artifact.type_id == types::COLLIDER);
     for field in build_id_fields(zstd_level, colliders) {
         build.field(&field);
+    }
+    // The layout changes the package's bytes; packages without range chunks keep their ids.
+    if range_chunk > 0 {
+        build.field(b"range chunks");
+        build.field(&range_chunk.to_le_bytes());
+    }
+    // The dependency index: a changed hard edge changes it without changing any asset's bytes.
+    if let Some(index) = &dependencies {
+        build.field(b"dependencies");
+        build.field(index);
     }
     // The id and type too: an asset that changes either keeps its bytes but not its build.
     for artifact in report.artifacts() {
@@ -2674,6 +2800,9 @@ fn write_release(
     let mut writer = PackageWriter::new(build_id, platform);
     writer
         .set_zstd_level(zstd_level)
+        .map_err(|e| AssetError::Cook(e.to_string()))?;
+    writer
+        .set_range_chunk(range_chunk)
         .map_err(|e| AssetError::Cook(e.to_string()))?;
     let mut entries = Vec::new();
     let mut registry = RegistryWriter::new();
@@ -2707,6 +2836,19 @@ fn write_release(
                 size: artifact.bytes.len() as u64,
             });
         }
+    }
+    if let Some(index) = dependencies {
+        // In the package's block hashes and Merkle root as every asset is, and in the build id
+        // above.
+        writer
+            .add(PackageAsset {
+                id: AssetId::from_path(crate::content::DEPENDENCY_INDEX),
+                type_name: crate::content::DEPENDENCY_INDEX_TYPE.into(),
+                path: Some(crate::content::DEPENDENCY_INDEX.into()),
+                locality: 0,
+                levels: vec![index],
+            })
+            .map_err(|e| AssetError::Cook(e.to_string()))?;
     }
     let package = dir.join(PACKAGE_FILE);
     let summary = writer

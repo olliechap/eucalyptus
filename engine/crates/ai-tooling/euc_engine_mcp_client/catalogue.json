@@ -708,7 +708,8 @@
                 "enum": [
                   "editor",
                   "pc-client",
-                  "pc-server"
+                  "pc-server",
+                  "web-client"
                 ]
               }
             },
@@ -6554,6 +6555,261 @@
           "permission": "world.read",
           "summary": "Renders a built-in scene (a floor, a bright and a dark box) through the post feature for a number of frames (default 4) with a profile's stack, on this machine's GPU, and returns each post pass's mean GPU milliseconds and the exposure the view reached. Software adapters time a CPU rasteriser, not a frame budget. Fails without an adapter; passes are empty without timestamp support.",
           "title": "Post pass timings and exposure",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "procgen",
+      "summary": "Procedural generation graphs: node types, reading and checking graphs, running a graph over a region or tile, and explaining generated elements.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "element_id": "00000000000000ff"
+              },
+              "title": "An element"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "element_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "element_id"
+            ],
+            "type": "object"
+          },
+          "name": "procgen_explain",
+          "permission": "world.read",
+          "summary": "Where an element (point, placement or spline, by its hex id from procgen_result) came from: the run, the output pin and node that made it, the node's type, resolved parameters and inputs (which node and pin each reads), the tile it stands in and the seed. Reads the last 8 runs.",
+          "title": "Explain a generated element",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "graph": "engine/content/world/reference/pg_valley.procgraph.ron"
+              },
+              "title": "The reference graph"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "graph": {
+                "description": "A `.procgraph.ron` file, relative to the project root.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "graph"
+            ],
+            "type": "object"
+          },
+          "name": "procgen_graph_get",
+          "permission": "asset.read",
+          "summary": "A `.procgraph.ron` graph as JSON (nodes with stable ids, types and parameters, edges, exposed parameters, mode, layout) and its content hash.",
+          "title": "Read a procgen graph",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "graph": "engine/content/world/reference/pg_valley.procgraph.ron"
+              },
+              "title": "The reference graph"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "exposed": {
+                "description": "Values for the graph's exposed parameters, by name.",
+                "type": "object"
+              },
+              "graph": {
+                "description": "A `.procgraph.ron` file, relative to the project root.",
+                "type": "string"
+              },
+              "json": {
+                "type": "object"
+              },
+              "resolution_m": {
+                "description": "Metres between samples. Default 1.",
+                "maximum": 1024,
+                "minimum": 0.05,
+                "type": "number"
+              },
+              "runtime": {
+                "type": "boolean"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "name": "procgen_graph_validate",
+          "permission": "world.read",
+          "summary": "Compiles a graph, from a file (`graph`) or as JSON in procgen_graph_get's shape (`json`), against the server's node types and returns every error: unknown node types, edges of mismatched types, open required inputs, cycles, parameters undeclared, of the wrong kind or out of range, and offline nodes in a runtime graph (`runtime`).",
+          "title": "Check a procgen graph",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "Every node type"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "category": {
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "name": "procgen_nodes",
+          "permission": "asset.read",
+          "summary": "Every node type the server can run (built-in and offline), each with its name@version, category, input and output pins with their types, and parameters with defaults, ranges, units and help. `category` keeps one palette group (`noise`, `mask`, `erosion`, ...).",
+          "title": "List procgen node types",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "bounds": {
+                  "max": [
+                    128,
+                    128
+                  ],
+                  "min": [
+                    0,
+                    0
+                  ]
+                },
+                "graph": "engine/content/world/reference/pg_valley.procgraph.ron",
+                "outputs": [
+                  "1.height"
+                ],
+                "seed": 7
+              },
+              "title": "A corner of the reference valley"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "bounds": {
+                "additionalProperties": false,
+                "properties": {
+                  "max": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "min": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "min",
+                  "max"
+                ],
+                "type": "object"
+              },
+              "exposed": {
+                "description": "Values for the graph's exposed parameters, by name.",
+                "type": "object"
+              },
+              "graph": {
+                "description": "A `.procgraph.ron` file, relative to the project root.",
+                "type": "string"
+              },
+              "outputs": {
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "resolution_m": {
+                "description": "Metres between samples. Default 1.",
+                "maximum": 1024,
+                "minimum": 0.05,
+                "type": "number"
+              },
+              "seed": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "tile": {
+                "items": {
+                  "type": "integer"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              }
+            },
+            "required": [
+              "graph",
+              "outputs"
+            ],
+            "type": "object"
+          },
+          "name": "procgen_preview",
+          "permission": "world.read",
+          "summary": "Evaluates `outputs` (`node.pin`, such as `6.height`) of a graph over `bounds` ({min, max} in metres on the ground plane) or one `tile` ([x, z] of procgen.tile_size_m), at `resolution_m` with `seed`, in memory, and returns an `eval_id` for procgen_result and procgen_explain. At most 1,048,576 samples; nothing is written; graphs with source nodes are refused (bake them).",
+          "title": "Run a procgen graph over a region",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "eval_id": 1
+              },
+              "title": "A run's numbers"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "eval_id": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "image": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "eval_id"
+            ],
+            "type": "object"
+          },
+          "name": "procgen_result",
+          "permission": "world.read",
+          "summary": "A run's region, seed, piece counts and each output: a field's sample count, min, max and mean; an element set's count and first 64 elements (hex id, ground position); a spline set's ids and tags. `image`, one of the run's field outputs (`node.pin`), adds a PNG of it as grey from its lowest to its highest value.",
+          "title": "Read a procgen run's results",
           "version": 1
         }
       ]

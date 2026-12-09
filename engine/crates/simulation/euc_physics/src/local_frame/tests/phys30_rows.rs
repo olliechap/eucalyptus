@@ -108,9 +108,9 @@ fn shapes() -> Vec<(String, Box<dyn Shape>, Vector, f32)> {
 /// `reviews/phys30-plan-review.md`). Then the upright capsule beside a vertical edge
 /// ([`vertical_edge_rows`]) and a lone triangle ([`triangle_rows`]).
 fn rows() -> Vec<(String, Worst)> {
-    let mut rows = box_rows();
-    rows.extend(vertical_edge_rows());
-    rows.extend(triangle_rows());
+    let mut rows = box_rows(&CORE_GAPS, &OFFSETS);
+    rows.extend(vertical_edge_rows(&CORE_GAPS, &OFFSETS));
+    rows.extend(triangle_rows(&CORE_GAPS, &OFFSETS));
     rows
 }
 
@@ -131,7 +131,7 @@ fn rotations() -> Vec<Rotation> {
 
 const OFFSETS: [Vector; 2] = [Vector::ZERO, Vector::new(400.0, 0.0, -300.0)];
 
-fn box_rows() -> Vec<(String, Worst)> {
+pub(super) fn box_rows(gaps: &[f32], offsets: &[Vector]) -> Vec<(String, Worst)> {
     let rotations = rotations();
     let mut rows = Vec::new();
     for (label, shape, half, border) in shapes() {
@@ -150,10 +150,10 @@ fn box_rows() -> Vec<(String, Worst)> {
         ];
         for (place, feature, out) in placements {
             let mut w = Worst::default();
-            for offset in OFFSETS {
+            for &offset in offsets {
                 for rot in &rotations {
                     let pose = Pose::from_parts(Vector::new(0.0, -half.y, 0.0), *rot);
-                    for gap in CORE_GAPS {
+                    for &gap in gaps {
                         for prediction in PREDICTIONS {
                             grade_single(
                                 &*shape, half, border, &pose, feature, out, gap, offset,
@@ -173,7 +173,7 @@ fn box_rows() -> Vec<(String, Worst)> {
 /// outside corner, and GJK's degenerate case): boxes and hulls 4 m tall, yawed only, so the
 /// edge stays vertical, the core level with the edge's middle and `core_gap` off it
 /// horizontally.
-fn vertical_edge_rows() -> Vec<(String, Worst)> {
+pub(super) fn vertical_edge_rows(gaps: &[f32], offsets: &[Vector]) -> Vec<(String, Worst)> {
     let mut rows = Vec::new();
     for (label, shape, half, border) in shapes() {
         let half_y = 2.0;
@@ -196,14 +196,14 @@ fn vertical_edge_rows() -> Vec<(String, Worst)> {
             unreachable!("{label}: {shape:?}", shape = shape.shape_type())
         };
         let mut w = Worst::default();
-        for offset in OFFSETS {
+        for &offset in offsets {
             for k in 0..24 {
                 let rot = Rotation::from_rotation_y(k as f32 * std::f32::consts::TAU / 24.0);
                 let pose = Pose::from_parts(Vector::ZERO, rot);
                 // The core runs up from `HH` below the edge's middle to `HH` above it.
                 let feature = Vector::new(tall.x, -HH, tall.z);
                 let out = Vector::new(1.0, 0.0, 1.0).normalize();
-                for gap in CORE_GAPS {
+                for &gap in gaps {
                     for prediction in PREDICTIONS {
                         grade_single(
                             &*shape, tall, border, &pose, feature, out, gap, offset, prediction,
@@ -221,7 +221,7 @@ fn vertical_edge_rows() -> Vec<(String, Worst)> {
 /// A lone triangle (E5; `core_contact`'s general path, which no engine shape takes but which
 /// PHYS-30 changed): its face, an edge and a corner, the core `core_gap` off along a direction
 /// in the feature's normal cone, graded against `segment_triangle` in `f64`.
-fn triangle_rows() -> Vec<(String, Worst)> {
+pub(super) fn triangle_rows(gaps: &[f32], offsets: &[Vector]) -> Vec<(String, Worst)> {
     let tri = [
         Vector::new(-1.0, 0.0, -1.0),
         Vector::new(1.5, 0.0, -0.8),
@@ -253,14 +253,14 @@ fn triangle_rows() -> Vec<(String, Worst)> {
     let mut rows = Vec::new();
     for (place, feature, out) in placements {
         let mut w = Worst::default();
-        for offset in OFFSETS {
+        for &offset in offsets {
             for rot in &rotations {
                 let pose2 = Pose::from_parts(offset, *rot);
                 let fw = pose2 * feature;
                 let ow = rot * out;
                 let up = if ow.y >= 0.0 { HH } else { -HH };
                 let world_tri = tri.map(|v| add(reference(*rot, d(v), false), d(offset)));
-                for gap in CORE_GAPS {
+                for &gap in gaps {
                     let at = Pose::from_translation(fw + ow * gap + Vector::Y * up);
                     let capsule = Capsule::new_y(HH, R);
                     let world =
@@ -291,7 +291,7 @@ fn triangle_rows() -> Vec<(String, Worst)> {
     rows
 }
 
-fn failures(rows: &[(String, Worst)]) -> Vec<String> {
+pub(super) fn failures(rows: &[(String, Worst)]) -> Vec<String> {
     rows.iter()
         .filter(|(label, w)| {
             // E5's bars: 0.1° everywhere; 2e-7 m on boxes and hulls (PR 1's), 5e-7 m on the

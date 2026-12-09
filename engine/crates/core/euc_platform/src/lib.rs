@@ -384,6 +384,9 @@ pub struct PluginSymbols<'a> {
     pub create: &'a [u8],
     /// `fn() -> &'static str`, returning `std::any::type_name::<T>()` as the library sees it.
     pub type_name: &'a [u8],
+    /// `fn(&'static L)`, called with the host's `L` before `create` (SCRIPT-31: the host's
+    /// code pin registry). A library without it is refused.
+    pub link: &'a [u8],
 }
 
 /// A value made by a plugin library's entry point, holding that library. The value's code lives
@@ -414,14 +417,55 @@ impl<T: ?Sized> PluginInstance<T> {
     /// SCRIPT-14) so that only a crate allowed `unsafe` (README §7.3), today `euc_script`, can
     /// unmap a library, each call with its own `// SAFETY:` comment.
     pub unsafe fn unload(self) {
+        let library = self.into_library();
+        // SAFETY: the caller's contract is this one's.
+        unsafe { library.unload() }
+    }
+
+    /// Drops the value and keeps the library mapped, for a caller that checks something
+    /// between the two (SCRIPT-31: that no code pin lies in the library). If the value's drop
+    /// panics, the library is leaked.
+    pub fn into_library(self) -> PluginLibrary {
         let mut this = std::mem::ManuallyDrop::new(self);
         // SAFETY: `this` is never used again and its own `Drop` does not run, so each field is
-        // dropped exactly once here: the value first, while its library is mapped, then the
-        // library. If the value's drop unwinds, the library field is never dropped (leaked).
+        // taken or dropped exactly once here: the value first, while its library is mapped;
+        // the library moves out unread into a `PluginLibrary`. If the value's drop unwinds,
+        // the library field is never taken (leaked).
         unsafe {
             std::mem::ManuallyDrop::drop(&mut this.value);
-            std::mem::ManuallyDrop::drop(&mut this.lib);
+            PluginLibrary {
+                lib: std::mem::ManuallyDrop::new(std::mem::ManuallyDrop::take(&mut this.lib)),
+            }
         }
+    }
+
+    /// The address span of the library's image, found from its exported symbol `symbol`
+    /// ([`DynLib::image_range`]).
+    pub fn image_range(&self, symbol: &[u8]) -> Option<std::ops::Range<usize>> {
+        self.lib.image_range(symbol)
+    }
+}
+
+/// A plugin library whose value has been dropped ([`PluginInstance::into_library`]). Like a
+/// [`PluginInstance`], a plain drop leaks the library; only [`Self::unload`] unmaps it.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct PluginLibrary {
+    lib: std::mem::ManuallyDrop<DynLib>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PluginLibrary {
+    /// Unmaps the library.
+    ///
+    /// # Safety
+    ///
+    /// As [`PluginInstance::unload`]: nothing the library's code made may still be alive or
+    /// running anywhere.
+    pub unsafe fn unload(self) {
+        let mut this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never used again and its own `Drop` does not run, so the library
+        // is dropped exactly once; the caller vouches that none of its code is still held.
+        unsafe { std::mem::ManuallyDrop::drop(&mut this.lib) }
     }
 }
 
@@ -457,6 +501,63 @@ pub struct PluginHeader {
     pub magic: u32,
     pub abi_version: u32,
     pub fingerprint: [u8; 32],
+}
+
+/// The span of the image holding `addr` (SCRIPT-31). Linux reads the loader's list
+/// (`dl_iterate_phdr`), Windows the module's size (`GetModuleInformation`).
+#[cfg(all(not(target_arch = "wasm32"), not(windows)))]
+fn image_containing(addr: usize) -> Option<std::ops::Range<usize>> {
+    crash::image_containing(addr)
+}
+
+#[cfg(all(windows, not(miri)))]
+fn image_containing(addr: usize) -> Option<std::ops::Range<usize>> {
+    use windows_sys::Win32::Foundation::HMODULE;
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    };
+    use windows_sys::Win32::System::ProcessStatus::{K32GetModuleInformation, MODULEINFO};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut module: HMODULE = std::ptr::null_mut();
+    // SAFETY: with `FROM_ADDRESS` the name argument is an address inside a module, read only
+    // to find that module; `UNCHANGED_REFCOUNT` takes no reference, so nothing is released.
+    // `module` is a valid out pointer.
+    let found = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            addr as *const u16,
+            &mut module,
+        )
+    };
+    if found == 0 || module.is_null() {
+        return None;
+    }
+    let mut info = MODULEINFO {
+        lpBaseOfDll: std::ptr::null_mut(),
+        SizeOfImage: 0,
+        EntryPoint: std::ptr::null_mut(),
+    };
+    // SAFETY: `module` is a module of this process, which the caller's open library keeps
+    // loaded; `info` is a valid out pointer of the size passed.
+    let ok = unsafe {
+        K32GetModuleInformation(
+            GetCurrentProcess(),
+            module,
+            &mut info,
+            std::mem::size_of::<MODULEINFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let start = info.lpBaseOfDll as usize;
+    Some(start..start.checked_add(info.SizeOfImage as usize)?)
+}
+
+#[cfg(all(windows, miri))]
+fn image_containing(_addr: usize) -> Option<std::ops::Range<usize>> {
+    None
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -508,10 +609,16 @@ impl DynLib {
     /// defence in depth beside the header: it compares names, which are not unique (two
     /// versions of one crate in a lock give the same name), so it catches a caller naming a
     /// different `T` by mistake but does not prove the types are one.
-    pub fn create_plugin<T: ?Sized>(
+    ///
+    /// Before `create`, and after every check, it calls `symbols.link`, `fn(&'static L)`, with
+    /// `link`, so the library can reach host state before any of its own code runs (SCRIPT-31).
+    /// The caller names an `L` whose `fn(&'static L)` the header's ABI version defines; like
+    /// `T`'s, its layout is the same on both sides because the header matched.
+    pub fn create_plugin<T: ?Sized, L: Sync + 'static>(
         self,
         symbols: &PluginSymbols<'_>,
         expected: &PluginHeader,
+        link: &'static L,
     ) -> Result<PluginInstance<T>, PlatformError> {
         let found = self.plugin_header(symbols.header)?;
         if found.magic != PLUGIN_MAGIC {
@@ -545,6 +652,19 @@ impl DynLib {
             return Err(PlatformError::Load(format!(
                 "the plugin's entry point does not return {host}"
             )));
+        }
+        // SAFETY: the header matched, and its ABI version defines `link` as
+        // `fn(&'static L)` for the `L` the caller passes, built by the host's toolchain from
+        // the same source, so `L` has one layout on both sides. `link` lives for the process.
+        unsafe {
+            let symbol: libloading::Symbol<fn(&'static L)> =
+                self.lib.get(symbols.link).map_err(|err| {
+                    PlatformError::Load(format!(
+                        "no {}: {err}",
+                        String::from_utf8_lossy(symbols.link)
+                    ))
+                })?;
+            symbol(link);
         }
         // SAFETY: the header matched: same toolchain, target, flags and dependency lock, and
         // the ABI version that defines `create` as `fn() -> Box<T>`; the library's own
@@ -596,6 +716,21 @@ impl DynLib {
             let _ = path;
             None
         }
+    }
+
+    /// The address span of this library's image: the loaded image that holds the exported
+    /// symbol `symbol`, from its lowest loaded segment to the end of its highest (SCRIPT-31).
+    /// Code the library defines, and generic code instantiated in it, lies inside; a function
+    /// it imports from another image does not. `None` where this is not read (macOS, and Miri)
+    /// or when the symbol is missing: a caller must treat that as unknown, never as empty.
+    pub fn image_range(&self, symbol: &[u8]) -> Option<std::ops::Range<usize>> {
+        // SAFETY: the symbol's address is only read as a number, never dereferenced or called.
+        // The library stays loaded for the lifetime of `self`.
+        let addr = unsafe {
+            let found: libloading::Symbol<*const u8> = self.lib.get(symbol).ok()?;
+            *found as usize
+        };
+        image_containing(addr)
     }
 
     /// Calls a nullary `extern "C"` symbol that returns `u32`.
@@ -781,5 +916,29 @@ mod tests {
         let lib = DynLib::open("libm.so.6").expect("libm");
         assert!(lib.contains(b"cos"));
         assert!(!lib.contains(b"not_a_real_eucalyptus_symbol"));
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", not(miri)))]
+    fn image_range_holds_the_library_and_not_the_host() {
+        let lib = DynLib::open("libm.so.6").expect("libm");
+        let range = lib.image_range(b"cos").expect("libm's span");
+        // SAFETY: the symbols' addresses are only read as numbers.
+        let (cos, sin) = unsafe {
+            (
+                *lib.lib.get::<*const u8>(b"cos").expect("cos") as usize,
+                *lib.lib.get::<*const u8>(b"sin").expect("sin") as usize,
+            )
+        };
+        assert!(
+            range.contains(&cos),
+            "{range:x?} does not hold cos at {cos:#x}"
+        );
+        assert!(range.contains(&sin));
+        // Code in this test binary, and libc's, lies in other images.
+        let here = image_range_holds_the_library_and_not_the_host as fn() as usize;
+        assert!(!range.contains(&here));
+        assert!(!range.contains(&(libc::malloc as *const () as usize)));
+        assert_eq!(lib.image_range(b"not_a_real_eucalyptus_symbol"), None);
     }
 }

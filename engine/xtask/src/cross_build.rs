@@ -12,9 +12,13 @@
 //! tick that differs. A trace shorter than the ticks asked for fails the step, so a test that
 //! ran nothing cannot pass.
 //!
-//! The pre-merge determinism step compares the ECS scene and the fixture; the networked scene,
-//! a server and two predicting clients, runs nightly (`xtask determinism-net`), since its second
-//! release build adds over a minute to every change.
+//! The pre-merge determinism step compares the ECS scene and the fixture across builds, and runs
+//! a hooked replay (its playback and its file's bytes, REPL-45) twice in build A, so a replay
+//! that depends on the run fails every change. The nightly step (`xtask determinism-net`)
+//! compares the networked scene (a server and two predicting clients) and the hooked replay
+//! across builds, since each second release build adds a minute or more to every change. A
+//! change to the replay recorder or reader (`euc_replication`'s `replay/` or `server/record.rs`)
+//! runs `xtask determinism-net` before it merges.
 //!
 //! Every comparison is backed by a control. Each scene's A trace is run twice and must match
 //! itself, so a difference between A and B is the build's and not the run's. The ECS scene's
@@ -55,6 +59,16 @@ pub const NET: Scene = Scene {
     variant: &["tools", "euc_replication/tools"],
 };
 
+/// A replay recorded with a keyframe source (REPL-41's hooked session), played back a tick at a
+/// time and sought to each keyframe, then the version 2 file's bytes (REPL-45).
+pub const REPLAY: Scene = Scene {
+    name: "euc_replication hooked replay",
+    package: "euc_replication",
+    test_target: "keyframe_hooks",
+    test: "hooked_replay_trace",
+    variant: &["tools"],
+};
+
 /// The feature that must make A and B differ.
 pub const FIXTURE: &str = "cross-build-fixture";
 
@@ -80,7 +94,9 @@ pub fn args(scene: &Scene, features: &[&str]) -> Vec<String> {
     args
 }
 
-/// The first line where two traces differ, as a sentence, or how many ticks they agree on.
+/// The first line where two traces differ, as a sentence, or how many ticks they agree on. The
+/// traces must have the same number of lines: a trace with lines after the ticks (the replay's
+/// seeks and file) cannot pass by stopping early.
 pub fn compare(a: &str, b: &str, ticks: u64) -> Result<u64, String> {
     let (a_lines, b_lines): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
     for (which, lines) in [("A", &a_lines), ("B", &b_lines)] {
@@ -99,6 +115,13 @@ pub fn compare(a: &str, b: &str, ticks: u64) -> Result<u64, String> {
                 "diverged at tick {tick} in {what}\n  A: {line_a}\n  B: {line_b}"
             ));
         }
+    }
+    if a_lines.len() != b_lines.len() {
+        return Err(format!(
+            "build A's trace has {} lines and build B's {}",
+            a_lines.len(),
+            b_lines.len()
+        ));
     }
     Ok(ticks)
 }
@@ -250,6 +273,26 @@ pub fn check_scene(
     ))
 }
 
+/// A scene's verdict within build A: its trace twice, compared. The pre-merge step runs
+/// [`REPLAY`] this way; the nightly step compares it across builds.
+pub fn check_within(
+    runner: &mut dyn Runner,
+    scene: &Scene,
+    dir: &Path,
+    ticks: u64,
+) -> Result<String, String> {
+    let a = runner.run(scene, &[], None, ticks, &dir.join("a.trace"))?;
+    let again = runner.run(scene, &[], None, ticks, &dir.join("a2.trace"))?;
+    compare(&a.text, &again.text, ticks)
+        .map_err(|err| format!("{}: build A differs from itself: {err}", scene.name))?;
+    Ok(format!(
+        "{}: same in two runs of build A over {ticks} ticks (across builds nightly); A {:.1} s, A again {:.1} s",
+        scene.name,
+        a.took.as_secs_f64(),
+        again.took.as_secs_f64()
+    ))
+}
+
 /// The fixture's verdict: with [`FIXTURE`], A matches itself and differs from B.
 pub fn check_fixture(
     runner: &mut dyn Runner,
@@ -286,10 +329,11 @@ pub fn check_fixture(
     }
 }
 
-/// Runs `scenes` and, with `fixture`, the fixture, then removes build B's directory and the
-/// traces, whatever happened. The pre-merge determinism step runs [`ECS`] and the fixture;
-/// `xtask determinism-net`, a nightly step, runs [`NET`], whose second release build of the
-/// netcode stack is too slow for every change.
+/// Runs `scenes` across builds, `within` in build A only, and, with `fixture`, the fixture, then
+/// removes build B's directory and the traces, whatever happened. The pre-merge determinism
+/// step runs [`ECS`] and the fixture across builds and [`REPLAY`] within build A;
+/// `xtask determinism-net`, a nightly step, runs [`NET`] and [`REPLAY`] across builds, whose
+/// second release builds are too slow for every change.
 ///
 /// The directories are removed when the step returns, pass or fail. A step killed from outside
 /// (a ci timeout) leaves them; the next run removes a stale trace before writing it, and cargo
@@ -298,6 +342,7 @@ pub fn check(
     runner: &mut dyn Runner,
     workspace_target: &Path,
     scenes: &[Scene],
+    within: &[Scene],
     fixture: bool,
     ticks: u64,
 ) -> Result<String, String> {
@@ -309,6 +354,9 @@ pub fn check(
         let mut lines = Vec::new();
         for scene in scenes {
             lines.push(check_scene(runner, scene, &b_target, &dir, ticks)?);
+        }
+        for scene in within {
+            lines.push(check_within(runner, scene, &dir, ticks)?);
         }
         if fixture {
             lines.push(check_fixture(runner, &b_target, &dir, ticks)?);
@@ -370,6 +418,17 @@ mod tests {
         assert!(err.contains("build B's trace has 1 ticks of 2"), "{err}");
         let err = compare("", &full, 2).unwrap_err();
         assert!(err.contains("build A's trace has 0 ticks"), "{err}");
+    }
+
+    #[test]
+    fn traces_of_different_lengths_fail() {
+        let a = trace(&["1 aa", "2 bb", "seek1 cc", "end dd"]);
+        let b = trace(&["1 aa", "2 bb", "seek1 cc"]);
+        let err = compare(&a, &b, 2).unwrap_err();
+        assert!(
+            err.contains("build A's trace has 4 lines and build B's 3"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -441,7 +500,7 @@ mod tests {
             fixture_b: SAME.into(),
             fail_b: false,
         };
-        let err = check(&mut fake, &target, &[ECS], true, 3).unwrap_err();
+        let err = check(&mut fake, &target, &[ECS], &[], true, 3).unwrap_err();
         assert!(err.contains("builds agree"), "{err}");
         assert!(!target_dir(&target).exists());
     }
@@ -453,7 +512,7 @@ mod tests {
             fixture_b: "1 aa\n2 bx\n3 cx\n".into(),
             fail_b: false,
         };
-        let verdict = check(&mut fake, &target, &[ECS], true, 3).unwrap();
+        let verdict = check(&mut fake, &target, &[ECS], &[], true, 3).unwrap();
         assert!(
             verdict.contains("same across builds over 3 ticks"),
             "{verdict}"
@@ -467,13 +526,29 @@ mod tests {
     }
 
     #[test]
+    fn a_scene_within_build_a_builds_nothing_else() {
+        let target = temp("within");
+        let mut fake = Fake {
+            fixture_b: String::new(),
+            fail_b: true,
+        };
+        let verdict = check(&mut fake, &target, &[], &[REPLAY], false, 3).unwrap();
+        assert!(
+            verdict.contains("hooked replay: same in two runs of build A over 3 ticks"),
+            "{verdict}"
+        );
+        assert!(!target_dir(&target).exists());
+        assert!(!target.join("determinism-traces").exists());
+    }
+
+    #[test]
     fn build_b_is_removed_when_the_step_fails() {
         let target = temp("failing");
         let mut fake = Fake {
             fixture_b: String::new(),
             fail_b: true,
         };
-        let err = check(&mut fake, &target, &[NET], false, 3).unwrap_err();
+        let err = check(&mut fake, &target, &[NET], &[], false, 3).unwrap_err();
         assert!(err.contains("trace test failed"), "{err}");
         assert!(!target_dir(&target).exists(), "build B's directory stayed");
         assert!(!target.join("determinism-traces").exists());

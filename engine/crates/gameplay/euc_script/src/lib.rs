@@ -74,9 +74,16 @@ pub use interp::{GraphState, ScriptEvent, SlotState, TickEnv};
 pub use ir::{CapabilitySet, GraphProgram, HostCapability, PinRegister};
 pub use plugin::{
     GamePlugin, PluginHeader, PluginReport, BUILD_FINGERPRINT, HOST_PLUGIN_HEADER, PLUGIN_ABI,
-    PLUGIN_CREATE_SYMBOL, PLUGIN_HEADER_SYMBOL, PLUGIN_MAGIC, PLUGIN_TYPE_NAME_SYMBOL,
+    PLUGIN_CREATE_SYMBOL, PLUGIN_HEADER_SYMBOL, PLUGIN_LINK_SYMBOL, PLUGIN_MAGIC,
+    PLUGIN_TYPE_NAME_SYMBOL,
 };
 pub use reflected::{lend_self, reflected_pin_type, LendContext};
+
+/// What `export_plugin!` expands to reaches through here. Not API.
+#[doc(hidden)]
+pub mod __private {
+    pub use euc_kernel::code_pin;
+}
 
 /// Setting key: hot reload on or off.
 pub const HOT_RELOAD_KEY: &str = "script.hot_reload";
@@ -249,6 +256,9 @@ pub struct ScriptHost {
     /// The running game plugin, with the library that holds its code.
     plugin: Option<plugin::LoadedPlugin>,
     world_setup: Option<WorldSetup>,
+    /// Why plugin loads and swaps are refused: a library was left loaded because code in it
+    /// was still held outside the world (SCRIPT-31).
+    plugin_poisoned: Option<String>,
 }
 
 /// Builds the fresh world a plugin swap registers into.
@@ -282,6 +292,7 @@ impl ScriptHost {
             write_back: compiled::WriteBack::Live,
             plugin: None,
             world_setup: None,
+            plugin_poisoned: None,
         }
     }
 
@@ -348,6 +359,7 @@ impl ScriptHost {
 
     /// Load a gameplay cdylib that exports `euc_game_version() -> u32`.
     pub fn load_game(&mut self, path: &Path) -> Result<u32, ScriptError> {
+        self.refuse_if_poisoned()?;
         let lib = DynLib::open(path).map_err(|err| ScriptError::Load(err.to_string()))?;
         let version = lib
             .symbol_u32(b"euc_game_version")

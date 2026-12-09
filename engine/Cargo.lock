@@ -1121,9 +1121,13 @@ dependencies = [
  "euc_audio_codec",
  "euc_memory",
  "euc_verify_harness",
+ "js-sys",
  "opus",
  "opusic-sys",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
@@ -1352,6 +1356,9 @@ dependencies = [
  "euc_platform",
  "euc_population",
  "euc_post",
+ "euc_procgen",
+ "euc_procgen_bake",
+ "euc_procgen_nodes_offline",
  "euc_reflect",
  "euc_renderer",
  "euc_replication",
@@ -1640,6 +1647,13 @@ dependencies = [
  "thiserror 2.0.21",
  "wasm-bindgen-test",
  "web-time",
+]
+
+[[package]]
+name = "euc_keycopy"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -2040,6 +2054,7 @@ name = "euc_procgen_bake"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "euc_agent_surface",
  "euc_asset_db",
  "euc_asset_pipeline",
  "euc_ddc",
@@ -2056,8 +2071,10 @@ dependencies = [
  "euc_verify_harness",
  "euc_world",
  "euc_world_cook",
+ "libc",
  "ron",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -2666,6 +2683,7 @@ dependencies = [
  "euc_asset_pipeline",
  "euc_ddc",
  "euc_voxel",
+ "libc",
  "ron",
  "serde",
  "serde_json",
@@ -5281,6 +5299,7 @@ name = "script_fixture_plugin"
 version = "0.1.0"
 dependencies = [
  "euc_ecs",
+ "euc_kernel",
  "euc_reflect",
  "euc_script",
  "serde",
@@ -6417,6 +6436,7 @@ dependencies = [
  "euc_input",
  "euc_platform",
  "euc_renderer",
+ "web-sys",
 ]
 
 [[package]]

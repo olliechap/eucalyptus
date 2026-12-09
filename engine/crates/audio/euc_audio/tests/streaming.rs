@@ -254,3 +254,120 @@ fn streams_past_the_cap_wait_virtual_and_one_shots_end() {
     assert_eq!(stats.stream_underruns, 0);
     assert!(audio.load_media_streamed("bad", vec![1, 2, 3], 0).is_err());
 }
+
+/// What a render plays from its first sound on: a voice whose decoder answers later starts a
+/// few blocks after one played from memory, and then plays the same samples.
+#[cfg(feature = "opus")]
+fn from_first_sound(all: &[f32]) -> &[f32] {
+    let first = all.iter().position(|s| *s != 0.0).unwrap_or(all.len());
+    // Back to the start of that frame.
+    &all[first - first % 2..]
+}
+
+/// AUD-20: resident Opus whose decoder answers later, as a browser's WebCodecs does, is decoded
+/// whole across frames. A voice posted before it is in waits at its start, silent and not
+/// ended, then plays exactly what libopus's resident decode plays.
+#[test]
+#[cfg_attr(miri, ignore)]
+// The engine's hook that holds libopus back exists only with the `opus` feature.
+#[cfg(feature = "opus")]
+fn resident_opus_answered_later_waits_then_sounds_like_libopus() {
+    let pcm = signal(RATE as usize, 2, 3);
+    let bytes = opus(&pcm, 2, None);
+    let reference = {
+        let (mut audio, mut renderer) = engine(4);
+        let media = audio.load_media_encoded("m", bytes.clone(), 0).unwrap();
+        assert_eq!(audio.pending_decodes(), 0);
+        let music = audio.bus_named("music").unwrap();
+        audio.play_media(media, music, 0.8, false).unwrap();
+        render(&mut audio, &mut renderer, 2 * RATE as usize / BLOCK_FRAMES)
+    };
+    let (mut audio, mut renderer) = engine(4);
+    let gate = audio.answer_opus_later();
+    let media = audio.load_media_encoded("m", bytes.clone(), 0).unwrap();
+    assert_eq!(audio.pending_decodes(), 1);
+    let music = audio.bus_named("music").unwrap();
+    audio.play_media(media, music, 0.8, false).unwrap();
+    let waiting = render(&mut audio, &mut renderer, 40);
+    assert!(waiting.iter().all(|s| *s == 0.0), "silent while decoding");
+    let stats = audio.stats();
+    assert_eq!((stats.pending_decodes, stats.virtual_voices), (1, 1));
+    // The decoder answers, a few packets a frame.
+    let mut later = Vec::new();
+    for _ in 0..2 * RATE as usize / BLOCK_FRAMES + 40 {
+        gate.fetch_add(4, std::sync::atomic::Ordering::Relaxed);
+        later.extend(render(&mut audio, &mut renderer, 1));
+    }
+    let stats = audio.stats();
+    assert_eq!((stats.pending_decodes, stats.decode_failures), (0, 0));
+    let (heard, expected) = (from_first_sound(&later), from_first_sound(&reference));
+    assert!(expected.len() > RATE as usize);
+    let first_diff = heard.iter().zip(expected).position(|(a, b)| a != b);
+    assert!(
+        heard[..RATE as usize] == expected[..RATE as usize],
+        "the decoded media differs from libopus's at {first_diff:?}: {:?} vs {:?}",
+        &heard[..8],
+        &expected[..8]
+    );
+}
+
+/// AUD-20: streamed Opus whose decoder answers later keeps its ring a lead ahead and loops as
+/// libopus's stream does; its first frames arriving late is a start, not an underrun, and a
+/// decoder that stops answering under-runs the stream without ending it.
+#[test]
+#[cfg_attr(miri, ignore)]
+// The engine's hook that holds libopus back exists only with the `opus` feature.
+#[cfg(feature = "opus")]
+fn streamed_opus_answered_later_sounds_like_libopus_and_counts_its_underruns() {
+    let pcm = signal(RATE as usize * 3, 2, 1);
+    let loop_start = 20_000;
+    let bytes = opus(&pcm, 2, Some(loop_start as u64));
+    let blocks = 10 * RATE as usize / BLOCK_FRAMES;
+    let reference = {
+        let (mut audio, mut renderer) = engine(4);
+        let media = audio
+            .load_media_streamed("m", bytes.clone(), loop_start)
+            .unwrap();
+        let music = audio.bus_named("music").unwrap();
+        audio.play_media(media, music, 0.8, true).unwrap();
+        render(&mut audio, &mut renderer, blocks)
+    };
+    let (mut audio, mut renderer) = engine(4);
+    let gate = audio.answer_opus_later();
+    let media = audio
+        .load_media_streamed("m", bytes.clone(), loop_start)
+        .unwrap();
+    let music = audio.bus_named("music").unwrap();
+    audio.play_media(media, music, 0.8, true).unwrap();
+    let mut later = Vec::new();
+    for _ in 0..blocks + 20 {
+        // One packet a block: 960 frames against the mixer's 256.
+        gate.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        later.extend(render(&mut audio, &mut renderer, 1));
+    }
+    assert_eq!(
+        audio.stats().stream_underruns,
+        0,
+        "a late start is not an underrun"
+    );
+    let (heard, expected) = (from_first_sound(&later), from_first_sound(&reference));
+    let n = expected.len().min(heard.len()) - 2 * BLOCK_FRAMES * 20;
+    assert!(n > 9 * RATE as usize * 2);
+    assert!(
+        heard[..n] == expected[..n],
+        "the stream differs from libopus's, loops and all"
+    );
+    // The decoder stops answering for two seconds, past the ring's half second: the stream
+    // under-runs, and is still playing when the answers resume.
+    gate.store(0, std::sync::atomic::Ordering::Relaxed);
+    render(&mut audio, &mut renderer, 2 * RATE as usize / BLOCK_FRAMES);
+    let stats = audio.stats();
+    assert!(stats.stream_underruns > 0, "{stats:?}");
+    assert_eq!(stats.streams, 1, "an under-run stream is not ended");
+    gate.fetch_add(1000, std::sync::atomic::Ordering::Relaxed);
+    let resumed = render(&mut audio, &mut renderer, 40);
+    assert!(
+        resumed.iter().any(|s| s.abs() > 0.05),
+        "the stream plays again"
+    );
+}

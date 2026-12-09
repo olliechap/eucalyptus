@@ -363,3 +363,132 @@ fn each_reload_leaks_only_the_copies_of_one_load() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Builds `versions` into a fresh folder and runs the example host with `flag` on them.
+fn run_host(tag: &str, flag: &str, versions: &[&str]) -> (Vec<String>, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("euc_plugin_{tag}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let suffix = std::env::consts::DLL_SUFFIX;
+    let libs: Vec<PathBuf> = versions
+        .iter()
+        .map(|v| {
+            let out = dir.join(format!("fixture_{v}{suffix}"));
+            build(v, &out);
+            out
+        })
+        .collect();
+    let output = Command::new(host_exe())
+        .arg(flag)
+        .args(&libs)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    // Had the host unmapped a pinned library, nothing here would call into it, but a later
+    // run of the hook would; the exit status still says the host itself finished.
+    assert!(
+        output.status.success(),
+        "{:?}\n{text}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (text.lines().map(str::to_string).collect(), dir)
+}
+
+#[test]
+fn a_plugin_whose_hook_is_pinned_is_refused_an_unload_and_a_swap_until_the_pin_drops() {
+    // SCRIPT-31: a hook held outside the world pins its code, and the host keeps the plugin.
+    let _turn = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    let (lines, dir) = run_host("pins", "--pins", &["pin", "1"]);
+    assert_eq!(lines[0], "load fixture v0");
+    if cfg!(target_os = "linux") {
+        // The library's span holds the pinned function, and not the host's code. It also holds
+        // the SCRIPT-32 pins on the plugin's own type, through an engine trait's provided
+        // method and by type: the address of code compiled in the plugin, not in the engine
+        // crates the host links (`reviews/p4m-script32-plan-ruling.md` R3).
+        assert_eq!(
+            lines[1],
+            "pins in image [`fixture::Doors` keyframe hook,`fixture::Hook` pinned by its type,\
+             `fixture::Hook` trait object] host code inside false"
+        );
+    }
+    assert!(lines[2].starts_with("unload refused: "), "{}", lines[2]);
+    assert!(
+        lines[2].contains(
+            "`fixture::Doors` keyframe hook, `fixture::Hook` pinned by its type, \
+             `fixture::Hook` trait object are held outside the world"
+        ),
+        "the refusal names every holder: {}",
+        lines[2]
+    );
+    assert_eq!(lines[3], "running true", "the plugin keeps running");
+    assert!(lines[4].starts_with("swap refused: "), "{}", lines[4]);
+    assert!(
+        lines[4].contains("`fixture::Doors` keyframe hook"),
+        "{}",
+        lines[4]
+    );
+    assert_eq!(
+        lines[5], "scores 4,4,4",
+        "the world was not touched and still plays"
+    );
+    assert_eq!(lines[6], "unload accepted", "the pin dropped");
+    assert!(lines[7].starts_with("pin mapped "), "{}", lines[7]);
+    assert_unloaded(&lines[7], "the pinned library once its pin dropped");
+    assert_eq!(lines[8], "poisoned false");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pin_made_before_register_is_the_host_s_and_refuses_the_unload() {
+    // SCRIPT-31 review F1: the host links the library before it calls the entry point, so a
+    // pin the plugin makes there lands in the host's registry, not the library's own.
+    let _turn = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    let (lines, dir) = run_host("pin_early", "--pin-early", &["pin-early"]);
+    assert_eq!(lines[0], "load fixture v0");
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            lines[1],
+            "pins in image [`fixture::Doors` keyframe hook] host code inside false"
+        );
+    }
+    assert!(
+        lines[2].starts_with("unload refused: ")
+            && lines[2].contains("`fixture::Doors` keyframe hook is held outside the world"),
+        "{}",
+        lines[2]
+    );
+    assert_eq!(lines[3], "running true");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_register_that_pins_and_panics_leaks_its_library_and_stops_later_loads() {
+    // SCRIPT-31 R4 and R5: the unload every path goes through finds the pin a failed
+    // `register` left, leaks the library, names the hook and refuses every later load.
+    let _turn = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+    let (lines, dir) = run_host("pin_panic", "--pin-panic", &["pin-panic", "1"]);
+    assert!(lines[0].starts_with("pin-panic refused: "), "{}", lines[0]);
+    assert!(lines[0].contains("register panicked"), "{}", lines[0]);
+    assert!(
+        lines[0].contains("was left loaded, not unmapped, because `fixture::Doors` keyframe hook"),
+        "{}",
+        lines[0]
+    );
+    if !lines[1].ends_with("unknown") {
+        assert_eq!(lines[1], "pin-panic mapped true", "leaked, not unmapped");
+    }
+    assert!(
+        lines[2].starts_with("poisoned the library of plugin `fixture` was left loaded"),
+        "{}",
+        lines[2]
+    );
+    assert!(
+        lines[3].starts_with("v1 refused: ") && lines[3].contains("off until the process restarts"),
+        "{}",
+        lines[3]
+    );
+    if !lines[4].ends_with("unknown") {
+        assert_eq!(lines[4], "v1 mapped false", "a refused load maps nothing");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

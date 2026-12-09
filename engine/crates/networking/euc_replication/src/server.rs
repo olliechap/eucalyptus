@@ -552,6 +552,9 @@ pub struct ReplicationServer {
     replay_keyframe_ext_max_bytes: u32,
     /// Keyframe sources, `(id, name, source)` in ascending id order (REPL-41).
     keyframe_sources: Vec<(u64, String, crate::KeyframeSource)>,
+    /// One code pin per keyframe source, so a plugin host refuses to unmap the library a
+    /// source's code lives in while this server holds it (SCRIPT-31).
+    keyframe_pins: Vec<euc_kernel::code_pin::CodePin>,
     /// Set when a recording starts: no source is added after.
     keyframe_hooks_closed: bool,
     table: Table<Record>,
@@ -731,6 +734,7 @@ impl ReplicationServer {
             replay_headroom_s: config.replay_headroom_s,
             replay_keyframe_ext_max_bytes: config.replay_keyframe_ext_max_bytes,
             keyframe_sources: Vec::new(),
+            keyframe_pins: Vec::new(),
             keyframe_hooks_closed: false,
             table: Table::default(),
             by_entity: ByEntity::default(),
@@ -1061,6 +1065,11 @@ impl ReplicationServer {
     /// Adds a policy after the ones already added; every client's candidates go through each in
     /// order. Whenever it is added, it judges every candidate at its first send, so an entity it
     /// drops leaves at that send; after that, new candidates at once and the rest on its cadence.
+    ///
+    /// The policy's code is pinned ([`euc_kernel::code_pin`]) while this server holds it, so a
+    /// plugin host refuses to unload the plugin it came from until the server is dropped
+    /// (SCRIPT-32). The pin is on `Erased<P>`, whose code is compiled with `P` in the caller's
+    /// crate, as is a policy queued through [`crate::ReplicationCommandsExt::add_relevancy_policy`].
     pub fn add_policy(&mut self, policy: impl RelevancyPolicy) {
         self.relevancy.add_policy(Box::new(Erased(policy)));
     }

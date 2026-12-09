@@ -56,6 +56,14 @@ pub const MAX_ZSTD_LEVEL: u8 = euc_compress::MAX_LEVEL;
 pub const FLAG_PATHS: u16 = 1;
 /// Header flag: the signature field is set.
 pub const FLAG_SIGNED: u16 = 2;
+/// Header flag: the data is laid out in range chunks of [`PackageHeader::range_chunk`] bytes,
+/// counted from [`PackageHeader::data_off`], and no block crosses a chunk's end (APIPE-38), so a
+/// reader over HTTP fetches the tables (`0..data_off`) and then whole chunks with range requests.
+/// Informational: a reader that ignores it reads the package as before.
+pub const FLAG_RANGE_CHUNKS: u16 = 4;
+/// The smallest and largest range chunk: one largest block, and 64 MiB.
+pub const MIN_RANGE_CHUNK: u32 = MAX_BLOCK;
+pub const MAX_RANGE_CHUNK: u32 = 64 * 1024 * 1024;
 /// Header flag bits 8 to 15 name features a reader must understand to mount the package; bits
 /// 0 to 7 are informational and ignored when unknown. No required feature is defined yet.
 pub const REQUIRED_FLAGS: u16 = 0xff00;
@@ -127,9 +135,42 @@ pub struct PackageHeader {
     pub platform: u32,
     pub names_off: u64,
     pub names_len: u64,
+    /// The range chunk size when [`FLAG_RANGE_CHUNKS`] is set, else 0. Older writers leave it 0.
+    pub range_chunk: u32,
 }
 
 impl PackageHeader {
+    /// The bytes a reader fetches before any data: the header and every table, `0..data_off`.
+    pub fn table_len(&self) -> u64 {
+        self.data_off
+    }
+
+    /// The range chunk size, when the package is laid out in range chunks.
+    pub fn range_chunks(&self) -> Option<u32> {
+        (self.flags & FLAG_RANGE_CHUNKS != 0).then_some(self.range_chunk)
+    }
+
+    /// The chunks, by index from `data_off`, that hold the file bytes `offset..offset + len`.
+    /// `None` when the package has no range chunks or the bytes lie before the data.
+    pub fn chunks_for(&self, offset: u64, len: u64) -> Option<std::ops::Range<u64>> {
+        let chunk = u64::from(self.range_chunks()?);
+        let start = offset.checked_sub(self.data_off)?;
+        let end = start.checked_add(len.max(1))?;
+        Some(start / chunk..end.div_ceil(chunk))
+    }
+
+    /// The file bytes of chunk `index`, clipped to a file of `len` bytes.
+    pub fn chunk_range(&self, index: u64, len: u64) -> Option<std::ops::Range<u64>> {
+        let chunk = u64::from(self.range_chunks()?);
+        let start = self.data_off.checked_add(index.checked_mul(chunk)?)?;
+        (start < len).then(|| start..start.saturating_add(chunk).min(len))
+    }
+
+    /// Parses the fixed-size header from the first [`HEADER_SIZE`] bytes of a package, as a
+    /// reader that fetches the header before the tables does.
+    pub fn read(bytes: &[u8]) -> Result<Self, IoError> {
+        Self::parse(bytes)
+    }
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEADER_SIZE as usize);
         out.extend(MAGIC);
@@ -157,6 +198,7 @@ impl PackageHeader {
         out.extend(self.platform.to_le_bytes());
         out.extend(self.names_off.to_le_bytes());
         out.extend(self.names_len.to_le_bytes());
+        out.extend(self.range_chunk.to_le_bytes());
         out.resize(HEADER_SIZE as usize, 0);
         out
     }
@@ -193,6 +235,15 @@ impl PackageHeader {
         let platform = r.u32()?;
         let names_off = r.u64()?;
         let names_len = r.u64()?;
+        let range_chunk = r.u32()?;
+        if flags & FLAG_RANGE_CHUNKS != 0
+            && (!(MIN_RANGE_CHUNK..=MAX_RANGE_CHUNK).contains(&range_chunk)
+                || !u64::from(range_chunk).is_multiple_of(BLOCK_ALIGN))
+        {
+            return Err(IoError::Package(format!(
+                "range chunks of {range_chunk} bytes; a multiple of {BLOCK_ALIGN} from {MIN_RANGE_CHUNK} to {MAX_RANGE_CHUNK} is allowed"
+            )));
+        }
         Ok(Self {
             version,
             flags,
@@ -211,6 +262,7 @@ impl PackageHeader {
             platform,
             names_off,
             names_len,
+            range_chunk,
         })
     }
 }
@@ -295,6 +347,8 @@ pub struct PackageWriter {
     zstd_level: u8,
     /// Dictionaries by asset type name.
     dictionaries: BTreeMap<String, Vec<u8>>,
+    /// Range chunk size, or 0 for none ([`FLAG_RANGE_CHUNKS`]).
+    range_chunk: u32,
 }
 
 impl PackageWriter {
@@ -320,6 +374,26 @@ impl PackageWriter {
 
     pub fn zstd_level(&self) -> u8 {
         self.zstd_level
+    }
+
+    /// Lays the data out in range chunks of `bytes` (APIPE-38): no block crosses a chunk's end,
+    /// so a reader over HTTP fetches whole chunks. 0 turns it off. `bytes` is a multiple of
+    /// [`BLOCK_ALIGN`] from [`MIN_RANGE_CHUNK`] to [`MAX_RANGE_CHUNK`].
+    pub fn set_range_chunk(&mut self, bytes: u32) -> Result<(), IoError> {
+        if bytes != 0
+            && (!(MIN_RANGE_CHUNK..=MAX_RANGE_CHUNK).contains(&bytes)
+                || !u64::from(bytes).is_multiple_of(BLOCK_ALIGN))
+        {
+            return Err(IoError::Package(format!(
+                "range chunks of {bytes} bytes; a multiple of {BLOCK_ALIGN} from {MIN_RANGE_CHUNK} to {MAX_RANGE_CHUNK} is allowed"
+            )));
+        }
+        self.range_chunk = bytes;
+        Ok(())
+    }
+
+    pub fn range_chunk(&self) -> u32 {
+        self.range_chunk
     }
 
     /// Compresses the blocks of every asset of `type_name` with `dictionary`: a trained zstd
@@ -389,6 +463,7 @@ impl PackageWriter {
     /// are the same for any number of workers.
     pub fn finish_on(self, jobs: Option<&JobSystem>) -> Result<Vec<u8>, IoError> {
         let level = self.zstd_level;
+        let range_chunk = u64::from(self.range_chunk);
         let dictionaries: Vec<(String, Vec<u8>)> = if level > 0 {
             self.dictionaries.into_iter().collect()
         } else {
@@ -480,8 +555,15 @@ impl PackageWriter {
                     Some(frame) => (Codec::Zstd, dict, frame.as_slice()),
                     None => (Codec::Raw, 0, chunk),
                 };
-                let pad = align(data.len() as u64) as usize;
-                data.resize(pad, 0);
+                let mut pad = align(data.len() as u64);
+                // A block that would cross a range chunk's end starts the next chunk.
+                if range_chunk > 0
+                    && !kept.is_empty()
+                    && pad / range_chunk != (pad + kept.len() as u64 - 1) / range_chunk
+                {
+                    pad = pad.div_ceil(range_chunk) * range_chunk;
+                }
+                data.resize(pad as usize, 0);
                 blocks.push(BlockEntry {
                     offset: data_off + data.len() as u64,
                     csize: kept.len() as u32,
@@ -536,7 +618,11 @@ impl PackageWriter {
         }
         let header = PackageHeader {
             version: VERSION,
-            flags: FLAG_PATHS,
+            flags: if range_chunk > 0 {
+                FLAG_PATHS | FLAG_RANGE_CHUNKS
+            } else {
+                FLAG_PATHS
+            },
             asset_count,
             sub_count,
             block_count,
@@ -552,6 +638,7 @@ impl PackageWriter {
             platform: self.platform,
             names_off,
             names_len: names.len() as u64,
+            range_chunk: self.range_chunk,
         };
         let mut out = header.to_bytes();
         out.extend(toc);
@@ -659,6 +746,8 @@ fn align(offset: u64) -> u64 {
 
 enum Source {
     Memory(Arc<[u8]>),
+    /// Fetched over HTTP range requests a chunk at a time (IO-17).
+    Ranged(Arc<crate::ranged::RangedBytes>),
     /// Read through a pool of platform read queues (`io.backend`), at positions: no lock on
     /// the file and no shared seek position.
     File {
@@ -803,6 +892,42 @@ impl PackageReader {
         )
     }
 
+    /// Reads a package over HTTP range requests (IO-17): `bytes` holds its tables, and its
+    /// blocks arrive a range chunk at a time. Every block's hash is checked on every read, so a
+    /// refetched chunk is checked again whatever `io.verify_blocks` says. The hash is a 32-bit
+    /// non-cryptographic one: it catches a broken fetch, not a forged block, so this reader is
+    /// unverified (signed per-block hashes are IO-22).
+    pub fn from_ranged(bytes: Arc<crate::ranged::RangedBytes>) -> Result<Self, IoError> {
+        let name = bytes.name().to_string();
+        let len = bytes.len();
+        let header = bytes.header().clone();
+        let extents = Extents::check(&header, len, &name)?;
+        let tables = bytes.bytes_at(header.toc_off, extents.tables_len)?;
+        let names = bytes.bytes_at(header.names_off, header.names_len)?;
+        let dicts = match extents.dicts_len {
+            0 => Vec::new(),
+            n => bytes.bytes_at(header.dict_off, n)?,
+        };
+        Self::build(
+            name,
+            Source::Ranged(bytes),
+            len,
+            header,
+            &tables,
+            &names,
+            &dicts,
+            VerifyMode::Always,
+        )
+    }
+
+    /// The ranged source a package reads over HTTP, if it does.
+    pub fn ranged(&self) -> Option<&Arc<crate::ranged::RangedBytes>> {
+        match &self.source {
+            Source::Ranged(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn build(
         name: String,
@@ -892,8 +1017,13 @@ impl PackageReader {
                 entry.csize > 0 && entry.csize < entry.usize && entry.dict <= header.dict_count
             };
             let end = entry.offset.checked_add(u64::from(entry.csize));
+            // In a package laid out in range chunks, no block crosses a chunk's end.
+            let crosses = header
+                .chunks_for(entry.offset, u64::from(entry.csize))
+                .is_some_and(|chunks| entry.csize > 0 && chunks.end - chunks.start > 1);
             if entry.usize > MAX_BLOCK
                 || !sizes_ok
+                || crosses
                 || entry.offset < data_end
                 || end.is_none_or(|end| end > len)
             {
@@ -1036,6 +1166,25 @@ impl PackageReader {
         Ok(out)
     }
 
+    /// The file bytes a level's blocks are stored in, first block's start to last block's end.
+    pub fn level_span(&self, id: AssetId, level: u8) -> Result<std::ops::Range<u64>, IoError> {
+        let sub = *self.sub(id, level)?;
+        let first = &self.blocks[sub.first_block as usize];
+        let last = &self.blocks[(sub.first_block + sub.block_count) as usize - 1];
+        Ok(first.offset..last.offset + u64::from(last.csize))
+    }
+
+    /// The range chunks, by index, that a reader over HTTP fetches to read a level; `None` for a
+    /// package without range chunks (APIPE-38).
+    pub fn level_chunks(
+        &self,
+        id: AssetId,
+        level: u8,
+    ) -> Result<Option<std::ops::Range<u64>>, IoError> {
+        let span = self.level_span(id, level)?;
+        Ok(self.header.chunks_for(span.start, span.end - span.start))
+    }
+
     /// How many blocks a level is stored in; 0 for a level the package lacks.
     pub fn level_block_count(&self, id: AssetId, level: u8) -> u32 {
         self.sub(id, level).map_or(0, |sub| sub.block_count)
@@ -1104,6 +1253,7 @@ impl PackageReader {
                 .file_ranges(&[(offset, len)])?
                 .pop()
                 .unwrap_or_default()),
+            Source::Ranged(bytes) => bytes.bytes_at(offset, len),
         }
     }
 
@@ -1123,7 +1273,7 @@ impl PackageReader {
     /// The backend a file package reads on; `None` for one held in memory.
     pub fn read_backend(&self) -> Option<euc_platform::ReadBackendKind> {
         match &self.source {
-            Source::Memory(_) => None,
+            Source::Memory(_) | Source::Ranged(_) => None,
             Source::File { reads, .. } => Some(reads.kind()),
         }
     }
@@ -1179,7 +1329,7 @@ impl PackageReader {
                         || IoError::Package(format!("{}: read past the end", self.name)),
                     )?)
                 }
-                Source::File { .. } => Cow::Owned(self.raw_block(index)?),
+                Source::File { .. } | Source::Ranged(_) => Cow::Owned(self.raw_block(index)?),
             };
         self.check_block(index, bytes)
     }
@@ -1188,7 +1338,13 @@ impl PackageReader {
     /// them. A file package reads them all in one batch, so they are on the device together.
     fn stored_blocks(&self, first: u32, count: u32) -> Result<Vec<Cow<'_, [u8]>>, IoError> {
         let range = first..first + count;
-        if matches!(self.source, Source::Memory(_)) || count < 2 {
+        if let Source::Ranged(bytes) = &self.source {
+            // Ask for every chunk the blocks need at once, so one read fetches them together.
+            let start = self.blocks[first as usize].offset;
+            let last = self.blocks[(first + count) as usize - 1];
+            bytes.ready(start, last.offset + u64::from(last.csize) - start)?;
+        }
+        if matches!(self.source, Source::Memory(_) | Source::Ranged(_)) || count < 2 {
             return range.map(|index| self.stored_block(index)).collect();
         }
         let ranges: Vec<(u64, u64)> = range
@@ -1214,6 +1370,11 @@ impl PackageReader {
         };
         if check {
             if block_hash(&bytes) != self.blocks[index as usize].hash {
+                if let Source::Ranged(ranged) = &self.source {
+                    // A bad fetch: drop its chunks, so a later read fetches and checks them again.
+                    let block = self.blocks[index as usize];
+                    ranged.forget(block.offset, u64::from(block.csize));
+                }
                 return Err(IoError::Corrupt {
                     package: self.name.clone(),
                     block: index,
@@ -1574,7 +1735,7 @@ impl PackageReader {
                     .get(start..start + block.csize as usize)
                     .ok_or_else(|| IoError::Package(format!("{}: read past the end", self.name)))
             }
-            Source::File { .. } => Err(IoError::Package(format!(
+            Source::File { .. } | Source::Ranged(_) => Err(IoError::Package(format!(
                 "{}: block {index} is not in memory",
                 self.name
             ))),
@@ -1740,6 +1901,142 @@ mod tests {
             2,
             "not asked again after the cancel"
         );
+    }
+
+    /// Assets whose sizes put blocks across 64 KiB boundaries if nothing stops them.
+    fn uneven() -> Vec<PackageAsset> {
+        (1..40u128)
+            .map(|n| {
+                let len = (n as usize * 7_919) % 150_000 + 1;
+                let bytes = (0..len)
+                    .map(|k| ((k * 31 + n as usize) % 253) as u8)
+                    .collect();
+                let mut asset = asset(n, &format!("{n}.bin"), vec![bytes]);
+                asset.locality = (n % 3) as u64;
+                asset
+            })
+            .collect()
+    }
+
+    fn pack_chunked(assets: Vec<PackageAsset>, chunk: u32, zstd: u8) -> Vec<u8> {
+        let mut writer = PackageWriter::new(7, 1);
+        writer.set_zstd_level(zstd).unwrap();
+        writer.set_range_chunk(chunk).unwrap();
+        for asset in assets {
+            writer.add(asset).unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn range_chunked_packages_keep_every_block_inside_one_chunk() {
+        for (chunk, zstd) in [(MIN_RANGE_CHUNK, 0), (MIN_RANGE_CHUNK, 3), (1 << 20, 3)] {
+            let bytes = pack_chunked(uneven(), chunk, zstd);
+            assert_eq!(bytes, pack_chunked(uneven(), chunk, zstd), "byte-identical");
+            let reader =
+                PackageReader::from_bytes("t.mpak", bytes.clone(), VerifyMode::Always).unwrap();
+            let header = reader.header();
+            assert_eq!(header.range_chunks(), Some(chunk));
+            assert_ne!(header.flags & FLAG_RANGE_CHUNKS, 0);
+            for block in reader.blocks() {
+                let chunks = header
+                    .chunks_for(block.offset, u64::from(block.csize))
+                    .unwrap();
+                assert_eq!(chunks.end - chunks.start, 1, "{block:?} crosses a chunk");
+            }
+            let plain = PackageReader::from_bytes(
+                "p.mpak",
+                {
+                    let mut writer = PackageWriter::new(7, 1);
+                    writer.set_zstd_level(zstd).unwrap();
+                    for asset in uneven() {
+                        writer.add(asset).unwrap();
+                    }
+                    writer.finish().unwrap()
+                },
+                VerifyMode::Always,
+            )
+            .unwrap();
+            assert_eq!(plain.header().range_chunks(), None);
+            for asset in uneven() {
+                assert_eq!(
+                    reader.read_level(asset.id, 0).unwrap(),
+                    plain.read_level(asset.id, 0).unwrap()
+                );
+            }
+            // The padding costs at most one largest block a chunk.
+            let chunks = (bytes.len() as u64 - header.data_off).div_ceil(u64::from(chunk));
+            let plain_len = plain.len_bytes();
+            assert!(bytes.len() as u64 <= plain_len + chunks * u64::from(MAX_BLOCK));
+        }
+    }
+
+    /// A reader over HTTP holds the tables and only the chunks a level needs, and reads it.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_tables_and_a_levels_chunks_are_enough_to_read_it() {
+        let bytes = pack_chunked(uneven(), MIN_RANGE_CHUNK, 3);
+        let header = PackageHeader::read(&bytes[..HEADER_SIZE as usize]).unwrap();
+        let full = PackageReader::from_bytes("t.mpak", bytes.clone(), VerifyMode::Always).unwrap();
+        let mut fetched = 0;
+        for asset in uneven() {
+            let mut sparse = vec![0u8; bytes.len()];
+            let tables = header.table_len() as usize;
+            sparse[..tables].copy_from_slice(&bytes[..tables]);
+            let chunks = full.level_chunks(asset.id, 0).unwrap().unwrap();
+            for index in chunks.clone() {
+                let range = header.chunk_range(index, bytes.len() as u64).unwrap();
+                let range = range.start as usize..range.end as usize;
+                sparse[range.clone()].copy_from_slice(&bytes[range]);
+            }
+            fetched += chunks.end - chunks.start;
+            let reader = PackageReader::from_bytes("s.mpak", sparse, VerifyMode::Always).unwrap();
+            assert_eq!(
+                reader.read_level(asset.id, 0).unwrap(),
+                full.read_level(asset.id, 0).unwrap()
+            );
+        }
+        assert!(fetched > 0);
+        assert_eq!(header.chunk_range(u64::MAX / 2, bytes.len() as u64), None);
+    }
+
+    #[test]
+    fn range_chunk_sizes_and_layouts_are_checked() {
+        let mut writer = PackageWriter::new(7, 1);
+        for bad in [1, 4096, MIN_RANGE_CHUNK + 1, MAX_RANGE_CHUNK + 4096] {
+            assert!(writer.set_range_chunk(bad).is_err(), "{bad}");
+        }
+        writer.set_range_chunk(0).unwrap();
+        writer.set_range_chunk(MIN_RANGE_CHUNK).unwrap();
+        // The header's range chunk field sits after the path table's length.
+        const FLAGS: usize = 6;
+        const CHUNK: usize = 194;
+        let chunked = pack_chunked(sample(), MIN_RANGE_CHUNK, 0);
+        assert_eq!(
+            u32::from_le_bytes(chunked[CHUNK..CHUNK + 4].try_into().unwrap()),
+            MIN_RANGE_CHUNK
+        );
+        for bad in [100, MIN_RANGE_CHUNK + 1, MAX_RANGE_CHUNK + 4096] {
+            let mut tiny = chunked.clone();
+            tiny[CHUNK..CHUNK + 4].copy_from_slice(&bad.to_le_bytes());
+            assert!(
+                matches!(
+                    PackageReader::from_bytes("t.mpak", tiny, VerifyMode::Always),
+                    Err(IoError::Package(_))
+                ),
+                "{bad}"
+            );
+        }
+        // A plain package that claims range chunks it does not keep is corrupt.
+        let mut claimed = pack(sample());
+        let flags = u16::from_le_bytes([claimed[FLAGS], claimed[FLAGS + 1]]) | FLAG_RANGE_CHUNKS;
+        claimed[FLAGS..FLAGS + 2].copy_from_slice(&flags.to_le_bytes());
+        claimed[CHUNK..CHUNK + 4].copy_from_slice(&MIN_RANGE_CHUNK.to_le_bytes());
+        assert!(matches!(
+            PackageReader::from_bytes("t.mpak", claimed, VerifyMode::Always),
+            Err(IoError::Corrupt { .. })
+        ));
     }
 
     #[test]

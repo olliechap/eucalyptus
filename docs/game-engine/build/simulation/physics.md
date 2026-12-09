@@ -1494,7 +1494,7 @@ loopback soak equal to main's, and the reviewer's recheck before merge.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-30 | todo |
+| P4 | M | PHYS-30 | review |
 
 **Goal.** A capsule's contact is exact below `CORE_EXACT_GAP` (3e-3 m) of core gap, on single
 shapes and composite parts alike, and a segment inside a solid gets a depenetration result
@@ -1535,6 +1535,63 @@ outside a spawn, it moves onto the gate.
 **Pins.** Its own `test-faults` token: it moves the core-results and local-frame hashes,
 PHYS-24's tripwires and PHYS-29's shared-feature hash, and lists the hashes that move before
 the PR.
+
+**Built (review).** `local_frame/band.rs` (`band_contact`), called from `core_contact` (`query.rs`)
+whenever the query below it handed a flat-faced shape over to the whole capsule's query, which is
+exactly when a single shape's core is under `CORE_EXACT_GAP` or a composite's nearest part's is
+(`note_handover` at both handover sites; the test is the core's own distance there, not the
+handed-over result's, which is up to 0.3 m off). Two more cases enter it: a lone triangle whose
+segment query found nothing (parry's GJK on two flat shapes lost 10 of 224 placements 3e-5 m off
+an edge), and a height-field result that points under the field's top. Everything is in `f64` in
+the shape's axes with the capsule's centre as origin, `+ − × ÷ sqrt` only.
+- **Outside, below ε.** Each part clear of the segment takes PHYS-32's precise mode (GJK on the
+  `f32` inputs in `f64` to a relative tolerance of 1e-14): its unit is the exact difference at an
+  edge or vertex and the face normal at a face, to the certificate's chord. A composite takes the
+  nearest part by its `f64` gap (`Certified::dist64`, added): two triangles' gaps at a shared vertex
+  differ by far less than an `f32` step, and ordering by the `f32` gap picked a neighbour's edge
+  0.24° off at 1e-5 m.
+- **A segment inside a solid** (cuboid, hull, round forms, a compound's convex parts): the
+  separating-axis depth along every overlapping part's face normals and the segment's direction
+  crossed with each part's edges; the push is the axis that clears every overlapping part at once
+  with the least travel, and a part the push would move the segment into joins and the axes are
+  taken again (up to 8 rounds). A seam inside one compound is therefore never an exit. Finite and
+  deterministic; it never pushes through a solid.
+- **A segment across a sheet** (mesh or height-field triangles, a lone triangle): only a
+  triangle's front is an exit (a mesh's wound normal; a height field's top). The segment has
+  crossed when it pierces a triangle (a height field: or lies under one); then every triangle with
+  part of the segment behind it within its outline counts, and the push is the crossed front
+  normal that clears them all with the least travel. "Never through" holds by construction: every
+  candidate is a front normal.
+- **Not covered** (the caller keeps its result): a compound with a ball, capsule, cylinder or other
+  curved part, and a half-space. A mesh segment wholly behind a triangle without piercing any is
+  left as before (an open mesh has no inside to tell it from the far side of a thin wall).
+- **The token** `phys31` (`set_band_off`, `band_off_guard`, `EUC_PHYSICS_BEFORE=phys31`); `phys30`,
+  `phys24`, `clip` and `rebase` imply it, so every older token shows the value it pinned.
+  `faults::bands` counts band answers.
+- **Rows.** `phys31_rows` (PHYS-30's single-shape rows at core gaps ε − 1e-4, 1e-3, 3e-4, 1e-4,
+  3e-5 and 1e-5 at the origin, and down to 1e-4 at 500 m, where the `f32` placement rounds by
+  about 3e-5): every face, edge, corner, vertical-edge and lone-triangle row meets 0.1° and 2e-7 m
+  (worst 1.5e-8 m); with the band off the same rows miss by up to 67° and 0.33 m. `query.rs`:
+  `below_the_exact_gap_composite_rows_are_exact` (the shared-feature floors, 0.99ε to 1e-5, at
+  0.1° and 2e-7 m), `below_a_sheet_the_push_is_never_through` (mesh, grid mesh, height field and
+  one-triangle mesh at −1e-5 to −r/2: straight up within 0.1°, the depth within 1e-6 m),
+  `a_segment_wholly_under_a_height_field_is_pushed_up`, `a_compound_entered_at_its_seam_is_pushed_out_of_its_top`
+  (D14's seam rows, −1e-5 to −r/2), `a_segment_inside_a_single_solid_leaves_by_the_nearest_face`, and
+  `the_band_answers_below_the_exact_gap_and_nowhere_else` (the band counter at every placement
+  under ε and inside, never at 1.01ε and above, where every result is bit for bit the band-off
+  one).
+- **Pins moved, all attributed to `phys31`** (each asserts the old value with the band off):
+  the core-results hash 56e02747… → c3e674cc…, the local-frames hash 6bc5fda1… → 24c07ac0…, the
+  trimesh-core hash 0bb74a5b… → 8cfb180c…, and the shared-feature hashes 2a13b0a2… → 616f983d…
+  (0 m) and 6fe7c1d8… → 4a453890… (500 m). PHYS-30's compound literal, its confinement sweep, D28's
+  bit-for-bit composite test and the D17 record below a sheet run with the band off.
+- **Not done here.** D31's rows (two separate cuboid colliders flush at a seam) need the union
+  across colliders, which one collider's query cannot see; each collider alone pushes out of its
+  own nearest face, which at the seam can be sideways into the neighbour. That is the mover's
+  (or a scene-level union) and is left open. The full E8-style mutation set, the cost bench and a
+  soak were not run; the band adds a thread-local write and read per `core_contact` on the hot path
+  and runs only on a handover, and it allocates (its part lists), so it is outside the warm
+  allocation-free guarantee where it runs.
 
 ### PHYS-32 A precise mode of the core contact query, with a certificate
 
