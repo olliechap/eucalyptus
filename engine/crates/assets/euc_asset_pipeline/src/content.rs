@@ -337,7 +337,9 @@ impl Content {
     ) -> Result<Option<Vec<std::ops::Range<u64>>>, AssetError> {
         let header = bytes.header();
         if paths.is_empty() {
-            return Ok(Some(std::iter::once(header.data_off..bytes.len()).collect()));
+            return Ok(Some(
+                std::iter::once(header.data_off..bytes.len()).collect(),
+            ));
         }
         let mount = self.ranged_reader()?;
         let missing = |what: String| AssetError::Io(euc_io::IoError::NotFound(what));
