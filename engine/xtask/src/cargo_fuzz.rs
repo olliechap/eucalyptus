@@ -11,12 +11,15 @@
 //! files the finding as every failing nightly gate does.
 //!
 //! A machine without the pinned nightly or `cargo-fuzz` skips the run with a message and exits
-//! 0, as the starter check does with no network: a skipped run proves nothing.
+//! 0, as the starter check does with no network: a skipped run proves nothing. With `--require`,
+//! which `gate.cargo_fuzz` passes, a missing toolchain is an error and the run exits 1, so a
+//! machine that cannot fuzz never shows a green nightly (reviews/p4-batch957-965-architect.md,
+//! C3).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const USAGE: &str = "cargo run -p xtask -- cargo-fuzz [--seconds N] [--target T]... [--corpus DIR] [--fuzz-dir DIR] [--list]";
+pub const USAGE: &str = "cargo run -p xtask -- cargo-fuzz [--seconds N] [--target T]... [--corpus DIR] [--fuzz-dir DIR] [--require] [--list]";
 
 /// `verify.cargo_fuzz_seconds`.
 pub const SECONDS_KEY: &str = "verify.cargo_fuzz_seconds";
@@ -34,6 +37,9 @@ pub struct Args {
     /// report (a planted crash) is given here.
     pub fuzz_dir: Option<PathBuf>,
     pub list: bool,
+    /// A missing pinned nightly or `cargo-fuzz` fails the run instead of skipping it (the gate
+    /// passes this; a developer's machine skips).
+    pub require: bool,
 }
 
 impl Args {
@@ -54,6 +60,7 @@ impl Args {
                 "--corpus" => out.corpus = Some(PathBuf::from(value("--corpus")?)),
                 "--fuzz-dir" => out.fuzz_dir = Some(PathBuf::from(value("--fuzz-dir")?)),
                 "--list" => out.list = true,
+                "--require" => out.require = true,
                 other => return Err(format!("unknown argument {other}\nusage: {USAGE}")),
             }
         }
@@ -225,7 +232,13 @@ pub fn cargo_fuzz(engine: &Path, args: &Args) -> Result<i32, String> {
         .map_err(|err| format!("{}/rust-toolchain.toml: {err}", fuzz.display()))?;
     let channel = pinned_channel(&toolchain)
         .ok_or_else(|| format!("{}/rust-toolchain.toml names no channel", fuzz.display()))?;
+    let require = args.require;
     let skip = |why: String| {
+        if require {
+            return Err(format!(
+                "cargo-fuzz: cannot run, {why}; --require makes that a failure"
+            ));
+        }
         println!("cargo-fuzz: skipped, {why}. A skipped run proves nothing");
         Ok(0)
     };
@@ -364,7 +377,9 @@ mod tests {
         assert_eq!(args.corpus.as_deref(), Some(Path::new("/c")));
         assert_eq!(args.fuzz_dir.as_deref(), Some(Path::new("/f")));
         assert!(!args.list);
+        assert!(!args.require);
         assert!(Args::parse(vec!["--list".into()]).unwrap().list);
+        assert!(Args::parse(vec!["--require".into()]).unwrap().require);
         assert_eq!(
             Args::parse(vec!["--seconds".into(), "0".into()])
                 .unwrap()

@@ -205,8 +205,10 @@
     // nightly and runs every target from its checked-in seeds for verify.cargo_fuzz_seconds (each
     // input bounded by verify.fuzz_hang_s), keeping each target's corpus between runs outside the
     // repository. A crash, hang or out-of-memory fails the gate with the target's name and
-    // libFuzzer's reproducer under engine/target/cargo-fuzz/<target>/. A machine without the
-    // pinned nightly or cargo-fuzz skips the run with a message, as the starter check does.
+    // libFuzzer's reproducer under engine/target/cargo-fuzz/<target>/. The gate passes
+    // --require, so a machine without the pinned nightly or cargo-fuzz fails it rather than
+    // skipping (a skip proves nothing); run by hand, without --require, the run skips. Placement
+    // approved by the qa-lead (delegated) in reviews/p4-batch957-965-architect.md, with C3.
     (
         id: "gate.cargo_fuzz",
         kind: Fuzz,
@@ -215,7 +217,7 @@
         owner: "qa-lead",
         timeout_s: 3600,
         flake_policy: (retries: Some(0)),
-        run: Cargo(["run", "--release", "-q", "-p", "xtask", "--", "cargo-fuzz"]),
+        run: Cargo(["run", "--release", "-q", "-p", "xtask", "--", "cargo-fuzz", "--require"]),
     ),
     // Added in VER-37, waiting for the qa-lead's approval. The nightly mutation run: the code a
     // day's changes touched (HEAD's first-parent history back to a day before HEAD's commit) is

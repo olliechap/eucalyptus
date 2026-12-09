@@ -3575,6 +3575,12 @@ workers); VER-07's Built paragraph ("Still open": no coverage feedback).
   seeds to 148 inputs) and `engine/fuzz/seeds` was not written. Logs: `ci-logs/ver45/`.
 - Not run: the whole nightly pipeline (`ci --pipeline ci/nightly.ron` runs every nightly gate,
   hours here); `euc-verify suite --trigger nightly --all` lists `gate.cargo_fuzz`.
+- Review (`reviews/p4-batch957-965-architect.md`, the Decision Maker as qa-lead, delegated,
+  2026-12-09): the run as `gate.cargo_fuzz` rather than a step in `ci/nightly.ron` is approved,
+  a deviation from this WP's Scope as ruled there. C3 is met: `--require` makes a missing pinned
+  nightly or `cargo-fuzz` an error (exit 1), and the gate passes it, so a machine that cannot fuzz
+  fails the gate instead of showing green; by hand, without `--require`, the run still skips. The
+  240-minute limit stays; VER-48 gives the long gates wall clocks of their own.
 
 ### VER-46 The web-storage targets cover `euc_rhi.timed_pass`
 
@@ -3643,5 +3649,34 @@ or a dirty tree is refused.
 
 **Tests.** xtask unit tests on the stage record: same stamp resumes, a changed HEAD, tree or
 porcelain refuses, and the stage order is the one `ci` runs.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md).
+
+### VER-48 Nightly gates get wall clocks of their own
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | VER-45 | todo |
+
+**Goal.** Filed by `reviews/p4-batch957-965-architect.md` (VER-45's review). `ci/nightly.ron`'s
+"nightly gates" step runs every Nightly gate under one 240-minute limit, but the gates' own
+`timeout_s` values add up to about 960 minutes at worst (`gate.fuzz` 180, `gate.mutation` 210,
+`gate.cargo_fuzz` 60, perf, import robustness, the net soaks and the pre-merge set). When a long
+gate runs long, the step is cut off and the gates after it never run, so their findings are lost
+quietly.
+
+**Scope.**
+- Give the long gates (`gate.fuzz`, `gate.mutation`, `gate.cargo_fuzz`) a `ci/nightly.ron` step
+  each, `Verify(["run", "--trigger", "nightly", "--only", <id>])`, with `timeout_min` equal to
+  the gate's `timeout_s` plus a build margin.
+- Run the rest in "nightly gates" through a new `euc-verify run --except <id>`.
+- A pipeline check (the budgets or build plan check) that fails when a step's `timeout_min` is
+  below the sum of its gates' `timeout_s` plus the margin, so a new gate cannot silently overrun
+  its step.
+- Both files are protected, so a person or the delegated qa-lead signs the change. Until it
+  lands, whoever runs the nightly by hand reruns the gates a cut-off step left with `--only`.
+
+**Done when.** A nightly run gives each long gate its own step and limit, `--except` leaves the
+named gates out, and the check fails on a step whose limit is below its gates' sum.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
