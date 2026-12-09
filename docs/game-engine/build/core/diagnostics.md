@@ -689,6 +689,47 @@ the `:` before it, and forward only to the next `/`, so the pass is linear.
 - DIAG-13's `addresses_and_emails_are_redacted_by_their_shape` and every other redaction test
   pass unchanged.
 
+**Still open** (security review of #966, `reviews/p4m-pr966-review-sec.md`, C1; none is a
+regression, and DIAG-16 widens the rule once for both copies). On a dotless host, where the email
+pass does not help, these are still written as they are:
+- R1: a scheme run glued to a `-`, `.`, `+` or digit (`-https://u:p@db`), which is skipped
+  whole instead of trimmed to its first letter (MCP-25 does the same).
+- R2: a password holding a raw `/`, `?` or `#` (`postgres://app:Xy/9+k=@db:5432/app`, base64
+  secrets), which ends the RFC authority before its `@`.
+- R3: Unicode whitespace inside a password (U+00A0, U+3000).
+- R4: scheme-less `user:secret@host` shapes (`app:pw@tcp(127.0.0.1:3306)/db`, `user:pw@db`),
+  outside the URL rule.
+
+### DIAG-16 One userinfo redaction for the capture log, crash messages and the MCP audit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | DIAG-15 | todo |
+
+**Goal.** Filed by the security review of #966 (`reviews/p4m-pr966-review-sec.md`). DIAG-15 and
+MCP-25 each implement RFC 3986's userinfo rule, and both miss credentials a log or crash message
+really holds: a password with a raw `/`, `?` or `#` (base64 secrets; `postgres://app:Xy/9+k=@db`),
+a scheme run glued to a `-`, `.`, `+` or digit (`-https://u:p@db`), and scheme-less
+`user:secret@host` shapes (`app:pw@tcp(127.0.0.1:3306)/db`). On a dotless host the email pass
+does not rescue them, and crash messages leave the device (PLAT-30, TELE-14).
+
+**Scope.** A new L0 leaf crate (no `euc_*` dependency) holding one `redact_url_userinfo`, linked by
+`euc_diagnostics` and `euc_agent_surface` (two peer edges in `engine/layers.ron`, protected: the
+architect approves), replacing both copies. The rule, still linear: trim the scheme run to its
+first letter; within the `://` token (to whitespace), when the RFC authority holds no `@` but the
+token does, and the text after the first `:` up to the next `/` is not a port (digits only),
+treat everything up to that `@` as userinfo; a scheme-less token `x:y@host` (no whitespace, a
+non-empty `y`) has `x:y` redacted. Keep `http://h:8080/a@b`, `https://x.test/@me` and
+`user@host:path` as they are. Tests: every probe in the review, both callers, 8 MiB linearity.
+
+**Done when.** `cargo test` for the new crate, `-p euc_diagnostics` and `-p euc_agent_surface`;
+`cargo run -p xtask -- check-deps`; `cargo run -p xtask -- ci`.
+
+**Review.** Security (credentials leaving the device). `engine/layers.ron`: the architect.
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture log, redaction); the
+engine-mcp audit (MCP-25).
+
 ## Module rules for implementers
 
 1. Diagnostics never allocates in a crash path.
