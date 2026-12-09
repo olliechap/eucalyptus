@@ -1911,10 +1911,9 @@ fn a_version_1_delta_reads_through_the_migration() {
 #[test]
 fn a_version_1_delta_that_already_removes_components_is_refused() {
     let mut delta = sample_delta();
-    delta.removed_components.insert(
-        EntityGuid(0x0b),
-        BTreeSet::from([label_path().to_string()]),
-    );
+    delta
+        .removed_components
+        .insert(EntityGuid(0x0b), BTreeSet::from([label_path().to_string()]));
     let mut bytes = delta.encode().unwrap();
     let (at, version) = delta_version_at(&bytes);
     assert_eq!(version, CELL_DELTA_VERSION);
