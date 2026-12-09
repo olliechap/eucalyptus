@@ -185,6 +185,7 @@ impl AgentSurface for RenderSurface {
                 "Every `r.debug_view` value with whether the renderer draws it and whether this machine's adapter can (the wireframe needs line mode, the GPU timings overlay needs timestamps), and the view a session shows when `session` is given.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"adapter": {"type": ["object", "null"], "properties": {"backend": {"type": "string"}, "name": {"type": "string"}, "software": {"type": "boolean"}}}, "session_view": {}, "views": {"type": "array", "items": {"type": "object", "properties": {"built": {"type": "boolean"}, "supported": {"type": ["boolean", "null"]}, "view": {"type": "string"}, "legend": {"type": "array", "items": {"type": "object"}}}}}}, "required": ["adapter", "session_view", "views"]}))
             .input(json!({
                 "type": "object",
                 "properties": { "session": session_arg() },
@@ -196,6 +197,7 @@ impl AgentSurface for RenderSurface {
                 "Sets the debug view a session's captures, graph dumps and timings draw with (`r.debug_view`): `none` for the lit frame, a G-buffer channel, IDs, overdraw, mip level, wireframe or the GPU timings overlay. Nothing else changes.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"ok": {"type": "boolean"}, "session": {"type": "string"}, "supported": {"type": ["boolean", "null"]}, "view": {"type": "string"}}, "required": ["ok", "session", "supported", "view"]}))
             .example("Show normals", serde_json::json!({"session": "s1", "view": "normals"}))
             .input(json!({
                 "type": "object",
@@ -212,6 +214,7 @@ impl AgentSurface for RenderSurface {
                 "Renders the shared test scene with the session's debug view at a size (default 124 by 92) and returns it as a PNG, with a sidecar: the view, frame, jitter, exposure, build and adapter. Writes nothing to disk.",
                 Permission::Capture,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"session": {"type": "string"}, "sidecar": {"type": "object", "properties": {"adapter": {"type": ["object", "null"], "properties": {"backend": {"type": "string"}, "name": {"type": "string"}, "software": {"type": "boolean"}}}, "build": {"type": "string"}, "debug_view": {"type": "string"}, "exposure": {"type": "number"}, "format": {"type": "string"}, "frame": {"type": "integer"}, "jitter": {"type": "array", "items": {"type": "number"}}, "view": {"type": "object", "properties": {"height": {"type": "integer"}, "id": {"type": "integer"}, "width": {"type": "integer"}}}}}}, "required": ["session", "sidecar"]}))
             .example("Capture a frame", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -229,6 +232,7 @@ impl AgentSurface for RenderSurface {
                 "Renders the shared test scene with the session's debug view and returns that frame's render graph: passes with their insertion point, inputs, outputs, barriers and GPU microseconds (measured where the adapter has timestamps), resources with lifetimes and aliasing, and culled passes.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"counters": {"type": "array"}, "debug_view": {"type": "string"}, "graph": {"type": "object", "properties": {"allocated_bytes": {"type": "integer"}, "frame": {"type": "integer"}, "passes": {"type": "array", "items": {"type": "object", "properties": {"barriers": {"type": "array"}, "culled": {"type": "boolean"}, "gpu_us": {"type": "number"}, "inputs": {"type": "array"}, "measured": {"type": "boolean"}, "name": {"type": "string"}, "outputs": {"type": "array"}, "point": {"type": "string"}, "queue": {"type": "string"}, "view": {"type": "integer"}}}}, "resources": {"type": "array", "items": {"type": "object", "properties": {"aliased_with": {"type": "array"}, "desc": {"type": "string"}, "first": {"type": "integer"}, "last": {"type": "integer"}, "name": {"type": "string"}, "slot": {"type": ["null", "integer"]}}}}, "transient_bytes": {"type": "integer"}}}, "session": {"type": "string"}}, "required": ["counters", "debug_view", "graph", "session"]}))
             .example("The render graph", serde_json::json!({"session": "s1"}))
             .input(session_only.clone()),
             ToolDesc::new(
@@ -237,6 +241,7 @@ impl AgentSurface for RenderSurface {
                 "Renders the shared test scene with the session's debug view for a number of frames (default 8) on this machine's GPU and returns each pass's mean and 99th percentile GPU milliseconds, in recording order. Software adapters time a CPU rasteriser, not a frame budget. Passes are empty without timestamp support.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"adapter": {"type": ["object", "null"], "properties": {"backend": {"type": "string"}, "name": {"type": "string"}, "software": {"type": "boolean"}}}, "debug_view": {"type": "string"}, "frames": {"type": "integer"}, "passes": {"type": "array", "items": {"type": "object", "properties": {"frames": {"type": "integer"}, "gpu_ms_mean": {"type": "number"}, "gpu_ms_p99": {"type": "number"}, "pass": {"type": "string"}}}}, "session": {"type": "string"}, "timestamps": {"type": "boolean"}}, "required": ["adapter", "debug_view", "frames", "passes", "session", "timestamps"]}))
             .example("Pass timings", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",

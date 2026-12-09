@@ -292,6 +292,9 @@
         ("euc_kernel", "euc_math"),
         // `AppDesc::from_settings` reads the kernel rows from resolved settings (KERN-05).
         ("euc_kernel", "euc_reflect"),
+        // `spawn_guarded` for the job workers and play in editor's threads (KERN-42; kernel spec,
+        // Interface requests; platform spec, Interface requests).
+        ("euc_kernel", "euc_platform"),
         ("euc_platform", "euc_reflect"),
         // `#[derive(Reflect)]`, re-exported by reflection (REFL-02).
         ("euc_reflect", "euc_reflect_macros"),

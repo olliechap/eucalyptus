@@ -410,6 +410,7 @@ impl AgentSurface for AudioSurface {
                 "Lists the loaded banks and events, the bus tree with volumes, and every voice playing or virtual, with its event, media, bus and priority.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"banks": {"type": "array"}, "buses": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "name": {"type": "string"}, "parent": {"type": ["null", "integer"]}, "volume_db": {"type": "number"}}}}, "events": {"type": "array"}, "voices": {"type": "array"}}, "required": ["banks", "buses", "events", "voices"]}))
             .input(none.clone()),
             ToolDesc::new(
                 "audio_post",
@@ -449,6 +450,7 @@ impl AgentSurface for AudioSurface {
                 "Sets a parameter on one playing instance, or globally (read by every event and bus bound to it) when instance is left out, reaching value over interp_ms.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"instance": {}, "interp_ms": {"type": "integer"}, "param": {"type": "string"}, "scope": {"type": "string"}, "value": {"type": "number"}}, "required": ["instance", "interp_ms", "param", "scope", "value"]}))
             .example("A global parameter", serde_json::json!({"param": "height", "value": 30.0}))
             .example("Ramp an instance's parameter", serde_json::json!({"instance": 1, "param": "rpm", "value": 4000.0, "interp_ms": 200}))
             .input(json!({
@@ -485,6 +487,7 @@ impl AgentSurface for AudioSurface {
                 "Renders some milliseconds of the mix and drops it, so voices advance and end. Returns the peak and the stats after.",
                 Permission::WorldWrite,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"frames": {"type": "integer"}, "ms": {"type": "integer"}, "peak": {"type": "number"}, "stats": {"type": "object", "properties": {"frames_rendered": {"type": "integer"}, "instances": {"type": "integer"}, "max_real_voices": {"type": "integer"}, "max_virtual_voices": {"type": "integer"}, "media_bytes": {"type": "integer"}, "posts_refused": {"type": "integer"}, "real_voices": {"type": "integer"}, "virtual_voices": {"type": "integer"}, "voices_dropped": {"type": "integer"}, "voices_stolen": {"type": "integer"}}}}, "required": ["frames", "ms", "peak", "stats"]}))
             .input(ms(100)),
             ToolDesc::new(
                 "audio_stats",
@@ -492,6 +495,7 @@ impl AgentSurface for AudioSurface {
                 "Real and virtual voices against their limits, instances, frames rendered, media memory, and refused, stolen and dropped voices.",
                 Permission::WorldRead,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"frames_rendered": {"type": "integer"}, "instances": {"type": "integer"}, "max_real_voices": {"type": "integer"}, "max_virtual_voices": {"type": "integer"}, "media_bytes": {"type": "integer"}, "posts_refused": {"type": "integer"}, "real_voices": {"type": "integer"}, "virtual_voices": {"type": "integer"}, "voices_dropped": {"type": "integer"}, "voices_stolen": {"type": "integer"}}, "required": ["frames_rendered", "instances", "max_real_voices", "max_virtual_voices", "media_bytes", "posts_refused", "real_voices", "virtual_voices", "voices_dropped", "voices_stolen"]}))
             .input(none),
             ToolDesc::new(
                 "audio_capture",
@@ -499,6 +503,7 @@ impl AgentSurface for AudioSurface {
                 "Renders the next milliseconds of the mix on the calling thread, off the real-time path, and writes it as 16-bit WAV under .eucalyptus/captures/audio/. Returns the file, the peak and the RMS level.",
                 Permission::Capture,
             )
+            .output(serde_json::json!({"type": "object", "properties": {"bytes": {"type": "integer"}, "channels": {"type": "integer"}, "frames": {"type": "integer"}, "ms": {"type": "integer"}, "path": {"type": "string"}, "peak": {"type": "number"}, "rms": {"type": "number"}, "sample_rate": {"type": "integer"}}, "required": ["bytes", "channels", "frames", "ms", "path", "peak", "rms", "sample_rate"]}))
             .input(ms(1000)),
         ]
     }

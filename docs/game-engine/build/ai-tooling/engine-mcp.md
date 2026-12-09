@@ -1711,7 +1711,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-27 | todo |
+| P4 | M | VER-27 | review |
 
 **Goal.** Filed by the VER-27 done ruling (`reviews/done-sweep/batch43-ruling-a.md` A7, F2), from
 VER-27's Still open. `gate.surface_contract` runs every tool example and checks each output
@@ -1748,11 +1748,54 @@ euc_verify`; `cargo run -p xtask -- ci`.
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (items 15 and 16),
 [verification.md](../../modules/ai-tooling/verification.md) (gate kinds).
 
+**Built.**
+- `ToolDesc` gains `output: Option<Value>` and the builder `ToolDesc::output(schema)`.
+  `Registry::export_catalogue` writes it as the tool entry's `output` only when a tool declares
+  one, so tools without one keep their entries as they were. `euc_engine_mcp_client/catalogue.json`
+  is regenerated (`euc_engine_mcp_client::REFRESH`). The repository has no `schema_hash` today, so
+  "`schema_hash` covers input and output" has nothing to change; no tool's `version` moved, since no
+  input or result changed shape (declaring a schema is additive).
+- Output schemas for the 117 tools whose examples run in a fresh session, each beside its
+  descriptor in its own crate (36 files; for the `#[agent_tool]` tools `engine_status` and
+  `resource_list`, in `tools()`). They were drafted from what every example of the tool returned
+  in the surface gate's setup, by one rule: an object lists its fields with their types (an
+  integer field is `integer`, a float `number`, a field seen both ways `number`, a field only
+  ever `null` untyped); the top level requires the fields every example returned; nested objects
+  require nothing and no object is closed, so a new field breaks no schema; a list's `items` are
+  merged from the elements seen, and an empty list is only `array`; below four levels a value
+  keeps only its type. They hold what the examples return today, and are a reviewer's to tighten. `procgen_nodes`,
+  which reached main with PKG-16's PR while this was open, was written by hand.
+- The six self-refused examples: `ai_spawn_brain`'s example is the built-in `example_guard`
+  ("A built-in guard brain"), and an `asset` that is a `.ron` file name rather than RON text is
+  `not_found` naming the built-in brains (it was `invalid_input` from the parser);
+  `input_inject` names `sandbox.jump` and `sandbox.move`; `session_set` sets
+  `gameplay.competitive` to `true` ("Competitive rules for a session"), a live `Session` setting
+  an empty project has; `gameplay_run_scenario` runs a vault scenario given as RON text,
+  `mat_compile` compiles `standard.opaque`, and `narrative_run_mission` runs a one-step mission
+  given as RON text, so none of the three is called empty any more.
+- `verify/surface_contract.ron` loses those six entries (`EUC_BLESS=1`; the diff is deletions
+  only). The gate's line: "276 examples; 120 outputs checked against an output schema, 0 ran with
+  no output schema to check, 154 refused in a fresh session, 0 broke their schema, 2 refused as
+  bad calls, 0 panicked". The two bad calls left are `settings_set`'s examples (a per-game setting
+  in a project with no game), which were not among the six.
+- Tests: `registry::tests::the_catalogue_exports_declared_output_schemas` (a declared schema is
+  exported and holds for the result, an undeclared one has no key);
+  `tests/surface_contract.rs` `a_real_tools_output_is_checked_against_its_declared_schema`
+  (`kernel_status` passes its own schema and is `BrokeSchema` against one that requires a field
+  it lacks); `engine::tests::generated_descriptions_match_the_hand_written_ones` compares with the
+  output schema set aside; the client's catalogue test keeps its copy equal to the server.
+
+Still open:
+- The schemas describe today's outputs. A tool that returns a field only in some states (an
+  error detail, a capture on a machine without an adapter) may need it loosened when an example
+  meets that state; the surface gate will name it.
+- `mcp.validate_output` (results checked at call time) is still not read.
+
 ### MCP-39 The MCP server's threads guard their signal stacks
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PLAT-20 | todo |
+| P4 | XS | PLAT-20 | review |
 
 **Goal.** Filed by the PLAT-20 done ruling (`reviews/done-sweep/batch47-ruling-a.md` A1). The
 threads `euc_engine_mcp` starts (`http.rs`, `mcp.rs`, `net_udp.rs`, `studio.rs`, `sync_lane.rs`)
@@ -1762,6 +1805,12 @@ crash report. Start them through `euc_platform::spawn_guarded`.
 **Done when.** `cargo test -p euc_engine_mcp` and `cargo run -p xtask -- ci`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md); platform.md crash handling.
+
+**Built (review).** Every thread `euc_engine_mcp` starts outside its tests goes through
+`euc_platform::spawn_guarded`: `mcp-watch` (`mcp.rs`), `studio-link` (`studio.rs`), the
+UDP session child's stdin watcher and `net_udp.step` (`net_udp.rs`), and `mcp-http-refuse`,
+`mcp-http-accept` and each connection's `mcp-http-read` (`http.rs`). `sync_lane.rs` starts no
+thread outside its tests, so it is unchanged. Thread names and error handling are as before.
 
 ### MCP-40 A plugin replay's child runs logged calls in the replay context
 

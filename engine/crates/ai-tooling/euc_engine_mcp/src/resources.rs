@@ -240,7 +240,7 @@ impl AgentSurface for ResourceSurface {
     }
 
     fn tools(&self) -> Vec<ToolDesc> {
-        vec![Self::resource_list_tool(), Self::resource_read_tool()]
+        vec![Self::resource_list_tool().output(serde_json::json!({"type": "object", "properties": {"max_bytes": {"type": "integer"}, "offset": {"type": "integer"}, "resources": {"type": "array"}, "total": {"type": "integer"}, "used_bytes": {"type": "integer"}}, "required": ["max_bytes", "offset", "resources", "total", "used_bytes"]})), Self::resource_read_tool()]
     }
 
     fn call(
