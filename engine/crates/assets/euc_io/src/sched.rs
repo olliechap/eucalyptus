@@ -262,6 +262,17 @@ impl RequestHandle {
         if self.shared.inline {
             // No IO thread will finish it: serve what can start here, and fail rather than wait.
             serve_inline(&self.shared);
+            if let Some(pending) = self
+                .shared
+                .lock()
+                .parked
+                .iter()
+                .find(|(item, _)| item.cell.seq == self.cell.seq)
+                .map(|(_, err)| err.clone())
+            {
+                // Its bytes are being fetched: it completes on a later frame's `Io::pump`.
+                return Err(pending);
+            }
             if !self.cell.lock().status.is_finished() {
                 return Err(IoError::Unsupported(
                     "this read cannot start on an inline IO service: it is paused, or io.max_in_flight_mb holds the read"
@@ -334,6 +345,12 @@ pub struct IoStats {
     pub io_thread_decodes: u64,
     /// Wall time spent decoding, summed over threads.
     pub decode_ns: u64,
+    /// Reads waiting for bytes still being fetched over HTTP (IO-17).
+    pub parked: usize,
+    /// Bytes asked for over HTTP and not in yet, over every ranged mount (IO-17).
+    pub fetch_bytes_in_flight: u64,
+    /// Bytes of the range chunks held, over every ranged mount.
+    pub fetched_bytes: u64,
 }
 
 #[derive(Default)]
@@ -477,6 +494,9 @@ struct SchedState {
     shutdown: bool,
     next_seq: u64,
     completions: u64,
+    /// Reads whose bytes are still being fetched (IO-17), with why: [`Io::pump`] queues them
+    /// again. They stay `InFlight`, so a cancel marks them and the pump drops them.
+    parked: Vec<(Queued, IoError)>,
 }
 
 struct Shared {
@@ -558,6 +578,7 @@ impl Io {
                 decoding: BTreeMap::new(),
                 stage: [BTreeMap::new(), BTreeMap::new()],
                 stage_jobs: [0, 0],
+                parked: Vec::new(),
                 stage_seq: 0,
                 paused: false,
                 shutdown: false,
@@ -668,7 +689,39 @@ impl Io {
         }
     }
 
+    /// Queues again the reads that were waiting for bytes being fetched over HTTP (IO-17), so
+    /// those whose bytes are in now complete; the rest wait again. A browser build calls this
+    /// once a frame. Returns how many reads were queued again.
+    pub fn pump(&self) -> usize {
+        let now = Instant::now();
+        let mut state = self.shared.lock();
+        let parked = std::mem::take(&mut state.parked);
+        let mut queued = 0;
+        for (mut item, _) in parked {
+            {
+                let mut cell = item.cell.lock();
+                if cell.status == RequestStatus::Cancelled {
+                    continue;
+                }
+                cell.status = RequestStatus::Queued;
+            }
+            // Its wait so far counts for aging, not again from now.
+            item.next_aging = item.next_aging.min(now);
+            state.ready.push(item);
+            queued += 1;
+        }
+        drop(state);
+        if queued > 0 {
+            self.shared.work.notify_all();
+            if self.shared.inline {
+                serve_inline(&self.shared);
+            }
+        }
+        queued
+    }
+
     pub fn stats(&self) -> IoStats {
+        let fetches = self.shared.vfs.fetch_stats();
         let state = self.shared.lock();
         let c = &self.shared.stats;
         IoStats {
@@ -689,6 +742,9 @@ impl Io {
             decodes: c.decodes.load(Ordering::Relaxed),
             io_thread_decodes: c.io_thread_decodes.load(Ordering::Relaxed),
             decode_ns: c.decode_ns.load(Ordering::Relaxed),
+            parked: state.parked.len(),
+            fetch_bytes_in_flight: fetches.bytes_in_flight,
+            fetched_bytes: fetches.bytes_fetched,
         }
     }
 }
@@ -705,7 +761,8 @@ impl Drop for Io {
         {
             let mut state = self.shared.lock();
             state.shutdown = true;
-            for item in state.ready.drain() {
+            let parked: Vec<Queued> = state.parked.drain(..).map(|(item, _)| item).collect();
+            for item in state.ready.drain().into_iter().chain(parked) {
                 let mut cell = item.cell.lock();
                 cell.status = RequestStatus::Cancelled;
                 item.cell.done.notify_all();
@@ -906,6 +963,20 @@ fn serve(shared: &Arc<Shared>, admitted: Admitted) {
     state
         .prefetch
         .record(read_bytes, is_prefetch(level), contended);
+    if let Err(err @ IoError::Pending { .. }) = &read {
+        // Bytes still being fetched (IO-17): park the reads; `pump` queues them again. The
+        // charge comes back, and is taken again when they are admitted again.
+        for mut item in items {
+            let (stored, decoded) = item.charged;
+            state.stored = state.stored.saturating_sub(stored);
+            state.unclaimed = state.unclaimed.saturating_sub(decoded);
+            item.charged = (0, 0);
+            state.parked.push((item, err.clone()));
+        }
+        drop(state);
+        shared.work.notify_all();
+        return;
+    }
     let blocks = match read {
         Ok(StoredRead::Blocks(blocks)) => blocks,
         ready => {
