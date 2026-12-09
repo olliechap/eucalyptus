@@ -2454,9 +2454,13 @@ impl PassContext<'_> {
     }
 }
 
-/// Physical textures and buffers reused across frames, and per-view history pairs.
+/// Physical textures and buffers reused across frames, and per-view history pairs. Dropped, it
+/// frees all of them and its kept bind groups (REND-52).
 #[derive(Default)]
 pub struct ResourcePool {
+    /// The device the pool made its resources on, from the first call that made one or ended a
+    /// frame; dropping the pool frees them on it. `None` while it has made nothing.
+    device: Option<Device>,
     textures: Vec<Pooled<Texture>>,
     buffers: Vec<Pooled<Buffer>>,
     history: HashMap<(ViewId, String), HistoryPair>,
@@ -2501,9 +2505,34 @@ pub struct HistoryView {
 /// Frames a pooled resource may sit unused before it is destroyed.
 pub const POOL_KEEP_FRAMES: u64 = 8;
 
+impl Drop for ResourcePool {
+    /// Frees every texture, buffer, history pair and kept bind group the pool holds, once the
+    /// GPU has finished the work submitted so far (REND-52).
+    fn drop(&mut self) {
+        let Some(device) = self.device.take() else {
+            return;
+        };
+        self.bind_groups.clear(&device);
+        for entry in self.textures.drain(..) {
+            device.destroy_texture(entry.handle);
+        }
+        for entry in self.buffers.drain(..) {
+            device.destroy_buffer(entry.handle);
+        }
+        self.reset_history(&device);
+    }
+}
+
 impl ResourcePool {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keeps `device`, which the pool's resources are made on, to free them on when dropped.
+    fn remember(&mut self, device: &Device) {
+        if self.device.is_none() {
+            self.device = Some(device.clone());
+        }
     }
 
     /// Physical textures and buffers held now.
@@ -2554,6 +2583,7 @@ impl ResourcePool {
         desc: &GraphTextureDesc,
         usage: TextureUsage,
     ) -> Result<Texture, RenderError> {
+        self.remember(device);
         let usage = usage | TextureUsage::COPY_SRC;
         let desc = &desc.physical();
         let key = (*desc, usage.bits(), 0);
@@ -2581,6 +2611,7 @@ impl ResourcePool {
         size: u64,
         usage: BufferUsage,
     ) -> Result<Buffer, RenderError> {
+        self.remember(device);
         let size = size.max(4).div_ceil(4) * 4;
         let key = (
             GraphTextureDesc::new(1, 1, Format::R8Unorm),
@@ -2618,6 +2649,7 @@ impl ResourcePool {
         desc: &GraphTextureDesc,
         frame: u64,
     ) -> Result<HistoryView, RenderError> {
+        self.remember(device);
         let key = (view, name.to_string());
         let desc = &desc.physical();
         let stale = self
@@ -2709,6 +2741,7 @@ impl ResourcePool {
 
     /// Releases this frame's resources for reuse and destroys long-unused ones.
     pub fn end_frame(&mut self, device: &Device) {
+        self.remember(device);
         self.bind_groups.end_frame(device);
         let frame = self.frame;
         for entry in &mut self.textures {
@@ -2850,29 +2883,38 @@ impl PassTimer {
 
     /// Per-pass GPU milliseconds. Blocks until the frame is done.
     pub fn read(mut self, device: &Device) -> Vec<(String, f64)> {
-        let times = match self.read.take() {
-            Some(read) => read.wait(device).unwrap_or_default(),
-            None if self.next == 0 => Vec::new(),
-            None => device
-                .read_timestamps(self.pool, 0, self.next)
-                .unwrap_or_default(),
+        let read = match self.read.take() {
+            Some(read) => Some(read),
+            None if self.next == 0 => None,
+            None => device.read_timestamps_async(self.pool, 0, self.next).ok(),
+        };
+        let (ticks, period_ns) = match read {
+            Some(read) => {
+                let period_ns = read.period_ns();
+                (read.wait_ticks(device).unwrap_or_default(), period_ns)
+            }
+            None => (Vec::new(), 0.0),
         };
         if self.owned {
             device.destroy_timestamp_pool(self.pool);
         }
-        span_millis(self.spans, &times)
+        span_millis(self.spans, &ticks, period_ns)
     }
 }
 
-/// Each span's milliseconds from the slots' nanoseconds; spans with a slot missing are left
-/// out.
-fn span_millis(spans: Vec<(String, u32, u32)>, times: &[f64]) -> Vec<(String, f64)> {
+/// Each span's milliseconds from the slots' ticks, subtracted before the conversion to `f64`
+/// (REND-52); spans with a slot missing are left out.
+fn span_millis(
+    spans: Vec<(String, u32, u32)>,
+    ticks: &[u64],
+    period_ns: f64,
+) -> Vec<(String, f64)> {
     spans
         .into_iter()
         .filter_map(|(name, a, b)| {
-            let start = times.get(a as usize)?;
-            let end = times.get(b as usize)?;
-            Some((name, (end - start).max(0.0) / 1.0e6))
+            let start = *ticks.get(a as usize)?;
+            let end = *ticks.get(b as usize)?;
+            Some((name, crate::renderer::ticks_to_ms(start, end, period_ns)))
         })
         .collect()
 }
@@ -2888,14 +2930,39 @@ impl PendingPassTimings {
     /// Per-pass GPU milliseconds once the frame has finished, `None` before. Never blocks;
     /// call [`Device::poll`] between tries. A failed read gives an empty list.
     pub fn try_take(&mut self) -> Option<Vec<(String, f64)>> {
-        let times = self.readback.try_take()?.unwrap_or_default();
-        Some(span_millis(std::mem::take(&mut self.spans), &times))
+        let period_ns = self.readback.period_ns();
+        let ticks = self.readback.try_take_ticks()?.unwrap_or_default();
+        Some(span_millis(
+            std::mem::take(&mut self.spans),
+            &ticks,
+            period_ns,
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REND-52: a span's ticks are subtracted as integers before the conversion to `f64`, so a
+    /// GPU clock far past 2^53 ticks still times a short pass exactly.
+    #[test]
+    fn pass_spans_subtract_their_ticks_before_converting() {
+        let start = 1u64 << 60;
+        let ticks = [start, start + 1_000, start + 3_000];
+        let spans = vec![
+            ("a".to_string(), 0, 1),
+            ("b".to_string(), 1, 2),
+            ("missing".to_string(), 2, 3),
+        ];
+        let ms = span_millis(spans, &ticks, 1.0);
+        // 1000 and 2000 ticks of 1 ns; as f64 first, both ends round to the same 2^60 + k·256
+        // and the spans read 1024 and 2048 ns, or 0.
+        assert_eq!(ms, vec![("a".to_string(), 0.001), ("b".to_string(), 0.002)]);
+        // A clock that went backwards reads 0, as before.
+        assert_eq!(crate::renderer::ticks_to_ms(start + 5, start, 2.0), 0.0);
+        assert_eq!(crate::renderer::ticks_to_ms(start, start + 5, 2.0), 1.0e-5);
+    }
 
     #[test]
     fn insertion_points_are_in_frame_order() {

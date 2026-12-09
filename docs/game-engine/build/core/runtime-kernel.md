@@ -1638,7 +1638,7 @@ game's wiring of `Client::app`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PLAT-20 | todo |
+| P4 | XS | PLAT-20 | review |
 
 **Goal.** Filed by the PLAT-20 done ruling (`reviews/done-sweep/batch47-ruling-a.md` A1). The job
 workers (`euc_kernel/src/lib.rs`, `euc-worker-N`) and play in editor's threads (`pie.rs`,
@@ -1650,6 +1650,21 @@ code there ends the process with no crash report (8 KiB std stack on Linux). Sta
 worker; `cargo run -p xtask -- ci`.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); platform.md crash handling.
+
+**Built (review).** The job workers (`euc-worker-N`), play in editor's stdin reader
+(`pie-stdin`) and its stop watcher (`pie-watch`) start through `euc_platform::spawn_guarded`.
+`euc_platform` moves from a dev-dependency of the kernel to a dependency (default features
+off, so no window or gamepad code), and `engine/layers.ron` records the peer L0 edge both specs
+already name (kernel spec and platform spec, Interface requests). `tests/worker_overflow.rs`
+runs the test binary again as a child that installs the crash handler and overflows a job's
+stack on a one-worker pool; the parent finds `report.json` and, on Linux, its `thread` is
+`euc-worker-0`. On the x86-64 Linux container it was run on, the test also passes without
+the change: std's own 8 KiB signal stack happened to be enough for the handler there, which
+PLAT-20 calls too small to be sure of, so the test pins the report and the guard is what makes
+it dependable.
+`euc_platform::guard_current_thread` now does nothing under Miri, which delivers no signals and
+cannot map a signal stack: without that, the guarded workers stopped the kernel's scoped-job
+tests in the Miri step (`sigaltstack` is unsupported there). `xtask miri` passes.
 
 ## Module rules for implementers
 

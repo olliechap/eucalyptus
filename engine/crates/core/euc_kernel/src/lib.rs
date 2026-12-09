@@ -542,16 +542,19 @@ impl JobSystem {
         let workers = (0..workers)
             .map(|index| {
                 let shared = Arc::clone(&shared);
-                std::thread::Builder::new()
-                    .name(format!("euc-worker-{index}"))
-                    .spawn(move || {
+                // Guarded, so a stack overflow in a job writes a crash report naming the
+                // worker (KERN-42).
+                euc_platform::spawn_guarded(
+                    std::thread::Builder::new().name(format!("euc-worker-{index}")),
+                    move || {
                         shared.started.fetch_add(1, Ordering::Release);
                         worker_loop(&shared);
                         // What the tagged allocator counted on this thread reaches the totals
                         // before it exits (MEM-10).
                         euc_memory::flush_thread_counters();
-                    })
-                    .expect("spawn job worker")
+                    },
+                )
+                .expect("spawn job worker")
             })
             .collect();
         Self { shared, workers }

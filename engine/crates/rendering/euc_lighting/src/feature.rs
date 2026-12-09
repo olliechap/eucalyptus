@@ -288,6 +288,10 @@ pub struct LightingStats {
     /// HLOD proxies; WPART-31), summed over every shadow map.
     pub shadow_feature_casters: u32,
     pub froxels: u32,
+    /// Of [`Self::froxels`], those the cluster pass built: the columns and rows over each
+    /// view's render rectangle, which is smaller than the grid while dynamic resolution draws
+    /// below its largest scale (POST-27).
+    pub cluster_froxels: u32,
     /// Area lights (rectangles, discs, triangles), emissive-mesh parts included.
     pub area_lights: u32,
     /// Emissive-mesh parts lit this frame.
@@ -4564,6 +4568,7 @@ impl LightingFeature {
                     .max(probe_lights.iter().filter(|c| **c != 0).count() as u32);
             }
             s.stats.froxels += grid.len();
+            s.stats.cluster_froxels += grid.drawn(&config, w, h).len();
         }
 
         let uniform = state.uniform;
@@ -4598,7 +4603,9 @@ impl LightingFeature {
 
         // 1. Clustered light assignment.
         let timer = self.timer.clone();
-        let groups = grid.len().div_ceil(64);
+        // Only the froxels over the render rectangle (POST-27); `build_clusters` maps the
+        // invocations onto the grid the same way.
+        let groups = grid.drawn(&config, w, h).len().div_ceil(64);
         graph.add_pass(
             "lighting.clusters",
             InsertionPoint::PreDepth,

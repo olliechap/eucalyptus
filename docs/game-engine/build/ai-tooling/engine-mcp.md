@@ -1795,7 +1795,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PLAT-20 | todo |
+| P4 | XS | PLAT-20 | review |
 
 **Goal.** Filed by the PLAT-20 done ruling (`reviews/done-sweep/batch47-ruling-a.md` A1). The
 threads `euc_engine_mcp` starts (`http.rs`, `mcp.rs`, `net_udp.rs`, `studio.rs`, `sync_lane.rs`)
@@ -1805,6 +1805,12 @@ crash report. Start them through `euc_platform::spawn_guarded`.
 **Done when.** `cargo test -p euc_engine_mcp` and `cargo run -p xtask -- ci`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md); platform.md crash handling.
+
+**Built (review).** Every thread `euc_engine_mcp` starts outside its tests goes through
+`euc_platform::spawn_guarded`: `mcp-watch` (`mcp.rs`), `studio-link` (`studio.rs`), the
+UDP session child's stdin watcher and `net_udp.step` (`net_udp.rs`), and `mcp-http-refuse`,
+`mcp-http-accept` and each connection's `mcp-http-read` (`http.rs`). `sync_lane.rs` starts no
+thread outside its tests, so it is unchanged. Thread names and error handling are as before.
 
 ### MCP-40 A plugin replay's child runs logged calls in the replay context
 
