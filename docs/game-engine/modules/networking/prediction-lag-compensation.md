@@ -741,9 +741,12 @@ fn move_character(
   claim the weapon slot (3 bits), the low 8 bits of the shot's sequence number, a presence bit
   and the target's 32-bit `NetEntity`, the hit zone (3 bits), and the shot origin less the
   shooter's position in centimetres, 3 × 14-bit two's complement (±81.91 m; −8192 is refused).
-  Only the newest 3 frames of a message carry their claims (`CLAIM_REDUNDANCY`); older frames
-  write the absent bit. The worst case with 4 claims of the largest kind on each of those frames
-  is 861 bytes.
+  Every frame a message carries keeps its claims (NETC-55), so a claim rides as many messages
+  as its frame; until NETC-55 only the newest 3 did (`CLAIM_REDUNDANCY`, now every place a
+  message holds). A message is sent within `MAX_INPUT_SEND_BYTES` (958, one datagram at the
+  lowest `net.mtu_floor`): past it the oldest frames give up their claims first, counted. Twelve
+  frames of the widest schema with 4 claims each would be 1,189 bytes, so that case gives some up;
+  a typical schema's message stays far below it.
 - **`InputFrame` wire layout** is owned by [input](../gameplay/input.md); netcode adds only the
   tick framing and redundancy. Typical encoded frame 50–90 bits, worst case ≤ 200 bits. Input
   implements `InputBitWriter`/`InputBitReader` for `euc_math`'s `BitWriter`/`BitReader`, so

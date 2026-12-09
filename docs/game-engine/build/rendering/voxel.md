@@ -2086,7 +2086,7 @@ non-regular file where the platform allows it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | REPL-41 | todo |
+| P4m | XS | REPL-41 | review |
 
 **Goal.** Filed by `reviews/done-sweep/batch54-ruling.md` B1 (S1, S2, N1), the security review
 of REPL-41. `read_regions` allocates a page table (`vec![None; pages]`, up to 65 entries) for
@@ -2121,6 +2121,25 @@ review. Must land before a game loads replays it did not record.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md) (replay keyframes);
 [replication.md](../../modules/networking/replication.md) (format version 2).
+
+**Built.** One commit in the group A PR. The sink charges a region's map entry (128 bytes) and
+page table (24 bytes a page) when it first sees the region, before allocating, beside each
+page's bytes; refuses an empty page, a page over `PAGE_BYTES`, and a page short of it that is not
+its region's last; and refuses past `MAX_SEED_HELD`, five times the largest keyframe cap (80 MiB),
+chosen so a keyframe at the largest cap of the smallest real regions (one chunk edit, 28 bytes)
+still fits whole (`a_keyframe_of_the_smallest_regions_at_the_largest_cap_is_read_whole`). The
+source leaves out an empty region (it never makes one). `tests/alloc.rs`: 548,275 one-byte regions
+under new keys are accepted, then refused, holding 46,020,139 live bytes by the counting allocator,
+within the bound (before: 200,000 empty pages grew a client by 324 MB). `check_name` also refuses
+a control character, and `ReplayHeader::decode` applies it
+(`a_header_source_name_that_is_not_module_name_is_refused`). Fuzzing: `fuzz::replay_file_seeking`
+(seeks to the first 16 keyframes with a caller's sinks, then plays on, running its schedule after
+each step); seeds `replay_file/hooked_v2` (`tests/keyframe_hooks.rs`) and
+`voxel_replay_file/recorded` (`euc_voxel_net`'s `tests/fuzz_seeds.rs`), and the new target
+`voxel_replay_file`. The existing `keyframe.rs` tests and
+`a_seek_shows_the_field_as_it_was_at_the_tick_sought` pass unchanged; `cargo test -p
+euc_voxel_net -p euc_replication` pass. The fuzz targets themselves were not run (they need the
+fuzz workspace's nightly).
 
 ## Module rules for implementers
 

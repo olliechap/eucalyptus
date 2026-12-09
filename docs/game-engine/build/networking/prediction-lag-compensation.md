@@ -2085,7 +2085,7 @@ it counts against this WP and moves it to P3b.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NETC-25 | todo |
+| P4 | S | NETC-25 | review |
 
 **Goal.** Filed by `reviews/done-sweep/batch46-ruling-b.md`'s NETC-43 addendum (G3 session at
 6964c53d, seed 1: client 2, shot 5, tick 317; the same class as NETC-25's run 6-5, #506 review
@@ -2116,6 +2116,30 @@ session (the first three valid 10-minute UDP runs at 1%, VER-18's host rule) pas
 
 **Review.** Networking code and anti-cheat get a person's review: a claim is evidence anti-cheat
 reads, and upstream bytes grow.
+
+**Built.** Two commits in the group A PR. `encode_since` gives every carried frame its claims;
+`CLAIM_REDUNDANCY` is restated as `MAX_REDUNDANT_FRAMES` (every place a message holds, so no
+place carries none), its comments and the docs that cited "the newest three" with it. **One
+change beyond the WP's text, for the review:** the byte guard's limit is now
+`MAX_INPUT_SEND_BYTES` (958: one unreliable datagram at the lowest `net.mtu_floor`, 1000, less
+the packet and block headers) instead of `MAX_INPUT_MESSAGE_BYTES` (1200). With claims on every
+frame, twelve frames of the widest schema with four claims each come to 1,189 bytes, which a
+connection at a 1000- or 1200-byte MTU refuses as `TooLarge`; before, claims on three frames kept
+that case at 861. The guard is still the only bound and gives up the oldest claims first,
+counted; a typical message is far below it. Tests: the scripted loss of three messages after a
+firing tick (`a_frame_recovered_after_three_lost_messages_runs_real_with_its_claim`, red on main:
+it replaces the test that pinned the old behaviour) and of `redundancy() − 1`
+(`a_frame_recovered_at_the_last_place_its_message_holds_keeps_its_claim`), each claim taken once;
+`every_carried_frame_keeps_its_claims`; the byte cap still gives up the oldest claims first, now
+at the send limit (`the_byte_cap_drops_the_oldest_claims_first`,
+`worst_case_message_fits_the_mtu_floor`). The input-message golden (`duel.mnetcap`) does not move
+and `cargo test -p euc_netcode -p euc_gameplay_net` pass unchanged otherwise; steady-state bytes
+grow only by the claims older frames now carry. G3 at 57ffcb75 with `known_red` naming NETC-55
+(`ci-logs/netc55/`, `cargo run --release -p xtask -- soak net --transport udp --minutes 10
+--clients 16 --seed N --loss 1`, seeds 1 to 3, one after another on a 4-core cloud host): all
+three valid and PASSED, with 0 unexplained shots, 0 fired on a real frame with no claim and 0
+claims dropped past the newest three (2 to 3 phantoms each, NETC-39's, reported). The second
+commit takes the label off (`KNOWN_RED_UNFIRED` is `None`).
 
 ## Module rules for implementers
 

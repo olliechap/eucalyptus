@@ -1,0 +1,2 @@
+host: Model name: Intel(R) Xeon(R) Processor @ 2.30GHz; 4 cores; 15 GB; Linux 6.18.44-fc-v1401; cloud container (shared)
+engine commit: 57ffcb755439 (NETC-55 with KNOWN_RED_UNFIRED naming NETC-55; the runs' build identity). Command: cargo run --release -p xtask -- soak net --transport udp --minutes 10 --clients 16 --seed N --loss 1, seeds 1 to 3, run one after another on an otherwise idle host.
