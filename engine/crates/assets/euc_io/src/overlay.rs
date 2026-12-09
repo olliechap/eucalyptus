@@ -34,6 +34,11 @@ pub struct IoOverlay {
     pub misses: [u64; 5],
     /// The newest misses, newest first.
     pub recent_misses: Vec<DeadlineMiss>,
+    /// Bytes being fetched over HTTP, the bytes of the chunks held, and the reads waiting for
+    /// fetched bytes (IO-17). All 0 where nothing is read over HTTP.
+    pub fetch_bytes_in_flight: u64,
+    pub fetched_bytes: u64,
+    pub parked: usize,
 }
 
 /// Misses the page lists.
@@ -74,6 +79,9 @@ impl IoOverlay {
             prefetch_share_pct: stats.prefetch_share_pct,
             misses: stats.deadline_misses,
             recent_misses,
+            fetch_bytes_in_flight: stats.fetch_bytes_in_flight,
+            fetched_bytes: stats.fetched_bytes,
+            parked: stats.parked,
         }
     }
 
@@ -108,6 +116,14 @@ impl IoOverlay {
             self.coalesced,
             self.prefetch_share_pct
         ));
+        if self.fetch_bytes_in_flight > 0 || self.fetched_bytes > 0 || self.parked > 0 {
+            lines.push(format!(
+                "fetching {:.2} MB over HTTP, {:.1} MB in, {} reads waiting",
+                mb(self.fetch_bytes_in_flight),
+                mb(self.fetched_bytes),
+                self.parked
+            ));
+        }
         let misses: Vec<String> = IoPriority::ALL
             .iter()
             .zip(self.misses)

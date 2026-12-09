@@ -67,6 +67,20 @@ pub fn packaged_content(exe: &Path) -> Option<ContentSource> {
         })
 }
 
+/// The range and the file's length (when the server gives it) of a `Content-Range` header:
+/// `bytes 0-4095/1048576` is `(0..4096, Some(1048576))`.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn parse_content_range(value: &str) -> Option<(std::ops::Range<u64>, Option<u64>)> {
+    let (range, len) = value.trim().strip_prefix("bytes ")?.split_once('/')?;
+    let (first, last) = range.split_once('-')?;
+    let (first, last): (u64, u64) = (first.parse().ok()?, last.parse().ok()?);
+    let len = match len {
+        "*" => None,
+        len => Some(len.parse().ok()?),
+    };
+    (first <= last).then_some((first..last.checked_add(1)?, len))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +140,25 @@ mod tests {
             content_source_from(lookup, "EUC_CLIENT_TEST_CONTENT", dev),
             ContentSource::Folder(PathBuf::from("/elsewhere"))
         );
+    }
+
+    /// IO-17: a browser checks the range a server answered is the one it asked for.
+    #[test]
+    fn a_content_range_gives_the_range_and_the_length() {
+        assert_eq!(
+            parse_content_range("bytes 0-4095/1048576"),
+            Some((0..4096, Some(1_048_576)))
+        );
+        assert_eq!(parse_content_range("bytes 5-5/*"), Some((5..6, None)));
+        for bad in [
+            "",
+            "bytes */10",
+            "bytes 9-2/10",
+            "items 0-1/2",
+            "bytes 0-1",
+            "bytes a-b/2",
+        ] {
+            assert_eq!(parse_content_range(bad), None, "{bad}");
+        }
     }
 }

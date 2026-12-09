@@ -746,6 +746,8 @@ fn align(offset: u64) -> u64 {
 
 enum Source {
     Memory(Arc<[u8]>),
+    /// Fetched over HTTP range requests a chunk at a time (IO-17).
+    Ranged(Arc<crate::ranged::RangedBytes>),
     /// Read through a pool of platform read queues (`io.backend`), at positions: no lock on
     /// the file and no shared seek position.
     File {
@@ -888,6 +890,42 @@ impl PackageReader {
             &dicts,
             verify,
         )
+    }
+
+    /// Reads a package over HTTP range requests (IO-17): `bytes` holds its tables, and its
+    /// blocks arrive a range chunk at a time. Every block's hash is checked on every read, so a
+    /// refetched chunk is checked again whatever `io.verify_blocks` says. The hash is a 32-bit
+    /// non-cryptographic one: it catches a broken fetch, not a forged block, so this reader is
+    /// unverified (signed per-block hashes are IO-22).
+    pub fn from_ranged(bytes: Arc<crate::ranged::RangedBytes>) -> Result<Self, IoError> {
+        let name = bytes.name().to_string();
+        let len = bytes.len();
+        let header = bytes.header().clone();
+        let extents = Extents::check(&header, len, &name)?;
+        let tables = bytes.bytes_at(header.toc_off, extents.tables_len)?;
+        let names = bytes.bytes_at(header.names_off, header.names_len)?;
+        let dicts = match extents.dicts_len {
+            0 => Vec::new(),
+            n => bytes.bytes_at(header.dict_off, n)?,
+        };
+        Self::build(
+            name,
+            Source::Ranged(bytes),
+            len,
+            header,
+            &tables,
+            &names,
+            &dicts,
+            VerifyMode::Always,
+        )
+    }
+
+    /// The ranged source a package reads over HTTP, if it does.
+    pub fn ranged(&self) -> Option<&Arc<crate::ranged::RangedBytes>> {
+        match &self.source {
+            Source::Ranged(bytes) => Some(bytes),
+            _ => None,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1215,6 +1253,7 @@ impl PackageReader {
                 .file_ranges(&[(offset, len)])?
                 .pop()
                 .unwrap_or_default()),
+            Source::Ranged(bytes) => bytes.bytes_at(offset, len),
         }
     }
 
@@ -1234,7 +1273,7 @@ impl PackageReader {
     /// The backend a file package reads on; `None` for one held in memory.
     pub fn read_backend(&self) -> Option<euc_platform::ReadBackendKind> {
         match &self.source {
-            Source::Memory(_) => None,
+            Source::Memory(_) | Source::Ranged(_) => None,
             Source::File { reads, .. } => Some(reads.kind()),
         }
     }
@@ -1290,7 +1329,7 @@ impl PackageReader {
                         || IoError::Package(format!("{}: read past the end", self.name)),
                     )?)
                 }
-                Source::File { .. } => Cow::Owned(self.raw_block(index)?),
+                Source::File { .. } | Source::Ranged(_) => Cow::Owned(self.raw_block(index)?),
             };
         self.check_block(index, bytes)
     }
@@ -1299,7 +1338,13 @@ impl PackageReader {
     /// them. A file package reads them all in one batch, so they are on the device together.
     fn stored_blocks(&self, first: u32, count: u32) -> Result<Vec<Cow<'_, [u8]>>, IoError> {
         let range = first..first + count;
-        if matches!(self.source, Source::Memory(_)) || count < 2 {
+        if let Source::Ranged(bytes) = &self.source {
+            // Ask for every chunk the blocks need at once, so one read fetches them together.
+            let start = self.blocks[first as usize].offset;
+            let last = self.blocks[(first + count) as usize - 1];
+            bytes.ready(start, last.offset + u64::from(last.csize) - start)?;
+        }
+        if matches!(self.source, Source::Memory(_) | Source::Ranged(_)) || count < 2 {
             return range.map(|index| self.stored_block(index)).collect();
         }
         let ranges: Vec<(u64, u64)> = range
@@ -1325,6 +1370,11 @@ impl PackageReader {
         };
         if check {
             if block_hash(&bytes) != self.blocks[index as usize].hash {
+                if let Source::Ranged(ranged) = &self.source {
+                    // A bad fetch: drop its chunks, so a later read fetches and checks them again.
+                    let block = self.blocks[index as usize];
+                    ranged.forget(block.offset, u64::from(block.csize));
+                }
                 return Err(IoError::Corrupt {
                     package: self.name.clone(),
                     block: index,
@@ -1685,7 +1735,7 @@ impl PackageReader {
                     .get(start..start + block.csize as usize)
                     .ok_or_else(|| IoError::Package(format!("{}: read past the end", self.name)))
             }
-            Source::File { .. } => Err(IoError::Package(format!(
+            Source::File { .. } | Source::Ranged(_) => Err(IoError::Package(format!(
                 "{}: block {index} is not in memory",
                 self.name
             ))),

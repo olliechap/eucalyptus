@@ -21,13 +21,14 @@
 //! or a plain file with an asset record (a font, a script, a style sheet). Files an importer
 //! reads are cooked into other formats, so asking `read` for one is an error in both modes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use euc_asset_db::{meta_path_for, types, AssetId, MetaFile, RegistryEntry, RuntimeRegistry};
 use euc_io::package::type_code;
+use euc_io::ranged::RangedBytes;
 use euc_io::{
     priority, Deadline, DirMount, Io, IoConfig, IoPriority, IoRequest, IoSettings, LoadingScope,
     PackageMount, PackageReader, RequestHandle, ResidencyManager, StreamCategory, Vfs,
@@ -50,8 +51,10 @@ use crate::{
 #[cfg(mesh)]
 use crate::{import_gltf_scene, import_obj, AssetFormat, FbxWorker};
 
+pub use euc_io::ranged::{DependencyIndex, DEPENDENCY_INDEX, DEPENDENCY_INDEX_TYPE};
+
 /// Where a game's content comes from.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum ContentSource {
     /// The source files, as in the project: `content/`.
     Folder(PathBuf),
@@ -60,7 +63,32 @@ pub enum ContentSource {
     /// The cook's package, already in memory: a browser build, which has no files, fetches it
     /// whole before the game starts (IO-16). It reads as [`ContentSource::Package`] does.
     Memory(Arc<[u8]>),
+    /// The cook's package in range chunks, read over HTTP a chunk at a time (IO-17): a browser
+    /// build fetches its tables, then the start set ([`Content::fetch_start`]) before the game
+    /// starts, and the rest as it is read. It is mounted unverified: every block is checked
+    /// against its 32-bit hash, which catches a broken fetch, not a forged block (IO-22).
+    ///
+    /// A read of content outside the start set whose chunks are not in yet fails with
+    /// `AssetError::Io(IoError::Pending)`, from every synchronous call (`read`, `read_id`,
+    /// `text`, `scene`, `cooked_texture`, `sounds` and the rest) and from a request's inline
+    /// wait. That read has asked for its chunks: retry it on a later frame, after
+    /// [`Io::pump`] (the client pumps each frame). A threaded IO service parks such a read
+    /// until something calls `pump`, so a wait on it from another thread blocks until then.
+    Ranged(Arc<RangedBytes>),
 }
+
+impl PartialEq for ContentSource {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Folder(a), Self::Folder(b)) | (Self::Package(a), Self::Package(b)) => a == b,
+            (Self::Memory(a), Self::Memory(b)) => a == b,
+            (Self::Ranged(a), Self::Ranged(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ContentSource {}
 
 impl fmt::Debug for ContentSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -69,6 +97,7 @@ impl fmt::Debug for ContentSource {
             Self::Package(path) => f.debug_tuple("Package").field(path).finish(),
             // The length, not megabytes of bytes.
             Self::Memory(bytes) => write!(f, "Memory({} bytes)", bytes.len()),
+            Self::Ranged(bytes) => write!(f, "Ranged({} bytes)", bytes.len()),
         }
     }
 }
@@ -93,13 +122,13 @@ impl ContentSource {
     pub fn path(&self) -> &Path {
         match self {
             Self::Folder(path) | Self::Package(path) => path,
-            Self::Memory(_) => Path::new(PACKAGE_FILE),
+            Self::Memory(_) | Self::Ranged(_) => Path::new(PACKAGE_FILE),
         }
     }
 
-    /// True for the cook's package, on disk or in memory.
+    /// True for the cook's package, on disk, in memory or over HTTP.
     pub fn is_package(&self) -> bool {
-        matches!(self, Self::Package(_) | Self::Memory(_))
+        matches!(self, Self::Package(_) | Self::Memory(_) | Self::Ranged(_))
     }
 }
 
@@ -111,6 +140,11 @@ impl fmt::Display for ContentSource {
             Self::Memory(bytes) => write!(
                 f,
                 "package {PACKAGE_FILE} in memory ({} bytes)",
+                bytes.len()
+            ),
+            Self::Ranged(bytes) => write!(
+                f,
+                "package {PACKAGE_FILE} over HTTP ({} bytes)",
                 bytes.len()
             ),
         }
@@ -130,6 +164,19 @@ pub struct Content {
     placeholders: bool,
     /// Placeholders handed out, in order.
     served: Mutex<Vec<(PlaceholderKind, String)>>,
+    /// For a package over HTTP: the file ranges of the start set, once worked out.
+    start: Mutex<Option<Vec<std::ops::Range<u64>>>>,
+}
+
+/// How far the start set of a package over HTTP has come in ([`Content::fetch_start`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StartProgress {
+    /// Bytes of the start set's chunks in.
+    pub bytes_in: u64,
+    /// Bytes of the start set's chunks in all; 0 until the dependency index is in.
+    pub bytes_total: u64,
+    /// Every chunk of the start set is in: the game can start.
+    pub done: bool,
 }
 
 impl Content {
@@ -184,6 +231,14 @@ impl Content {
                 paths = package_paths(&mount);
                 vfs.mount(Box::new(mount), priority::BASE);
             }
+            ContentSource::Ranged(bytes) => {
+                // Every block is checked, whatever `io.verify_blocks` says: its bytes came over
+                // the network a chunk at a time.
+                let mount = PackageMount::new(PackageReader::from_ranged(Arc::clone(bytes))?);
+                paths = package_paths(&mount);
+                paths.remove(DEPENDENCY_INDEX);
+                vfs.mount(Box::new(mount), priority::BASE);
+            }
             ContentSource::Package(file) => {
                 // Read with `io.backend`'s pool (IO-07).
                 let mount =
@@ -227,7 +282,114 @@ impl Content {
             registry,
             placeholders,
             served: Mutex::new(Vec::new()),
+            start: Mutex::new(None),
         })
+    }
+
+    /// For a package over HTTP, asks for the chunks of the start set and says how far it has
+    /// come; call it each frame until [`StartProgress::done`]. The start set is `paths` with
+    /// everything each needs, as the cook's dependency index records it, so an asset never
+    /// arrives without its sub-assets; with no `paths`, it is the whole package. A path the
+    /// package does not hold fails with its name, and so does a chunk whose fetch failed (the
+    /// next call asks for it again). Any other source is done at once.
+    pub fn fetch_start(&self, paths: &[String]) -> Result<StartProgress, AssetError> {
+        let Some(ContentSource::Ranged(bytes)) = &self.source else {
+            return Ok(StartProgress {
+                done: true,
+                ..StartProgress::default()
+            });
+        };
+        let mut start = self.start.lock().unwrap_or_else(|p| p.into_inner());
+        if start.is_none() {
+            *start = self.start_ranges(bytes, paths)?;
+        }
+        let Some(ranges) = start.as_ref() else {
+            return Ok(StartProgress::default());
+        };
+        let header = bytes.header();
+        let mut chunks = BTreeSet::new();
+        for range in ranges {
+            chunks.extend(
+                header
+                    .chunks_for(range.start, range.end - range.start)
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        let mut progress = StartProgress::default();
+        for index in chunks {
+            let Some(chunk) = header.chunk_range(index, bytes.len()) else {
+                continue;
+            };
+            let len = chunk.end - chunk.start;
+            progress.bytes_total += len;
+            if bytes.has(chunk.start, len) {
+                progress.bytes_in += len;
+            }
+        }
+        for range in ranges {
+            match bytes.ready(range.start, range.end - range.start) {
+                Ok(()) | Err(euc_io::IoError::Pending { .. }) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        progress.done = progress.bytes_in == progress.bytes_total;
+        Ok(progress)
+    }
+
+    /// The file ranges of the start set, or `None` while the dependency index is still coming.
+    fn start_ranges(
+        &self,
+        bytes: &RangedBytes,
+        paths: &[String],
+    ) -> Result<Option<Vec<std::ops::Range<u64>>>, AssetError> {
+        let header = bytes.header();
+        if paths.is_empty() {
+            // To the last block's end, which the tables give, not the length the server gave.
+            return Ok(Some(
+                std::iter::once(header.data_off..bytes.data_end()).collect(),
+            ));
+        }
+        let mount = self.ranged_reader()?;
+        let missing = |what: String| AssetError::Io(euc_io::IoError::NotFound(what));
+        let index_id = mount.lookup_path(DEPENDENCY_INDEX).ok_or_else(|| {
+            missing(format!(
+                "{PACKAGE_FILE} has no dependency index ({DEPENDENCY_INDEX}): cook it for the web-client target"
+            ))
+        })?;
+        let span = mount.level_span(index_id, 0)?;
+        match bytes.ready(span.start, span.end - span.start) {
+            Ok(()) => {}
+            Err(euc_io::IoError::Pending { .. }) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        }
+        let index = DependencyIndex::decode(&mount.read_level(index_id, 0)?)?;
+        let mut ranges = Vec::new();
+        for path in paths {
+            let ids = index
+                .assets
+                .get(path.as_str())
+                .ok_or_else(|| missing(format!("start content {path}: not in {PACKAGE_FILE}")))?;
+            for &id in ids {
+                for level in 0..=u8::MAX {
+                    if mount.level_block_count(id, level) == 0 {
+                        break;
+                    }
+                    ranges.push(mount.level_span(id, level)?);
+                }
+            }
+        }
+        Ok(Some(ranges))
+    }
+
+    /// The reader of the package over HTTP this content is mounted on.
+    fn ranged_reader(&self) -> Result<PackageReader, AssetError> {
+        match &self.source {
+            Some(ContentSource::Ranged(bytes)) => {
+                Ok(PackageReader::from_ranged(Arc::clone(bytes))?)
+            }
+            _ => Err(AssetError::Format("not a package over HTTP".into())),
+        }
     }
 
     /// Content with no source, for a game that loads none: every load says so.
@@ -247,6 +409,7 @@ impl Content {
             registry: None,
             placeholders: false,
             served: Mutex::new(Vec::new()),
+            start: Mutex::new(None),
         }
     }
 
@@ -318,9 +481,9 @@ impl Content {
             Some(ContentSource::Folder(dir)) => {
                 euc_io::file_under(dir, path).is_ok_and(|f| f.is_some())
             }
-            Some(ContentSource::Package(_) | ContentSource::Memory(_)) => {
-                self.paths.contains_key(path)
-            }
+            Some(
+                ContentSource::Package(_) | ContentSource::Memory(_) | ContentSource::Ranged(_),
+            ) => self.paths.contains_key(path),
             None => false,
         }
     }
@@ -343,7 +506,9 @@ impl Content {
         let missing =
             |why: &str| AssetError::Io(euc_io::IoError::NotFound(format!("asset {id} ({why})")));
         let (registry, package) = match &self.source {
-            Some(ContentSource::Package(_) | ContentSource::Memory(_)) => self
+            Some(
+                ContentSource::Package(_) | ContentSource::Memory(_) | ContentSource::Ranged(_),
+            ) => self
                 .registry
                 .as_ref()
                 .ok_or_else(|| missing("the package has no registry beside it"))?,
@@ -642,7 +807,11 @@ impl Content {
                     Err(wrong(type_id))
                 }
             }
-            Some(package @ (ContentSource::Package(_) | ContentSource::Memory(_))) => {
+            Some(
+                package @ (ContentSource::Package(_)
+                | ContentSource::Memory(_)
+                | ContentSource::Ranged(_)),
+            ) => {
                 let (id, code) = self.paths.get(path).copied().ok_or_else(|| {
                     AssetError::Io(euc_io::IoError::NotFound(format!(
                         "{path} in {}",

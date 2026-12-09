@@ -6434,6 +6434,7 @@ dependencies = [
  "euc_input",
  "euc_platform",
  "euc_renderer",
+ "web-sys",
 ]
 
 [[package]]
