@@ -3638,21 +3638,32 @@ the double run's results are compared.
 **Built (review).**
 - `euc_replication` `tests/keyframe_hooks.rs`: `hooked_replay_trace`, ignored, run by the
   determinism step with `EUC_DETERMINISM_TRACE` and `EUC_DETERMINISM_TRACE_TICKS`. It records
-  the hooked session (the test source `test::Counter`, two moving entities, a multicast every
-  50 ticks) for `verify.cross_build_ticks` ticks, plays it back a tick at a time and writes a
+  the hooked session (the test source `test::Counter`, two moving entities, one multicast at
+  tick 10) for `verify.cross_build_ticks` ticks, plays it back a tick at a time and writes a
   line per tick with a hash of the client's replicated state, then a line per keyframe after a
   seek with the state and what the counter sink was handed, then the finished file's length
   and a hash of its bytes. The test source rather than the voxel one keeps build B's extra
   release build to the replication stack.
-- `xtask` `cross_build::REPLAY`, a scene in the pre-merge determinism step after the ECS scene:
-  build A runs it twice in two processes and must match itself, and build B (`tools`,
-  `codegen-units=1`) must match A.
+- `xtask` `cross_build::REPLAY`. The pre-merge determinism step runs it twice in build A, in two
+  processes, and the two must match (`cross_build::check_within`, about 22 s). The nightly
+  `xtask determinism-net` compares it across builds beside the networked scene: build B
+  (`tools`, `codegen-units=1`) must match A. A change to the replay recorder or reader
+  (`replay/` or `server/record.rs`) runs `cargo run -p xtask -- determinism-net` before it
+  merges.
+- The hashes are std's `DefaultHasher` (SipHash, zero keys) over the bytes alone, with no
+  length prefix. The trace compares runs and builds within one toolchain and target; it is not
+  evidence across platforms or Rust releases yet.
+- `cross_build::compare` fails two traces of different lengths, so a trace with lines after
+  the ticks cannot pass by stopping early.
 - Not traced: the bytes written so far at each tick. A first version did, and two processes
   differed there while the finished files were equal: the recording's writer thread decides
   when bytes land, so that is timing, not the format.
 
-**Tests.** The trace is the test: two runs at `cargo run -p xtask -- determinism` agree, and the
-step prints `euc_replication hooked replay: same across builds over 600 ticks`.
+**Tests.** The trace is the test: `cargo run -p xtask -- determinism` prints
+`euc_replication hooked replay: same in two runs of build A over 600 ticks`, and
+`cargo run -p xtask -- determinism-net` prints `euc_replication hooked replay: same across
+builds over 600 ticks`. `xtask`'s `traces_of_different_lengths_fail` and
+`a_scene_within_build_a_builds_nothing_else`.
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (replay, format version 2).
 

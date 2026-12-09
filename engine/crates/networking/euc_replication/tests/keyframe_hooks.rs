@@ -556,11 +556,13 @@ fn sinks_and_relevancy_policies_pin_their_code_until_their_holder_drops() {
 /// and what the counter sink was handed; then a last line with the finished version 2 file's
 /// length and a hash of its bytes, so the step compares the file byte for byte. (The bytes
 /// written so far are not traced per tick: the recording's writer thread decides when they
-/// land.) Without that variable it does nothing.
+/// land.) Without that variable it does nothing. The hashes are std's `DefaultHasher` over the
+/// bytes alone, with no length prefix, so a trace compares runs and builds within one toolchain
+/// and target; it is not evidence across platforms or Rust releases.
 #[test]
 #[ignore = "xtask determinism runs it in two processes and two builds and compares the traces (REPL-45)"]
 fn hooked_replay_trace() {
-    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::hash::{DefaultHasher, Hasher};
 
     let Ok(path) = std::env::var("EUC_DETERMINISM_TRACE") else {
         return;
@@ -569,10 +571,11 @@ fn hooked_replay_trace() {
         .ok()
         .and_then(|t| t.parse().ok())
         .unwrap_or(600);
-    // A fixed hasher: SipHash with zero keys, the same in every build.
+    // A fixed hasher: SipHash with zero keys over the bytes alone, the same in every build of
+    // one toolchain and target.
     let hash = |bytes: &[u8]| {
         let mut h = DefaultHasher::new();
-        bytes.hash(&mut h);
+        h.write(bytes);
         h.finish()
     };
     let (bytes, s) = run(hooked_session(), desc(), ticks);
