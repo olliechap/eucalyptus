@@ -20,6 +20,8 @@ reference = []
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+# Mesh distance fields store their payload in zstd frames (LGT-49); zstd only through euc_compress.
+euc_compress = { workspace = true }
 # Lightmaps are cooked textures (`MTEX`, BC6H and BC7) inside LGT-20's `MLMP` (LGT-21).
 euc_asset_format = { workspace = true }
 euc_ecs = { workspace = true }

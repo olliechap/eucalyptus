@@ -1896,7 +1896,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-24 | todo |
+| P4m | S | APIPE-24 | review |
 
 **Goal.** Filed by APIPE-24's done ruling (`reviews/done-sweep/batch-m1-ruling.md`, F2): the PR 710 review's N5, recorded under
 APIPE-24 as not covered. Charge every mip of an embedded KTX2 image against
@@ -1908,6 +1908,36 @@ the import. Test a worker that keeps writing after the parent stops reading.
 at the limit; a writing worker past the cap is killed and the parent's memory stays bounded.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers, the FBX worker).
+
+**Built (review).**
+- **KTX2 mips.** `ImageBudget::decode` takes `held`, what a decode holds besides the image it
+  returns, and charges it before decoding. For an embedded KTX2 that is every level's bytes
+  (`image_import::ktx2_level_bytes`, read from the level index without copying), in glTF and
+  FBX alike. The image the KTX2 decodes to is charged after, as before.
+- **Worker deadline.** `MAX_FBX_WORKER_SECS` (600 s, beside `MAX_FBX_WORKER_OUTPUT`, with its
+  reason in its doc, pinned by `the_scene_limits_are_pinned`). `FbxWorker::import_within` reads
+  the worker's output on a thread of its own and waits for it until the deadline, then waits
+  for the worker's exit until the same deadline. A worker that is silent, writes under the cap
+  without ending, or closes its output and stays is killed and the import fails naming the
+  limit. Over the cap, or on a failed read, it is killed at once, as before. `import_capped`
+  and `import` use the constant.
+
+**Tests.**
+- `importers::a_gltf_whose_ktx2_mips_pass_its_budget_is_refused`: three embedded 4×4 RGBA8
+  KTX2s with their 2×2 and 1×1 levels are 444 bytes with their levels. They are refused at 192
+  (the decoded images alone) and at 443, and import at 444. It fails with `held` forced to 0.
+- `fbx_worker::a_worker_that_never_exits_is_killed_at_its_limit` (Unix: a stand-in shell
+  worker): a silent worker, and one that writes and closes its output without exiting, are each
+  killed at a 0.5 s limit. With the old blocking wait the lingering one never returns.
+- `fbx_worker::a_worker_writing_past_the_cap_is_killed` (Unix): `cat /dev/zero` as the worker,
+  cap 1 MiB; the parent stops at the cap, kills it and returns.
+- The stand-in workers are probed until they run, so a moment's `ETXTBSY` under parallel tests
+  does not fail them (#979 review C1).
+
+**Still open.** The deadline kills the worker, not a process the worker started that inherits
+its stdout or stderr: the parent's reader threads would wait on it until it exits. The worker
+starts none today. If it ever runs sandboxed code that could, kill the worker's process group
+(Unix), or detach the readers so the parent returns at the deadline regardless (#979 review C2).
 
 ### APIPE-25 Checked sizes in cooked texture decode
 
@@ -3563,7 +3593,7 @@ Still open: none. (Delegated, Decision Maker, 2026-12-08: the step approved by q
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MATH-11 | todo |
+| P4 | S | MATH-11 | review |
 
 **Goal.** Filed by the MATH-11 done ruling (`reviews/done-sweep/batch42-ruling-a.md` R1, F1),
 from MATH-11's Still open. `ir.rs` `slerp` resamples animation clips with the platform's `acos`
@@ -3589,11 +3619,27 @@ a texture.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cache keys), MATH-11.
 
+**Built (review).** Option (a). `ir::slerp` is `euc_math`'s `Quat::slerp_strict` (new, MATH-11's
+`Quat::slerp` on `det::soft::atan2` and `det::soft::sin` whatever the process-wide mode, so a cook
+never switches strict mode for the game or editor it runs in; the two share one body, and
+`quat_tests::slerp_strict_is_slerp_in_strict_mode` checks them bit for bit). The quantiser's
+starting width was `ceil(log2(x))` on the platform's `log2`; it now counts exact powers of two,
+so every host starts its search at the same width (the same width wherever `log2` was right).
+`ANIM_PROCESSOR_VERSION` is 2. Its slot in every source's `versions` input is frozen at 1, as the
+sprite sheet importer's is, and scenes, the only sources with clips, key on their own
+`anim-processor` input. So this bump moved the scene key of
+`png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default` (re-pinned) and not the
+PNG's or the sound's. Tests: `anim::tests::resampled_rotations_cook_to_pinned_bytes` (a clip of
+literal keys, at least one 30 fps frame where the old `acos` slerp rounds apart, pins the cooked
+`MANI` hash) and `cook_tests::the_anim_version_keys_scenes_only` (another anim version moves a
+scene's key and not a texture's or a sound's). `euc_asset_pipeline` now depends on `euc_math`
+(L0 under L1, no peer edge).
+
 ### APIPE-49 Packages carry baked voxel files
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VOX-06 | todo |
+| P4 | S | VOX-06 | review |
 
 **Goal.** Filed by the VOX-06 done ruling (`reviews/done-sweep/batch48-ruling-a.md` A9). A cook
 records a `.voxbaked` file (`euc.voxel.baked`, `MVXB`) in the asset database, but the pipeline has
@@ -3605,6 +3651,26 @@ loads them; `cargo run -p xtask -- ci`.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md),
 [voxel.md](../../modules/rendering/voxel.md).
+
+**Built (review).** A format row: `AssetFormat::VoxelBaked` (`.voxbaked`, kind data, not
+imported) and an `importer_for` row `(euc.voxel.baked, "voxbaked", VOXEL_BAKED_IMPORTER_VERSION
+= 1)`. The type id moved into `euc_asset_db::types::VOXEL_BAKED` (same string), and
+`euc_voxel_bake::BAKED_TYPE` is that constant. The cook packs the source's bytes unchanged under
+its own type, as it packs a plain file, so no other source's key or bytes change. `Content::read`
+gives a `.voxbaked` from the folder or the package, and `euc_voxel::BakedVoxels::load(content,
+path)` reads and decodes it, with a new `VoxelError::Content` for a path the content cannot give
+(`euc_voxel` now depends on `euc_asset_pipeline` directly, with no features; it already linked it
+through `euc_materials`). A record the generator makes from now on names the `voxbaked` importer,
+since a generator's record takes the importer of the row that reads its path; records made
+before keep `voxel.bake`, and both key and cook the same. A `.voxbaked` checked in by hand,
+without a bake file, is packed the same way. Test: `euc_voxel_bake` `tests/cook.rs`
+`a_package_carries_the_baked_file` (a playtest cook to a package; the package's bytes equal the
+baked file's, and `BakedVoxels::load` from the package equals the load from the folder and the
+decode of the file; a missing path is `VoxelError::Content` naming it).
+
+Still open:
+- A dedicated server reads the base field with `euc_voxel_data` from bytes it is handed; loading
+  those from a server's package is the server's packaging work, not done here.
 
 ## Module rules for implementers
 

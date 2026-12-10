@@ -345,7 +345,7 @@ pub struct Sessions {
     pub(crate) net: crate::net_session::NetSessions,
     pub(crate) next_net_id: u32,
     /// The wall budget of a live networked stepping call, in seconds: [`NET_CALL_BUDGET_S`],
-    /// or less in a test. A replayed call has none (MCP-37).
+    /// or the project's `mcp.netsim_call_budget_s` (MCP-40). A replayed call has none (MCP-37).
     ///
     /// [`NET_CALL_BUDGET_S`]: crate::net_session::NET_CALL_BUDGET_S
     pub(crate) net_call_budget_s: f64,
@@ -385,6 +385,12 @@ impl SessionStore {
     /// Sessions opened from now on run their world's jobs on `workers` deterministic workers.
     pub fn set_workers(&self, workers: usize) {
         lock_store(self).workers = workers;
+    }
+
+    /// The wall budget of every live networked stepping call from now on, in seconds
+    /// (`mcp.netsim_call_budget_s`, MCP-40). A replayed call has none.
+    pub(crate) fn set_net_call_budget_s(&self, budget_s: f64) {
+        lock_store(self).net_call_budget_s = budget_s;
     }
 
     /// The settings catalogue sessions check their `Session` values against, from now on.

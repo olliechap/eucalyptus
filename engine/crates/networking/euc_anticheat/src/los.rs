@@ -225,11 +225,12 @@ impl ServerValidator for LosSampler {
             self.counters.remove(c);
             self.late_unviewable.remove(c);
         }
-        let rows = ctx.world.read_events::<HitResolved>();
-        let busy = self.count_shots(ctx.tick, ctx.tick_rate, rows.len()) > EVERY_HIT_SHOTS;
+        // The tick's verdicts are read in place, not copied (ECS-34).
+        let shots = ctx.world.events::<HitResolved>().count();
+        let busy = self.count_shots(ctx.tick, ctx.tick_rate, shots) > EVERY_HIT_SHOTS;
         let physics = ctx.world.resource::<PhysicsWorld>();
         let mut checked = 0;
-        for row in &rows {
+        for row in ctx.world.events::<HitResolved>() {
             let Some(trace) = row.trace else {
                 continue;
             };

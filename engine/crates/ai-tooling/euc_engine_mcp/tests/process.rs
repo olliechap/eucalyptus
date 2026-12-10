@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 use euc_agent_surface::{CallContext, Grants, Registry};
 use euc_engine_mcp::{
     engine_registry, process_registry, process_registry_at, replay_calls, replay_grants,
-    ProcessConfig, MAX_POOL_KEYS,
+    replay_open, ProcessConfig, MAX_POOL_KEYS,
 };
 use serde_json::{json, Value};
 
@@ -573,6 +573,106 @@ fn a_networked_session_runs_in_a_child_and_replays_in_process() {
     let report = replay_calls(&mut local, &log, &log["open"]).unwrap();
     assert_eq!(report["same_hash"], true, "{report}");
     assert_eq!(report["same_ticks"], true, "{report}");
+}
+
+/// MCP-40: `eucalyptus-mcp replay --plugin` runs a networked session's logged calls in its child
+/// in a replay context. Under a project budget of 0 a live step through a child stops at the
+/// first check, but the plugin replay of a log made under the normal budget runs every logged
+/// tick, a reconnect past the first check included, to the same hash on every side.
+#[test]
+fn a_plugin_replay_runs_every_logged_tick_in_its_child() {
+    // The original, in a child under the normal budget.
+    let root = project("replay_budget_original");
+    let mut original = server(&root, 0);
+    let opened = call(
+        &mut original,
+        "netsim_open",
+        json!({ "clients": 2, "seed": 3 }),
+    )
+    .unwrap();
+    let id = opened["session"].clone();
+    assert!(id.as_str().unwrap().starts_with('p'), "{opened}");
+    call(
+        &mut original,
+        "session_step",
+        json!({ "session": id, "ticks": 120 }),
+    )
+    .unwrap();
+    // A slow link, so the reconnect runs past the first check's 16 ticks.
+    call(
+        &mut original,
+        "netsim_link_set",
+        json!({ "session": id, "client": 1, "link": { "latency_ms": 200 } }),
+    )
+    .unwrap();
+    call(
+        &mut original,
+        "netsim_disconnect",
+        json!({ "session": id, "client": 1 }),
+    )
+    .unwrap();
+    call(
+        &mut original,
+        "session_step",
+        json!({ "session": id, "ticks": 2400 }),
+    )
+    .unwrap();
+    let back = call(
+        &mut original,
+        "netsim_reconnect",
+        json!({ "session": id, "client": 1 }),
+    )
+    .unwrap();
+    assert_eq!(back["connected"], true, "{back}");
+    assert!(back["ticks_run"].as_u64().unwrap() > 16, "{back}");
+    let log = call(&mut original, "session_call_log", json!({ "session": id })).unwrap();
+    call(&mut original, "session_close", json!({ "session": id })).unwrap();
+
+    // A host where every live stepping call crosses the budget, its children too.
+    let slow = project("replay_budget_slow");
+    std::fs::write(
+        slow.join("config/engine-mcp.ron"),
+        "{ \"mcp.netsim_call_budget_s\": 0 }",
+    )
+    .unwrap();
+    let mut live = server(&slow, 0);
+    let opened = call(&mut live, "netsim_open", json!({ "clients": 2, "seed": 3 })).unwrap();
+    assert!(
+        opened["session"].as_str().unwrap().starts_with('p'),
+        "{opened}"
+    );
+    let cut = call(
+        &mut live,
+        "session_step",
+        json!({ "session": opened["session"], "ticks": 120 }),
+    )
+    .unwrap();
+    assert_eq!(
+        (cut["ticks_run"].as_u64(), cut["truncated"].as_bool()),
+        (Some(16), Some(true)),
+        "a live call through the child keeps its budget: {cut}"
+    );
+    call(
+        &mut live,
+        "session_close",
+        json!({ "session": opened["session"] }),
+    )
+    .unwrap();
+
+    // The replay `eucalyptus-mcp replay --plugin` runs: the log's grants alone, its session in a
+    // child, every logged tick to the same hashes.
+    let (exe, _) = built();
+    let plugin = plugin_in(&slow);
+    let open = replay_open(&log, Some(&plugin));
+    assert_eq!(open["clients"], 2, "the logged open arguments: {open}");
+    assert_eq!(open["mode"], "process", "{open}");
+    let mut config = ProcessConfig::load(&slow, exe.clone());
+    config.pool_size = 0;
+    let mut replaying = process_registry(&slow, replay_grants(&log), config).unwrap();
+    let report = replay_calls(&mut replaying, &log, &open).unwrap();
+    assert_eq!(report["same_ticks"], true, "{report} {log}");
+    assert_eq!(report["same_hash"], true, "{report} {log}");
+    assert_eq!(report["tick"], log["tick"]);
 }
 
 #[test]

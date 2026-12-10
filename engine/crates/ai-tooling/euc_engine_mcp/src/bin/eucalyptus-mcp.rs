@@ -12,8 +12,8 @@ use euc_agent_surface::{
 use euc_agents::{Harness, HARNESSES};
 use euc_engine_mcp::{
     engine_registry, http_bind, http_session_idle_s, load_audit_settings, process_registry,
-    replay_calls, replay_grants, serve_registry_with, DevIssuer, HttpAuth, HttpServer, McpServer,
-    ProcessConfig, StudioWatch, TokenSettings, HTTP_PATH,
+    replay_calls, replay_grants, replay_open, serve_registry_with, DevIssuer, HttpAuth, HttpServer,
+    McpServer, ProcessConfig, StudioWatch, TokenSettings, HTTP_PATH,
 };
 
 // Counts every allocation by tag, so `mem_report` and `mem_leak_diff` see the server's memory.
@@ -147,14 +147,11 @@ fn replay(root: &Path, plugin: Option<PathBuf>, file: Option<&String>) -> Result
                 .ok_or("--plugin needs eucalyptus-session, built beside eucalyptus-mcp")?;
             let registry = process_registry(root, replay_grants(&log), processes)
                 .map_err(|err| err.to_string())?;
-            (
-                registry,
-                serde_json::json!({ "mode": "process", "plugin": plugin }),
-            )
+            (registry, replay_open(&log, Some(&plugin)))
         }
         None => (
             engine_registry(root, replay_grants(&log)).map_err(|err| err.to_string())?,
-            serde_json::json!({}),
+            replay_open(&log, None),
         ),
     };
     let report = replay_calls(&mut registry, &log, &open)?;

@@ -990,6 +990,7 @@ dependencies = [
  "euc_replication",
  "euc_transport",
  "euc_verify_harness",
+ "getrandom 0.4.3",
  "ron",
  "serde",
  "thiserror 2.0.21",
@@ -1060,6 +1061,7 @@ dependencies = [
  "euc_geometry_format",
  "euc_io",
  "euc_kernel",
+ "euc_math",
  "euc_memory",
  "euc_physics_cook",
  "euc_physics_format",
@@ -1672,6 +1674,7 @@ dependencies = [
  "euc_agent_surface",
  "euc_asset_format",
  "euc_asset_pipeline",
+ "euc_compress",
  "euc_ecs",
  "euc_geometry",
  "euc_geometry_build",
@@ -1696,6 +1699,7 @@ dependencies = [
  "euc_asset_db",
  "euc_asset_format",
  "euc_asset_pipeline",
+ "euc_compress",
  "euc_ddc",
  "euc_geometry",
  "euc_lighting",
@@ -2663,6 +2667,7 @@ name = "euc_voxel"
 version = "0.1.0"
 dependencies = [
  "euc_asset_db",
+ "euc_asset_pipeline",
  "euc_ecs",
  "euc_materials",
  "euc_math",
@@ -7089,6 +7094,7 @@ dependencies = [
  "serde",
  "serde_json",
  "syn 2.0.119",
+ "toml_edit",
  "tonic-prost-build",
 ]
 

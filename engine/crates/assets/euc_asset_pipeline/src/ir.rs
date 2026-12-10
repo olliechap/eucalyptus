@@ -527,28 +527,22 @@ impl AnimChannelIr {
     }
 }
 
-/// Spherical interpolation along the shorter arc.
+/// Spherical interpolation along the shorter arc: `euc_math`'s [`Quat::slerp`] in strict mode
+/// ([`Quat::slerp_strict`]), so a resampled clip is the same bytes on every host and a shared
+/// cache may hold it under one key (APIPE-48). It moved here from an `acos` copy with
+/// `ANIM_PROCESSOR_VERSION` 2, which keys only scene cooks.
 ///
-/// Not `euc_math`'s `Quat::slerp` (MATH-11) yet: that one takes the angle with `det::atan2`
-/// where this takes `acos`, so resampled keys move by up to 1.8e-7, and cooked clips must then
-/// bump `ANIM_PROCESSOR_VERSION`, which is in every asset's cache key and would recook every
-/// asset of every game. It moves once that version keys only animation cooks.
+/// [`Quat::slerp`]: euc_math::Quat::slerp
+/// [`Quat::slerp_strict`]: euc_math::Quat::slerp_strict
 pub fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
-    let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
-    let b = if dot < 0.0 {
-        dot = -dot;
-        [-b[0], -b[1], -b[2], -b[3]]
-    } else {
-        b
+    let quat = |q: [f32; 4]| euc_math::Quat {
+        x: q[0],
+        y: q[1],
+        z: q[2],
+        w: q[3],
     };
-    if dot > 0.9995 {
-        return normalize4(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t));
-    }
-    let theta = dot.clamp(-1.0, 1.0).acos();
-    let sin = theta.sin();
-    let wa = ((1.0 - t) * theta).sin() / sin;
-    let wb = (t * theta).sin() / sin;
-    normalize4(std::array::from_fn(|i| a[i] * wa + b[i] * wb))
+    let q = quat(a).slerp_strict(quat(b), t);
+    normalize4([q.x, q.y, q.z, q.w])
 }
 
 /// An animation clip.

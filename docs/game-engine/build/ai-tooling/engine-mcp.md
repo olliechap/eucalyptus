@@ -1816,7 +1816,7 @@ thread outside its tests, so it is unchanged. Thread names and error handling ar
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | MCP-37 | todo |
+| P4m | XS | MCP-37 | review |
 
 **Goal.** Filed by the MCP-37 done ruling (`reviews/done-sweep/batch49-ruling-a.md` A4).
 `eucalyptus-mcp replay --plugin` runs its networked session in a child, which serves every call
@@ -1830,6 +1830,34 @@ way, and any client, keeps the budget.
 live call through the child keeps its budget; `cargo run -p xtask -- ci`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-37.
+
+**Built (review).** A call line to a session child (`euc_verify_scenes::process`) carries
+`"replay": true` when the host replays the call (`Child::call_replayed`, `REPLAY_FIELD`). The
+host's process router forwards a call made in a replay context with it, and only such a call:
+`CallContext::replay` is made by `replay_calls` alone, and a client's arguments go under `args`,
+so no client can set the field. The child (`serve_session_child`) runs a line with a top-level
+`"replay": true` in a replay context, and every other line in a live one, which keeps the
+budget. Whoever writes to a child's stdin started it, so the field is no privilege boundary:
+anyone who could write it could run `eucalyptus-mcp replay` too. Opening a session is never sent as replayed. Two gaps the test
+found are closed with it. `eucalyptus-mcp replay` opened a networked log with no arguments, or
+`{"mode": "process", "plugin": ...}` under `--plugin`, which `netsim_open` refuses
+(`additionalProperties: false`), so no networked log replayed from the command line; it now
+opens with the log's own scene arguments (`replay_open`; `mode`, `id`, `memory_mb` and
+`wall_s`, `HOST_OPEN_ARGS`, are never taken from a log), in a child under `--plugin`
+(`netsim_open` takes no plugin: its scene is the engine's). And a child's budget was the
+constant 30 s, which no test could lower; it is now the project setting `mcp.netsim_call_budget_s`
+(0 to 600 s, default 30), read from `config/engine-mcp.ron` by every registry over a project
+root, so the host's in-process sessions and its children, which open the same root, share it.
+
+**Tests.** `euc_engine_mcp` `tests/process.rs::a_plugin_replay_runs_every_logged_tick_in_its_child`:
+a networked log made in a child under the normal budget (a step, a slow link, a reconnect that
+runs past the first check), then a project with `mcp.netsim_call_budget_s` 0, where a live step
+through a child stops at 16 ticks with `truncated`, and the replay `eucalyptus-mcp replay
+--plugin` runs (`replay_open`, `replay_grants`, a process registry) ends at the logged tick with
+the same hash on every side. Unit tests: `process::tests::only_a_replay_line_runs_in_a_replay_context`
+(the field under `args`, or any value but `true`, is live) and
+`process::tests::a_replay_opens_with_the_logged_arguments` (a logged `wall_s`, `memory_mb`,
+`mode` or `id` never reaches the replay's open, with or without a plugin).
 
 ### MCP-41 The largest `schema_read` page fits the inline result cap
 

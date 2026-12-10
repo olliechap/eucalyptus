@@ -229,9 +229,16 @@ impl VisibilityFrame {
 /// [`VisibilityFrame`]. The tick is netcode's `ServerInputs::tick`; a world with no netcode
 /// server counts its own runs.
 pub fn visibility_gather(world: &mut World) {
-    let mut frame = world
-        .remove_resource::<VisibilityFrame>()
-        .unwrap_or_default();
+    // The frame is taken and put back in place, so its noise list keeps its capacity and a
+    // steady tick allocates nothing (ECS-34): no copy of the events, no new resource box.
+    if world.resource::<VisibilityFrame>().is_none() {
+        world.insert_resource(VisibilityFrame::default());
+    }
+    let mut frame = std::mem::take(
+        world
+            .resource_mut::<VisibilityFrame>()
+            .expect("the frame was inserted"),
+    );
     let tick = world
         .resource::<ServerInputs>()
         .map_or(frame.tick + 1, |i| i.tick);
@@ -248,9 +255,8 @@ pub fn visibility_gather(world: &mut World) {
     frame.tick_hz = hz.max(1);
     // Keep a noise for the longest hold (1 s) and drop the rest.
     let keep_from = tick.saturating_sub(u64::from(hz));
-    // A known allocation each tick with events: `read_events` returns a `Vec` (an `euc_ecs`
-    // follow-up for an iterator that does not allocate).
-    for n in world.read_events::<GameplayLoudness>() {
+    // The tick's noises are read in place, not copied (ECS-34).
+    for n in world.events::<GameplayLoudness>() {
         // A footstep is heard through its maker's `ServerMotion::noise_radius_m`, continuously,
         // not as a memory of the last step.
         if n.kind == LoudnessKind::Footstep {
@@ -268,7 +274,9 @@ pub fn visibility_gather(world: &mut World) {
     frame
         .noises
         .sort_unstable_by_key(|n| (n.0.to_bits(), std::cmp::Reverse(n.3)));
-    world.insert_resource(frame);
+    *world
+        .resource_mut::<VisibilityFrame>()
+        .expect("the frame was inserted") = frame;
 }
 
 /// Registers the visibility policy with replication and its gather system on `world`, the

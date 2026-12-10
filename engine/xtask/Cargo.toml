@@ -17,6 +17,8 @@ euc_knowledge = { workspace = true }
 serde_json = { workspace = true }
 # The content check's manifest and allowlist (BUILD-26).
 serde = { workspace = true }
+# Package and workspace manifests for the content check (BUILD-38).
+toml_edit = { workspace = true }
 # The browser smoke reads its screenshot (VER-31).
 image = { workspace = true }
 # The browser smoke's fixture package (IO-16): one generated cooked texture in a `.mpak`.

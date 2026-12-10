@@ -3944,7 +3944,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-31, WPART-28 | todo |
+| P4 | M | REND-31, WPART-28 | review |
 
 **Goal.** Filed by the REND-31 done ruling (`reviews/done-sweep/batch41-ruling-b.md` R2, F2).
 REND-31 defined the `static_meshes` payload (`MSTM` version 1) and its client path, and LGT-22
@@ -3970,11 +3970,44 @@ header fails its cell with `PayloadDecode`.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (payload kinds).
 
+**Built (review).** `euc_world_cook::statics` (new): `StaticMeshObject`, `build_static_meshes`,
+`StaticMeshBuild` (`payloads`, `payload`, `add_to_manifest`), `StaticMeshPayload`,
+`StaticMeshError` and `static_meshes_asset_id` (sub-assets of the world:
+`static_meshes/<cell>` and `static_meshes/<cell>/layer/<id>`). One payload per cell and layer
+with meshes, meshes by guid, payloads in manifest order, so the bytes do not depend on input
+order. An object whose pivot is outside its cell's loose bounds, a cell outside the grid, a guid
+listed twice, or a mesh no payload may hold is an error naming the object, never moved to
+another cell. The manifest lists each payload in its layer, and base payloads' meshes and
+materials as the cell's dependencies (a layer's are not, as the cell would hold them while the
+layer is off). The world command (`eucalyptus-cook world hlod`) reads two new optional fields:
+the world's `layers` (`id`, `kind`, `priority`, `replicated`) and each object's `layer` and
+`flags` (the renderer's instance flags, 0 when left out); an object names a declared layer or
+the command fails. Every object is a static mesh drawn with its first material; only base
+objects feed the HLOD, since a proxy would draw a layer's objects while the layer is off. With
+`--out` the command writes each payload as `<asset>.static_meshes` and the world manifest
+(proxies and static meshes) as `<world>.manifest`, and its summary line ends with the payload
+and mesh counts. On the client, `StaticMeshesKind::on_loaded` refuses a payload whose header
+names another cell with `PayloadDecode` ("its header names cell …, not this cell").
+
+Tests: `euc_world_cook` `statics` unit tests (one payload per cell and layer whatever the
+order; the loose-bounds edge at 191 m and 193 m; a duplicate guid; a zero scale named by its
+guid); `tests/world_command.rs` `the_world_command_writes_static_mesh_payloads` (ten payloads for
+eight base cells and a layer in two, every pivot in its cell's loose bounds, each listed in the
+manifest at its size, byte-identical output on a second cook) and
+`a_static_mesh_outside_its_cell_or_layer_fails_the_command`; `euc_world_render`
+`tests/statics.rs` now cooks every rig's world through `build_static_meshes` and
+`add_to_manifest`, and `a_payload_with_another_cells_header_fails_its_cell` (run on lavapipe).
+
+Still open:
+- The world still comes from the RON world file; a world cook that reads levels writes the same
+  objects through `build_static_meshes` when it exists.
+- A static mesh draws with one material, the object's first: `MSTM` v1 holds one per mesh.
+
 ### WPART-36 Data-layer overrides add and remove components; saves record removed components
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ECS-28 | todo |
+| P4 | S | ECS-28 | review |
 
 **Goal.** Filed by the ECS-28 done ruling (`reviews/done-sweep/batch42-ruling-b.md` ECS-28; the
 ruling named WPART-34, taken by then, so this is the next free id). ECS-28 built
@@ -3989,6 +4022,72 @@ this WP:
 **Done when.** `cargo test -p euc_world` with a test for each, and `cargo run -p xtask -- ci`.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (data layers, saves).
+
+**Built (review).**
+- **Overrides add and remove.** The owner of a shared entity keeps an `absent` list: paths it
+  is known not to have. An override with such a component adds it, and `Overridden::apply`
+  removes it with `World::remove_value` when no source has it any more. When a source arrives
+  below the owner, the old owner becomes an override with every reflected component the
+  entity held that no source above had added (its guid excepted; a component gameplay gave
+  the entity counts as the owner's), and the new owner lacks whatever the sources above have
+  and it does not, so the result is what a fresh load with those layers gives; a layer owner
+  that leaves hands over the same way. `ActivationCounters::override_components_skipped` is
+  now `override_components_added`.
+- **Saves record removed components.** `CellDelta::removed_components` (guid to component
+  paths) holds components activation wrote that the game took away. Capture finds them as a
+  baseline path with no component; spawning removes them again after the patches, and a layer
+  writing the path back removes it again too. A component a layer added and took away again
+  leaves the baseline (`rewritten`), so it is not recorded; a removal of one while the layer
+  was on is kept for when the layer comes back. `problem()` refuses a removal on an entity
+  that is removed or added, on a path it also patches, an empty list or path, and guid 0.
+  `CELL_DELTA_VERSION` is 2, with `cell_delta_migrations`' first step (1 to 2, an empty
+  list); the REFL-14 golden, a version 1 delta, still reads back. New counters:
+  `component_removals_recorded`, `component_removals_applied`.
+
+Tests: `tests/layers.rs` `an_override_adds_a_component_the_entity_lacks_and_takes_it_away`
+(replaces `an_override_does_not_add_a_component_the_entity_lacks`, whose rule this WP lifts),
+`a_new_owner_below_gets_the_old_owners_extra_components_on_top`, and the soak
+`random_layer_switches_end_where_a_fresh_load_does` now has unlabelled base and WINTER
+entities, so its 60 seeds add and take away labels (467 adds) and still end where a fresh load
+does; `tests/persistence.rs` `removed_components_read_back_and_bad_ones_are_refused`,
+`a_removed_component_stays_removed_after_reload_and_in_a_save` and
+`a_component_a_layer_added_and_took_away_is_not_a_removal`; the delta fuzz seed holds a
+removal.
+
+Review (`reviews/p4-batch957-965-architect.md` §3, the Decision Maker as architect,
+delegated, 2026-12-09): the migration is sound, and forward refusal is the engine's policy for
+versioned saves. C2, its test, is met: `tests/goldens/cell_delta_v1.hex` holds `sample_delta`
+as main wrote it at version 1 (main 64c7ba2b), and
+`a_version_1_delta_reads_through_the_migration` decodes it to the same delta with no removed
+components and re-encodes it at version 2;
+`a_version_1_delta_that_already_removes_components_is_refused` patches a version 2 delta's
+header to 1 and the step refuses it; euc_gameplay's
+`a_version_1_save_loads_and_the_next_save_writes_version_2` loads the REFL-14 golden save,
+whose deltas are version 1, through `load_partition_cells` and saves version 2 with the same
+deltas. A delta from a newer build is still `SaveError::Corrupt` to a game: WPART-37.
+
+Still open:
+- Person check: the delta layout change (version 2, `removed_components`, the 1-to-2 step).
+  A save a build with this change writes holds version 2 deltas, which an older build refuses
+  as from a newer build. Approved in the review above.
+
+### WPART-37 A save from a newer build is not a corrupt save
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | WPART-36 | todo |
+
+**Goal.** Filed by `reviews/p4-batch957-965-architect.md` (F4, WPART-36's review). A cell
+delta from a newer build (a version past `CELL_DELTA_VERSION`) surfaces as
+`SaveError::Corrupt`, which a game shows as a corrupt save and may offer to delete. Add a
+distinct error, for example `SaveError::TooNew { found, supported }`, carried from the delta
+decode through `load_partition_cells`, so a game can say the save was made by a newer version.
+It matters most after a live rollback, now that the format has started to move.
+
+**Tests.** A save holding a delta at `CELL_DELTA_VERSION + 1` loads as `TooNew` naming both
+versions, and a damaged save is still `Corrupt`.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (persistence).
 
 ## Module rules for implementers
 

@@ -487,7 +487,7 @@ checked against `MAX_ALLOCATION`.
 
 **Built.** `decode_media` (in `euc_audio_codec` and `euc_audio`) refuses media of more than `MAX_WHOLE_DECODE_SAMPLES` (48,000 × 256 samples, a little over two minutes of 48 kHz stereo, 49 MB of `f32`) with "too long to decode at once; stream it", and Opus output grows as packets decode, a second at a time, its capacity doubling but never past the declared length, instead of being sized by the header up front. So a whole decode's largest allocation is at most the cap's 49 MB, under the 64 MiB `MAX_ALLOCATION`. Tests: `a_whole_decode_of_tiny_opus_packets_is_bounded` (one-byte packets past the cap are refused; 120 decode to the declared length) and `tests/whole_decode.rs::a_whole_decode_at_the_cap_allocates_under_max_allocation` (`CountingAllocator`: the largest allocation at the cap, and past it, is at most 64 MiB).
 
-Filed as AUD-21 (batch-m1-ruling.md F1): the runtime path (`euc_audio::decode_media`, `codec.rs`:54) still allocates the declared length up front, bounded only by `MAX_WHOLE_DECODE_SAMPLES`; only `euc_audio_codec::decode_media` grows its output as packets decode, so the sentence above holds for that crate alone until AUD-21.
+Filed as AUD-21 (batch-m1-ruling.md F1): as AUD-17 built it, the runtime path (`euc_audio::decode_media`) still allocated the declared length up front, bounded only by `MAX_WHOLE_DECODE_SAMPLES`, so the growth above held for `euc_audio_codec` alone. AUD-21 (review) makes the runtime path grow the same way, for every codec.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row AUD-17; MARK WITH FILING, filed AUD-21 (F1); record `reviews/done-sweep/AUD-17.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
@@ -495,7 +495,7 @@ Filed as AUD-21 (batch-m1-ruling.md F1): the runtime path (`euc_audio::decode_me
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | AUD-17 | todo |
+| P4m | XS | AUD-17 | review |
 
 **Goal.** Filed by AUD-17's done ruling (`reviews/done-sweep/batch-m1-ruling.md`, F1). `euc_audio::decode_media` (`codec.rs`:54)
 allocates the declared length up front, bounded only by `MAX_WHOLE_DECODE_SAMPLES`: a crafted
@@ -507,6 +507,19 @@ other), and correct AUD-17's Built paragraph.
 `rt.rs`'s path; the existing decode tests and goldens are unchanged.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (codecs).
+
+**Built (review).** `euc_audio::decode_media`, which `rt.rs` calls for resident media at load,
+no longer sizes its output by the header. It decodes through the stream decoder into a buffer
+of a second of frames and grows the output by what decodes, its capacity doubling but never
+past the declared length, as `euc_audio_codec::decode_media` does for Opus. Media that ends
+before its declared length is now refused ("media ended before its declared length") rather
+than padded with silence; a well-formed file never does. Tests: `euc_audio`
+`tests/whole_decode.rs::a_whole_decode_allocates_for_what_decodes`, its own binary with
+`CountingAllocator`, loads through `AudioEngine::load_media_encoded`. Media declared at the cap
+(46.9 MiB of `f32`) with a packet libopus refuses at packet 100 fails having allocated at most
+1 MiB at once; before this change it allocated the whole 46.9 MiB. The same media without the
+bad packet loads with no allocation larger than its decoded samples. `euc_audio`'s and
+`euc_audio_codec`'s other tests pass unchanged.
 
 ### AUD-18 The rest of the audio agent surface
 
@@ -778,6 +791,31 @@ WebCodecs path:
 item is either charged (a budget test) or written down.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (decoding, memory).
+
+### AUD-23 The runtime's whole decode: wasm callers and the budget first
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | AUD-21 | todo |
+
+**Goal.** Filed by AUD-21's review (`reviews/p4m-pr971-review.md`, N1 and N2). Two things are
+still open in `euc_audio::decode_media`'s whole decode:
+- On a wasm build with WebCodecs, a game that calls the public `euc_audio::decode_media`
+  directly gets a decoder that answers later. Its first `Ok(0)` while `waiting()` is refused
+  as "media ended before its declared length", which is misleading. Check
+  `decoder.waiting()` and refuse with a message that Opus in a browser decodes at load through
+  the engine (AUD-20), or document that the function is native-only for Opus.
+- On the native resident path the budget is checked only in `attach` (`engine.rs`), after the
+  whole decode. The browser path (`start_whole_decode`) checks the declared size before it
+  decodes. A 37 KB file of valid concealment packets therefore still makes the runtime decode
+  and allocate its full 46.9 MiB under any budget before refusing it. Check the declared
+  `total * 4` against the remaining budget in `load_media_encoded` before the decode.
+
+**Tests.** A resident load whose declared size is over the remaining budget is refused before
+anything is decoded (a `CountingAllocator` bound, as AUD-21's test); the wasm refusal names
+the browser path (a wasm test, or the documentation line).
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (codecs, memory).
 
 ## Module rules for implementers
 

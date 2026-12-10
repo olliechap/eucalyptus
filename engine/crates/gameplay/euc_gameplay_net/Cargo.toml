@@ -71,6 +71,10 @@ harness = false
 name = "seat_alloc"
 harness = false
 
+[[test]]
+name = "swing_alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

@@ -29,6 +29,9 @@ pub mod types {
     pub const VIRTUAL_TEXTURE: &str = "euc.virtual_texture";
     /// A file the database tracks without knowing its type, such as a glTF's `.bin` buffer.
     pub const FILE: &str = "euc.file";
+    /// A baked voxel field (`.voxbaked`, `MVXB`), written by voxel's bake generator (VOX-06)
+    /// and packed as it is (APIPE-49).
+    pub const VOXEL_BAKED: &str = "euc.voxel.baked";
 }
 
 /// Metadata keys the pipeline extracts and budget profiles name.

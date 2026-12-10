@@ -211,8 +211,8 @@ of walls with the hearing floor off. Per tick (a quarter of the hidden targets r
 stagger spreads them) the median is 0.011 to 0.014 ms and the p99 0.026 to 0.037 ms over three
 runs, against the spec's 0.02 ms target and 0.05 ms hard limit per client per tick; a whole
 cadence (every target judged once) is 0.043 to 0.059 ms. `tests/alloc.rs` holds a steady pass
-for 16 clients to no allocation; the gather's `read_events` copies are a known per-tick
-allocation outside the policy. The person check of the row (per client, per tick) was signed on 2026-11-09 (delegated, Decision Maker). The row names `bench_visibility_16`, whose baseline entry in `verify/baselines/reference/euc_anticheat.json` (written by `budgets-sync --write`) the budgets check enforces; qa-lead's sign-off on it is delegated to the Decision Maker. The default
+for 16 clients to no allocation; since ECS-34 it counts the gather too, which reads the tick's
+noises in place and allocates nothing. The person check of the row (per client, per tick) was signed on 2026-11-09 (delegated, Decision Maker). The row names `bench_visibility_16`, whose baseline entry in `verify/baselines/reference/euc_anticheat.json` (written by `budgets-sync --write`) the budgets check enforces; qa-lead's sign-off on it is delegated to the Decision Maker. The default
 `anticheat.visibility_max_rays` of 64 covers a 16-player match with room; at 150 players the cap
 and the P6 potentially visible set carry the cost.
 
@@ -1021,7 +1021,7 @@ Still open: mass static destruction denies lag compensation to lagging clients f
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | INPUT-17, ACHT-04 | todo |
+| P4m | S | INPUT-17, ACHT-04 | review |
 
 **Goal.** Filed by the #937 review (`reviews/p4-pr937-review.md`, F1). Since INPUT-17 a client
 computes aim assist and sends it as the frame's `AimAssistDelta`, but nothing on a server calls
@@ -1049,6 +1049,139 @@ signal; the sampled check fits the server tick's budget.
 **Done when.** The tests above, `cargo test -p euc_anticheat`, and `cargo run -p xtask -- ci`.
 Detection changes get a person's review.
 
+**Built (review).**
+- **`AimAssistAuditor`** (`src/assist.rs`), a `ServerValidator` a game registers with its
+  `ServerAimTargets`, the server's own targets for a connection's player over its rewound state.
+  It reads netcode's `ServerInputs` each tick, and takes the mode's assist tuning and `max_tier`
+  from the server (`AimAssistSettings`) and the move and look axes the game names.
+- **Every frame**, with no targets needed: assist on a mouse frame is `MOUSE_ASSIST` and an axis
+  past `AIM_ASSIST_MAX_RAD` is `ASSIST_OUT_OF_BOUNDS`, each `Review`. No honest client produces
+  either.
+- **A sample** of the frames that carry assist and have a baseline: about one in `sample_n`,
+  drawn by a keyed hash (blake3) of the connection and the tick under a `SampleKey`, the
+  match's secret, which the server holds and never replicates (`SampleKey::random` in a match,
+  `SampleKey::from_seed` for tests and replays, which draw the same sample again). A client
+  cannot tell which of its frames are checked, and withholding the frame before one does not
+  spend the sample, since only a frame with a baseline is drawn. At most `max_per_tick` are
+  recomputed a tick, starting from a connection that moves on each tick, so the cap sheds every
+  connection alike; the rest are shed and counted (`AssistAuditStats`). The tick's
+  `AssistInput` is rebuilt from the frames themselves:
+  - the view the previous real frame ended at, and the look from it;
+  - `moving` from `assist_moving` over the game's axes;
+  - the source from `LookSource::of_frame`;
+  - the tick's length.
+  Each honest choice (below) is one run of `aim_assist`, compared as `audit_check` compares, so
+  a failed choice is not run twice.
+- **`ASSIST_DIFFERS`**: a delta more than one codec step from every recomputation. A delta
+  within a step of a recomputation that held another target agrees and is counted as
+  `target_only`: a quantised view flips the choice between near-equal candidates, so the target
+  alone is never a strike. `ASSIST_DIFFERS` is `Info` only by default;
+  `AssistAuditConfig::differs_review` (off) makes `differs_strikes` (3) in the strike window a
+  `Review`. It is never `Restrict`.
+- **What the server cannot see, accepted in any honest form:**
+  - the player's own tier, any up to the mode's `max_tier`, or `Off`;
+  - the gyro toggle, for a gyro frame;
+  - the held target, none or the one the frame names.
+  A frame agrees when any of these recomputes it. So a client may hold any target its assist
+  could hold, at any tier the mode allows. It cannot add more than that tier adds, add any on a
+  mouse frame, or pass the bound. Ruled acceptable for now by the #983 review
+  (`reviews/p4m-pr983-review.md`, ruling 1); ACHT-21 reports the tier and names targets by net
+  id.
+- No baseline, no sample: a first frame, a frame after a gap or a synthesised tick, and a frame
+  after a view reset only set the baseline.
+- Settings `anticheat.assist_sample_n` (1 to 64, default 8) and
+  `anticheat.assist_max_per_tick` (1 to 32, default 16) in `anti-cheat.settings.ron`, without
+  `live: true` or `restart: true` (`the_keys_the_server_loop_reads_are_the_live_rows` holds the
+  restart keys to the ones the plugin reads): no engine plugin registers the auditor yet, and
+  `AssistAuditConfig` takes the values. The cap's top was 1024 and is 32: at about 3.4 µs a
+  recomputation at worst at the median (16 in 0.054 ms), 32 is about 0.11 ms a tick; at the
+  worst case's p99 (16 in 0.127 ms), about 0.25 ms.
+- Reason codes 10 (`MOUSE_ASSIST`), 11 (`ASSIST_OUT_OF_BOUNDS`) and 12 (`ASSIST_DIFFERS`) are
+  `Input` events, after `input_codes`' own. `euc_anticheat` depends on `getrandom` (already in
+  the graph through `euc_transport`) for the key.
+
+**Tests** (`tests/assist.rs`):
+- `an_honest_pad_clients_sampled_frames_agree`: a client's own `AimAssistRunner` at Standard,
+  Low and High under a High mode, and on gyro look, with its frames quantised as the server
+  decodes them. No event, and every recomputed frame agrees.
+- `an_honest_client_holding_its_target_agrees`: a view sweeping from one target to another
+  while the client holds the first within the switch margin agrees. It fails if only "no held
+  target" is tried.
+- `assist_on_a_mouse_frame_is_reported`, `a_delta_past_the_bound_is_reported`.
+- `a_delta_that_differs_from_the_recompute_is_reported`: by default every one is `Info`, never
+  `Review`; with `differs_review`, Info then Review at the third in the window, never Restrict.
+- `a_client_counting_its_frames_cannot_dodge_the_sample`: the #983 review's probe P1, a client
+  honest on every eighth assisted frame by its own count and 0.01 rad over on the rest. Of
+  3,599 frames, about one in eight is checked (380 to 520), over eight in ten of those differ,
+  and each is reported. The same key draws the same ticks again, another key other ticks.
+- `assist_above_the_modes_tier_differs`: a client at High under a Low mode.
+- `a_frame_differing_only_in_its_target_agrees`: honest deltas naming a target the server does
+  not have agree, as `target_only`, with no event.
+- `the_sample_keeps_to_its_cap`: 32 connections, one in 2, 4 a tick, with every assisted frame
+  accounted as checked, sampled out, shed or without a baseline.
+- `the_cap_sheds_every_connection_alike`: 40 connections, every frame sampled, a cap of 16, 400
+  ticks: each connection is checked 160 times, the fewest within 5% of the most. It fails with
+  the start fixed at the lowest id.
+- Mutations: with the tier search cut to the mode's `max_tier`, the honest Standard client
+  differs; with a fixed start, the shedding test fails.
+- `bench_assist_audit_16` (ignored, release), 16 pad players assisted every frame and every
+  frame sampled at the default cap of 16, on a 4 vCPU container:
+
+  | case | median | p99 |
+  |---|---|---|
+  | honest, 2 targets | 0.0069 ms | 0.025 ms |
+  | every frame differing, 16 targets | 0.054 ms | 0.093 to 0.127 ms |
+
+  Two runs: the p99s of the worst case were 0.093 ms and 0.127 ms (the second in the gate's
+  log, `ci-logs/p4m/a18-ad669a22-targeted.log`); the medians agree. The worst case is 36% of
+  the 0.15 ms every validator shares at 16 players (the review's probe
+  measured 0.141 ms before a failed choice stopped being run twice). 105,584 frames in each
+  case; all agree in the first and all differ in the second.
+
+**Still open.**
+- Registering the auditor from `AntiCheatServerPlugin`, with the game's targets and a
+  `SampleKey::random` per match, and making its two settings live.
+- A game's `ServerAimTargets` over its rewound state; the game supplies it.
+- The input spec's bar (≥ 99.9% agreement on honest clients in soak) measured against a game's
+  real `ServerAimTargets` over rewound state. That measurement also sets the tolerance (one
+  codec step today) and decides whether `differs_review` may be turned on. The #983 review's
+  probes saw an honest stick player differ on 138 of 449 sampled frames when the server's
+  targets lagged the client's by a quarter tick.
+- The client passes the nominal tick length to `assemble_frames`, not a clock-dilated one: a
+  5% `ClockSync` nudge moves the rotation term by up to 3 codec steps. `assemble_frames` has
+  no production caller yet.
+
+### ACHT-21 The player's assist tier reported, and targets named by net id
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | ACHT-18 | todo |
+
+**Goal.** Filed by the #983 review (`reviews/p4m-pr983-review.md`, ruling 1 and condition 5).
+ACHT-18's auditor cannot see the player's tier, gyro toggle or held target, so it accepts any
+honest choice of each per frame. A client can hop tiers (`Off` while flicking away, `High` while
+tracking), hop the gyro toggle, and pick any holdable target, each bounded by the mode's own
+tier. And the frame names its target by an index into the client's list, looked up in the
+server's, which names another target when the game orders the two lists differently.
+
+**Scope.**
+- The player's tier and gyro toggle reported to the server once a session and on change,
+  rate-limited, so the auditor recomputes at the declared tier and a change mid-life is visible.
+- The frame's target named by net id, as the input spec's `target: Option<u32> /* opaque net
+  id */` says, rather than an index into the client's list; or a stated ordering contract
+  between `AimAssist` and `ServerAimTargets` that both sides keep, with a test.
+- A frame or schema change bumps `INPUT_FRAME_VERSION` and its pinned schema hash, and its
+  goldens move with it.
+
+**Gate.** `done` before any competitive mode ships with assist at more than one allowed tier.
+
+**Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md); [input.md](../../modules/gameplay/input.md) (aim assist); ACHT-18.
+
+**Done when.** The auditor recomputes at the reported tier and toggle, a tier change mid-life is
+visible in its stats, targets match by net id (or the contract is tested), `cargo test -p
+euc_anticheat -p euc_input`, and `cargo run -p xtask -- ci`. Detection changes get a person's
+review.
+
 ### ACHT-19 The flood cap against honest clients
 
 | Milestone | Size | Depends on | Status |
@@ -1066,6 +1199,24 @@ the newest, or allow a bounded catch-up.
 
 **Done when.** A short analysis from those two runs' JSON, and a ruling. No engine change here: a
 change the ruling asks for is its own WP, with a security review.
+
+### ACHT-20 Projectiles launch from a validated origin
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PHYS-27 | todo |
+
+**Goal.** Filed by `reviews/p4-batch957-965-security.md` (F4.1, PHYS-27's anti-cheat ruling). Server hit validation for
+projectiles depends on the sweep never passing a wall, which PHYS-27 now holds. But a thin trimesh
+wall has no inside: a projectile whose spawn point (the muzzle) is already past the wall, with the
+barrel clipped through it, is caught by no sweep. Check that the server launches projectiles from
+a validated origin, the eye, with the eye-to-muzzle segment swept against statics, as melee swings
+already sweep from the eye, and pin it with a test. If it does not, make it so.
+
+**Tests.** A shooter whose muzzle is through a thin wall has its projectile stopped at the wall
+on the server.
+
+**Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md).
 
 ## Module rules for implementers
 

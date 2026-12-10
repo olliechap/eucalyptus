@@ -74,6 +74,8 @@ mod late;
 pub use late::LateClaimProbe;
 mod mirror;
 mod outcome;
+#[cfg(feature = "tools")]
+pub use outcome::SwingImpactProbe;
 mod plugin;
 mod projectile;
 mod record;

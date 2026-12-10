@@ -3,6 +3,7 @@ mod agent_code;
 mod bench_guard;
 mod build;
 mod cache;
+mod cargo_fuzz;
 mod cdp;
 mod code_pins;
 mod content;
@@ -12,6 +13,7 @@ mod det_math;
 mod determinism;
 mod direct_commits;
 mod doc_lint;
+mod feature_tests;
 mod filing;
 mod fuzz;
 mod gpu;
@@ -48,6 +50,7 @@ fn main() {
         Some("check-det-math") => check_det_math(),
         Some("check-code-pins") => check_code_pins(args.next().as_deref()),
         Some("check-test-hooks") => check_test_hooks(),
+        Some("check-feature-tests") => check_feature_tests(),
         Some("check-ship-features") => check_ship_features(args.collect()),
         Some("check-graphs") => check_graphs(args.collect()),
         Some("check-settings") => check_settings(args.next()),
@@ -56,6 +59,7 @@ fn main() {
         Some("determinism") => check_determinism(),
         Some("determinism-net") => check_determinism_net(),
         Some("fuzz") => run_fuzz(args.collect()),
+        Some("cargo-fuzz") => run_cargo_fuzz(args.collect()),
         Some("mutants") => run_mutants(args.collect()),
         Some("miri") => miri(args.collect()),
         Some("check-plan") => check_plan(),
@@ -92,6 +96,7 @@ fn main() {
                 "       cargo run -p xtask -- soak net [--transport loopback|udp] [--minutes N] [--clients N] [--seed S] [--flood RATE[:PAYLOAD]] [--scratch]"
             );
             eprintln!("       cargo run -p xtask -- check-test-hooks");
+            eprintln!("       cargo run -p xtask -- check-feature-tests");
             eprintln!("       {}", ship_features::USAGE);
             eprintln!("       {}", graphs::USAGE);
             eprintln!("       cargo run -p xtask -- check-lockfile");
@@ -105,6 +110,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- determinism-net");
             eprintln!("       {}", fuzz::USAGE);
+            eprintln!("       {}", cargo_fuzz::USAGE);
             eprintln!("       {}", mutants::USAGE);
             eprintln!("       cargo run -p xtask -- miri [--base <ref>]");
             eprintln!("       cargo run -p xtask -- check-plan");
@@ -1369,6 +1375,19 @@ fn run_fuzz(args: Vec<String>) {
     }
 }
 
+/// The nightly coverage-guided run over `engine/fuzz` (VER-45).
+fn run_cargo_fuzz(args: Vec<String>) {
+    let result = cargo_fuzz::Args::parse(args)
+        .and_then(|args| cargo_fuzz::cargo_fuzz(&workspace_root(), &args));
+    match result {
+        Ok(code) => std::process::exit(code),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 /// The nightly mutation run over the code a day's changes touched (VER-37).
 fn run_mutants(args: Vec<String>) {
     let result = mutants::MutantsArgs::parse(args)
@@ -1406,6 +1425,18 @@ fn check_test_hooks() {
     if let Err(err) = soak::check_test_hooks(&workspace_root()) {
         eprintln!("{err}");
         std::process::exit(1);
+    }
+}
+
+/// Every `[[test]]` target with `required-features` is run by a step of `ci/pre-merge.ron`
+/// (BUILD-37).
+fn check_feature_tests() {
+    match feature_tests::check(&workspace_root()) {
+        Ok(line) => println!("{line}"),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
     }
 }
 

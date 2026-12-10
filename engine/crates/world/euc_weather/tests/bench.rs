@@ -223,6 +223,37 @@ fn bench_regions() {
     bench::record("euc_weather::bench_regions", "ms", &samples);
 }
 
+/// Batches of [`BATCH`] queries timed together in one wind sample, so a sample spans about
+/// 4 ms and a run of the default 15 about 60 ms, long enough to average over a burst of steal
+/// on a shared VM (WTHR-14). The recorded figure is still one query's or one batch's.
+const SAMPLE_BATCHES: usize = 32;
+
+/// Times `batch` (one batch of [`BATCH`] queries) [`SAMPLE_BATCHES`] times a sample, after one
+/// warm-up, and returns each sample's milliseconds a batch. Every timed batch is one unit of
+/// the instruction report (VER-16), which `record_counted` then records as a `batch`: the
+/// report's figure divided by 1,024 is one query's.
+fn wind_samples<T>(name: &str, mut batch: impl FnMut() -> T) -> Vec<f64> {
+    println!("{name}: {}", bench::host_header());
+    let steal = bench::StealMeter::start();
+    std::hint::black_box(batch());
+    bench::count_from_here();
+    let per_batch_ms: Vec<f64> = (0..bench::sample_count())
+        .map(|_| {
+            let started = Instant::now();
+            for _ in 0..SAMPLE_BATCHES {
+                std::hint::black_box(bench::counted(&mut batch));
+            }
+            started.elapsed().as_secs_f64() * 1.0e3 / SAMPLE_BATCHES as f64
+        })
+        .collect();
+    bench::record_counted(name, "batch");
+    println!(
+        "{name}: {} over the run; a counted batch is {BATCH} queries",
+        steal.report()
+    );
+    per_batch_ms
+}
+
 #[test]
 #[ignore = "a benchmark: run it with --release -- --ignored"]
 fn bench_wind_one() {
@@ -231,7 +262,8 @@ fn bench_wind_one() {
     // One query is too short to time: time the batch's queries one at a time and record one.
     let (wind, t) = following_wind();
     let queries = wind_queries(t);
-    let per_batch_ms = bench::measure("euc_weather::wind_one_x1024", || {
+    const NAME: &str = "euc_weather::bench_wind_one";
+    let per_batch_ms = wind_samples(NAME, || {
         queries
             .iter()
             .map(|q| wind.sample(q.pos, q.altitude_m, q.t_game_s).velocity_m_s.x)
@@ -241,7 +273,7 @@ fn bench_wind_one() {
         .iter()
         .map(|ms| ms * 1.0e6 / BATCH as f64)
         .collect();
-    bench::record("euc_weather::bench_wind_one", "ns", &per_query_ns);
+    bench::record(NAME, "ns", &per_query_ns);
 }
 
 #[test]
@@ -252,9 +284,11 @@ fn bench_wind_batch() {
     let (wind, t) = following_wind();
     let queries = wind_queries(t);
     let mut out = vec![WindSample::default(); BATCH];
-    bench::measure("euc_weather::bench_wind_batch", || {
+    const NAME: &str = "euc_weather::bench_wind_batch";
+    let per_batch_ms = wind_samples(NAME, || {
         wind.sample_batch(&queries, &mut out);
     });
+    bench::record(NAME, "ms", &per_batch_ms);
 }
 
 #[test]

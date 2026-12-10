@@ -186,3 +186,121 @@ fn a_bad_world_file_fails_the_command_with_a_reason() {
         assert!(stderr.contains(why), "{stderr}");
     }
 }
+
+/// A world of `count` base objects as [`world_file`] places them, plus one object in the
+/// night layer in each of the first two cells, with flags.
+fn layered_world_file(count: u32) -> String {
+    let base = world_file(count, 40.0);
+    let night = "(guid: 101, cell: (0, 512, 512, 0), mesh: \"props/tall.obj\", layer: Some(3), \
+                 position: (70.0, 0.0, 20.0), flags: 1),\n\
+                 (guid: 102, cell: (0, 513, 512, 0), mesh: \"props/box.obj\", layer: Some(3), \
+                 position: (190.0, 0.0, 20.0), rotation: (0.0, 0.70710677, 0.0, 0.70710677)),\n";
+    base.replacen(
+        "objects: [\n",
+        &format!("layers: [(id: 3, kind: TimeOfDay)], objects: [\n{night}"),
+        1,
+    )
+}
+
+/// Every file of the output folder, by name.
+fn outputs(project: &Project) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(project.path().join("out"))
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// WPART-35: the command writes one `static_meshes` payload per cell and layer with meshes,
+/// each listed in the world manifest, every mesh's pivot inside its cell's loose bounds, and
+/// a second cook writes the same bytes.
+#[test]
+fn the_world_command_writes_static_mesh_payloads() {
+    use euc_world::{
+        CellId, DataLayerId, GridDesc, StaticMeshes, WorldManifest, STATIC_MESHES_KIND,
+    };
+
+    let project = Project::new("statics");
+    let lines = hlod(&project, &layered_world_file(8));
+    // Eight base objects in eight cells, and the night layer in two of them.
+    assert!(
+        lines[0].ends_with("10 static mesh payloads of 10 meshes"),
+        "{lines:?}"
+    );
+    let first = outputs(&project);
+    let grid = GridDesc::default();
+    let payloads: Vec<StaticMeshes> = first
+        .iter()
+        .filter(|(name, _)| name.ends_with(".static_meshes"))
+        .map(|(_, bytes)| StaticMeshes::decode(bytes).unwrap())
+        .collect();
+    assert_eq!(payloads.len(), 10);
+    for payload in &payloads {
+        assert!(!payload.meshes.is_empty());
+        let loose = payload.cell.loose_bounds(&grid);
+        for mesh in &payload.meshes {
+            assert!(loose.contains_point(mesh.position), "{}", payload.cell);
+        }
+    }
+    let (_, manifest) = first
+        .iter()
+        .find(|(name, _)| name.ends_with(".manifest"))
+        .expect("a manifest");
+    let manifest = WorldManifest::open(manifest.clone()).unwrap();
+    assert_eq!(manifest.layers().count(), 1);
+    let mut listed = Vec::new();
+    for cell in manifest.cells() {
+        for payload in manifest.payloads(&cell) {
+            if payload.kind == STATIC_MESHES_KIND {
+                let bytes = &first[&format!("{:032x}.static_meshes", payload.asset.0)];
+                assert_eq!(payload.stored_bytes as usize, bytes.len());
+                assert_eq!(StaticMeshes::decode(bytes).unwrap().cell, cell.id);
+                listed.push((cell.id, payload.layer));
+            }
+        }
+    }
+    listed.sort();
+    let night = Some(DataLayerId(3));
+    let a = CellId::new(0, 512, 512, 0).unwrap();
+    let b = CellId::new(0, 513, 512, 0).unwrap();
+    assert_eq!(listed.len(), 10);
+    assert!(listed.contains(&(a, night)) && listed.contains(&(b, night)));
+    assert!(listed.contains(&(a, None)) && listed.contains(&(b, None)));
+
+    // The same world again: every file the same bytes.
+    hlod(&project, &layered_world_file(8));
+    assert_eq!(outputs(&project), first);
+}
+
+#[test]
+fn a_static_mesh_outside_its_cell_or_layer_fails_the_command() {
+    let project = Project::new("statics-bad");
+    let file = project.path().join("world.hlod.ron");
+    for (world, why) in [
+        (
+            "(world: \"e0c41157\", objects: [(guid: 1, cell: (0, 512, 512, 0), mesh: \"props/box.obj\", position: (500.0, 0.0, 0.0))])",
+            "outside the loose bounds of its cell",
+        ),
+        (
+            "(world: \"e0c41157\", objects: [(guid: 1, cell: (0, 512, 512, 0), mesh: \"props/box.obj\", layer: Some(9), position: (0.0, 0.0, 0.0))])",
+            "data layer 9 is not in the world's layers",
+        ),
+    ] {
+        std::fs::write(&file, world).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_eucalyptus-cook-world"))
+            .args(["hlod", "--project"])
+            .arg(project.path())
+            .arg("--world")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(why), "{stderr}");
+    }
+}

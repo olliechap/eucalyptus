@@ -1,0 +1,13 @@
+
+running 2 tests
+euc_weather::bench_wind_batch: host: cpu Intel(R) Xeon(R) Processor @ 2.30GHz (family 6 model 173 stepping 1); 4 cores; calibration 32.3 ms fastest, 32.5 ms median of 5 runs (20000000 rounds)
+euc_weather::bench_wind_batch: 480 batchs counted for the instruction report
+euc_weather::bench_wind_batch: steal 0.0% over the run; a counted batch is 1024 queries
+euc_weather::bench_wind_batch: median 0.0940 ms over 15 samples
+.euc_weather::bench_wind_one: host: cpu Intel(R) Xeon(R) Processor @ 2.30GHz (family 6 model 173 stepping 1); 4 cores; calibration 31.9 ms fastest, 32.4 ms median of 5 runs (20000000 rounds)
+euc_weather::bench_wind_one: 480 batchs counted for the instruction report
+euc_weather::bench_wind_one: steal 4.8% over the run; a counted batch is 1024 queries
+euc_weather::bench_wind_one: median 91.6338 ns over 15 samples
+.
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.44s
+

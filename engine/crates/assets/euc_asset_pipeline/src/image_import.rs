@@ -53,6 +53,28 @@ pub fn is_ktx2(bytes: &[u8]) -> bool {
     bytes.starts_with(KTX2_MAGIC)
 }
 
+/// The bytes a KTX2 file's levels hold, every mip, read from its level index without copying
+/// them (APIPE-45): what decoding it holds besides the image it returns. 0 for any other image,
+/// and for a KTX2 whose index does not read, whose decode then fails.
+#[cfg(import)]
+pub(crate) fn ktx2_level_bytes(bytes: &[u8]) -> u64 {
+    if !is_ktx2(bytes) {
+        return 0;
+    }
+    ktx2::Reader::new(bytes).map_or(0, |reader| {
+        reader
+            .levels()
+            .map(|level| level.data.len() as u64)
+            .fold(0, u64::saturating_add)
+    })
+}
+
+/// Without the `import` feature no KTX2 decodes, so none holds anything.
+#[cfg(not(import))]
+pub(crate) fn ktx2_level_bytes(_bytes: &[u8]) -> u64 {
+    0
+}
+
 /// Decodes any image the pipeline reads (PNG, JPEG, EXR or KTX2), told apart by its first bytes.
 /// A KTX2 gives its top level.
 pub fn decode_texture(bytes: &[u8]) -> Result<TextureIr, AssetError> {

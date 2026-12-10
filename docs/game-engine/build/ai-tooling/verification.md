@@ -2165,7 +2165,7 @@ Still open:
 - Person check: DIAG-09: run `cargo test --release -p euc_diagnostics --test bench -- --ignored bench_` on the reference machine and record the samples of `bench_counter_inc`, `bench_histogram` and `bench_aggregate` in `verify/baselines/reference/euc_diagnostics.json` (≤ 8 ns, ≤ 40 ns, ≤ 0.08 ms; hard limits 20 ns, 80 ns, 0.15 ms). A miss on the record benches points at `Metrics::record`'s per-call shard lookup.
 - Person check: BEH-20/BEH-23: `bench_perceive` on the reference runner against 0.35 / 0.5 ms; a miss there goes to a person as a budget question, with the floor split above.
 - Person check: PHYS-43: `bench_projectile_sweeps` (`cargo test --release -p euc_physics --test projectiles -- --ignored --exact bench_projectile_sweeps --nocapture`) on the reference runner, on the default path, against the `sweep_projectiles` row (1.0 ms hard limit); the 4-vCPU host's slowest round was 0.984 ms.
-- Person check: TERR-09/TERR-19/TERR-22: run `bench_ground_cover` on reference hardware; `foliage.scatter` plus `foliage.ground_cover` at 80 m in a dense meadow, at most 1.2 ms, and, once TERR-35 adds them, with mesh types too (the compaction under `foliage.scatter`, the mesh draws under `foliage.ground_cover`). (batch41-ruling-a.md P2)
+- Person check: TERR-09/TERR-19/TERR-22: run `bench_ground_cover` on reference hardware; `foliage.scatter` plus `foliage.ground_cover` at 80 m in a dense meadow, at most 1.2 ms, and with mesh types too, `euc_terrain::bench_ground_cover_meshes` from TERR-35 (the compaction under `foliage.scatter`, the mesh draws under `foliage.ground_cover`; the bench prints each pass's median for both meadows). (batch41-ruling-a.md P2)
 - Person check: VOX-05: `cargo test --release -p euc_voxel --test bench_rebuild -- --ignored bench_` on the reference machine; record the samples of `bench_voxel_rebuild_frame` (≤ 1 ms, limit 2 ms) and `bench_voxel_chunk_rebuild_32` (≤ 0.3 ms, limit 0.6 ms), and VOX-07's `bench_voxel_rebuild_frame_lods` (≤ 1 ms, limit 2 ms), in `verify/baselines/reference/euc_voxel.json`.
 - Person check: REND-11: run `bench_graph_compile_cached` and `bench_graph_compile_cold` on the reference machine and record their samples in `verify/baselines/reference/euc_renderer.json` (≤ 50 µs, limit 150 µs; ≤ 0.8 ms, limit 2 ms). A hit over 50 µs files the storage-reuse follow-up in REND-11's Still open.
 - Person check: REND-14: run `cargo test -p euc_renderer --test translucency` on real GPU hardware; it ran on lavapipe only, and no golden is added.
@@ -2225,7 +2225,7 @@ Still open:
 - Person check: ENV-13: on the reference GPU, time `env.wind` for the followed 128 × 16 × 128 volume (not measured: lavapipe only); a cost a person finds too high goes to a WP. (batch37-ruling.md P2)
 - Person check: ENV-18: on the reference GPU, time `vfx.fog_media` with a few thousand smoke particles near the camera, and the fog (with `env.fog_smoke_clear` and the target's extra load a froxel) against the fog budget (0.6 ms, hard 0.9 ms); a miss goes to a WP. (batch37-ruling.md P2)
 - Person check: ENV-23: on the reference GPU, run `bench_150_pocket` with `r.env.cloud_mode = flat` and fog Low against the competitive row (clouds 2D + fog Low ≤ 0.8 ms, hard 1.0 ms), and record the frame with the whole held shadow map re-marched (the 4 km step); a miss goes to a WP. (batch37-ruling.md P2)
-- Person check: LGT-30: run `cargo test --release -p euc_lighting_bake --test mesh_gi_cook -- --ignored --exact bench_mesh_gi_size --nocapture` and write its sample with `budgets-sync --write` in a commit of its own (qa-lead); the measure is bytes over bytes, so any machine gives the reference value (4.9% at #755); it is over the 2% target, which LGT-49 works on. (batch39-ruling-a.md P2)
+- Person check: LGT-30, LGT-49: run `cargo test --release -p euc_lighting_bake --test mesh_gi_cook -- --ignored --exact bench_mesh_gi_size --nocapture` and write its sample with `budgets-sync --write` in a commit of its own (qa-lead); the measure is bytes over bytes, so any machine gives the reference value (1.55% at #984, both sides as a package stores them); it is under the 2% target (batch39 P3 measure restated in `reviews/p4m-pr984-review.md` Ruling 1). (batch39-ruling-a.md P2)
 - Person check: LGT-34: on the reference GPU, run `measure_capture_encode_two_region` (both variants, one 128² capture) beside APIPE-40's `bench_capture_encode` line, and confirm the default (two-region on at High and Ultra only): if the two-region encode is over the 0.6 ms hard limit, file a WP to turn it off at High or make the score cheaper. (batch39-ruling-a.md P2)
 - Person check: LGT-37: on the reference GPU, run `cargo test --release -p euc_lighting --test probe_pages -- --ignored measure_probe_pages --nocapture` and record `lighting.resolve` flat and paged (lavapipe: 1.95 and 3.59 ms at 256²), and the forward pass with paged probes; a cost a person finds too high goes to a WP (a budget row or a cheaper lookup). (batch39-ruling-a.md P2)
 - Person check: REND-33: run `cargo test --release -p euc_renderer --test bench_rebase -- --ignored --nocapture` on the reference machine and record the `bench_rebase` samples in `verify/baselines/reference/euc_renderer.json` (≤ 1.5 ms, hard limit 3 ms; 4.4 ms on the 2.1 GHz container, almost all for the 16,384 full instances). A hard-limit miss files the cell-relative full instances named in REND-33's Still open.
@@ -2440,6 +2440,7 @@ Still open:
 - Person check: REND-36: on real GPU hardware, run `euc_renderer` `tests/canvas.rs` `truetype_text_draws_with_an_outline` and look at the text against `tests/goldens/canvas_ttf_text.png`.
 - Person check: POST-18: on a real GPU, run a real scene with DRS on and the scale stepping (r.post.drs_min_scale 0.5); look at the right and bottom edges of the image for texels from past the drawn rectangle, and at fog, clouds, SSR and SSGI across a step. Measured only at 64 px on lavapipe (`reviews/done-sweep/batch42-ruling-a.md` R2).
 - Person check: TERR-25: on a display, erode authored ground with `terrain_stroke` op `erode` and with `terrain_erode` (thermal and hydraulic), in the studio's terrain view or through `terrain_capture_debug_view` captures; judge the rim a region leaves where its edge cuts a steep slope at full strength and a stroke's single pass; a change goes to a WP. (batch43-ruling-b.md P1)
+- Person check: TERR-25/TERR-36: on an ARM machine and on Windows, `cargo test -p euc_terrain_cook --test erosion erosion_bits_are_pinned` passes, so an erosion gives there the bits pinned on x86-64 Linux; a failure is a platform difference in the erosion and goes to a WP, not a re-pin. (batch43-ruling-b.md P1, F1)
 - Person check: TERR-24: on a machine with a real GPU, call `terrain_capture_debug_view` (`lod` and `weights`) through the engine's MCP server and open the PNGs; they must show the views the render feature draws. (batch41-ruling-a.md P1)
 - Person check: MAT-18: run `cargo test -p euc_ui --features materials --test materials` on real GPU hardware; the tests compare bytes with the CPU twin, and no golden image was added (`reviews/done-sweep/batch44-ruling-a.md` MAT-18).
 - Person check: POST-23, POST-24: look at thin features on hardware at 4K, since lavapipe's numbers stand in for the goldens (`reviews/done-sweep/batch44-ruling-a.md` POST-23).
@@ -3511,7 +3512,7 @@ in the engine-mcp build spec, VER-18.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VER-07 | todo |
+| P4 | S | VER-07 | review |
 
 **Goal.** Filed by `reviews/done-sweep/batch53-ruling.md` B3 (VOX-08e). The coverage-guided
 targets in `engine/fuzz/` (replication, online, RHI, the asset registry, EAM, MVCE, PSO,
@@ -3534,6 +3535,52 @@ with its message); a crash planted in a scratch target is reported with its repr
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (fuzz and mutation
 workers); VER-07's Built paragraph ("Still open": no coverage feedback).
+
+**Built (review).**
+- `xtask cargo-fuzz` (`engine/xtask/src/cargo_fuzz.rs`): reads the channel from
+  `engine/fuzz/rust-toolchain.toml`, skips with "cargo-fuzz: skipped, … A skipped run proves
+  nothing" and exit 0 when that toolchain or `cargo-fuzz` is missing, builds every target once
+  (`cargo fuzz build --debug-assertions`, so a build failure is not read as a crash), then runs
+  each target in `fuzz_targets/` with
+  `cargo fuzz run --debug-assertions <t> <corpus>/<t> seeds/<t> -- -max_total_time=<s>
+  -timeout=<hang> -artifact_prefix=engine/target/cargo-fuzz/<t>/`.
+- Time: `verify.cargo_fuzz_seconds` (new, 120 s, the batch53 ruling's run length; live, read
+  by xtask; `euc_verify::settings::CARGO_FUZZ_SECONDS` names it); the per-input timeout is the
+  existing `verify.fuzz_hang_s`.
+- Corpus: kept outside the repository, `--corpus DIR`, else `EUC_CARGO_FUZZ_CORPUS`, else
+  `$XDG_CACHE_HOME` or `~/.cache` (`%LOCALAPPDATA%`) `/eucalyptus/cargo-fuzz/<target>`. The
+  checked-in seeds are a second, read-only corpus folder, so nothing is written into the tree.
+- A crash, hang or out-of-memory: libFuzzer's reproducer stays under
+  `engine/target/cargo-fuzz/<target>/` with the run's `last-run.log`, and the run prints
+  `cargo-fuzz failure: target=<t> kind=<crash|timeout|oom|leak|failure> reproducer=<file>
+  (replay: cd engine/fuzz && cargo fuzz run --debug-assertions <t> <file>)` and exits 1.
+- **How it runs nightly: as a gate, not a step of its own.** `gate.cargo_fuzz` in
+  `verify/gates/engine.ron` (Fuzz, Nightly, 3600 s; a protected file, in a commit of its own,
+  waiting for the qa-lead). `ci/nightly.ron`'s "nightly gates" step runs every Nightly gate, and
+  a failing gate is filed as a finding by `euc-verify`'s runner; an `Xtask` step in
+  `ci/nightly.ron` is not filed, and a gate plus such a step would run twice. So
+  `engine/ci/nightly.ron` is unchanged. Its "nightly gates" step keeps its 240-minute timeout,
+  though `gate.fuzz` (up to 180 min) and `gate.mutation` (up to 210 min) already reach past it
+  when both run long; that is noted here, not changed.
+- Tests (`cargo test -p xtask cargo_fuzz`): arguments, the pinned channel, the targets read from
+  `engine/fuzz`, the corpus folder's order of choice, and libFuzzer's report (runs, crash,
+  timeout, out-of-memory, reproducer).
+- Runs in this container: a scratch fuzz workspace with one target that panics on `EUC`, from
+  a seed `EUA`, `--seconds 30`: found in 923 runs, reported as `cargo-fuzz failure:
+  target=planted kind=crash reproducer=…/target/cargo-fuzz/planted/crash-0979…`, exit 1. With the
+  pinned toolchain renamed to one not installed, and with `cargo-fuzz` moved off `PATH`: each
+  skips with its message and exits 0. Over `engine/fuzz`, `--seconds 20`: all 12 targets
+  ran (from 11,525 inputs for `voxel_page_assembly` to 5,394,910 for `world_manifest`), no crash,
+  "cargo-fuzz ok: 12 targets", exit 0; the kept corpus grew past the seeds (`client_batch` 3
+  seeds to 148 inputs) and `engine/fuzz/seeds` was not written. Logs: `ci-logs/ver45/`.
+- Not run: the whole nightly pipeline (`ci --pipeline ci/nightly.ron` runs every nightly gate,
+  hours here); `euc-verify suite --trigger nightly --all` lists `gate.cargo_fuzz`.
+- Review (`reviews/p4-batch957-965-architect.md`, the Decision Maker as qa-lead, delegated,
+  2026-12-09): the run as `gate.cargo_fuzz` rather than a step in `ci/nightly.ron` is approved,
+  a deviation from this WP's Scope as ruled there. C3 is met: `--require` makes a missing pinned
+  nightly or `cargo-fuzz` an error (exit 1), and the gate passes it, so a machine that cannot fuzz
+  fails the gate instead of showing green; by hand, without `--require`, the run still skips. The
+  240-minute limit stays; VER-48 gives the long gates wall clocks of their own.
 
 ### VER-46 The web-storage targets cover `euc_rhi.timed_pass`
 
@@ -3602,5 +3649,34 @@ or a dirty tree is refused.
 
 **Tests.** xtask unit tests on the stage record: same stamp resumes, a changed HEAD, tree or
 porcelain refuses, and the stage order is the one `ci` runs.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md).
+
+### VER-48 Nightly gates get wall clocks of their own
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | VER-45 | todo |
+
+**Goal.** Filed by `reviews/p4-batch957-965-architect.md` (VER-45's review). `ci/nightly.ron`'s
+"nightly gates" step runs every Nightly gate under one 240-minute limit, but the gates' own
+`timeout_s` values add up to about 960 minutes at worst (`gate.fuzz` 180, `gate.mutation` 210,
+`gate.cargo_fuzz` 60, perf, import robustness, the net soaks and the pre-merge set). When a long
+gate runs long, the step is cut off and the gates after it never run, so their findings are lost
+quietly.
+
+**Scope.**
+- Give the long gates (`gate.fuzz`, `gate.mutation`, `gate.cargo_fuzz`) a `ci/nightly.ron` step
+  each, `Verify(["run", "--trigger", "nightly", "--only", <id>])`, with `timeout_min` equal to
+  the gate's `timeout_s` plus a build margin.
+- Run the rest in "nightly gates" through a new `euc-verify run --except <id>`.
+- A pipeline check (the budgets or build plan check) that fails when a step's `timeout_min` is
+  below the sum of its gates' `timeout_s` plus the margin, so a new gate cannot silently overrun
+  its step.
+- Both files are protected, so a person or the delegated qa-lead signs the change. Until it
+  lands, whoever runs the nightly by hand reruns the gates a cut-off step left with `--only`.
+
+**Done when.** A nightly run gives each long gate its own step and limit, `--except` leaves the
+named gates out, and the check fails on a step whose limit is below its gates' sum.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).

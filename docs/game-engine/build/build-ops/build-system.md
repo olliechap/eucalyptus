@@ -1111,7 +1111,7 @@ The manifest lists the Ubuntu font and its licence, the sample box, the locomoti
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | BUILD-26 | todo |
+| P4m | XS | BUILD-26 | review |
 
 **Goal.** Filed by BUILD-26's done ruling (`reviews/done-sweep/batch-m6-ruling.md`, F1; the #679 review's BUILD-26 nit).
 `xtask check-deps`'s content check reads only `Cargo.toml` files under `engine/crates/`. A
@@ -1125,6 +1125,44 @@ outside a `fixtures` folder. When a tracked manifest has been deleted from the w
 the repository itself passes.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the content check).
+
+**Built (review).** After the review's conditions (`reviews/p4m-pr975-review.md`, C1 to C6):
+- `xtask/src/content.rs` `check_crates` checks every package manifest in the repository: every
+  `Cargo.toml` in the tracked and untracked files, not only `engine/crates` or the workspace's
+  members. A non-`euc_` package fails. This covers a member anywhere, a path dependency under
+  the root, a vendored crate and a manifest at the repository root.
+- Exemptions:
+  - `fixtures/` folders;
+  - the manifest paths in `NOT_ENGINE_CRATES`, each with a reason. Its one entry is
+    `engine/xtask/Cargo.toml`, the workspace's task runner. It is matched by path, never by
+    name. An entry whose manifest is gone, or whose package is named `euc_*`, fails as stale.
+- Manifests are read with `toml_edit` (parse only), which was already in the lock through
+  `proc-macro-crate` (MIT OR Apache-2.0). That makes literal, quoted, dotted and spaced keys
+  and strings, `#` inside strings, and CRLF read as cargo reads them.
+- The reader fails closed on everything else: a manifest that does not parse, a package table
+  with no string `name`, or an `engine/Cargo.toml` with no `[workspace]`, no `members`, or a
+  non-string entry.
+- The workspace's `members` are read for one job: an explicit member whose manifest is not in
+  the worktree is reported as "deleted" rather than "cannot read". A member listed in both
+  `members` and `exclude` is refused, since an explicit member is built whatever `exclude`
+  says.
+
+**Tests.** `xtask` `content`, 18 tests. The new ones:
+- `a_package_anywhere_in_the_repository_is_checked`: `engine/my_game`, a path-dependency
+  shape, `engine/vendor/foo` and a root `Cargo.toml` are refused, and the refusal set is
+  pinned.
+- `xtask_passes_by_its_path_never_by_its_name` and `a_stale_not_engine_crates_entry_fails`
+  (missing, and renamed `euc_`).
+- `an_explicit_member_whose_manifest_was_deleted_is_reported_as_deleted` and
+  `a_member_in_both_members_and_exclude_is_refused`.
+- `the_workspace_reader_fails_closed`: an unclosed array, an unterminated string, a non-string
+  entry, a non-array, no `members`, no `[workspace]`.
+- `the_workspace_reader_reads_what_cargo_reads`: `"g#1"`, `[ workspace ]` with CRLF, a quoted
+  key with a literal string, dotted `workspace.members`.
+- `a_package_table_in_any_spelling_is_read_or_fails`: `[ package ]` with a trailing comment,
+  dotted `package.name`, and a package table with no name.
+
+`the_repository_passes` and `cargo run -p xtask -- check-deps` pass.
 
 ### BUILD-27 `ci ok` names a non-default pipeline
 
@@ -1817,7 +1855,7 @@ link-checked. The fuzz workspace's lock is not committed, so the fuzz step can d
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | TELE-23 | todo |
+| P4m | XS | TELE-23 | review |
 
 **Goal.** Filed by the TELE-23 done ruling (`reviews/done-sweep/batch34-ruling.md` F1, Q7). "test telemetry net"
 (`engine/ci/pre-merge.ron`:73) runs `cargo test -p euc_telemetry --features net --test net_adapters`,
@@ -1832,6 +1870,63 @@ an unrun feature-gated test and passes once a step names it. `engine/ci` is a qa
 qa-lead approves the step change at the WP's review.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md), TELE-23.
+
+**Built (review).**
+- `ci/pre-merge.ron`: "test telemetry net" runs `cargo test -p euc_telemetry --features net
+  --tests`, every test target with the feature: `net_adapters` (3), `net_host` (4) and the
+  rest.
+- `xtask check-feature-tests` (`xtask/src/feature_tests.rs`), a pre-merge step after the
+  test-hooks check ("feature-gated tests check"). From `cargo metadata --no-deps` it lists every
+  `[[test]]` target with `required-features` (bins and examples are not counted). It fails,
+  naming each, when no `Cargo(["test", ...])` step runs it. A step runs a target when it
+  selects the package (`-p`, or the whole workspace), selects the target (no target flag,
+  `--tests`, `--all-targets` or `--test <name>`; a `test = false` target only by name), and
+  turns on every required feature as cargo's resolver 2 unifies them. With no `-p`, a step
+  tests the workspace's default members (`--workspace`, every member). The selected packages'
+  defaults and `--features` (bare with one `-p`, `package/feature`, or `--all-features`) count.
+  So does what each member the step builds asks of other members, through its dependencies and
+  its feature lists (`dep:x`, `x/f`, `x?/f`, an optional dependency's implicit feature), to a
+  fixed point. Dev-dependencies count only for a selected package. Build-dependencies never
+  count. A platform-specific dependency counts only when its cfg holds on every ci host
+  (`NATIVE_CFGS`: `not(target_arch = "wasm32")`, `not(target_family = "wasm")`).
+- It fails closed (the qa-lead review's C1 and C2, `reviews/p4m-pr974-review.md`). A step with
+  an argument it does not model counts for nothing, and the failure names the step and the
+  argument: `--no-run`, `--exclude`, anything after `--`, `--flag=value` and `-pNAME`,
+  `--manifest-path`, `--target`, `--workspace` with `-p`, and any other. So does a plain step
+  when the metadata names no default members. Its other limits err toward a false failure:
+  bare `--features` with several `-p`, a `pkg/feat` for a package the step does not select, a
+  `dep/feat` in `required-features`, `-p` globs, and tests that Xtask steps run.
+- On today's repository it passes over 27 targets. Each also shows as `Running tests/<name>.rs`
+  in the full ci log at 6f79fec0 (`ci-logs/p4m/a21-6f79fec0-ci.log`), except PKG-29's
+  `ship_features`, which merged after that run.
+- `net_host` was in fact already run by the workspace "test" step. `euc_client`'s
+  dev-dependency on `euc_telemetry` with `server_host` (which turns on `net`) unifies the
+  feature on, and that log runs `tests/net_host.rs`. The step change makes the run explicit
+  rather than an accident of another crate's dev-dependencies.
+
+**Tests.** `xtask` `feature_tests`, 11 tests over fixture workspaces:
+- `an_unrun_gated_test_fails_and_passes_once_a_step_names_it`: `net_host` and `wired` fail
+  until a `--tests` step names the feature.
+- `a_whole_workspace_run_counts_what_other_members_ask_for` and
+  `a_plain_run_tests_the_default_members_only`.
+- `steps_that_select_other_targets_or_packages_do_not_count`: clippy, `--lib`, another package,
+  a feature qualified for another package, a bare feature with two `-p`. Qualified features,
+  `--all-features` and a feature's closure count.
+- `a_step_with_an_argument_the_check_does_not_model_counts_for_nothing`: each argument above.
+- `platform_specific_and_build_dependencies_unify_only_as_cargo_does` and
+  `a_test_false_target_runs_only_by_name`.
+- `a_dev_dependency_counts_only_for_a_selected_package`;
+  `an_optional_dependency_is_turned_on_by_dep_strong_and_implicit_features_not_weak` (through a
+  rename); `no_default_features_and_a_dependency_without_defaults`;
+  `features_reach_a_fixed_point_over_two_hops`.
+
+Each guard is pinned. Mutating any one of these fails a test: the dev-dependency skip, the
+optional check, `--no-default-features`, a dependency's `default-features`, the
+build-dependency skip, the platform cfg filter, `test = false`, the unknown-argument refusal,
+the weak feature, the default members, and the one-`-p` rule for bare features.
+
+`euc_build`'s `the_pre_merge_pipeline_reads` lists the new step.
+`cargo test -p euc_telemetry --features net --tests` runs `net_host`'s 4 tests.
 
 ### BUILD-39 The fuzz workspace builds from a committed lock
 

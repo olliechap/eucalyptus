@@ -2231,7 +2231,7 @@ another read. Off the P3b → P4 gate: no in-tree caller reaches these. Filed by
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | RHI-27 | todo |
+| P4m | XS | RHI-27 | review |
 
 **Goal.** Filed by RHI-27's done ruling (`reviews/done-sweep/batch-m5-ruling.md`, F1), to take near the front of the queue. The
 second-read guard is check-then-insert, not one step: `read_buffer_async` calls
@@ -2246,6 +2246,20 @@ before `map_async`. No engine caller reads one buffer from two threads today.
 **Review.** `euc_rhi` is protected (architect).
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (readback).
+
+**Built (review).** `Device::start_readback`, for a `MAP_READ` buffer, claims the buffer in the
+timeline's in-place set with one `insert` under the set's lock, and refuses the read when the
+buffer was already there. It no longer checks with `reading_in_place` and inserts later in
+`map_in_place`. The claim is the read's until it is taken or dropped, as before, and
+`map_in_place` no longer inserts. `write_buffer` and the submit-time list check still read the
+set through `reading_in_place`, and the submit holds the same lock (RHI-27), so nothing else
+changes.
+
+**Tests.** `euc_rhi` `tests/cts/readback.rs::two_threads_racing_for_one_in_place_read_start_exactly_one`:
+two threads behind a barrier start an in-place read of one buffer, 1,000 rounds. Each round
+exactly one read starts, the other gets `RhiError::Validation`, and the one lands `[1, 2, 3,
+4]`. Without the fix the test fails within the first 30 rounds: three runs failed at rounds 21,
+5 and 22 with "2 reads started". The 32 readback tests pass.
 
 ### RHI-37 Timeline values stay within the driver's value difference
 
@@ -2290,6 +2304,30 @@ tests pass with the Khronos layer installed and clean.
 **Review.** `euc_rhi*` is protected: an architect read of the new checks and SAFETY text.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (Synchronisation), RHI-10a.
+
+### RHI-38 A staged write and an in-place read of one buffer exclude each other
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | RHI-36 | todo |
+
+**Goal.** Filed by the RHI-36 review (`reviews/p4m-pr976-review.md`, F1 and N1). `write_buffer`
+and `write_buffer_with` refuse a buffer with an in-place read outstanding through
+`checked_write`'s `reading_in_place` check (`euc_rhi/src/device.rs`:1778), but take the set's
+lock only for that check, and the staging enqueue (`staging.rs`:522) comes after. A read on
+another thread can claim and map the buffer in between: the staged copy then lands in a mapped
+buffer, and wgpu refuses the whole submit. Make the two exclude each other, most likely by
+skipping or refusing a staged copy into a claimed buffer at submit time under the `in_place`
+lock, which `Queue::submit` already holds (`queue.rs`:606-639) and `flush_uploads` and
+`submit_raw` do not. Fold in N1: a panic between `start_readback`'s claim and building the
+`Readback` (in `flush_uploads`) leaves the buffer claimed for good; an unwind guard releases it.
+
+**Tests.** A write thread and a read thread behind a barrier on one buffer, 1,000 rounds: no
+backend error and no lost submit. A panic after the claim leaves the buffer readable again.
+
+**Review.** `euc_rhi` is protected (architect).
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (readback).
 
 ### RHI-28 Staging failure paths and size arithmetic
 

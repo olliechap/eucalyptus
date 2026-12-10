@@ -178,6 +178,11 @@ pub struct ClientDesc {
     /// browser smoke's fixture sets it. On a page it makes the WebGPU canvas copyable, which a
     /// game that never checks its frames should not ask of the browser. Off by default.
     pub frame_checks: bool,
+    /// Whether a later launch draws the PSO warm-up's bar over its frames while the boot walk
+    /// runs (PKG-19). A game that draws [`Client::warmup_progress`] itself turns it off
+    /// (PKG-28). The first launch's loading screen, before the game draws anything, keeps its
+    /// bar either way. On by default.
+    pub warmup_overlay: bool,
 }
 
 impl ClientDesc {
@@ -216,6 +221,7 @@ impl ClientDesc {
             },
             budget_profiles: Vec::new(),
             frame_checks: false,
+            warmup_overlay: true,
         }
     }
 
@@ -359,7 +365,8 @@ impl OpenWindow {
         // A package warms its materials' PSO payload (`euc_package::prewarm`), its progress on
         // the swapchain on a first launch; a 2D client has no materials.
         #[cfg(feature = "world")]
-        let (warmup, warmup_bar) = launch_warmup(&program, &device, &mut swapchain);
+        let (warmup, warmup_bar) =
+            launch_warmup(&program, &device, &mut swapchain, desc.warmup_overlay);
         let output_format = swapchain.format();
         let focused = window.has_focus();
         let parts = WindowParts { window, swapchain };
@@ -565,8 +572,8 @@ pub struct DeviceLost {
 impl Client {
     /// The client's job pool, from `kernel.workers`. A game's simulation shares it: its `App`
     /// through [`Client::app`], and its physics world through
-    /// `PhysicsPlugin::with_jobs(Arc::clone(client.jobs()))` (PHYS-44), so the process runs one
-    /// pool (KERN-15).
+    /// `PhysicsPlugin::install_in(&app, &mut world)` with that app, which takes the app's pool
+    /// in the app's job mode (PHYS-44, PHYS-46), so the process runs one pool (KERN-15).
     pub fn jobs(&self) -> &Arc<JobSystem> {
         &self.jobs
     }
@@ -2081,12 +2088,14 @@ async fn page_device(
 
 /// This launch's PSO warm-up on `device`: the first launch's walk shows its progress on the
 /// swapchain between pipelines (a bar; the window is otherwise blank until the first frame),
-/// and a later launch keeps the bar to draw over frames while its boot walk runs (PKG-19).
+/// and a later launch keeps a bar to draw over frames while its boot walk runs (PKG-19),
+/// unless `overlay` ([`ClientDesc::warmup_overlay`]) is off (PKG-28).
 #[cfg(feature = "world")]
 fn launch_warmup(
     program: &str,
     device: &Device,
     swapchain: &mut Swapchain,
+    overlay: bool,
 ) -> (
     Option<euc_package::prewarm::LaunchWarmup>,
     Option<euc_package::prewarm::WarmupBar>,
@@ -2110,20 +2119,17 @@ fn launch_warmup(
         }
         std::ops::ControlFlow::Continue(())
     });
-    let booting = warmup
-        .as_ref()
-        .and_then(|w| w.boot.as_ref())
-        .is_some_and(|boot| !boot.is_finished());
-    let bar = if booting {
-        bar.unwrap_or_else(make_bar)
-    } else {
-        None
-    };
+    let bar = warmup.as_ref().and_then(|w| {
+        w.boot_bar(device, format, overlay)
+            .map_err(|e| report!("{program}: warm-up bar: {e}"))
+            .ok()
+            .flatten()
+    });
     (warmup, bar)
 }
 
 /// Draws the boot walk's progress over a frame's `target` until the walk finishes, then lets
-/// the bar go (PKG-19).
+/// the bar go (PKG-19, `LaunchWarmup::overlay`).
 #[cfg(feature = "world")]
 fn draw_boot_warmup(
     program: &str,
@@ -2132,19 +2138,12 @@ fn draw_boot_warmup(
     bar: &mut Option<euc_package::prewarm::WarmupBar>,
     target: euc_rhi::Texture,
 ) {
-    let Some(shown) = bar.as_ref() else {
-        return;
-    };
-    let Some(boot) = warmup.as_ref().and_then(|w| w.boot.as_ref()) else {
+    let Some(warmup) = warmup.as_ref() else {
         *bar = None;
         return;
     };
-    let progress = boot.progress();
-    if progress.done >= progress.total {
-        *bar = None;
-    } else if let Err(e) = shown.overlay(device, target, &progress) {
+    if let Err(e) = warmup.overlay(bar, device, target) {
         report!("{program}: warm-up bar: {e}");
-        *bar = None;
     }
 }
 

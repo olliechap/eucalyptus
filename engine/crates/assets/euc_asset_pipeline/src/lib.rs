@@ -64,7 +64,7 @@ pub use cook::{
     importer_for, is_notice_file, texture_preview, texture_usage, texture_usage_in, Artifact,
     CookMode, CookReport, CookTarget, CookedScene, CookedSceneTexture, Cooker, GateStats,
     MemoryGate, MemoryPermit, SourceCook, COOKED_DIR, COOK_MANIFEST_FILE, LICENCE_REPORT_JSON,
-    LICENCE_REPORT_MD, NOTICES_DIR, PACKAGE_FILE, REGISTRY_FILE,
+    LICENCE_REPORT_MD, NOTICES_DIR, PACKAGE_FILE, REGISTRY_FILE, VOXEL_BAKED_IMPORTER_VERSION,
 };
 pub use cook::{open_prunable_cache, shared_lifecycle_rule};
 pub use ddc::{
@@ -80,7 +80,7 @@ pub use euc_asset_format::{f16_to_f32, f32_to_f16, FormatError};
 #[cfg(mesh)]
 pub use fbx_import::{
     import_fbx, import_fbx_within, run_fbx_worker, FbxWorker, MAX_FBX_BYTES, MAX_FBX_WORKER_OUTPUT,
-    WORKER_PROGRAM,
+    MAX_FBX_WORKER_SECS, WORKER_PROGRAM,
 };
 pub use generate::{GenerateCtx, GenerateReport, GeneratedFile, GeneratedSource, SourceGenerator};
 #[cfg(mesh)]
@@ -550,10 +550,12 @@ pub enum AssetFormat {
     Json,
     /// `.sheet.json`: a sprite sheet description, read by the sprite sheet importer (APIPE-17).
     SpriteSheet,
+    /// `.voxbaked`: a baked voxel field (`MVXB`, voxel), packed as it is (APIPE-49).
+    VoxelBaked,
 }
 
 impl AssetFormat {
-    pub const ALL: [AssetFormat; 23] = [
+    pub const ALL: [AssetFormat; 24] = [
         AssetFormat::Png,
         AssetFormat::Wav,
         AssetFormat::Gltf,
@@ -577,6 +579,7 @@ impl AssetFormat {
         AssetFormat::UiTemplate,
         AssetFormat::Json,
         AssetFormat::SpriteSheet,
+        AssetFormat::VoxelBaked,
     ];
 
     /// The format for a file's extension, ignoring case. `.sheet.json` is a sprite sheet, and
@@ -625,6 +628,7 @@ impl AssetFormat {
             AssetFormat::UiTemplate => "mui",
             AssetFormat::Json => "json",
             AssetFormat::SpriteSheet => "sheet.json",
+            AssetFormat::VoxelBaked => "voxbaked",
         }
     }
 
@@ -700,6 +704,7 @@ impl AssetFormat {
             AssetFormat::UiTemplate => "UI template",
             AssetFormat::Json => "JSON data",
             AssetFormat::SpriteSheet => "Sprite sheet",
+            AssetFormat::VoxelBaked => "Baked voxel field",
         }
     }
 }

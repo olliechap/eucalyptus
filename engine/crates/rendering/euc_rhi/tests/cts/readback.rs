@@ -514,6 +514,48 @@ fn a_second_in_place_read_is_refused_and_the_first_lands() {
     assert_eq!(read_words(&device, readback, 2), [1, 2]);
 }
 
+/// RHI-36: the second-read guard is one locked step. Two threads start an in-place read of one
+/// buffer at once, 1,000 times: each round exactly one read starts, the other is refused, and the
+/// one lands with the buffer's bytes.
+#[test]
+fn two_threads_racing_for_one_in_place_read_start_exactly_one() {
+    let Some(device) = device() else { return };
+    let (_source, readback) = in_place_buffer(&device, 16);
+    let gate = std::sync::Barrier::new(2);
+    for round in 0..1000 {
+        let results: Vec<Result<Readback, RhiError>> = std::thread::scope(|scope| {
+            let racers: Vec<_> = (0..2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        gate.wait();
+                        device.read_buffer_async(readback, 0, 16)
+                    })
+                })
+                .collect();
+            racers.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        let (mut started, refused): (Vec<_>, Vec<_>) = results.into_iter().partition(Result::is_ok);
+        assert_eq!(
+            started.len(),
+            1,
+            "round {round}: {} reads started",
+            started.len()
+        );
+        assert!(
+            matches!(refused[0], Err(RhiError::Validation(_))),
+            "round {round}: {:?}",
+            refused[0].as_ref().err()
+        );
+        let mut read = started.pop().unwrap().unwrap();
+        assert_eq!(
+            words(&take(&device, &mut read)),
+            [1, 2, 3, 4],
+            "round {round}"
+        );
+    }
+    no_errors(&device);
+}
+
 // ---------- In-stream reads from command encoders (RHI-26) ----------
 
 #[test]

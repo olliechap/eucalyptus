@@ -3572,7 +3572,9 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
         keys,
         [
             "648d766c81751f9e3731b04cd58083686ccda9b550a85ad66aa3937daa9232ac",
-            "ecf61be94ae7a346eab339de7186f230a1e3854bf5c07ddf50629e3950f9174f",
+            // The scene's key moved when it began keying on its own `anim-processor` input
+            // (APIPE-48); the PNG's and the sound's did not.
+            "c153b8143d45475e3c08fa65fdb67662e75089c7f74978c8681f06c3091f2918",
             // The sound's key moved once with the codec fingerprint's PCM16 scale (APIPE-34).
             // All three moved with TEXTURE_PROCESSOR_VERSION 4 (LGT-33): every source keys on
             // every processor's version, and again with version 5 (APIPE-14, multi-mode BC7)
@@ -3595,6 +3597,29 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
     assert_ne!(
         exact.source_key_hex(&db, &target, "textures/wall_n.png"),
         filtered.source_key_hex(&db, &target, "textures/wall_n.png"),
+    );
+}
+
+/// A bump of the animation processor's version changes the key of a scene, the only source
+/// with clips, and of no texture or sound, so it recooks clips and nothing else (APIPE-48).
+#[cfg(mesh)]
+#[test]
+fn the_anim_version_keys_scenes_only() {
+    let project = Project::new("anim-version-keys");
+    fill(&project);
+    let cooker = project.cooker();
+    dev_cook(&project, &cooker);
+    let db = project.db();
+    let target = CookTarget::editor();
+    let at = |path: &str, version: u32| cooker.source_key_hex_at(&db, &target, path, version);
+    let now = crate::ANIM_PROCESSOR_VERSION;
+    assert_ne!(at("props/tri.gltf", now), at("props/tri.gltf", now + 1));
+    for path in ["textures/wall.png", "sounds/blip.wav"] {
+        assert_eq!(at(path, now), at(path, now + 1), "{path}");
+    }
+    assert_eq!(
+        at("props/tri.gltf", now),
+        cooker.source_key_hex(&db, &target, "props/tri.gltf")
     );
 }
 

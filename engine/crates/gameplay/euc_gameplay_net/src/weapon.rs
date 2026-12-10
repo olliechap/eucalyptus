@@ -30,8 +30,8 @@ use euc_gameplay::{PawnActions, PawnInput};
 use euc_gameplay_weapons::{
     apply_weapon_step_with, look_from_eye, pellet_line_in, reserve_for, run_swing, step_weapon,
     trace_hitscan_drawn_in, ActiveWeapon, Delivery, DrawnBodies, HitscanTrace, HitscanTraces,
-    HitscanView, Launch, RecoilState, ShotImpact, Swing, Weapon, WeaponEvent, WeaponFired,
-    WeaponId, WeaponLibrary, WeaponState, WeaponStep,
+    HitscanView, Launch, RecoilState, Swing, Weapon, WeaponEvent, WeaponFired, WeaponId,
+    WeaponLibrary, WeaponState, WeaponStep,
 };
 use euc_math::{Vec3, WorldPos};
 use euc_netcode::{
@@ -874,15 +874,7 @@ fn step_weapons_with(
             if melee_by.is_some()
                 && let Some(seq) = crate::outcome::open_swing_of(world, e)
             {
-                for i in world.read_events::<ShotImpact>() {
-                    if i.weapon == e
-                        && i.shot_seq == seq
-                        && i.target.is_some()
-                        && let Some(hit) = claim_target(world, i.hit.entity)
-                    {
-                        crate::outcome::swing_hit(world, (e, seq), hit);
-                    }
-                }
+                crate::outcome::swing_hits_from_impacts(world, (e, seq));
                 crate::outcome::send_swing(world, e, cx.tick, true);
             }
             if let (Some(conn), Some(seq), Delivery::Melee { swing_secs, .. }) =

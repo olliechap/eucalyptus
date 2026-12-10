@@ -49,6 +49,8 @@ euc_geometry = { workspace = true }
 # The run-time goldens draw a baked lightmap through the renderer (LGT-21).
 euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
+# LGT-49's size row measures fields and meshes as a package stores them (zstd blocks).
+euc_compress = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"
