@@ -1077,7 +1077,7 @@ Detection changes get a person's review.
 - No baseline, no sample: a first frame, a frame after a gap or a synthesised tick, and a frame
   after a view reset only set the baseline.
 - Settings `anticheat.assist_sample_n` (1 to 64, default 8) and `anticheat.assist_max_per_tick`
-  (1 to 1024, default 16) in `anti-cheat.settings.ron`, without `live: true`: no engine plugin
+  (1 to 1024, default 16) in `anti-cheat.settings.ron`, without `live: true` or `restart: true` (`the_keys_the_server_loop_reads_are_the_live_rows` holds the restart keys to the ones the plugin reads): no engine plugin
   registers the auditor yet, and `AssistAuditConfig` takes the values.
 - Reason codes 10 to 12 are `Input` events, after `input_codes`' own.
 

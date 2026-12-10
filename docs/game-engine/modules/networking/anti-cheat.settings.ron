@@ -50,9 +50,9 @@
             spec: "What runs on the tick",
         ),
         (
-            // ACHT-18: `AimAssistAuditor` takes it in `AssistAuditConfig::sample_n`. Not live:
-            // no engine plugin registers the auditor yet; a game registers it with its own
-            // server targets.
+            // ACHT-18: `AimAssistAuditor` takes it in `AssistAuditConfig::sample_n`. Not live,
+            // and not `restart` until a plugin reads it at build: no engine plugin registers the
+            // auditor yet; a game registers it with its own server targets.
             key: "anticheat.assist_sample_n",
             name: "Aim assist audit sampling",
             help: "Recomputes one in this many aim-assisted frames per player on the server, against the server's own targets. Assist on a mouse frame or past the limit is checked on every frame.",
@@ -62,7 +62,6 @@
             scope: Game,
             cost: [Cpu],
             phase: 4,
-            restart: true,
             spec: "What runs on the tick",
         ),
         (
@@ -76,7 +75,6 @@
             scope: Game,
             cost: [Cpu],
             phase: 4,
-            restart: true,
             spec: "What runs on the tick",
         ),
         (
