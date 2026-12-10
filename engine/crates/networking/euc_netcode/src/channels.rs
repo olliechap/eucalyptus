@@ -125,7 +125,7 @@ mod tests {
     fn schema_values_are_pinned() {
         assert_eq!(INPUT_MESSAGE_SCHEMA_NAME, "euc.netcode.input");
         assert_eq!(INPUT_MESSAGE_SCHEMA_VERSION, 3);
-        assert_eq!(crate::TIMING_REPORT_SCHEMA_VERSION, 2);
+        assert_eq!(crate::TIMING_REPORT_SCHEMA_VERSION, 3);
     }
 
     #[test]
@@ -138,7 +138,7 @@ mod tests {
         assert!(line.contains("input"));
         assert!(line.contains("euc.input="));
         assert!(line.contains("euc.netcode.input=0000000000000003"));
-        assert!(line.contains("euc.netcode.timing=0000000000000002"));
+        assert!(line.contains("euc.netcode.timing=0000000000000003"));
     }
 
     #[test]

@@ -132,6 +132,7 @@ impl Sim {
                 inputs_late: self.late,
                 inputs_dropped: 0,
                 confirms: euc_netcode::HitConfirms::NONE,
+                server_ticks_dropped: 0,
             };
             // Through the codec, as the owner slot carries it.
             let mut bytes = Vec::new();
@@ -494,6 +495,7 @@ fn dilation_never_leaves_the_bound() {
                 inputs_late: rng.next_u32() as u16,
                 inputs_dropped: rng.next_u32() as u16,
                 confirms: euc_netcode::HitConfirms::NONE,
+                server_ticks_dropped: 0,
             };
             let stats = TransportStats {
                 srtt_ms: if rng.chance(0.2) {
@@ -555,6 +557,7 @@ fn old_reports_are_ignored() {
         inputs_late: 0,
         inputs_dropped: 0,
         confirms: euc_netcode::HitConfirms::NONE,
+        server_ticks_dropped: 0,
     };
     assert!(!sync.is_synced());
     assert_eq!(sync.advance(), PredictedStep::Hold, "no report yet");
@@ -594,6 +597,7 @@ fn a_handshake_round_trip_alone_is_not_used() {
         inputs_late: 0,
         inputs_dropped: 0,
         confirms: euc_netcode::HitConfirms::NONE,
+        server_ticks_dropped: 0,
     };
     let connect = |stats: &TransportStats| {
         let mut sync = ClockSync::new(ClockSyncConfig::default()).unwrap();
@@ -658,6 +662,7 @@ fn apply_reports_the_kernels_scale() {
         inputs_late: 0,
         inputs_dropped: 0,
         confirms: euc_netcode::HitConfirms::NONE,
+        server_ticks_dropped: 0,
     };
     sync.on_server_report(&report(100, 1.0), &stats);
     sync.advance();
@@ -668,4 +673,69 @@ fn apply_reports_the_kernels_scale() {
     let took = sync.apply(&mut clock);
     assert_eq!(took, 1.02);
     assert_eq!(sync.time_dilation(), 1.02);
+}
+
+/// NETC-54: a report whose dropped-tick count moved holds the predicted tick for the ticks the
+/// server dropped, at once, however the margins stand; counted apart from resyncs. A count that
+/// wraps is read with `wrapping_sub`, the first report's is only a baseline, and a client whose
+/// lead is already at its target (its own frames stalled too) holds no further than it.
+#[test]
+fn dropped_server_ticks_are_held_out_of_the_lead_at_once() {
+    let stats = TransportStats {
+        srtt_ms: 50.0,
+        rttvar_ms: 5.0,
+        ..TransportStats::default()
+    };
+    let report = |tick, dropped| ServerTimingReport {
+        server_tick: tick,
+        last_input_tick_applied: tick,
+        input_buffer_occupancy_ticks: Some(1.0),
+        input_buffer_target_ticks: 1.0,
+        inputs_late: 0,
+        inputs_dropped: 0,
+        confirms: euc_netcode::HitConfirms::NONE,
+        server_ticks_dropped: dropped,
+    };
+    // Synced and steady at the lead target, with a count that starts near the wrap.
+    let base = u16::MAX - 2;
+    let steady = || {
+        let mut sync = ClockSync::new(ClockSyncConfig::default()).unwrap();
+        sync.on_server_report(&report(100, base), &stats);
+        assert!(matches!(sync.advance(), PredictedStep::Resync { .. }));
+        for tick in 101..160 {
+            sync.on_server_report(&report(tick, base), &stats);
+            assert!(matches!(sync.advance(), PredictedStep::Step { .. }));
+        }
+        assert_eq!(
+            sync.server_ticks_dropped(),
+            0,
+            "the first count is a baseline"
+        );
+        sync
+    };
+    // The server stalls for 14 ticks and runs 8: its tick moves 8 for 14 of the client's.
+    let mut sync = steady();
+    for _ in 0..14 {
+        assert!(matches!(sync.advance(), PredictedStep::Step { .. }));
+    }
+    let before = sync.predicted_tick();
+    sync.on_server_report(&report(167, base.wrapping_add(6)), &stats);
+    assert_eq!(sync.server_ticks_dropped(), 6);
+    let steps: Vec<_> = (0..8).map(|_| sync.advance()).collect();
+    assert_eq!(&steps[..6], &[PredictedStep::Hold; 6], "{steps:?}");
+    assert_eq!(steps[6], PredictedStep::Step { tick: before + 1 });
+    assert_eq!(sync.server_drop_holds(), 6);
+    assert_eq!(sync.holds(), 6);
+    assert_eq!(sync.resyncs(), 0, "not a resync");
+
+    // The same drop when the client's own frames dropped the same ticks: its lead never grew,
+    // so it holds nothing.
+    let mut sync = steady();
+    for _ in 0..8 {
+        assert!(matches!(sync.advance(), PredictedStep::Step { .. }));
+    }
+    sync.on_server_report(&report(167, base.wrapping_add(6)), &stats);
+    assert_eq!(sync.server_ticks_dropped(), 6);
+    assert!(matches!(sync.advance(), PredictedStep::Step { .. }));
+    assert_eq!(sync.server_drop_holds(), 0);
 }
