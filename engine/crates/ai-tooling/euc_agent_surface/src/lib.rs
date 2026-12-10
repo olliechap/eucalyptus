@@ -28,6 +28,8 @@
 #[cfg(feature = "host")]
 mod audit;
 mod contract;
+#[cfg(feature = "host")]
+mod profile;
 mod reflect;
 #[cfg(feature = "host")]
 mod registry;
@@ -50,6 +52,8 @@ pub use audit::{
     SegmentSeal,
 };
 pub use euc_agent_surface_macros::agent_tool;
+#[cfg(feature = "host")]
+pub use profile::ToolProfile;
 pub use reflect::{args_from_json, input_schema, unsupported_fields};
 #[cfg(feature = "host")]
 pub use registry::{CallRouter, NamespaceInfo, Registry, RegistryError};

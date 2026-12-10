@@ -1,0 +1,6 @@
+// Working in a person's open studio: its editor tools, with assets and content to read.
+ToolProfile(
+    id: "editor_assist",
+    summary: "Work in a person's open studio: its editor commands and staged review, with assets, maps, procgen graphs and the task board.",
+    include: ["engine_*", "editor_*", "collab_*", "asset_*", "tilemap_*", "procgen_*", "tasks_*", "resource_*"],
+)
