@@ -34,6 +34,8 @@ euc_platform = { workspace = true }
 euc_reflect = { workspace = true }
 euc_replication = { workspace = true }
 euc_transport = { workspace = true }
+# The aim-assist audit's per-match sample key (ACHT-18).
+getrandom = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

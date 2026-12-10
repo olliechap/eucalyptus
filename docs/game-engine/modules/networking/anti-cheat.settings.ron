@@ -50,6 +50,34 @@
             spec: "What runs on the tick",
         ),
         (
+            // ACHT-18: `AimAssistAuditor` takes it in `AssistAuditConfig::sample_n`. Not live,
+            // and not `restart` until a plugin reads it at build: no engine plugin registers the
+            // auditor yet; a game registers it with its own server targets.
+            key: "anticheat.assist_sample_n",
+            name: "Aim assist audit sampling",
+            help: "Recomputes about one in this many aim-assisted frames per player on the server, against the server's own targets, drawn by a key the server never sends. Assist on a mouse frame or past the limit is checked on every frame.",
+            section: "Validators",
+            kind: Int(min: 1, max: 64),
+            default: 8,
+            scope: Game,
+            cost: [Cpu],
+            phase: 4,
+            spec: "What runs on the tick",
+        ),
+        (
+            // ACHT-18: `AssistAuditConfig::max_per_tick`. Not live, as above.
+            key: "anticheat.assist_max_per_tick",
+            name: "Aim assist audits per tick",
+            help: "The most sampled aim-assisted frames recomputed in one server tick. Sampled frames past it are skipped and counted, so a busy tick sheds these checks before it slows the game. Each costs about 3.4 µs at worst at the median, so 32 is about 0.11 ms a tick, and about 0.25 ms at the 99th percentile.",
+            section: "Validators",
+            kind: Int(min: 1, max: 32),
+            default: 16,
+            scope: Game,
+            cost: [Cpu],
+            phase: 4,
+            spec: "What runs on the tick",
+        ),
+        (
             key: "anticheat.visibility_hysteresis_ms",
             name: "Visibility hold",
             help: "How long a target the client could see or hear stays visible to it after it moves out of sight, so it does not flicker.",

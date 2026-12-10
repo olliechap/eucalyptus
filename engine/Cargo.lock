@@ -990,6 +990,7 @@ dependencies = [
  "euc_replication",
  "euc_transport",
  "euc_verify_harness",
+ "getrandom 0.4.3",
  "ron",
  "serde",
  "thiserror 2.0.21",
