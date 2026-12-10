@@ -165,6 +165,11 @@ pub struct CiReport {
     #[serde(default)]
     pub debug: String,
     pub steps: Vec<CiStepResult>,
+    /// Checks outside the steps that this run went without, each with why, as the last line
+    /// names them: `Vulkan validation layer, not installed (--allow-missing vk-validation)`
+    /// (BUILD-40).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_checks: Vec<String>,
     pub ok: bool,
 }
 
@@ -210,7 +215,8 @@ impl CiReport {
     /// in `ci ok (skipped: cargo deny, not installed)` (BUILD-19), and the pipeline when it is
     /// not the default ([`PRE_MERGE_ID`]), as in `ci ok (pipeline ci.nightly)` or
     /// `ci ok (pipeline ci.nightly; skipped: ...)` (BUILD-27). The default pipeline's line with
-    /// nothing skipped is exactly `ci ok`.
+    /// nothing skipped is exactly `ci ok`. Skipped checks outside the steps
+    /// ([`CiReport::skipped_checks`], BUILD-40) come after the steps.
     pub fn ok_line(&self) -> String {
         let skipped: Vec<String> = self
             .steps
@@ -220,6 +226,7 @@ impl CiReport {
                 Some(why) => format!("{}, {why}", s.name),
                 None => s.name.clone(),
             })
+            .chain(self.skipped_checks.iter().cloned())
             .collect();
         let mut notes = Vec::new();
         if self.pipeline != PRE_MERGE_ID {
@@ -321,6 +328,7 @@ pub fn run_pipeline(
         pipeline: pipeline.id.clone(),
         debug: String::new(),
         steps,
+        skipped_checks: Vec::new(),
         ok,
     }
 }
@@ -495,8 +503,16 @@ mod tests {
             report.ok_line(),
             "ci ok (skipped: cargo deny, not installed; miri, Miri is not installed)"
         );
-        let report = run_pipeline(&pipeline, &mut |_| StepOutcome::passed(1));
+        let mut report = run_pipeline(&pipeline, &mut |_| StepOutcome::passed(1));
         assert_eq!(report.ok_line(), "ci ok");
+        // BUILD-40: a check outside the steps that was let go is named too.
+        report
+            .skipped_checks
+            .push("Vulkan validation layer, not installed (--allow-missing vk-validation)".into());
+        assert_eq!(
+            report.ok_line(),
+            "ci ok (skipped: Vulkan validation layer, not installed (--allow-missing vk-validation))"
+        );
     }
 
     #[test]

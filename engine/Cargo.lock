@@ -1291,6 +1291,7 @@ dependencies = [
  "euc_kernel",
  "euc_math",
  "euc_memory",
+ "euc_platform",
  "euc_reflect",
  "euc_verify_harness",
  "gimli",

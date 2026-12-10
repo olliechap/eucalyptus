@@ -773,6 +773,21 @@ fn ci(args: Vec<String>) {
     let caller_set = std::env::var(gpu::REQUIRE_GPU_VAR).ok();
     let (require_gpu, why) = gpu::require_gpu(caller_set.as_deref(), driver.as_deref());
     println!("ci: {why}");
+    // BUILD-40: where a driver is why GPU tests must run, the Khronos validation layer must be
+    // on for them, unless `--allow-missing vk-validation`, which the last line names.
+    let validation = gpu::validation(
+        caller_set.as_deref(),
+        driver.as_deref(),
+        gpu::validation_layer().as_deref(),
+        allow_missing.iter().any(|t| t == gpu::ALLOW_NO_VALIDATION),
+    );
+    if let Some(line) = validation.line() {
+        println!("ci: {line}");
+    }
+    if validation == gpu::Validation::Refused {
+        eprintln!("ci: the Vulkan validation layer is missing");
+        std::process::exit(1);
+    }
     // BUILD-20: the report says whether this run had debug info, since a debug-off run can pass
     // where a debug-on build fails; the "test with debug info" step covers the crates where
     // that matters.
@@ -911,6 +926,12 @@ fn ci(args: Vec<String>) {
         }
     });
     report.debug = debug;
+    if validation == gpu::Validation::Allowed {
+        report.skipped_checks.push(format!(
+            "Vulkan validation layer, not installed (--allow-missing {})",
+            gpu::ALLOW_NO_VALIDATION
+        ));
+    }
     let path = root.join(euc_build::REPORT_PATH);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
