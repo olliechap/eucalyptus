@@ -457,3 +457,95 @@ fn a_remote_pawn_is_drawn_at_render_time() {
         "drawn behind the newest state while moving: {behind}"
     );
 }
+
+/// Client 0's prediction totals.
+fn prediction_stats(scene: &Scene) -> euc_netcode::PredictionStats {
+    scene.clients[0]
+        .netcode
+        .inspect(|p, _, _| p.stats().clone())
+        .unwrap()
+}
+
+/// NETC-41: the server respawns and then warps a predicted pawn under 1% loss. Its owner takes
+/// each as a teleport (its `NetTeleport` stamp changed): no correction, rollback or snap is
+/// counted for either, the pawn is drawn at the new place with no smoothing offset, and the
+/// next misprediction, a push the server does not mark, is still counted.
+#[test]
+fn server_teleports_are_accepted_not_corrected() {
+    let mut scene = Scene::new(
+        1,
+        Link {
+            latency_ms: 50.0,
+            loss: 0.01,
+        },
+        false,
+    );
+    scene.connect_and_own();
+    scene.frames(120);
+    let pawn = scene.pawns[0];
+    let before = prediction_stats(&scene);
+    let feet = |scene: &Scene| {
+        let w = scene.server_world.lock().unwrap();
+        w.get::<WorldTransform>(pawn).unwrap().position
+    };
+    // A respawn about 20 m away, at the open floor's far corner.
+    {
+        let at = feet(&scene);
+        let mut w = scene.server_world.lock().unwrap();
+        let point = euc_math::WorldPos(euc_math::DVec3::new(-16.0, at.0.y, 20.0));
+        w.insert(
+            pawn,
+            euc_gameplay::RespawnPoint {
+                position: point,
+                yaw: 0.0,
+                checkpoint: None,
+            },
+        )
+        .unwrap();
+        w.insert(pawn, euc_gameplay::RespawnRequest).unwrap();
+    }
+    scene.frames(90);
+    let after_respawn = feet(&scene);
+    // A marked warp 30 m along the floor.
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        let mut p = *w.get::<NetPawn>(pawn).unwrap();
+        p.x += 30.0;
+        w.insert(pawn, p).unwrap();
+        let mut t = *w.get::<WorldTransform>(pawn).unwrap();
+        t.position.0.x += 30.0;
+        w.insert(pawn, t).unwrap();
+        euc_gameplay_net::mark_teleport(&mut w, pawn);
+    }
+    scene.frames(90);
+    let after = prediction_stats(&scene);
+    assert_eq!(after.teleports - before.teleports, 2, "{after:?}");
+    assert_eq!(after.rollbacks, before.rollbacks, "{after:?}");
+    assert_eq!(after.snaps, before.snaps, "{after:?}");
+    assert!(
+        (feet(&scene).0.x - after_respawn.0.x) > 25.0,
+        "the warp moved the pawn: {after_respawn:?} then {:?}",
+        feet(&scene)
+    );
+    // The client's pawn is where the server's is, drawn with no offset left over.
+    {
+        let own = scene.own_pawn(0).unwrap();
+        let w = scene.clients[0].world.lock().unwrap();
+        let t = w.get::<WorldTransform>(own).unwrap();
+        assert!((t.position.0.x - feet(&scene).0.x).abs() < 1.0, "{t:?}");
+        if let Some(o) = w.get::<euc_netcode::NetVisualOffset>(own) {
+            assert!(o.translation.length() < 0.01, "{o:?}");
+        }
+    }
+    // An unmarked push is a misprediction, counted as one.
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        let mut p = *w.get::<NetPawn>(pawn).unwrap();
+        p.x += 0.5;
+        w.insert(pawn, p).unwrap();
+    }
+    scene.frames(60);
+    let last = prediction_stats(&scene);
+    assert!(last.rollbacks > after.rollbacks, "{last:?}");
+    assert_eq!(last.teleports, after.teleports, "{last:?}");
+}

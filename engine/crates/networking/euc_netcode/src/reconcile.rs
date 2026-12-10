@@ -118,6 +118,11 @@ pub struct ReconcileReport {
     pub before_history: u32,
     /// Server states newer than the newest predicted tick (the client fell behind): snapped.
     pub ahead: u32,
+    /// Server states whose [`NetTeleport`](crate::NetTeleport) stamp changed: the server moved
+    /// the entity outside its step (NETC-41). Written and re-simulated (or snapped to, outside
+    /// the history) like a correction, but counted here and not as a correction, a rollback or
+    /// a snap, and drawn as a cut.
+    pub teleports: u32,
     /// Ownership changes whose `at_tick` the predicted timeline had already passed when they
     /// arrived; prediction started or stopped at once.
     pub late_ownership: u32,
@@ -149,6 +154,8 @@ pub struct PredictionStats {
     pub before_history: u64,
     /// Server states the client snapped to: `too_old` plus `ahead` (NETC-28).
     pub snaps: u64,
+    /// See [`ReconcileReport::teleports`] (NETC-41).
+    pub teleports: u64,
     /// See [`ReconcileReport::too_old_skipped`] (NETC-45).
     pub too_old_skipped: u64,
     /// Skip windows opened: the first too-old state skipped after a compare inside the history.
@@ -326,6 +333,9 @@ pub struct PredictionClient {
     /// entity's compares, which close the client's window, cannot keep one entity skipping for
     /// ever (NETC-45 review, C1). Sorted by entity.
     skipping: Vec<(Entity, u64)>,
+    /// Each predicted entity's [`NetTeleport`](crate::NetTeleport) sequence as last reconciled:
+    /// the first one seen is a baseline (NETC-41). Sorted by entity.
+    teleport_seq: Vec<(Entity, u8)>,
     /// Whether the last reconcile snapped, and the newest tick of the last snap warning: one
     /// warning a streak of snapping reconciles, at most one a `tick_hz` predicted ticks.
     snapping: bool,
@@ -407,6 +417,7 @@ impl PredictionClient {
             armed: false,
             skip_window: None,
             skipping: Vec::new(),
+            teleport_seq: Vec::new(),
             snapping: false,
             snap_warned: None,
             seen: BTreeMap::new(),
@@ -1554,6 +1565,8 @@ impl PredictionClient {
         // (entity, its state's tick) that need a correction.
         let mut wrong: Vec<(Entity, u64)> = Vec::new();
         let mut snapped: Vec<Entity> = Vec::new();
+        // Entities whose state carried a new teleport stamp (NETC-41).
+        let mut teleported: Vec<Entity> = Vec::new();
         let mut snap = false;
         // The first state snapped to, and why, for the warning.
         let mut first_snap: Option<(u64, &'static str)> = None;
@@ -1638,12 +1651,20 @@ impl PredictionClient {
                 continue;
             }
             report.compared += 1;
+            // The server moved it outside its step (NETC-41): not a misprediction.
+            let teleport = self.note_teleport(world, e);
+            if teleport {
+                report.teleports += 1;
+                teleported.push(e);
+            }
             let state = |outcome| ServerStateTick { tick: t, outcome };
             let _ = world.insert(e, state(ServerStateOutcome::Matched));
             if t > newest {
                 self.stop_skipping(e);
-                report.ahead += 1;
-                first_snap.get_or_insert((t, "ahead"));
+                if !teleport {
+                    report.ahead += 1;
+                    first_snap.get_or_insert((t, "ahead"));
+                }
                 let _ = world.insert(e, state(ServerStateOutcome::Snapped));
                 self.write_server(world, e);
                 snapped.push(e);
@@ -1654,8 +1675,10 @@ impl PredictionClient {
             // Compared inside the history or snapped below: either way its skip bound ends.
             self.stop_skipping(e);
             let Some(slot) = self.slot(t).filter(|_| t >= oldest && !forced) else {
-                report.too_old += 1;
-                first_snap.get_or_insert((t, "too_old"));
+                if !teleport {
+                    report.too_old += 1;
+                    first_snap.get_or_insert((t, "too_old"));
+                }
                 let _ = world.insert(e, state(ServerStateOutcome::Snapped));
                 self.write_server(world, e);
                 snapped.push(e);
@@ -1663,7 +1686,7 @@ impl PredictionClient {
                 continue;
             };
             in_history = true;
-            if overruled {
+            if overruled || teleport {
                 let _ = world.insert(e, state(ServerStateOutcome::Corrected));
                 wrong.push((e, t));
                 continue;
@@ -1758,11 +1781,20 @@ impl PredictionClient {
                 }
                 self.capture(world, newest);
             } else {
-                self.rollback(world, inputs, from, newest, &wrong, &mut report);
+                // A rollback for teleports alone is not a correction (NETC-41).
+                let counted =
+                    spawn_from.is_some() || wrong.iter().any(|(e, _)| !teleported.contains(e));
+                self.rollback(world, inputs, from, newest, &wrong, counted, &mut report);
             }
         }
         snapped.extend(wrong.iter().map(|(e, _)| *e));
         for e in snapped {
+            if teleported.contains(&e) {
+                // A teleport is drawn as a cut: no smoothing offset carries the old pose over,
+                // and tick interpolation draws the new pose with no blend (NETC-41, ruling O2).
+                cut(world, e);
+                continue;
+            }
             let error = self.visual_error(world, e);
             report.max_position_error_m =
                 report.max_position_error_m.max(error.translation.length());
@@ -1800,8 +1832,11 @@ impl PredictionClient {
             });
             self.carried.iter().map(|(e, _)| e.to_bits()).collect()
         };
-        // An entity that left prediction no longer holds a skip bound.
+        // An entity that left prediction no longer holds a skip bound, or a teleport baseline.
         self.skipping.retain(|&(e, _)| {
+            world.get::<Predicted>(e).is_some() || world.get::<PredictedDespawn>(e).is_some()
+        });
+        self.teleport_seq.retain(|&(e, _)| {
             world.get::<Predicted>(e).is_some() || world.get::<PredictedDespawn>(e).is_some()
         });
         for c in lock(&self.shared).iter_mut() {
@@ -1817,6 +1852,7 @@ impl PredictionClient {
         s.before_history += u64::from(report.before_history);
         s.snaps += u64::from(report.too_old) + u64::from(report.ahead);
         s.too_old_skipped += u64::from(report.too_old_skipped);
+        s.teleports += u64::from(report.teleports);
         s.late_ownership += u64::from(report.late_ownership);
         self.last = report.clone();
         report
@@ -1829,6 +1865,7 @@ impl PredictionClient {
         from: u64,
         newest: u64,
         wrong: &[(Entity, u64)],
+        counted: bool,
         report: &mut ReconcileReport,
     ) {
         Self::rewind_spawns(world, from);
@@ -1850,8 +1887,32 @@ impl PredictionClient {
             self.capture(world, t);
         }
         Self::finish_spawns(world);
-        report.rollbacks += 1;
+        if counted {
+            report.rollbacks += 1;
+        }
         report.ticks_resimulated += (newest - from) as u32;
+    }
+
+    /// Whether `entity`'s [`NetTeleport`](crate::NetTeleport) stamp changed since the last
+    /// reconcile read it, and notes the new one. The first stamp seen is a baseline.
+    fn note_teleport(&mut self, world: &World, entity: Entity) -> bool {
+        let Some(stamp) = world.get::<crate::NetTeleport>(entity) else {
+            return false;
+        };
+        match self
+            .teleport_seq
+            .binary_search_by_key(&entity.to_bits(), |(e, _)| e.to_bits())
+        {
+            Ok(k) => {
+                let changed = self.teleport_seq[k].1 != stamp.seq;
+                self.teleport_seq[k].1 = stamp.seq;
+                changed
+            }
+            Err(k) => {
+                self.teleport_seq.insert(k, (entity, stamp.seq));
+                false
+            }
+        }
     }
 
     /// What the corrections moved `entity`'s drawn pose: each predicted component's error since
@@ -1885,6 +1946,20 @@ impl PredictionClient {
             );
         }
     }
+}
+
+/// Draws `entity` at its new pose at once: its smoothing offset is cleared and its tick
+/// interpolation snaps (a teleport, NETC-41).
+fn cut(world: &mut World, entity: Entity) {
+    if let Some(offset) = world.get_mut::<crate::NetVisualOffset>(entity) {
+        offset.translation = euc_math::Vec3::ZERO;
+        offset.rotation = euc_math::Quat::IDENTITY;
+    }
+    if let Some(drawn) = world.get_mut::<euc_physics::VisualOffset>(entity) {
+        drawn.translation = euc_math::Vec3::ZERO;
+        drawn.rotation = euc_math::Quat::IDENTITY;
+    }
+    euc_physics::PreviousTransform::snap(world, entity);
 }
 
 /// The server's half: the shared systems run each tick on owned pawns, with each owner's input.
