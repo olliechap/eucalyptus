@@ -1931,6 +1931,13 @@ at the limit; a writing worker past the cap is killed and the parent's memory st
   killed at a 0.5 s limit. With the old blocking wait the lingering one never returns.
 - `fbx_worker::a_worker_writing_past_the_cap_is_killed` (Unix): `cat /dev/zero` as the worker,
   cap 1 MiB; the parent stops at the cap, kills it and returns.
+- The stand-in workers are probed until they run, so a moment's `ETXTBSY` under parallel tests
+  does not fail them (#979 review C1).
+
+**Still open.** The deadline kills the worker, not a process the worker started that inherits
+its stdout or stderr: the parent's reader threads would wait on it until it exits. The worker
+starts none today. If it ever runs sandboxed code that could, kill the worker's process group
+(Unix), or detach the readers so the parent returns at the deadline regardless (#979 review C2).
 
 ### APIPE-25 Checked sizes in cooked texture decode
 

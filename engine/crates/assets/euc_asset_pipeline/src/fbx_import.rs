@@ -40,6 +40,11 @@ pub const MAX_FBX_WORKER_OUTPUT: u64 = MAX_SCENE_IMAGE_BYTES + MAX_FBX_BYTES;
 /// for ever. ufbx reads a [`MAX_FBX_BYTES`] file and its images in well under a minute on a
 /// development machine; ten minutes leaves a slow or loaded machine ten times that.
 ///
+/// The deadline kills the worker itself. It does not cover a process the worker started that
+/// inherits its pipes: the parent's threads would wait on such a process until it exits. The
+/// worker starts none; a process-group kill or a detached reader is the fix if it ever runs
+/// sandboxed code that could (APIPE-45, "Still open").
+///
 /// A constant, not a setting, beside [`MAX_FBX_WORKER_OUTPUT`]: it bounds what an untrusted
 /// file can make the cook wait for. Pinned by `importers::the_scene_limits_are_pinned`.
 pub const MAX_FBX_WORKER_SECS: u64 = 600;

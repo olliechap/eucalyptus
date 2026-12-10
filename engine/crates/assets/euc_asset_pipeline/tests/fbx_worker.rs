@@ -387,6 +387,9 @@ fn a_worker_output_over_the_cap_is_refused() {
 }
 
 /// A stand-in worker for APIPE-45: a shell script that behaves badly, in a folder of its own.
+/// It answers `probe` by exiting, and is probed until it runs: another test spawning a child
+/// at the same moment can hold the script's write descriptor between its fork and exec, and the
+/// kernel then refuses to run it (`ETXTBSY`) for a moment (#979 review C1).
 #[cfg(unix)]
 fn bad_worker(name: &str, script: &str) -> (FbxWorker, std::path::PathBuf) {
     use std::os::unix::fs::PermissionsExt;
@@ -394,8 +397,25 @@ fn bad_worker(name: &str, script: &str) -> (FbxWorker, std::path::PathBuf) {
         .join(format!("fbx_bad_worker_{name}_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("worker.sh");
-    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\nif [ \"$1\" = probe ]; then exit 0; fi\n{script}\n"),
+    )
+    .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut tries = 0;
+    loop {
+        match std::process::Command::new(&path).arg("probe").status() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 200 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            status => {
+                assert!(status.unwrap().success(), "the stand-in worker runs");
+                break;
+            }
+        }
+    }
     (FbxWorker::with_program(&path), dir)
 }
 
