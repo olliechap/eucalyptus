@@ -259,18 +259,22 @@ impl Child {
         self.0.pid()
     }
 
-    /// Runs one call in the child. `Err` when the child is gone or had to be stopped; the child
-    /// is then dead and reaped.
+    /// Runs one call in the child, in a replay context when `replay` (MCP-40). `Err` when the
+    /// child is gone or had to be stopped; the child is then dead and reaped.
     pub(crate) fn call(
         &mut self,
         tool: &str,
         args: &Value,
+        replay: bool,
         deadline: Instant,
         memory_mb: u64,
     ) -> Result<Result<ToolOutput, ToolError>, String> {
-        self.0
-            .call(tool, args, deadline, memory_mb)
-            .map(|line| decode_result(&line))
+        let line = if replay {
+            self.0.call_replayed(tool, args, deadline, memory_mb)
+        } else {
+            self.0.call(tool, args, deadline, memory_mb)
+        };
+        line.map(|line| decode_result(&line))
     }
 
     pub(crate) fn kill(&mut self) {
@@ -539,8 +543,9 @@ impl ProcessSessions {
             open["id"] = id.clone().into();
             open["mode"] = "in_process".into();
         }
+        // Opening has no wall budget to lift, so it is never sent as a replayed call.
         let opened = child
-            .call(tool, &open, deadline, memory_mb)
+            .call(tool, &open, false, deadline, memory_mb)
             .map_err(|why| ToolError::failed(format!("the process session did not open: {why}")))?;
         let mut output = match opened {
             Ok(output) => output,
@@ -584,13 +589,23 @@ impl ProcessSessions {
     }
 
     /// Runs a call on process session `id`.
-    fn forward(&mut self, id: &str, tool: &str, args: &Value) -> Result<ToolOutput, ToolError> {
+    /// A call made in a replay context runs in one in the child too (MCP-40).
+    fn forward(
+        &mut self,
+        id: &str,
+        tool: &str,
+        args: &Value,
+        ctx: &CallContext,
+    ) -> Result<ToolOutput, ToolError> {
         let live = self
             .live
             .get_mut(id)
             .expect("the router checked the session");
         let memory_mb = live.key.1;
-        match live.child.call(tool, args, live.deadline, memory_mb) {
+        match live
+            .child
+            .call(tool, args, ctx.is_replay(), live.deadline, memory_mb)
+        {
             Ok(result) => {
                 if matches!(tool, "session_close" | "netsim_close") && result.is_ok() {
                     let live = self.live.remove(id).expect("open");
@@ -689,7 +704,7 @@ impl CallRouter for SessionRouter {
         tool: &str,
         args: &Value,
         permission: Permission,
-        _ctx: &CallContext,
+        ctx: &CallContext,
     ) -> Option<Result<ToolOutput, ToolError>> {
         self.pending = None;
         if let Some(processes) = self.processes.as_mut() {
@@ -731,7 +746,7 @@ impl CallRouter for SessionRouter {
             }
             if let Some(id) = args["session"].as_str() {
                 if processes.live.contains_key(id) {
-                    return Some(processes.forward(id, tool, args));
+                    return Some(processes.forward(id, tool, args, ctx));
                 }
                 if let Some(why) = processes.ended.get(id) {
                     return Some(Err(ToolError::not_found(
@@ -794,6 +809,29 @@ pub fn replay_grants(log: &Value) -> euc_agent_surface::Grants {
         grants.push(Permission::NetSimulate);
     }
     euc_agent_surface::Grants::only(grants)
+}
+
+/// The open arguments `eucalyptus-mcp replay` opens `log`'s session with, `plugin` being its
+/// `--plugin` library (MCP-40). A plain session opens as a process session that loads `plugin`,
+/// or with no arguments in this process. A networked session opens with its own logged
+/// arguments (`clients`, `seed`, `link`, ...), which it needs to reach the logged hashes, and
+/// with `plugin` runs in a child, as the server that logged it ran it by default; its scene is
+/// the engine's network test scene, which loads no game plugin (`netsim_open` takes none).
+pub fn replay_open(log: &Value, plugin: Option<&Path>) -> Value {
+    if log["open_tool"] == "netsim_open" {
+        let mut open = match &log["open"] {
+            Value::Object(logged) => Value::Object(logged.clone()),
+            _ => json!({}),
+        };
+        if plugin.is_some() {
+            open["mode"] = json!("process");
+        }
+        return open;
+    }
+    match plugin {
+        Some(plugin) => json!({ "mode": "process", "plugin": plugin }),
+        None => json!({}),
+    }
 }
 
 /// Runs a session's call log (`session_call_log`'s result) on a fresh session of `registry`,
@@ -873,7 +911,8 @@ pub fn serve_session_child(
     sessions.set_plugin(plugin);
     sessions.set_workers(workers);
     let mut registry = crate::headless_registry(root, sessions).map_err(|err| err.to_string())?;
-    let ctx = CallContext::new("eucalyptus-session");
+    let live = CallContext::new("eucalyptus-session");
+    let replay = CallContext::replay(crate::net_session::REPLAY_CLIENT);
     let mut stdout = std::io::stdout();
     let mut first = true;
     let mut lines = std::io::stdin().lock().lines();
@@ -890,7 +929,7 @@ pub fn serve_session_child(
             return crate::net_udp::serve(&call, memory_mb);
         }
         let tool = call["tool"].as_str().unwrap_or_default();
-        let result = registry.call(tool, &call["args"], &ctx);
+        let result = registry.call(tool, &call["args"], call_context(&call, &live, &replay));
         writeln!(stdout, "{}", encode_result(&result)).map_err(|err| err.to_string())?;
         stdout.flush().map_err(|err| err.to_string())?;
         if let Some(limit) = memory_mb
@@ -901,6 +940,24 @@ pub fn serve_session_child(
         }
     }
     Ok(())
+}
+
+/// The context a child runs `call` in (MCP-40): a replay context when its line says the host
+/// replays it ([`REPLAY_FIELD`] is `true`), which only [`Child::call`] with `replay` writes and
+/// only for a call the host itself makes in a replay context; a live one otherwise. A tool's
+/// arguments are under `args`, so no client's input can set the field.
+///
+/// [`REPLAY_FIELD`]: euc_verify_scenes::process::REPLAY_FIELD
+fn call_context<'a>(
+    call: &Value,
+    live: &'a CallContext,
+    replay: &'a CallContext,
+) -> &'a CallContext {
+    if call[euc_verify_scenes::process::REPLAY_FIELD] == true {
+        replay
+    } else {
+        live
+    }
 }
 
 pub(crate) fn encode_result(result: &Result<ToolOutput, ToolError>) -> String {
@@ -964,4 +1021,51 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .step_by(2)
         .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// MCP-40: only the line's own `replay` field makes a replay context. A tool's arguments
+    /// cannot, nor any value but `true`.
+    #[test]
+    fn only_a_replay_line_runs_in_a_replay_context() {
+        let live = CallContext::new("eucalyptus-session");
+        let replay = CallContext::replay(crate::net_session::REPLAY_CLIENT);
+        let context = |line: Value| call_context(&line, &live, &replay).is_replay();
+        assert!(context(
+            json!({ "tool": "session_step", "args": {}, "replay": true })
+        ));
+        assert!(!context(json!({ "tool": "session_step", "args": {} })));
+        assert!(!context(
+            json!({ "tool": "session_step", "args": { "replay": true } })
+        ));
+        assert!(!context(
+            json!({ "tool": "session_step", "args": {}, "replay": "true" })
+        ));
+        assert!(!context(
+            json!({ "tool": "session_step", "args": {}, "replay": 1 })
+        ));
+    }
+
+    /// MCP-40: a networked log replays with its own open arguments, in a child under `--plugin`;
+    /// a plain one as before.
+    #[test]
+    fn a_replay_opens_with_the_logged_arguments() {
+        let net = json!({
+            "open_tool": "netsim_open",
+            "open": { "clients": 2, "seed": 3, "link": { "latency_ms": 30 } },
+        });
+        assert_eq!(replay_open(&net, None), net["open"]);
+        let mut in_child = net["open"].clone();
+        in_child["mode"] = json!("process");
+        assert_eq!(replay_open(&net, Some(Path::new("game.so"))), in_child);
+        let plain = json!({ "calls": [] });
+        assert_eq!(replay_open(&plain, None), json!({}));
+        assert_eq!(
+            replay_open(&plain, Some(Path::new("game.so"))),
+            json!({ "mode": "process", "plugin": "game.so" })
+        );
+    }
 }

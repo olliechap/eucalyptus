@@ -115,8 +115,8 @@ pub use net_session::{
 };
 pub use net_udp::EXIT_WALL;
 pub use process::{
-    replay_calls, replay_grants, resident_mb, serve_session_child, ChildBudget, ProcessConfig,
-    EXIT_MEMORY, MAX_CHILDREN, MAX_POOL_KEYS, MAX_UDP_SESSIONS,
+    replay_calls, replay_grants, replay_open, resident_mb, serve_session_child, ChildBudget,
+    ProcessConfig, EXIT_MEMORY, MAX_CHILDREN, MAX_POOL_KEYS, MAX_UDP_SESSIONS,
 };
 pub use resources::{project_resources, ResourceSettings, ResourceSurface};
 pub use schema_catalogue::SchemaSurface;
@@ -198,6 +198,16 @@ pub fn process_registry_at(
     )
 }
 
+/// `mcp.netsim_call_budget_s` from `config/engine-mcp.ron` under `root`, clamped to its declared
+/// 0 to 600 s; `None` when the project does not set it, which leaves
+/// [`NET_CALL_BUDGET_S`] (MCP-40).
+fn net_call_budget_s(root: &Path) -> Option<f64> {
+    let text = std::fs::read_to_string(root.join(studio::LinkSettings::CONFIG_PATH)).ok()?;
+    let values = euc_reflect::settings::Values::from_ron(&text).ok()?;
+    let seconds = values.get("mcp.netsim_call_budget_s")?.as_f64()?;
+    seconds.is_finite().then(|| seconds.clamp(0.0, 600.0))
+}
+
 /// Gives `registry` a store of its own under `root` for results too large to return inline,
 /// and the `resource_*` tools over it.
 fn with_resources(registry: Registry, root: &Path) -> Result<Registry, RegistryError> {
@@ -272,6 +282,11 @@ fn with_surfaces_at(
             euc_settings::engine_catalogue::engine_catalogue()
         };
         sessions.set_catalogue(catalogue);
+    }
+    // Sessions in this process and in a child (which reads the same root) share the project's
+    // budget for a live networked stepping call (MCP-40).
+    if let Some(budget_s) = net_call_budget_s(root) {
+        sessions.set_net_call_budget_s(budget_s);
     }
     let mut registry = registry.with_router(process::SessionRouter::new(
         sessions.clone(),
