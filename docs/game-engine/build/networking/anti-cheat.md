@@ -1021,7 +1021,7 @@ Still open: mass static destruction denies lag compensation to lagging clients f
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | INPUT-17, ACHT-04 | todo |
+| P4m | S | INPUT-17, ACHT-04 | review |
 
 **Goal.** Filed by the #937 review (`reviews/p4-pr937-review.md`, F1). Since INPUT-17 a client
 computes aim assist and sends it as the frame's `AimAssistDelta`, but nothing on a server calls
@@ -1048,6 +1048,64 @@ signal; the sampled check fits the server tick's budget.
 
 **Done when.** The tests above, `cargo test -p euc_anticheat`, and `cargo run -p xtask -- ci`.
 Detection changes get a person's review.
+
+**Built (review).**
+- **`AimAssistAuditor`** (`src/assist.rs`), a `ServerValidator` a game registers with its
+  `ServerAimTargets`, the server's own targets for a connection's player over its rewound state.
+  It reads netcode's `ServerInputs` each tick, and takes the mode's assist tuning and `max_tier`
+  from the server (`AimAssistSettings`) and the move and look axes the game names.
+- **Every frame**, with no targets needed: assist on a mouse frame is `MOUSE_ASSIST` and an axis
+  past `AIM_ASSIST_MAX_RAD` is `ASSIST_OUT_OF_BOUNDS`, each `Review`. No honest client produces
+  either.
+- **A sample** of the frames that carry assist: one in `sample_n` per connection, by counter,
+  and at most `max_per_tick` a tick, with the rest shed and counted (`AssistAuditStats`). The
+  tick's `AssistInput` is rebuilt from the frames themselves:
+  - the view the previous real frame ended at, and the look from it;
+  - `moving` from `assist_moving` over the game's axes;
+  - the source from `LookSource::of_frame`;
+  - the tick's length.
+  `audit_check` recomputes it. A delta past one codec step from every recomputation, or naming
+  another target, is `ASSIST_DIFFERS`: `Info`, and `Review` at `differs_strikes` (3) in the
+  strike window. It is never `Restrict`.
+- **What the server cannot see, accepted in any honest form:**
+  - the player's own tier, any up to the mode's `max_tier`, or `Off`;
+  - the gyro toggle, for a gyro frame;
+  - the held target, none or the one the frame names.
+  A frame agrees when any of these recomputes it. So a client may hold any target its assist
+  could hold, at any tier the mode allows. It cannot add more than that tier adds, add any on a
+  mouse frame, or pass the bound.
+- No baseline, no sample: a first frame, a frame after a gap or a synthesised tick, and a frame
+  after a view reset only set the baseline.
+- Settings `anticheat.assist_sample_n` (1 to 64, default 8) and `anticheat.assist_max_per_tick`
+  (1 to 1024, default 16) in `anti-cheat.settings.ron`, without `live: true`: no engine plugin
+  registers the auditor yet, and `AssistAuditConfig` takes the values.
+- Reason codes 10 to 12 are `Input` events, after `input_codes`' own.
+
+**Tests** (`tests/assist.rs`):
+- `an_honest_pad_clients_sampled_frames_agree`: a client's own `AimAssistRunner` at Standard,
+  Low and High under a High mode, and on gyro look, with its frames quantised as the server
+  decodes them. No event, and every recomputed frame agrees.
+- `an_honest_client_holding_its_target_agrees`: a view sweeping from one target to another
+  while the client holds the first within the switch margin agrees. It fails if only "no held
+  target" is tried.
+- `assist_on_a_mouse_frame_is_reported`, `a_delta_past_the_bound_is_reported`,
+  `a_delta_that_differs_from_the_recompute_is_reported`: Info then Review, never Restrict.
+- `assist_above_the_modes_tier_differs`: a client at High under a Low mode.
+- `a_target_the_server_does_not_have_differs`.
+- `the_sample_keeps_to_its_cap`: 32 connections, one in 2, 4 a tick, with every assisted frame
+  accounted as checked, sampled out, shed or without a baseline.
+- Mutation: with the tier search cut to the mode's `max_tier`, the honest Standard client
+  differs.
+- `bench_assist_audit_16` (ignored, release): the worst case, with 16 pad players assisted every
+  frame and every frame sampled at the cap of 16. Median 0.0077 ms and p99 0.023 ms, 5% of the
+  0.15 ms every validator shares at 16 players. 105,584 honest frames, all agreeing.
+
+**Still open.**
+- Registering the auditor from `AntiCheatServerPlugin`, with the game's targets, and making its
+  two settings live.
+- A game's `ServerAimTargets` over its rewound state; the game supplies it.
+- A recomputation's cost on a cheater's frames, which try every candidate, is bounded by the cap,
+  not measured.
 
 ### ACHT-19 The flood cap against honest clients
 
