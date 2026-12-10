@@ -3673,7 +3673,7 @@ builds over 600 ticks`. `xtask`'s `traces_of_different_lengths_fail` and
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | REPL-42 | todo |
+| P4m | XS | REPL-42 | review |
 
 **Goal.** Filed by `reviews/done-sweep/batch54-ruling.md` B2 (Q3). `rpc_burst_measurement`
 runs 256 seeds and asserts that nothing is refused at `SERVER_BURST_SECONDS`, but the tail
@@ -3699,3 +3699,27 @@ rpc_burst_measurement` passes and prints the rates; `cargo test -p euc_replicati
 
 **Spec.** [replication.md](../../modules/networking/replication.md) (Burst headroom against
 loss stalls); `reviews/p4m-repl42-burst-ruling.md`.
+
+**Built (review).** Test code only; the limiter and `SERVER_BURST_SECONDS` do not change.
+- `rpc_burst_measurement` (ignored, run by hand in release) runs 4,096 seeds a case, about
+  2.5 minutes on 10 threads here. Each case prints the bucket its runs needed, its refused runs
+  with their seeds, the refusal rate and its one-sided 95% upper bound (Clopper-Pearson,
+  `rate_upper_95`), and its sessions that did not connect. It asserts each bound is under 0.5%.
+- A session that does not connect is counted per case and printed as its own line, not a panic:
+  `Session::try_connect_all` (`tests/common`) answers whether every client connected, and
+  `connect_all` asserts it as before. `arrivals_at_the_limit` returns `None` for such a session.
+- The ci guard (64 seeds, `SERVER_BURST_SECONDS` − 0.5) is unchanged: it still fails on any
+  refusal, any run over its limit, and now on a session that does not connect (before, a panic).
+
+**Measured** (release, 4,096 seeds a case, 40,958 runs, `ci-logs/p4m/r46-measure.log`):
+- `terrible` 4/s: 1 of 4,096 refused (seed 1412, needing 3.017 s). The rate is 0.024%, with a
+  95% bound of 0.116%.
+- Every other case: 0 refused, with a 95% bound of 0.073%.
+- The 20% link: seed 1002 did not connect (both rates), so 4,095 runs each.
+- The worst bucket needed: 1.050 s (`good_wifi`), 1.633 s (`cross_continent`), 1.717 s
+  (`mobile_hotspot`), 3.017 s (`terrible`) and 2.950 s (the 20% link).
+
+**Tests.** `the_rate_bound_is_clopper_pearson`: `1 − 0.05^(1/n)` at k = 0 for 64, 256 and
+4,096, 0.1158% for 1 in 4,096, and 1 at k = n. The guard
+`an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links` passes as before.
+

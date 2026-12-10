@@ -905,14 +905,16 @@ fn bucket_needed(arrivals: &[u64], per_second: u64, hz: u64) -> f64 {
 
 /// A client sending `R` whenever its limiter allows, for `ticks`, over `link`: the server tick
 /// each one reached the server on, passed or refused as `RateLimited`, and how many were refused
-/// (REPL-42).
+/// (REPL-42). `None` when the session did not connect (REPL-46).
 fn arrivals_at_the_limit<R: euc_replication::Rpc + Clone>(
     link: euc_transport::NetConditioner,
     ticks: usize,
     make: impl Fn() -> R,
-) -> (Vec<u64>, u64) {
+) -> Option<(Vec<u64>, u64)> {
     let mut s = Session::with_builder(1, |_| Some(link.clone()), &rpc_builder());
-    s.connect_all();
+    if !s.try_connect_all() {
+        return None;
+    }
     s.run(30);
     let mut arrivals = Vec::new();
     for k in 0..ticks + 600 {
@@ -927,7 +929,58 @@ fn arrivals_at_the_limit<R: euc_replication::Rpc + Clone>(
             while s.clients[0].core.send_rpc(make()).is_ok() {}
         }
     }
-    (arrivals, s.server.core.rpc_stats().rate_limited)
+    Some((arrivals, s.server.core.rpc_stats().rate_limited))
+}
+
+/// The one-sided 95% upper bound on a rate seen `k` times in `n` runs (Clopper-Pearson): the
+/// largest `p` at which `k` or fewer in `n` still has a 5% chance (REPL-46). For `k` = 0 it is
+/// `1 - 0.05^(1/n)`, about `3/n`.
+fn rate_upper_95(k: u64, n: u64) -> f64 {
+    if n == 0 {
+        return 1.0;
+    }
+    if k >= n {
+        return 1.0;
+    }
+    // P(X <= k) for X ~ Binomial(n, p), summed in log space.
+    let cdf = |p: f64| {
+        let (lp, lq) = (p.ln(), (1.0 - p).ln());
+        let mut log_choose = 0.0f64;
+        let mut total = 0.0f64;
+        for i in 0..=k {
+            if i > 0 {
+                log_choose += ((n - i + 1) as f64).ln() - (i as f64).ln();
+            }
+            total += (log_choose + i as f64 * lp + (n - i) as f64 * lq).exp();
+        }
+        total
+    };
+    let (mut lo, mut hi) = (k as f64 / n as f64, 1.0f64);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if cdf(mid) > 0.05 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hi
+}
+
+/// What one link and rate did over its seeds (REPL-46).
+struct BurstCase {
+    /// The bucket each run needed: worst, median and p90.
+    line: String,
+    /// Runs that needed more than the limit or were refused, and sessions that did not connect.
+    over: Vec<String>,
+    /// The worst bucket a run needed.
+    worst: f64,
+    /// Runs that connected and ran.
+    runs: u64,
+    /// The seeds of the runs that had anything refused.
+    refused: Vec<u64>,
+    /// The seeds whose session did not connect.
+    unconnected: Vec<u64>,
 }
 
 /// REPL-42's measurement: an honest client at its full rate (4 and 60 a second) over each named
@@ -935,9 +988,10 @@ fn arrivals_at_the_limit<R: euc_replication::Rpc + Clone>(
 /// seed. A loss holds the reliable stream back and what queued behind it lands at once; the
 /// server's bucket must hold it. Each line gives the smallest bucket that would have refused
 /// nothing (seconds of the rate) and the longest gap between arrivals.
-/// Per link and rate: the printed line, the runs that need more than `limit` seconds or were
-/// refused, and the worst need, over `seeds`.
-fn burst_measurement(seeds: u64, limit: f64) -> (Vec<String>, Vec<String>, f64) {
+/// Per link and rate over `seeds`: the bucket a run needed, the runs that need more than `limit`
+/// seconds or were refused, and the seeds of refused runs and of sessions that did not connect
+/// (REPL-46), each counted rather than a panic.
+fn burst_measurement(seeds: u64, limit: f64) -> Vec<BurstCase> {
     let bad = |seed| {
         euc_transport::NetConditioner::symmetric(
             euc_transport::LinkModel {
@@ -955,7 +1009,14 @@ fn burst_measurement(seeds: u64, limit: f64) -> (Vec<String>, Vec<String>, f64) 
         link
     };
     let measure = |name: &str, rate: u64| {
-        let mut over = Vec::new();
+        let mut case = BurstCase {
+            line: String::new(),
+            over: Vec::new(),
+            worst: 0.0,
+            runs: 0,
+            refused: Vec::new(),
+            unconnected: Vec::new(),
+        };
         let mut all = Vec::new();
         let mut worst = (0.0f64, 0u64, 0u64);
         for seed in 1..=seeds {
@@ -964,15 +1025,25 @@ fn burst_measurement(seeds: u64, limit: f64) -> (Vec<String>, Vec<String>, f64) 
             } else {
                 named(name, seed)
             };
-            let (arrivals, refused) = if rate == 4 {
+            let run = if rate == 4 {
                 arrivals_at_the_limit(link, 2400, || Reload { slot: 1 })
             } else {
                 arrivals_at_the_limit(link, 2400, || Chat { seq: 1 })
             };
+            let Some((arrivals, refused)) = run else {
+                case.unconnected.push(seed);
+                case.over
+                    .push(format!("{name} {rate}/s seed {seed}: did not connect"));
+                continue;
+            };
+            case.runs += 1;
             let need = bucket_needed(&arrivals, rate, 60);
             let gap = arrivals.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+            if refused > 0 {
+                case.refused.push(seed);
+            }
             if need > limit || refused > 0 {
-                over.push(format!(
+                case.over.push(format!(
                     "{name} {rate}/s seed {seed}: needs {need:.3} s, {refused} refused"
                 ));
             }
@@ -982,16 +1053,18 @@ fn burst_measurement(seeds: u64, limit: f64) -> (Vec<String>, Vec<String>, f64) 
             }
         }
         all.sort_by(f64::total_cmp);
-        let line = format!(
+        let at = |q: usize| all.get(all.len() * q / 10).copied().unwrap_or(f64::NAN);
+        case.line = format!(
             "{name} {rate}/s: bucket needed (s of the rate) worst {:.3} (seed {}, longest gap {} \
              ticks), median {:.3}, p90 {:.3}",
             worst.0,
             worst.1,
             worst.2,
-            all[all.len() / 2],
-            all[all.len() * 9 / 10]
+            at(5),
+            at(9)
         );
-        (line, over, worst.0)
+        case.worst = worst.0;
+        case
     };
     let measure = &measure;
     let cases = [
@@ -1004,19 +1077,29 @@ fn burst_measurement(seeds: u64, limit: f64) -> (Vec<String>, Vec<String>, f64) 
     .into_iter()
     .flat_map(|name| [(name, 4u64), (name, 60)]);
     // A thread a case: every run is seeded and alone in its session.
-    let results: Vec<(String, Vec<String>, f64)> = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         let handles: Vec<_> = cases
             .map(|(name, rate)| scope.spawn(move || measure(name, rate)))
             .collect();
         handles.into_iter().map(|h| h.join().unwrap()).collect()
-    });
-    let (mut lines, mut over, mut worst) = (Vec::new(), Vec::new(), 0.0f64);
-    for (line, failed, need) in results {
-        lines.push(line);
-        over.extend(failed);
-        worst = worst.max(need);
+    })
+}
+
+#[test]
+fn the_rate_bound_is_clopper_pearson() {
+    // k = 0: 1 - 0.05^(1/n).
+    for n in [64u64, 256, 4096] {
+        let want = 1.0 - 0.05f64.powf(1.0 / n as f64);
+        assert!((rate_upper_95(0, n) - want).abs() < 1e-9, "n {n}");
     }
-    (lines, over, worst)
+    // One in 4,096: the exact bound is 0.1158%.
+    assert!(
+        (rate_upper_95(1, 4096) - 0.001158).abs() < 2e-6,
+        "{}",
+        rate_upper_95(1, 4096)
+    );
+    assert_eq!(rate_upper_95(5, 5), 1.0);
+    assert!(rate_upper_95(2, 4096) > rate_upper_95(1, 4096));
 }
 
 /// REPL-42 ruling, conditions 4 and 5 (`reviews/p4m-repl42-burst-ruling.md`): on the fixed 64
@@ -1026,25 +1109,58 @@ fn burst_measurement(seeds: u64, limit: f64) -> (Vec<String>, Vec<String>, f64) 
 #[test]
 fn an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links() {
     let limit = f64::from(euc_replication::SERVER_BURST_SECONDS) - 0.5;
-    let (lines, over, worst) = burst_measurement(64, limit);
-    for line in &lines {
-        println!("{line}");
+    let cases = burst_measurement(64, limit);
+    let mut worst = 0.0f64;
+    let mut over = Vec::new();
+    for case in &cases {
+        println!("{}", case.line);
+        over.extend(case.over.iter().cloned());
+        worst = worst.max(case.worst);
     }
     assert!(over.is_empty(), "{over:#?}");
     assert!(worst <= limit, "worst need {worst:.3} s");
 }
 
-/// The measurement with four times the seeds, for when the transport or the conditioner
-/// changes: `cargo test -p euc_replication --release --test rpc -- --ignored --nocapture
-/// rpc_burst_measurement`. Reports; asserts only that nothing was refused.
+/// The refusal rate's measurement (REPL-46, from the REPL-42 burst ruling's Q3), for when the
+/// transport or the conditioner changes: `cargo test -p euc_replication --release --test rpc --
+/// --ignored --nocapture rpc_burst_measurement`, about two minutes. 4,096 seeds a case; each
+/// case prints the bucket its runs needed, its refused runs, its sessions that did not connect
+/// (counted, not a panic), and the one-sided 95% upper bound on its refusal rate, which must be
+/// under 0.5% (the ruling accepted a rate below about 0.47%).
 #[test]
-#[ignore = "a measurement harness (REPL-42): run by hand"]
+#[ignore = "a measurement harness (REPL-42, REPL-46): run by hand"]
 fn rpc_burst_measurement() {
+    const SEEDS: u64 = 4096;
+    const MAX_RATE: f64 = 0.005;
     let burst = f64::from(euc_replication::SERVER_BURST_SECONDS);
-    let (lines, over, worst) = burst_measurement(256, burst);
-    for line in &lines {
-        println!("{line}");
+    let cases = burst_measurement(SEEDS, burst);
+    let mut worst = 0.0f64;
+    let mut failed = Vec::new();
+    for case in &cases {
+        println!("{}", case.line);
+        let refused = case.refused.len() as u64;
+        let bound = rate_upper_95(refused, case.runs);
+        let name = case.line.split(':').next().unwrap_or("");
+        println!(
+            "{name}: {refused} of {} runs refused (seeds {:?}), rate {:.4}%, 95% upper bound \
+             {:.4}%",
+            case.runs,
+            case.refused,
+            100.0 * refused as f64 / case.runs.max(1) as f64,
+            100.0 * bound
+        );
+        if !case.unconnected.is_empty() {
+            println!(
+                "{name}: {} sessions did not connect (seeds {:?})",
+                case.unconnected.len(),
+                case.unconnected
+            );
+        }
+        if bound >= MAX_RATE {
+            failed.push(format!("{name}: 95% bound {:.4}%", 100.0 * bound));
+        }
+        worst = worst.max(case.worst);
     }
     println!("worst bucket needed: {worst:.3} s of the rate");
-    assert!(over.is_empty(), "{over:#?}");
+    assert!(failed.is_empty(), "{failed:#?}");
 }

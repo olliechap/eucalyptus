@@ -256,7 +256,7 @@ plan the Decision Maker ruled on in `reviews/repl05-plan-review.md`:
   `mobile_hotspot`, 2.07 s on `terrible` (longest gap between arrivals 124 ticks, about 2 s) and
   2.22 s on the 20% link (131 ticks), with p90s of 1.73 s and 1.82 s on the last two. At 2 s,
   `terrible` and the 20% link refused an honest client on 5 of 256 runs. `SERVER_BURST_SECONDS`
-  is 3: it holds every stall measured on 64 seeds with 0.78 s to spare and on 256 with 0.45 s (2.55 s, the 20% link at 4/s); on 4,096 seeds one honest run of 40,958 was refused (`terrible` at 4/s, needing 3.02 s), within the rate security accepted (batch54-ruling Q3), and a stall longer than about 2 s
+  is 3: it holds every stall measured on 64 seeds with 0.78 s to spare and on 256 with 0.45 s (2.55 s, the 20% link at 4/s); on 4,096 seeds a case (`rpc_burst_measurement`, REPL-46; 40,958 runs, one session on the 20% link, seed 1002, did not connect and is counted apart) one honest run was refused (`terrible` at 4/s, seed 1412, needing 3.02 s), a rate of 0.024% with a one-sided 95% upper bound of 0.116%, every other case 0 refused with a bound of 0.073%, all under the 0.5% the harness asserts and the about 0.47% security accepted (batch54-ruling Q3). The worst needs on 4,096 seeds: 1.63 s on `cross_continent`, 1.72 s on `mobile_hotspot`, 3.02 s on `terrible` and 2.95 s on the 20% link. A stall longer than about 2 s
   can still refuse part of what it held. The cost is flood resistance: a client that ignores its
   limit, or idles and then floods, gets two extra seconds' worth through at once, not one; after
   that it is held to its rate as before. No refill rule tells a delayed honest burst from a
