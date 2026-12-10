@@ -4159,3 +4159,96 @@ fn an_undrained_inbox_drops_its_oldest() {
     assert_eq!((inbox.len(), inbox.dropped()), (HIT_CONFIRM_INBOX_CAP, 3));
     assert_eq!(inbox.drain().next().map(|c| c.shot), Some(3));
 }
+
+/// PHYS-47: in a Deterministic app, netcode refuses physics installed with
+/// `PhysicsPlugin::install(world)`, which runs it on the process's shared Normal pool, and names
+/// `install_in`; physics installed with `install_in` runs on the app's pool and passes. Both the
+/// server's and the client's plugin check it.
+#[test]
+fn netcode_refuses_physics_on_a_pool_outside_the_apps_job_mode() {
+    use euc_kernel::JobMode;
+    let deterministic = JobMode::Deterministic {
+        single_thread: false,
+    };
+    let app_in = || {
+        App::new(AppDesc {
+            mode: AppMode::Test,
+            tick_rate: HZ,
+            job_mode: deterministic,
+            workers: Some(2),
+            ..AppDesc::default()
+        })
+        .unwrap()
+    };
+    // One networked app: its transport and replication, with physics installed by `with_app`.
+    let networked = |server: bool, with_app: bool| -> Result<(), String> {
+        let mut app = app_in();
+        let net = LoopbackNet::new();
+        let (desc, port) = if server {
+            let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+            desc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
+            (desc, SERVER_PORT)
+        } else {
+            (EndpointDesc::client(PROTOCOL, layout()), 41_000)
+        };
+        let endpoint = Arc::new(Mutex::new(
+            Endpoint::loopback(desc, &net, addr(port)).unwrap(),
+        ));
+        let events = Arc::new(Mutex::new(TransportEvents::default()));
+        let mut world = World::new(WorldDesc::default());
+        let physics = PhysicsPlugin::new(physics_desc(true)).with_step_mode(if server {
+            StepMode::Full
+        } else {
+            StepMode::External
+        });
+        if with_app {
+            physics.install_in(&app, &mut world).unwrap();
+        } else {
+            physics.install(&mut world).unwrap();
+        }
+        let reg = registry(&mut world);
+        let world = Arc::new(Mutex::new(world));
+        let transport = TransportPlugin::new(
+            Arc::clone(&endpoint),
+            Arc::clone(&events),
+            NetClock::Simulated { start: START },
+        );
+        app.add_plugin(&transport).unwrap();
+        let host = ReplicationHost::new(world, endpoint, events, reg).unwrap();
+        let role = if server {
+            NetRole::DedicatedServer
+        } else {
+            NetRole::Client
+        };
+        let replication = ReplicationPlugin::new(role, host).unwrap();
+        app.add_plugin(&replication).unwrap();
+        let installed = if server {
+            NetcodeServerPlugin::new(
+                &replication,
+                prediction(),
+                schema(),
+                transport.poll_time(),
+                NetcodeConfig::default(),
+            )
+            .unwrap()
+            .install(&mut app)
+        } else {
+            NetcodeClientPlugin::new(
+                &replication,
+                prediction(),
+                schema(),
+                |_: &InputRequest, _: &mut InputFrame| true,
+                NetcodeConfig::default(),
+            )
+            .unwrap()
+            .install(&mut app)
+        };
+        installed.map_err(|e| e.to_string())
+    };
+    for server in [true, false] {
+        let refused = networked(server, false).unwrap_err();
+        assert!(refused.contains("install_in"), "{refused}");
+        assert!(refused.contains("Normal"), "{refused}");
+        assert_eq!(networked(server, true), Ok(()));
+    }
+}

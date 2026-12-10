@@ -76,7 +76,8 @@ use euc_ecs::{Entity, SystemDesc, World};
 use euc_input::{InputFrame, InputSchema};
 use euc_kernel::{App, EnginePlugin, FramePhase, JobSystem};
 use euc_physics::{
-    PhysicsWorld, StepMode, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_OUT, TRANSFORM_ACCESS,
+    PhysicsWorld, SimJobs, StepMode, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_OUT,
+    TRANSFORM_ACCESS,
 };
 use euc_replication::{
     ReplicationClient, ReplicationHost, ReplicationPlugin, ReplicationServer, REPLICATION_PLUGIN,
@@ -326,6 +327,25 @@ fn check_physics(world: &World, hz: u32, mode: Option<StepMode>) -> Result<(), N
     Ok(())
 }
 
+/// Refuses a world whose physics runs on a pool outside the app's job mode (PHYS-47): a
+/// Deterministic app's physics installed with `PhysicsPlugin::install(world)` gets the process's
+/// shared Normal pool, which `PhysicsPlugin::install_in` would have refused (PHYS-46).
+fn check_physics_jobs(app: &App, world: &Mutex<World>) -> Result<(), NetcodeError> {
+    let app_mode = app.shared_jobs().mode();
+    let world = world.lock().map_err(|_| poisoned_error("world"))?;
+    let Some(jobs) = world.resource::<SimJobs>() else {
+        return Ok(());
+    };
+    let pool = jobs.0.mode();
+    if pool != app_mode {
+        return Err(NetcodeError::Plugin(format!(
+            "the physics runs on a JobMode::{pool:?} pool in a JobMode::{app_mode:?} app; install \
+             physics with PhysicsPlugin::install_in(app, world), which gives the world the app's pool"
+        )));
+    }
+    Ok(())
+}
+
 fn check_kernel(app: &App, hz: u32) -> Result<(), NetcodeError> {
     let kernel = app.clock().tick_rate();
     if kernel != hz {
@@ -543,9 +563,10 @@ impl NetcodeClientPlugin {
         })
     }
 
-    /// Checks the kernel's tick rate, then adds the plugin.
+    /// Checks the kernel's tick rate and the physics pool's job mode, then adds the plugin.
     pub fn install(&self, app: &mut App) -> Result<(), NetcodeError> {
         check_kernel(app, self.hz)?;
+        check_physics_jobs(app, self.host.world())?;
         app.add_plugin(self)
             .map_err(|e| NetcodeError::Plugin(e.to_string()))
     }
@@ -1258,9 +1279,10 @@ impl NetcodeServerPlugin {
         self
     }
 
-    /// Checks the kernel's tick rate, then adds the plugin.
+    /// Checks the kernel's tick rate and the physics pool's job mode, then adds the plugin.
     pub fn install(&self, app: &mut App) -> Result<(), NetcodeError> {
         check_kernel(app, self.hz)?;
+        check_physics_jobs(app, self.host.world())?;
         app.add_plugin(self)
             .map_err(|e| NetcodeError::Plugin(e.to_string()))
     }

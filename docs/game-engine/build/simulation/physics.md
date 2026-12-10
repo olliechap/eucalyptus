@@ -2233,13 +2233,14 @@ ignored without a word.
 **Still open.** `install(world)` still gives a world with no `SimJobs` the shared Normal pool,
 whatever app the game runs, and does no mode check. The step ignores its jobs today, so nothing
 differs yet. A backstop refusal where netcode's plugins already check the world's physics, and
-a decision on requiring an app at the next API break, are filed as PHYS-47.
+a decision on requiring an app at the next API break, are filed as PHYS-47 (the backstop is at
+review there).
 
 ### PHYS-47 Netcode refuses physics on a pool outside the app's job mode
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-46 | todo |
+| P4m | S | PHYS-46 | review |
 
 **Goal.** Filed by the #981 review of PHYS-46 (`reviews/p4m-pr981-review.md`, C4).
 `PhysicsPlugin::install_in` refuses a pool in another job mode, but `install(world)` does no
@@ -2259,6 +2260,34 @@ shared Normal pool is refused by the netcode plugin's check, naming `install_in`
 with `install_in` passes.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md); PHYS-46; KERN-41.
+
+**Built.** `NetcodeServerPlugin::install` and `NetcodeClientPlugin::install`
+(`euc_netcode/src/plugin.rs`) check, after the kernel's tick rate, that the world's `SimJobs`
+pool runs in the app's job mode (`app.shared_jobs().mode()`, the mode `install_in` checks), and
+refuse it otherwise with an error that names both modes and `PhysicsPlugin::install_in`. The
+check is in `install(app)`, not beside `check_physics` in the plugins' constructors, because
+only `install` has the app. A world with no `SimJobs` has no physics, which the constructors
+already refuse. Adding the plugin with `App::add_plugin` directly skips it, as it skips the
+tick-rate check: `install` is the documented path.
+
+Test: `euc_netcode/tests/plugins.rs`
+`netcode_refuses_physics_on_a_pool_outside_the_apps_job_mode`. In a Deterministic app with two
+workers, a server and a client whose world was installed with `install(world)` (the shared
+Normal pool) are refused, naming `install_in` and `Normal`; the same with `install_in` pass.
+Mutation: with the check removed from either `install`, the refusal assertion fails.
+
+**Decision for a person: should `PhysicsPlugin::install` require an app at the next API
+break?** Not decided here.
+- (a) Keep `install(world)` for worlds with no app (tests, cooks, tools) and rely on
+  `install_in` plus this netcode backstop. Nothing breaks; a single-player Deterministic game
+  that never installs netcode can still run physics on the shared Normal pool unnoticed.
+- (b) Make `install` take `&App` (today's `install_in`) and add `install_detached(world)` for
+  worlds with no app. Every game and test call site changes once; the unchecked path is then
+  named as such.
+- (c) Keep both names, but have `install(world)` log a warning when it falls back to the shared
+  pool. Nothing breaks, but a warning is easy to miss.
+Recommendation: (b), at the next API break, since the unchecked install is then something a
+game asks for by name. Until then (a) holds.
 
 ## Module rules for implementers
 
