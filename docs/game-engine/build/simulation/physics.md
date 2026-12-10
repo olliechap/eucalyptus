@@ -33,7 +33,7 @@
   over contacts and joints) as kinematic proxies whose MPSN state is written back; a proxy that was
   asleep wakes on the next step. Events only for listed pairs, no joint breaks. 32 calls among 300
   sleeping bodies take about 0.75 ms; rapier steps every awake body (PHYS-18, done).
-- **Missing:** regions and seams (PHYS-06a to PHYS-06e), moving a live world's origin (PHYS-06f),
+- **Missing:** regions and seams (PHYS-06a to PHYS-06e),
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
   surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 23 keys, 17 live.
@@ -595,10 +595,10 @@ PHYS-06 (P4, XL, depends on PHYS-04 and WPART-01) was split on 2026-12-10, when 
 against `main`, into six packages, in order: PHYS-06a (the region grid and one backend world per
 region), PHYS-06b (static collider batches inserted as prebuilt subtrees, which terrain's
 height-field tiles use), PHYS-06c (the `static_colliders` cell payload, cooked and streamed),
-PHYS-06d (queries and rewind across regions), PHYS-06e (bodies crossing a region edge, seams, and
-the seam property test) and PHYS-06f (moving a live world's origin, `blocked: decision`).
-PHYS-09 now depends on PHYS-06e and TERR-03 on PHYS-06b. The outline's sizing was low: the six
-come to about 19 agent-days.
+PHYS-06d (queries and rewind across regions) and PHYS-06e (bodies crossing a region edge, seams,
+and the seam property test). A sixth, PHYS-06f (moving a live world's origin), was dropped by
+Ollie's ruling below; its id is not reused. PHYS-09 now depends on PHYS-06e and TERR-03 on
+PHYS-06b. The outline's sizing was low: the five come to about 18 agent-days.
 
 What the code is today, which the split is written against: one `rapier3d` pipeline and one set
 of bodies and colliders per `PhysicsWorld`, every local `f32` position measured from the fixed
@@ -612,8 +612,8 @@ it. No `insert_static_batch`, no `StaticColliderBatch` and no cell payload kind 
 exist. World partition already moves the client's render origin (WPART-07) and, by the spec's
 integration row, does not touch physics: regions keep fixed `f64` origins.
 
-Decisions these packages take, written on the recommended option (each is an open question for
-a person in the PR that carries this split; none is marked Decided here):
+Choices these packages are written on, ruled by Ollie on 2026-12-10 (PR #985, each on the
+recommended option):
 - **One backend world per region.** "In-house region islands" means the region manager, seams
   and per-cell static subtrees are engine code, while each region's bodies are still stepped by
   a `rapier3d` pipeline of its own in that region's `f32` frame. PHYS-09 and PHYS-10 replace the
@@ -623,9 +623,9 @@ a person in the PR that carries this split; none is marked Decided here):
   region's 64 m margin; neighbours' bodies in the margin are kinematic ghosts used for detection
   only. No pair is solved twice and no pair is solved one-sided for more than its first tick.
   A group that cannot fit in one margin splits at the seam and is counted.
-- **No live origin move in multi-region worlds.** PHYS-D1 rejected "single origin with
-  rebasing", and the world-partition row says regions keep fixed origins; PHYS-06f is held for a
-  person to keep, narrow to single-region worlds, or drop.
+- **No live origin move.** PHYS-D1 rejected "single origin with rebasing", and the
+  world-partition row says regions keep fixed origins, so PHYS-06f is dropped: with PHYS-06a to
+  PHYS-06e a large world needs no physics origin move.
 
 ### PHYS-06a Region grid: one backend world per region
 
@@ -1032,27 +1032,6 @@ the seam tests 20 times in a row; `cargo run -p xtask -- determinism`; `cargo ru
 **Review.** Membership and transfers never depend on job timing or map order. No pair solved in
 two regions in one tick (read the ghost filter). The `f64` re-base rounds once. Seam rules in the
 spec are proposed text, not marked Decided.
-
-### PHYS-06f Move a live world's origin
-
-| Milestone | Size | Depends on | Status |
-|---|---|---|---|
-| P4 | S | PHYS-06a | blocked: decision |
-
-**Scope.** Moving the origin of a live, single-region world (`regions: None`) at a tick
-boundary: every body, collider, kinematic target, rewind slot and the query snapshot re-based
-through `f64` with one rounding each, by a whole-metre delta, in the same tick on every peer
-that shifts. **Blocked on a person's decision:** PHYS-D1 rejects a single origin with rebasing
-(it breaks servers with players far apart), the world-partition integration row says physics
-regions keep fixed origins, and WPART-07 left physics untouched, so with PHYS-06a to PHYS-06e a
-large world needs no physics origin move. The choices are to drop this package (recommended),
-or to keep it for single-region worlds that a game never builds with a grid (a small world
-whose play drifts, an editor preview), servers excluded. If kept: a re-based world gives the
-same trajectories within 1e-4 m as one built at the new origin; snapshots and rewind slots taken
-before the move still restore and view correctly.
-
-**Spec.** "World, regions and coordinates"; PHYS-D1; the world-partition row of Integration
-points; WPART-07.
 
 ### PHYS-09 In-house narrowphase
 

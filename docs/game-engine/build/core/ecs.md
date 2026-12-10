@@ -871,6 +871,15 @@ the module spec's diagram shows more), `par_iter` (What to build item 7), run co
 function systems, and the `Schedule` object of the API sketch: the v2 API stays on `World`, as
 today's does.
 
+**Ruled by Ollie on 2026-12-10** (PR #985, each on the recommended option):
+- **Sets are named labels** (`SystemSet::new("name")`), like system names and anchors, so they
+  stay valid when a plugin library unloads; not `#[derive(SystemSet)]` types. The module spec's
+  API sketch and the netcode spec's `PredictionSet` are updated to match when ECS-12a lands.
+- **Ambiguities are reported everywhere and refused in Deterministic mode only after the engine's
+  own are fixed** (ECS-12e), not at once.
+- **Deterministic mode stays single-threaded** as the reference; Parallel mode, held to the same
+  world at any worker count, is the deterministic parallel executor.
+
 ### ECS-12a Schedule graph: system sets, set ordering and the ambiguity report
 
 | Milestone | Size | Depends on | Status |

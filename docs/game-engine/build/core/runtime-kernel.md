@@ -593,7 +593,7 @@ existing ones that pin them, unchanged:
 - **Tags and hooks.** Every job runs under its `JobDesc::tag` (KERN-37), profiler hooks are
   caught (KERN-03's fix), and workers are spawned guarded (KERN-42).
 
-**Choices these WPs are written on** (open for Ollie; a person may overrule any of them before KERN-11a starts):
+**Choices these WPs are written on**, ruled by Ollie on 2026-12-10 (PR #985, each on the recommended option; the `xtask loom` step runs in ci when the pool's sync files change):
 - **In-house deques, not `crossbeam-deque`.** The module spec's Open-source table names
   `crossbeam-deque` for v2. It cannot keep KERN-34's guarantee: its `Injector` allocates a block
   every 63 pushes for as long as the pool runs, its deques grow by reallocation, and their
