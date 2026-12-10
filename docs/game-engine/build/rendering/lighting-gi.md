@@ -7457,7 +7457,7 @@ the UVs and it misses; with verification on, the step is re-run and agrees.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | LGT-30 | todo |
+| P4m | M | LGT-30 | review |
 
 **Goal.** Filed by the LGT-30 done ruling (`reviews/done-sweep/batch39-ruling-a.md` F1, P3).
 `bench_mesh_gi_size` measures 4.9% of cooked mesh bytes against the spec's 2% on LGT-30's corpus.
@@ -7481,6 +7481,76 @@ the version change.
 Still open:
 - If no lever reaches 2% without losing tracing quality, the WP reports the measured floor, and
   a person restates the target in the module spec.
+
+**Built.** The lever is the last one LGT-30 lists, compressing the brick payload, made
+lossless so that tracing cannot change. `MSDF` version 2 (`euc_lighting::mesh_sdf`) keeps the
+header and stores the index and the bricks as one payload: each brick row's samples after its
+first are the difference from the one before (a field's distance moves about a step a voxel, so
+most are small), and the payload is cut into frames of `MESH_SDF_FRAME` (64 KiB, the package's
+block size, inside `euc_compress`'s 128 KiB window), each a zstd frame at `MESH_SDF_ZSTD_LEVEL`
+(19) or stored raw when zstd does not shrink it. `MeshSdf::from_bytes` decodes it to the same
+`MeshSdf`, and still reads version 1; a frame count that does not fit the payload, a raw frame
+of the wrong size and a frame that does not decode to its piece are refused. `euc_lighting`
+depends on `euc_compress` (L0, already in every client through `euc_io`; zstd stays behind it).
+`euc.lighting.mesh_sdf` is step version 2, and its key adds `codec` (`mesh_sdf_codec()`: the
+libzstd fingerprint and the level). No setting, band, floor, cap or brick size changed, and no
+other lever was needed.
+
+Measured (`bench_mesh_gi_size`, release, 4 vCPU container with another build running; bytes
+over bytes, so any machine gives the same value):
+
+| Mesh | Cooked mesh | Field (was) | Field | Cards | Share |
+|---|---|---|---|---|---|
+| crate | 413 B | 13,999 B | 719 B | 198 B | 222% |
+| foliage | 449 B | 13,999 B | 1,760 B | 144 B | 424% |
+| barrel | 2,094 B | 12,463 B | 1,523 B | 198 B | 82.2% |
+| sphere | 27,274 B | 13,487 B | 1,438 B | 198 B | 6.0% |
+| rock | 109,460 B | 33,155 B | 10,649 B | 198 B | 9.9% |
+| pillar | 5,774 B | 12,571 B | 1,113 B | 198 B | 22.7% |
+| terrain tile | 705,158 B | 124,939 B | 50,907 B | 171 B | 7.2% |
+| building | 47,136 B | 248,963 B | 10,514 B | 198 B | 22.7% |
+| dense rock | 1,756,654 B | 33,091 B | 10,595 B | 198 B | 0.6% |
+| statue | 8,995,426 B | 60,323 B | 20,558 B | 198 B | 0.2% |
+
+All together: fields and cards 111,675 B over meshes 11,649,838 B, **0.96%** (was 4.9%); the
+mean of the shares is 79.8% (was 804%). Over the meshes as a package's level-9 blocks would hold
+them (the package stores an already-compressed field raw), the share is about 1.6%, measured once
+with a scratch test, not a bench. Before this WP the package's own zstd brought the raw fields to
+about 1.9% of the compressed meshes; the row up to now measured neither. The corpus bake took
+19.7 s here against LGT-30's 15 s, on a machine running another build at the time.
+
+Considered and not taken: a band of 2 voxels (3.25% raw) and a floor of 4 cells (no change on
+this corpus, the band's margin sets a small mesh's lattice) change what a trace reads, and are
+not needed now.
+
+**Tests.**
+- `the_payload_is_framed_compressed_and_lossless` (`euc_lighting`, unit): a 300-brick field
+  (three frames) round-trips at under a tenth of its version 1 bytes; version 1 bytes read to the
+  same field; noise zstd cannot shrink is stored raw and round-trips; damage in a frame never
+  panics, and a wrong frame count or another version is refused.
+- `the_field_bytes_are_pinned` re-pinned under step version 2, and also pins the field's version
+  1 bytes to the hash version 1 pinned: the bake made the same field.
+- `fields_stay_within_the_size_budget`: the raw bytes are still header, index and 512 bytes a
+  brick, and the stored bytes under a quarter of them (4.2 times smaller on its 32-voxel-a-metre
+  sphere).
+- `bench_mesh_gi_size` records 0.96%. LGT-30's `the_mesh_cook_is_deterministic_and_cached` (a
+  second cook all hits, the same bytes), the fuzz target `lighting_mesh_sdf` (round-trip of every
+  decoded input) and `a_brick_grid_past_u64_is_refused` pass unchanged; LGT-29's card bytes did
+  not change.
+
+Still open:
+- A decoder takes a frame's stated size only after the frame's compressed bytes are there, but
+  zstd can state 64 KiB in a few bytes, so damaged bytes of a few tens of KiB can make it
+  allocate up to the grid's cap (about 135 MB) before a frame fails. The cap bounded version 1's
+  allocation the same way, but there the bytes had to be there.
+- Small meshes still pay more than their mesh (the crate's field is 719 B for a 413 B mesh);
+  the row is over all bytes, as decided.
+
+Person check:
+- The budget row's sample: run `cargo test --release -p euc_lighting_bake --test mesh_gi_cook --
+  --ignored --exact bench_mesh_gi_size --nocapture` and write its sample (0.96%) into
+  `verify/baselines/reference/euc_lighting.json` in a commit of its own (qa-lead); carried to
+  VER-20 with LGT-30's.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Data formats and schemas,
 Performance budgets), LGT-30.

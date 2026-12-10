@@ -8,6 +8,15 @@
 //! voxels. Every other brick's index entry says which side of the surface it is on and a
 //! conservative lower bound, in whole voxels, of the distance anywhere in it, so a tracer can step
 //! over it. [`MeshSdf::sample`] is the CPU twin of a GPU read.
+//!
+//! In the `MSDF` bytes (version 2, LGT-49) the index and the bricks are one lossless payload:
+//! each brick row's samples after its first are stored as the difference from the one before
+//! (a field's distance changes by about a step a voxel, so most differences are small), and the
+//! payload is cut into pieces of [`MESH_SDF_FRAME`] bytes, each a zstd frame through
+//! `euc_compress`, or stored raw when that is not smaller. Decoding gives the same field, so a
+//! trace reads exactly what it read from version 1, which still reads.
+
+use std::borrow::Cow;
 
 use crate::LightingError;
 
@@ -32,8 +41,28 @@ pub const MAX_MESH_SDF_BRICKS: u32 = 1 << 18;
 /// Widest band, in voxels (an `R8_SNORM` step is a 127th of it).
 pub const MAX_MESH_SDF_BAND: f32 = 32.0;
 
+/// The most payload bytes one frame of a field's bytes holds: the package's own block size,
+/// within `euc_compress`'s 128 KiB window.
+pub const MESH_SDF_FRAME: usize = 64 * 1024;
+/// The zstd level a field's frames are written at. Part of the bytes, so changing it is a new
+/// cook step version.
+pub const MESH_SDF_ZSTD_LEVEL: u8 = 19;
+/// A frame word with this bit holds its piece raw.
+const FRAME_RAW: u32 = 1 << 31;
+
+/// What decides a field's bytes besides the field: the zstd codec's fingerprint and
+/// [`MESH_SDF_ZSTD_LEVEL`]. A cook step that writes fields puts it in its key.
+pub fn mesh_sdf_codec() -> [u8; 9] {
+    let mut out = [0u8; 9];
+    out[..8].copy_from_slice(&euc_compress::fingerprint().to_le_bytes());
+    out[8] = MESH_SDF_ZSTD_LEVEL;
+    out
+}
+
 const MAGIC: [u8; 4] = *b"MSDF";
-const VERSION: u16 = 1;
+/// The version written. Version 1 (the payload raw, no frames) still reads.
+const VERSION: u16 = 2;
+const VERSION_RAW: u16 = 1;
 
 /// A cooked mesh distance field. Distances are in the mesh's units, negative inside.
 #[derive(Clone, Debug, PartialEq)]
@@ -125,11 +154,46 @@ impl MeshSdf {
         (b[0] + self.bricks[0] * (b[1] + self.bricks[1] * b[2])) as usize
     }
 
-    /// The field in the `MSDF` format, little-endian.
+    /// The field in the `MSDF` format, little-endian: the header, then the payload (the index,
+    /// then the bricks with each row's samples after its first as differences) in frames.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(64 + self.index.len() * 4 + self.data.len());
+        let mut out = self.header(VERSION);
+        let payload = self.payload();
+        let pieces = payload.chunks(MESH_SDF_FRAME);
+        out.extend_from_slice(&(pieces.len() as u32).to_le_bytes());
+        let mut frame = Vec::new();
+        for piece in payload.chunks(MESH_SDF_FRAME) {
+            frame.clear();
+            let packed = euc_compress::compress_zstd(piece, MESH_SDF_ZSTD_LEVEL, None, &mut frame)
+                .is_ok()
+                && frame.len() < piece.len();
+            let (word, bytes) = if packed {
+                (frame.len() as u32, frame.as_slice())
+            } else {
+                (FRAME_RAW | piece.len() as u32, piece)
+            };
+            out.extend_from_slice(&word.to_le_bytes());
+            out.extend_from_slice(bytes);
+        }
+        out
+    }
+
+    /// The field in version 1 of the format: the payload raw, the samples as they are. Kept for
+    /// the tests that read it.
+    #[doc(hidden)]
+    pub fn to_bytes_v1(&self) -> Vec<u8> {
+        let mut out = self.header(VERSION_RAW);
+        for e in &self.index {
+            out.extend_from_slice(&e.to_le_bytes());
+        }
+        out.extend(self.data.iter().map(|q| *q as u8));
+        out
+    }
+
+    fn header(&self, version: u16) -> Vec<u8> {
+        let mut out = Vec::with_capacity(72 + self.index.len() * 4 + self.data.len());
         out.extend_from_slice(&MAGIC);
-        out.extend_from_slice(&VERSION.to_le_bytes());
+        out.extend_from_slice(&version.to_le_bytes());
         out.push(u8::from(self.two_sided));
         let floats = self
             .mesh_min
@@ -144,16 +208,30 @@ impl MeshSdf {
             out.extend_from_slice(&b.to_le_bytes());
         }
         out.extend_from_slice(&self.brick_count().to_le_bytes());
-        for e in &self.index {
-            out.extend_from_slice(&e.to_le_bytes());
-        }
-        out.extend(self.data.iter().map(|q| *q as u8));
         out
     }
 
-    /// Reads [`MeshSdf::to_bytes`]. Refuses truncated, damaged or trailing bytes, an index
-    /// entry that names a brick out of order or not there, and a grid over the cap, without
-    /// panicking and without allocating for a damaged count.
+    /// The index, then the samples with each row's after its first as differences.
+    fn payload(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.index.len() * 4 + self.data.len());
+        for e in &self.index {
+            out.extend_from_slice(&e.to_le_bytes());
+        }
+        for row in self.data.chunks(MESH_SDF_BRICK as usize) {
+            let mut prev = 0i8;
+            for q in row {
+                out.push(q.wrapping_sub(prev) as u8);
+                prev = *q;
+            }
+        }
+        out
+    }
+
+    /// Reads [`MeshSdf::to_bytes`], and version 1. Refuses truncated, damaged or trailing
+    /// bytes, a frame that does not decode to its piece, an index entry that names a brick out
+    /// of order or not there, and a grid over the cap, without panicking. A count is backed by
+    /// bytes before anything is allocated for it, except that a frame may decode to its
+    /// [`MESH_SDF_FRAME`] bytes from fewer (the grid's cap bounds the whole).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, LightingError> {
         let bad = |why: &str| LightingError::BadMeshSdf(why.into());
         let mut at = 0usize;
@@ -164,8 +242,12 @@ impl MeshSdf {
             at += n;
             Ok(s)
         };
-        if take(4)? != MAGIC || take(2)? != VERSION.to_le_bytes() {
-            return Err(bad("not a mesh distance field of this version"));
+        if take(4)? != MAGIC {
+            return Err(bad("not a mesh distance field"));
+        }
+        let version = u16::from_le_bytes([take(1)?[0], take(1)?[0]]);
+        if version != VERSION && version != VERSION_RAW {
+            return Err(bad("not a mesh distance field of a version this reads"));
         }
         let two_sided = match take(1)?[0] {
             0 => false,
@@ -198,7 +280,53 @@ impl MeshSdf {
         if stored > slots {
             return Err(bad("more stored bricks than slots"));
         }
-        let index_bytes = take(slots * 4)?;
+        let payload_len = slots * 4 + stored * MESH_SDF_BRICK_SAMPLES;
+        let payload: Cow<'_, [u8]> = if version == VERSION_RAW {
+            Cow::Borrowed(take(payload_len)?)
+        } else {
+            let frames = u32::from_le_bytes(take(4)?.try_into().map_err(|_| bad("truncated"))?);
+            if frames as usize != payload_len.div_ceil(MESH_SDF_FRAME) {
+                return Err(bad("the frame count does not fit the payload"));
+            }
+            let mut payload = Vec::new();
+            let mut decoder = None;
+            for _ in 0..frames {
+                let word = u32::from_le_bytes(take(4)?.try_into().map_err(|_| bad("truncated"))?);
+                let piece = (payload_len - payload.len()).min(MESH_SDF_FRAME);
+                let src = take((word & !FRAME_RAW) as usize)?;
+                if word & FRAME_RAW != 0 {
+                    if src.len() != piece {
+                        return Err(bad("a raw frame is not its piece's size"));
+                    }
+                    payload.extend_from_slice(src);
+                    continue;
+                }
+                let decoder = match &mut decoder {
+                    Some(d) => d,
+                    None => decoder.insert(
+                        euc_compress::BlockDecoder::new()
+                            .map_err(|e| bad(&format!("no decoder: {e}")))?,
+                    ),
+                };
+                let at = payload.len();
+                payload.resize(at + piece, 0);
+                decoder
+                    .decompress_zstd(src, &mut payload[at..], None)
+                    .map_err(|e| bad(&format!("a frame does not decode: {e}")))?;
+            }
+            for row in payload[slots * 4..].chunks_mut(MESH_SDF_BRICK as usize) {
+                let mut prev = 0u8;
+                for q in row {
+                    *q = q.wrapping_add(prev);
+                    prev = *q;
+                }
+            }
+            Cow::Owned(payload)
+        };
+        if at != bytes.len() {
+            return Err(bad("trailing bytes"));
+        }
+        let (index_bytes, data_bytes) = payload.split_at(slots * 4);
         let mut index = Vec::with_capacity(slots);
         let mut next = 0u32;
         for e in index_bytes.as_chunks::<4>().0 {
@@ -217,13 +345,7 @@ impl MeshSdf {
         if next as usize != stored {
             return Err(bad("the index does not name every stored brick"));
         }
-        let data: Vec<i8> = take(stored * MESH_SDF_BRICK_SAMPLES)?
-            .iter()
-            .map(|b| *b as i8)
-            .collect();
-        if at != bytes.len() {
-            return Err(bad("trailing bytes"));
-        }
+        let data: Vec<i8> = data_bytes.iter().map(|b| *b as i8).collect();
         Ok(Self {
             mesh_min: [f[0], f[1], f[2]],
             mesh_max: [f[3], f[4], f[5]],
@@ -279,6 +401,76 @@ mod tests {
         assert_eq!(sdf.sample([10.0, 3.0, 3.0]), 3.0);
         // Outside the lattice: the distance to it plus the band.
         assert_eq!(sdf.sample([-2.0, 3.0, 3.0]), 2.0 + 4.0);
+    }
+
+    /// A field of `n` stored bricks in a row, each a sloped plane with a brick's own offset, so
+    /// the payload runs over several frames.
+    fn row(n: u32, noisy: bool) -> MeshSdf {
+        let mut data = Vec::with_capacity(n as usize * MESH_SDF_BRICK_SAMPLES);
+        let mut seed = 0x9E37_79B9u32;
+        for b in 0..n {
+            for i in 0..MESH_SDF_BRICK_SAMPLES {
+                let q = if noisy {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    seed as i8
+                } else {
+                    ((i % 8) as i32 * 9 - 40 + (b % 7) as i32).clamp(-127, 127) as i8
+                };
+                data.push(q);
+            }
+        }
+        MeshSdf {
+            mesh_min: [0.0; 3],
+            mesh_max: [7.0 * n as f32, 7.0, 7.0],
+            lattice_min: [0.0; 3],
+            voxel: 1.0,
+            band_voxels: 4.0,
+            two_sided: false,
+            bricks: [n + 1, 1, 1],
+            index: (0..n).chain([MESH_SDF_EMPTY | 2]).collect(),
+            data,
+        }
+    }
+
+    #[test]
+    fn the_payload_is_framed_compressed_and_lossless() {
+        // 300 bricks: 150 KiB of payload, three frames.
+        let smooth = row(300, false);
+        let bytes = smooth.to_bytes();
+        assert_eq!(MeshSdf::from_bytes(&bytes).unwrap(), smooth);
+        let raw = smooth.to_bytes_v1();
+        assert!(
+            bytes.len() * 10 < raw.len(),
+            "{} of {}",
+            bytes.len(),
+            raw.len()
+        );
+        // Version 1, the payload raw, still reads to the same field.
+        assert_eq!(MeshSdf::from_bytes(&raw).unwrap(), smooth);
+        // Samples zstd cannot shrink are stored raw, and still round-trip.
+        let noisy = row(300, true);
+        let bytes = noisy.to_bytes();
+        assert_eq!(MeshSdf::from_bytes(&bytes).unwrap(), noisy);
+        assert!(bytes.len() > noisy.data.len());
+        // Damage in a frame, or a frame count that does not fit, is refused.
+        let bytes = smooth.to_bytes();
+        for at in (67..bytes.len()).step_by(97) {
+            let mut damaged = bytes.clone();
+            damaged[at] ^= 0x5A;
+            if let Ok(back) = MeshSdf::from_bytes(&damaged) {
+                // A flipped bit inside a literal can decode; it must still be a valid field.
+                assert_eq!(back.index.len(), smooth.index.len());
+            }
+        }
+        let mut count = bytes.clone();
+        count[63..67].copy_from_slice(&4u32.to_le_bytes());
+        assert!(MeshSdf::from_bytes(&count).is_err());
+        // Another version is refused.
+        let mut version = bytes;
+        version[4..6].copy_from_slice(&3u16.to_le_bytes());
+        assert!(MeshSdf::from_bytes(&version).is_err());
     }
 
     #[test]
