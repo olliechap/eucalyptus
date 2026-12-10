@@ -89,8 +89,9 @@ pub enum PhysicsError {
     },
     #[error("this world does not allow a body to move to another entity (set_allow_rebind)")]
     RebindNotAllowed,
-    /// An app in one job mode was asked to run its physics on a pool in another (PHYS-46): a
-    /// Deterministic app's physics on a Normal pool would lose its determinism with no error.
+    /// An app in one job mode was asked to run its physics on a pool in another (PHYS-46), such
+    /// as a Deterministic app's physics on a Normal pool, which the app's determinism does not
+    /// cover.
     #[error(
         "the app runs its jobs in {app:?} mode, but its physics was given a pool in {pool:?} mode"
     )]

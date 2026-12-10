@@ -600,14 +600,39 @@ fn physics_runs_on_the_apps_pool_in_the_apps_mode() {
     assert!(world.resource::<PhysicsWorld>().is_none());
     world.insert_resource(SimJobs(other));
     assert!(matches!(
-        PhysicsPlugin::new(desc).install_in(&app, &mut world),
+        PhysicsPlugin::new(desc.clone()).install_in(&app, &mut world),
         Err(PhysicsError::JobModeMismatch { .. })
     ));
+    assert!(world.resource::<PhysicsWorld>().is_none());
+
+    // A Deterministic pool for a Normal app is refused the other way round (#981 review C1).
+    let mut world = World::new(WorldDesc::default());
+    let refused = PhysicsPlugin::new(desc.clone())
+        .with_jobs(Arc::clone(app.shared_jobs()))
+        .install_in(&normal, &mut world);
+    assert_eq!(
+        refused.err(),
+        Some(PhysicsError::JobModeMismatch {
+            app: JobMode::Normal,
+            pool: deterministic,
+        })
+    );
+    assert!(world.resource::<SimJobs>().is_none());
+
+    // An invalid description is refused as such, and leaves nothing behind (#981 review C1).
+    let mut world = World::new(WorldDesc::default());
+    let refused =
+        PhysicsPlugin::new(PhysicsWorldDesc { tick_hz: 5, ..desc }).install_in(&app, &mut world);
+    assert!(
+        matches!(refused, Err(PhysicsError::InvalidDesc(_))),
+        "{refused:?}"
+    );
+    assert!(world.resource::<SimJobs>().is_none());
     assert!(world.resource::<PhysicsWorld>().is_none());
 }
 
 /// PHYS-46: a `physics.sim_workers` count that the supplied pool does not run is noted (and
-/// logged once, at install); 0, the default, or a count the pool runs, is not.
+/// logged once per install, so once per world); 0, the default, or a count the pool runs, is not.
 #[test]
 fn a_sim_worker_count_a_supplied_pool_ignores_is_noted() {
     use euc_kernel::JobSystem;

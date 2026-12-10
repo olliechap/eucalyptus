@@ -53,7 +53,7 @@
         (
             key: "physics.sim_workers",
             name: "Simulation workers",
-            help: "Job threads the simulation's batches (projectile sweeps, batched raycasts) run on when a game does not supply its own. 0 picks one fewer than the machine's cores, at most 8; results are identical at any count.",
+            help: "Job threads for the simulation's batches (projectile sweeps, batched raycasts) in a world with no app whose game supplies no pool. A game with an app runs physics on the app's pool, and this count does not apply. 0 picks one fewer than the machine's cores, at most 8. Results are identical at any count.",
             section: "World",
             kind: Int(min: 0, max: 64),
             default: 0,

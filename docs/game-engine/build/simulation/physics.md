@@ -2205,11 +2205,14 @@ ignored without a word.
   install is refused with the new `PhysicsError::JobModeMismatch { app, pool }` before the world
   changes, as `App::with_jobs` refuses a mismatched pool (KERN-41).
 - `install(world)` keeps its behaviour for a world with no app, such as test worlds, cooks and
-  tools: `with_jobs`, else `SimJobs::shared(physics.sim_workers)`.
-- **`physics.sim_workers` on a supplied pool: logged once.**
+  tools: `with_jobs`, else `SimJobs::shared(physics.sim_workers)`. Its doc, the `jobs` field's,
+  `SimJobs`' and `Client::jobs`' now send a game with an app to `install_in` (#981 review C2).
+- **`physics.sim_workers` on a supplied pool: logged once per install (once per world).**
   `PhysicsPlugin::unrun_workers_note(pool)` gives the note when the setting names a count (not
-  0, the default) that the pool does not run. `install` logs it with `tracing::warn!` once,
-  when it installs on a pool that `with_jobs`, `install_in` or the game supplied. It is not
+  0, the default) that the pool does not run. `install` logs it with `tracing::warn!` once
+  per install, so once per world, when it installs on a pool that `with_jobs`, `install_in` or
+  the game supplied. The setting's help now says it sizes only the pool of a world with no app
+  whose game supplies none. It is not
   refused: PHYS-44's test pins that a world given the app's pool runs on it, whatever its own
   count says.
 
@@ -2220,9 +2223,42 @@ ignored without a word.
   - A Normal app's world takes the app's pool without `with_jobs`.
   - A Normal pool named by `with_jobs`, or already in the world, is refused for a
     Deterministic app with `JobModeMismatch`, and the refused install adds no resource.
+  - A Deterministic pool for a Normal app is refused as `JobModeMismatch { app: Normal, pool:
+    Deterministic }`, and an invalid description (`tick_hz` 5) as `InvalidDesc`, each leaving
+    no resource behind (#981 review C1).
   - Mutation: with the mode check removed, the refusal assertion fails.
 - `projectiles::a_sim_worker_count_a_supplied_pool_ignores_is_noted`: 6 asked on a pool of 3
   is noted; 0 and 3 are not.
+
+**Still open.** `install(world)` still gives a world with no `SimJobs` the shared Normal pool,
+whatever app the game runs, and does no mode check. The step ignores its jobs today, so nothing
+differs yet. A backstop refusal where netcode's plugins already check the world's physics, and
+a decision on requiring an app at the next API break, are filed as PHYS-47.
+
+### PHYS-47 Netcode refuses physics on a pool outside the app's job mode
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PHYS-46 | todo |
+
+**Goal.** Filed by the #981 review of PHYS-46 (`reviews/p4m-pr981-review.md`, C4).
+`PhysicsPlugin::install_in` refuses a pool in another job mode, but `install(world)` does no
+check and, without `with_jobs`, gives the world the process's shared Normal pool. A game that
+installs physics that way in a Deterministic app runs its physics jobs on a Normal pool with no
+error. The step ignores its jobs today, so results do not differ yet; they will once a step
+batch runs on jobs.
+
+**Scope.** A backstop where netcode's plugins already check the world's physics
+(`euc_netcode/src/plugin.rs`, the `PhysicsWorld` checks near lines 298, 547, 1210 and 1262):
+refuse a world whose `SimJobs` pool does not run in the app's job mode, with an error that
+names `install_in`. Then record a decision for a person on whether `PhysicsPlugin::install`
+requires an app at the next API break.
+
+**Tests.** A networked Deterministic app whose world was installed with `install(world)` on the
+shared Normal pool is refused by the netcode plugin's check, naming `install_in`; one installed
+with `install_in` passes.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md); PHYS-46; KERN-41.
 
 ## Module rules for implementers
 

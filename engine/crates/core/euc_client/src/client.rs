@@ -572,8 +572,8 @@ pub struct DeviceLost {
 impl Client {
     /// The client's job pool, from `kernel.workers`. A game's simulation shares it: its `App`
     /// through [`Client::app`], and its physics world through
-    /// `PhysicsPlugin::with_jobs(Arc::clone(client.jobs()))` (PHYS-44), so the process runs one
-    /// pool (KERN-15).
+    /// `PhysicsPlugin::install_in(&app, &mut world)` with that app, which takes the app's pool
+    /// in the app's job mode (PHYS-44, PHYS-46), so the process runs one pool (KERN-15).
     pub fn jobs(&self) -> &Arc<JobSystem> {
         &self.jobs
     }
