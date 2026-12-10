@@ -1842,11 +1842,22 @@ qa-lead approves the step change at the WP's review.
   `[[test]]` target with `required-features` (bins and examples are not counted). It fails,
   naming each, when no `Cargo(["test", ...])` step runs it. A step runs a target when it
   selects the package (`-p`, or the whole workspace), selects the target (no target flag,
-  `--tests`, `--all-targets` or `--test <name>`), and turns on every required feature as
-  cargo's resolver unifies them. The selected packages' defaults and `--features` (bare, or
-  `package/feature`, or `--all-features`) count. So does what each member the step builds asks
-  of other members, through its dependencies (dev-dependencies only for a selected package)
-  and its feature lists (`dep:x`, `x/f`, `x?/f`), to a fixed point. Xtask steps are not read.
+  `--tests`, `--all-targets` or `--test <name>`; a `test = false` target only by name), and
+  turns on every required feature as cargo's resolver 2 unifies them. With no `-p`, a step
+  tests the workspace's default members (`--workspace`, every member). The selected packages'
+  defaults and `--features` (bare with one `-p`, `package/feature`, or `--all-features`) count.
+  So does what each member the step builds asks of other members, through its dependencies and
+  its feature lists (`dep:x`, `x/f`, `x?/f`, an optional dependency's implicit feature), to a
+  fixed point. Dev-dependencies count only for a selected package. Build-dependencies never
+  count. A platform-specific dependency counts only when its cfg holds on every ci host
+  (`NATIVE_CFGS`: `not(target_arch = "wasm32")`, `not(target_family = "wasm")`).
+- It fails closed (the qa-lead review's C1 and C2, `reviews/p4m-pr974-review.md`). A step with
+  an argument it does not model counts for nothing, and the failure names the step and the
+  argument: `--no-run`, `--exclude`, anything after `--`, `--flag=value` and `-pNAME`,
+  `--manifest-path`, `--target`, `--workspace` with `-p`, and any other. So does a plain step
+  when the metadata names no default members. Its other limits err toward a false failure:
+  bare `--features` with several `-p`, a `pkg/feat` for a package the step does not select, a
+  `dep/feat` in `required-features`, `-p` globs, and tests that Xtask steps run.
 - On today's repository it passes over 27 targets. Each also shows as `Running tests/<name>.rs`
   in the full ci log at 6f79fec0 (`ci-logs/p4m/a21-6f79fec0-ci.log`), except PKG-29's
   `ship_features`, which merged after that run.
@@ -1855,13 +1866,26 @@ qa-lead approves the step change at the WP's review.
   feature on, and that log runs `tests/net_host.rs`. The step change makes the run explicit
   rather than an accident of another crate's dev-dependencies.
 
-**Tests.** `xtask` `feature_tests`:
-- `an_unrun_gated_test_fails_and_passes_once_a_step_names_it`: a fixture workspace's `net_host`
-  and `wired` fail until a `--tests` step names the feature.
-- `a_whole_workspace_run_counts_what_other_members_ask_for`.
-- `steps_that_select_other_targets_or_packages_do_not_count`: clippy, `--lib`, another
-  package, a feature qualified for another package; qualified features, `--all-features` and a
-  feature's closure count.
+**Tests.** `xtask` `feature_tests`, 11 tests over fixture workspaces:
+- `an_unrun_gated_test_fails_and_passes_once_a_step_names_it`: `net_host` and `wired` fail
+  until a `--tests` step names the feature.
+- `a_whole_workspace_run_counts_what_other_members_ask_for` and
+  `a_plain_run_tests_the_default_members_only`.
+- `steps_that_select_other_targets_or_packages_do_not_count`: clippy, `--lib`, another package,
+  a feature qualified for another package, a bare feature with two `-p`. Qualified features,
+  `--all-features` and a feature's closure count.
+- `a_step_with_an_argument_the_check_does_not_model_counts_for_nothing`: each argument above.
+- `platform_specific_and_build_dependencies_unify_only_as_cargo_does` and
+  `a_test_false_target_runs_only_by_name`.
+- `a_dev_dependency_counts_only_for_a_selected_package`;
+  `an_optional_dependency_is_turned_on_by_dep_strong_and_implicit_features_not_weak` (through a
+  rename); `no_default_features_and_a_dependency_without_defaults`;
+  `features_reach_a_fixed_point_over_two_hops`.
+
+Each guard is pinned. Mutating any one of these fails a test: the dev-dependency skip, the
+optional check, `--no-default-features`, a dependency's `default-features`, the
+build-dependency skip, the platform cfg filter, `test = false`, the unknown-argument refusal,
+the weak feature, the default members, and the one-`-p` rule for bare features.
 
 `euc_build`'s `the_pre_merge_pipeline_reads` lists the new step.
 `cargo test -p euc_telemetry --features net --tests` runs `net_host`'s 4 tests.
