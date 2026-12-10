@@ -2672,8 +2672,17 @@ impl Device {
         }
         if raw.usage().contains(wgpu::BufferUsages::MAP_READ) {
             // One in-place read of a buffer at a time (RHI-27): a second's map would fail, and
-            // dropping it would unmap the buffer under the first.
-            if self.reading_in_place(raw) {
+            // dropping it would unmap the buffer under the first. Checked and claimed in one
+            // locked step (RHI-36), so two threads reading one buffer cannot both pass; the
+            // claim is the read's until it is taken or dropped.
+            let claimed = self
+                .shared
+                .timeline
+                .in_place
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(raw.clone());
+            if !claimed {
                 return Err(validation(
                     "the buffer already has an in-place read outstanding; take or drop it first"
                         .to_string(),
@@ -2735,16 +2744,13 @@ impl Device {
         }
     }
 
+    /// Maps `buffer`, which the caller has already claimed in the in-place set, for a read.
     fn map_in_place(&self, buffer: wgpu::Buffer, offset: u64, size: u64, serial: u64) -> Readback {
         let start = offset - offset % wgpu::MAP_ALIGNMENT;
         let (skip, offset, size) = ((offset - start) as usize, start, size + (offset - start));
         let loss = Arc::clone(&self.shared.timeline.loss);
         let key = loss.wakers.key();
         let reading = Arc::clone(&self.shared.timeline.in_place);
-        reading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(buffer.clone());
         let state = Arc::new(Mutex::new(None));
         let sink = Arc::clone(&state);
         let wakers = Arc::clone(&loss.wakers);

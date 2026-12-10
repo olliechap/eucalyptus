@@ -2231,7 +2231,7 @@ another read. Off the P3b → P4 gate: no in-tree caller reaches these. Filed by
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | RHI-27 | todo |
+| P4m | XS | RHI-27 | review |
 
 **Goal.** Filed by RHI-27's done ruling (`reviews/done-sweep/batch-m5-ruling.md`, F1), to take near the front of the queue. The
 second-read guard is check-then-insert, not one step: `read_buffer_async` calls
@@ -2246,6 +2246,20 @@ before `map_async`. No engine caller reads one buffer from two threads today.
 **Review.** `euc_rhi` is protected (architect).
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (readback).
+
+**Built (review).** `Device::start_readback`, for a `MAP_READ` buffer, claims the buffer in the
+timeline's in-place set with one `insert` under the set's lock, and refuses the read when the
+buffer was already there. It no longer checks with `reading_in_place` and inserts later in
+`map_in_place`. The claim is the read's until it is taken or dropped, as before, and
+`map_in_place` no longer inserts. `write_buffer` and the submit-time list check still read the
+set through `reading_in_place`, and the submit holds the same lock (RHI-27), so nothing else
+changes.
+
+**Tests.** `euc_rhi` `tests/cts/readback.rs::two_threads_racing_for_one_in_place_read_start_exactly_one`:
+two threads behind a barrier start an in-place read of one buffer, 1,000 rounds. Each round
+exactly one read starts, the other gets `RhiError::Validation`, and the one lands `[1, 2, 3,
+4]`. Without the fix the test fails within the first 30 rounds: three runs failed at rounds 21,
+5 and 22 with "2 reads started". The 32 readback tests pass.
 
 ### RHI-37 Timeline values stay within the driver's value difference
 
