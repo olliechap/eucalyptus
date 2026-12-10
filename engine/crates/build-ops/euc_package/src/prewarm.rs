@@ -36,8 +36,9 @@ use std::time::Duration;
 use euc_materials::PsoPrewarmer;
 use euc_platform::{known_dir, KnownDir};
 use euc_rhi::{
-    ColorAttachment, Device, Format, PipelineHandle, PipelineStatus, RenderPassDesc, RhiError,
-    SpriteDraw, SpriteRenderer, SpriteVertex, Swapchain, Texture,
+    Buffer, BufferDesc, BufferUsage, ColorAttachment, Device, Format, PipelineHandle,
+    PipelineStatus, RenderPassDesc, RhiError, SpriteDraw, SpriteRenderer, SpriteVertex, Swapchain,
+    Texture, TextureDesc, TextureRegion, TextureUsage,
 };
 
 use crate::warmup::{
@@ -151,6 +152,52 @@ pub struct BootWarmup {
 }
 
 impl LaunchWarmup {
+    /// The bar to draw over frames of `format` while this launch's boot walk runs
+    /// ([`Self::overlay`]): `None` when `overlay` is off, for a game that draws
+    /// [`Self::progress`] itself (PKG-28), when there is no boot walk (a first launch, whose
+    /// loading screen has its own bar), or when the walk has already finished.
+    pub fn boot_bar(
+        &self,
+        device: &Device,
+        format: Format,
+        overlay: bool,
+    ) -> Result<Option<WarmupBar>, RhiError> {
+        let booting = self.boot.as_ref().is_some_and(|boot| !boot.is_finished());
+        if !(overlay && booting) {
+            return Ok(None);
+        }
+        WarmupBar::new(device, format).map(Some)
+    }
+
+    /// Draws the boot walk's progress over a frame's `target` with `bar` while the walk runs
+    /// (PKG-19), and lets the bar go once the walk finishes or a draw fails (the error is
+    /// returned). With no bar, as [`Self::boot_bar`] gives when the overlay is off (PKG-28), it
+    /// draws nothing; [`Self::progress`] reaches the total either way.
+    pub fn overlay(
+        &self,
+        bar: &mut Option<WarmupBar>,
+        device: &Device,
+        target: Texture,
+    ) -> Result<(), RhiError> {
+        let Some(shown) = bar.as_mut() else {
+            return Ok(());
+        };
+        let Some(boot) = self.boot.as_ref() else {
+            *bar = None;
+            return Ok(());
+        };
+        let progress = boot.progress();
+        if progress.done >= progress.total {
+            *bar = None;
+            return Ok(());
+        }
+        let drawn = shown.overlay(device, target, &progress);
+        if drawn.is_err() {
+            *bar = None;
+        }
+        drawn
+    }
+
     /// The warm-up's progress now: the boot walk's on a later launch, while it runs; the
     /// blocking walk's report otherwise.
     pub fn progress(&self) -> WarmupProgress {
@@ -311,9 +358,20 @@ impl PipelinePrewarm for InstallPrewarm<'_> {
 /// the target and a light fill as long as the share of pipelines done, drawn with the RHI's
 /// sprite pipeline. The first launch shows it on the swapchain between pipelines
 /// ([`Self::present`], from [`warm_pipelines_with`]'s callback); a later launch draws it over
-/// each frame while the boot walk runs ([`Self::overlay`]).
+/// each frame while the boot walk runs ([`LaunchWarmup::overlay`]).
+///
+/// The bar keeps its one-texel atlas and its vertex buffer for its life, and writes the buffer
+/// only when the fill changes, so a boot walk of many frames creates no texture or buffer
+/// (PKG-28).
 pub struct WarmupBar {
     sprites: SpriteRenderer,
+    device: Device,
+    atlas: Texture,
+    vertices: Buffer,
+    /// The vertices the buffer holds, and the fill they were written for.
+    written: Option<(u32, f32)>,
+    /// Reused for the vertex bytes.
+    bytes: Vec<u8>,
     /// When the bar was last presented, so a fast walk is not held to the display's rate.
     shown: Option<Instant>,
 }
@@ -327,38 +385,51 @@ const BAR_Y: f32 = -0.6;
 const BAR_HALF_HEIGHT: f32 = 0.015;
 /// The shortest time between two presented bars on the first launch, except the last.
 const BAR_INTERVAL: Duration = Duration::from_millis(33);
+/// The most vertices the bar draws: the track's quad and the fill's.
+const BAR_VERTICES: usize = 12;
 
 impl WarmupBar {
     /// A bar for targets of `format`, such as the swapchain's.
     pub fn new(device: &Device, format: Format) -> Result<Self, RhiError> {
+        let sprites = SpriteRenderer::new(device, format)?;
+        let atlas = device.create_texture(&TextureDesc::d2(
+            "euc_package.warmup_bar.atlas",
+            1,
+            1,
+            Format::Rgba8Unorm,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        let vertices = device
+            .write_texture(atlas, &TextureRegion::full(1, 1), &[255; 4], None)
+            .and_then(|()| {
+                device.create_buffer(&BufferDesc::new(
+                    "euc_package.warmup_bar.vertices",
+                    BAR_VERTICES as u64 * SpriteVertex::STRIDE,
+                    BufferUsage::VERTEX | BufferUsage::COPY_DST,
+                ))
+            });
+        let vertices = match vertices {
+            Ok(vertices) => vertices,
+            Err(e) => {
+                device.destroy_texture(atlas);
+                return Err(e);
+            }
+        };
         Ok(Self {
-            sprites: SpriteRenderer::new(device, format)?,
+            sprites,
+            device: device.clone(),
+            atlas,
+            vertices,
+            written: None,
+            bytes: Vec::with_capacity(BAR_VERTICES * SpriteVertex::STRIDE as usize),
             shown: None,
         })
     }
 
     /// The bar's quads at `progress`: the track, then the fill, sampling a one-texel white atlas.
     pub fn quads(progress: &WarmupProgress) -> SpriteDraw {
-        let fraction = progress.fraction().clamp(0.0, 1.0);
-        let mut vertices = Vec::with_capacity(12);
-        let mut quad = |x0: f32, x1: f32, color: [f32; 4]| {
-            let (y0, y1) = (BAR_Y - BAR_HALF_HEIGHT, BAR_Y + BAR_HALF_HEIGHT);
-            for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)] {
-                vertices.push(SpriteVertex {
-                    pos: [x, y],
-                    uv: [0.5, 0.5],
-                    color,
-                });
-            }
-        };
-        quad(-BAR_HALF_WIDTH, BAR_HALF_WIDTH, BAR_TRACK);
-        if fraction > 0.0 {
-            quad(
-                -BAR_HALF_WIDTH,
-                -BAR_HALF_WIDTH + 2.0 * BAR_HALF_WIDTH * fraction,
-                BAR_FILL,
-            );
-        }
+        let mut vertices = Vec::with_capacity(BAR_VERTICES);
+        bar_vertices(progress, |v| vertices.push(v));
         SpriteDraw {
             width: 1,
             height: 1,
@@ -369,7 +440,7 @@ impl WarmupBar {
 
     /// Clears `target` to black and draws the bar on it.
     pub fn draw(
-        &self,
+        &mut self,
         device: &Device,
         target: Texture,
         progress: &WarmupProgress,
@@ -383,7 +454,7 @@ impl WarmupBar {
 
     /// Draws the bar over what `target` holds, as a frame's last pass.
     pub fn overlay(
-        &self,
+        &mut self,
         device: &Device,
         target: Texture,
         progress: &WarmupProgress,
@@ -392,23 +463,41 @@ impl WarmupBar {
     }
 
     fn record(
-        &self,
+        &mut self,
         device: &Device,
         attachment: ColorAttachment,
         progress: &WarmupProgress,
     ) -> Result<(), RhiError> {
-        let draw = Self::quads(progress);
-        let mut result = Ok(());
+        let fill = bar_fraction(progress);
+        let count = match self.written {
+            Some((count, written)) if written == fill => count,
+            _ => {
+                self.bytes.clear();
+                let bytes = &mut self.bytes;
+                let mut count = 0;
+                bar_vertices(progress, |v| {
+                    v.write_bytes(bytes);
+                    count += 1;
+                });
+                // Forget the old fill first: a failed write leaves the buffer unknown.
+                self.written = None;
+                device.write_buffer(self.vertices, 0, &self.bytes)?;
+                self.written = Some((count, fill));
+                count
+            }
+        };
+        let (atlas, vertices) = (self.atlas, self.vertices);
+        let sprites = &self.sprites;
         device.submit_with("euc_package.warmup_bar", |encoder| {
             encoder.begin_render_pass(&RenderPassDesc {
                 label: "euc_package.warmup_bar".into(),
                 color: vec![attachment],
                 ..RenderPassDesc::default()
             });
-            result = self.sprites.record(encoder, &draw);
+            sprites.record_kept(encoder, atlas, vertices, count);
             encoder.end_render_pass();
         });
-        result
+        Ok(())
     }
 
     /// Whether the first launch should present `progress` now: the first report, the last,
@@ -434,6 +523,43 @@ impl WarmupBar {
         }
         self.shown = Some(Instant::now());
         Ok(())
+    }
+}
+
+/// The bar's fill at `progress`, from 0 to 1.
+fn bar_fraction(progress: &WarmupProgress) -> f32 {
+    progress.fraction().clamp(0.0, 1.0)
+}
+
+/// Hands the bar's vertices at `progress` to `push`: the track's quad, then the fill's when
+/// any pipeline is done.
+fn bar_vertices(progress: &WarmupProgress, mut push: impl FnMut(SpriteVertex)) {
+    let fraction = bar_fraction(progress);
+    let mut quad = |x0: f32, x1: f32, color: [f32; 4]| {
+        let (y0, y1) = (BAR_Y - BAR_HALF_HEIGHT, BAR_Y + BAR_HALF_HEIGHT);
+        for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)] {
+            push(SpriteVertex {
+                pos: [x, y],
+                uv: [0.5, 0.5],
+                color,
+            });
+        }
+    };
+    quad(-BAR_HALF_WIDTH, BAR_HALF_WIDTH, BAR_TRACK);
+    if fraction > 0.0 {
+        quad(
+            -BAR_HALF_WIDTH,
+            -BAR_HALF_WIDTH + 2.0 * BAR_HALF_WIDTH * fraction,
+            BAR_FILL,
+        );
+    }
+}
+
+impl Drop for WarmupBar {
+    fn drop(&mut self) {
+        // Destroyed once the GPU is done with the last frame that drew the bar.
+        self.device.destroy_texture(self.atlas);
+        self.device.destroy_buffer(self.vertices);
     }
 }
 

@@ -340,7 +340,7 @@ fn the_loading_screen_bar_reaches_total() {
             .filter(|x| rgba[(row * SIZE as usize + x) * 4 + 1] > 128)
             .count() as u32
     };
-    let bar = WarmupBar::new(&device, Format::Rgba8Unorm).unwrap();
+    let mut bar = WarmupBar::new(&device, Format::Rgba8Unorm).unwrap();
     let mut drawn = Vec::new();
     let report = warm_install_with(&root, &device, &record, &mut |p| {
         bar.draw(&device, target, p).unwrap();
@@ -382,7 +382,7 @@ fn the_loading_screen_bar_reaches_total() {
             TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
         ))
         .unwrap();
-    let bar = WarmupBar::new(&device, Format::Rgba8Unorm).unwrap();
+    let mut bar = WarmupBar::new(&device, Format::Rgba8Unorm).unwrap();
     let empty = WarmupProgress {
         done: 0,
         total: 8,
@@ -393,4 +393,143 @@ fn the_loading_screen_bar_reaches_total() {
     let full = filled(&device);
     assert!((119..=121).contains(&full), "{full}");
     device.destroy_texture(target);
+}
+
+/// PKG-28: the boot walk's bar ([`LaunchWarmup::boot_bar`], as the client asks for it) makes
+/// its atlas and vertex buffer once, and drawing it over many frames, at a changing fill,
+/// creates no texture or buffer; the fill each frame is the progress it was given. With the
+/// overlay off there is no bar, nothing is drawn, and the progress still reaches the total.
+#[test]
+fn the_boot_bar_keeps_its_buffers_and_can_be_left_off() {
+    let dir = temp("bar_kept");
+    let cache = dir.join("cache").join("pipelines.mpso");
+    let Some(device) = launch(&cache) else {
+        return;
+    };
+    let root = packed(&dir);
+    let record = dir.join("cache").join(PSO_WARMUP_RECORD);
+    let go = &mut |_: &WarmupProgress| ControlFlow::Continue(());
+    // The first launch warms and records; the next one starts a boot walk.
+    launch_install(&root, &device, &record, go)
+        .unwrap()
+        .unwrap();
+    drop(device);
+
+    const SIZE: u32 = 200;
+    const FRAMES: u32 = 64;
+    let lit = |device: &Device, target| -> u32 {
+        let rgba = device.read_texture_rgba8(target).unwrap();
+        let row = (SIZE as f32 * 0.8) as usize;
+        (0..SIZE as usize)
+            .filter(|x| rgba[(row * SIZE as usize + x) * 4 + 1] > 128)
+            .count() as u32
+    };
+    let frame = |device: &Device| {
+        device
+            .create_texture(&TextureDesc::d2(
+                "frame",
+                SIZE,
+                SIZE,
+                Format::Rgba8Unorm,
+                TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
+            ))
+            .unwrap()
+    };
+
+    // The overlay on: one atlas and one buffer for the bar's life.
+    let device = launch(&cache).unwrap();
+    let launched = launch_install(&root, &device, &record, go)
+        .unwrap()
+        .unwrap();
+    assert!(launched.boot.is_some(), "a later launch starts a boot walk");
+    let target = frame(&device);
+    let made = |device: &Device| {
+        let report = device.memory_report();
+        (report.textures_created, report.buffers_created)
+    };
+    let before = made(&device);
+    // A bar while the walk runs. A walk that already finished (a fast machine compiles eight
+    // cached pipelines quickly) rightly gets none, and the frames below use a bar of their own.
+    let mut bar = match launched
+        .boot_bar(&device, Format::Rgba8Unorm, true)
+        .unwrap()
+    {
+        Some(bar) => bar,
+        None => {
+            assert!(
+                launched.boot.as_ref().unwrap().is_finished(),
+                "a bar while it runs"
+            );
+            WarmupBar::new(&device, Format::Rgba8Unorm).unwrap()
+        }
+    };
+    let after_new = made(&device);
+    assert_eq!(
+        after_new,
+        (before.0 + 1, before.1 + 1),
+        "the atlas and the buffer"
+    );
+    for i in 0..FRAMES {
+        let progress = WarmupProgress {
+            done: i % 9,
+            total: 8,
+            failed: 0,
+        };
+        bar.draw(&device, target, &progress).unwrap();
+        // The fill drawn is this frame's, not one the buffer held before: 120 pixels is the
+        // whole track, so `done` of 8 lights about `done` × 15 of them.
+        let fill = lit(&device, target);
+        let want = (progress.done.min(8) * 15) as i64;
+        assert!(
+            (fill as i64 - want).abs() <= 1,
+            "frame {i}: {fill} lit, {want} expected"
+        );
+    }
+    assert_eq!(made(&device), after_new, "{FRAMES} frames create nothing");
+    // Through the launch, until the walk finishes and the bar goes.
+    let mut bar = Some(bar);
+    let started = Instant::now();
+    while bar.is_some() && started.elapsed() < WAIT {
+        launched.overlay(&mut bar, &device, target).unwrap();
+    }
+    assert!(bar.is_none(), "the bar goes when the walk finishes");
+    assert_eq!(
+        made(&device),
+        after_new,
+        "drawing over frames creates nothing"
+    );
+    let progress = launched.progress();
+    assert_eq!((progress.done, progress.total), (8, 8));
+    device.destroy_texture(target);
+    drop(launched);
+    drop(device);
+
+    // The overlay off: no bar, nothing drawn over the frame, and the progress still finishes.
+    let device = launch(&cache).unwrap();
+    let launched = launch_install(&root, &device, &record, go)
+        .unwrap()
+        .unwrap();
+    let target = frame(&device);
+    let blank = device.read_texture_rgba8(target).unwrap();
+    let before = made(&device);
+    let mut off = launched
+        .boot_bar(&device, Format::Rgba8Unorm, false)
+        .unwrap();
+    assert!(off.is_none(), "no bar with the overlay off");
+    let started = Instant::now();
+    let mut frames = 0;
+    while (frames < FRAMES || launched.progress().done < 8) && started.elapsed() < WAIT {
+        launched.overlay(&mut off, &device, target).unwrap();
+        frames += 1;
+    }
+    assert_eq!(
+        device.read_texture_rgba8(target).unwrap(),
+        blank,
+        "nothing drawn"
+    );
+    assert_eq!(made(&device), before, "nothing made");
+    let progress = launched.progress();
+    assert_eq!((progress.done, progress.total), (8, 8));
+    device.destroy_texture(target);
+    let _ = std::fs::remove_dir_all(&dir);
 }
