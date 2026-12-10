@@ -15,7 +15,7 @@ use crate::pipeline::{
 use crate::types::{
     BufferDesc, BufferUsage, Format, SamplerDesc, ShaderStages, TextureDesc, TextureUsage,
 };
-use crate::{Device, RhiError, Sampler};
+use crate::{Buffer, Device, RhiError, Sampler, Texture};
 
 #[derive(Clone, Debug)]
 pub struct SpriteVertex {
@@ -33,13 +33,23 @@ pub struct SpriteDraw {
     pub vertices: Vec<SpriteVertex>,
 }
 
+impl SpriteVertex {
+    /// The bytes of one vertex in the sprite pipeline's vertex buffer.
+    pub const STRIDE: u64 = 32;
+
+    /// Appends this vertex's [`Self::STRIDE`] bytes to `out`, as the sprite pipeline reads them.
+    pub fn write_bytes(&self, out: &mut Vec<u8>) {
+        for value in self.pos.into_iter().chain(self.uv).chain(self.color) {
+            out.extend(value.to_le_bytes());
+        }
+    }
+}
+
 impl SpriteDraw {
     fn vertex_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.vertices.len() * 32);
+        let mut bytes = Vec::with_capacity(self.vertices.len() * SpriteVertex::STRIDE as usize);
         for vertex in &self.vertices {
-            for value in vertex.pos.into_iter().chain(vertex.uv).chain(vertex.color) {
-                bytes.extend(value.to_le_bytes());
-            }
+            vertex.write_bytes(&mut bytes);
         }
         bytes
     }
@@ -173,6 +183,25 @@ impl SpriteRenderer {
             ),
             &bytes,
         )?;
+        self.record_kept(encoder, atlas, vertices, draw.vertices.len() as u32);
+        self.device.destroy_texture(atlas);
+        self.device.destroy_buffer(vertices);
+        Ok(())
+    }
+
+    /// Records `count` vertices of `vertices` sampling `atlas` into the open render pass, both
+    /// kept by the caller across frames (PKG-28): `atlas` an `Rgba8Unorm` texture with
+    /// `SAMPLED`, `vertices` a `VERTEX` buffer laid out as [`SpriteVertex::write_bytes`] writes.
+    pub fn record_kept(
+        &self,
+        encoder: &mut CommandEncoder,
+        atlas: Texture,
+        vertices: Buffer,
+        count: u32,
+    ) {
+        if count == 0 {
+            return;
+        }
         encoder.set_pipeline(self.pipeline);
         encoder.bind_transient(
             0,
@@ -186,10 +215,7 @@ impl SpriteRenderer {
             ),
         );
         encoder.set_vertex_buffer(0, vertices, 0);
-        encoder.draw(draw.vertices.len() as u32, 1, 0, 0);
-        self.device.destroy_texture(atlas);
-        self.device.destroy_buffer(vertices);
-        Ok(())
+        encoder.draw(count, 1, 0, 0);
     }
 }
 

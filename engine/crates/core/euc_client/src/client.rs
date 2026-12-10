@@ -359,7 +359,12 @@ impl OpenWindow {
         // A package warms its materials' PSO payload (`euc_package::prewarm`), its progress on
         // the swapchain on a first launch; a 2D client has no materials.
         #[cfg(feature = "world")]
-        let (warmup, warmup_bar) = launch_warmup(&program, &device, &mut swapchain);
+        let (warmup, warmup_bar) = launch_warmup(
+            &program,
+            &device,
+            &mut swapchain,
+            warmup_overlay(&|k| settings.value(k)),
+        );
         let output_format = swapchain.format();
         let focused = window.has_focus();
         let parts = WindowParts { window, swapchain };
@@ -2079,14 +2084,25 @@ async fn page_device(
     Ok((device, surface))
 }
 
+/// Whether the boot walk's bar is drawn over frames: `package.warmup_overlay`, on unless a
+/// game that draws `Client::warmup_progress` itself turns it off (PKG-28).
+#[cfg(feature = "world")]
+fn warmup_overlay(lookup: SettingLookup<'_>) -> bool {
+    lookup(euc_package::prewarm::WARMUP_OVERLAY_SETTING)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
 /// This launch's PSO warm-up on `device`: the first launch's walk shows its progress on the
 /// swapchain between pipelines (a bar; the window is otherwise blank until the first frame),
-/// and a later launch keeps the bar to draw over frames while its boot walk runs (PKG-19).
+/// and a later launch keeps the bar to draw over frames while its boot walk runs (PKG-19),
+/// unless `overlay` is off (PKG-28).
 #[cfg(feature = "world")]
 fn launch_warmup(
     program: &str,
     device: &Device,
     swapchain: &mut Swapchain,
+    overlay: bool,
 ) -> (
     Option<euc_package::prewarm::LaunchWarmup>,
     Option<euc_package::prewarm::WarmupBar>,
@@ -2114,7 +2130,7 @@ fn launch_warmup(
         .as_ref()
         .and_then(|w| w.boot.as_ref())
         .is_some_and(|boot| !boot.is_finished());
-    let bar = if booting {
+    let bar = if booting && overlay {
         bar.unwrap_or_else(make_bar)
     } else {
         None
@@ -2123,7 +2139,7 @@ fn launch_warmup(
 }
 
 /// Draws the boot walk's progress over a frame's `target` until the walk finishes, then lets
-/// the bar go (PKG-19).
+/// the bar go (PKG-19, `LaunchWarmup::overlay`).
 #[cfg(feature = "world")]
 fn draw_boot_warmup(
     program: &str,
@@ -2132,19 +2148,12 @@ fn draw_boot_warmup(
     bar: &mut Option<euc_package::prewarm::WarmupBar>,
     target: euc_rhi::Texture,
 ) {
-    let Some(shown) = bar.as_ref() else {
-        return;
-    };
-    let Some(boot) = warmup.as_ref().and_then(|w| w.boot.as_ref()) else {
+    let Some(warmup) = warmup.as_ref() else {
         *bar = None;
         return;
     };
-    let progress = boot.progress();
-    if progress.done >= progress.total {
-        *bar = None;
-    } else if let Err(e) = shown.overlay(device, target, &progress) {
+    if let Err(e) = warmup.overlay(bar, device, target) {
         report!("{program}: warm-up bar: {e}");
-        *bar = None;
     }
 }
 
@@ -2220,6 +2229,31 @@ mod tests {
     fn settings_and_the_kernel_name_the_same_pacing_rows() {
         assert_eq!(euc_kernel::PACING_KEY, euc_settings::PACING_KEY);
         assert_eq!(euc_kernel::PACING_HZ_KEY, euc_settings::PACING_HZ_KEY);
+    }
+
+    /// PKG-28: the boot walk's bar is on by default, as the catalogue declares it, and off when
+    /// the game turns `package.warmup_overlay` off.
+    #[cfg(feature = "world")]
+    #[test]
+    fn the_warm_up_overlay_follows_its_setting() {
+        let key = euc_package::prewarm::WARMUP_OVERLAY_SETTING;
+        let module = euc_reflect::settings::ModuleSettings::from_ron(include_str!(
+            "../../../../../docs/game-engine/modules/build-ops/packaging-deployment.settings.ron"
+        ))
+        .unwrap();
+        let declared = module
+            .settings
+            .iter()
+            .find(|s| s.key == key)
+            .map(|s| s.default.clone());
+        assert_eq!(declared, Some(SettingValue::Bool(true)));
+        assert!(warmup_overlay(&|_| None));
+        assert!(warmup_overlay(
+            &|k| (k == key).then_some(SettingValue::Bool(true))
+        ));
+        assert!(!warmup_overlay(
+            &|k| (k == key).then_some(SettingValue::Bool(false))
+        ));
     }
 
     #[test]

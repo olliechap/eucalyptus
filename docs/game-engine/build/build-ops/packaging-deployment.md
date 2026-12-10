@@ -557,7 +557,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PKG-19 | todo |
+| P4m | S | PKG-19 | review |
 
 **Goal.** Filed by PKG-19's done ruling (`reviews/done-sweep/batch-m1-ruling.md`, F3): the PR 710 review's N3, recorded under
 PKG-19 as not done. `WarmupBar` makes an atlas and a vertex buffer every frame while the boot walk
@@ -570,6 +570,32 @@ live until read.
 nothing is drawn and `warmup_progress` still reaches the total.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (PSO warm-up).
+
+**Built (review).**
+- **Kept buffers.** `WarmupBar` makes its one-texel atlas and a 12-vertex buffer once, in
+  `new`, and destroys them when dropped. Each draw writes the buffer only when the fill
+  changes, into a byte vector it reuses, and records through `SpriteRenderer::record_kept`
+  (`euc_rhi`), which draws from a caller's atlas and buffer. `SpriteRenderer::record` is
+  unchanged for every other caller. `draw` and `overlay` now take `&mut self`.
+- **Overlay off.** `package.warmup_overlay` (Toggle, Game, default on, live) in
+  `packaging-deployment.settings.ron`. `euc_client` reads it when it opens the window: off,
+  a later launch keeps no bar, and nothing is drawn over its frames while the boot walk runs.
+  `Client::warmup_progress` is unchanged. The first launch's loading screen keeps its bar,
+  since it runs before the game draws anything.
+- `LaunchWarmup::overlay(bar, device, target)` holds what the client's `draw_boot_warmup`
+  did (draw while the walk runs, let the bar go when it ends or a draw fails), so it can be
+  tested without a window.
+
+**Tests.**
+- `prewarm::the_boot_bar_keeps_its_buffers_and_can_be_left_off` (lavapipe): `WarmupBar::new`
+  creates one texture and one buffer. 64 frames at a changing fill then create none, and each
+  frame lights the fill it was given (about 15 pixels per pipeline done). Drawing through
+  `LaunchWarmup::overlay` until the boot walk ends creates none, and the bar goes. With no
+  bar, nothing is drawn over the frame and the progress reaches 8 of 8.
+- Mutations: a bar that reuses its old vertices fails the fill check at frame 1; drawing
+  through `SpriteRenderer::record` (a new atlas and buffer each frame) fails the count.
+- `euc_client` `the_warm_up_overlay_follows_its_setting`: the declared default is on, and
+  the client's read follows the setting.
 
 ### PKG-20 Agent package paths stay in the project on Windows
 
