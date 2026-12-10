@@ -549,3 +549,98 @@ fn server_teleports_are_accepted_not_corrected() {
     assert!(last.rollbacks > after.rollbacks, "{last:?}");
     assert_eq!(last.teleports, after.teleports, "{last:?}");
 }
+
+/// NETC-26: another player's pawn respawns about 20 m away on a lossy link. Client 1 draws it
+/// by snapshot interpolation: no drawn frame lies between the two places (it is drawn at its old
+/// place until render time reaches the respawn, then at the new one), and a lagged rig
+/// following it cuts once.
+#[test]
+fn a_remote_teleport_is_drawn_as_a_cut() {
+    // Four frames a tick, so render time falls between states.
+    let mut scene = Scene::with(
+        2,
+        Link {
+            latency_ms: 50.0,
+            loss: 0.01,
+        },
+        false,
+        Setup {
+            frames_per_tick: 4,
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    scene.frames(120);
+    let pawn = scene.pawns[0];
+    let (remote, cam) = {
+        let mut w = scene.clients[1].world.lock().unwrap();
+        let remote = remote_pawn(&mut w);
+        let cam = w.spawn();
+        let mut rig = CameraRig {
+            target: Some(remote),
+            ..CameraRig::default()
+        };
+        rig.params.rotation_lag = 0.2;
+        w.insert(cam, rig).unwrap();
+        (remote, cam)
+    };
+    scene.frames(30);
+    let cuts = |scene: &Scene| {
+        let w = scene.clients[1].world.lock().unwrap();
+        w.get::<CameraRig>(cam).unwrap().cuts
+    };
+    let cuts_before = cuts(&scene);
+    let (old, new) = {
+        let mut w = scene.server_world.lock().unwrap();
+        let old = w.get::<WorldTransform>(pawn).unwrap().position.0;
+        let new = euc_math::DVec3::new(-16.0, old.y, 20.0);
+        w.insert(
+            pawn,
+            euc_gameplay::RespawnPoint {
+                position: euc_math::WorldPos(new),
+                yaw: 0.0,
+                checkpoint: None,
+            },
+        )
+        .unwrap();
+        w.insert(pawn, euc_gameplay::RespawnRequest).unwrap();
+        (old, new)
+    };
+    let flat =
+        |a: euc_math::DVec3, b: euc_math::DVec3| ((a.x - b.x).powi(2) + (a.z - b.z).powi(2)).sqrt();
+    assert!(flat(old, new) > 15.0);
+    // Frame to frame, the drawn pawn walks (well under a metre a frame) except for one jump
+    // the whole way across: no frame is drawn part way.
+    let drawn = |scene: &Scene| {
+        let w = scene.clients[1].world.lock().unwrap();
+        drawn_transform(&w, remote).unwrap().position.0
+    };
+    let mut last = drawn(&scene);
+    let (mut jumps, mut partial) = (0, Vec::new());
+    for f in 0..90 * 4 {
+        // One server tick in four client frames, client 1's checked after each of its own.
+        if f % 4 == 0 {
+            scene.server.step_frames(1, DT);
+            for _ in 0..4 {
+                scene.clients[0].app.step_frames(1, DT / 4.0);
+            }
+        }
+        scene.clients[1].app.step_frames(1, DT / 4.0);
+        let now = drawn(&scene);
+        let step = flat(last, now);
+        if step > 15.0 {
+            jumps += 1;
+            assert!(flat(now, new) < 2.0, "frame {f}: jumped to {now:?}");
+        } else if step > 1.0 {
+            partial.push((f, step));
+        }
+        last = now;
+    }
+    assert_eq!(jumps, 1, "drawn as one jump");
+    assert!(partial.is_empty(), "drawn part way: {partial:?}");
+    assert_eq!(
+        cuts(&scene).wrapping_sub(cuts_before),
+        1,
+        "the rig cut once"
+    );
+}
