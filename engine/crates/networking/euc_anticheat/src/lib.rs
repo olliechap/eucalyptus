@@ -39,7 +39,8 @@ mod validate;
 mod visibility;
 
 pub use assist::{
-    assist_codes, AimAssistAuditor, AssistAuditConfig, AssistAuditStats, ServerAimTargets,
+    assist_codes, AimAssistAuditor, AssistAuditConfig, AssistAuditStats, SampleKey,
+    ServerAimTargets,
 };
 pub use case::{
     CaseAction, CaseBook, CaseCounts, CaseDecision, CaseError, CaseFileError, CaseId, CasePolicy,

@@ -55,7 +55,7 @@
             // auditor yet; a game registers it with its own server targets.
             key: "anticheat.assist_sample_n",
             name: "Aim assist audit sampling",
-            help: "Recomputes one in this many aim-assisted frames per player on the server, against the server's own targets. Assist on a mouse frame or past the limit is checked on every frame.",
+            help: "Recomputes about one in this many aim-assisted frames per player on the server, against the server's own targets, drawn by a key the server never sends. Assist on a mouse frame or past the limit is checked on every frame.",
             section: "Validators",
             kind: Int(min: 1, max: 64),
             default: 8,
@@ -68,9 +68,9 @@
             // ACHT-18: `AssistAuditConfig::max_per_tick`. Not live, as above.
             key: "anticheat.assist_max_per_tick",
             name: "Aim assist audits per tick",
-            help: "The most sampled aim-assisted frames recomputed in one server tick. Sampled frames past it are skipped and counted, so a busy tick sheds these checks before it slows the game.",
+            help: "The most sampled aim-assisted frames recomputed in one server tick. Sampled frames past it are skipped and counted, so a busy tick sheds these checks before it slows the game. Each costs about 3.4 µs at worst, so 32 is about 0.11 ms a tick.",
             section: "Validators",
-            kind: Int(min: 1, max: 1024),
+            kind: Int(min: 1, max: 32),
             default: 16,
             scope: Game,
             cost: [Cpu],

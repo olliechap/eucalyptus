@@ -10,16 +10,23 @@
 //!   past [`AIM_ASSIST_MAX_RAD`] is `ASSIST_OUT_OF_BOUNDS`. Both are `Review`: no honest client
 //!   produces either (the client's runner gives a mouse frame no assist, and the codec cannot
 //!   carry more than the limit).
-//! - **A sample** of the frames that carry assist: one in `anticheat.assist_sample_n` per
-//!   connection, by a counter so the choice is deterministic, at most
-//!   `anticheat.assist_max_per_tick` a tick (the rest are shed and counted, as the line-of-sight
-//!   sampler sheds). The tick's [`AssistInput`] is rebuilt from the frames themselves: the view
-//!   the connection's previous real frame ended at, the look from it to this frame's view,
-//!   `moving` from [`assist_moving`] over the move and look axes the game names, the source from
-//!   [`LookSource::of_frame`] and the tick's length. [`audit_check`] recomputes it. A delta
-//!   that differs by more than one codec step, or names another target, is `ASSIST_DIFFERS`:
-//!   `Info`, and `Review` at `differs_strikes` in the strike window, since the server's rewound
-//!   targets are not the client's interpolated ones bit for bit.
+//! - **A sample** of the frames that carry assist and have a baseline: about one in
+//!   `anticheat.assist_sample_n`, drawn by a keyed hash of the connection and the tick under a
+//!   [`SampleKey`] the server holds and never sends, so a client cannot tell which of its frames
+//!   are checked, and a replay with the same key draws the same sample. At most
+//!   `anticheat.assist_max_per_tick` are recomputed a tick, starting from a connection that
+//!   moves on each tick so no connection is shed more than another (the rest are shed and
+//!   counted, as the line-of-sight sampler sheds). The tick's [`AssistInput`] is rebuilt from
+//!   the frames themselves: the view the connection's previous real frame ended at, the look
+//!   from it to this frame's view, `moving` from [`assist_moving`] over the move and look axes
+//!   the game names, the source from [`LookSource::of_frame`] and the tick's length.
+//!   [`euc_input::aim_assist`] recomputes it as [`euc_input::audit_check`] does. A delta more
+//!   than one codec step from every recomputation is `ASSIST_DIFFERS`; one within a step of a
+//!   recomputation that held another target agrees (a quantised view flips the choice between
+//!   near-equal candidates). `ASSIST_DIFFERS` is `Info`: honest agreement against a game's real
+//!   targets over rewound state is not measured yet, and the server's rewound targets are not
+//!   the client's interpolated ones bit for bit. [`AssistAuditConfig::differs_review`] makes
+//!   `differs_strikes` in the strike window a `Review`, off by default.
 //!
 //! **What the server cannot know**, so it accepts any honest choice of it: the player's own
 //! tier (`input.aim_assist.tier`, any tier up to the mode's `max_tier`, and `Off`) and gyro
@@ -39,9 +46,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use euc_ecs::World;
 use euc_input::{
-    assist_moving, audit_check, AimAssistAudit, AimAssistDelta, AimAssistSettings, AimTarget,
-    AssistInput, AssistTier, AuditVerdict, InputFrame, InputFrameFlags, LookSource, PlayerSlot,
-    ViewAngles, AIM_ASSIST_MAX_RAD, MAX_AIM_TARGETS,
+    aim_assist, assist_moving, audit_step, AimAssistDelta, AimAssistSettings, AimAssistState,
+    AimTarget, AssistInput, AssistTier, InputFrame, InputFrameFlags, LookSource, ViewAngles,
+    AIM_ASSIST_MAX_RAD, MAX_AIM_TARGETS,
 };
 use euc_netcode::ServerInputs;
 use euc_transport::ConnectionId;
@@ -56,7 +63,7 @@ pub mod assist_codes {
     pub const MOUSE_ASSIST: u16 = 10;
     /// An assist axis past `AIM_ASSIST_MAX_RAD`. Observed: the larger axis; limit: the bound.
     pub const ASSIST_OUT_OF_BOUNDS: u16 = 11;
-    /// The server's recomputation differs by more than one codec step, or chose another target.
+    /// The delta is more than one codec step from every recomputation the server makes.
     /// Observed: the largest axis difference from the nearest recomputation, radians; limit: one
     /// codec step.
     pub const ASSIST_DIFFERS: u16 = 12;
@@ -80,14 +87,21 @@ pub trait ServerAimTargets: Send + Sync {
 /// How the auditor samples and strikes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AssistAuditConfig {
-    /// `anticheat.assist_sample_n`, 1 to 64: one in this many assisted frames per connection.
+    /// `anticheat.assist_sample_n`, 1 to 64: about one in this many assisted frames with a
+    /// baseline, per connection.
     pub sample_n: u32,
-    /// `anticheat.assist_max_per_tick`, 1 to 1024: recomputations a tick at most.
+    /// `anticheat.assist_max_per_tick`, 1 to 32: recomputations a tick at most (each about
+    /// 3.4 µs at worst, `bench_assist_audit_16`).
     pub max_per_tick: u32,
     /// `anticheat.strike_window_s`.
     pub strike_window_s: f32,
-    /// Differing frames in the strike window that make a `Review`.
+    /// With [`Self::differs_review`], differing frames in the strike window that make a
+    /// `Review`.
     pub differs_strikes: u32,
+    /// `ASSIST_DIFFERS` becomes `Review` at `differs_strikes` in the window. Off by default, so
+    /// it is only ever `Info`, until a game measures honest agreement against its real
+    /// targets (the input spec's bar: 99.9% in soak) and sets the tolerance from it.
+    pub differs_review: bool,
 }
 
 impl Default for AssistAuditConfig {
@@ -97,7 +111,46 @@ impl Default for AssistAuditConfig {
             max_per_tick: 16,
             strike_window_s: 1.0,
             differs_strikes: 3,
+            differs_review: false,
         }
+    }
+}
+
+/// The server's secret for the sample: a key for a keyed hash of (connection, tick). One per
+/// match, held by the server and never replicated, so a client cannot predict which of its
+/// frames are recomputed.
+#[derive(Clone)]
+pub struct SampleKey([u8; 32]);
+
+impl std::fmt::Debug for SampleKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SampleKey(..)")
+    }
+}
+
+impl SampleKey {
+    /// A key from the operating system's random source: what a match uses.
+    pub fn random() -> Result<Self, getrandom::Error> {
+        let mut k = [0u8; 32];
+        // A key, not sim randomness: the one place the auditor reads the OS.
+        #[allow(clippy::disallowed_methods)]
+        getrandom::fill(&mut k)?;
+        Ok(Self(k))
+    }
+
+    /// A key from `seed`, for tests and replays, which draw the same sample again.
+    pub fn from_seed(seed: [u8; 32]) -> Self {
+        Self(seed)
+    }
+
+    /// Whether `conn`'s frame at `tick` is in a one-in-`n` sample.
+    fn draws(&self, conn: ConnectionId, tick: u64, n: u32) -> bool {
+        let mut msg = [0u8; 12];
+        msg[..4].copy_from_slice(&conn.0.to_le_bytes());
+        msg[4..].copy_from_slice(&tick.to_le_bytes());
+        let h = blake3::keyed_hash(&self.0, &msg);
+        let word = u64::from_le_bytes(h.as_bytes()[..8].try_into().unwrap_or_default());
+        word.is_multiple_of(u64::from(n))
     }
 }
 
@@ -114,7 +167,10 @@ pub struct AssistAuditStats {
     pub shed: u64,
     /// Assisted frames with no baseline view: not recomputed.
     pub no_baseline: u64,
+    /// Recomputed frames that agreed, `target_only` among them.
     pub agreed: u64,
+    /// Agreed frames whose delta is within a step of a recomputation that held another target.
+    pub target_only: u64,
     pub mouse_assist: u64,
     pub out_of_bounds: u64,
     pub differed: u64,
@@ -124,8 +180,6 @@ pub struct AssistAuditStats {
 struct Conn {
     /// The tick and view of the connection's last real frame.
     last: Option<(u64, ViewAngles)>,
-    /// Assisted frames seen, for the sample.
-    count: u64,
     differs: Window,
 }
 
@@ -137,10 +191,22 @@ pub struct AimAssistAuditor {
     /// The frame axes that count as the player moving: the game's move and look actions.
     motion_axes: Vec<usize>,
     config: AssistAuditConfig,
+    key: SampleKey,
     conns: BTreeMap<ConnectionId, Conn>,
     stats: AssistAuditStats,
     shared: Arc<Mutex<AssistAuditStats>>,
     targets: Vec<AimTarget>,
+    /// This tick's connections with a frame, for the rotating start.
+    order: Vec<ConnectionId>,
+}
+
+/// How a sampled frame compared with the server's recomputations.
+enum Recomputed {
+    Agrees,
+    /// Within a step of a recomputation that held another target.
+    TargetOnly,
+    /// The smallest largest-axis difference from any recomputation.
+    Differs(f32),
 }
 
 impl std::fmt::Debug for AimAssistAuditor {
@@ -176,12 +242,14 @@ fn wrap(a: f32) -> f32 {
 impl AimAssistAuditor {
     /// `settings` is the mode's assist tuning from the server (its `max_tier` is the mode's;
     /// its `tier` and `gyro`, the player's choices, are not used). `motion_axes` are the frame
-    /// axes of the game's move and look actions, as the client's runner counts them.
+    /// axes of the game's move and look actions, as the client's runner counts them. `key` is
+    /// the match's [`SampleKey`]: [`SampleKey::random`] in a match.
     pub fn new(
         targets_of: Arc<dyn ServerAimTargets>,
         settings: AimAssistSettings,
         motion_axes: Vec<usize>,
         config: AssistAuditConfig,
+        key: SampleKey,
     ) -> Self {
         Self {
             targets_of,
@@ -189,14 +257,16 @@ impl AimAssistAuditor {
             motion_axes,
             config: AssistAuditConfig {
                 sample_n: config.sample_n.clamp(1, 64),
-                max_per_tick: config.max_per_tick.clamp(1, 1024),
+                max_per_tick: config.max_per_tick.clamp(1, 32),
                 differs_strikes: config.differs_strikes.max(1),
                 ..config
             },
+            key,
             conns: BTreeMap::new(),
             stats: AssistAuditStats::default(),
             shared: Arc::default(),
             targets: Vec::with_capacity(MAX_AIM_TARGETS),
+            order: Vec::new(),
         }
     }
 
@@ -210,13 +280,13 @@ impl AimAssistAuditor {
     }
 
     /// Whether any honest choice the server cannot see recomputes `delta` (see the module
-    /// doc), and otherwise the smallest axis difference from a recomputation.
+    /// doc): each is one run of [`aim_assist`], compared as [`euc_input::audit_check`] compares.
     fn recompute(
         &self,
         input: AssistInput,
         delta: AimAssistDelta,
         targets: &[AimTarget],
-    ) -> Result<(), f32> {
+    ) -> Recomputed {
         let named = delta
             .target
             .and_then(|i| targets.get(usize::from(i)))
@@ -226,43 +296,38 @@ impl AimAssistAuditor {
         } else {
             &[true]
         };
+        let step = audit_step();
         let mut nearest = f32::INFINITY;
+        let mut close = false;
         for &tier in TIERS.iter().filter(|t| **t <= self.settings.max_tier) {
             for &gyro in gyros {
                 for previous in [None, named] {
-                    let record = AimAssistAudit {
-                        tick: 0,
-                        player: PlayerSlot(0),
-                        input,
-                        settings: AimAssistSettings {
-                            tier,
-                            gyro,
-                            ..self.settings
-                        },
-                        previous,
-                        target_net_id: named,
-                        delta,
+                    let settings = AimAssistSettings {
+                        tier,
+                        gyro,
+                        ..self.settings
                     };
-                    match audit_check(&record, targets, self.settings.max_tier) {
-                        AuditVerdict::Agrees => return Ok(()),
-                        _ => {
-                            let mut state = euc_input::AimAssistState { target: previous };
-                            let again = euc_input::aim_assist(
-                                &record.settings,
-                                &mut state,
-                                &input,
-                                targets,
-                            );
-                            let off = (again.yaw - delta.yaw)
-                                .abs()
-                                .max((again.pitch - delta.pitch).abs());
-                            nearest = nearest.min(off);
+                    let mut state = AimAssistState { target: previous };
+                    let again = aim_assist(&settings, &mut state, &input, targets);
+                    let (dy, dp) = (
+                        (again.yaw - delta.yaw).abs(),
+                        (again.pitch - delta.pitch).abs(),
+                    );
+                    if dy <= step && dp <= step {
+                        if state.target == named {
+                            return Recomputed::Agrees;
                         }
+                        close = true;
                     }
+                    nearest = nearest.min(dy.max(dp));
                 }
             }
         }
-        Err(nearest)
+        if close {
+            Recomputed::TargetOnly
+        } else {
+            Recomputed::Differs(nearest)
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -293,7 +358,11 @@ impl AimAssistAuditor {
             return;
         }
         self.stats.assisted += 1;
-        let largest = d.yaw.abs().max(d.pitch.abs());
+        let largest = if d.yaw.is_nan() || d.pitch.is_nan() {
+            f32::NAN
+        } else {
+            d.yaw.abs().max(d.pitch.abs())
+        };
         let source = LookSource::of_frame(frame);
         if source == LookSource::Mouse && (d.yaw != 0.0 || d.pitch != 0.0) {
             self.stats.mouse_assist += 1;
@@ -319,16 +388,16 @@ impl AimAssistAuditor {
             ));
             return;
         }
-        // The sample: by a counter per connection, so the choice is deterministic.
-        c.count += 1;
-        if !(c.count - 1).is_multiple_of(u64::from(self.config.sample_n)) {
-            self.stats.sampled_out += 1;
-            return;
-        }
+        // Only a frame with a baseline is drawn, so a client that withholds the frame before
+        // one cannot spend the sample; the draw is the server's keyed hash.
         let Some(start) = start else {
             self.stats.no_baseline += 1;
             return;
         };
+        if !self.key.draws(conn, tick, self.config.sample_n) {
+            self.stats.sampled_out += 1;
+            return;
+        }
         if *budget == 0 {
             self.stats.shed += 1;
             return;
@@ -354,23 +423,28 @@ impl AimAssistAuditor {
         let verdict = self.recompute(input, d, &targets);
         self.targets = targets;
         match verdict {
-            Ok(()) => self.stats.agreed += 1,
-            Err(off) => {
+            Recomputed::Agrees => self.stats.agreed += 1,
+            Recomputed::TargetOnly => {
+                self.stats.agreed += 1;
+                self.stats.target_only += 1;
+            }
+            Recomputed::Differs(off) => {
                 self.stats.differed += 1;
                 let c = self.conns.entry(conn).or_default();
                 let n = c.differs.add(tick, strike_ticks, 1);
-                let severity = if n >= u64::from(self.config.differs_strikes) {
-                    Severity::Review
-                } else {
-                    Severity::Info
-                };
+                let severity =
+                    if self.config.differs_review && n >= u64::from(self.config.differs_strikes) {
+                        Severity::Review
+                    } else {
+                        Severity::Info
+                    };
                 out.push(event(
                     conn,
                     tick,
                     ASSIST_DIFFERS,
                     severity,
                     off,
-                    euc_input::audit_step(),
+                    audit_step(),
                 ));
             }
         }
@@ -416,12 +490,28 @@ impl ServerValidator for AimAssistAuditor {
         let strike_ticks = ctx.ticks(self.config.strike_window_s);
         let mut budget = self.config.max_per_tick;
         if let Some(inputs) = ctx.world.resource::<ServerInputs>() {
-            // Connections in id order, so the events come out in a fixed order.
-            for (&conn, frame) in &inputs.by_connection {
-                if ctx.connected.binary_search(&conn).is_ok() {
+            // Connections in id order from a start that moves on each tick, so the cap sheds
+            // every connection alike and the events come out in an order fixed by the tick.
+            let mut order = std::mem::take(&mut self.order);
+            order.clear();
+            order.extend(
+                inputs
+                    .by_connection
+                    .keys()
+                    .filter(|c| ctx.connected.binary_search(c).is_ok()),
+            );
+            let first = if order.is_empty() {
+                0
+            } else {
+                (ctx.tick % order.len() as u64) as usize
+            };
+            for i in 0..order.len() {
+                let conn = order[(first + i) % order.len()];
+                if let Some(frame) = inputs.by_connection.get(&conn) {
                     self.check_frame(ctx, conn, frame, strike_ticks, &mut budget, out);
                 }
             }
+            self.order = order;
         }
         *self.shared.lock().unwrap_or_else(PoisonError::into_inner) = self.stats;
     }
