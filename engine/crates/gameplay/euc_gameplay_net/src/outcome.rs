@@ -24,6 +24,7 @@
 //! projectile's lifetime, the swing's length) has run. Both drop it with no confirm and count it.
 
 use euc_ecs::{Entity, Resource, World};
+use euc_gameplay_weapons::ShotImpact;
 use euc_netcode::{FireHit, FireHits, FireOutcome, MAX_CONFIRM_AGE_TICKS};
 use euc_replication::NetEntity;
 use euc_transport::ConnectionId;
@@ -58,6 +59,9 @@ pub struct PendingOutcomes {
     open: Vec<Pending>,
     evicted: u64,
     aged_out: u64,
+    /// The targets one swing's impacts hit this tick, kept between ticks so reading them
+    /// allocates nothing once it has grown (ECS-34).
+    swing_targets: Vec<(NetEntity, u8)>,
 }
 
 impl Resource for PendingOutcomes {}
@@ -236,6 +240,25 @@ pub(crate) fn open_swing(
     });
 }
 
+/// Counts every replicated target `weapon`'s swing `seq` damaged in the impacts the world's
+/// events show this tick. The impacts are read in place (`World::events`), not copied, and the
+/// targets gathered into the book's own buffer, so a steady tick with open swings allocates
+/// nothing (ECS-34, the #709 review's N4).
+pub(crate) fn swing_hits_from_impacts(world: &mut World, (weapon, seq): (Entity, u32)) {
+    let mut targets = std::mem::take(&mut pending(world).swing_targets);
+    targets.clear();
+    targets.extend(
+        world
+            .events::<ShotImpact>()
+            .filter(|i| i.weapon == weapon && i.shot_seq == seq && i.target.is_some())
+            .filter_map(|i| crate::weapon::claim_target(world, i.hit.entity)),
+    );
+    for &hit in &targets {
+        swing_hit(world, (weapon, seq), hit);
+    }
+    pending(world).swing_targets = targets;
+}
+
 /// `weapon`'s swing `seq` damaged `hit` (a replicated target, with its zone): counted once a
 /// target, up to `MAX_CONFIRM_HITS` targets.
 pub(crate) fn swing_hit(world: &mut World, (weapon, seq): (Entity, u32), hit: (NetEntity, u8)) {
@@ -279,6 +302,95 @@ pub(crate) fn send_swing(world: &mut World, weapon: Entity, tick: u64, only_ende
     send(world, &p, tick);
 }
 
+/// Open melee swings on a world of their own, each damaging the same targets every tick, for
+/// the steady-state allocation count of reading a swing's impacts (ECS-34).
+#[cfg(feature = "tools")]
+pub struct SwingImpactProbe {
+    world: World,
+    weapons: Vec<Entity>,
+    targets: Vec<Entity>,
+}
+
+#[cfg(feature = "tools")]
+impl SwingImpactProbe {
+    /// The swing's shot number on every weapon.
+    const SEQ: u32 = 1;
+
+    /// `swings` clients each mid-swing, every swing's sweep hitting the same `targets`
+    /// replicated targets a tick.
+    pub fn new(swings: usize, targets: usize) -> Self {
+        let mut world = World::new(euc_ecs::WorldDesc::default());
+        let targets = (0..targets as u32)
+            .map(|i| {
+                let target = world.spawn();
+                let id = NetEntity::new(i + 1, 1).expect("a valid id");
+                world.insert(target, euc_replication::NetId(id)).unwrap();
+                target
+            })
+            .collect();
+        let weapons = (0..swings as u32)
+            .map(|i| {
+                let weapon = world.spawn();
+                // Long enough never to be aged out while the probe runs.
+                open_swing(
+                    &mut world,
+                    (weapon, ConnectionId(i + 1), 0),
+                    (Self::SEQ, u64::MAX / 4),
+                    0,
+                );
+                weapon
+            })
+            .collect();
+        Self {
+            world,
+            weapons,
+            targets,
+        }
+    }
+
+    /// Sends this tick's impacts and makes them the world's last run's events: the work of the
+    /// tick before, outside what [`SwingImpactProbe::run`] counts.
+    pub fn prepare(&mut self) {
+        for &weapon in &self.weapons {
+            for &target in &self.targets {
+                self.world.send_event(ShotImpact {
+                    weapon,
+                    owner: weapon,
+                    shot_seq: Self::SEQ,
+                    hit: euc_gameplay_weapons::ShotHit {
+                        position: euc_math::WorldPos::default(),
+                        normal: euc_math::Vec3::ZERO,
+                        distance: 1.0,
+                        entity: Some(target),
+                        material: euc_physics::PhysicsMaterialId::default(),
+                    },
+                    target: Some(target),
+                });
+            }
+        }
+        self.world.run_schedule();
+    }
+
+    /// Reads every open swing's impacts, as the server's weapon step does each tick.
+    pub fn run(&mut self) {
+        for i in 0..self.weapons.len() {
+            swing_hits_from_impacts(&mut self.world, (self.weapons[i], Self::SEQ));
+        }
+    }
+
+    /// The targets counted on each open swing, in the order the swings opened.
+    pub fn counted(&self) -> Vec<usize> {
+        let book = self.world.resource::<PendingOutcomes>();
+        self.weapons
+            .iter()
+            .map(|w| {
+                book.and_then(|b| b.open.iter().find(|p| p.weapon == *w))
+                    .map_or(0, |p| p.hits.len())
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,6 +407,59 @@ mod tests {
             .iter()
             .map(|o| (o.shooter, o.first_seq, o.tick, o.hits.len()))
             .collect()
+    }
+
+    /// ECS-34 review C1: a swing counts only its own impacts' targets. The buffer the book keeps
+    /// between swings and ticks never carries one swing's targets into another's: two swings
+    /// with disjoint targets, then a tick where one hits nothing.
+    #[test]
+    fn a_swing_counts_only_its_own_impacts() {
+        use euc_gameplay_weapons::ShotHit;
+        let mut world = World::new(euc_ecs::WorldDesc::default());
+        let targets: Vec<Entity> = (1..=4)
+            .map(|i| {
+                let e = world.spawn();
+                world.insert(e, euc_replication::NetId(target(i))).unwrap();
+                e
+            })
+            .collect();
+        let (a, b) = (world.spawn(), world.spawn());
+        open_swing(&mut world, (a, ConnectionId(1), 0), (1, 600), 0);
+        open_swing(&mut world, (b, ConnectionId(2), 0), (1, 600), 0);
+        let impact = |weapon: Entity, hit: Entity| ShotImpact {
+            weapon,
+            owner: weapon,
+            shot_seq: 1,
+            hit: ShotHit {
+                position: euc_math::WorldPos::default(),
+                normal: euc_math::Vec3::ZERO,
+                distance: 1.0,
+                entity: Some(hit),
+                material: euc_physics::PhysicsMaterialId::default(),
+            },
+            target: Some(hit),
+        };
+        let hits = |world: &World, weapon: Entity| -> Vec<NetEntity> {
+            let book = world.resource::<PendingOutcomes>().unwrap();
+            let p = book.open.iter().find(|p| p.weapon == weapon).unwrap();
+            p.hits.iter().map(|h| h.target).collect()
+        };
+        // Tick 1: `a` hits targets 1 and 2, `b` targets 3 and 4.
+        for (weapon, hit) in [(a, 0), (a, 1), (b, 2), (b, 3)] {
+            world.send_event(impact(weapon, targets[hit]));
+        }
+        world.run_schedule();
+        swing_hits_from_impacts(&mut world, (a, 1));
+        swing_hits_from_impacts(&mut world, (b, 1));
+        assert_eq!(hits(&world, a), [target(1), target(2)]);
+        assert_eq!(hits(&world, b), [target(3), target(4)]);
+        // Tick 2: `b` hits target 4 again and `a` nothing: neither gains the other's.
+        world.send_event(impact(b, targets[3]));
+        world.run_schedule();
+        swing_hits_from_impacts(&mut world, (b, 1));
+        swing_hits_from_impacts(&mut world, (a, 1));
+        assert_eq!(hits(&world, a), [target(1), target(2)]);
+        assert_eq!(hits(&world, b), [target(3), target(4)]);
     }
 
     #[test]

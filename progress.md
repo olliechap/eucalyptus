@@ -337,7 +337,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · 
 - `EntityGuid` (ECS-09, done): immutable persistent identity, a per-world index kept by a crate-private hook table, and a built-in snapshot column.
 - a snapshot restore decodes every row before it changes the world (ECS-31, done).
 - the chunk tests run under Miri, required when the chunk storage changes (ECS-29, done).
-- `World::events::<T>()` reads last run's events in place, without copying them out (BEH-20, done).
+- `World::events::<T>()` reads last run's events in place, without copying them out (BEH-20, done); the server's melee swing judging, anti-cheat's visibility gather and its line-of-sight validator read through it, and a steady tick with open swings or the gather's noises allocates nothing there (ECS-34, review).
 - registered names are the world's own heap copies, so a name outlives the plugin library that registered it (SCRIPT-15, done).
 - type info (nested types too), system access names, anchors and query type names are the world's own copies as well, and `World::system_desc` reads a system's access (SCRIPT-17, done).
 
