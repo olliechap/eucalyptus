@@ -424,7 +424,8 @@ fn the_field_bytes_are_pinned() {
         "the mesh SDF's bytes changed: bump MESH_SDF_STEP_VERSION and repin"
     );
     // The field itself is the one step version 1 pinned (LGT-49 changed only how it is
-    // stored): its version 1 bytes hash as they did.
+    // stored): the pinned bytes decode to it, and its version 1 bytes hash as they did.
+    assert_eq!(MeshSdf::from_bytes(&bytes).unwrap(), sdf);
     let v1 = CacheKey::builder("pin", 1)
         .input("sdf", &sdf.to_bytes_v1())
         .finish();

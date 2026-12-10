@@ -865,10 +865,17 @@ fn corpus(dense: bool) -> Vec<(&'static str, Mesh, bool)> {
     out
 }
 
-/// Per mesh: (name, triangles, cooked mesh bytes, field bytes, card bytes).
-fn measure(
-    corpus: &[(&'static str, Mesh, bool)],
-) -> Vec<(&'static str, usize, usize, usize, usize)> {
+/// One mesh of the corpus: its name, triangles, and the cooked mesh's, field's and cards'
+/// bytes.
+struct Row {
+    name: &'static str,
+    triangles: usize,
+    mesh: Vec<u8>,
+    field: Vec<u8>,
+    cards: Vec<u8>,
+}
+
+fn measure(corpus: &[(&'static str, Mesh, bool)]) -> Vec<Row> {
     let processor = MeshGiProcessor::default();
     corpus
         .iter()
@@ -889,38 +896,99 @@ fn measure(
                 &processor.sdf_settings(&asset),
             )
             .unwrap();
+            let field = sdf.to_bytes();
+            // The stored field reads back as the field the bake made (LGT-49).
+            assert_eq!(MeshSdf::from_bytes(&field).unwrap(), sdf, "{name}");
             let cards = place_surface_cards(
                 &decoded.positions,
                 &decoded.indices,
                 &processor.card_settings(&asset),
             )
             .unwrap();
-            (
-                *name,
-                mesh.1.len() / 3,
-                bytes.len(),
-                sdf.to_bytes().len(),
-                cards.to_bytes().len(),
-            )
+            Row {
+                name,
+                triangles: mesh.1.len() / 3,
+                mesh: bytes,
+                field,
+                cards: cards.to_bytes(),
+            }
         })
         .collect()
 }
 
-/// Prints the corpus and returns the fields' and cards' bytes over the meshes', in percent, and
-/// the mean of each mesh's own share.
-fn report(rows: &[(&'static str, usize, usize, usize, usize)]) -> (f64, f64) {
-    println!("mesh            triangles   mesh B  field B  cards B   share");
-    let (mut mesh, mut gi, mut shares) = (0usize, 0usize, 0.0f64);
-    for (name, tris, m, f, c) in rows {
-        let share = (f + c) as f64 / *m as f64 * 100.0;
-        println!("{name:<14} {tris:>10} {m:>8} {f:>8} {c:>8} {share:>6.1}%");
-        mesh += m;
-        gi += f + c;
-        shares += share;
+/// A package block's alignment and largest size, and the cook's default `io.zstd_level`
+/// (`euc_io::package`).
+const BLOCK_ALIGN: usize = 4096;
+const MAX_BLOCK: usize = 64 * 1024;
+const PACKAGE_ZSTD_LEVEL: u8 = 9;
+
+/// The bytes a package stores for an asset, by its writer's rule: blocks of at most 64 KiB,
+/// each a zstd frame at the default level when that saves at least one 4 KiB unit and raw
+/// otherwise. Returns the stored bytes and the same padded to 4 KiB a block.
+fn stored(bytes: &[u8]) -> (usize, usize) {
+    let align = |n: usize| n.div_ceil(BLOCK_ALIGN) * BLOCK_ALIGN;
+    let (mut total, mut padded) = (0, 0);
+    let mut frame = Vec::new();
+    for block in bytes.chunks(MAX_BLOCK) {
+        frame.clear();
+        euc_compress::compress_zstd(block, PACKAGE_ZSTD_LEVEL, None, &mut frame).unwrap();
+        let n = if align(frame.len()) < align(block.len()) {
+            frame.len()
+        } else {
+            block.len()
+        };
+        total += n;
+        padded += align(n);
     }
-    let total = gi as f64 / mesh as f64 * 100.0;
+    (total, padded)
+}
+
+/// Prints the corpus and returns the fields' and cards' bytes over the meshes', in percent, as
+/// a package stores both (the budget row's measure, LGT-49), and the mean of each mesh's own
+/// share of raw bytes. The raw and padded shares are printed for information.
+fn report(rows: &[Row]) -> (f64, f64) {
+    println!(
+        "mesh            triangles   mesh B  field B  cards B  stored mesh/field+cards B  share"
+    );
+    let (mut raw, mut st, mut pad) = ([0usize; 2], [0usize; 2], [0usize; 2]);
+    let mut shares = 0.0f64;
+    for r in rows {
+        let (ms, mp) = stored(&r.mesh);
+        let (fs, fp) = stored(&r.field);
+        let (cs, cp) = stored(&r.cards);
+        let share = (fs + cs) as f64 / ms as f64 * 100.0;
+        println!(
+            "{:<14} {:>10} {:>8} {:>8} {:>8} {:>12} {:>12} {share:>6.1}%",
+            r.name,
+            r.triangles,
+            r.mesh.len(),
+            r.field.len(),
+            r.cards.len(),
+            ms,
+            fs + cs,
+        );
+        raw[0] += r.mesh.len();
+        raw[1] += r.field.len() + r.cards.len();
+        st[0] += ms;
+        st[1] += fs + cs;
+        pad[0] += mp;
+        pad[1] += fp + cp;
+        shares += (r.field.len() + r.cards.len()) as f64 / r.mesh.len() as f64 * 100.0;
+    }
+    let pct = |p: [usize; 2]| p[1] as f64 / p[0] as f64 * 100.0;
+    let total = pct(st);
     let mean = shares / rows.len() as f64;
-    println!("all: mesh {mesh} B, fields and cards {gi} B, {total:.1}% of the meshes; mean share {mean:.1}%");
+    println!(
+        "all, as a package stores them (zstd {PACKAGE_ZSTD_LEVEL}, the writer's rule): meshes {} B, fields and cards {} B, {total:.2}%",
+        st[0], st[1]
+    );
+    println!(
+        "for information: raw {:.2}% ({} B over {} B), padded to 4 KiB blocks {:.2}%; mean raw share {mean:.1}%",
+        pct(raw),
+        raw[1],
+        raw[0],
+        pct(pad)
+    );
     (total, mean)
 }
 
@@ -930,14 +998,19 @@ fn the_corpus_cooks_and_reports_its_size() {
     // bench below measures them.
     let rows = measure(&corpus(false));
     let (total, mean) = report(&rows);
-    for (name, _, m, f, c) in &rows {
-        assert!(*m > 0 && *f > 0 && *c > 0, "{name}");
+    for r in &rows {
+        assert!(
+            !r.mesh.is_empty() && !r.field.is_empty() && !r.cards.is_empty(),
+            "{}",
+            r.name
+        );
     }
     assert!(total > 0.0 && mean > 0.0);
 }
 
 /// The budget row "Mesh fields and cards size": the bytes of every field and card set of the
-/// corpus over its cooked meshes', at the project defaults. The perf gate runs it.
+/// corpus over its cooked meshes', both as a package stores them, at the project defaults. The
+/// perf gate runs it.
 #[test]
 #[ignore = "budget benchmark: run with --ignored in release"]
 fn bench_mesh_gi_size() {

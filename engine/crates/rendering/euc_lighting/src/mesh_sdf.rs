@@ -16,8 +16,6 @@
 //! `euc_compress`, or stored raw when that is not smaller. Decoding gives the same field, so a
 //! trace reads exactly what it read from version 1, which still reads.
 
-use std::borrow::Cow;
-
 use crate::LightingError;
 
 /// The asset type of a cooked mesh distance field: the sub-asset `sdf/<mesh>` the mesh cook
@@ -162,8 +160,11 @@ impl MeshSdf {
         let pieces = payload.chunks(MESH_SDF_FRAME);
         out.extend_from_slice(&(pieces.len() as u32).to_le_bytes());
         let mut frame = Vec::new();
-        for piece in payload.chunks(MESH_SDF_FRAME) {
+        for piece in pieces {
             frame.clear();
+            // With a fixed level and no dictionary, compression fails only when it cannot
+            // allocate; the piece is then stored raw, which reads back the same field (the
+            // cook's double run would see the bytes differ).
             let packed = euc_compress::compress_zstd(piece, MESH_SDF_ZSTD_LEVEL, None, &mut frame)
                 .is_ok()
                 && frame.len() < piece.len();
@@ -228,10 +229,16 @@ impl MeshSdf {
     }
 
     /// Reads [`MeshSdf::to_bytes`], and version 1. Refuses truncated, damaged or trailing
-    /// bytes, a frame that does not decode to its piece, an index entry that names a brick out
-    /// of order or not there, and a grid over the cap, without panicking. A count is backed by
-    /// bytes before anything is allocated for it, except that a frame may decode to its
-    /// [`MESH_SDF_FRAME`] bytes from fewer (the grid's cap bounds the whole).
+    /// bytes, a frame that does not state or decode to its piece, an index entry that names a
+    /// brick out of order or not there, and a grid over the cap, without panicking.
+    ///
+    /// What it allocates is bounded before it decodes anything: the whole frame table is
+    /// walked first (each frame's bytes are there, a zstd frame is smaller than its piece and
+    /// states exactly its piece, a raw frame is exactly its piece, and the frames end at the
+    /// end of the bytes); then only the frames holding the index are decoded, at most about
+    /// 1 MiB at the grid's cap, and the index is checked; only then are the samples, the
+    /// stored bricks' 512 bytes each that a valid index names, reserved once at their exact
+    /// size and decoded in place.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, LightingError> {
         let bad = |why: &str| LightingError::BadMeshSdf(why.into());
         let mut at = 0usize;
@@ -280,54 +287,98 @@ impl MeshSdf {
         if stored > slots {
             return Err(bad("more stored bricks than slots"));
         }
-        let payload_len = slots * 4 + stored * MESH_SDF_BRICK_SAMPLES;
-        let payload: Cow<'_, [u8]> = if version == VERSION_RAW {
-            Cow::Borrowed(take(payload_len)?)
-        } else {
-            let frames = u32::from_le_bytes(take(4)?.try_into().map_err(|_| bad("truncated"))?);
-            if frames as usize != payload_len.div_ceil(MESH_SDF_FRAME) {
-                return Err(bad("the frame count does not fit the payload"));
+        let index_len = slots * 4;
+        let data_len = stored * MESH_SDF_BRICK_SAMPLES;
+        if version == VERSION_RAW {
+            let index_bytes = take(index_len)?;
+            let data_bytes = take(data_len)?;
+            if at != bytes.len() {
+                return Err(bad("trailing bytes"));
             }
-            let mut payload = Vec::new();
-            let mut decoder = None;
-            for _ in 0..frames {
-                let word = u32::from_le_bytes(take(4)?.try_into().map_err(|_| bad("truncated"))?);
-                let piece = (payload_len - payload.len()).min(MESH_SDF_FRAME);
-                let src = take((word & !FRAME_RAW) as usize)?;
-                if word & FRAME_RAW != 0 {
-                    if src.len() != piece {
-                        return Err(bad("a raw frame is not its piece's size"));
-                    }
-                    payload.extend_from_slice(src);
-                    continue;
+            let index = Self::read_index(index_bytes, stored)?;
+            let data = data_bytes.iter().map(|b| *b as i8).collect();
+            return Ok(Self::with_header(two_sided, f, bricks, index, data));
+        }
+        let payload_len = index_len + data_len;
+        let frames =
+            u32::from_le_bytes(take(4)?.try_into().map_err(|_| bad("truncated"))?) as usize;
+        if frames != payload_len.div_ceil(MESH_SDF_FRAME) {
+            return Err(bad("the frame count does not fit the payload"));
+        }
+        // The table, walked whole before anything is decoded. `frames` is at most about 2,000
+        // (the grid's cap over 64 KiB), and each needs its word's 4 bytes.
+        let mut table: Vec<(bool, &[u8])> = Vec::with_capacity(frames.min(bytes.len() / 4));
+        for k in 0..frames {
+            let word = u32::from_le_bytes(take(4)?.try_into().map_err(|_| bad("truncated"))?);
+            let piece = (payload_len - k * MESH_SDF_FRAME).min(MESH_SDF_FRAME);
+            let len = (word & !FRAME_RAW) as usize;
+            let src = take(len)?;
+            let raw = word & FRAME_RAW != 0;
+            if raw {
+                if len != piece {
+                    return Err(bad("a raw frame is not its piece's size"));
                 }
-                let decoder = match &mut decoder {
-                    Some(d) => d,
-                    None => decoder.insert(
-                        euc_compress::BlockDecoder::new()
-                            .map_err(|e| bad(&format!("no decoder: {e}")))?,
-                    ),
-                };
-                let at = payload.len();
-                payload.resize(at + piece, 0);
-                decoder
-                    .decompress_zstd(src, &mut payload[at..], None)
-                    .map_err(|e| bad(&format!("a frame does not decode: {e}")))?;
+            } else if !(0 < len && len < piece)
+                || euc_compress::zstd_frame_content_size(src).ok() != Some(piece as u64)
+            {
+                return Err(bad("a frame does not state its piece"));
             }
-            for row in payload[slots * 4..].chunks_mut(MESH_SDF_BRICK as usize) {
-                let mut prev = 0u8;
-                for q in row {
-                    *q = q.wrapping_add(prev);
-                    prev = *q;
-                }
-            }
-            Cow::Owned(payload)
-        };
+            table.push((raw, src));
+        }
         if at != bytes.len() {
             return Err(bad("trailing bytes"));
         }
-        let (index_bytes, data_bytes) = payload.split_at(slots * 4);
-        let mut index = Vec::with_capacity(slots);
+        let mut decoder = None;
+        let mut decode = |out: &mut Vec<u8>, (raw, src): (bool, &[u8]), piece: usize| {
+            if raw {
+                out.extend_from_slice(src);
+                return Ok(());
+            }
+            let decoder = match &mut decoder {
+                Some(d) => d,
+                None => decoder.insert(
+                    euc_compress::BlockDecoder::new()
+                        .map_err(|e| bad(&format!("no decoder: {e}")))?,
+                ),
+            };
+            let start = out.len();
+            out.resize(start + piece, 0);
+            decoder
+                .decompress_zstd(src, &mut out[start..], None)
+                .map_err(|e| bad(&format!("a frame does not decode: {e}")))
+        };
+        let piece = |k: usize| (payload_len - k * MESH_SDF_FRAME).min(MESH_SDF_FRAME);
+        // The frames that hold the index (the last of them may hold samples too), and the
+        // index checked, before any other sample is reserved.
+        let head = index_len.div_ceil(MESH_SDF_FRAME);
+        let mut first = Vec::with_capacity((head * MESH_SDF_FRAME).min(payload_len));
+        for (k, frame) in table.iter().enumerate().take(head) {
+            decode(&mut first, *frame, piece(k))?;
+        }
+        let index = Self::read_index(&first[..index_len], stored)?;
+        let mut data = Vec::with_capacity(data_len);
+        data.extend_from_slice(&first[index_len..]);
+        drop(first);
+        for (k, frame) in table.iter().enumerate().skip(head) {
+            decode(&mut data, *frame, piece(k))?;
+        }
+        for row in data.chunks_mut(MESH_SDF_BRICK as usize) {
+            let mut prev = 0u8;
+            for q in row {
+                *q = q.wrapping_add(prev);
+                prev = *q;
+            }
+        }
+        // In place: `u8` to `i8` reuses the allocation.
+        let data = data.into_iter().map(|b| b as i8).collect();
+        Ok(Self::with_header(two_sided, f, bricks, index, data))
+    }
+
+    /// The index, checked: every empty entry clean, the stored bricks numbered in order, and
+    /// `stored` of them.
+    fn read_index(index_bytes: &[u8], stored: usize) -> Result<Vec<u32>, LightingError> {
+        let bad = |why: &str| LightingError::BadMeshSdf(why.into());
+        let mut index = Vec::with_capacity(index_bytes.len() / 4);
         let mut next = 0u32;
         for e in index_bytes.as_chunks::<4>().0 {
             let e = u32::from_le_bytes(*e);
@@ -345,18 +396,27 @@ impl MeshSdf {
         if next as usize != stored {
             return Err(bad("the index does not name every stored brick"));
         }
-        let data: Vec<i8> = data_bytes.iter().map(|b| *b as i8).collect();
-        Ok(Self {
+        Ok(index)
+    }
+
+    fn with_header(
+        two_sided: bool,
+        f: [f32; 11],
+        bricks: [u32; 3],
+        index: Vec<u32>,
+        data: Vec<i8>,
+    ) -> Self {
+        Self {
             mesh_min: [f[0], f[1], f[2]],
             mesh_max: [f[3], f[4], f[5]],
             lattice_min: [f[6], f[7], f[8]],
-            voxel,
-            band_voxels,
+            voxel: f[9],
+            band_voxels: f[10],
             two_sided,
             bricks,
             index,
             data,
-        })
+        }
     }
 }
 
@@ -447,8 +507,22 @@ mod tests {
             bytes.len(),
             raw.len()
         );
-        // Version 1, the payload raw, still reads to the same field.
+        // Version 1, the payload raw, still reads to the same field, and every cut of it, or a
+        // byte after it, is refused.
         assert_eq!(MeshSdf::from_bytes(&raw).unwrap(), smooth);
+        let v1 = plane().to_bytes_v1();
+        assert_eq!(MeshSdf::from_bytes(&v1).unwrap(), plane());
+        for cut in 0..v1.len() {
+            assert!(MeshSdf::from_bytes(&v1[..cut]).is_err());
+        }
+        let mut trailing = v1;
+        trailing.push(0);
+        assert!(MeshSdf::from_bytes(&trailing).is_err());
+        // Every cut of the frames is refused too.
+        let framed = smooth.to_bytes();
+        for cut in (67..framed.len()).step_by(13) {
+            assert!(MeshSdf::from_bytes(&framed[..cut]).is_err());
+        }
         // Samples zstd cannot shrink are stored raw, and still round-trip.
         let noisy = row(300, true);
         let bytes = noisy.to_bytes();
