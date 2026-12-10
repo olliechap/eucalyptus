@@ -447,7 +447,7 @@ Roadmap: P1 S loose files · P2 **v1** · P3 ↑ · P4 v2 cook farm, DDC · P5 �
 - Mutation robustness runs for every importer with a 64 MiB single-allocation cap; fixed a glTF accessor panic and an oversized EXR allocation (APIPE-03, done).
 - The robustness bound counts requests the system refuses, and the nightly run keeps overflow checks on (APIPE-33, done).
 - The tests pass in every trimmed build (no default features, `import`, `import,opus`, `opus`, `mesh`), and pre-merge runs those builds' whole suites (APIPE-41, done).
-- A glTF or FBX scene's embedded images are held to a decoded-pixel budget, and the parent reads a bounded amount of the FBX worker's output (APIPE-24, done).
+- A glTF or FBX scene's embedded images are held to a decoded-pixel budget, and the parent reads a bounded amount of the FBX worker's output (APIPE-24, done); every mip of an embedded KTX2 counts against the budget, and the FBX worker is killed after 600 s (APIPE-45, review).
 - Audio follow-ups: only sounds that may cook to Opus are keyed per host, non-finite samples are refused by name, PCM16 uses a WAV's 32768 scale, the resampling kernel is built once, short decode buffers are errors, and an `eam_decode` fuzz target (APIPE-34, done).
 - meshoptimizer, `MSH2` mesh cook, mips, BC7 (mode 6; every mode since APIPE-14) and BC5, RGBA16F for HDR, quantised animation clips.
 - Local DDC with hash checks and LRU eviction; parallel `Cooker` for `editor`, `pc-client`, `pc-server`; budget rules; release cook refuses unapproved content; hot reload; `eucalyptus-cook`.

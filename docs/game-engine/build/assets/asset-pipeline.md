@@ -1896,7 +1896,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-24 | todo |
+| P4m | S | APIPE-24 | review |
 
 **Goal.** Filed by APIPE-24's done ruling (`reviews/done-sweep/batch-m1-ruling.md`, F2): the PR 710 review's N5, recorded under
 APIPE-24 as not covered. Charge every mip of an embedded KTX2 image against
@@ -1908,6 +1908,29 @@ the import. Test a worker that keeps writing after the parent stops reading.
 at the limit; a writing worker past the cap is killed and the parent's memory stays bounded.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers, the FBX worker).
+
+**Built (review).**
+- **KTX2 mips.** `ImageBudget::decode` takes `held`, what a decode holds besides the image it
+  returns, and charges it before decoding. For an embedded KTX2 that is every level's bytes
+  (`image_import::ktx2_level_bytes`, read from the level index without copying), in glTF and
+  FBX alike. The image the KTX2 decodes to is charged after, as before.
+- **Worker deadline.** `MAX_FBX_WORKER_SECS` (600 s, beside `MAX_FBX_WORKER_OUTPUT`, with its
+  reason in its doc, pinned by `the_scene_limits_are_pinned`). `FbxWorker::import_within` reads
+  the worker's output on a thread of its own and waits for it until the deadline, then waits
+  for the worker's exit until the same deadline. A worker that is silent, writes under the cap
+  without ending, or closes its output and stays is killed and the import fails naming the
+  limit. Over the cap, or on a failed read, it is killed at once, as before. `import_capped`
+  and `import` use the constant.
+
+**Tests.**
+- `importers::a_gltf_whose_ktx2_mips_pass_its_budget_is_refused`: three embedded 4×4 RGBA8
+  KTX2s with their 2×2 and 1×1 levels are 444 bytes with their levels. They are refused at 192
+  (the decoded images alone) and at 443, and import at 444. It fails with `held` forced to 0.
+- `fbx_worker::a_worker_that_never_exits_is_killed_at_its_limit` (Unix: a stand-in shell
+  worker): a silent worker, and one that writes and closes its output without exiting, are each
+  killed at a 0.5 s limit. With the old blocking wait the lingering one never returns.
+- `fbx_worker::a_worker_writing_past_the_cap_is_killed` (Unix): `cat /dev/zero` as the worker,
+  cap 1 MiB; the parent stops at the cap, kills it and returns.
 
 ### APIPE-25 Checked sizes in cooked texture decode
 

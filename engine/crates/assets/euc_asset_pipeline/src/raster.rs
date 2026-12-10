@@ -278,13 +278,21 @@ impl ImageBudget {
         }
     }
 
-    /// Decodes one embedded image through `decode` and charges its decoded bytes; refuses
-    /// without decoding once the scene is over.
+    /// Decodes one embedded image through `decode` and charges its decoded bytes, plus `held`:
+    /// what decoding it holds besides the image it returns, every mip of a KTX2 (APIPE-45).
+    /// `held` is charged first, so a scene whose KTX2 levels alone pass the budget decodes
+    /// nothing more. Refuses without decoding once the scene is over.
     pub(crate) fn decode(
         &mut self,
+        held: u64,
         decode: impl FnOnce() -> Result<crate::ir::TextureIr, AssetError>,
     ) -> Result<crate::ir::TextureIr, AssetError> {
         if self.over {
+            return Err(self.error());
+        }
+        self.used = self.used.saturating_add(held);
+        if self.used > self.limit {
+            self.over = true;
             return Err(self.error());
         }
         let texture = decode()?;

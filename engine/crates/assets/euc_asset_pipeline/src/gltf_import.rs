@@ -770,7 +770,8 @@ fn decode_embedded(
     mime: &str,
     bytes: &[u8],
 ) -> Result<TextureSource, AssetError> {
-    let mut texture = images.decode(|| decode_embedded_image(mime, bytes))?;
+    let held = crate::image_import::ktx2_level_bytes(bytes);
+    let mut texture = images.decode(held, || decode_embedded_image(mime, bytes))?;
     texture.name = name.to_string();
     Ok(TextureSource::Embedded(texture))
 }
