@@ -2141,6 +2141,28 @@ three valid and PASSED, with 0 unexplained shots, 0 fired on a real frame with n
 claims dropped past the newest three (2 to 3 phantoms each, NETC-39's, reported). The second
 commit takes the label off (`KNOWN_RED_UNFIRED` is `None`).
 
+### NETC-56 Netcode's prediction steps run on the world's physics pool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PHYS-47 | todo |
+
+**Goal.** Filed by the #986 review of PHYS-47 (`reviews/p4m-pr986-review.md`, C4a). PHYS-47's
+backstop checks the world's `SimJobs` pool against the app's job mode, but netcode steps a
+client's predicted bodies on pools of its own: the held-tick step uses `JobSystem::new(0)`
+(`euc_netcode/src/plugin.rs`, the client state's `jobs`) and reconcile's re-simulation does the
+same (`reconcile.rs`). Those are Normal pools whatever the app runs, so a Deterministic client's
+prediction is not covered by the check. `step_subset` ignores its jobs today, so no result
+differs yet.
+
+**Scope.** The client's held-tick step and reconcile's re-simulation run on the world's
+`SimJobs` pool, not a `JobSystem` netcode makes. The allocation tests stay green.
+
+**Tests.** A Deterministic client's held-tick step and re-simulation run on the world's pool (by
+pointer or mode); `cargo test -p euc_netcode`, the allocation tests included.
+
+**Spec.** [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md); PHYS-47.
+
 ## Module rules for implementers
 
 1. The server decides every outcome; the client predicts and is corrected.

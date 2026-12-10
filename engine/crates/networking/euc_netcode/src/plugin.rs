@@ -74,7 +74,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::{Entity, SystemDesc, World};
 use euc_input::{InputFrame, InputSchema};
-use euc_kernel::{App, EnginePlugin, FramePhase, JobSystem};
+use euc_kernel::{App, EnginePlugin, FramePhase, JobMode, JobSystem};
 use euc_physics::{
     PhysicsWorld, SimJobs, StepMode, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_OUT,
     TRANSFORM_ACCESS,
@@ -329,18 +329,22 @@ fn check_physics(world: &World, hz: u32, mode: Option<StepMode>) -> Result<(), N
 
 /// Refuses a world whose physics runs on a pool outside the app's job mode (PHYS-47): a
 /// Deterministic app's physics installed with `PhysicsPlugin::install(world)` gets the process's
-/// shared Normal pool, which `PhysicsPlugin::install_in` would have refused (PHYS-46).
+/// shared Normal pool, which `PhysicsPlugin::install_in` would have refused (PHYS-46). A world
+/// with no `SimJobs` steps on a Normal pool of its own (`euc_physics`' `step`), so it counts as
+/// Normal. Reads only, so a refusal leaves the app as it was.
 fn check_physics_jobs(app: &App, world: &Mutex<World>) -> Result<(), NetcodeError> {
     let app_mode = app.shared_jobs().mode();
     let world = world.lock().map_err(|_| poisoned_error("world"))?;
-    let Some(jobs) = world.resource::<SimJobs>() else {
-        return Ok(());
-    };
-    let pool = jobs.0.mode();
+    let pool = world
+        .resource::<SimJobs>()
+        .map_or(JobMode::Normal, |jobs| jobs.0.mode());
     if pool != app_mode {
         return Err(NetcodeError::Plugin(format!(
-            "the physics runs on a JobMode::{pool:?} pool in a JobMode::{app_mode:?} app; install \
-             physics with PhysicsPlugin::install_in(app, world), which gives the world the app's pool"
+            "the physics runs on a JobMode::{pool:?} pool in a JobMode::{app_mode:?} app; rebuild \
+             the world with physics on a pool in the app's job mode: \
+             PhysicsPlugin::install_in(app, world) gives it the app's pool, and where a host \
+             builds the app (DedicatedServerHost, NetClientLoop) PhysicsPlugin::with_jobs gives it \
+             a pool in that mode"
         )));
     }
     Ok(())
