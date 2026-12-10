@@ -489,15 +489,21 @@ impl Session {
 
     /// Steps until every client's `Hello` has passed both ways.
     pub fn connect_all(&mut self) {
+        assert!(self.try_connect_all(), "clients did not connect");
+    }
+
+    /// [`Self::connect_all`] that answers whether every client connected within 200 ticks
+    /// instead of panicking, for a harness that counts a session that did not (REPL-46).
+    pub fn try_connect_all(&mut self) -> bool {
         for _ in 0..200 {
             if self.clients.iter().all(|c| c.core.server_tick().is_some())
                 && self.server.core.clients().count() == self.clients.len()
             {
-                return;
+                return true;
             }
             self.step();
         }
-        panic!("clients did not connect");
+        false
     }
 
     /// Client `i`'s connection on the server.
