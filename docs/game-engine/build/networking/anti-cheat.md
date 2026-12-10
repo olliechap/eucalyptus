@@ -1094,7 +1094,8 @@ Detection changes get a person's review.
   `live: true` or `restart: true` (`the_keys_the_server_loop_reads_are_the_live_rows` holds the
   restart keys to the ones the plugin reads): no engine plugin registers the auditor yet, and
   `AssistAuditConfig` takes the values. The cap's top was 1024 and is 32: at about 3.4 µs a
-  recomputation at worst, 32 is about 0.11 ms a tick.
+  recomputation at worst at the median (16 in 0.054 ms), 32 is about 0.11 ms a tick; at the
+  worst case's p99 (16 in 0.127 ms), about 0.25 ms.
 - Reason codes 10 (`MOUSE_ASSIST`), 11 (`ASSIST_OUT_OF_BOUNDS`) and 12 (`ASSIST_DIFFERS`) are
   `Input` events, after `input_codes`' own. `euc_anticheat` depends on `getrandom` (already in
   the graph through `euc_transport`) for the key.
@@ -1129,9 +1130,11 @@ Detection changes get a person's review.
   | case | median | p99 |
   |---|---|---|
   | honest, 2 targets | 0.0069 ms | 0.025 ms |
-  | every frame differing, 16 targets | 0.054 ms | 0.093 ms |
+  | every frame differing, 16 targets | 0.054 ms | 0.093 to 0.127 ms |
 
-  The worst case is 36% of the 0.15 ms every validator shares at 16 players (the review's probe
+  Two runs: the p99s of the worst case were 0.093 ms and 0.127 ms (the second in the gate's
+  log, `ci-logs/p4m/a18-ad669a22-targeted.log`); the medians agree. The worst case is 36% of
+  the 0.15 ms every validator shares at 16 players (the review's probe
   measured 0.141 ms before a failed choice stopped being run twice). 105,584 frames in each
   case; all agree in the first and all differ in the second.
 

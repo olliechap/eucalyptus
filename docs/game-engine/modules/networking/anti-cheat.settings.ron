@@ -68,7 +68,7 @@
             // ACHT-18: `AssistAuditConfig::max_per_tick`. Not live, as above.
             key: "anticheat.assist_max_per_tick",
             name: "Aim assist audits per tick",
-            help: "The most sampled aim-assisted frames recomputed in one server tick. Sampled frames past it are skipped and counted, so a busy tick sheds these checks before it slows the game. Each costs about 3.4 µs at worst, so 32 is about 0.11 ms a tick.",
+            help: "The most sampled aim-assisted frames recomputed in one server tick. Sampled frames past it are skipped and counted, so a busy tick sheds these checks before it slows the game. Each costs about 3.4 µs at worst at the median, so 32 is about 0.11 ms a tick, and about 0.25 ms at the 99th percentile.",
             section: "Validators",
             kind: Int(min: 1, max: 32),
             default: 16,
