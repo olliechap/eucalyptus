@@ -16,8 +16,8 @@
 use euc_asset_pipeline::decode_cooked_mesh;
 use euc_ddc::{CacheKey, CookCtx, CookStep, StepInputs, StepRunner};
 use euc_lighting::mesh_sdf::{
-    MeshSdf, MAX_MESH_SDF_BAND, MAX_MESH_SDF_BRICKS, MESH_SDF_BOUND_MASK, MESH_SDF_BRICK,
-    MESH_SDF_BRICK_CELLS, MESH_SDF_BRICK_SAMPLES, MESH_SDF_EMPTY, MESH_SDF_INSIDE,
+    mesh_sdf_codec, MeshSdf, MAX_MESH_SDF_BAND, MAX_MESH_SDF_BRICKS, MESH_SDF_BOUND_MASK,
+    MESH_SDF_BRICK, MESH_SDF_BRICK_CELLS, MESH_SDF_BRICK_SAMPLES, MESH_SDF_EMPTY, MESH_SDF_INSIDE,
 };
 
 use crate::scene::{Reader, Writer, V3};
@@ -27,7 +27,8 @@ use crate::BakeError;
 /// The name of the mesh distance field step in cache keys and cook reports.
 pub const MESH_SDF_STEP: &str = "euc.lighting.mesh_sdf";
 /// The step's version: bump it whenever the same inputs would give different bytes.
-pub const MESH_SDF_STEP_VERSION: u32 = 1;
+/// 2 (LGT-49): `MSDF` version 2, the payload in zstd frames.
+pub const MESH_SDF_STEP_VERSION: u32 = 2;
 /// Most samples along a field's longest side.
 pub const MAX_MESH_SDF_RESOLUTION: u32 = 256;
 /// Rays in a sign vote.
@@ -358,7 +359,9 @@ pub fn bake_mesh_sdf(
 }
 
 /// The mesh distance field cook step: `mesh` (a cooked mesh, `MSH2`; only its positions and
-/// triangles are read) and `sdf` ([`MeshSdfSettings::encode`]) in, `MeshSdf::to_bytes` out.
+/// triangles are read), `sdf` ([`MeshSdfSettings::encode`]) and `codec`
+/// ([`mesh_sdf_codec`]: the field's frames are zstd, so a libzstd change is a new key) in,
+/// `MeshSdf::to_bytes` out.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MeshSdfStep;
 
@@ -410,9 +413,11 @@ impl MeshSdfBaker<'_> {
     pub fn bake(&self, mesh: &[u8], settings: &MeshSdfSettings) -> Result<MeshSdfCook, BakeError> {
         settings.check()?;
         let settings_bytes = settings.encode();
+        let codec = mesh_sdf_codec();
         let inputs = StepInputs::new()
             .with("mesh", mesh)
-            .with("sdf", &settings_bytes);
+            .with("sdf", &settings_bytes)
+            .with("codec", &codec);
         let out = self.runner.run(&MeshSdfStep, &inputs)?;
         let sdf = MeshSdf::from_bytes(&out.bytes)?;
         Ok(MeshSdfCook {
@@ -427,11 +432,13 @@ impl MeshSdfBaker<'_> {
     /// The key the field is cached under.
     pub fn key(&self, mesh: &[u8], settings: &MeshSdfSettings) -> CacheKey {
         let settings_bytes = settings.encode();
+        let codec = mesh_sdf_codec();
         self.runner.key(
             &MeshSdfStep,
             &StepInputs::new()
                 .with("mesh", mesh)
-                .with("sdf", &settings_bytes),
+                .with("sdf", &settings_bytes)
+                .with("codec", &codec),
         )
     }
 }

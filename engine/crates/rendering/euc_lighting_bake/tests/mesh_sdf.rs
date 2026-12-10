@@ -420,8 +420,18 @@ fn the_field_bytes_are_pinned() {
     let hash = CacheKey::builder("pin", 1).input("sdf", &bytes).finish();
     assert_eq!(
         hash.to_hex(),
-        "9a94a9112d5182a2f1d36f34be09bde49cd84569f776663dd1d672b6a76b4027",
+        "47727f14991bcea6ce9f879eff3faea2be84b8eddca05ea2c04ccc83585856f1",
         "the mesh SDF's bytes changed: bump MESH_SDF_STEP_VERSION and repin"
+    );
+    // The field itself is the one step version 1 pinned (LGT-49 changed only how it is
+    // stored): the pinned bytes decode to it, and its version 1 bytes hash as they did.
+    assert_eq!(MeshSdf::from_bytes(&bytes).unwrap(), sdf);
+    let v1 = CacheKey::builder("pin", 1)
+        .input("sdf", &sdf.to_bytes_v1())
+        .finish();
+    assert_eq!(
+        v1.to_hex(),
+        "9a94a9112d5182a2f1d36f34be09bde49cd84569f776663dd1d672b6a76b4027"
     );
 }
 
@@ -535,8 +545,9 @@ fn fields_stay_within_the_size_budget() {
     };
     let sdf = bake_mesh_sdf(&positions, &indices, &settings).unwrap();
     let field = sdf.to_bytes().len();
+    let raw = sdf.to_bytes_v1().len();
     println!(
-        "sphere: {} triangles, mesh {} B, field {} B ({} of {} bricks), {:.1}% of the mesh",
+        "sphere: {} triangles, mesh {} B, field {} B, {raw} B raw ({} of {} bricks), {:.1}% of the mesh",
         indices.len() / 3,
         mesh.len(),
         field,
@@ -556,9 +567,11 @@ fn fields_stay_within_the_size_budget() {
         sdf.brick_count()
     );
     assert!((sdf.brick_count() as usize) < sdf.index.len());
-    // The bytes are the header, the index and 512 bytes a stored brick, nothing else.
+    // Raw, the bytes are the header, the index and 512 bytes a stored brick, nothing else;
+    // stored (LGT-49), they are a fraction of that.
     assert_eq!(
-        field,
+        raw,
         67 + sdf.index.len() * 4 + sdf.brick_count() as usize * 512
     );
+    assert!(field * 4 < raw, "{field} of {raw}");
 }

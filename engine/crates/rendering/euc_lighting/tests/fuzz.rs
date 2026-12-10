@@ -11,7 +11,7 @@ use euc_lighting::{
 };
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_memory::CountingAllocator;
-use euc_verify_harness::fuzz::{round_trip, AllocProbe, Fuzzer, Target};
+use euc_verify_harness::fuzz::{round_trip, AllocBound, AllocProbe, Fuzzer, Target};
 
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
@@ -310,7 +310,9 @@ fn fuzz_decoders() {
     );
     let key_seeds = encoded(keys(), BakedKeyLighting::encode);
     let capture_seeds = encoded(captures(), ReflectionCapture::to_bytes);
-    let sdf_seeds = encoded(sdfs(), MeshSdf::to_bytes);
+    let mut sdf_seeds = encoded(sdfs(), MeshSdf::to_bytes);
+    // Version 1, which still reads (LGT-49).
+    sdf_seeds.extend(encoded(sdfs(), MeshSdf::to_bytes_v1));
     let streamed_seeds = encoded(streamed(), StreamedCaptures::encode);
     for s in &streamed_seeds {
         StreamedCaptures::decode(s).unwrap();
@@ -392,13 +394,24 @@ fn fuzz_decoders() {
                 round_trip(bytes, StreamedCaptures::decode, StreamedCaptures::encode);
             },
         ))
-        .target(Target::new("lighting_mesh_sdf", sdf_seeds, |bytes| {
-            round_trip(bytes, MeshSdf::from_bytes, MeshSdf::to_bytes);
-            if let Ok(s) = MeshSdf::from_bytes(bytes) {
-                let _ = s.sample(s.lattice_min);
-                let _ = s.sample([1.25, 2.5, 3.75]);
-                let _ = s.sample([-1.0e3, 0.0, 1.0e3]);
-            }
-        }))
+        .target(
+            Target::new("lighting_mesh_sdf", sdf_seeds, |bytes| {
+                round_trip(bytes, MeshSdf::from_bytes, MeshSdf::to_bytes);
+                if let Ok(s) = MeshSdf::from_bytes(bytes) {
+                    let _ = s.sample(s.lattice_min);
+                    let _ = s.sample([1.25, 2.5, 3.75]);
+                    let _ = s.sample([-1.0e3, 0.0, 1.0e3]);
+                }
+            })
+            // A field's frames are zstd (LGT-49): a 64 KiB piece can come from a 15-byte
+            // frame (an 11-byte zstd frame of one repeated byte, and its word), about 4,400
+            // times its bytes, once a valid index has named the bricks. Before the index is
+            // checked the decoder holds at most the index's frames, about 1 MiB at the grid's
+            // cap: the floor.
+            .alloc_bound(AllocBound {
+                floor: 2 << 20,
+                per_byte: 4400,
+            }),
+        )
         .run_or_panic();
 }

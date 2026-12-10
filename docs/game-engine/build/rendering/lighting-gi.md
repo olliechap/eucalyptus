@@ -7457,7 +7457,7 @@ the UVs and it misses; with verification on, the step is re-run and agrees.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | LGT-30 | todo |
+| P4m | M | LGT-30 | review |
 
 **Goal.** Filed by the LGT-30 done ruling (`reviews/done-sweep/batch39-ruling-a.md` F1, P3).
 `bench_mesh_gi_size` measures 4.9% of cooked mesh bytes against the spec's 2% on LGT-30's corpus.
@@ -7481,6 +7481,96 @@ the version change.
 Still open:
 - If no lever reaches 2% without losing tracing quality, the WP reports the measured floor, and
   a person restates the target in the module spec.
+
+**Built.** The lever is the last one LGT-30 lists, compressing the brick payload, made
+lossless so that tracing cannot change. `MSDF` version 2 (`euc_lighting::mesh_sdf`) keeps the
+header and stores the index and the bricks as one payload: each brick row's samples after its
+first are the difference from the one before (a field's distance moves about a step a voxel, so
+most are small), and the payload is cut into frames of `MESH_SDF_FRAME` (64 KiB, the package's
+block size, inside `euc_compress`'s 128 KiB window), each a zstd frame at `MESH_SDF_ZSTD_LEVEL`
+(19) or stored raw when zstd does not shrink it. `MeshSdf::from_bytes` decodes it to the same
+`MeshSdf`, and still reads version 1. It bounds what it allocates before decoding anything
+(the #984 review's C1): it walks the whole frame table first (each frame's bytes are there, a
+zstd frame is smaller than its piece and states exactly its piece, a raw frame is exactly its
+piece, the frames end at the end of the bytes), decodes only the frames holding the index (at
+most about 1 MiB at the grid's cap) and checks the index, and only then reserves the samples a
+valid index names, once and at their exact size, turning them into `i8` in place. `euc_lighting`
+depends on `euc_compress` (L0, already in every client through `euc_io`; zstd stays behind it).
+`euc.lighting.mesh_sdf` is step version 2, and its key adds `codec` (`mesh_sdf_codec()`: the
+libzstd fingerprint and the level). No setting, band, floor, cap or brick size changed, and no
+other lever was needed.
+
+The measure (`reviews/p4m-pr984-review.md` ruling 1, restating batch39's P3): fields and cards
+over meshes, **both as a package stores them**, at `io.zstd_level`'s default 9 with the
+package writer's rule (blocks of at most 64 KiB, each compressed only when that saves a 4 KiB
+unit). Raw bytes over raw bytes, the row's measure until now, divided compressed fields by raw
+meshes once fields were compressed. `bench_mesh_gi_size` records the stored share and prints
+the raw and padded shares beside it.
+
+Measured (`bench_mesh_gi_size`, release, 4 vCPU container; bytes over bytes, so any machine
+gives the same value):
+
+| Mesh | Cooked mesh (stored) | Field (was, raw) | Field | Cards | Stored share |
+|---|---|---|---|---|---|
+| crate | 413 B (413 B) | 13,999 B | 719 B | 198 B | 222% |
+| foliage | 449 B (449 B) | 13,999 B | 1,760 B | 144 B | 424% |
+| barrel | 2,094 B (2,094 B) | 12,463 B | 1,523 B | 198 B | 82.2% |
+| sphere | 27,274 B (16,521 B) | 13,487 B | 1,438 B | 198 B | 9.9% |
+| rock | 109,460 B (96,302 B) | 33,155 B | 10,649 B | 198 B | 11.3% |
+| pillar | 5,774 B (3,518 B) | 12,571 B | 1,113 B | 198 B | 37.3% |
+| terrain tile | 705,158 B (502,373 B) | 124,939 B | 50,907 B | 171 B | 10.2% |
+| building | 47,136 B (16,539 B) | 248,963 B | 10,514 B | 198 B | 64.8% |
+| dense rock | 1,756,654 B (1,421,634 B) | 33,091 B | 10,595 B | 198 B | 0.8% |
+| statue | 8,995,426 B (5,162,138 B) | 60,323 B | 20,558 B | 198 B | 0.4% |
+
+All together, as a package stores them: fields and cards 111,675 B over meshes 7,221,981 B,
+**1.55%**, from 1.90% on the same measure before this WP (the review's figure; an already
+compressed field is stored raw). For information: raw 0.96% (from 4.9%), padded to 4 KiB blocks
+2.35%; the mean of the raw shares is 79.8% (from 804%). The corpus bake took 19.3 s against
+LGT-30's 15 s (level 19 on the cook).
+
+Considered and not taken: a band of 2 voxels (3.25% raw) and a floor of 4 cells (no change on
+this corpus, the band's margin sets a small mesh's lattice) change what a trace reads, and are
+not needed now. The review's note N1 (x-delta rows stored raw, compressed only by the package)
+measures 1.65% with no frames and no `euc_compress` edge; this WP keeps the frames.
+
+**Tests.**
+- `the_payload_is_framed_compressed_and_lossless` (`euc_lighting`, unit): a 300-brick field
+  (three frames) round-trips at under a tenth of its version 1 bytes; version 1 bytes read to the
+  same field, and every cut of them or a byte after them is refused; every cut of the frames is
+  refused; noise zstd cannot shrink is stored raw and round-trips; damage in a frame never
+  panics, and a wrong frame count or another version is refused.
+- `a_full_grid_of_tiny_frames_reserves_only_the_index` (`euc_lighting`, `fuzz_regressions`): the
+  review's probe, a full grid with 2,064 frames of 64 KiB of zeros (under 50 KB) and an all-zero
+  index, is refused with its largest allocation under 2 MiB. On the decoder before C1 it
+  allocated 268,435,456 bytes.
+- The fuzz target `lighting_mesh_sdf` is seeded with version 1 fields as well and has an
+  explicit `AllocBound` (2 MiB floor, 4,400 a byte: a 64 KiB piece from a 15-byte frame).
+- `the_field_bytes_are_pinned` re-pinned under step version 2; the pinned bytes decode to the
+  field, whose version 1 bytes hash to the pin version 1 had: the bake made the same field.
+- `fields_stay_within_the_size_budget`: the raw bytes are still header, index and 512 bytes a
+  brick, and the stored bytes under a quarter of them (4.2 times smaller on its 32-voxel-a-metre
+  sphere).
+- `the_corpus_cooks_and_reports_its_size` and the bench check that every corpus mesh's stored
+  field reads back as the field the bake made.
+- `bench_mesh_gi_size` records 1.55%. LGT-30's `the_mesh_cook_is_deterministic_and_cached` (a
+  second cook all hits, the same bytes) and `a_brick_grid_past_u64_is_refused` pass unchanged;
+  LGT-29's card bytes did not change.
+
+Still open:
+- Once the index is valid, the decoder reserves the samples it names, up to 128 MiB at the
+  grid's cap, as a well-formed field of that size needs. A damaged file with a valid index and
+  frames of one repeated byte can still reach that from a few tens of KB; the cap bounds it, as it
+  bounded version 1.
+- Small meshes still pay more than their mesh (the crate's field is 719 B for a 413 B mesh);
+  the row is over all bytes, as decided; the small-mesh question stays with LGT-08's
+  per-surface-area question.
+
+Person check:
+- The budget row's sample: run `cargo test --release -p euc_lighting_bake --test mesh_gi_cook --
+  --ignored --exact bench_mesh_gi_size --nocapture` and write its sample (1.55%, both sides as a
+  package stores them) into `verify/baselines/reference/euc_lighting.json` in a commit of its
+  own (qa-lead); carried to VER-20 with LGT-30's.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Data formats and schemas,
 Performance budgets), LGT-30.
