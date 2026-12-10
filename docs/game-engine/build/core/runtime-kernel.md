@@ -552,23 +552,577 @@ slot tests in `server.rs`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-21): `reviews/done-sweep/batch12-ruling-a.md` A2, with the rule 11 lead at `tests/common/alone.rs`:52 ruled acceptable and KERN-24 filed; record `reviews/done-sweep/KERN-10.md`, on `main` 79325fa8 (`ci-logs/done-sweep/main-ci-79325fa8.log`, "ci ok", the commit the records read). Every dependency is `done`.
 
-### KERN-11 v2 job pool
+### The v2 job pool, split (was KERN-11)
+
+KERN-11 (P4, XL, depends on KERN-04) was split on 2026-12-10 into seven packages, as its outline
+asked (deques, counters, parking, topology) with async jobs on their own:
+
+| WP | What | Size | Depends on |
+|---|---|---|---|
+| KERN-11a | A fixed-capacity Chase-Lev deque of job tokens and the job record arena, with loom models | M | KERN-04 |
+| KERN-11b | The `Normal` mode on per-worker, per-priority deques, an injector and the priority sweep | L | KERN-11a |
+| KERN-11c | Atomic counters: allocation-free `spawn`, `JobHandle` on a counter, `spawn_after` | L | KERN-11b |
+| KERN-11d | Help-while-waiting by priority, and `Background` aging | M | KERN-11c |
+| KERN-11e | Spin-then-park on a per-worker event | M | KERN-11b |
+| KERN-11f | Thread topology: P-cores, E-cores and pinned workers | L | KERN-11b |
+| KERN-11g | Async jobs (`spawn_async`) | L | KERN-11c, KERN-11e |
+
+KERN-12 now depends on KERN-11d and KERN-11e. The seven come to about 22 agent-days against the
+outline's 8: the outline's XL did not count loom models, the allocation guarantees the pool has
+gained since (KERN-31, KERN-34, ECS-35) or the platform's topology half.
+
+**What every part keeps.** These hold after each of the seven, and each WP's tests include the
+existing ones that pin them, unchanged:
+- **The ordered modes.** `JobMode::Deterministic` (both forms) and `JobMode::Shuffle` keep
+  today's single locked queue, its order and its tests (KERN-04, KERN-41's
+  `a_deterministic_app_on_a_shared_pool_keeps_its_order_under_decode_traffic`). Only the `Normal`
+  mode with workers moves onto the deques. The locked queue stays in the crate as the ordered
+  modes' queue, renamed `OrderedQueue`.
+- **No workers.** A pool with no workers (a browser build, KERN-32; the single-thread modes) runs
+  its jobs inline exactly as now and makes no deques, no arena and no worker events.
+- **Zero allocation on a reserved pool.** `tests/scope_alloc.rs`, `euc_ecs`'s `tests/wave_alloc.rs`
+  (0 allocations a warm run, ECS-35) and `euc_physics`'s `tests/batch_jobs_alloc.rs` pass
+  unchanged. `Reservation`'s fields and meaning do not change: `queue_depth` now also sizes the
+  record arena and the injector, so a reserved pool still never grows.
+- **`Scope` soundness.** A scoped job runs exactly once and is never dropped unrun (the SAFETY
+  argument in `Scope::spawn`), its closure's borrows end before it lowers its scope's count
+  (`scope_job_tail_outlives_its_borrows`), and `scope` returns only after every job it spawned has
+  ended (invariant 4).
+- **The shared pool.** `App::with_jobs` and `KernelError::JobPoolMismatch` (KERN-15, KERN-41) are
+  unchanged.
+- **Tags and hooks.** Every job runs under its `JobDesc::tag` (KERN-37), profiler hooks are
+  caught (KERN-03's fix), and workers are spawned guarded (KERN-42).
+
+**Choices these WPs are written on** (open for Ollie; a person may overrule any of them before KERN-11a starts):
+- **In-house deques, not `crossbeam-deque`.** The module spec's Open-source table names
+  `crossbeam-deque` for v2. It cannot keep KERN-34's guarantee: its `Injector` allocates a block
+  every 63 pushes for as long as the pool runs, its deques grow by reallocation, and their
+  memory is reclaimed through `crossbeam-epoch`, whose deferred frees allocate. A deque of fixed
+  capacity that holds 8-byte tokens (a record index and a generation) in `AtomicU64` slots needs
+  no reclamation at all, and its steal reads only atomics, so it has no racy read of a job.
+  When a deque is full, the push goes to the injector instead of growing.
+- **Jobs live in a record arena, not in the deque.** A job record (today's `Job`: 128 bytes since
+  KERN-34) sits in a slot of the pool's arena with an atomic state (`Free`, `Queued`, `Claimed`)
+  and a generation. Whoever pops or steals a token runs the job only if its claim (a CAS from
+  `Queued` to `Claimed` at that generation) wins; a stale token is skipped. This is what lets a
+  waiter run the very job it waits for wherever it is queued (KERN-11d), and lets aging move a job
+  without touching another worker's deque.
+- **`loom` as a dev-dependency.** `loom` 0.7 (MIT) is already in `Cargo.lock` through
+  `tracy-client`; KERN-11a adds it to `[workspace.dependencies]` and to `euc_kernel`'s
+  dev-dependencies under `cfg(loom)`. No runtime crate is added by any of the seven.
+- **`JobHandle` stays `Clone`, not `Copy`.** The module spec sketches an 8-byte `Copy` handle on
+  `JobSystem::global()`. The engine runs several pools in one process (tests, sessions, a Shuffle
+  app beside the client's pool), so a handle keeps its pool (`Arc<Shared>`, cloned without
+  allocating) beside its counter's index and generation.
+
+### KERN-11a A fixed-capacity Chase-Lev deque and the job record arena
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | KERN-04 | todo |
+| P4 | M | KERN-04 | todo |
 
-**Scope.** Per-priority Chase-Lev deques with an injector, anti-starvation aging for `Background`,
-help-while-waiting by priority, spin-then-park, thread topology (P-cores and E-cores), async jobs.
-Split into deques, counters, parking and topology when expanded; loom tests required.
+**Goal.** Two crate-private building blocks, tested on their own and used by nothing yet: a
+work-stealing deque of job tokens with LIFO pop for its owner and FIFO steal for everyone else,
+and an arena of job records that hands out, claims and frees slots without a lock. Both are
+model-checked with loom.
 
-**Spec.** [What to build](../../modules/core/runtime-kernel.md#what-to-build) items 1 to 8, task slicing step 8.
+**Read first.** Module spec [Job system](../../modules/core/runtime-kernel.md#job-system),
+[Memory](../../modules/core/runtime-kernel.md#memory), invariants 5 and 9, "Known traps" (memory
+orderings), "Human review required". Chase and Lev 2005 and Lê, Pop, Cohen and Zappa Nardelli
+2013 ("Correct and efficient work-stealing for weak memory models"), whose C11 orderings the deque
+follows. `src/lib.rs` (`Job`, `Work`, `Queue`, `Shared::run_next`), `src/scope.rs` (`InlineJob`,
+`Part` and their SAFETY comments). README §7.3.
+
+**Change.**
+- `euc_kernel/src/sync.rs` (new): the atomics, `UnsafeCell` and `thread::yield_now` the pool uses,
+  from `loom` under `cfg(loom)` and from `std` otherwise.
+- `euc_kernel/src/deque.rs` (new): `Deque`, `Stealer`-side methods, `Token`.
+- `euc_kernel/src/arena.rs` (new): `Arena`, `Slot`, `RecordState`.
+- `euc_kernel/tests/loom_deque.rs` and `tests/loom_arena.rs` (new, `#![cfg(loom)]`).
+- `engine/Cargo.toml`: `loom = "0.7"` in `[workspace.dependencies]`; `euc_kernel/Cargo.toml`:
+  `[target.'cfg(loom)'.dev-dependencies] loom`, and `check-cfg` for `loom` in its lints.
+- `xtask`: a `loom` step (`RUSTFLAGS="--cfg loom" cargo test -p euc_kernel --release --test
+  'loom_*'`), run by `ci` and required when `euc_kernel/src/{sync,deque,arena,park,counter}.rs`
+  changes, as MEM-17's Miri step is; `--allow-missing loom` is not offered, since loom is a
+  dev-dependency and always builds.
+- `xtask`'s Miri step: add `deque::` and `arena::` to `euc_kernel`'s filter.
+
+**API.** Crate-private; no public change.
+
+```rust
+pub(crate) struct Token(u64);                  // record index (32 bits) | generation (32 bits)
+pub(crate) struct Deque { /* AtomicI64 top, bottom; Box<[AtomicU64]>, capacity a power of two */ }
+impl Deque {
+    pub(crate) fn with_capacity(cap: usize) -> Deque;     // the only allocation
+    pub(crate) fn push(&self, t: Token) -> Result<(), Token>; // owner only; Err when full
+    pub(crate) fn pop(&self) -> Option<Token>;            // owner only, newest first
+    pub(crate) fn steal(&self) -> Steal;                  // any thread, oldest first
+    pub(crate) fn len_hint(&self) -> usize;
+}
+pub(crate) enum Steal { Empty, Retry, Taken(Token) }
+
+pub(crate) enum RecordState { Free, Queued, Claimed }
+pub(crate) struct Arena { /* chunks of Slot; per-worker free lists; a shared overflow list */ }
+impl Arena {
+    pub(crate) fn reserve(&self, records: usize);         // grows only
+    pub(crate) fn alloc(&self, job: Job) -> Token;        // Queued; allocates only past the reserve
+    pub(crate) fn claim(&self, t: Token) -> Option<Job>;  // CAS Queued -> Claimed at t's generation
+    pub(crate) fn release(&self, t: Token);               // Claimed -> Free, generation + 1
+}
+```
+
+**Steps.**
+1. The deque is Lê et al.'s fixed-size variant: no `resize`, so no buffer is ever freed while a
+   thief reads it. Slots are `AtomicU64`, so `steal` reads a slot with an atomic load and never
+   copies a `Job`. Every ordering carries a comment naming the line of the paper it follows.
+2. The arena is a list of chunks of 256 slots that never moves or shrinks while the pool lives,
+   so a slot index stays valid; `reserve` adds chunks up front. A slot is a `RecordState` and a
+   generation in one `AtomicU64` beside an `UnsafeCell<MaybeUninit<Job>>`. Free slots are kept on
+   a per-worker list (the worker's own, no atomics beyond the state word) and a shared Treiber
+   list with a tagged head for frees from other threads.
+3. `claim` is the only way to read a job out of a slot. The `unsafe` blocks are the slot's write
+   in `alloc` and its read in `claim`; their SAFETY argument is that the state word, moved by a
+   CAS with `AcqRel`, gives exactly one thread the slot between `Queued` and `Free`.
+4. A `Job` that drops unclaimed (the pool's drop) is claimed and run there, as today's queue
+   drains on drop; the arena's own drop asserts no slot is `Queued`.
+
+**Tests.**
+- Unit (also under Miri): `deque_pop_is_lifo_and_steal_is_fifo`, `deque_push_reports_full`,
+  `arena_reuses_slots_with_a_new_generation`, `a_stale_token_claims_nothing`,
+  `reserved_arena_allocates_nothing` (a counting allocator in its own binary, as
+  `tests/scope_alloc.rs`).
+- Loom (`tests/loom_deque.rs`): owner pushes 3 and pops while 2 thieves steal; every token is
+  taken exactly once and none is lost. One pop and one steal racing for the last item. A full
+  deque's `push` returns its token.
+- Loom (`tests/loom_arena.rs`): two threads claim one token, exactly one wins; a release racing a
+  stale claim; a cross-thread free racing an alloc on the shared list (the ABA case the tag
+  guards).
+- Stress (normal build): 8 threads × 100,000 tokens through one owner and 7 thieves, the multiset
+  taken equals the multiset pushed.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_kernel`; `cargo run -p xtask -- loom`;
+`cargo run -p xtask -- miri`; `cargo run -p xtask -- ci`.
+
+**Review.** Human review required (module spec): every `unsafe` block and every memory ordering.
+Check each ordering against the paper, that no `SeqCst` stands in for a reason, and that each
+loom model fails when its ordering is weakened by one step (the PR lists the mutations it tried).
+
+### KERN-11b The `Normal` mode on per-worker deques, an injector and the priority sweep
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | KERN-11a | todo |
+
+**Goal.** A `Normal` pool with workers gives each worker one deque per `TaskPriority` and the
+pool one injector for jobs from threads that are not workers. Workers take work most urgent
+first, from their own deques, then by stealing, then from the injector, so a `Critical` job never
+waits behind a lane of `Normal` work on a single lock.
+
+**Read first.** Module spec [Job system](../../modules/core/runtime-kernel.md#job-system) (the
+worker loop diagram and "Priority sweep") and [Scoped parallel-for](../../modules/core/runtime-kernel.md#scoped-parallel-for);
+KERN-11a; `src/lib.rs` (`Shared`, `enqueue`, `enqueue_batch`, `worker_loop`, `Drop for
+JobSystem`), `src/scope.rs` (`reserve`, `spawn_parts`, `finish_scope`); the KERN-31, KERN-34 and
+KERN-36 Built paragraphs; `tests/scope_alloc.rs`, `tests/scope_wake.rs`.
+
+**Change.** `src/lib.rs`, `src/scope.rs`, `src/worker.rs` (new: the worker loop and its sweep);
+`tests/sweep.rs` (new); `tests/bench_pool.rs` (new, ignored release benches).
+
+**API.** No public change. `JobStats` gains `stolen: u64` and `injected: u64` (a public struct
+literal outside the crate needs them, as KERN-34's `boxed_spawns` did).
+
+**Steps.**
+1. A worker thread knows its index (a thread-local set as it starts, keyed by the pool as
+   `TURN` is). `enqueue` from a worker pushes the job's token to that worker's deque for the
+   job's priority; from any other thread, or when the deque is full, it goes to the injector, a
+   lock with one `VecDeque<Token>` per priority (today's `Queue`, holding tokens).
+2. The sweep, for each priority from `Critical` to `Background`: pop the worker's own deque, then
+   steal from the other workers in an order drawn from a per-worker `euc_math::Rng` stream (seeded
+   from the worker's index; never `thread_rng`), then pop the injector's lane. The first claim that
+   wins runs.
+3. `parallel_for`, `parallel_chunks_mut` and `parallel_rows` from a worker push their parts to its
+   deque (the spec's binary splitting is not needed: parts are already at most `chunk` long, and
+   thieves take the oldest first). From another thread they go to the injector under one lock, as
+   KERN-36 batches them.
+4. `help` (a waiting thread) runs the same sweep. A non-worker thread has no deques of its own and
+   only steals and reads the injector.
+5. Wake-ups keep KERN-36's rule: a push into an empty deque or lane wakes one parked worker if one
+   is parked, and a worker that takes a job and sees more wakes the next. Parking stays on the
+   condvar until KERN-11e.
+6. `reserve` sizes each worker's deques to `queue_depth.div_ceil(workers)` rounded up to a power of
+   two (at least 64), the injector's lanes to `queue_depth`, and the arena to `queue_depth +
+   workers`, all within `MAX_RESERVED_QUEUE_BYTES` as now.
+7. Drop: set shutdown, wake all, drain by claiming every `Queued` record, join as today.
+
+**Tests.**
+- Existing, unchanged: every `euc_kernel` test, `tests/scope_alloc.rs`, `tests/scope_wake.rs`,
+  `euc_ecs` `tests/wave_alloc.rs`, `tests/parallel.rs`, `euc_physics` `tests/batch_jobs_alloc.rs`.
+- `critical_job_runs_before_queued_normal_work` (fill every worker's `Normal` deque with 1,000
+  gated jobs, spawn a `Critical` job, release the gate: it starts before the 1,000th `Normal`).
+- `jobs_spawned_on_one_worker_are_stolen_by_the_others` (one worker spawns 64 jobs that each
+  record their thread; at least 2 threads ran them on a pool of 4; `JobStats::stolen` > 0).
+- `full_deque_overflows_to_the_injector` (capacity 64, spawn 1,000 from one worker; all run once).
+- `every_job_runs_once_under_contention` (8 threads × 10,000 mixed-priority spawns and waits).
+- Benches (ignored, release, through `euc_verify_harness`'s bench as `scope_wake.rs` does):
+  `bench_spawn_empty`, `bench_steal_latency`, `bench_par_for`, `bench_fork_join`,
+  `bench_frame_sim`. Their rows are already in `verify/baselines/reference/euc_kernel.json`
+  without samples; the reference-machine run is a person check.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_kernel` 20 times in a row; `cargo test -p euc_ecs`;
+`cargo test -p euc_physics --test batch_jobs_alloc`; `cargo run -p xtask -- loom`;
+`cargo run -p xtask -- miri`; the benches logged in release on a cloud container, before and
+after (`scope_wake.rs` too); `cargo run -p xtask -- ci`.
+
+Still open:
+- Person check: the five benches on the console-baseline reference machine against their rows.
+
+**Review.** Human review required (scheduling policy). The ordered modes' code paths are
+untouched (diff them). `scope_wake.rs`'s medians do not regress by more than 10%.
+
+### KERN-11c Atomic counters: allocation-free `spawn`, `JobHandle` on a counter, `spawn_after`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | KERN-11b | todo |
+
+**Goal.** A job's completion is an atomic counter in a table the pool owns, so `JobSystem::spawn`
+of a closure that fits the inline slot allocates nothing on a reserved pool (the budget row
+"0 heap allocations per small job"), a scope counts its jobs without a mutex, and a job can be
+queued to start when other jobs end without any thread blocking for it.
+
+**Read first.** Module spec items 3 and 5, [Job system](../../modules/core/runtime-kernel.md#job-system)
+("Counters"), invariants 2 to 5; `src/lib.rs` (`Completion`, `JobHandle`, `submit`), `src/scope.rs`
+(`ScopeState`, `keep_scope_state`, `WaitForJobs`, `InlineJob`); KERN-11a and KERN-11b.
+
+**Change.** `src/counter.rs` (new), `src/lib.rs`, `src/scope.rs`; `tests/counters.rs` (new);
+`tests/loom_counter.rs` (new); `tests/spawn_alloc.rs` (new, its own binary).
+
+**API.**
+
+```rust
+impl JobSystem {
+    // Unchanged signature; now holds a closure of at most INLINE_JOB_BYTES in the record.
+    pub fn spawn(&self, desc: JobDesc, job: impl FnOnce() + Send + 'static) -> JobHandle;
+    pub fn spawn_inline(&self, desc: JobDesc, job: impl FnOnce() + Send + 'static) -> JobHandle; // too large: compile error
+    /// Queues `job` once every handle in `deps` has ended. No thread waits for them.
+    pub fn spawn_after(&self, desc: JobDesc, deps: &[&JobHandle], job: impl FnOnce() + Send + 'static) -> JobHandle;
+}
+#[derive(Clone)] pub struct JobHandle { /* Arc<Shared>, counter index, generation */ }
+impl JobHandle {
+    pub fn is_done(&self) -> bool; pub fn panicked(&self) -> bool; pub fn wait(&self); // unchanged
+}
+```
+
+**Steps.**
+1. A counter is a slot in a table beside the arena: a pending count (`AtomicU32`), a status
+   (pending, done, panicked), a generation, the number of live handles, and the head of an
+   intrusive list of dependent records (`spawn_after`). A counter is freed when it has ended and
+   its last handle drops; until then `is_done` and `panicked` answer from it.
+2. `spawn` takes a counter and a record, and holds the closure inline when it fits (as KERN-34's
+   `Scope::spawn` does); a larger one is boxed and counted in `JobStats::boxed_spawns`.
+3. `ScopeState` keeps its panic slot but its pending count becomes the counter's atomic; the
+   last job to lower it wakes the scope's waiter (the condvar until KERN-11e). The scope state's
+   pool (KERN-31) stays, and `keep_scope_state`'s yield loop is replaced by the counter's handle
+   count, so a scope no longer spins on `Arc::strong_count`.
+4. `spawn_after`: the new record is allocated `Queued` but not pushed; its pending-deps count is
+   `deps.len()` and it is pushed (Lock-free, CAS) onto each dep's dependent list. A dep that ends
+   closes its list (swaps in a closed marker) and lowers each dependent's count; the one that
+   reaches 0 pushes the record to the ending thread's deque at the record's priority. A dep that
+   has already ended counts at once. A panicked dep still releases the dependent (the dependent
+   runs; it can read `panicked()` from its own copy of the handle).
+5. Every counter ordering is commented and modelled in loom.
+
+**Tests.**
+- `tests/spawn_alloc.rs`: on a pool reserved for the run, 10,000 `spawn` and `wait` pairs of a
+  closure capturing 48 bytes allocate nothing, at 0 and 3 workers; `boxed_spawns` stays 0.
+- `spawn_after_runs_after_every_dependency` (a diamond and a chain of 1,000; record order).
+- `spawn_after_on_finished_and_panicked_dependencies`.
+- `no_thread_blocks_for_spawn_after` (a pool of 1 worker: a dependent of a job that waits on a
+  channel the test fills last still completes once the channel is filled, with the worker free).
+- `handle_outlives_its_counters_reuse` (wait on an old handle after 10,000 more spawns: done, not
+  confused with the slot's new job).
+- Loom (`tests/loom_counter.rs`): two jobs lowering one counter and a waiter; a dependent pushed
+  onto a list while the dep closes it (it runs exactly once); handle drop racing the end.
+- Existing tests unchanged, KERN-03's `scope_job_tail_outlives_its_borrows` under Miri.
+
+**Settings.** None.
+
+**Done when.** As KERN-11b, plus `cargo test -p euc_kernel --test spawn_alloc`; `cargo test
+--workspace` (every `spawn` caller: `euc_io`, `euc_audio`, `euc_ui_core`, `euc_char_render`,
+`euc_diagnostics`); `cargo run -p xtask -- ci`.
+
+**Review.** Human review required (orderings, `unsafe`). `JobHandle` keeps `Clone` and its
+methods (see the split's decisions). The deps list allocates nothing.
+
+### KERN-11d Help-while-waiting by priority, and `Background` aging
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | KERN-11c | todo |
+
+**Goal.** A thread that waits runs only jobs at least as urgent as the work it is doing, so a
+`Critical` wait never sinks into a long `Background` job (invariant 3), yet never parks while it
+could run its own awaited job. A queued `Background` job is promoted one class each
+`kernel.background_aging_ms`, so streaming never starves under steady simulation load.
+
+**Read first.** Module spec item 4 and 7, "Priority sweep", invariants 2 and 3, "Known traps"
+(priority inversion, `Critical` by default); KERN-11b and KERN-11c.
+
+**Change.** `src/worker.rs`, `src/lib.rs` (`help`, `JobHandle::wait`), `src/scope.rs`
+(`finish_scope`), `src/settings.rs` and `AppDesc` (`background_aging_ms`); `tests/priority.rs`
+(new).
+
+**API.**
+
+```rust
+pub struct AppDesc { /* … */ pub background_aging_ms: u32 }   // kernel.background_aging_ms
+impl JobSystem { pub fn set_background_aging(&self, every: Duration); }
+pub struct JobStats { /* … */ pub promoted: u64 }
+```
+
+**Steps.**
+1. Each thread keeps the priority of the job it is running (a thread-local; `Critical` for a
+   thread running no job, such as the main thread). A wait's floor is that priority.
+2. `help` runs the sweep from `Critical` down to the floor only. Two exceptions keep a wait from
+   deadlocking: the waited job itself (a `JobHandle` claims its own record wherever its token
+   sits) and a scope's own jobs (a scope's waiter may claim any record of its scope, found from
+   its own deque first) run whatever their priority.
+3. Aging: `Background` jobs never go to a worker's deque; they go to the injector's `Background`
+   lane with the time they were queued (from the pool's monotonic clock; the kernel owns real
+   time). A sweep at class `c` takes the lane's head when its age puts it at `c` or more urgent:
+   one class per period, so after three periods it competes as `Critical`. Promotion is computed
+   on read, so nothing scans or moves jobs. `JobStats::promoted` counts jobs that ran above their
+   class.
+4. `AppDesc::from_settings` reads `kernel.background_aging_ms`, and `App::new` applies it to a
+   pool it makes; an app on a shared pool leaves it as the pool's owner set it.
+
+**Tests.**
+- `critical_wait_never_runs_background_work` (a `Critical` job waits on a `Critical` handle while
+  a 50 ms `Background` job is queued: it does not run it; it runs the handle's job directly).
+- `waiting_on_a_lower_priority_job_runs_it` (a `High` job waits on a queued `Normal` job on a pool
+  whose other workers are all blocked: completes, no deadlock).
+- `scope_waiter_runs_its_own_background_jobs` (a `Critical` scope of `Background` jobs ends).
+- `background_job_runs_under_sustained_high_load` (workers kept full of `High` jobs for 200 ms
+  with aging at 8 ms: a `Background` job starts within 4 periods plus one `High` job).
+- `aging_promotes_one_class_per_period` (on a manual clock seam: ages 0, 1, 2, 3 periods take
+  classes `Background`, `Normal`, `High`, `Critical`).
+- Bench `bench_priority_preempt` (ignored, release; its row exists).
+
+**Settings.** `kernel.background_aging_ms` becomes `live: true` (the settings file and the module
+spec's status move in this WP's PR).
+
+**Done when.** As KERN-11b; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+Still open:
+- Person check: `bench_priority_preempt` on the reference machine against its row (50 µs p99).
+
+**Review.** Human review required (priority rules, aging). The two deadlock exceptions are the
+only places a wait runs below its floor.
+
+### KERN-11e Spin-then-park on a per-worker event
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | KERN-11b | todo |
+
+**Goal.** An idle worker spins for `kernel.spin_before_park_us`, then sleeps on an event of its
+own, and a push wakes one sleeping worker in well under the 100 µs hard limit, without the
+pool's queue lock or a condvar timeout in the path. Scopes and handles wait on the same events.
+
+**Read first.** Module spec item 7, budgets "Idle worker wake latency" and "`Critical` job start
+latency"; KERN-36's Built paragraph (the 200 µs floor and the spin it added);
+`src/lib.rs` (`worker_loop`, `JobHandle::wait`'s 200 µs timeout), `src/scope.rs`
+(`finish_scope`, `scope_spin_rounds`); KERN-11b.
+
+**Change.** `src/park.rs` (new), `src/worker.rs`, `src/lib.rs`, `src/scope.rs`, `src/counter.rs`,
+`src/settings.rs` and `AppDesc` (`spin_before_park_us`); `tests/loom_park.rs` (new).
+
+**API.**
+
+```rust
+pub struct AppDesc { /* … */ pub spin_before_park_us: u32 }   // kernel.spin_before_park_us
+impl JobSystem { pub fn set_spin_before_park(&self, spin: Duration); }
+```
+
+**Steps.**
+1. An event count: one `AtomicU64` epoch for the pool plus a sleeping flag per worker. A worker
+   that found nothing reads the epoch, spins (`spin_loop` hints, checking for work) for the set
+   time, announces it will sleep, checks for work once more, then parks with
+   `std::thread::park` (allocation-free). A push bumps the epoch and unparks one sleeping worker
+   (`Thread::unpark`) chosen by a bitmask of sleepers, never all.
+2. `JobHandle::wait` and a scope's wait register as a waiter of their counter and park the same
+   way; the last decrement unparks them. The 200 µs condvar timeouts go.
+3. `scope_spin_rounds` folds into the shared spin (0 with no workers or one CPU, as now).
+4. `AppDesc::from_settings` reads `kernel.spin_before_park_us` (0 parks at once).
+
+**Tests.**
+- Loom (`tests/loom_park.rs`): a push racing a worker going to sleep never leaves the job queued
+  with every worker parked (the lost wake-up); a counter's last decrement racing its waiter's park.
+- `idle_pool_wakes_for_one_job` and `burst_wakes_at_most_one_worker_per_job` (park and unpark hooks
+  counted).
+- `spin_zero_parks_at_once`.
+- `tests/scope_wake.rs` and bench `bench_wake` (ignored, release; its row exists): the back-to-back
+  and after-idle medians logged before and after.
+
+**Settings.** `kernel.spin_before_park_us` becomes `live: true`.
+
+**Done when.** As KERN-11b; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+Still open:
+- Person check: `bench_wake` on the reference machine (20 µs p99 target, 100 µs hard limit).
+
+**Review.** Human review required (orderings). No `notify_all` on a push; no lock on the push path.
+
+### KERN-11f Thread topology: P-cores, E-cores and pinned workers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | KERN-11b | todo |
+
+**Goal.** The platform reports the machine's cores (performance or efficiency, and L3 groups),
+the pool pins each worker to a core and names it, and under `kernel.e_core_policy` workers on
+efficiency cores take only `Normal` and `Background` work (`background_only`), any work (`all`),
+or are not started (`none`).
+
+**Read first.** Module spec item 8 and [Thread topology](../../modules/core/runtime-kernel.md#thread-topology),
+"Risks" (E-core scheduling); [platform](../../modules/core/platform.md) item 10 and its
+`CpuTopology`, `CoreMask` and `set_current_thread_affinity` sketch; `euc_platform`'s thread code
+(`spawn_guarded`) and its `libc` and `windows-sys` features; KERN-11b.
+
+**Change.**
+- `euc_platform/src/topology.rs` (new): `cpu_topology()`, `set_current_thread_affinity`; Linux from
+  sysfs (`/sys/devices/system/cpu/cpu*/topology`, `cpu_capacity`, and the hybrid PMU lists
+  `/sys/devices/cpu_core/cpus` and `/sys/devices/cpu_atom/cpus`), Windows from
+  `GetLogicalProcessorInformationEx` (`EfficiencyClass`) and `SetThreadGroupAffinity`, macOS from
+  `sysctl hw.perflevel*` with no pinning (QoS class instead: `pthread_set_qos_class_self_np`
+  `QOS_CLASS_UTILITY` for an E-core worker). wasm: one core, no pinning.
+- `euc_kernel/src/topology.rs` (new): the worker plan; `src/worker.rs` (each worker's class
+  mask); `AppDesc` (`e_core_policy`); `src/settings.rs`.
+- `windows-sys` features `Win32_System_SystemInformation` and `Win32_System_Threading` are
+  already on; no new crate.
+
+**API.**
+
+```rust
+// euc_platform
+pub struct CpuTopology { pub cores: Vec<CoreInfo>, pub l3_groups: Vec<CoreMask> }
+pub struct CoreInfo { pub id: u32, pub kind: CoreKind, pub l3_group: u32 }
+pub enum CoreKind { Performance, Efficiency }
+#[derive(Clone, Copy)] pub struct CoreMask(pub u128);
+pub fn cpu_topology() -> CpuTopology;
+pub fn set_current_thread_affinity(mask: CoreMask) -> Result<(), PlatformError>;
+
+// euc_kernel
+pub enum ECorePolicy { BackgroundOnly, All, None }               // kernel.e_core_policy
+pub struct PoolDesc { pub workers: usize, pub mode: JobMode, pub e_cores: ECorePolicy, pub topology: Option<CpuTopology> }
+impl JobSystem { pub fn with_desc(desc: PoolDesc) -> Self; pub fn worker_cores(&self) -> Vec<Option<CoreInfo>>; }
+pub struct AppDesc { /* … */ pub e_core_policy: ECorePolicy }
+```
+
+**Steps.**
+1. Plan: core 0 (P) is the main thread's, core 1 (P) is left for audio and network IO, workers
+   take the remaining P-cores first, then E-cores per the policy; `kernel.workers` 0 keeps "core
+   count minus 2". A machine that reports no kinds is all performance cores.
+2. A worker's sweep skips classes its mask excludes, so under `background_only` an E-core worker
+   never claims `Critical` or `High` work, including by stealing.
+3. Pinning failure (permissions, a container's cpuset) is logged once and the worker runs
+   unpinned; a topology from the test seam (`PoolDesc::topology`) plans without touching the OS.
+4. Worker names stay `euc-worker-{n}`, with the core kind for profilers (`euc-worker-{n}-e`).
+
+**Tests.**
+- `euc_platform`: topology parsed from three fixture sysfs trees (all-P, Intel hybrid, Arm
+  big.LITTLE by `cpu_capacity`) generated by the test; `affinity_pins_the_current_thread` (Linux:
+  `sched_getaffinity` after the call).
+- `euc_kernel`: `e_core_workers_never_take_critical_work` (a seam topology of 2 P and 2 E cores,
+  1,000 mixed jobs, record each job's worker class); `policy_none_starts_no_e_core_workers`;
+  `unpinnable_worker_still_runs`.
+
+**Settings.** `kernel.e_core_policy` becomes `live: true`.
+
+**Done when.** As KERN-11b; `cargo test -p euc_platform`; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+Still open:
+- Person check: run the pool on a hybrid Intel machine under Windows and Linux and check the
+  worker plan the pool logs against the machine's cores.
+
+**Review.** Platform `unsafe` (FFI) has SAFETY comments; the kernel calls no OS API itself.
+
+### KERN-11g Async jobs (`spawn_async`)
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | KERN-11c, KERN-11e | todo |
+
+**Goal.** Multi-frame work (a cell load, a navmesh rebuild) runs as a future the pool polls,
+woken at its own priority, without a thread blocking for it and without an async runtime.
+
+**Read first.** Module spec item 6, [Memory](../../modules/core/runtime-kernel.md#memory) (the
+per-task budget), "Risks" (async and job mixing), [Deterministic mode](../../modules/core/runtime-kernel.md#deterministic-mode)
+("async tasks polled in ID order"), AGENTS.md (no async runtime in a client or server crate;
+`xtask check-server`); KERN-11c and KERN-11e.
+
+**Change.** `src/task.rs` (new), `src/lib.rs`; `tests/async_jobs.rs` (new);
+`src/settings.rs` and `AppDesc` (`async_task_budget_kb`).
+
+**API.**
+
+```rust
+impl JobSystem {
+    pub fn spawn_async<F>(&self, desc: JobDesc, fut: F) -> AsyncHandle<F::Output>
+    where F: Future + Send + 'static, F::Output: Send + 'static;
+    /// Polls ready tasks on a pool with no workers. A no-op with workers.
+    pub fn poll_async(&self) -> usize;
+}
+pub struct AsyncHandle<T> { /* task */ }
+impl<T> AsyncHandle<T> {
+    pub fn is_done(&self) -> bool;
+    pub fn try_take(&mut self) -> Option<T>;
+    pub fn cancel(self);
+}
+impl<T> Future for AsyncHandle<T> { type Output = T; }
+pub struct AppDesc { /* … */ pub async_task_budget_kb: u32 }
+```
+
+**Steps.**
+1. In-house: a task is an `Arc` holding its pinned future, state and output slot, with a
+   `std::task::Wake` waker that queues a poll job at the task's priority (through the arena, so a
+   wake allocates nothing). `async-task` is not added. A task's future larger than the budget is
+   refused in debug builds and counted (`JobStats::async_over_budget`) in release. Spawning a task
+   allocates (multi-frame work, not the per-tick path).
+2. Polls run as ordinary jobs, so priorities, aging and help-while-waiting apply. A task is never
+   polled on two threads at once (a `Polling` state; a wake during a poll repolls once after).
+3. Ordered modes: the deterministic mode queues polls in its one FIFO, so tasks are polled in id
+   order; the shuffle mode draws them as any job. A pool with no workers (a browser, the single
+   thread modes) polls on `poll_async`, which `App::step_frames` calls once a frame, and on
+   `try_take`.
+4. Cancel drops the future on the next poll slot and resolves the handle as cancelled; dropping a
+   handle does not cancel (detach).
+
+**Tests.**
+- `async_task_completes_across_frames` (a future that waits on a flag set three frames later, in
+  an `App` stepping frames; at 0 and 3 workers, and each ordered mode).
+- `waker_requeues_at_the_task_priority`, `task_is_never_polled_twice_at_once` (a waker fired from
+  4 threads during a poll), `cancel_drops_the_future`, `deterministic_polls_in_id_order` (same
+  order at 1 and 8 workers), `browser_pool_polls_on_poll_async` (no-worker pool).
+- `xtask check-server` passes: no `tokio`, `async-std`, `smol` or `async-executor` in any client
+  or server closure.
+
+**Settings.** `kernel.async_task_budget_kb` becomes `live: true`.
+
+**Done when.** As KERN-11b; `cargo run -p xtask -- check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** No async runtime crate; nothing blocks inside a poll; the "jobs for this frame, async
+for multi-frame work" rule is in the crate docs.
 
 ### KERN-12 Pipelined frames and render phases
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | KERN-11, REND-03 | todo |
+| P4 | L | KERN-11d, KERN-11e, REND-03 | todo |
 
 **Scope.** `FrameUpdate`, `RenderRecord` and `Submit` phases; frame N's render recording overlaps
 frame N+1's simulation; `kernel.frames_in_flight` live; late input sampling in the pacer.
