@@ -1303,7 +1303,11 @@ impl RowSpan {
         let (a, b) = self.outer;
         match self.inner {
             Some((c, d)) => [(a, c, false), (c, d + 1, true), (d + 1, b + 1, false)],
-            None => [(a, b + 1, false), (b + 1, b + 1, true), (b + 1, b + 1, false)],
+            None => [
+                (a, b + 1, false),
+                (b + 1, b + 1, true),
+                (b + 1, b + 1, false),
+            ],
         }
     }
 }
@@ -1577,7 +1581,14 @@ fn stroke_tile(tile: &mut SourceTile, op: BrushOp, dabs: &[Dab]) {
                     continue;
                 };
                 let at = (j - band.row0) * n + a;
-                brush_row(op, dab.amount, &weights, at..=at + (b - a), &mut band, target);
+                brush_row(
+                    op,
+                    dab.amount,
+                    &weights,
+                    at..=at + (b - a),
+                    &mut band,
+                    target,
+                );
             }
         }
     };
@@ -1682,16 +1693,18 @@ mod tests {
         };
         let before_row0 = j0.saturating_sub(1);
         let target = match op {
-            BrushOp::Paint { layer } => Some(match tile.layers.iter().position(|l| l.id == layer) {
-                Some(at) => at,
-                None => {
-                    tile.layers.push(SourceLayer {
-                        id: layer,
-                        weights: vec![0; n * n],
-                    });
-                    tile.layers.len() - 1
-                }
-            }),
+            BrushOp::Paint { layer } => {
+                Some(match tile.layers.iter().position(|l| l.id == layer) {
+                    Some(at) => at,
+                    None => {
+                        tile.layers.push(SourceLayer {
+                            id: layer,
+                            weights: vec![0; n * n],
+                        });
+                        tile.layers.len() - 1
+                    }
+                })
+            }
             _ => None,
         };
         for j in j0..=j1 {
@@ -1707,8 +1720,7 @@ mod tests {
                     BrushOp::Raise => tile.heights[at] = clamp_height(h + k),
                     BrushOp::Lower => tile.heights[at] = clamp_height(h - k),
                     BrushOp::Flatten { height_m } => {
-                        tile.heights[at] =
-                            clamp_height(h + (f64::from(height_m) - h) * k.min(1.0));
+                        tile.heights[at] = clamp_height(h + (f64::from(height_m) - h) * k.min(1.0));
                     }
                     BrushOp::Smooth => {
                         let mut sum = 0.0;
@@ -1936,8 +1948,7 @@ mod tests {
                 let inside = dab.d2(x, z) <= r2;
                 let one = dab.weight(x, z) == 1.0 && inside && dab.d2(x, z).sqrt() <= dab.inner;
                 let in_outer = row.is_some_and(|r| r.outer.0 <= i && i <= r.outer.1);
-                let in_inner =
-                    row.is_some_and(|r| r.inner.is_some_and(|(c, d)| c <= i && i <= d));
+                let in_inner = row.is_some_and(|r| r.inner.is_some_and(|(c, d)| c <= i && i <= d));
                 assert_eq!(in_outer, inside, "{i} {dab:?}");
                 assert_eq!(in_inner, one, "{i} {dab:?}");
             }

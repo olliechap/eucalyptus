@@ -15,8 +15,7 @@ use euc_ecs::{World, WorldDesc};
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_memory::{CellMemory, MemTag, MemoryBudget, MemorySystem, PressureLevel};
 use euc_nav::{
-    AgentProfile, AreaId, NavLayer, NavLink, NavLinkKind, NavMesh, NavTile, QueryFilter,
-    Waypoint,
+    AgentProfile, AreaId, NavLayer, NavLink, NavLinkKind, NavMesh, NavTile, QueryFilter, Waypoint,
 };
 use euc_nav_build::{bake_block, HeightGrid, NavBuildConfig, NavInput};
 use euc_nav_world::{
@@ -552,7 +551,10 @@ fn the_report_gives_the_nav_kinds_staged_bytes_by_cell_and_in_total() {
     for row in &report.cells {
         let c = CellId::from_bits(row.arena.cell);
         assert_eq!(row.staged_bytes(NAV_KIND), staged_bytes(c, None), "{c}");
-        assert!(row.staged_bytes(NAV_KIND) <= row.arena.used_bytes, "{row:?}");
+        assert!(
+            row.staged_bytes(NAV_KIND) <= row.arena.used_bytes,
+            "{row:?}"
+        );
     }
     // The resident tiles say the same.
     let nav = rig.nav().expect("navmesh");
@@ -712,8 +714,8 @@ fn a_streamed_tiles_links_are_charged_to_the_nav_tag() {
     let link_bytes = (std::mem::size_of::<NavLink>() + "vault_low".len()) as u64;
     let mut world = World::new(WorldDesc::default());
     let mut kind = NavTileKind::new(layout());
-    let arena = euc_memory::CellArena::new(c.to_bits(), &euc_memory::CellArenaConfig::default())
-        .unwrap();
+    let arena =
+        euc_memory::CellArena::new(c.to_bits(), &euc_memory::CellArenaConfig::default()).unwrap();
     let staging = euc_world::CellStaging::new(c, Some(&arena));
     kind.on_loaded_staged(c, None, &bytes, &staging, &mut world)
         .unwrap();

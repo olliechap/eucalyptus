@@ -398,7 +398,9 @@ impl NavTile {
         let links: usize = self
             .links
             .iter()
-            .map(|link| std::mem::size_of::<NavLink>() + link.anim_tag.as_ref().map_or(0, String::len))
+            .map(|link| {
+                std::mem::size_of::<NavLink>() + link.anim_tag.as_ref().map_or(0, String::len)
+            })
             .sum();
         self.array_bytes(false) + links as u64
     }
