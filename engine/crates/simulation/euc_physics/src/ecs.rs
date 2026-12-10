@@ -414,6 +414,51 @@ impl PhysicsPlugin {
         self
     }
 
+    /// [`Self::install`] on `world` for `app` (PHYS-46). A world without [`SimJobs`] runs on the
+    /// pool [`Self::with_jobs`] names, or else the app's own pool ([`SimJobs::of_app`]), never
+    /// the process's shared pool, so a client that does not call `with_jobs` still runs one
+    /// pool. Whichever pool it gets, or the world already holds, must run in the app's job
+    /// mode: a Deterministic app's physics on a Normal pool is refused with
+    /// [`PhysicsError::JobModeMismatch`], as `App::with_jobs` refuses one (KERN-41).
+    pub fn install_in(&self, app: &App, world: &mut World) -> Result<(), PhysicsError> {
+        let app_mode = app.shared_jobs().mode();
+        let pool = match world.resource::<SimJobs>() {
+            Some(jobs) => Arc::clone(&jobs.0),
+            None => self
+                .jobs
+                .clone()
+                .unwrap_or_else(|| Arc::clone(app.shared_jobs())),
+        };
+        if pool.mode() != app_mode {
+            return Err(PhysicsError::JobModeMismatch {
+                app: app_mode,
+                pool: pool.mode(),
+            });
+        }
+        let supplied = world.resource::<SimJobs>().is_some();
+        // Checked before anything is inserted, so a refused install leaves the world as it was.
+        PhysicsWorld::new(self.desc.clone())?;
+        if !supplied {
+            world.insert_resource(SimJobs(pool));
+        }
+        self.install(world)
+    }
+
+    /// What `physics.sim_workers` asks that `pool` does not run (PHYS-46): a note when the
+    /// setting names a worker count (not 0, the default) and the pool the world runs on, one
+    /// supplied by [`Self::with_jobs`], [`SimJobs::of_app`] or the game, has another.
+    /// [`Self::install`] logs it once, when it installs.
+    pub fn unrun_workers_note(&self, pool: &JobSystem) -> Option<String> {
+        let asked = self.desc.sim_workers;
+        (asked != 0 && asked as usize != pool.worker_count()).then(|| {
+            format!(
+                "physics.sim_workers is {asked}, but the physics runs on a supplied pool of {} \
+                 workers; the setting only sizes the pool physics makes itself",
+                pool.worker_count()
+            )
+        })
+    }
+
     /// Inserts the [`PhysicsWorld`] resource (and, if none is present, a [`SimJobs`]: the pool
     /// [`PhysicsPlugin::with_jobs`] names, or else the process's shared pool with
     /// [`PhysicsWorldDesc::sim_job_workers`] workers, so the simulation's batches run in
@@ -424,12 +469,24 @@ impl PhysicsPlugin {
         let mut physics = PhysicsWorld::new(self.desc.clone())?;
         physics.set_step_mode(self.step_mode);
         world.insert_resource(physics);
-        if world.resource::<SimJobs>().is_none() {
-            let jobs = match &self.jobs {
-                Some(jobs) => SimJobs(Arc::clone(jobs)),
-                None => SimJobs::shared(self.desc.sim_job_workers()),
-            };
-            world.insert_resource(jobs);
+        match world.resource::<SimJobs>() {
+            Some(jobs) => {
+                if let Some(note) = self.unrun_workers_note(&jobs.0) {
+                    tracing::warn!("{note}");
+                }
+            }
+            None => {
+                let jobs = match &self.jobs {
+                    Some(jobs) => {
+                        if let Some(note) = self.unrun_workers_note(jobs) {
+                            tracing::warn!("{note}");
+                        }
+                        SimJobs(Arc::clone(jobs))
+                    }
+                    None => SimJobs::shared(self.desc.sim_job_workers()),
+                };
+                world.insert_resource(jobs);
+            }
         }
         world.register_reflected::<WorldTransform>("euc_physics::WorldTransform");
         world.register_reflected::<Velocity>("euc_physics::Velocity");

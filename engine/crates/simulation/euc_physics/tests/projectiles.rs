@@ -537,3 +537,96 @@ fn culled_sweeps_equal_casting_every_candidate() {
     // not always the answer.
     assert!(wall_hits.len() > 3, "{} walls hit first", wall_hits.len());
 }
+
+/// PHYS-46: `install_in` runs a world's physics on the app's pool, in the app's job mode. A
+/// Deterministic app's physics takes the Deterministic pool, never the process's Normal one; a
+/// Normal app's world takes the app's pool too, with no `with_jobs`. A pool in another mode,
+/// named by `with_jobs` or already in the world, is refused and the world is left as it was.
+#[test]
+fn physics_runs_on_the_apps_pool_in_the_apps_mode() {
+    use euc_ecs::{World, WorldDesc};
+    use euc_kernel::{App, AppDesc, JobMode, JobSystem};
+    use std::sync::Arc;
+    let jobs_of = |world: &World| Arc::clone(&world.resource::<SimJobs>().unwrap().0);
+    let desc = PhysicsWorldDesc {
+        deterministic: true,
+        ..PhysicsWorldDesc::default()
+    };
+    let deterministic = JobMode::Deterministic {
+        single_thread: false,
+    };
+    let app_in = |job_mode| {
+        App::new(AppDesc {
+            job_mode,
+            workers: Some(2),
+            ..AppDesc::default()
+        })
+        .unwrap()
+    };
+
+    // A Deterministic app: the plugin as games make it runs on the app's pool.
+    let app = app_in(deterministic);
+    let mut world = World::new(WorldDesc::default());
+    PhysicsPlugin::new(desc.clone())
+        .install_in(&app, &mut world)
+        .unwrap();
+    assert!(Arc::ptr_eq(&jobs_of(&world), app.shared_jobs()));
+    assert_eq!(jobs_of(&world).mode(), deterministic);
+    assert!(world.resource::<PhysicsWorld>().is_some());
+
+    // A Normal app's world takes the app's pool as well, without `with_jobs`.
+    let normal = app_in(JobMode::Normal);
+    let mut world = World::new(WorldDesc::default());
+    PhysicsPlugin::new(desc.clone())
+        .install_in(&normal, &mut world)
+        .unwrap();
+    assert!(Arc::ptr_eq(&jobs_of(&world), normal.shared_jobs()));
+
+    // A Normal pool for a Deterministic app is refused, named or already in the world, and a
+    // refused install adds nothing.
+    let other = Arc::new(JobSystem::new(2));
+    let mut world = World::new(WorldDesc::default());
+    let refused = PhysicsPlugin::new(desc.clone())
+        .with_jobs(Arc::clone(&other))
+        .install_in(&app, &mut world);
+    assert_eq!(
+        refused.err(),
+        Some(PhysicsError::JobModeMismatch {
+            app: deterministic,
+            pool: JobMode::Normal,
+        })
+    );
+    assert!(world.resource::<SimJobs>().is_none());
+    assert!(world.resource::<PhysicsWorld>().is_none());
+    world.insert_resource(SimJobs(other));
+    assert!(matches!(
+        PhysicsPlugin::new(desc).install_in(&app, &mut world),
+        Err(PhysicsError::JobModeMismatch { .. })
+    ));
+    assert!(world.resource::<PhysicsWorld>().is_none());
+}
+
+/// PHYS-46: a `physics.sim_workers` count that the supplied pool does not run is noted (and
+/// logged once, at install); 0, the default, or a count the pool runs, is not.
+#[test]
+fn a_sim_worker_count_a_supplied_pool_ignores_is_noted() {
+    use euc_kernel::JobSystem;
+    let plugin = |sim_workers| {
+        PhysicsPlugin::new(PhysicsWorldDesc {
+            sim_workers,
+            ..PhysicsWorldDesc::default()
+        })
+    };
+    let pool = JobSystem::new(3);
+    let note = plugin(6).unrun_workers_note(&pool).expect("6 asked, 3 run");
+    assert!(
+        note.contains("physics.sim_workers is 6") && note.contains("3 workers"),
+        "{note}"
+    );
+    assert_eq!(plugin(0).unrun_workers_note(&pool), None, "the default");
+    assert_eq!(
+        plugin(3).unrun_workers_note(&pool),
+        None,
+        "the count it runs"
+    );
+}

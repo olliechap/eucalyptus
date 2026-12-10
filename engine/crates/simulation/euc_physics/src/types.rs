@@ -89,6 +89,15 @@ pub enum PhysicsError {
     },
     #[error("this world does not allow a body to move to another entity (set_allow_rebind)")]
     RebindNotAllowed,
+    /// An app in one job mode was asked to run its physics on a pool in another (PHYS-46): a
+    /// Deterministic app's physics on a Normal pool would lose its determinism with no error.
+    #[error(
+        "the app runs its jobs in {app:?} mode, but its physics was given a pool in {pool:?} mode"
+    )]
+    JobModeMismatch {
+        app: euc_kernel::JobMode,
+        pool: euc_kernel::JobMode,
+    },
 }
 
 pub(crate) fn finite(name: &str, value: f32) -> Result<f32, PhysicsError> {
