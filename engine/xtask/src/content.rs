@@ -3,11 +3,12 @@
 //! would have to write the titles into the engine, so each game keeps its own denylist in its
 //! own repository, and this check refuses:
 //!
-//! - a crate under `engine/crates`, or a member of the engine workspace (`members` in
-//!   `engine/Cargo.toml`, less its `exclude`) anywhere, whose package name does not start with
-//!   `euc_`, unless it sits under a `fixtures/` folder or is the workspace's own `xtask`
-//!   (BUILD-38); a member whose manifest has been deleted from the worktree is reported as
-//!   deleted;
+//! - a package anywhere in the repository (every `Cargo.toml` with a `[package]`) whose name
+//!   does not start with `euc_`, unless it sits under a `fixtures/` folder or its manifest path
+//!   is listed with a reason in `NOT_ENGINE_CRATES` (the workspace's `xtask`; BUILD-38); a
+//!   manifest that does not parse, or a package table with no name, fails; so does an explicit
+//!   member of `engine/Cargo.toml` whose manifest is not in the worktree ("deleted"), or one
+//!   listed in both `members` and `exclude`;
 //! - any path under `engine/games/`, `games/` or `docs/game/`, and any file named `game.ron`;
 //! - a file under `engine/content/` that `engine/content/manifest.ron` does not list with its
 //!   origin;
@@ -109,141 +110,130 @@ pub fn check_content(repo: &Path) -> Result<usize, String> {
 /// The engine workspace's manifest, from the repository root.
 const WORKSPACE_MANIFEST: &str = "engine/Cargo.toml";
 
-/// The one workspace member that is not an engine crate: the workspace's own task runner.
-const TOOL_MEMBER: &str = "engine/xtask/Cargo.toml";
+/// The packages that may be named other than `euc_*`, by manifest path from the repository
+/// root, each with why (BUILD-38). Matched by path, never by name. An entry whose manifest is
+/// gone, or whose package is named `euc_*`, is stale and fails the check.
+const NOT_ENGINE_CRATES: &[(&str, &str)] = &[(
+    "engine/xtask/Cargo.toml",
+    "the workspace's task runner; no game or engine crate links it",
+)];
 
-/// A crate under `engine/crates`, and every member of the engine workspace, must be an engine
-/// crate (`euc_`), unless it is a test fixture or the workspace's `xtask`.
+/// Every package manifest in the repository must be an engine crate (`euc_`), unless it is a
+/// test fixture or listed in [`NOT_ENGINE_CRATES`]; and every explicit member of the engine
+/// workspace must have its manifest in the worktree.
 fn check_crates(repo: &Path, files: &[String], errors: &mut Vec<String>) {
-    let mut manifests: Vec<String> = files
-        .iter()
-        .filter(|f| f.starts_with("engine/crates/") && f.ends_with("/Cargo.toml"))
-        .cloned()
-        .collect();
-    match std::fs::read_to_string(repo.join(WORKSPACE_MANIFEST)) {
-        Ok(text) => {
-            let excluded = workspace_list(&text, "exclude");
-            for member in workspace_list(&text, "members") {
-                let pattern = format!("engine/{}/Cargo.toml", member.trim_end_matches('/'));
-                if excluded.iter().any(|e| {
-                    let e = format!("engine/{}/", e.trim_end_matches('/'));
-                    pattern.starts_with(&e) || glob_match(&format!("{e}Cargo.toml"), &pattern)
-                }) {
-                    continue;
-                }
-                if pattern.contains('*') {
-                    manifests.extend(files.iter().filter(|f| glob_match(&pattern, f)).cloned());
-                } else {
-                    manifests.push(pattern);
-                }
-            }
+    for (path, _) in NOT_ENGINE_CRATES {
+        if !files.iter().any(|f| f == path) {
+            errors.push(format!(
+                "{path}: a stale NOT_ENGINE_CRATES entry (xtask/src/content.rs): the manifest is gone"
+            ));
         }
-        // A tree with no engine workspace (a fixture) has only its engine/crates.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => errors.push(format!("{WORKSPACE_MANIFEST}: cannot read: {err}")),
     }
-    manifests.sort();
-    manifests.dedup();
-    for file in &manifests {
-        if file == TOOL_MEMBER || file.split('/').any(|part| part == "fixtures") {
+    for file in files {
+        if file != "Cargo.toml" && !file.ends_with("/Cargo.toml") {
             continue;
         }
-        let text = match std::fs::read_to_string(repo.join(file)) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                errors.push(format!(
-                    "{file}: deleted: a workspace member's manifest is not in the worktree \
-                     (remove it from {WORKSPACE_MANIFEST}'s members, or restore it)"
-                ));
-                continue;
-            }
-            Err(err) => {
-                errors.push(format!("{file}: cannot read: {err}"));
-                continue;
-            }
-        };
-        match package_name(&text) {
-            Some(name) if name.starts_with("euc_") => {}
-            Some(name) => errors.push(format!(
-                "{file}: package `{name}` is not an engine crate; workspace members and crates \
-                 under engine/crates are named euc_*, and a game is a plugin crate in its own \
-                 repository"
+        if file.split('/').any(|part| part == "fixtures") {
+            continue;
+        }
+        let listed = NOT_ENGINE_CRATES.iter().any(|(path, _)| path == file);
+        let name = std::fs::read_to_string(repo.join(file))
+            .map_err(|err| format!("cannot read: {err}"))
+            .and_then(|text| package_name(&text));
+        match name {
+            Err(err) => errors.push(format!("{file}: {err}")),
+            Ok(None) => {}
+            Ok(Some(name)) if listed && name.starts_with("euc_") => errors.push(format!(
+                "{file}: a stale NOT_ENGINE_CRATES entry (xtask/src/content.rs): its package `{name}` is an engine crate"
             )),
-            None => {}
+            Ok(Some(_)) if listed => {}
+            Ok(Some(name)) if name.starts_with("euc_") => {}
+            Ok(Some(name)) => errors.push(format!(
+                "{file}: package `{name}` is not an engine crate; packages in this repository are \
+                 named euc_* (or listed with a reason in NOT_ENGINE_CRATES), and a game is a \
+                 plugin crate in its own repository"
+            )),
+        }
+    }
+    if !files.iter().any(|f| f == WORKSPACE_MANIFEST) {
+        // A tree with no engine workspace (a fixture) has no members to find.
+        return;
+    }
+    let members = std::fs::read_to_string(repo.join(WORKSPACE_MANIFEST))
+        .map_err(|err| format!("cannot read: {err}"))
+        .and_then(|text| workspace_members(&text));
+    let (members, excluded) = match members {
+        Ok(lists) => lists,
+        Err(err) => {
+            errors.push(format!("{WORKSPACE_MANIFEST}: {err}"));
+            return;
+        }
+    };
+    for member in &members {
+        if excluded.contains(member) {
+            errors.push(format!(
+                "{WORKSPACE_MANIFEST}: `{member}` is in both members and exclude; an explicit \
+                 member is built whatever exclude says, so list it in one"
+            ));
+        }
+        if member.contains(['*', '?', '[']) {
+            continue;
+        }
+        let file = format!("engine/{}/Cargo.toml", member.trim_end_matches('/'));
+        if !repo.join(&file).is_file() {
+            errors.push(format!(
+                "{file}: deleted: a workspace member's manifest is not in the worktree \
+                 (remove it from {WORKSPACE_MANIFEST}'s members, or restore it)"
+            ));
         }
     }
 }
 
-/// The strings of the `[workspace]` table's array `key` (`members`, `exclude`) in a manifest,
-/// which may span lines and carry comments.
-fn workspace_list(toml: &str, key: &str) -> Vec<String> {
-    let mut in_workspace = false;
-    let mut collecting = false;
-    let mut out = Vec::new();
-    for line in toml.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        if !collecting {
-            if line.starts_with('[') && !line.starts_with("[\"") {
-                in_workspace = line == "[workspace]";
-                continue;
-            }
-            let Some((k, rest)) = line.split_once('=') else {
-                continue;
+/// The `[workspace]` table's `members` and `exclude`, read with a TOML parser. Fails rather
+/// than return a short list: a manifest that does not parse, no `[workspace]` table, no
+/// `members`, or an entry that is not a string.
+fn workspace_members(toml: &str) -> Result<(Vec<String>, Vec<String>), String> {
+    let doc: toml_edit::DocumentMut = toml.parse().map_err(|err| format!("cannot parse: {err}"))?;
+    let workspace = doc
+        .get("workspace")
+        .and_then(|w| w.as_table_like())
+        .ok_or("no [workspace] table")?;
+    let list = |key: &str, required: bool| -> Result<Vec<String>, String> {
+        let Some(item) = workspace.get(key) else {
+            return if required {
+                Err(format!("no workspace `{key}` read"))
+            } else {
+                Ok(Vec::new())
             };
-            if !in_workspace || k.trim() != key {
-                continue;
-            }
-            collecting = true;
-            let rest = rest.trim();
-            collecting &= !take_strings(rest.trim_start_matches('['), &mut out);
-            continue;
-        }
-        collecting = !take_strings(line, &mut out);
-    }
-    out
-}
-
-/// Pushes the quoted strings of one line of an array; true when the line closes the array.
-fn take_strings(line: &str, out: &mut Vec<String>) -> bool {
-    let mut rest = line;
-    loop {
-        let quote = rest.find('"');
-        let close = rest.find(']');
-        match (quote, close) {
-            (Some(q), c) if c.is_none_or(|c| q < c) => {
-                let after = &rest[q + 1..];
-                let Some(end) = after.find('"') else {
-                    return false;
-                };
-                out.push(after[..end].to_string());
-                rest = &after[end + 1..];
-            }
-            (_, Some(_)) => return true,
-            (_, None) => return false,
-        }
-    }
-}
-
-/// The `name` of a manifest's `[package]` table.
-fn package_name(toml: &str) -> Option<String> {
-    let mut in_package = false;
-    for line in toml.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_package = line == "[package]";
-            continue;
-        }
-        if !in_package {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
         };
-        if key.trim() == "name" {
-            return Some(value.trim().trim_matches('"').to_string());
-        }
-    }
-    None
+        let array = item
+            .as_array()
+            .ok_or_else(|| format!("workspace `{key}` is not an array"))?;
+        array
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("workspace `{key}` has an entry that is not a string"))
+            })
+            .collect()
+    };
+    Ok((list("members", true)?, list("exclude", false)?))
+}
+
+/// The `name` of a manifest's `[package]` table, read with a TOML parser: `None` for a manifest
+/// with no package table (a virtual workspace); an error when it does not parse or has a
+/// package table with no string `name`.
+fn package_name(toml: &str) -> Result<Option<String>, String> {
+    let doc: toml_edit::DocumentMut = toml.parse().map_err(|err| format!("cannot parse: {err}"))?;
+    let Some(package) = doc.get("package") else {
+        return Ok(None);
+    };
+    package
+        .get("name")
+        .and_then(|n| n.as_str())
+        .map(|n| Some(n.to_string()))
+        .ok_or_else(|| "no package name read".to_string())
 }
 
 /// Every file under `engine/content/` is listed in the content manifest with its origin, and
@@ -480,6 +470,7 @@ mod tests {
                 "engine/crates/core/euc_math/Cargo.toml",
                 "[package]\nname = \"euc_math\"\n",
             );
+            tree.add("engine/xtask/Cargo.toml", "[package]\nname = \"xtask\"\n");
             tree.add(
                 "engine/crates/gameplay/euc_script/fixtures/plugin/Cargo.toml",
                 "[package]\nname = \"script_fixture_plugin\"\n",
@@ -530,7 +521,7 @@ mod tests {
     #[test]
     fn a_clean_tree_passes() {
         let tree = Tree::new("clean");
-        assert_eq!(tree.check(), Ok(8));
+        assert_eq!(tree.check(), Ok(9));
     }
 
     #[test]
@@ -549,66 +540,188 @@ mod tests {
         assert!(fixture.check().is_ok());
     }
 
-    #[test]
-    fn a_workspace_member_outside_engine_crates_is_refused_unless_excluded_or_a_fixture() {
-        let tree = Tree::new("member");
+    /// The fixture's workspace manifest with `members` (and `exclude`), as TOML lines.
+    fn workspace(tree: &Tree, body: &str) {
         tree.add(
             WORKSPACE_MANIFEST,
-            "[workspace]\nresolver = \"2\"\nexclude = [\"fuzz\"]\nmembers = [\n    \"xtask\",\n    \"xtask/fixtures/web_2d\", # a fixture\n    \"crates/core/euc_math\",\n    \"my_game\",\n    \"tools/*\",\n]\n\n[workspace.dependencies]\nmembers = [\"not\"]\n",
+            &format!("[workspace]\nresolver = \"2\"\n{body}\n"),
         );
-        tree.add("engine/xtask/Cargo.toml", "[package]\nname = \"xtask\"\n");
-        tree.add(
-            "engine/xtask/fixtures/web_2d/Cargo.toml",
-            "[package]\nname = \"web_smoke_2d\"\n",
+    }
+
+    /// The check fails with exactly these refusals, each naming its path.
+    fn refuses_exactly(tree: &Tree, paths: &[&str]) {
+        let err = tree.check().expect_err("the check should fail");
+        for path in paths {
+            assert!(err.contains(path), "{path} not named in:\n{err}");
+        }
+        assert_eq!(err.lines().count(), paths.len() + 1, "{err}");
+    }
+
+    #[test]
+    fn a_package_anywhere_in_the_repository_is_checked() {
+        let tree = Tree::new("anywhere");
+        workspace(
+            &tree,
+            "exclude = [\"fuzz\"]\nmembers = [\"xtask\", \"crates/core/euc_math\", \"my_game\"]",
         );
         tree.add(
             "engine/my_game/Cargo.toml",
             "[package]\nname = \"my_game\"\n",
         );
+        // A path dependency under the root, a vendored crate and one at the repository root.
         tree.add(
             "engine/tools/racer/Cargo.toml",
             "[package]\nname = \"racer\"\n",
         );
         tree.add(
+            "engine/vendor/foo/Cargo.toml",
+            "[package]\nname = \"foo\"\n",
+        );
+        tree.add("Cargo.toml", "[package]\nname = \"rootgame\"\n");
+        // These pass: an engine crate anywhere, the excluded fuzz crate (named euc_fuzz), a
+        // fixture.
+        tree.add(
             "engine/tools/euc_ok/Cargo.toml",
             "[package]\nname = \"euc_ok\"\n",
         );
-        tree.add("engine/fuzz/Cargo.toml", "[package]\nname = \"fuzz\"\n");
-        let err = tree.check().unwrap_err();
-        assert!(
-            err.contains("engine/my_game/Cargo.toml: package `my_game`"),
-            "{err}"
-        );
-        assert!(
-            err.contains("engine/tools/racer/Cargo.toml: package `racer`"),
-            "{err}"
-        );
-        for passed in ["xtask", "web_smoke_2d", "euc_ok", "fuzz", "not"] {
-            assert!(!err.contains(&format!("`{passed}`")), "{passed}: {err}");
-        }
-        assert_eq!(err.lines().count(), 3, "{err}");
-    }
-
-    #[test]
-    fn a_member_whose_manifest_was_deleted_is_reported_as_deleted() {
-        let tree = Tree::new("deleted");
+        tree.add("engine/fuzz/Cargo.toml", "[package]\nname = \"euc_fuzz\"\n");
         tree.add(
-            WORKSPACE_MANIFEST,
-            "[workspace]\nmembers = [\"crates/core/euc_math\", \"crates/core/euc_gone\"]\n",
+            "engine/xtask/fixtures/web_2d/Cargo.toml",
+            "[package]\nname = \"web_smoke_2d\"\n",
         );
-        let err = tree.check().unwrap_err();
-        assert!(
-            err.contains("engine/crates/core/euc_gone/Cargo.toml: deleted"),
-            "{err}"
+        refuses_exactly(
+            &tree,
+            &[
+                "engine/my_game/Cargo.toml: package `my_game`",
+                "engine/tools/racer/Cargo.toml: package `racer`",
+                "engine/vendor/foo/Cargo.toml: package `foo`",
+                "Cargo.toml: package `rootgame`",
+            ],
         );
-        assert!(!err.contains("cannot read"), "{err}");
     }
 
     #[test]
-    fn the_workspace_lists_read_across_lines_and_comments() {
-        let toml = "[package]\nmembers = [\"no\"]\n[workspace]\nexclude = [\"fuzz\", \"b\"]\nmembers = [\n  \"a\", # one\n  # \"commented\",\n  \"c/d\"\n]\n";
-        assert_eq!(workspace_list(toml, "members"), ["a", "c/d"]);
-        assert_eq!(workspace_list(toml, "exclude"), ["fuzz", "b"]);
+    fn xtask_passes_by_its_path_never_by_its_name() {
+        let tree = Tree::new("xtask-name");
+        tree.add(
+            "engine/tools/xtask/Cargo.toml",
+            "[package]\nname = \"xtask\"\n",
+        );
+        refuses_exactly(&tree, &["engine/tools/xtask/Cargo.toml: package `xtask`"]);
+    }
+
+    #[test]
+    fn a_stale_not_engine_crates_entry_fails() {
+        let gone = Tree::new("stale-gone");
+        std::fs::remove_file(gone.0.join("engine/xtask/Cargo.toml")).unwrap();
+        refuses_exactly(
+            &gone,
+            &["engine/xtask/Cargo.toml: a stale NOT_ENGINE_CRATES entry"],
+        );
+        let renamed = Tree::new("stale-renamed");
+        renamed.add(
+            "engine/xtask/Cargo.toml",
+            "[package]\nname = \"euc_xtask\"\n",
+        );
+        refuses_exactly(
+            &renamed,
+            &["engine/xtask/Cargo.toml: a stale NOT_ENGINE_CRATES entry"],
+        );
+    }
+
+    #[test]
+    fn an_explicit_member_whose_manifest_was_deleted_is_reported_as_deleted() {
+        let tree = Tree::new("deleted");
+        workspace(
+            &tree,
+            "members = [\"crates/core/euc_math\", \"crates/core/euc_gone\", \"tools/*\"]",
+        );
+        refuses_exactly(&tree, &["engine/crates/core/euc_gone/Cargo.toml: deleted"]);
+        assert!(!tree.check().unwrap_err().contains("cannot read"));
+    }
+
+    #[test]
+    fn a_member_in_both_members_and_exclude_is_refused() {
+        let tree = Tree::new("both");
+        workspace(
+            &tree,
+            "exclude = [\"crates/core/euc_math\"]\nmembers = [\"crates/core/euc_math\"]",
+        );
+        refuses_exactly(
+            &tree,
+            &["`crates/core/euc_math` is in both members and exclude"],
+        );
+    }
+
+    #[test]
+    fn the_workspace_reader_fails_closed() {
+        for (body, why) in [
+            ("members = [\"crates/core/euc_math\"", "cannot parse"),
+            ("members = [\"crates/core/euc_math]", "cannot parse"),
+            ("members = [1]", "not a string"),
+            ("members = \"crates/core/euc_math\"", "not an array"),
+            ("exclude = []", "no workspace `members` read"),
+        ] {
+            let tree = Tree::new("reader");
+            workspace(&tree, body);
+            let err = tree.check().expect_err(body);
+            assert!(err.contains(why), "{body}: {err}");
+        }
+        let tree = Tree::new("no-workspace");
+        tree.add(WORKSPACE_MANIFEST, "[package]\nname = \"euc_x\"\n");
+        assert!(tree.check().unwrap_err().contains("no [workspace] table"));
+    }
+
+    #[test]
+    fn the_workspace_reader_reads_what_cargo_reads() {
+        let read = |toml: &str| workspace_members(toml).unwrap().0;
+        assert_eq!(
+            read("[workspace]\nmembers = [\n  \"g#1\", # one\n  \"c/d\",\n]\n"),
+            ["g#1", "c/d"]
+        );
+        assert_eq!(
+            read("[ workspace ]\r\nmembers = [\"a\",\r\n \"b\"]\r\n"),
+            ["a", "b"]
+        );
+        assert_eq!(read("[workspace]\n\"members\" = ['lit']\n"), ["lit"]);
+        assert_eq!(read("workspace.members = [\"dotted\"]\n"), ["dotted"]);
+        assert_eq!(
+            read("[workspace]\nmembers = [\"a\"]\n[workspace.dependencies]\nmembers = \"no\"\n"),
+            ["a"]
+        );
+    }
+
+    #[test]
+    fn a_package_table_in_any_spelling_is_read_or_fails() {
+        let tree = Tree::new("spelling");
+        tree.add(
+            "engine/crates/a/x/Cargo.toml",
+            "[ package ]\nname = \"spaced\" # c\n",
+        );
+        tree.add(
+            "engine/crates/a/y/Cargo.toml",
+            "package.name = \"dotted\"\n",
+        );
+        tree.add(
+            "engine/crates/a/z/Cargo.toml",
+            "[package]\nversion = \"0.1.0\"\n",
+        );
+        tree.add(
+            "engine/crates/a/w/Cargo.toml",
+            "[workspace]\nmembers = []\n",
+        );
+        refuses_exactly(
+            &tree,
+            &[
+                "engine/crates/a/x/Cargo.toml: package `spaced`",
+                "engine/crates/a/y/Cargo.toml: package `dotted`",
+                "engine/crates/a/z/Cargo.toml: no package name read",
+            ],
+        );
+        assert_eq!(
+            package_name("[package]\nname = \"euc_a\" # c\n"),
+            Ok(Some("euc_a".into()))
+        );
     }
 
     #[test]
