@@ -385,6 +385,41 @@ impl NavTile {
             && self.bv.in_arena()
     }
 
+    /// The bytes of the tile's bulk arrays that are in a cell's arena: what the `"nav"` payload
+    /// kind counts to itself in the world's memory report (NAV-20).
+    pub fn arena_bytes(&self) -> u64 {
+        self.array_bytes(true)
+    }
+
+    /// The bytes the tile keeps on the heap: its bulk arrays when they are not in a cell's
+    /// arena, and its off-mesh links (with their animation tags) always. What navigation
+    /// charges to `MemTag::WorldNav` while it keeps the tile (NAV-20).
+    pub fn heap_bytes(&self) -> u64 {
+        let links: usize = self
+            .links
+            .iter()
+            .map(|link| std::mem::size_of::<NavLink>() + link.anim_tag.as_ref().map_or(0, String::len))
+            .sum();
+        self.array_bytes(false) + links as u64
+    }
+
+    /// The bytes of the bulk arrays in an arena (`in_arena`) or on the heap.
+    fn array_bytes(&self, in_arena: bool) -> u64 {
+        fn bytes<T: Copy + Send + Sync>(values: &TileArray<T>, in_arena: bool) -> u64 {
+            if values.in_arena() == in_arena {
+                std::mem::size_of_val::<[T]>(values) as u64
+            } else {
+                0
+            }
+        }
+        bytes(&self.verts, in_arena)
+            + bytes(&self.polys, in_arena)
+            + bytes(&self.detail_meshes, in_arena)
+            + bytes(&self.detail_verts, in_arena)
+            + bytes(&self.detail_tris, in_arena)
+            + bytes(&self.bv, in_arena)
+    }
+
     pub fn key(&self) -> NavTileKey {
         self.key
     }

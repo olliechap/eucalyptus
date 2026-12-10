@@ -3,7 +3,9 @@
 //! back when the cells unload, fails a cell the budget refuses, and is shed with the cells under
 //! memory pressure (WPART-30). A data layer switched on after its cell is active keeps its tiles
 //! on the heap. Paths over the arena's tiles are the paths over the same tiles decoded on the
-//! heap. Its own binary, since memory budgets are process-wide; the tests take turns.
+//! heap. Navigation's memory row (NAV-20) reads what the kind staged in the arenas, from the
+//! world's memory report, and what it keeps on the heap under `World.Nav`. Its own binary,
+//! since memory budgets are process-wide; the tests take turns.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -12,13 +14,20 @@ use euc_asset_db::AssetId;
 use euc_ecs::{World, WorldDesc};
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_memory::{CellMemory, MemTag, MemoryBudget, MemorySystem, PressureLevel};
-use euc_nav::{AgentProfile, AreaId, NavLayer, NavMesh, NavTile, QueryFilter, Waypoint};
+use euc_nav::{
+    AgentProfile, AreaId, NavLayer, NavLink, NavLinkKind, NavMesh, NavTile, QueryFilter,
+    Waypoint,
+};
 use euc_nav_build::{bake_block, HeightGrid, NavBuildConfig, NavInput};
-use euc_nav_world::{NavCellData, NavCellLayout, NavTileKind, StreamedNavMesh, NAV_KIND};
+use euc_nav_world::{
+    NavCellData, NavCellLayout, NavMemory, NavTileKind, StreamedNavMesh, NAV_KIND,
+};
+use euc_verify_harness::bench;
 use euc_world::{
-    payload_kind_hash, CellId, CellState, DataLayerId, DataLayerKind, GridDesc, LayerState,
-    ManifestLayer, PartitionRole, PartitionSettings, PayloadRecord, PlannerSource, PressureInput,
-    ScriptedIo, SourcePriority, WorldManifest, WorldPartition,
+    payload_kind_hash, CellId, CellPayloadKind, CellState, DataLayerId, DataLayerKind, GridDesc,
+    LayerState, ManifestLayer, PartitionRole, PartitionSettings, PayloadRecord, PlannerSource,
+    PressureInput, ScriptedIo, SourcePriority, WorldError, WorldManifest, WorldMemory,
+    WorldPartition,
 };
 use euc_world_cook::ManifestBuilder;
 
@@ -29,6 +38,7 @@ fn alone() -> MutexGuard<'static, ()> {
     let guard = BUDGETS.lock().unwrap_or_else(PoisonError::into_inner);
     MemorySystem::init(Vec::new());
     assert_eq!(MemorySystem::reserved_bytes(MemTag::World), 0);
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::WorldNav), 0);
     guard
 }
 
@@ -497,4 +507,249 @@ fn under_pressure_the_margin_cells_go_and_their_tiles_with_them() {
     );
     assert_eq!(stats.pressure, PressureLevel::Ok);
     MemorySystem::init(Vec::new());
+}
+
+/// The bytes of a payload's tiles' bulk arrays: what the kind stages in the cell's arena. The
+/// heightfield bake makes no off-mesh links, so a decoded tile's heap bytes are its arrays.
+fn staged_bytes(cell: CellId, layer: Option<DataLayerId>) -> u64 {
+    decoded(cell, layer)
+        .iter()
+        .map(|tile| {
+            assert!(tile.links().is_empty());
+            tile.heap_bytes()
+        })
+        .sum()
+}
+
+/// NAV-20: what the nav kind staged is in its cells' rows and the world's total, exactly the
+/// size of the tiles' arrays; nothing is on the heap; it falls to 0 when the cells unload, and
+/// the row reads it.
+#[test]
+fn the_report_gives_the_nav_kinds_staged_bytes_by_cell_and_in_total() {
+    let _alone = alone();
+    let mut rig = Rig::new();
+    rig.run(128.0, 128.0, 30);
+    let active = rig.active();
+    assert!(active.len() >= 4, "{active:?}");
+
+    let report = rig.partition.memory_report();
+    assert_eq!(
+        report.kinds.iter().map(|k| k.kind).collect::<Vec<_>>(),
+        [NAV_KIND]
+    );
+    let total: u64 = active.iter().map(|c| staged_bytes(*c, None)).sum();
+    assert!(total > 0);
+    assert_eq!(report.staged_bytes(NAV_KIND), total);
+    assert_eq!(
+        report.committed_bytes(),
+        rig.partition.stats().cell_arena_committed_bytes
+    );
+    // A row per arena, each with its cell's tiles and no more than the arena holds.
+    assert_eq!(
+        report.cells.iter().map(|r| r.arena).collect::<Vec<_>>(),
+        rig.rows()
+    );
+    for row in &report.cells {
+        let c = CellId::from_bits(row.arena.cell);
+        assert_eq!(row.staged_bytes(NAV_KIND), staged_bytes(c, None), "{c}");
+        assert!(row.staged_bytes(NAV_KIND) <= row.arena.used_bytes, "{row:?}");
+    }
+    // The resident tiles say the same.
+    let nav = rig.nav().expect("navmesh");
+    let resident: u64 = nav.mesh().tiles().map(|tile| tile.arena_bytes()).sum();
+    assert_eq!(resident, total);
+    assert!(nav.mesh().tiles().all(|tile| tile.heap_bytes() == 0));
+
+    // The row is the arenas' tiles and nothing on the heap.
+    let row = NavMemory::read(&report);
+    assert_eq!(
+        row,
+        NavMemory {
+            arena_bytes: total,
+            heap_bytes: 0,
+        }
+    );
+
+    // A second run reports the same, byte for byte.
+    let mut again = Rig::new();
+    again.run(128.0, 128.0, 30);
+    assert_eq!(again.partition.memory_report(), report);
+
+    rig.run(50_000.0, 50_000.0, 40);
+    let gone = rig.partition.memory_report();
+    assert!(gone.cells.is_empty());
+    assert_eq!(gone.staged_bytes(NAV_KIND), 0);
+    assert_eq!(NavMemory::read(&gone).total_bytes(), 0);
+}
+
+/// NAV-20: a data layer switched on after its cell is active keeps its tiles on the heap; they
+/// are charged to `World.Nav` while the layer is loaded, and given back when the cell goes.
+#[test]
+fn a_later_layers_heap_tiles_are_charged_to_the_nav_tag() {
+    let _alone = alone();
+    let walled = cell(1, 1);
+    let mut rig = Rig::new();
+    rig.run(96.0, 96.0, 30);
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::WorldNav), 0);
+    let before = rig.partition.memory_report().staged_bytes(NAV_KIND);
+    rig.set_mission(LayerState::Active);
+    rig.run(96.0, 96.0, 20);
+    assert!(rig.partition.layers_settled());
+    let heap = staged_bytes(walled, Some(MISSION));
+    assert!(heap > 0);
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::WorldNav), heap);
+    // The arenas' figure is unchanged: the layer is not in one.
+    let report = rig.partition.memory_report();
+    assert_eq!(report.staged_bytes(NAV_KIND), before);
+    let row = NavMemory::read(&report);
+    assert_eq!((row.arena_bytes, row.heap_bytes), (before, heap));
+    // The tag is under `World`: its budget covers it.
+    let memory = MemorySystem::report();
+    let world_row = memory.tags.iter().find(|t| t.tag == MemTag::World).unwrap();
+    assert_eq!(
+        world_row.subtree_bytes,
+        MemorySystem::reserved_bytes(MemTag::World) + heap
+    );
+
+    rig.run(50_000.0, 50_000.0, 40);
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::WorldNav), 0);
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::World), 0);
+}
+
+/// A payload of `c`'s tiles whose first tile has an off-mesh link with an animation tag.
+fn linked_payload(c: CellId) -> (Vec<u8>, NavLink) {
+    let mut data = cook(c, None);
+    let tile = &data.tiles[0];
+    let origin = tile.origin();
+    let mut link = NavLink::new(
+        NavLinkKind::Vault,
+        origin.offset(Vec3::new(2.0, 0.0, 2.0)),
+        origin.offset(Vec3::new(6.0, 0.0, 2.0)),
+        true,
+    );
+    link.anim_tag = Some("vault_low".into());
+    let mut parts = tile.to_parts();
+    parts.links.push(link.clone());
+    data.tiles[0] = NavTile::from_parts(parts).unwrap();
+    (data.encode(), link)
+}
+
+/// NAV-20: a payload loaded with no arena stays on the heap and is charged to `World.Nav`
+/// while the kind keeps it, under the world's budget; links stay on the heap even when the
+/// arrays are in an arena; everything is given back when the cell goes or the kind is dropped.
+#[test]
+fn nav_kept_on_the_heap_is_charged_to_the_nav_tag() {
+    let _alone = alone();
+    let c = cell(0, 0);
+    let (bytes, link) = linked_payload(c);
+    let link_bytes = (std::mem::size_of::<NavLink>() + "vault_low".len()) as u64;
+    let arrays = staged_bytes(c, None);
+    let mut world = World::new(WorldDesc::default());
+    let mut kind = NavTileKind::new(layout());
+    // `on_loaded` is the kind called outside a partition: no arena.
+    kind.on_loaded(c, None, &bytes, &mut world).unwrap();
+    assert_eq!(
+        MemorySystem::reserved_bytes(MemTag::WorldNav),
+        arrays + link_bytes
+    );
+    kind.on_activate(c, &mut world);
+    let nav = world.resource::<StreamedNavMesh>().unwrap();
+    let first = decoded(c, None)[0].key();
+    assert_eq!(nav.mesh().tile(first).unwrap().links(), [link]);
+    let row = NavMemory::read(&WorldMemory::default());
+    assert_eq!(
+        row,
+        NavMemory {
+            arena_bytes: 0,
+            heap_bytes: arrays + link_bytes,
+        }
+    );
+    let memory = MemorySystem::report();
+    let world_row = memory.tags.iter().find(|t| t.tag == MemTag::World).unwrap();
+    assert_eq!(world_row.subtree_bytes, arrays + link_bytes);
+
+    // The same payload loaded again takes the first's place, and its charge.
+    kind.on_loaded(c, None, &bytes, &mut world).unwrap();
+    assert_eq!(
+        MemorySystem::reserved_bytes(MemTag::WorldNav),
+        arrays + link_bytes
+    );
+    // The cell goes: all of it is given back.
+    kind.on_deactivate(c, &mut world);
+    kind.on_unloaded(c, &mut world);
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::WorldNav), 0);
+    // A dropped kind gives back what it kept.
+    kind.on_loaded(c, None, &bytes, &mut world).unwrap();
+    assert!(MemorySystem::reserved_bytes(MemTag::WorldNav) > 0);
+    drop(kind);
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::WorldNav), 0);
+
+    // A world budget below the cell's tiles refuses the heap charge: the load fails and keeps
+    // nothing.
+    MemorySystem::init(vec![MemoryBudget {
+        tag: MemTag::World,
+        soft_bytes: 0,
+        hard_bytes: arrays / 2,
+    }]);
+    let mut kind = NavTileKind::new(layout());
+    let refused = kind.on_loaded(c, None, &bytes, &mut world);
+    assert!(
+        matches!(&refused, Err(WorldError::Budget(why)) if why.contains("on the heap")),
+        "{refused:?}"
+    );
+    assert_eq!(kind.staged_cells(), 0);
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::WorldNav), 0);
+    MemorySystem::init(Vec::new());
+}
+
+/// NAV-20: a streamed cell whose tiles have a link: the arrays go to the arena and the link
+/// stays on the heap, charged to `World.Nav` until the cell unloads.
+#[test]
+fn a_streamed_tiles_links_are_charged_to_the_nav_tag() {
+    let _alone = alone();
+    let c = cell(0, 0);
+    let (bytes, link) = linked_payload(c);
+    let link_bytes = (std::mem::size_of::<NavLink>() + "vault_low".len()) as u64;
+    let mut world = World::new(WorldDesc::default());
+    let mut kind = NavTileKind::new(layout());
+    let arena = euc_memory::CellArena::new(c.to_bits(), &euc_memory::CellArenaConfig::default())
+        .unwrap();
+    let staging = euc_world::CellStaging::new(c, Some(&arena));
+    kind.on_loaded_staged(c, None, &bytes, &staging, &mut world)
+        .unwrap();
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::WorldNav), link_bytes);
+    kind.on_activate(c, &mut world);
+    let nav = world.resource::<StreamedNavMesh>().unwrap();
+    let first = nav.mesh().tile(decoded(c, None)[0].key()).unwrap();
+    assert!(first.in_cell_arena());
+    assert_eq!(first.links(), [link]);
+    assert_eq!(first.heap_bytes(), link_bytes);
+    kind.on_deactivate(c, &mut world);
+    kind.on_unloaded(c, &mut world);
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::WorldNav), 0);
+    drop(world);
+    drop(arena);
+    assert_eq!(MemorySystem::reserved_bytes(MemTag::World), 0);
+}
+
+/// NAV-20: the navigation spec's resident memory row for the streamed test town, recorded as
+/// a bench.
+#[test]
+fn measure_nav_cpu_memory() {
+    let _bench = bench::exclusive();
+    let _alone = alone();
+    let mut rig = Rig::new();
+    rig.run(128.0, 128.0, 30);
+    let row = NavMemory::read(&rig.partition.memory_report());
+    let cells = rig.active().len() as f64;
+    let mb = row.total_bytes() as f64 / (1u64 << 20) as f64;
+    bench::record("euc_nav::measure_cpu_memory", "MB", &[mb]);
+    bench::record(
+        "euc_nav::measure_cpu_memory_per_leaf_cell",
+        "B",
+        &[row.total_bytes() as f64 / cells],
+    );
+    // The town is small; the row is 320 MB soft for a flagship client.
+    assert!(mb <= 320.0, "{row:?}");
+    assert!(row.arena_bytes > 0 && row.heap_bytes == 0, "{row:?}");
 }

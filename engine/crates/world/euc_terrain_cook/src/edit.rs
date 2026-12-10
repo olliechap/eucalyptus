@@ -778,7 +778,10 @@ impl TerrainDocument {
         if let BrushOp::Erode(erosion) = stroke.op {
             return self.erode_stroke(stroke, erosion, radius, inner);
         }
-        let mut work: BTreeMap<CellId, SourceTile> = BTreeMap::new();
+        // TERR-37: raise, lower, flatten and paint change a sample from that sample alone, so
+        // each tile takes all its dabs in one pass; smoothing and holes go a dab at a time.
+        let one_pass = !matches!(stroke.op, BrushOp::Smooth | BrushOp::Hole { .. });
+        let mut work: BTreeMap<CellId, (SourceTile, Vec<Dab>)> = BTreeMap::new();
         for dab in &stroke.samples {
             let reach = DAabb {
                 min: WorldPos(DVec3::new(dab.x - radius, -1.0, dab.z - radius)),
@@ -789,7 +792,9 @@ impl TerrainDocument {
                 let Some(source) = self.sources.tiles.get(&cell) else {
                     continue;
                 };
-                let tile = work.entry(cell).or_insert_with(|| source.clone());
+                let (tile, dabs) = work
+                    .entry(cell)
+                    .or_insert_with(|| (source.clone(), Vec::new()));
                 let min = cell.bounds(&grid).min.0;
                 let brush = Dab {
                     x: dab.x - min.x,
@@ -799,9 +804,20 @@ impl TerrainDocument {
                     amount,
                     spacing: grid.leaf_size_m / f64::from(tile.resolution - 1),
                 };
-                dab_tile(tile, stroke.op, &brush);
+                if one_pass {
+                    dabs.push(brush);
+                } else {
+                    dab_tile(tile, stroke.op, &brush);
+                }
             }
         }
+        let work = work
+            .into_iter()
+            .map(|(cell, (mut tile, dabs))| {
+                stroke_tile(&mut tile, stroke.op, &dabs);
+                (cell, tile)
+            })
+            .collect();
         self.changed_tiles(work)
     }
 
@@ -1180,6 +1196,7 @@ fn flat_box(min: [f64; 2], max: [f64; 2], grow: f64) -> DAabb {
 }
 
 /// One dab in a tile's local metres.
+#[cfg_attr(test, derive(Debug))]
 struct Dab {
     x: f64,
     z: f64,
@@ -1213,6 +1230,155 @@ impl Dab {
         let clamp = |v: f64| v.clamp(0.0, last as f64) as usize;
         (clamp(lo), clamp(hi))
     }
+
+    /// The squared distance from the centre to `(x, z)`, as [`Self::weight`] computes it.
+    fn d2(&self, x: f64, z: f64) -> f64 {
+        let (dx, dz) = (x - self.x, z - self.z);
+        dx * dx + dz * dz
+    }
+
+    /// The falloff weight at squared distance `d2`, for a point inside the brush and outside
+    /// its inner radius: [`Self::weight`]'s smoothstep, the same operations in the same order.
+    fn falloff(&self, d2: f64) -> f64 {
+        let d = d2.sqrt();
+        let t = (self.radius - d) / (self.radius - self.inner);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Appends the falloff weights of samples `start..end` of the row at local `z`
+    /// (TERR-37): [`Self::falloff`] of each, with the index counted in `f64` (exact below
+    /// 2^53) so that the loop has no integer conversion and runs several samples at a time.
+    fn falloff_row(&self, start: usize, end: usize, z: f64, out: &mut Vec<f64>) {
+        let dz = z - self.z;
+        let dz2 = dz * dz;
+        let from = out.len();
+        out.resize(from + (end - start), 0.0);
+        // A tile's resolution is a `u16`, so the index fits an `i32`, whose
+        // conversion to `f64` is exact and runs several at a time.
+        let first = start as i32;
+        for (k, w) in out[from..].iter_mut().enumerate() {
+            let i = f64::from(first + k as i32);
+            let dx = i * self.spacing - self.x;
+            *w = self.falloff(dx * dx + dz2);
+        }
+    }
+
+    /// Row `j` of samples `lo..=hi` at local `z` (TERR-37): the samples inside the brush,
+    /// where [`Self::weight`] is not 0 by distance, and within them those inside the inner
+    /// radius, where it is exactly 1. Both are decided by the very comparisons `weight`
+    /// makes, so a sample outside the first is one `weight` gives 0 and a sample inside the
+    /// second one it gives 1; only the band between needs the smoothstep. `None` when the
+    /// brush misses the row.
+    fn row(&self, z: f64, lo: usize, hi: usize) -> Option<RowSpan> {
+        let x = |i: usize| i as f64 * self.spacing;
+        let r2 = self.radius * self.radius;
+        let inside = |i: usize| self.d2(x(i), z) <= r2;
+        let centre = self.x / self.spacing;
+        let dz = z - self.z;
+        let half = ((r2 - dz * dz).max(0.0)).sqrt() / self.spacing;
+        let outer = sublevel(lo, hi, centre, half, inside)?;
+        let inner_half = ((self.inner * self.inner - dz * dz).max(0.0)).sqrt() / self.spacing;
+        let core = |i: usize| {
+            let d2 = self.d2(x(i), z);
+            d2 <= r2 && d2.sqrt() <= self.inner
+        };
+        let inner = sublevel(outer.0, outer.1, centre, inner_half, core);
+        Some(RowSpan { outer, inner })
+    }
+}
+
+/// One row of a dab's footprint: the samples `outer` (inclusive) the brush reaches, and the
+/// samples `inner` among them it weighs 1, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RowSpan {
+    outer: (usize, usize),
+    inner: Option<(usize, usize)>,
+}
+
+impl RowSpan {
+    /// The row's samples in order as three ranges `start..end`, each marked `true` where the
+    /// weight is 1: the band left of the core, the core, the band right of it. A range may be
+    /// empty.
+    fn parts(&self) -> [(usize, usize, bool); 3] {
+        let (a, b) = self.outer;
+        match self.inner {
+            Some((c, d)) => [(a, c, false), (c, d + 1, true), (d + 1, b + 1, false)],
+            None => [(a, b + 1, false), (b + 1, b + 1, true), (b + 1, b + 1, false)],
+        }
+    }
+}
+
+/// The indices of `lo..=hi` where `test` holds, when they are one run around `centre` (an
+/// index, not clamped) of about `half` either side: as a test of distance from a point is,
+/// since the distance falls then rises along a row. `None` when it holds nowhere. `test` is
+/// tried near the estimate only, so finding the run costs a few tests, not one a sample.
+fn sublevel(
+    lo: usize,
+    hi: usize,
+    centre: f64,
+    half: f64,
+    test: impl Fn(usize) -> bool,
+) -> Option<(usize, usize)> {
+    if lo > hi {
+        return None;
+    }
+    let clamp = |v: f64| {
+        if v.is_nan() {
+            lo
+        } else {
+            v.clamp(lo as f64, hi as f64) as usize
+        }
+    };
+    // The nearest index to the centre is where the distance is least, give or take a rounding
+    // either side.
+    let m = clamp(centre.round());
+    let seed = [m, m.saturating_sub(1).max(lo), (m + 1).min(hi)]
+        .into_iter()
+        .find(|i| test(*i))?;
+    let mut a = clamp((centre - half).ceil()).min(seed);
+    if test(a) {
+        while a > lo && test(a - 1) {
+            a -= 1;
+        }
+    } else {
+        while !test(a) {
+            a += 1;
+        }
+    }
+    let mut b = clamp((centre + half).floor()).max(seed);
+    if test(b) {
+        while b < hi && test(b + 1) {
+            b += 1;
+        }
+    } else {
+        while !test(b) {
+            b -= 1;
+        }
+    }
+    Some((a, b))
+}
+
+/// Sets each height to `change(height, weight)` where its weight is above 0 (TERR-37): one
+/// loop for each op, which the compiler runs several samples at a time.
+#[inline(always)]
+fn brush_heights(heights: &mut [f32], weights: &[f64], change: impl Fn(f64, f64) -> f32) {
+    for (h, &w) in heights.iter_mut().zip(weights) {
+        let new = change(f64::from(*h), w);
+        *h = if w <= 0.0 { *h } else { new };
+    }
+}
+
+/// `x.round().clamp(0.0, 255.0) as u8`, bit for bit, without the call `round` makes on a CPU
+/// with no rounding instruction (TERR-37): for the values a paint dab makes (0 to 255, or NaN),
+/// the whole part and a comparison of the exact remainder with one half.
+fn round_weight(x: f64) -> u8 {
+    let whole = x.clamp(0.0, 255.0) as u8;
+    // `x - whole` is exact: both are within 256 of each other and of 0.
+    if x - f64::from(whole) >= 0.5 && whole < 255 {
+        whole + 1
+    } else {
+        whole
+    }
 }
 
 fn clamp_height(h: f64) -> f32 {
@@ -1220,47 +1386,145 @@ fn clamp_height(h: f64) -> f32 {
     h.clamp(-max, max) as f32
 }
 
-fn dab_tile(tile: &mut SourceTile, op: BrushOp, dab: &Dab) {
-    let n = usize::from(tile.resolution);
-    let last = n - 1;
+/// Whether `dab` reaches a sample of a tile whose last sample is `last`.
+fn dab_reaches(dab: &Dab, last: usize) -> bool {
     let reaches = |c: f64| c + dab.radius >= 0.0 && c - dab.radius <= dab.spacing * last as f64;
-    if !(reaches(dab.x) && reaches(dab.z)) {
+    reaches(dab.x) && reaches(dab.z)
+}
+
+/// One dab of `op` on `tile`.
+fn dab_tile(tile: &mut SourceTile, op: BrushOp, dab: &Dab) {
+    match op {
+        BrushOp::Hole { cut } => hole_dab(tile, cut, dab),
+        BrushOp::Smooth => smooth_dab(tile, dab),
+        _ => stroke_tile(tile, op, std::slice::from_ref(dab)),
+    }
+}
+
+fn hole_dab(tile: &mut SourceTile, cut: bool, dab: &Dab) {
+    let n = usize::from(tile.resolution);
+    if !dab_reaches(dab, n - 1) {
         return;
     }
-    if let BrushOp::Hole { cut } = op {
-        let q = n - 1;
-        let (i0, i1) = dab.span(dab.x, q - 1, true);
-        let (j0, j1) = dab.span(dab.z, q - 1, true);
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                let (x, z) = (
-                    (i as f64 + 0.5) * dab.spacing,
-                    (j as f64 + 0.5) * dab.spacing,
-                );
-                if dab.weight(x, z) <= 0.0 || dab.amount <= 0.0 {
+    let q = n - 1;
+    let (i0, i1) = dab.span(dab.x, q - 1, true);
+    let (j0, j1) = dab.span(dab.z, q - 1, true);
+    for j in j0..=j1 {
+        for i in i0..=i1 {
+            let (x, z) = (
+                (i as f64 + 0.5) * dab.spacing,
+                (j as f64 + 0.5) * dab.spacing,
+            );
+            if dab.weight(x, z) <= 0.0 || dab.amount <= 0.0 {
+                continue;
+            }
+            if tile.holes.is_empty() {
+                if !cut {
                     continue;
                 }
-                if tile.holes.is_empty() {
-                    if !cut {
-                        continue;
-                    }
-                    tile.holes = vec![false; q * q];
-                }
-                tile.holes[j * q + i] = cut;
+                tile.holes = vec![false; q * q];
             }
+            tile.holes[j * q + i] = cut;
         }
+    }
+}
+
+/// Fills `weights` with row `j`'s weights over the samples the brush reaches in `i0..=i1`, and
+/// gives those samples, or `None` when it reaches none (TERR-37). The samples inside the inner
+/// radius take weight 1 without the smoothstep, and the band's weights are worked out for the
+/// whole row before any sample changes, which the compiler does several at a time. Each weight
+/// is the one `Dab::weight` gives, from the same operations in the same order.
+fn row_weights(
+    dab: &Dab,
+    j: usize,
+    i0: usize,
+    i1: usize,
+    weights: &mut Vec<f64>,
+) -> Option<(usize, usize)> {
+    let z = j as f64 * dab.spacing;
+    let row = dab.row(z, i0, i1)?;
+    weights.clear();
+    for (start, end, core) in row.parts() {
+        if core {
+            weights.resize(weights.len() + (end - start), 1.0);
+        } else {
+            dab.falloff_row(start, end, z, weights);
+        }
+    }
+    Some(row.outer)
+}
+
+/// Smoothing: one dab at a time, since each reads the heights as the dab before left them.
+fn smooth_dab(tile: &mut SourceTile, dab: &Dab) {
+    let n = usize::from(tile.resolution);
+    let last = n - 1;
+    if !dab_reaches(dab, last) {
         return;
     }
     let (i0, i1) = dab.span(dab.x, last, false);
     let (j0, j1) = dab.span(dab.z, last, false);
     // Smoothing reads the heights as they were before this dab.
-    let before: Vec<f32> = if op == BrushOp::Smooth {
-        let (a0, a1) = (j0.saturating_sub(1), (j1 + 1).min(last));
-        tile.heights[a0 * n..(a1 + 1) * n].to_vec()
-    } else {
-        Vec::new()
-    };
     let before_row0 = j0.saturating_sub(1);
+    let before = tile.heights[before_row0 * n..((j1 + 1).min(last) + 1) * n].to_vec();
+    let mut weights = Vec::new();
+    for j in j0..=j1 {
+        let Some((a, b)) = row_weights(dab, j, i0, i1, &mut weights) else {
+            continue;
+        };
+        for (i, &w) in (a..=b).zip(&weights) {
+            if w <= 0.0 {
+                continue;
+            }
+            let k = dab.amount * w;
+            let h = f64::from(tile.heights[j * n + i]);
+            let mut sum = 0.0;
+            let mut count = 0.0;
+            for y in j.saturating_sub(1)..=(j + 1).min(last) {
+                for x in i.saturating_sub(1)..=(i + 1).min(last) {
+                    sum += f64::from(before[(y - before_row0) * n + x]);
+                    count += 1.0;
+                }
+            }
+            let mean = sum / count;
+            tile.heights[j * n + i] = clamp_height(h + (mean - h) * k.min(1.0));
+        }
+    }
+}
+
+/// A stroke's footprint with more samples than this is shared out between threads.
+const PARALLEL_SAMPLES: usize = 1 << 16;
+/// Most threads a stroke on one tile uses.
+const MAX_STROKE_THREADS: usize = 8;
+
+/// Rows `row0..` of a tile: their heights and each layer's weights.
+struct Band<'a> {
+    row0: usize,
+    heights: &'a mut [f32],
+    layers: Vec<&'a mut [u8]>,
+}
+
+/// Every dab of a stroke of `op` on one tile, in one pass over the footprint (TERR-37), for
+/// the ops whose change to a sample reads only that sample: raise, lower, flatten and paint.
+/// Each sample still takes the dabs in order, each as [`dab_tile`] gave it, so the tile is
+/// the same bit for bit; the tile's rows are shared out between threads in bands when the
+/// footprint is large, which changes nothing either, since no row reads another.
+fn stroke_tile(tile: &mut SourceTile, op: BrushOp, dabs: &[Dab]) {
+    let n = usize::from(tile.resolution);
+    let last = n - 1;
+    let dabs: Vec<(&Dab, [usize; 4])> = dabs
+        .iter()
+        .filter(|dab| dab_reaches(dab, last))
+        .map(|dab| {
+            let (i0, i1) = dab.span(dab.x, last, false);
+            let (j0, j1) = dab.span(dab.z, last, false);
+            (dab, [i0, i1, j0, j1])
+        })
+        .collect();
+    if dabs.is_empty() {
+        return;
+    }
+    // Paint brings its layer in for the stroke and takes it out again if it is still all 0, as
+    // a dab at a time did: a layer a dab took out the next one put back, at the end again.
     let target = match op {
         BrushOp::Paint { layer } => Some(match tile.layers.iter().position(|l| l.id == layer) {
             Some(at) => at,
@@ -1274,52 +1538,409 @@ fn dab_tile(tile: &mut SourceTile, op: BrushOp, dab: &Dab) {
         }),
         _ => None,
     };
-    for j in j0..=j1 {
-        for i in i0..=i1 {
-            let w = dab.weight(i as f64 * dab.spacing, j as f64 * dab.spacing);
-            if w <= 0.0 {
-                continue;
-            }
-            let k = dab.amount * w;
-            let at = j * n + i;
-            let h = f64::from(tile.heights[at]);
-            match op {
-                BrushOp::Raise => tile.heights[at] = clamp_height(h + k),
-                BrushOp::Lower => tile.heights[at] = clamp_height(h - k),
-                BrushOp::Flatten { height_m } => {
-                    tile.heights[at] = clamp_height(h + (f64::from(height_m) - h) * k.min(1.0));
-                }
-                BrushOp::Smooth => {
-                    let mut sum = 0.0;
-                    let mut count = 0.0;
-                    for y in j.saturating_sub(1)..=(j + 1).min(last) {
-                        for x in i.saturating_sub(1)..=(i + 1).min(last) {
-                            sum += f64::from(before[(y - before_row0) * n + x]);
-                            count += 1.0;
-                        }
-                    }
-                    let mean = sum / count;
-                    tile.heights[at] = clamp_height(h + (mean - h) * k.min(1.0));
-                }
-                BrushOp::Paint { .. } => {
-                    let t = target.unwrap_or(0);
-                    let k = k.min(1.0);
-                    for (index, layer) in tile.layers.iter_mut().enumerate() {
-                        let v = f64::from(layer.weights[at]);
-                        let next = if index == t {
-                            v + (255.0 - v) * k
-                        } else {
-                            v * (1.0 - k)
-                        };
-                        layer.weights[at] = next.round().clamp(0.0, 255.0) as u8;
-                    }
-                }
-                BrushOp::Hole { .. } | BrushOp::Erode(_) => {}
+    let samples: usize = dabs
+        .iter()
+        .map(|(_, [i0, i1, j0, j1])| (i1 - i0 + 1) * (j1 - j0 + 1))
+        .sum();
+    let threads = if samples >= PARALLEL_SAMPLES {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_STROKE_THREADS))
+    } else {
+        1
+    };
+    let band_rows = n.div_ceil(threads);
+    let mut heights = tile.heights.chunks_mut(band_rows * n);
+    let mut layers: Vec<_> = tile
+        .layers
+        .iter_mut()
+        .map(|layer| layer.weights.chunks_mut(band_rows * n))
+        .collect();
+    let mut bands = Vec::with_capacity(threads);
+    while let Some(rows) = heights.next() {
+        bands.push(Band {
+            row0: bands.len() * band_rows,
+            heights: rows,
+            layers: layers
+                .iter_mut()
+                .map(|chunks| chunks.next().expect("a layer has a weight a sample"))
+                .collect(),
+        });
+    }
+    let dabs = &dabs;
+    let run = move |mut band: Band<'_>| {
+        let rows = band.heights.len() / n;
+        let mut weights = Vec::new();
+        for (dab, [i0, i1, j0, j1]) in dabs {
+            let first = (*j0).max(band.row0);
+            let end = (j1 + 1).min(band.row0 + rows);
+            for j in first..end {
+                let Some((a, b)) = row_weights(dab, j, *i0, *i1, &mut weights) else {
+                    continue;
+                };
+                let at = (j - band.row0) * n + a;
+                brush_row(op, dab.amount, &weights, at..=at + (b - a), &mut band, target);
             }
         }
+    };
+    if bands.len() == 1 {
+        bands.into_iter().for_each(run);
+    } else {
+        std::thread::scope(|scope| {
+            for band in bands {
+                scope.spawn(move || run(band));
+            }
+        });
     }
-    // A layer the dab added but left at zero everywhere is taken out again.
     if let Some(t) = target.filter(|t| tile.layers[*t].weights.iter().all(|w| *w == 0)) {
         tile.layers.remove(t);
+    }
+}
+
+/// One dab's change to the samples `at` of a band, whose weights are `weights`; a sample
+/// weighed 0 is left as it was.
+fn brush_row(
+    op: BrushOp,
+    amount: f64,
+    weights: &[f64],
+    at: std::ops::RangeInclusive<usize>,
+    band: &mut Band<'_>,
+    target: Option<usize>,
+) {
+    match op {
+        BrushOp::Raise => brush_heights(&mut band.heights[at], weights, |h, w| {
+            clamp_height(h + amount * w)
+        }),
+        BrushOp::Lower => brush_heights(&mut band.heights[at], weights, |h, w| {
+            clamp_height(h - amount * w)
+        }),
+        BrushOp::Flatten { height_m } => {
+            let to = f64::from(height_m);
+            brush_heights(&mut band.heights[at], weights, |h, w| {
+                clamp_height(h + (to - h) * (amount * w).min(1.0))
+            });
+        }
+        BrushOp::Paint { .. } => {
+            // Each layer's weight at a sample reads only itself and the brush, so the layers
+            // go one at a time along the row.
+            let t = target.unwrap_or(0);
+            for (index, layer) in band.layers.iter_mut().enumerate() {
+                let values = &mut layer[at.clone()];
+                for (value, &w) in values.iter_mut().zip(weights) {
+                    let k = (amount * w).min(1.0);
+                    let v = f64::from(*value);
+                    let next = if index == t {
+                        v + (255.0 - v) * k
+                    } else {
+                        v * (1.0 - k)
+                    };
+                    let new = round_weight(next);
+                    *value = if w <= 0.0 { *value } else { new };
+                }
+            }
+        }
+        BrushOp::Smooth | BrushOp::Hole { .. } | BrushOp::Erode(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use euc_terrain::TerrainLayerId;
+
+    /// SplitMix64, for the test's dabs.
+    struct Mix(u64);
+
+    impl Mix {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn range(&mut self, lo: f64, hi: f64) -> f64 {
+            lo + (hi - lo) * (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// The dab kernel as TERR-26 built it: every sample of the square footprint weighed with
+    /// `Dab::weight`. TERR-37's kernel must give the same tiles, bit for bit.
+    fn reference_dab(tile: &mut SourceTile, op: BrushOp, dab: &Dab) {
+        let n = usize::from(tile.resolution);
+        let last = n - 1;
+        let reaches = |c: f64| c + dab.radius >= 0.0 && c - dab.radius <= dab.spacing * last as f64;
+        if !(reaches(dab.x) && reaches(dab.z)) {
+            return;
+        }
+        let (i0, i1) = dab.span(dab.x, last, false);
+        let (j0, j1) = dab.span(dab.z, last, false);
+        let before: Vec<f32> = if op == BrushOp::Smooth {
+            let (a0, a1) = (j0.saturating_sub(1), (j1 + 1).min(last));
+            tile.heights[a0 * n..(a1 + 1) * n].to_vec()
+        } else {
+            Vec::new()
+        };
+        let before_row0 = j0.saturating_sub(1);
+        let target = match op {
+            BrushOp::Paint { layer } => Some(match tile.layers.iter().position(|l| l.id == layer) {
+                Some(at) => at,
+                None => {
+                    tile.layers.push(SourceLayer {
+                        id: layer,
+                        weights: vec![0; n * n],
+                    });
+                    tile.layers.len() - 1
+                }
+            }),
+            _ => None,
+        };
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let w = dab.weight(i as f64 * dab.spacing, j as f64 * dab.spacing);
+                if w <= 0.0 {
+                    continue;
+                }
+                let k = dab.amount * w;
+                let at = j * n + i;
+                let h = f64::from(tile.heights[at]);
+                match op {
+                    BrushOp::Raise => tile.heights[at] = clamp_height(h + k),
+                    BrushOp::Lower => tile.heights[at] = clamp_height(h - k),
+                    BrushOp::Flatten { height_m } => {
+                        tile.heights[at] =
+                            clamp_height(h + (f64::from(height_m) - h) * k.min(1.0));
+                    }
+                    BrushOp::Smooth => {
+                        let mut sum = 0.0;
+                        let mut count = 0.0;
+                        for y in j.saturating_sub(1)..=(j + 1).min(last) {
+                            for x in i.saturating_sub(1)..=(i + 1).min(last) {
+                                sum += f64::from(before[(y - before_row0) * n + x]);
+                                count += 1.0;
+                            }
+                        }
+                        let mean = sum / count;
+                        tile.heights[at] = clamp_height(h + (mean - h) * k.min(1.0));
+                    }
+                    BrushOp::Paint { .. } => {
+                        let t = target.unwrap_or(0);
+                        let k = k.min(1.0);
+                        for (index, layer) in tile.layers.iter_mut().enumerate() {
+                            let v = f64::from(layer.weights[at]);
+                            let next = if index == t {
+                                v + (255.0 - v) * k
+                            } else {
+                                v * (1.0 - k)
+                            };
+                            layer.weights[at] = next.round().clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                    BrushOp::Hole { .. } | BrushOp::Erode(_) => {}
+                }
+            }
+        }
+        if let Some(t) = target.filter(|t| tile.layers[*t].weights.iter().all(|w| *w == 0)) {
+            tile.layers.remove(t);
+        }
+    }
+
+    fn tile(res: u16, rng: &mut Mix) -> SourceTile {
+        let cell = CellId::new(0, 3, 4, 0).unwrap();
+        let mut tile = SourceTile::from_fn(cell, res, |i, j| {
+            if (i + j) % 17 == 0 {
+                -0.0
+            } else {
+                ((i as f64 * 0.37).sin() * 9.0 + j as f64 * 0.11) as f32
+            }
+        });
+        let n = usize::from(res);
+        for id in 0..3u16 {
+            tile.layers.push(SourceLayer {
+                id: TerrainLayerId(id),
+                weights: (0..n * n).map(|_| (rng.next() % 256) as u8).collect(),
+            });
+        }
+        tile
+    }
+
+    fn bits(tile: &SourceTile) -> (Vec<u32>, Vec<(TerrainLayerId, Vec<u8>)>) {
+        (
+            tile.heights.iter().map(|h| h.to_bits()).collect(),
+            tile.layers
+                .iter()
+                .map(|l| (l.id, l.weights.clone()))
+                .collect(),
+        )
+    }
+
+    /// TERR-37: the row kernel gives every brush the same tiles as the square kernel, bit for
+    /// bit: every op but holes (which keep the square walk), brushes off the tile's edges,
+    /// hard and soft edges, radii of a fraction of a sample to many tiles, and odd spacings.
+    #[test]
+    fn the_row_kernel_gives_the_square_kernels_tiles_bit_for_bit() {
+        let mut rng = Mix(0x7E44_0037);
+        for round in 0..600 {
+            let res: u16 = [9, 33, 129, 257][round % 4];
+            let spacing = [1.0, 0.125, 0.3, 2.5, 1.0 / 3.0][(rng.next() % 5) as usize];
+            let side = spacing * f64::from(res - 1);
+            let radius = match rng.next() % 4 {
+                0 => rng.range(0.01, 2.0) * spacing,
+                1 => rng.range(0.5, 0.6) * side,
+                2 => rng.range(1.0, 3.0) * side,
+                _ => rng.range(1.0, 40.0),
+            };
+            let falloff = match rng.next() % 4 {
+                0 => 0.0,
+                1 => 1.0,
+                _ => rng.range(0.0, 1.0),
+            };
+            let op = match rng.next() % 6 {
+                0 => BrushOp::Raise,
+                1 => BrushOp::Lower,
+                2 => BrushOp::Smooth,
+                3 => BrushOp::Flatten {
+                    height_m: rng.range(-20.0, 20.0) as f32,
+                },
+                4 => BrushOp::Paint {
+                    layer: TerrainLayerId((rng.next() % 5) as u16),
+                },
+                _ => BrushOp::Paint {
+                    layer: TerrainLayerId(1),
+                },
+            };
+            // Centres on sample points and half-way between them, as well as anywhere.
+            let mut centre = || match rng.next() % 3 {
+                0 => (rng.next() % u64::from(res)) as f64 * spacing,
+                1 => ((rng.next() % u64::from(res)) as f64 + 0.5) * spacing,
+                _ => rng.range(-0.3 * side, 1.3 * side),
+            };
+            let dab = Dab {
+                x: centre(),
+                z: centre(),
+                radius,
+                inner: radius * (1.0 - falloff),
+                amount: match op {
+                    BrushOp::Raise | BrushOp::Lower => rng.range(0.0, 10.0),
+                    _ => rng.range(0.0, 1.2),
+                },
+                spacing,
+            };
+            let base = tile(res, &mut rng);
+            let (mut fast, mut slow) = (base.clone(), base);
+            dab_tile(&mut fast, op, &dab);
+            reference_dab(&mut slow, op, &dab);
+            assert!(
+                bits(&fast) == bits(&slow),
+                "round {round}: {op:?} at ({}, {}) r {radius} inner {} spacing {spacing}",
+                dab.x,
+                dab.z,
+                dab.inner
+            );
+        }
+    }
+
+    /// TERR-37: a whole stroke on a tile in one pass, its rows shared out between threads,
+    /// gives the tile the square kernel gives it dab after dab, bit for bit, paint's added
+    /// layer included (kept, or taken out when the stroke leaves it all 0).
+    #[test]
+    fn a_stroke_in_one_pass_is_its_dabs_one_after_another_bit_for_bit() {
+        let mut rng = Mix(0x7E44_003A);
+        for round in 0..40 {
+            let res: u16 = [129, 257, 513][round % 3];
+            let spacing = [0.25, 1.0, 0.3][(rng.next() % 3) as usize];
+            let side = spacing * f64::from(res - 1);
+            let op = match rng.next() % 5 {
+                0 => BrushOp::Raise,
+                1 => BrushOp::Lower,
+                2 => BrushOp::Flatten {
+                    height_m: rng.range(-20.0, 20.0) as f32,
+                },
+                3 => BrushOp::Paint {
+                    layer: TerrainLayerId(7),
+                },
+                _ => BrushOp::Paint {
+                    layer: TerrainLayerId(1),
+                },
+            };
+            let radius = rng.range(0.1, 0.6) * side;
+            let falloff = rng.range(0.0, 1.0);
+            // Pressure 0 on some strokes: paint's new layer stays all 0 and goes again.
+            let pressure = if round % 7 == 0 { 0.0 } else { 1.0 };
+            let dabs: Vec<Dab> = (0..1 + rng.next() % 24)
+                .map(|_| Dab {
+                    x: rng.range(-0.2 * side, 1.2 * side),
+                    z: rng.range(-0.2 * side, 1.2 * side),
+                    radius,
+                    inner: radius * (1.0 - falloff),
+                    amount: pressure
+                        * match op {
+                            BrushOp::Raise | BrushOp::Lower => rng.range(0.0, 10.0),
+                            _ => rng.range(0.0, 1.0),
+                        },
+                    spacing,
+                })
+                .collect();
+            let base = tile(res, &mut rng);
+            let (mut fast, mut slow) = (base.clone(), base);
+            stroke_tile(&mut fast, op, &dabs);
+            for dab in &dabs {
+                reference_dab(&mut slow, op, dab);
+            }
+            assert!(bits(&fast) == bits(&slow), "round {round}: {op:?}");
+        }
+    }
+
+    /// TERR-37: `round_weight` is `round`, clamp and cast, on halves, near-halves, the ends,
+    /// out of range and NaN.
+    #[test]
+    fn round_weight_is_round_clamp_and_cast() {
+        let reference = |x: f64| x.round().clamp(0.0, 255.0) as u8;
+        let mut values = vec![f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.0, 0.0, 1e300];
+        for whole in -3..260 {
+            let w = f64::from(whole);
+            for x in [w, w + 0.5, w - 0.5, w + 0.25, w + 0.75] {
+                values.extend([x, x.next_up(), x.next_down()]);
+            }
+        }
+        let mut rng = Mix(0x7E44_0039);
+        values.extend((0..100_000).map(|_| rng.range(-2.0, 258.0)));
+        for x in values {
+            assert_eq!(round_weight(x), reference(x), "{x:?}");
+        }
+    }
+
+    /// TERR-37: a row's spans are exactly the samples `Dab::weight` weighs above 0 by
+    /// distance and those it weighs 1.
+    #[test]
+    fn a_rows_spans_are_the_samples_the_weight_gives() {
+        let mut rng = Mix(0x7E44_0038);
+        for _ in 0..2000 {
+            let spacing = rng.range(0.05, 3.0);
+            let radius = rng.range(0.01, 60.0);
+            let dab = Dab {
+                x: rng.range(-50.0, 150.0),
+                z: rng.range(-50.0, 150.0),
+                radius,
+                inner: radius * [0.0, 1.0, rng.range(0.0, 1.0)][(rng.next() % 3) as usize],
+                amount: 1.0,
+                spacing,
+            };
+            let hi = (rng.next() % 200) as usize;
+            let lo = (rng.next() % 40) as usize;
+            let j = rng.next() % 200;
+            let z = j as f64 * spacing;
+            let row = dab.row(z, lo, hi);
+            let r2 = radius * radius;
+            for i in lo..=hi {
+                let x = i as f64 * spacing;
+                let inside = dab.d2(x, z) <= r2;
+                let one = dab.weight(x, z) == 1.0 && inside && dab.d2(x, z).sqrt() <= dab.inner;
+                let in_outer = row.is_some_and(|r| r.outer.0 <= i && i <= r.outer.1);
+                let in_inner =
+                    row.is_some_and(|r| r.inner.is_some_and(|(c, d)| c <= i && i <= d));
+                assert_eq!(in_outer, inside, "{i} {dab:?}");
+                assert_eq!(in_inner, one, "{i} {dab:?}");
+            }
+        }
     }
 }
