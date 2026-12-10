@@ -87,20 +87,6 @@
             phase: 4,
             spec: "Data formats and schemas",
         ),
-        (
-            // PKG-28: `euc_client` reads it when a later launch starts its boot walk. The first
-            // launch's loading screen, before the game draws anything, keeps its bar.
-            key: "package.warmup_overlay",
-            name: "Warm-up bar over frames",
-            help: "Draws the pipeline warm-up's progress bar over the first frames of a launch while pipelines finish in the background. Turn it off when the game draws its own bar from the warm-up's progress.",
-            section: "Warm-up",
-            kind: Toggle,
-            default: true,
-            scope: Game,
-            live: true,
-            phase: 4,
-            spec: "Data formats and schemas",
-        ),
     ],
     rules: [],
 )

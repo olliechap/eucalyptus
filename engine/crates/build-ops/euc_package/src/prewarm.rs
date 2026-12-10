@@ -152,10 +152,27 @@ pub struct BootWarmup {
 }
 
 impl LaunchWarmup {
+    /// The bar to draw over frames of `format` while this launch's boot walk runs
+    /// ([`Self::overlay`]): `None` when `overlay` is off, for a game that draws
+    /// [`Self::progress`] itself (PKG-28), when there is no boot walk (a first launch, whose
+    /// loading screen has its own bar), or when the walk has already finished.
+    pub fn boot_bar(
+        &self,
+        device: &Device,
+        format: Format,
+        overlay: bool,
+    ) -> Result<Option<WarmupBar>, RhiError> {
+        let booting = self.boot.as_ref().is_some_and(|boot| !boot.is_finished());
+        if !(overlay && booting) {
+            return Ok(None);
+        }
+        WarmupBar::new(device, format).map(Some)
+    }
+
     /// Draws the boot walk's progress over a frame's `target` with `bar` while the walk runs
     /// (PKG-19), and lets the bar go once the walk finishes or a draw fails (the error is
-    /// returned). With no bar, as when [`WARMUP_OVERLAY_SETTING`] is off (PKG-28), it draws
-    /// nothing; [`Self::progress`] reaches the total either way.
+    /// returned). With no bar, as [`Self::boot_bar`] gives when the overlay is off (PKG-28), it
+    /// draws nothing; [`Self::progress`] reaches the total either way.
     pub fn overlay(
         &self,
         bar: &mut Option<WarmupBar>,
@@ -344,7 +361,7 @@ impl PipelinePrewarm for InstallPrewarm<'_> {
 /// each frame while the boot walk runs ([`LaunchWarmup::overlay`]).
 ///
 /// The bar keeps its one-texel atlas and its vertex buffer for its life, and writes the buffer
-/// only when the fill changes, so a boot walk of many frames allocates nothing on the GPU
+/// only when the fill changes, so a boot walk of many frames creates no texture or buffer
 /// (PKG-28).
 pub struct WarmupBar {
     sprites: SpriteRenderer,
@@ -370,11 +387,6 @@ const BAR_HALF_HEIGHT: f32 = 0.015;
 const BAR_INTERVAL: Duration = Duration::from_millis(33);
 /// The most vertices the bar draws: the track's quad and the fill's.
 const BAR_VERTICES: usize = 12;
-
-/// The setting that leaves the boot walk's bar off the frames, for a game that draws
-/// [`LaunchWarmup::progress`] itself (PKG-28). The first launch's loading screen, before the
-/// game draws anything, keeps its bar.
-pub const WARMUP_OVERLAY_SETTING: &str = "package.warmup_overlay";
 
 impl WarmupBar {
     /// A bar for targets of `format`, such as the swapchain's.

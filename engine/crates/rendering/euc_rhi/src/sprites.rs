@@ -102,7 +102,7 @@ impl SpriteRenderer {
         let mut desc = GraphicsPipelineDesc::new("euc_rhi.sprite", library.stage(SHADER, "vs"));
         desc.fragment = Some(library.stage(SHADER, "fs"));
         desc.vertex_buffers = vec![VertexBufferLayout {
-            stride: 32,
+            stride: SpriteVertex::STRIDE,
             step: VertexStepMode::Vertex,
             attributes: vec![
                 VertexAttribute {
@@ -190,8 +190,12 @@ impl SpriteRenderer {
     }
 
     /// Records `count` vertices of `vertices` sampling `atlas` into the open render pass, both
-    /// kept by the caller across frames (PKG-28): `atlas` an `Rgba8Unorm` texture with
-    /// `SAMPLED`, `vertices` a `VERTEX` buffer laid out as [`SpriteVertex::write_bytes`] writes.
+    /// kept by the caller across frames (PKG-28). The caller keeps three things true: `atlas`
+    /// is an `Rgba8Unorm` texture created with `SAMPLED`; `vertices` is a `VERTEX` buffer laid
+    /// out as [`SpriteVertex::write_bytes`] writes; and `count` vertices fit in it, `count` ×
+    /// [`SpriteVertex::STRIDE`] bytes or fewer. A rewrite of `vertices` with
+    /// `Device::write_buffer` between submits is safe: its copy runs at the start of the next
+    /// submit, after the GPU work already submitted.
     pub fn record_kept(
         &self,
         encoder: &mut CommandEncoder,

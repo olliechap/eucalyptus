@@ -136,3 +136,95 @@ fn sprite_frames_free_their_buffers() {
     let end = device.memory_report();
     assert_eq!((end.buffers, end.textures), (start.buffers, start.textures));
 }
+
+/// PKG-28: one kept atlas and one kept vertex buffer, rewritten between submits with no wait
+/// in between, draw each frame's own quad into that frame's target: the queued copy of a
+/// rewrite lands after the frames already submitted have read the buffer.
+#[test]
+fn a_kept_buffer_rewritten_between_submits_draws_each_frames_quad() {
+    let Some(device) = device() else { return };
+    let renderer = SpriteRenderer::new(&device, Format::Rgba8Unorm).unwrap();
+    let atlas = device
+        .create_texture(&TextureDesc::d2(
+            "cts.sprites.kept_atlas",
+            1,
+            1,
+            Format::Rgba8Unorm,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))
+        .unwrap();
+    device
+        .write_texture(atlas, &TextureRegion::full(1, 1), &[255; 4], None)
+        .unwrap();
+    const FRAMES: usize = 8;
+    const SIZE: u32 = 8;
+    let vertices = device
+        .create_buffer(&BufferDesc::new(
+            "cts.sprites.kept_vertices",
+            6 * SpriteVertex::STRIDE,
+            BufferUsage::VERTEX | BufferUsage::COPY_DST,
+        ))
+        .unwrap();
+    // Frame `i` draws a full-height quad over column `i` only, in its own colour.
+    let colour = |i: usize| {
+        [
+            (i as f32 + 1.0) / FRAMES as f32,
+            1.0 - i as f32 / 8.0,
+            0.0,
+            1.0,
+        ]
+    };
+    let targets: Vec<_> = (0..FRAMES)
+        .map(|_| target(&device, SIZE, SIZE, Format::Rgba8Unorm))
+        .collect();
+    let mut bytes = Vec::new();
+    for (i, texture) in targets.iter().enumerate() {
+        let step = 2.0 / SIZE as f32;
+        let (x0, x1) = (-1.0 + step * i as f32, -1.0 + step * (i as f32 + 1.0));
+        bytes.clear();
+        for (x, y) in [
+            (x0, -1.0),
+            (x1, -1.0),
+            (x1, 1.0),
+            (x0, -1.0),
+            (x1, 1.0),
+            (x0, 1.0),
+        ] {
+            SpriteVertex {
+                pos: [x, y],
+                uv: [0.5, 0.5],
+                color: colour(i),
+            }
+            .write_bytes(&mut bytes);
+        }
+        device.write_buffer(vertices, 0, &bytes).unwrap();
+        device.submit_with("cts.sprites.kept", |encoder| {
+            encoder.begin_render_pass(&RenderPassDesc {
+                label: "cts.sprites.kept".into(),
+                color: vec![ColorAttachment::clear(*texture, [0.0, 0.0, 0.0, 1.0])],
+                ..RenderPassDesc::default()
+            });
+            renderer.record_kept(encoder, atlas, vertices, 6);
+            encoder.end_render_pass();
+        });
+    }
+    for (i, texture) in targets.iter().enumerate() {
+        let rgba = device.read_texture_rgba8(*texture).unwrap();
+        for x in 0..SIZE {
+            let lit = pixel(&rgba, SIZE, x, 4)[..3] != [0, 0, 0];
+            assert_eq!(lit, x as usize == i, "frame {i}, column {x}: {rgba:?}");
+        }
+        let want = colour(i).map(|c| (c * 255.0).round() as i32);
+        let got = pixel(&rgba, SIZE, i as u32, 4);
+        for c in 0..3 {
+            assert!(
+                (got[c] as i32 - want[c]).abs() <= 1,
+                "frame {i}: {got:?} vs {want:?}"
+            );
+        }
+        device.destroy_texture(*texture);
+    }
+    device.destroy_buffer(vertices);
+    device.destroy_texture(atlas);
+    no_errors(&device);
+}

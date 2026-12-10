@@ -395,10 +395,10 @@ fn the_loading_screen_bar_reaches_total() {
     device.destroy_texture(target);
 }
 
-/// PKG-28: the boot walk's bar makes its atlas and vertex buffer once, and drawing it over many
-/// frames, at a changing fill, creates no texture or buffer; the fill each frame is the
-/// progress it was given. With the overlay off nothing is drawn, and the progress still
-/// reaches the total.
+/// PKG-28: the boot walk's bar ([`LaunchWarmup::boot_bar`], as the client asks for it) makes
+/// its atlas and vertex buffer once, and drawing it over many frames, at a changing fill,
+/// creates no texture or buffer; the fill each frame is the progress it was given. With the
+/// overlay off there is no bar, nothing is drawn, and the progress still reaches the total.
 #[test]
 fn the_boot_bar_keeps_its_buffers_and_can_be_left_off() {
     let dir = temp("bar_kept");
@@ -448,7 +448,21 @@ fn the_boot_bar_keeps_its_buffers_and_can_be_left_off() {
         (report.textures_created, report.buffers_created)
     };
     let before = made(&device);
-    let mut bar = WarmupBar::new(&device, Format::Rgba8Unorm).unwrap();
+    // A bar while the walk runs. A walk that already finished (a fast machine compiles eight
+    // cached pipelines quickly) rightly gets none, and the frames below use a bar of their own.
+    let mut bar = match launched
+        .boot_bar(&device, Format::Rgba8Unorm, true)
+        .unwrap()
+    {
+        Some(bar) => bar,
+        None => {
+            assert!(
+                launched.boot.as_ref().unwrap().is_finished(),
+                "a bar while it runs"
+            );
+            WarmupBar::new(&device, Format::Rgba8Unorm).unwrap()
+        }
+    };
     let after_new = made(&device);
     assert_eq!(
         after_new,
@@ -497,7 +511,11 @@ fn the_boot_bar_keeps_its_buffers_and_can_be_left_off() {
         .unwrap();
     let target = frame(&device);
     let blank = device.read_texture_rgba8(target).unwrap();
-    let mut off: Option<WarmupBar> = None;
+    let before = made(&device);
+    let mut off = launched
+        .boot_bar(&device, Format::Rgba8Unorm, false)
+        .unwrap();
+    assert!(off.is_none(), "no bar with the overlay off");
     let started = Instant::now();
     let mut frames = 0;
     while (frames < FRAMES || launched.progress().done < 8) && started.elapsed() < WAIT {
@@ -509,6 +527,7 @@ fn the_boot_bar_keeps_its_buffers_and_can_be_left_off() {
         blank,
         "nothing drawn"
     );
+    assert_eq!(made(&device), before, "nothing made");
     let progress = launched.progress();
     assert_eq!((progress.done, progress.total), (8, 8));
     device.destroy_texture(target);

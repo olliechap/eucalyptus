@@ -577,25 +577,29 @@ nothing is drawn and `warmup_progress` still reaches the total.
   changes, into a byte vector it reuses, and records through `SpriteRenderer::record_kept`
   (`euc_rhi`), which draws from a caller's atlas and buffer. `SpriteRenderer::record` is
   unchanged for every other caller. `draw` and `overlay` now take `&mut self`.
-- **Overlay off.** `package.warmup_overlay` (Toggle, Game, default on, live) in
-  `packaging-deployment.settings.ron`. `euc_client` reads it when it opens the window: off,
-  a later launch keeps no bar, and nothing is drawn over its frames while the boot walk runs.
-  `Client::warmup_progress` is unchanged. The first launch's loading screen keeps its bar,
-  since it runs before the game draws anything.
-- `LaunchWarmup::overlay(bar, device, target)` holds what the client's `draw_boot_warmup`
-  did (draw while the walk runs, let the bar go when it ends or a draw fails), so it can be
-  tested without a window.
+- **Overlay off.** `ClientDesc::warmup_overlay` (on by default; ruling in
+  `reviews/p4m-pr980-review.md`: a client option, not a setting). Off, a later launch keeps no
+  bar and draws nothing over its frames while the boot walk runs; `Client::warmup_progress`
+  is unchanged. It never covers the first launch's loading-screen bar, which runs before the
+  game draws anything.
+- `LaunchWarmup::boot_bar(device, format, overlay)` decides whether a later launch makes a
+  bar, and `LaunchWarmup::overlay(bar, device, target)` draws it while the walk runs and lets
+  it go when the walk ends or a draw fails. The client calls both, so both are tested without
+  a window.
 
 **Tests.**
-- `prewarm::the_boot_bar_keeps_its_buffers_and_can_be_left_off` (lavapipe): `WarmupBar::new`
-  creates one texture and one buffer. 64 frames at a changing fill then create none, and each
-  frame lights the fill it was given (about 15 pixels per pipeline done). Drawing through
-  `LaunchWarmup::overlay` until the boot walk ends creates none, and the bar goes. With no
-  bar, nothing is drawn over the frame and the progress reaches 8 of 8.
+- `prewarm::the_boot_bar_keeps_its_buffers_and_can_be_left_off` (lavapipe): the bar from
+  `boot_bar(.., true)` creates one texture and one buffer. 64 frames at a changing fill then
+  create none, and each frame lights the fill it was given (about 15 pixels per pipeline
+  done). Drawing through `LaunchWarmup::overlay` until the boot walk ends creates none, and
+  the bar goes. `boot_bar(.., false)` gives no bar: nothing is drawn over the frame, nothing
+  is made, and the progress reaches 8 of 8.
 - Mutations: a bar that reuses its old vertices fails the fill check at frame 1; drawing
-  through `SpriteRenderer::record` (a new atlas and buffer each frame) fails the count.
-- `euc_client` `the_warm_up_overlay_follows_its_setting`: the declared default is on, and
-  the client's read follows the setting.
+  through `SpriteRenderer::record` (a new atlas and buffer each frame) fails the count; a
+  `boot_bar` that ignores `overlay` fails the off check.
+- `euc_rhi` CTS `sprites::a_kept_buffer_rewritten_between_submits_draws_each_frames_quad`: one
+  kept atlas and buffer, rewritten between 8 submits with no wait, draw each frame's own quad
+  in its own colour into its own target.
 
 ### PKG-20 Agent package paths stay in the project on Windows
 
