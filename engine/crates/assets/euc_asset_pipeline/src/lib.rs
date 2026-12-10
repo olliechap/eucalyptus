@@ -80,7 +80,7 @@ pub use euc_asset_format::{f16_to_f32, f32_to_f16, FormatError};
 #[cfg(mesh)]
 pub use fbx_import::{
     import_fbx, import_fbx_within, run_fbx_worker, FbxWorker, MAX_FBX_BYTES, MAX_FBX_WORKER_OUTPUT,
-    WORKER_PROGRAM,
+    MAX_FBX_WORKER_SECS, WORKER_PROGRAM,
 };
 pub use generate::{GenerateCtx, GenerateReport, GeneratedFile, GeneratedSource, SourceGenerator};
 #[cfg(mesh)]

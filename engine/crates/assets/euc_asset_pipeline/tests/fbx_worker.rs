@@ -385,3 +385,92 @@ fn a_worker_output_over_the_cap_is_refused() {
     // The cap is not reached by an ordinary scene, and the next import works.
     assert_eq!(quad_scene().meshes.len(), 1);
 }
+
+/// A stand-in worker for APIPE-45: a shell script that behaves badly, in a folder of its own.
+/// It answers `probe` by exiting, and is probed until it runs: another test spawning a child
+/// at the same moment can hold the script's write descriptor between its fork and exec, and the
+/// kernel then refuses to run it (`ETXTBSY`) for a moment (#979 review C1).
+#[cfg(unix)]
+fn bad_worker(name: &str, script: &str) -> (FbxWorker, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("fbx_bad_worker_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("worker.sh");
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\nif [ \"$1\" = probe ]; then exit 0; fi\n{script}\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut tries = 0;
+    loop {
+        match std::process::Command::new(&path).arg("probe").status() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 200 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            status => {
+                assert!(status.unwrap().success(), "the stand-in worker runs");
+                break;
+            }
+        }
+    }
+    (FbxWorker::with_program(&path), dir)
+}
+
+/// APIPE-45: a worker that never exits is killed at its limit and the import fails: one that
+/// never writes, and one that writes, closes its output and stays.
+#[cfg(unix)]
+#[test]
+#[allow(clippy::disallowed_methods)] // wall time: how long the parent waited
+fn a_worker_that_never_exits_is_killed_at_its_limit() {
+    let limit = std::time::Duration::from_millis(500);
+    for (name, script) in [
+        ("silent", "exec sleep 600"),
+        ("lingering", "printf x\nexec sleep 600 >&-"),
+    ] {
+        let (worker, dir) = bad_worker(name, script);
+        let start = std::time::Instant::now();
+        let err = worker
+            .import_within(QUAD_FBX.as_bytes(), 1 << 20, limit)
+            .unwrap_err();
+        let waited = start.elapsed();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(
+            err.to_string().contains("did not finish within 0.5 s"),
+            "{name}: {err}"
+        );
+        assert!(
+            waited >= limit && waited < std::time::Duration::from_secs(30),
+            "{name}: waited {waited:?}"
+        );
+    }
+}
+
+/// APIPE-45: a worker that keeps writing after the parent stops reading, at its cap, is killed;
+/// the parent read at most the cap and returns well before the worker's limit.
+#[cfg(unix)]
+#[test]
+#[allow(clippy::disallowed_methods)] // wall time: how long the parent waited
+fn a_worker_writing_past_the_cap_is_killed() {
+    let (worker, dir) = bad_worker("flood", "exec cat /dev/zero");
+    let start = std::time::Instant::now();
+    let err = worker
+        .import_within(
+            QUAD_FBX.as_bytes(),
+            1 << 20,
+            std::time::Duration::from_secs(120),
+        )
+        .unwrap_err();
+    let waited = start.elapsed();
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(
+        err.to_string().contains("larger than 1048576 bytes"),
+        "{err}"
+    );
+    assert!(
+        waited < std::time::Duration::from_secs(60),
+        "waited {waited:?}"
+    );
+}

@@ -398,18 +398,55 @@ fn a_gltf_over_its_embedded_image_budget_is_refused() {
     assert_eq!(scene.textures.len(), 3);
 }
 
+/// APIPE-45: every mip of an embedded KTX2 counts against the scene's budget, not only the
+/// level it decodes to. A 4×4 RGBA8 KTX2 with its 2×2 and 1×1 levels holds 84 bytes of levels
+/// and decodes to 64: 148 an image, 444 for three, where the decoded images alone are 192.
+#[test]
+fn a_gltf_whose_ktx2_mips_pass_its_budget_is_refused() {
+    use euc_asset_pipeline::{CookedTexture, TextureFormat, TextureUsage};
+    let mut read = |p: &str| -> Result<Vec<u8>, euc_asset_pipeline::AssetError> {
+        panic!("nothing external: {p}")
+    };
+    let mut import = |json: &str, budget: u64| {
+        euc_asset_pipeline::import_gltf_scene_within("p.gltf", json.as_bytes(), &mut read, budget)
+    };
+    let ktx2 = euc_asset_pipeline::encode_ktx2(&CookedTexture {
+        name: String::new(),
+        format: TextureFormat::Rgba8Srgb,
+        usage: TextureUsage::Color,
+        width: 4,
+        height: 4,
+        mips: vec![vec![200u8; 64], vec![200u8; 16], vec![200u8; 4]],
+    })
+    .unwrap();
+    let scene = three_image_gltf(&format!(
+        "data:image/ktx2;base64,{}",
+        euc_asset_pipeline::encode_base64(&ktx2)
+    ));
+    // The decoded images alone fit 192 bytes; with their levels they do not.
+    let err = import(&scene, 192).unwrap_err();
+    assert!(err.to_string().contains("more than 192 bytes"), "{err}");
+    let err = import(&scene, 443).unwrap_err();
+    assert!(err.to_string().contains("more than 443 bytes"), "{err}");
+    let scene = import(&scene, 444).unwrap();
+    assert_eq!(scene.textures.len(), 3);
+}
+
 /// APIPE-24 (S1 of the PR 710 review): the scene limits are constants, not settings, and these
 /// are their values: 2 GiB of decoded images a scene, room for one largest 8-bit image, and a
 /// worker read of the images plus one largest FBX again.
 #[test]
 fn the_scene_limits_are_pinned() {
     use euc_asset_pipeline::{
-        MAX_FBX_BYTES, MAX_FBX_WORKER_OUTPUT, MAX_IMAGE_PIXELS, MAX_SCENE_IMAGE_BYTES,
+        MAX_FBX_BYTES, MAX_FBX_WORKER_OUTPUT, MAX_FBX_WORKER_SECS, MAX_IMAGE_PIXELS,
+        MAX_SCENE_IMAGE_BYTES,
     };
     const {
         assert!(MAX_SCENE_IMAGE_BYTES == 2 << 30);
         assert!(MAX_SCENE_IMAGE_BYTES >= MAX_IMAGE_PIXELS * 4);
         assert!(MAX_FBX_WORKER_OUTPUT == MAX_SCENE_IMAGE_BYTES + MAX_FBX_BYTES);
         assert!(MAX_FBX_WORKER_OUTPUT == 4 << 30);
+        // APIPE-45: ten minutes for one worker, start to exit.
+        assert!(MAX_FBX_WORKER_SECS == 600);
     }
 }

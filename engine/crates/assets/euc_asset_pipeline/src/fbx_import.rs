@@ -34,6 +34,21 @@ pub const MAX_FBX_BYTES: u64 = 2 << 30;
 /// untrusted file can make the cook allocate. Pinned by `importers::the_scene_limits_are_pinned`.
 pub const MAX_FBX_WORKER_OUTPUT: u64 = MAX_SCENE_IMAGE_BYTES + MAX_FBX_BYTES;
 
+/// The longest the parent waits for one FBX worker, from its start to its exit (APIPE-45): 600
+/// s. Past it the worker is killed and the import fails, so a worker that hangs or loops on a
+/// hostile file (or keeps its output open without writing) cannot stall a cook or the editor
+/// for ever. ufbx reads a [`MAX_FBX_BYTES`] file and its images in well under a minute on a
+/// development machine; ten minutes leaves a slow or loaded machine ten times that.
+///
+/// The deadline kills the worker itself. It does not cover a process the worker started that
+/// inherits its pipes: the parent's threads would wait on such a process until it exits. The
+/// worker starts none; a process-group kill or a detached reader is the fix if it ever runs
+/// sandboxed code that could (APIPE-45, "Still open").
+///
+/// A constant, not a setting, beside [`MAX_FBX_WORKER_OUTPUT`]: it bounds what an untrusted
+/// file can make the cook wait for. Pinned by `importers::the_scene_limits_are_pinned`.
+pub const MAX_FBX_WORKER_SECS: u64 = 600;
+
 /// The most of the worker's error text the parent keeps.
 const MAX_WORKER_STDERR: u64 = 64 << 10;
 
@@ -87,6 +102,22 @@ impl FbxWorker {
 
     /// [`FbxWorker::import`], reading at most `cap` bytes of the worker's output (APIPE-24).
     pub fn import_capped(&self, bytes: &[u8], cap: u64) -> Result<SceneIr, AssetError> {
+        self.import_within(
+            bytes,
+            cap,
+            std::time::Duration::from_secs(MAX_FBX_WORKER_SECS),
+        )
+    }
+
+    /// [`FbxWorker::import_capped`] that kills the worker and fails once it has run for
+    /// `limit` without exiting (APIPE-45).
+    pub fn import_within(
+        &self,
+        bytes: &[u8],
+        cap: u64,
+        limit: std::time::Duration,
+    ) -> Result<SceneIr, AssetError> {
+        let deadline = wall_now() + limit;
         let mut child = Command::new(&self.program)
             .arg("fbx-worker")
             .stdin(Stdio::piped())
@@ -106,24 +137,57 @@ impl FbxWorker {
             let _ = std::io::copy(&mut stderr, &mut std::io::sink());
             kept
         });
-        // Never more than `cap` bytes of the scene, however much the worker writes.
+        // Never more than `cap` bytes of the scene, however much the worker writes. The read
+        // runs on its own thread, so this one can stop waiting at the deadline (APIPE-45).
         let mut stdout = child.stdout.take().expect("piped");
-        let mut scene = Vec::new();
-        let read = read_capped(&mut stdout, cap + 1, &mut scene);
-        if scene.len() as u64 > cap || read.is_err() {
-            // Over the cap, or a failed read: the worker may be blocked writing, so it is
-            // killed before it is waited on.
-            let _ = child.kill();
-            drop(stdout);
-            let _ = child.wait();
-            let _ = writer.join();
-            let _ = errors.join();
-            return Err(AssetError::Fbx(match read {
-                Err(e) => e.to_string(),
-                Ok(_) => format!("the worker's scene is larger than {cap} bytes (APIPE-24)"),
-            }));
-        }
-        let status = child.wait().map_err(|e| AssetError::Fbx(e.to_string()));
+        let (sent, scene_read) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut scene = Vec::new();
+            let read = read_capped(&mut stdout, cap + 1, &mut scene);
+            let _ = sent.send((scene, read));
+        });
+        let timeout = || {
+            AssetError::Fbx(format!(
+                "the worker did not finish within {} s (APIPE-45)",
+                limit.as_secs_f64()
+            ))
+        };
+        // The scene, or why the worker is killed: over the cap, a failed read, or the deadline.
+        let outcome = match scene_read.recv_timeout(deadline.saturating_duration_since(wall_now()))
+        {
+            Ok((scene, Ok(()))) if scene.len() as u64 <= cap => Ok(scene),
+            Ok((_, Ok(()))) => Err(AssetError::Fbx(format!(
+                "the worker's scene is larger than {cap} bytes (APIPE-24)"
+            ))),
+            Ok((_, Err(e))) => Err(AssetError::Fbx(e.to_string())),
+            Err(_) => Err(timeout()),
+        };
+        // A worker that closed its output may still not exit: it gets until the deadline.
+        let status = match outcome {
+            Ok(_) => wait_until(&mut child, deadline),
+            Err(_) => Ok(None),
+        };
+        let scene = match (outcome, status) {
+            (Ok(scene), Ok(Some(status))) => Ok((scene, status)),
+            (Ok(_), Ok(None)) => Err(timeout()),
+            (Ok(_), Err(e)) => Err(AssetError::Fbx(e.to_string())),
+            (Err(e), _) => Err(e),
+        };
+        let (scene, status) = match scene {
+            Ok(done) => done,
+            Err(e) => {
+                // The worker may be blocked writing, or hung: it is killed before it is
+                // waited on, which ends every pipe the threads read or write.
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                let _ = writer.join();
+                let _ = errors.join();
+                return Err(e);
+            }
+        };
+        let _ = reader.join();
+        let status: Result<_, AssetError> = Ok(status);
         let _ = writer.join();
         let stderr = errors.join().unwrap_or_default();
         let status = status?;
@@ -137,6 +201,30 @@ impl FbxWorker {
             }));
         }
         SceneIr::decode(&scene)
+    }
+}
+
+/// The wall clock, for the worker's deadline: process control waits on wall time, never
+/// simulation time.
+#[allow(clippy::disallowed_methods)]
+fn wall_now() -> std::time::Instant {
+    std::time::Instant::now()
+}
+
+/// Waits for `child` to exit until `deadline`: its status, or `None` once the deadline passes
+/// with it still running.
+fn wait_until(
+    child: &mut std::process::Child,
+    deadline: std::time::Instant,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if wall_now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
@@ -678,8 +766,9 @@ fn texture_source(
                 "the embedded image is not PNG, JPEG, KTX2 or EXR".into(),
             ));
         };
-        let mut decoded =
-            images.decode(|| crate::gltf_import::decode_embedded_image(mime, content))?;
+        let mut decoded = images.decode(crate::image_import::ktx2_level_bytes(content), || {
+            crate::gltf_import::decode_embedded_image(mime, content)
+        })?;
         decoded.name = name.to_string();
         return Ok(TextureSource::Embedded(decoded));
     }
