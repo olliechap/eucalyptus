@@ -1111,7 +1111,7 @@ The manifest lists the Ubuntu font and its licence, the sample box, the locomoti
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | BUILD-26 | todo |
+| P4m | XS | BUILD-26 | review |
 
 **Goal.** Filed by BUILD-26's done ruling (`reviews/done-sweep/batch-m6-ruling.md`, F1; the #679 review's BUILD-26 nit).
 `xtask check-deps`'s content check reads only `Cargo.toml` files under `engine/crates/`. A
@@ -1125,6 +1125,44 @@ outside a `fixtures` folder. When a tracked manifest has been deleted from the w
 the repository itself passes.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the content check).
+
+**Built (review).** After the review's conditions (`reviews/p4m-pr975-review.md`, C1 to C6):
+- `xtask/src/content.rs` `check_crates` checks every package manifest in the repository: every
+  `Cargo.toml` in the tracked and untracked files, not only `engine/crates` or the workspace's
+  members. A non-`euc_` package fails. This covers a member anywhere, a path dependency under
+  the root, a vendored crate and a manifest at the repository root.
+- Exemptions:
+  - `fixtures/` folders;
+  - the manifest paths in `NOT_ENGINE_CRATES`, each with a reason. Its one entry is
+    `engine/xtask/Cargo.toml`, the workspace's task runner. It is matched by path, never by
+    name. An entry whose manifest is gone, or whose package is named `euc_*`, fails as stale.
+- Manifests are read with `toml_edit` (parse only), which was already in the lock through
+  `proc-macro-crate` (MIT OR Apache-2.0). That makes literal, quoted, dotted and spaced keys
+  and strings, `#` inside strings, and CRLF read as cargo reads them.
+- The reader fails closed on everything else: a manifest that does not parse, a package table
+  with no string `name`, or an `engine/Cargo.toml` with no `[workspace]`, no `members`, or a
+  non-string entry.
+- The workspace's `members` are read for one job: an explicit member whose manifest is not in
+  the worktree is reported as "deleted" rather than "cannot read". A member listed in both
+  `members` and `exclude` is refused, since an explicit member is built whatever `exclude`
+  says.
+
+**Tests.** `xtask` `content`, 18 tests. The new ones:
+- `a_package_anywhere_in_the_repository_is_checked`: `engine/my_game`, a path-dependency
+  shape, `engine/vendor/foo` and a root `Cargo.toml` are refused, and the refusal set is
+  pinned.
+- `xtask_passes_by_its_path_never_by_its_name` and `a_stale_not_engine_crates_entry_fails`
+  (missing, and renamed `euc_`).
+- `an_explicit_member_whose_manifest_was_deleted_is_reported_as_deleted` and
+  `a_member_in_both_members_and_exclude_is_refused`.
+- `the_workspace_reader_fails_closed`: an unclosed array, an unterminated string, a non-string
+  entry, a non-array, no `members`, no `[workspace]`.
+- `the_workspace_reader_reads_what_cargo_reads`: `"g#1"`, `[ workspace ]` with CRLF, a quoted
+  key with a literal string, dotted `workspace.members`.
+- `a_package_table_in_any_spelling_is_read_or_fails`: `[ package ]` with a trailing comment,
+  dotted `package.name`, and a package table with no name.
+
+`the_repository_passes` and `cargo run -p xtask -- check-deps` pass.
 
 ### BUILD-27 `ci ok` names a non-default pipeline
 
