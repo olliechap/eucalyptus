@@ -7,8 +7,9 @@
 //!   worker count, which each host builds from its own configuration, never from tool input),
 //!   the game plugin library a process session loads, and the memory limit. A caller cannot add
 //!   arguments or environment, and a [`Child`] is only ever the process it started.
-//! - **The protocol.** One JSON line in for each call, one answer line out: `{"ok": ...}` or
-//!   `{"error": ...}`. Any other line a child prints, such as a game's `println!`, goes to the
+//! - **The protocol.** One JSON line in for each call (`{"tool": ..., "args": {...}}`, with
+//!   `"replay": true` on a call the host replays from a call log, MCP-40), one answer line
+//!   out: `{"ok": ...}` or `{"error": ...}`. Any other line a child prints, such as a game's `println!`, goes to the
 //!   host's stderr.
 //! - **Limits and cleanup.** `Child::receive` stops a child past its deadline or its memory
 //!   limit. The thread reading a child's stdout bounds what it holds unread itself (a line at
@@ -33,6 +34,9 @@ use serde_json::{json, Value};
 pub const EXIT_MEMORY: i32 = 3;
 /// The exit code of a UDP session child whose session's wall time ran out.
 pub const EXIT_WALL: i32 = 4;
+/// The field of a call line that says the host replays the call from a call log (MCP-40):
+/// `true` on a line [`Child::call_replayed`] writes, absent on every other.
+pub const REPLAY_FIELD: &str = "replay";
 
 /// Which binary children run and what every child is told: built by each host from its own
 /// configuration.
@@ -173,6 +177,21 @@ impl Child {
         memory_mb: u64,
     ) -> Result<Value, String> {
         self.send(&json!({ "tool": tool, "args": args }))?;
+        self.receive(deadline, memory_mb)
+    }
+
+    /// [`Child::call`] for a call the host replays from a call log (MCP-40): its line carries
+    /// [`REPLAY_FIELD`], so the child runs it in a replay context, without the wall budget of a
+    /// live networked stepping call. Only a host replaying a log calls this; a tool's arguments
+    /// go under `args` and cannot set the field.
+    pub fn call_replayed(
+        &mut self,
+        tool: &str,
+        args: &Value,
+        deadline: Instant,
+        memory_mb: u64,
+    ) -> Result<Value, String> {
+        self.send(&json!({ "tool": tool, "args": args, REPLAY_FIELD: true }))?;
         self.receive(deadline, memory_mb)
     }
 

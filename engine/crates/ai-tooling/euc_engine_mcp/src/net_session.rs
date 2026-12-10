@@ -37,9 +37,13 @@ pub const MAX_NET_SESSIONS: usize = 2;
 pub const MAX_NET_CLIENTS: u64 = 32;
 /// The most ticks one call steps a networked session.
 pub const MAX_NET_STEP: u64 = 36_000;
-/// Wall time one stepping call may take in this process before it stops and says `truncated`.
+/// Wall time one live stepping call may take before it stops and says `truncated`, where the
+/// project does not set `mcp.netsim_call_budget_s` (MCP-40), whose default it is.
 /// It bounds how long a call holds the server's thread; it never changes what a tick computes.
 pub const NET_CALL_BUDGET_S: f64 = 30.0;
+/// The `netsim_open` arguments that say where and under which limits a session runs, not what
+/// it runs: a call log's `open` leaves them out, and a replay opens without them (MCP-40).
+pub(crate) const HOST_OPEN_ARGS: [&str; 4] = ["mode", "id", "memory_mb", "wall_s"];
 /// The [`CallContext`] client `replay_calls` runs every logged call as: a label for logs alone.
 /// What a replay may do follows [`CallContext::is_replay`], which no client can set, and an MCP
 /// client may not take this name.
@@ -765,7 +769,7 @@ pub(crate) fn open(sessions: &mut Sessions, args: &Args<'_>) -> Result<Value, To
         .map_err(|why| ToolError::failed(format!("the networked session did not start: {why}")))?;
     // What a replay opens with: the same scene, in whichever process replays it.
     let mut open = net.clone();
-    for key in ["mode", "id", "memory_mb", "wall_s"] {
+    for key in HOST_OPEN_ARGS {
         open.as_object_mut().map(|o| o.remove(key));
     }
     let session = NetSession {

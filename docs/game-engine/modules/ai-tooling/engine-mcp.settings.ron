@@ -179,6 +179,20 @@
             spec: "Headless sessions",
         ),
         (
+            // MCP-40: a host sets 0 to check that a replay does not depend on it.
+            key: "mcp.netsim_call_budget_s",
+            name: "Networked step budget",
+            help: "Wall time one live stepping call on a loopback networked session (session_step, netsim_run_until, netsim_reconnect) may take. Past it the call stops at its next check, every 16 ticks, and says it was cut short. A replayed call has none, so a replay reaches the logged tick on any host. 0 stops every live call at its first check. A longer budget holds the server's thread that long, and for an in-process session every other session call waits.",
+            section: "Sessions",
+            kind: Int(min: 0, max: 600),
+            default: 30,
+            unit: "s",
+            scope: Project,
+            live: true,
+            phase: 4,
+            spec: "Headless sessions",
+        ),
+        (
             // MCP-23, C7 (reviews/mcp23-plan-review.md).
             key: "mcp.netsim_udp_open_budget_s",
             name: "UDP session start limit",
