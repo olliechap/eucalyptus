@@ -5462,6 +5462,133 @@
         {
           "examples": [
             {
+              "args": {
+                "bake": "config/bake.ron",
+                "cells": [
+                  "0/1/8/0"
+                ],
+                "quality": "preview",
+                "world": "cooked/world"
+              },
+              "title": "Bake one cell for a quick look"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "bake": {
+                "description": "The bake file (RON) relative to the project root: the time-of-day keys and each material's bake values, as eucalyptus-cook light bake reads it.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "cells": {
+                "description": "Leaf cells as L/X/Y/S (level, x, y, slab); every leaf cell when left out.",
+                "items": {
+                  "pattern": "^[0-9]+/[0-9]+/[0-9]+/[0-9]+$",
+                  "type": "string"
+                },
+                "maxItems": 4096,
+                "type": "array"
+              },
+              "out": {
+                "description": "A folder relative to the project root to write each result to, named as eucalyptus-cook light bake --out names them.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "payloads": {
+                "description": "A folder relative to the project root to write each cell's streamed baked lighting payloads to (the bake file's `world` names the world's asset id).",
+                "minLength": 1,
+                "type": "string"
+              },
+              "quality": {
+                "default": "project",
+                "description": "Rays a probe, samples a lightmap texel and samples a capture texel: `project` keeps the project's values and the bake file's, as eucalyptus-cook light bake bakes.",
+                "enum": [
+                  "project",
+                  "preview",
+                  "standard",
+                  "high"
+                ]
+              },
+              "world": {
+                "description": "A cooked world folder relative to the project root: manifest.mwm and each payload and cooked mesh it names, as a cook writes them.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "world",
+              "bake"
+            ],
+            "type": "object"
+          },
+          "name": "light_bake",
+          "output": {
+            "properties": {
+              "cache_hits": {
+                "type": "integer"
+              },
+              "cells": {
+                "items": {
+                  "properties": {
+                    "cache_hits": {
+                      "type": "integer"
+                    },
+                    "captures": {
+                      "type": "integer"
+                    },
+                    "cell": {
+                      "type": "string"
+                    },
+                    "lightmaps": {
+                      "type": "integer"
+                    },
+                    "mismatches": {
+                      "type": "integer"
+                    },
+                    "probe_volumes": {
+                      "type": "integer"
+                    },
+                    "steps": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "cell",
+                    "probe_volumes",
+                    "lightmaps",
+                    "captures",
+                    "steps",
+                    "cache_hits",
+                    "mismatches"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "quality": {
+                "type": "string"
+              },
+              "steps": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "quality",
+              "cells",
+              "steps",
+              "cache_hits"
+            ],
+            "type": "object"
+          },
+          "permission": "asset.write",
+          "summary": "Bakes leaf cells of a cooked world in the project through its cook cache, as eucalyptus-cook light bake does: per time-of-day key a probe volume and a lightmap, and the cell's reflection captures, the same bytes on any machine and worker count. A quality preset sets the rays a probe and the samples a lightmap texel and a capture texel. Returns, per cell, what it baked and how many of its steps came from the cache. Runs to the end before it returns.",
+          "title": "Bake a cooked world's lighting",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
               "args": {},
               "title": "No arguments"
             }
@@ -11130,6 +11257,87 @@
       "name": "script",
       "summary": "Compile the project's visual-script graphs (.mgraph), list their errors by node and pin, and hot-reload a graph into the server's script host.",
       "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "args": {
+                  "altitude_m": 10.0,
+                  "position": {
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  }
+                },
+                "function": "euc_weather::wind::speed",
+                "session": "s1"
+              },
+              "title": "Read the wind at a point"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "args": {
+                "description": "The arguments: an object keyed by parameter name, or an array in parameter order.",
+                "type": [
+                  "object",
+                  "array"
+                ]
+              },
+              "function": {
+                "description": "The function's path, or the last segment of exactly one path.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "id": {
+                "description": "The function's id, 16 hex digits, as schema_read lists it.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "session": {
+                "description": "A session id from session_open, such as `s1`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "script_call",
+          "output": {
+            "properties": {
+              "error": {
+                "type": "object"
+              },
+              "function": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              },
+              "result": {},
+              "signature": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "function",
+              "id",
+              "signature",
+              "ok"
+            ],
+            "type": "object"
+          },
+          "permission": "world.write",
+          "summary": "Calls a function of the script API marked `call` in a headless session, with the session's world lent as its host context. Name it by path (or a unique last segment) or by id, as schema_read lists them; pass its arguments as an object keyed by parameter name or an array in order, each built by the parameter's type (a struct from an object, an enum from its variant name or {variant, payload}). Returns the result as JSON, or ok false with the call error. Internal functions are refused unless the session's `script.call.allow_internal` setting is on.",
+          "title": "Call a script API function",
+          "version": 1
+        },
         {
           "examples": [
             {

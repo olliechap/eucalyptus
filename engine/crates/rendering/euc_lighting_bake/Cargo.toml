@@ -11,7 +11,14 @@ publish.workspace = true
 side = "tool"
 ships = false
 
+[features]
+# `light_bake` (LGT-35): a `LightBaker` for `euc_lighting`'s `light_*` surface. Tools builds
+# only; `euc_engine_mcp` turns it on.
+tools = ["dep:euc_agent_surface", "dep:serde_json", "euc_lighting/tools"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 # The importer settings a scene's meshes read (`gi_mesh`, LGT-30).
 euc_asset_db = { workspace = true }
 # Lightmap atlases are cooked textures (`MTEX`), BC6H and BC7, encoded by the texture cook's
@@ -34,6 +41,9 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# LGT-35's tests call `light_bake` through a registry, as the engine server does.
+euc_agent_surface = { workspace = true, features = ["host"] }
+serde_json = { workspace = true }
 # LGT-22's tests write the cooked worlds they bake with the world cook's manifest writer.
 euc_world_cook = { workspace = true }
 # LGT-31's golden compares rendered images by FLIP.

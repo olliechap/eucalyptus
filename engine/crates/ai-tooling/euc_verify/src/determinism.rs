@@ -225,9 +225,11 @@ impl SimRun for EcsRun {
     }
 
     fn state(&self) -> Result<SimState, VerifyError> {
+        // The world's state view: its snapshot without cosmetic components (ECS-24), the one
+        // view every state hash reads.
         let text = self
             .world
-            .snapshot_ron()
+            .state_view_ron()
             .map_err(|err| VerifyError::Session(err.to_string()))?;
         SimState::from_snapshot_ron(&text)
     }
@@ -533,6 +535,28 @@ pub fn check_determinism(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ECS-24: the checker reads a world's state view, so a cosmetic component is not a
+    /// component the run compares, and a sim component still is.
+    #[test]
+    fn an_ecs_run_leaves_cosmetic_components_out() {
+        #[derive(Clone, Serialize, Deserialize)]
+        struct Lag(f32);
+        impl euc_ecs::Component for Lag {}
+        #[derive(Clone, Serialize, Deserialize)]
+        struct Heat(i32);
+        impl euc_ecs::Component for Heat {}
+        let mut world = euc_ecs::World::new(euc_ecs::WorldDesc::default());
+        world.register_reflected::<Heat>("Heat");
+        world.register_reflected_cosmetic::<Lag>("Lag");
+        let e = world.spawn();
+        world.insert(e, Heat(3)).unwrap();
+        world.insert(e, Lag(0.5)).unwrap();
+        let run = EcsRun { world, jobs: None };
+        let state = run.state().unwrap();
+        assert!(state.components.contains_key("Heat"));
+        assert!(!state.components.contains_key("Lag"));
+    }
 
     #[test]
     fn snapshots_read_and_hash_per_component() {
