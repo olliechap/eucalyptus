@@ -211,8 +211,8 @@ of walls with the hearing floor off. Per tick (a quarter of the hidden targets r
 stagger spreads them) the median is 0.011 to 0.014 ms and the p99 0.026 to 0.037 ms over three
 runs, against the spec's 0.02 ms target and 0.05 ms hard limit per client per tick; a whole
 cadence (every target judged once) is 0.043 to 0.059 ms. `tests/alloc.rs` holds a steady pass
-for 16 clients to no allocation; the gather's `read_events` copies are a known per-tick
-allocation outside the policy. The person check of the row (per client, per tick) was signed on 2026-11-09 (delegated, Decision Maker). The row names `bench_visibility_16`, whose baseline entry in `verify/baselines/reference/euc_anticheat.json` (written by `budgets-sync --write`) the budgets check enforces; qa-lead's sign-off on it is delegated to the Decision Maker. The default
+for 16 clients to no allocation; since ECS-34 it counts the gather too, which reads the tick's
+noises in place and allocates nothing. The person check of the row (per client, per tick) was signed on 2026-11-09 (delegated, Decision Maker). The row names `bench_visibility_16`, whose baseline entry in `verify/baselines/reference/euc_anticheat.json` (written by `budgets-sync --write`) the budgets check enforces; qa-lead's sign-off on it is delegated to the Decision Maker. The default
 `anticheat.visibility_max_rays` of 64 covers a 16-player match with room; at 150 players the cap
 and the P6 potentially visible set carry the cost.
 

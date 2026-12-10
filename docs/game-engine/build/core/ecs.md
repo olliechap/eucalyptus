@@ -1990,6 +1990,9 @@ because they outlive the world lock it reads them under; tests and tools callers
   counts each target once.
 - `euc_anticheat` `tests/alloc.rs`: the visibility pass now counts the gather too, with four
   shots' noises every tick, and allocates nothing.
+- `euc_gameplay_net` `outcome::tests::a_swing_counts_only_its_own_impacts` (review C1): two
+  swings hit disjoint targets, then one hits nothing new; each counts exactly its own, which
+  fails with the buffer's `clear` removed.
 
 ### ECS-35 A warm schedule run allocates nothing
 

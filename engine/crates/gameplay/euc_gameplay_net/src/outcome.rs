@@ -409,6 +409,59 @@ mod tests {
             .collect()
     }
 
+    /// ECS-34 review C1: a swing counts only its own impacts' targets. The buffer the book keeps
+    /// between swings and ticks never carries one swing's targets into another's: two swings
+    /// with disjoint targets, then a tick where one hits nothing.
+    #[test]
+    fn a_swing_counts_only_its_own_impacts() {
+        use euc_gameplay_weapons::ShotHit;
+        let mut world = World::new(euc_ecs::WorldDesc::default());
+        let targets: Vec<Entity> = (1..=4)
+            .map(|i| {
+                let e = world.spawn();
+                world.insert(e, euc_replication::NetId(target(i))).unwrap();
+                e
+            })
+            .collect();
+        let (a, b) = (world.spawn(), world.spawn());
+        open_swing(&mut world, (a, ConnectionId(1), 0), (1, 600), 0);
+        open_swing(&mut world, (b, ConnectionId(2), 0), (1, 600), 0);
+        let impact = |weapon: Entity, hit: Entity| ShotImpact {
+            weapon,
+            owner: weapon,
+            shot_seq: 1,
+            hit: ShotHit {
+                position: euc_math::WorldPos::default(),
+                normal: euc_math::Vec3::ZERO,
+                distance: 1.0,
+                entity: Some(hit),
+                material: euc_physics::PhysicsMaterialId::default(),
+            },
+            target: Some(hit),
+        };
+        let hits = |world: &World, weapon: Entity| -> Vec<NetEntity> {
+            let book = world.resource::<PendingOutcomes>().unwrap();
+            let p = book.open.iter().find(|p| p.weapon == weapon).unwrap();
+            p.hits.iter().map(|h| h.target).collect()
+        };
+        // Tick 1: `a` hits targets 1 and 2, `b` targets 3 and 4.
+        for (weapon, hit) in [(a, 0), (a, 1), (b, 2), (b, 3)] {
+            world.send_event(impact(weapon, targets[hit]));
+        }
+        world.run_schedule();
+        swing_hits_from_impacts(&mut world, (a, 1));
+        swing_hits_from_impacts(&mut world, (b, 1));
+        assert_eq!(hits(&world, a), [target(1), target(2)]);
+        assert_eq!(hits(&world, b), [target(3), target(4)]);
+        // Tick 2: `b` hits target 4 again and `a` nothing: neither gains the other's.
+        world.send_event(impact(b, targets[3]));
+        world.run_schedule();
+        swing_hits_from_impacts(&mut world, (b, 1));
+        swing_hits_from_impacts(&mut world, (a, 1));
+        assert_eq!(hits(&world, a), [target(1), target(2)]);
+        assert_eq!(hits(&world, b), [target(3), target(4)]);
+    }
+
     #[test]
     fn a_projectile_event_is_confirmed_at_the_tick_it_is_judged() {
         let mut world = World::new(euc_ecs::WorldDesc::default());
