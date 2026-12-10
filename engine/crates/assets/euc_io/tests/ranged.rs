@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use ed25519_dalek::Signer;
 use euc_asset_db::AssetId;
 use euc_io::package::{HEADER_SIZE, MIN_RANGE_CHUNK};
-use euc_io::ranged::{RangeFetcher, RangedBytes};
+use euc_io::ranged::{RangeFetcher, RangedBytes, RangedLimits};
 use euc_io::{
     sign_package, Io, IoConfig, IoError, IoPriority, IoRequest, LoadingScope, PackageAsset,
     PackageSigner, PackageWriter, RequestStatus, ResidencyManager, VerifyingKey, Vfs,
@@ -334,4 +334,224 @@ fn a_length_the_tables_do_not_bear_out_is_refused() {
         let error = open(len).unwrap_err().to_string();
         assert!(error.contains("its blocks end at"), "{len}: {error}");
     }
+}
+
+fn limited(file: &[u8], limits: RangedLimits) -> (Arc<RangedBytes>, Arc<Later>) {
+    let later = Arc::new(Later::default());
+    let header = euc_io::package::PackageHeader::read(&file[..HEADER_SIZE as usize]).unwrap();
+    let tables: Arc<[u8]> = file[..header.table_len() as usize].into();
+    let bytes = RangedBytes::new(
+        "content.mpak",
+        file.len() as u64,
+        tables,
+        Box::new(Arc::clone(&later)),
+    )
+    .unwrap()
+    .with_limits(limits);
+    (Arc::new(bytes), later)
+}
+
+/// Reads `id` to the end, answering each frame's fetches, and ends the frame; returns the
+/// frames it waited.
+fn read_through(io: &Io, bytes: &RangedBytes, later: &Later, file: &[u8], id: AssetId) -> usize {
+    request_through(
+        io,
+        bytes,
+        later,
+        file,
+        IoRequest::asset(id, 0, IoPriority::Visible),
+    )
+}
+
+fn request_through(
+    io: &Io,
+    bytes: &RangedBytes,
+    later: &Later,
+    file: &[u8],
+    request: IoRequest,
+) -> usize {
+    let scope = LoadingScope::begin("test");
+    let read = io.request(request.clone());
+    for frame in 0..64 {
+        match read.status() {
+            RequestStatus::Done => {
+                // The frame ends.
+                io.pump();
+                return frame;
+            }
+            RequestStatus::InFlight | RequestStatus::Queued => {}
+            other => panic!("{other:?}: {:?}", read.wait(&scope)),
+        }
+        deliver(bytes, later, file);
+        io.pump();
+    }
+    panic!("{request:?} never came in");
+}
+
+/// IO-21: past the budget, the chunks no waiting read needs are dropped, least recently used
+/// first (not first fetched), and a read of a dropped chunk fetches it again. The overlay shows
+/// what is held against the budget.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn chunks_past_the_budget_are_dropped_least_recently_used_first() {
+    let file = package();
+    let whole =
+        euc_io::PackageReader::from_bytes("all", file.clone(), euc_io::VerifyMode::Never).unwrap();
+    let small_chunks = whole.level_chunks(SMALL, 0).unwrap().unwrap();
+    let far_chunks = whole.level_chunks(FAR, 0).unwrap().unwrap();
+    let multi_chunks = whole.level_chunks(MULTI, 0).unwrap().unwrap();
+    // The layout this test needs: SMALL in one chunk, FAR in the chunks after it, MULTI's
+    // first chunk shared with neither.
+    assert_eq!(small_chunks.end - small_chunks.start, 1);
+    assert_eq!(far_chunks.start, small_chunks.end);
+    assert!(multi_chunks.start < small_chunks.start);
+    let held_bytes = |chunks: &[u64]| -> u64 {
+        chunks
+            .iter()
+            .map(|c| {
+                let r = whole.header().chunk_range(*c, file.len() as u64).unwrap();
+                r.end - r.start
+            })
+            .sum()
+    };
+    // SMALL's and FAR's chunks, and not one more.
+    let first: Vec<u64> = small_chunks.clone().chain(far_chunks.clone()).collect();
+    let budget = held_bytes(&first);
+    let (bytes, later) = limited(
+        &file,
+        RangedLimits {
+            budget_bytes: budget,
+            max_fetches: 8,
+        },
+    );
+    let vfs = Arc::new(Vfs::new());
+    vfs.mount_package_ranged(Arc::clone(&bytes)).unwrap();
+    let io = inline_io(vfs);
+    let scope = LoadingScope::begin("test");
+    let is_in = |c: u64| {
+        let r = bytes.header().chunk_range(c, file.len() as u64).unwrap();
+        bytes.has(r.start, r.end - r.start)
+    };
+
+    // SMALL is fetched first, FAR after it; then SMALL is used again.
+    read_through(&io, &bytes, &later, &file, SMALL);
+    read_through(&io, &bytes, &later, &file, FAR);
+    assert_eq!(bytes.stats().evictions, 0, "within the budget");
+    let again = io.request(IoRequest::asset(SMALL, 0, IoPriority::Visible));
+    assert_eq!(again.wait(&scope).unwrap(), content(500, 2));
+    // MULTI's first chunk does not fit: the least recently used chunk, FAR's first, goes,
+    // not SMALL's, which was fetched first.
+    let head = IoRequest {
+        source: euc_io::IoSource::AssetRange {
+            id: MULTI,
+            offset: 0,
+            len: 1000,
+        },
+        ..IoRequest::asset(MULTI, 0, IoPriority::Visible)
+    };
+    request_through(&io, &bytes, &later, &file, head);
+    let stats = bytes.stats();
+    assert!(stats.bytes_fetched <= budget, "{stats:?}");
+    assert_eq!(stats.bytes_budget, budget);
+    assert!(stats.evictions >= 1, "{stats:?}");
+    assert!(is_in(multi_chunks.start));
+    assert!(is_in(small_chunks.start), "SMALL was used after FAR");
+    assert!(
+        !is_in(far_chunks.start),
+        "FAR's first chunk was the least recently used"
+    );
+
+    let page = euc_io::IoOverlay::from_io(&io);
+    let line = page
+        .lines()
+        .into_iter()
+        .find(|l| l.starts_with("fetching "))
+        .unwrap();
+    assert!(
+        line.contains("MB held") && line.contains("dropped"),
+        "{line}"
+    );
+    assert!(!line.contains("OVER"), "{line}");
+
+    // A dropped chunk is fetched again when read, and checked again.
+    let fetches = bytes.stats().fetches;
+    let frames = read_through(&io, &bytes, &later, &file, FAR);
+    assert!(
+        frames > 0 && bytes.stats().fetches > fetches,
+        "fetched again"
+    );
+    let read = io.request(IoRequest::asset(FAR, 0, IoPriority::Visible));
+    assert_eq!(read.wait(&scope).unwrap(), content(150_000, 3));
+    assert!(bytes.stats().bytes_fetched <= budget);
+}
+
+/// IO-21: a read's chunks are never dropped while it waits for the rest, even with a budget
+/// smaller than the read, so it completes; once it has, the held bytes come back under budget.
+/// Fetches in flight never pass the cap (review N2).
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_waiting_read_keeps_its_chunks_and_fetches_are_capped() {
+    let file = package();
+    let chunk = u64::from(MIN_RANGE_CHUNK);
+    let (bytes, later) = limited(
+        &file,
+        RangedLimits {
+            budget_bytes: chunk,
+            max_fetches: 2,
+        },
+    );
+    let vfs = Arc::new(Vfs::new());
+    vfs.mount_package_ranged(Arc::clone(&bytes)).unwrap();
+    let io = inline_io(vfs);
+    let scope = LoadingScope::begin("test");
+    let read = io.request(IoRequest::asset(MULTI, 0, IoPriority::Visible));
+    let mut frames = 0;
+    let mut over = false;
+    while read.status() != RequestStatus::Done {
+        assert!(later.asked.lock().unwrap().len() <= 2, "at most 2 fetches");
+        assert!(bytes.stats().bytes_in_flight <= 2 * chunk);
+        deliver(&bytes, &later, &file);
+        over |= bytes.stats().bytes_fetched > chunk;
+        io.pump();
+        frames += 1;
+        assert!(frames < 32, "the read never completed: {:?}", bytes.stats());
+    }
+    assert!(over, "held past the budget while the read waited");
+    assert!(frames >= 3, "5 chunks 2 at a time take 3 frames: {frames}");
+    assert_eq!(read.wait(&scope).unwrap(), content(300_000, 1));
+    // Done: the next chunk in brings the held bytes back under the budget.
+    read_through(&io, &bytes, &later, &file, SMALL);
+    assert!(bytes.stats().bytes_fetched <= chunk, "{:?}", bytes.stats());
+}
+
+/// IO-21: a cancelled read stops keeping its chunks once it has not asked for them for
+/// `WAIT_HOLD_FRAMES` frames.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_cancelled_reads_hold_runs_out() {
+    let file = package();
+    let chunk = u64::from(MIN_RANGE_CHUNK);
+    let (bytes, later) = limited(
+        &file,
+        RangedLimits {
+            budget_bytes: chunk,
+            max_fetches: 2,
+        },
+    );
+    let vfs = Arc::new(Vfs::new());
+    vfs.mount_package_ranged(Arc::clone(&bytes)).unwrap();
+    let io = inline_io(vfs);
+    let read = io.request(IoRequest::asset(MULTI, 0, IoPriority::Visible));
+    deliver(&bytes, &later, &file);
+    read.cancel();
+    assert!(
+        bytes.stats().bytes_fetched > chunk,
+        "held for the waiting read"
+    );
+    for _ in 0..=euc_io::ranged::WAIT_HOLD_FRAMES {
+        io.pump();
+    }
+    // The hold ran out: the next chunk in drops the old ones.
+    read_through(&io, &bytes, &later, &file, SMALL);
+    assert!(bytes.stats().bytes_fetched <= chunk, "{:?}", bytes.stats());
 }

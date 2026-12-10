@@ -1171,7 +1171,7 @@ into the dependency index. Keep the rule that a named asset comes with its closu
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | IO-17 | todo |
+| P5 | S | IO-17 | review |
 
 **Goal.** Filed by the IO-17 design ruling. `RangedBytes` keeps every chunk it fetched for the
 session, so a long browser session holds the whole package in the end. Evict chunks no parked or
@@ -1182,6 +1182,28 @@ overlay. Cap the range fetches in flight too (review N2).
 **Ship precondition** (`reviews/p4w-pr969-review.md` C2). This must land before a 3D web game
 ships whose package is over about 1 GiB, and before VER-33's slice if that slice's package is.
 wasm32 has at most 4 GiB of address space and Chrome caps a tab below that.
+
+**Built (review).**
+- `euc_io::ranged::RangedLimits { budget_bytes, max_fetches }` and `RangedBytes::with_limits`;
+  `IoSettings::ranged_limits` from `io.web_chunk_budget_mb` (default 768, 64 to 3072 MB) and
+  `io.web_fetches_in_flight` (default 8, 1 to 64), both live: the browser client reads them from
+  the game's saved values (`PlayerSettingsDesc::game_values`) when it opens a ranged package.
+- Chunks carry a last-use stamp; past the budget the least recently used chunks that no waiting
+  read needs are dropped, when a chunk arrives and at each frame's end (`RangedBytes::end_frame`,
+  from `Io::pump` through `Vfs::end_fetch_frame` and `MountSource::end_fetch_frame`). A read that
+  got `IoError::Pending` keeps its range's chunks, past the budget if it must, until it reads
+  them or for `WAIT_HOLD_FRAMES` (300) frames without asking again, so a cancelled read's hold
+  runs out. A read whose chunks are all in copies them under one lock.
+- At most `max_fetches` fetches are outstanding; `want` asks for the rest on a later call.
+- `RangedStats` gains `bytes_budget` and `evictions`, `IoStats` `fetch_budget` and
+  `fetch_evictions`, and the IO overlay's fetch line reads "x / y MB held, n dropped" with
+  "OVER" past the budget.
+- Tests (`euc_io` `tests/ranged.rs`): `chunks_past_the_budget_are_dropped_least_recently_used_first`
+  (LRU, not first fetched; a dropped chunk fetched again; the overlay line),
+  `a_waiting_read_keeps_its_chunks_and_fetches_are_capped` (a read of 5 chunks with a one-chunk
+  budget and 2 fetches at once completes, at most 2 in flight), `a_cancelled_reads_hold_runs_out`;
+  `saved_values_reach_the_scheduler_and_budgets` covers the settings.
+- Provisional on: IO-17, APIPE-38, AUD-20 (at `review`).
 
 ### IO-22 Signed per-block hashes for packages read over HTTP
 
