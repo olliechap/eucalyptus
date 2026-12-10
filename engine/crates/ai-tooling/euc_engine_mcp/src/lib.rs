@@ -198,14 +198,17 @@ pub fn process_registry_at(
     )
 }
 
-/// `mcp.netsim_call_budget_s` from `config/engine-mcp.ron` under `root`, clamped to its declared
-/// 0 to 600 s; `None` when the project does not set it, which leaves
+/// `mcp.netsim_call_budget_s` from `config/engine-mcp.ron` under `root`, in whole seconds clamped
+/// to its declared 0 to 600 s; `None` when the project does not set it, which leaves
 /// [`NET_CALL_BUDGET_S`] (MCP-40).
 fn net_call_budget_s(root: &Path) -> Option<f64> {
     let text = std::fs::read_to_string(root.join(studio::LinkSettings::CONFIG_PATH)).ok()?;
     let values = euc_reflect::settings::Values::from_ron(&text).ok()?;
+    // An `Int` setting: whole seconds, as `ProcessConfig::load` reads its own.
     let seconds = values.get("mcp.netsim_call_budget_s")?.as_f64()?;
-    seconds.is_finite().then(|| seconds.clamp(0.0, 600.0))
+    seconds
+        .is_finite()
+        .then(|| seconds.clamp(0.0, 600.0).trunc())
 }
 
 /// Gives `registry` a store of its own under `root` for results too large to return inline,

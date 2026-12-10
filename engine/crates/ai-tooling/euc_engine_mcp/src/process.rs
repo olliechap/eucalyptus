@@ -819,8 +819,16 @@ pub fn replay_grants(log: &Value) -> euc_agent_surface::Grants {
 /// the engine's network test scene, which loads no game plugin (`netsim_open` takes none).
 pub fn replay_open(log: &Value, plugin: Option<&Path>) -> Value {
     if log["open_tool"] == "netsim_open" {
+        // The scene's arguments alone: where and under which limits the original ran are
+        // this host's to choose, whatever a log from anywhere says (MCP-40 review, C1).
         let mut open = match &log["open"] {
-            Value::Object(logged) => Value::Object(logged.clone()),
+            Value::Object(logged) => {
+                let mut scene = logged.clone();
+                for key in crate::net_session::HOST_OPEN_ARGS {
+                    scene.remove(key);
+                }
+                Value::Object(scene)
+            }
             _ => json!({}),
         };
         if plugin.is_some() {
@@ -1061,6 +1069,20 @@ mod tests {
         let mut in_child = net["open"].clone();
         in_child["mode"] = json!("process");
         assert_eq!(replay_open(&net, Some(Path::new("game.so"))), in_child);
+        // Where and under which limits the original ran never reaches the replay (C1).
+        let hosted = json!({
+            "open_tool": "netsim_open",
+            "open": { "clients": 2, "seed": 3, "wall_s": 86400, "memory_mb": 131072,
+                "mode": "in_process", "id": "p9" },
+        });
+        let scene = json!({ "clients": 2, "seed": 3 });
+        assert_eq!(replay_open(&hosted, None), scene);
+        let mut scene_in_child = scene.clone();
+        scene_in_child["mode"] = json!("process");
+        assert_eq!(
+            replay_open(&hosted, Some(Path::new("game.so"))),
+            scene_in_child
+        );
         let plain = json!({ "calls": [] });
         assert_eq!(replay_open(&plain, None), json!({}));
         assert_eq!(
