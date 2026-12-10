@@ -2,8 +2,9 @@
 //! send honest frames and their counters stay still; once every connection's state exists, the
 //! scheduler, the input validator and the RPC counter allocate nothing. Nor does a flood tick
 //! whose events the rate limit holds back. ACHT-03: nor does a steady visibility pass for 16
-//! clients over a stable set of candidates (the gather, which reads events into a `Vec`, is not
-//! counted: a known allocation with an `euc_ecs` follow-up). Its own test binary
+//! clients over a stable set of candidates, and since ECS-34 nor its gather, which reads the
+//! tick's noises (four shots every tick) in place and keeps its frame where it is. Its own test
+//! binary
 //! without libtest's harness, so nothing else allocates on another thread while the counting
 //! allocator counts.
 
@@ -104,7 +105,7 @@ fn main() {
     let allocated = allocations() - before;
     assert_eq!(allocated, 0, "a flood tick allocated {allocated} times");
     visibility();
-    println!("anticheat alloc: a steady tick for 64 connections allocates nothing, nor a flood tick the rate limit holds, nor a steady visibility pass for 16 clients");
+    println!("anticheat alloc: a steady tick for 64 connections allocates nothing, nor a flood tick the rate limit holds, nor a steady visibility pass for 16 clients with its gather of four shots a tick");
 }
 
 /// 16 pawns, each a client's, scattered behind a field of walls; every client's pass over the
@@ -229,9 +230,19 @@ fn visibility() {
             )
         })
         .collect();
+    // Four pawns fire every tick: noises the gather reads each tick (sent the tick before).
+    let shooters: Vec<_> = pawns.iter().take(4).map(|&(_, e, at)| (e, at)).collect();
     let mut pass = |world: &mut World, count: bool| -> u64 {
+        for &(e, at) in &shooters {
+            world.send_event(euc_audio_types::GameplayLoudness {
+                pos: at,
+                radius_m: 0.5,
+                kind: euc_audio_types::LoudnessKind::Gunshot,
+                source: Some(e),
+                tick: 0,
+            });
+        }
         world.run_schedule();
-        visibility_gather(world);
         // Physics publishes its scene query once a step, for its first reader (gameplay's
         // movement, on a real server); that is physics' allocation, not the policy's.
         drop(
@@ -241,6 +252,7 @@ fn visibility() {
                 .query(),
         );
         let before = allocations();
+        visibility_gather(world);
         for (conn, eye, cands, out, state) in clients.iter_mut() {
             let view = ClientView::new(
                 *conn,

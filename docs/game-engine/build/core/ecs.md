@@ -1952,7 +1952,7 @@ Amended by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`): a trac
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-49 | todo |
+| P4m | S | NETC-49 | review |
 
 **Goal.** Filed by NETC-49's done ruling (`reviews/done-sweep/batch-m2-ruling.md`, the #709 review's N4).
 `World::read_events::<ShotImpact>()` copies the tick's events into a new `Vec` once a tick for
@@ -1965,6 +1965,31 @@ callers to it.
 in `euc_replication/tests/alloc.rs`); the gather's copy is gone too.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (events).
+
+**Built (review).** No new ECS API: the borrowing reader already exists, `World::events::<T>()`
+(BEH-20). Its callers on the server's steady tick move to it:
+- **Melee** (`euc_gameplay_net`). `outcome::swing_hits_from_impacts` reads the tick's
+  `ShotImpact`s in place and gathers the swing's targets into a buffer `PendingOutcomes` keeps
+  between ticks (`swing_targets`), then counts each as `swing_hit` did; the weapon step calls it
+  where it copied the events.
+- **The visibility gather** (`euc_anticheat`). `visibility_gather` reads `GameplayLoudness` in
+  place. It also took `VisibilityFrame` out of the world and put it back each tick, which boxed
+  a new resource every tick; it now takes the frame's contents in place (`mem::take` through
+  `resource_mut`) and writes them back, so its noise list keeps its capacity.
+- **Line of sight** (`euc_anticheat`). `LosSampler::inspect` counts and walks the
+  tick's `HitResolved` rows in place.
+
+Not moved: netcode's server send copies the tick's `FireOutcome`s (`euc_netcode/src/plugin.rs`),
+because they outlive the world lock it reads them under; tests and tools callers keep
+`read_events`.
+
+**Tests.**
+- `euc_gameplay_net` `tests/swing_alloc.rs` (its own binary, a counting allocator):
+  `SwingImpactProbe` (`tools`) keeps 32 swings open, each hitting the same 4 targets every
+  tick. After the first tick, 600 ticks of reading the impacts allocate nothing, and each swing
+  counts each target once.
+- `euc_anticheat` `tests/alloc.rs`: the visibility pass now counts the gather too, with four
+  shots' noises every tick, and allocates nothing.
 
 ### ECS-35 A warm schedule run allocates nothing
 
