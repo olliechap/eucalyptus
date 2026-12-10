@@ -4,6 +4,10 @@
 //! holds the tables and the chunks fetched so far; a read whose chunks are not in asks its
 //! [`RangeFetcher`] for them and fails with [`IoError::Pending`], which the IO service parks
 //! until [`crate::Io::pump`] finds the chunks in.
+//!
+//! The chunks held are bounded (IO-21): past [`RangedLimits::budget_bytes`] the chunks no
+//! waiting read needs are dropped, least recently used first, and fetched again when read; and
+//! at most [`RangedLimits::max_fetches`] fetches are outstanding at once.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -27,10 +31,43 @@ impl<T: RangeFetcher + ?Sized> RangeFetcher for Arc<T> {
     }
 }
 
+/// How much of a package read over HTTP is held and fetched at once (IO-21), from
+/// `io.web_chunk_budget_mb` and `io.web_fetches_in_flight`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RangedLimits {
+    /// Bytes of chunks held before the least recently used ones no waiting read needs are
+    /// dropped. Chunks a waiting read needs are kept even past it. 0 holds every chunk.
+    pub budget_bytes: u64,
+    /// Fetches outstanding at once, at least 1.
+    pub max_fetches: usize,
+}
+
+impl Default for RangedLimits {
+    /// The settings' defaults: 768 MiB held, 8 fetches at once.
+    fn default() -> Self {
+        Self {
+            budget_bytes: 768 * 1024 * 1024,
+            max_fetches: 8,
+        }
+    }
+}
+
+/// Frames a read that waited for chunks keeps them from being dropped without asking again: a
+/// parked read asks again each [`crate::Io::pump`], so only a cancelled read's hold runs out.
+pub const WAIT_HOLD_FRAMES: u64 = 300;
+
 #[derive(Default)]
 struct Chunks {
-    /// Chunks in, by index.
-    have: BTreeMap<u64, Arc<[u8]>>,
+    /// Chunks in, by index, with when each was last used.
+    have: BTreeMap<u64, (Arc<[u8]>, u64)>,
+    /// Chunks in by when they were last used, oldest first.
+    lru: BTreeMap<u64, u64>,
+    /// The use clock.
+    clock: u64,
+    /// Ranges reads are waiting for, with the frame each last asked: their chunks are kept.
+    waiting: BTreeMap<(u64, u64), u64>,
+    frame: u64,
+    evictions: u64,
     /// Chunks asked for and not in yet.
     asked: BTreeSet<u64>,
     /// Chunks whose fetch failed, with why. A later read asks again.
@@ -50,6 +87,7 @@ pub struct RangedBytes {
     chunk: u64,
     tables: Arc<[u8]>,
     fetcher: Box<dyn RangeFetcher>,
+    limits: RangedLimits,
     chunks: Mutex<Chunks>,
 }
 
@@ -74,6 +112,10 @@ pub struct RangedStats {
     pub chunks_in: u64,
     /// Fetches started.
     pub fetches: u64,
+    /// The budget for the chunks held (IO-21); 0 for none.
+    pub bytes_budget: u64,
+    /// Chunks dropped to stay within the budget.
+    pub evictions: u64,
 }
 
 impl RangedBytes {
@@ -129,8 +171,22 @@ impl RangedBytes {
             chunk,
             tables,
             fetcher,
+            limits: RangedLimits::default(),
             chunks: Mutex::new(Chunks::default()),
         })
+    }
+
+    /// The same package held and fetched within `limits` (IO-21).
+    pub fn with_limits(mut self, limits: RangedLimits) -> Self {
+        self.limits = RangedLimits {
+            max_fetches: limits.max_fetches.max(1),
+            ..limits
+        };
+        self
+    }
+
+    pub fn limits(&self) -> RangedLimits {
+        self.limits
     }
 
     /// The end of the last block, as the tables say: `data_off..data_end()` is every block.
@@ -199,7 +255,10 @@ impl RangedBytes {
             Ok(bytes) if bytes.len() as u64 == expected => {
                 chunks.fetched_bytes += expected;
                 chunks.failed.remove(&index);
-                chunks.have.insert(index, Arc::from(bytes));
+                let stamp = chunks.tick();
+                chunks.have.insert(index, (Arc::from(bytes), stamp));
+                chunks.lru.insert(stamp, index);
+                self.evict(&mut chunks);
             }
             Ok(bytes) => {
                 chunks.failed.insert(
@@ -228,10 +287,12 @@ impl RangedBytes {
             let mut all_in = true;
             for index in range {
                 if chunks.have.contains_key(&index) {
+                    chunks.touch(index);
                     continue;
                 }
                 all_in = false;
-                if chunks.asked.contains(&index) {
+                if chunks.asked.contains(&index) || chunks.asked.len() >= self.limits.max_fetches {
+                    // Asked for already, or asked for by a later call once fetches finish.
                     continue;
                 }
                 let Some(bytes) = self.header.chunk_range(index, self.len) else {
@@ -277,12 +338,60 @@ impl RangedBytes {
             });
         }
         if self.want(offset, len) {
+            // Its chunks are the most recently used now, and nothing is dropped until the next
+            // chunk arrives or the frame ends, so the read that asked can copy them.
+            self.lock().waiting.remove(&(offset, len));
             Ok(())
         } else {
+            let mut chunks = self.lock();
+            let frame = chunks.frame;
+            chunks.waiting.insert((offset, len), frame);
             Err(IoError::Pending {
                 package: self.name.clone(),
                 bytes: len,
             })
+        }
+    }
+
+    /// Ends a frame: a read that has not asked for its range for [`WAIT_HOLD_FRAMES`] frames (a
+    /// cancelled one) stops keeping its chunks, and the chunks held are brought within the
+    /// budget. [`crate::Io::pump`] calls it.
+    pub fn end_frame(&self) {
+        let mut chunks = self.lock();
+        chunks.frame += 1;
+        let frame = chunks.frame;
+        chunks
+            .waiting
+            .retain(|_, asked| frame - *asked <= WAIT_HOLD_FRAMES);
+        self.evict(&mut chunks);
+    }
+
+    /// Drops chunks, least recently used first, until those held fit the budget; chunks a
+    /// waiting read needs are kept, past the budget if they must be.
+    fn evict(&self, chunks: &mut Chunks) {
+        let budget = self.limits.budget_bytes;
+        if budget == 0 || chunks.fetched_bytes <= budget {
+            return;
+        }
+        let kept: BTreeSet<u64> = chunks
+            .waiting
+            .keys()
+            .filter_map(|(offset, len)| self.header.chunks_for(*offset, *len))
+            .flatten()
+            .collect();
+        let order: Vec<(u64, u64)> = chunks.lru.iter().map(|(s, i)| (*s, *i)).collect();
+        for (stamp, index) in order {
+            if chunks.fetched_bytes <= budget {
+                break;
+            }
+            if kept.contains(&index) {
+                continue;
+            }
+            chunks.lru.remove(&stamp);
+            if let Some((bytes, _)) = chunks.have.remove(&index) {
+                chunks.fetched_bytes = chunks.fetched_bytes.saturating_sub(bytes.len() as u64);
+                chunks.evictions += 1;
+            }
         }
     }
 
@@ -305,7 +414,8 @@ impl RangedBytes {
         };
         let mut chunks = self.lock();
         for index in range {
-            if let Some(bytes) = chunks.have.remove(&index) {
+            if let Some((bytes, stamp)) = chunks.have.remove(&index) {
+                chunks.lru.remove(&stamp);
                 chunks.fetched_bytes = chunks.fetched_bytes.saturating_sub(bytes.len() as u64);
             }
         }
@@ -318,6 +428,8 @@ impl RangedBytes {
             bytes_fetched: chunks.fetched_bytes,
             chunks_in: chunks.have.len() as u64,
             fetches: chunks.fetches,
+            bytes_budget: self.limits.budget_bytes,
+            evictions: chunks.evictions,
         }
     }
 
@@ -338,26 +450,62 @@ impl RangedBytes {
                 self.name
             )));
         }
+        // Copied under one lock when every chunk is in, so none is dropped between the check
+        // and the copy; otherwise asked for (or failed) as `ready` says, and copied once in.
+        if let Some(out) = self.copy_in(offset, end) {
+            return Ok(out);
+        }
         self.ready(offset, len)?;
-        let chunks = self.lock();
-        let mut out = Vec::with_capacity(len as usize);
+        // Dropped since `ready` (evicted, or a block in it failed its hash on another thread).
+        self.copy_in(offset, end).ok_or_else(|| IoError::Pending {
+            package: self.name.clone(),
+            bytes: len,
+        })
+    }
+
+    /// The data bytes `offset..end` when every chunk of them is in, marking them used; and a
+    /// read that waited for them stops keeping them (dropped at the next arrival or frame end).
+    fn copy_in(&self, offset: u64, end: u64) -> Option<Vec<u8>> {
+        let mut chunks = self.lock();
+        let first = (offset - self.header.data_off) / self.chunk;
+        let last = (end - 1 - self.header.data_off) / self.chunk;
+        if !(first..=last).all(|index| chunks.have.contains_key(&index)) {
+            return None;
+        }
+        let mut out = Vec::with_capacity((end - offset) as usize);
         let mut at = offset;
         while at < end {
             let index = (at - self.header.data_off) / self.chunk;
             let chunk_start = self.header.data_off + index * self.chunk;
-            // Dropped since `ready` (a block in it failed its hash on another thread).
-            let Some(bytes) = chunks.have.get(&index) else {
-                return Err(IoError::Pending {
-                    package: self.name.clone(),
-                    bytes: len,
-                });
-            };
+            chunks.touch(index);
+            let bytes = &chunks.have.get(&index)?.0;
             let from = (at - chunk_start) as usize;
             let to = ((end - chunk_start) as usize).min(bytes.len());
+            if to <= from {
+                return None;
+            }
             out.extend_from_slice(&bytes[from..to]);
             at = chunk_start + to as u64;
         }
-        Ok(out)
+        chunks.waiting.remove(&(offset, end - offset));
+        Some(out)
+    }
+}
+
+impl Chunks {
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    /// Marks chunk `index`, which is in, as just used.
+    fn touch(&mut self, index: u64) {
+        let stamp = self.tick();
+        if let Some((_, used)) = self.have.get_mut(&index) {
+            let old = std::mem::replace(used, stamp);
+            self.lru.remove(&old);
+            self.lru.insert(stamp, index);
+        }
     }
 }
 
