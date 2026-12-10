@@ -726,6 +726,7 @@ mod tests {
                 "det math check",
                 "code pin check",
                 "test-hooks check",
+                "feature-gated tests check",
                 "proto check",
                 "settings check",
                 "build plan check",

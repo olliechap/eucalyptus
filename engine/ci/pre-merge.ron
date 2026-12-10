@@ -73,8 +73,9 @@
         // The same, tested: dev sign-in, its refusals and the login integration on loopback
         // (ONLN-02). Doc tests already ran in "test".
         (name: "test online dev auth", step: Cargo(["test", "-p", "euc_online", "-p", "euc_online_svc", "--features", "euc_online/tools,euc_online_svc/tools", "--tests"])),
-        // The same, tested on a real loopback link through to the local ingest (TELE-04).
-        (name: "test telemetry net", step: Cargo(["test", "-p", "euc_telemetry", "--features", "net", "--test", "net_adapters"])),
+        // The same, tested on a real loopback link through to the local ingest (TELE-04), and
+        // the net host (TELE-23): every test target with the feature (BUILD-37).
+        (name: "test telemetry net", step: Cargo(["test", "-p", "euc_telemetry", "--features", "net", "--tests"])),
         // The same, tested: fixtures compiled at test time read back their file and line (TELE-20).
         (name: "test telemetry debuginfo", step: Cargo(["test", "-p", "euc_diagnostics", "-p", "euc_telemetry", "--features", "euc_telemetry/debuginfo", "--test", "debuginfo"])),
         // The same, tested: material quads drawn by their materials on an adapter (MAT-18).
@@ -104,6 +105,9 @@
         (name: "code pin check", step: Xtask(["check-code-pins"])),
         // No session host's normal build has the test-hooks tap (MCP-23 L7).
         (name: "test-hooks check", step: Xtask(["check-test-hooks"])),
+        // Every test target with `required-features` is run by a cargo test step here, with its
+        // features as cargo's resolver unifies them (BUILD-37).
+        (name: "feature-gated tests check", step: Xtask(["check-feature-tests"])),
         // The checked-in protobuf code and field lock match the protos (ONLN-01).
         (name: "proto check", step: Xtask(["proto", "--check"])),
         (name: "settings check", step: Xtask(["check-settings"])),

@@ -1817,7 +1817,7 @@ link-checked. The fuzz workspace's lock is not committed, so the fuzz step can d
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | TELE-23 | todo |
+| P4m | XS | TELE-23 | review |
 
 **Goal.** Filed by the TELE-23 done ruling (`reviews/done-sweep/batch34-ruling.md` F1, Q7). "test telemetry net"
 (`engine/ci/pre-merge.ron`:73) runs `cargo test -p euc_telemetry --features net --test net_adapters`,
@@ -1832,6 +1832,39 @@ an unrun feature-gated test and passes once a step names it. `engine/ci` is a qa
 qa-lead approves the step change at the WP's review.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md), TELE-23.
+
+**Built (review).**
+- `ci/pre-merge.ron`: "test telemetry net" runs `cargo test -p euc_telemetry --features net
+  --tests`, every test target with the feature: `net_adapters` (3), `net_host` (4) and the
+  rest.
+- `xtask check-feature-tests` (`xtask/src/feature_tests.rs`), a pre-merge step after the
+  test-hooks check ("feature-gated tests check"). From `cargo metadata --no-deps` it lists every
+  `[[test]]` target with `required-features` (bins and examples are not counted). It fails,
+  naming each, when no `Cargo(["test", ...])` step runs it. A step runs a target when it
+  selects the package (`-p`, or the whole workspace), selects the target (no target flag,
+  `--tests`, `--all-targets` or `--test <name>`), and turns on every required feature as
+  cargo's resolver unifies them. The selected packages' defaults and `--features` (bare, or
+  `package/feature`, or `--all-features`) count. So does what each member the step builds asks
+  of other members, through its dependencies (dev-dependencies only for a selected package)
+  and its feature lists (`dep:x`, `x/f`, `x?/f`), to a fixed point. Xtask steps are not read.
+- On today's repository it passes over 27 targets. Each also shows as `Running tests/<name>.rs`
+  in the full ci log at 6f79fec0 (`ci-logs/p4m/a21-6f79fec0-ci.log`), except PKG-29's
+  `ship_features`, which merged after that run.
+- `net_host` was in fact already run by the workspace "test" step. `euc_client`'s
+  dev-dependency on `euc_telemetry` with `server_host` (which turns on `net`) unifies the
+  feature on, and that log runs `tests/net_host.rs`. The step change makes the run explicit
+  rather than an accident of another crate's dev-dependencies.
+
+**Tests.** `xtask` `feature_tests`:
+- `an_unrun_gated_test_fails_and_passes_once_a_step_names_it`: a fixture workspace's `net_host`
+  and `wired` fail until a `--tests` step names the feature.
+- `a_whole_workspace_run_counts_what_other_members_ask_for`.
+- `steps_that_select_other_targets_or_packages_do_not_count`: clippy, `--lib`, another
+  package, a feature qualified for another package; qualified features, `--all-features` and a
+  feature's closure count.
+
+`euc_build`'s `the_pre_merge_pipeline_reads` lists the new step.
+`cargo test -p euc_telemetry --features net --tests` runs `net_host`'s 4 tests.
 
 ### BUILD-39 The fuzz workspace builds from a committed lock
 

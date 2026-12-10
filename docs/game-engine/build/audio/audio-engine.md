@@ -792,6 +792,31 @@ item is either charged (a budget test) or written down.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (decoding, memory).
 
+### AUD-23 The runtime's whole decode: wasm callers and the budget first
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | AUD-21 | todo |
+
+**Goal.** Filed by AUD-21's review (`reviews/p4m-pr971-review.md`, N1 and N2). Two things are
+still open in `euc_audio::decode_media`'s whole decode:
+- On a wasm build with WebCodecs, a game that calls the public `euc_audio::decode_media`
+  directly gets a decoder that answers later. Its first `Ok(0)` while `waiting()` is refused
+  as "media ended before its declared length", which is misleading. Check
+  `decoder.waiting()` and refuse with a message that Opus in a browser decodes at load through
+  the engine (AUD-20), or document that the function is native-only for Opus.
+- On the native resident path the budget is checked only in `attach` (`engine.rs`), after the
+  whole decode. The browser path (`start_whole_decode`) checks the declared size before it
+  decodes. A 37 KB file of valid concealment packets therefore still makes the runtime decode
+  and allocate its full 46.9 MiB under any budget before refusing it. Check the declared
+  `total * 4` against the remaining budget in `load_media_encoded` before the decode.
+
+**Tests.** A resident load whose declared size is over the remaining budget is refused before
+anything is decoded (a `CountingAllocator` bound, as AUD-21's test); the wasm refusal names
+the browser path (a wasm test, or the documentation line).
+
+**Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (codecs, memory).
+
 ## Module rules for implementers
 
 1. The device thread never allocates, frees or locks; `tests/rt_alloc.rs` guards it.
