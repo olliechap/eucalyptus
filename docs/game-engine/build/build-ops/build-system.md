@@ -1111,7 +1111,7 @@ The manifest lists the Ubuntu font and its licence, the sample box, the locomoti
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | BUILD-26 | todo |
+| P4m | XS | BUILD-26 | review |
 
 **Goal.** Filed by BUILD-26's done ruling (`reviews/done-sweep/batch-m6-ruling.md`, F1; the #679 review's BUILD-26 nit).
 `xtask check-deps`'s content check reads only `Cargo.toml` files under `engine/crates/`. A
@@ -1125,6 +1125,28 @@ outside a `fixtures` folder. When a tracked manifest has been deleted from the w
 the repository itself passes.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the content check).
+
+**Built (review).**
+- `xtask/src/content.rs` `check_crates` reads `[workspace]` `members` and `exclude` from
+  `engine/Cargo.toml`. It uses a small array reader that handles arrays across lines, comments,
+  and only the `[workspace]` table, so it adds no `toml` dependency.
+- It applies the `euc_` rule to every member's manifest, as well as to the manifests under
+  `engine/crates` as before. A member under an `exclude` entry is skipped, and a member glob
+  (`tools/*`) matches the tracked manifests.
+- Fixtures (`fixtures/` folders, such as `xtask/fixtures/web_2d`) pass. So does the one member
+  that is not an engine crate, the workspace's own task runner `engine/xtask` (`TOOL_MEMBER`).
+- A member whose manifest is not in the worktree is reported as "deleted" (remove it from the
+  members, or restore it) rather than "cannot read".
+- A tree with no `engine/Cargo.toml`, such as the older fixtures, checks `engine/crates` alone.
+
+**Tests.** `xtask` `content`:
+- `a_workspace_member_outside_engine_crates_is_refused_unless_excluded_or_a_fixture`: in a
+  fixture workspace, `engine/my_game` and the glob member `engine/tools/racer` fail, naming
+  each. `xtask`, the fixture, `euc_ok`, the excluded `fuzz` and a `members` key in another
+  table pass.
+- `a_member_whose_manifest_was_deleted_is_reported_as_deleted`.
+- `the_workspace_lists_read_across_lines_and_comments`.
+- `the_repository_passes` still passes, and so does `cargo run -p xtask -- check-deps`.
 
 ### BUILD-27 `ci ok` names a non-default pipeline
 
