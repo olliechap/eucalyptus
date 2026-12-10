@@ -1125,8 +1125,9 @@ fn an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_link
 /// transport or the conditioner changes: `cargo test -p euc_replication --release --test rpc --
 /// --ignored --nocapture rpc_burst_measurement`, about two minutes. 4,096 seeds a case; each
 /// case prints the bucket its runs needed, its refused runs, its sessions that did not connect
-/// (counted, not a panic), and the one-sided 95% upper bound on its refusal rate, which must be
-/// under 0.5% (the ruling accepted a rate below about 0.47%).
+/// (counted, not a panic), and the one-sided 95% upper bound on the rate of the two together,
+/// over every seed, which must be under 0.5% (the ruling accepted a refusal rate below about
+/// 0.47%).
 #[test]
 #[ignore = "a measurement harness (REPL-42, REPL-46): run by hand"]
 fn rpc_burst_measurement() {
@@ -1139,23 +1140,22 @@ fn rpc_burst_measurement() {
     for case in &cases {
         println!("{}", case.line);
         let refused = case.refused.len() as u64;
-        let bound = rate_upper_95(refused, case.runs);
+        let unconnected = case.unconnected.len() as u64;
+        // A session that did not connect counts against the bound with the refused runs, so a
+        // change that stops sessions connecting cannot pass by shrinking the runs (#982 C1).
+        let (failures, attempts) = (refused + unconnected, case.runs + unconnected);
+        let bound = rate_upper_95(failures, attempts);
         let name = case.line.split(':').next().unwrap_or("");
         println!(
-            "{name}: {refused} of {} runs refused (seeds {:?}), rate {:.4}%, 95% upper bound \
-             {:.4}%",
+            "{name}: {refused} of {} runs refused (seeds {:?}), {unconnected} of {attempts} \
+             sessions did not connect (seeds {:?}); {failures} of {attempts} failed, rate \
+             {:.4}%, 95% upper bound {:.4}%",
             case.runs,
             case.refused,
-            100.0 * refused as f64 / case.runs.max(1) as f64,
+            case.unconnected,
+            100.0 * failures as f64 / attempts.max(1) as f64,
             100.0 * bound
         );
-        if !case.unconnected.is_empty() {
-            println!(
-                "{name}: {} sessions did not connect (seeds {:?})",
-                case.unconnected.len(),
-                case.unconnected
-            );
-        }
         if bound >= MAX_RATE {
             failed.push(format!("{name}: 95% bound {:.4}%", 100.0 * bound));
         }

@@ -3703,8 +3703,11 @@ loss stalls); `reviews/p4m-repl42-burst-ruling.md`.
 **Built (review).** Test code only; the limiter and `SERVER_BURST_SECONDS` do not change.
 - `rpc_burst_measurement` (ignored, run by hand in release) runs 4,096 seeds a case, about
   2.5 minutes on 10 threads here. Each case prints the bucket its runs needed, its refused runs
-  with their seeds, the refusal rate and its one-sided 95% upper bound (Clopper-Pearson,
-  `rate_upper_95`), and its sessions that did not connect. It asserts each bound is under 0.5%.
+  with their seeds, and its sessions that did not connect. Refusals and sessions that did not
+  connect count together as failures over every seed, and the case prints their rate and its
+  one-sided 95% upper bound (Clopper-Pearson, `rate_upper_95`). It asserts each bound is under
+  0.5%. A change that stops sessions connecting cannot pass by shrinking the runs (#982 review
+  C1).
 - A session that does not connect is counted per case and printed as its own line, not a panic:
   `Session::try_connect_all` (`tests/common`) answers whether every client connected, and
   `connect_all` asserts it as before. `arrivals_at_the_limit` returns `None` for such a session.
@@ -3712,10 +3715,11 @@ loss stalls); `reviews/p4m-repl42-burst-ruling.md`.
   refusal, any run over its limit, and now on a session that does not connect (before, a panic).
 
 **Measured** (release, 4,096 seeds a case, 40,958 runs, `ci-logs/p4m/r46-measure.log`):
-- `terrible` 4/s: 1 of 4,096 refused (seed 1412, needing 3.017 s). The rate is 0.024%, with a
-  95% bound of 0.116%.
-- Every other case: 0 refused, with a 95% bound of 0.073%.
-- The 20% link: seed 1002 did not connect (both rates), so 4,095 runs each.
+- `terrible` 4/s: 1 of 4,096 refused (seed 1412, needing 3.017 s): 1 failure in 4,096, a rate
+  of 0.024% with a 95% bound of 0.116%.
+- The 20% link: seed 1002 did not connect at either rate (2 sessions), and no run was refused:
+  1 failure in 4,096 at each rate, a 95% bound of 0.116%.
+- Every other case: 0 failures in 4,096, a 95% bound of 0.073%.
 - The worst bucket needed: 1.050 s (`good_wifi`), 1.633 s (`cross_continent`), 1.717 s
   (`mobile_hotspot`), 3.017 s (`terrible`) and 2.950 s (the 20% link).
 
