@@ -50,6 +50,16 @@ pub struct Launcher {
     pub workers: usize,
 }
 
+/// How a browser client's child starts in a mixed UDP session (VER-34): a program that speaks
+/// the same lines as an `eucalyptus-session` child and drives a browser page through the
+/// WebTransport gateway. `xtask soak net --web-clients` builds it from its own tree, never from
+/// tool input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebLauncher {
+    pub exe: PathBuf,
+    pub args: Vec<String>,
+}
+
 /// One `eucalyptus-session` child. Dropping it kills and reaps it (#446 review F3). A caller
 /// can only start it, ask it calls and kill it: what it is sent is this crate's to write, so no
 /// caller can write a networked session's first line itself (F2).
@@ -104,6 +114,20 @@ impl Child {
         if let Some(plugin) = plugin {
             command.arg("--plugin").arg(plugin);
         }
+        Self::start(command, &launcher.exe)
+    }
+
+    /// Starts a browser client's child (VER-34): `web`'s program with its arguments and the
+    /// memory limit, which holds the child's own process, not the browser it drives.
+    pub fn spawn_web(web: &WebLauncher, memory_mb: u64) -> Result<Self, String> {
+        let mut command = Command::new(&web.exe);
+        command
+            .args(&web.args)
+            .args(["--memory-mb", &memory_mb.to_string()]);
+        Self::start(command, &web.exe)
+    }
+
+    fn start(mut command: Command, exe: &Path) -> Result<Self, String> {
         let mut process = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -112,7 +136,7 @@ impl Child {
             .map_err(|err| {
                 format!(
                     "could not start {} for a process session: {err}",
-                    launcher.exe.display()
+                    exe.display()
                 )
             })?;
         let stdin = process.stdin.take().expect("stdin is piped");

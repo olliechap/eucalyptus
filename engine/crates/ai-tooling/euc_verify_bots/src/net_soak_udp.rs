@@ -34,7 +34,7 @@ use euc_math::{DVec3, WorldPos};
 use euc_verify_scenes::process::{resident_mb, Launcher};
 use euc_verify_scenes::soak::records::{self, ClientRecord, ObsRow, ServerRecord};
 use euc_verify_scenes::soak::{self, YARD_X, YARD_Z};
-use euc_verify_scenes::udp::{Side, UdpConfig, UdpError, UdpScene, UdpSession};
+use euc_verify_scenes::udp::{Side, UdpConfig, UdpError, UdpScene, UdpSession, WebClients};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -141,6 +141,12 @@ pub struct UdpSoakConfig {
     pub jitter_ms: f32,
     pub loss_pct: f32,
     pub flood: Option<Flood>,
+    /// Of `clients`, how many run in a browser page through the WebTransport gateway (VER-34):
+    /// the last ones.
+    pub web_clients: usize,
+    /// How each browser client's child starts, from `xtask soak net --web-clients`.
+    #[serde(skip)]
+    pub web: Option<WebClients>,
 }
 
 impl UdpSoakConfig {
@@ -154,6 +160,8 @@ impl UdpSoakConfig {
             jitter_ms: 2.0,
             loss_pct: 1.0,
             flood: None,
+            web_clients: 0,
+            web: None,
         }
     }
 
@@ -225,17 +233,25 @@ pub struct UdpClientRow {
     pub prediction: records::PredictionRow,
     /// Its snapshot digests against the server's for the same (tick, piece) (VER-34).
     pub digests: DigestRow,
+    /// It ran in a browser page and reached the server through the WebTransport gateway
+    /// (VER-34); it is judged on every row a native client is.
+    pub browser: bool,
 }
 
-/// One client's REPL-47 digests against the server's (VER-34, "same state", exact): every
-/// (tick, piece) both hold must agree, and the client must hold at least
-/// [`DIGEST_COVERAGE_PCT`] of those the server sampled for it.
+/// One client's REPL-47 digests against the server's (VER-34, "same state", exact), by REPL-47's
+/// comparison rule (the replication spec's REPL-47 status): every (tick, piece) both hold
+/// complete must agree, and the client must hold at least [`DIGEST_COVERAGE_PCT`] of those the
+/// server sampled for it. A client digest with fewer entities than the server's is incomplete
+/// (its delta baseline was gone): neither a match nor a mismatch, and it counts against
+/// coverage. Empty pieces are left out.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct DigestRow {
-    /// Digests the server sampled for this client in the window.
+    /// Digests the server sampled for this client in the window, empty pieces left out.
     pub server: u64,
-    /// Of those, the ones the client also holds, compared.
+    /// Of those, the ones the client also holds complete, compared.
     pub compared: u64,
+    /// Of those, the ones the client holds with fewer entities (a missing baseline).
+    pub incomplete: u64,
     pub coverage_pct: f64,
     pub mismatches: u64,
     /// The first mismatches: (tick, server's entities, client's entities).
@@ -252,14 +268,16 @@ const DIGEST_MISMATCHES_LISTED: usize = 8;
 pub fn compare_digests(server: &[[u64; 4]], client: &[[u64; 4]]) -> DigestRow {
     let held: BTreeMap<(u64, u64), [u64; 4]> =
         client.iter().map(|d| ((d[0], d[1]), *d)).collect();
-    let mut row = DigestRow {
-        server: server.len() as u64,
-        ..DigestRow::default()
-    };
-    for s in server {
+    let mut row = DigestRow::default();
+    for s in server.iter().filter(|s| !(s[1] == u64::MAX && s[3] == 0)) {
+        row.server += 1;
         let Some(c) = held.get(&(s[0], s[1])) else {
             continue;
         };
+        if c[3] < s[3] {
+            row.incomplete += 1;
+            continue;
+        }
         row.compared += 1;
         if c[2] != s[2] {
             row.mismatches += 1;
@@ -594,6 +612,18 @@ impl UdpSoakReport {
         out += &format!(
             "  convergence: within {:.3} m after {} settle ticks (tolerance {:.2} m)\n",
             self.convergence.max_distance_m, self.convergence.settle_ticks, END_STATE_M
+        );
+        let browsers: Vec<usize> = c.iter().filter(|r| r.browser).map(|r| r.client).collect();
+        out += &format!(
+            "  same state (REPL-47 digests): compared {}, mismatches {}, incomplete {}, least coverage {:.1}% (bar {DIGEST_COVERAGE_PCT}%); browser clients {:?}\n",
+            sum(&|r| r.digests.compared),
+            sum(&|r| r.digests.mismatches),
+            sum(&|r| r.digests.incomplete),
+            c.iter()
+                .map(|r| r.digests.coverage_pct)
+                .fold(f64::INFINITY, f64::min)
+                .min(100.0),
+            browsers,
         );
         let k = &self.kernel_drops;
         out += &format!(
@@ -1092,6 +1122,7 @@ pub fn run(
             "loss_pct": config.loss_pct,
         }),
         seed: config.seed,
+        web: config.web.clone(),
     };
     if config.seconds > MAX_UDP_SECONDS {
         report.not_started = Some(format!(
@@ -1433,6 +1464,10 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
             pushed: s.pushed,
             prediction: c.prediction.clone(),
             digests,
+            browser: report
+                .config
+                .as_ref()
+                .is_some_and(|config| i + config.web_clients >= n),
             ..UdpClientRow::default()
         };
         if let Some(status) = collected.status.get(i + 1) {
@@ -1525,8 +1560,8 @@ pub fn digest_fault(c: usize, row: &DigestRow) -> Option<String> {
     }
     if row.coverage_pct < DIGEST_COVERAGE_PCT {
         return Some(format!(
-            "client {c} holds {} of the {} digests the server sampled for it ({:.1}%, under {DIGEST_COVERAGE_PCT}%)",
-            row.compared, row.server, row.coverage_pct
+            "client {c} holds {} of the {} digests the server sampled for it ({:.1}%, under {DIGEST_COVERAGE_PCT}%; {} incomplete, from missing baselines)",
+            row.compared, row.server, row.coverage_pct, row.incomplete
         ));
     }
     None
@@ -1859,11 +1894,31 @@ mod tests {
 
         let mut client = server.clone();
         client[4][2] ^= 1;
-        client[4][3] = 2;
         let row = compare_digests(&server, &client);
         let why = digest_fault(2, &row).unwrap();
         assert!(why.contains("client 2") && why.contains("tick 240"), "{why}");
-        assert!(why.contains("3 entities on the server, 2 on the client"), "{why}");
+        assert!(why.contains("3 entities on the server, 3 on the client"), "{why}");
+
+        // Fewer entities is a missing baseline: incomplete, never a mismatch, and it counts
+        // against coverage (#1041 review C4).
+        let mut client = server.clone();
+        client[5][2] ^= 1;
+        client[5][3] = 2;
+        let row = compare_digests(&server, &client);
+        assert_eq!((row.compared, row.incomplete, row.mismatches), (19, 1, 0));
+        assert_eq!(digest_fault(2, &row), None);
+        let mut thin = server.clone();
+        for d in &mut thin[..3] {
+            d[3] = 0;
+        }
+        let why = digest_fault(2, &compare_digests(&server, &thin)).unwrap();
+        assert!(why.contains("3 incomplete"), "{why}");
+
+        // Empty pieces are left out of coverage.
+        let mut with_empty = server.clone();
+        with_empty.extend((0..20).map(|t| [t * 60, u64::MAX, 77, 0]));
+        let row = compare_digests(&with_empty, &server);
+        assert_eq!((row.server, row.compared), (20, 20));
 
         let row = compare_digests(&server, &server[..17]);
         assert_eq!(row.compared, 17);

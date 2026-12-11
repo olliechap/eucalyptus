@@ -26,7 +26,7 @@ use euc_ecs::{Entity, With, World};
 use euc_gameplay_net::harness::{self, Client, Scene, Setup, DT};
 use euc_gameplay_net::NetPawn;
 use euc_netcode::{InterpolationClock, Predicted};
-use euc_transport::{DisconnectReason, JitterModel, LinkModel, LossModel, NetConditioner};
+use euc_transport::{DisconnectReason, NetConditioner};
 use serde_json::{json, Value};
 
 use crate::sessions::{lock, session_arg, state_hash, RecordedCall, Sessions, SharedSessions};
@@ -51,111 +51,17 @@ pub(crate) const REPLAY_CLIENT: &str = "replay";
 /// The follow-up work package for snapshots of networked sessions.
 pub const SNAPSHOT_WP: &str = "MCP-24";
 
-/// One client's link, as `netsim_open` and `netsim_link_set` take it: numbers only.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LinkArgs {
-    /// Latency each way; the round trip is about twice this.
-    pub latency_ms: f32,
-    pub jitter_ms: f32,
-    pub loss_pct: f32,
-    pub reorder_pct: f32,
+/// One client's link, as `netsim_open` and `netsim_link_set` take it: numbers only. It and its
+/// conditioner live in `euc_verify_scenes`, so a browser client of a mixed session (VER-34) runs
+/// the same link model as a native one.
+pub use euc_verify_scenes::link::Link as LinkArgs;
+pub(crate) use euc_verify_scenes::link::link_seed;
+
+/// Reads and bounds a link object at `pointer`. Nothing is built from a refused link.
+pub(crate) fn parse_link(value: Option<&Value>, pointer: &str) -> Result<LinkArgs, ToolError> {
+    LinkArgs::parse(value, pointer).map_err(|err| ToolError::invalid(err.pointer, err.message))
 }
 
-impl Default for LinkArgs {
-    fn default() -> Self {
-        Self {
-            latency_ms: 30.0,
-            jitter_ms: 2.0,
-            loss_pct: 0.0,
-            reorder_pct: 0.0,
-        }
-    }
-}
-
-impl LinkArgs {
-    /// Reads and bounds a link object at `pointer`. Nothing is built from a refused link.
-    pub(crate) fn parse(value: Option<&Value>, pointer: &str) -> Result<Self, ToolError> {
-        let Some(value) = value else {
-            return Ok(Self::default());
-        };
-        let default = Self::default();
-        let number = |key: &str, default: f32, max: f64| -> Result<f32, ToolError> {
-            match value.get(key) {
-                None => Ok(default),
-                Some(v) => match v.as_f64() {
-                    Some(n) if n.is_finite() && (0.0..=max).contains(&n) => Ok(n as f32),
-                    _ => Err(ToolError::invalid(
-                        format!("{pointer}/{key}"),
-                        format!("must be a number from 0 to {max}"),
-                    )),
-                },
-            }
-        };
-        let link = Self {
-            latency_ms: number("latency_ms", default.latency_ms, 1000.0)?,
-            jitter_ms: number("jitter_ms", default.jitter_ms, 1000.0)?,
-            loss_pct: number("loss_pct", default.loss_pct, 50.0)?,
-            reorder_pct: number("reorder_pct", default.reorder_pct, 50.0)?,
-        };
-        // A default jitter above a small latency is lowered; a stated one is refused.
-        if link.jitter_ms > link.latency_ms {
-            if value.get("jitter_ms").is_some() {
-                return Err(ToolError::invalid(
-                    format!("{pointer}/jitter_ms"),
-                    "must not be above latency_ms",
-                ));
-            }
-            return Ok(Self {
-                jitter_ms: link.latency_ms,
-                ..link
-            });
-        }
-        Ok(link)
-    }
-
-    pub(crate) fn conditioner(&self, seed: u64) -> NetConditioner {
-        NetConditioner::symmetric(
-            LinkModel {
-                latency_ms: self.latency_ms,
-                jitter: if self.jitter_ms > 0.0 {
-                    JitterModel::Normal {
-                        sigma_ms: self.jitter_ms,
-                    }
-                } else {
-                    JitterModel::None
-                },
-                loss: if self.loss_pct > 0.0 {
-                    LossModel::Random {
-                        p: self.loss_pct / 100.0,
-                    }
-                } else {
-                    LossModel::None
-                },
-                reorder_p: self.reorder_pct / 100.0,
-                ..LinkModel::default()
-            },
-            seed,
-        )
-    }
-
-    pub(crate) fn json(&self) -> Value {
-        json!({
-            "latency_ms": self.latency_ms,
-            "jitter_ms": self.jitter_ms,
-            "loss_pct": self.loss_pct,
-            "reorder_pct": self.reorder_pct,
-        })
-    }
-}
-
-/// Client `i`'s conditioner seed: the session's seed and the client, mixed (SplitMix64's
-/// finaliser), so no two links share a stream.
-pub(crate) fn link_seed(seed: u64, client: usize) -> u64 {
-    let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15u64.wrapping_mul(client as u64 + 1));
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
 
 /// Which world of a networked session a read is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -707,7 +613,7 @@ impl OpenArgs {
                 .as_u64()
                 .ok_or_else(|| ToolError::invalid("/seed", "must be a non-negative integer"))?,
         };
-        let link = LinkArgs::parse(net.get("link"), "/link")?;
+        let link = parse_link(net.get("link"), "/link")?;
         let (scene, setup) = scene_setup(net["scene"].as_str().unwrap_or("course"))?;
         Ok(Self {
             clients,
@@ -1088,7 +994,7 @@ impl AgentSurface for NetSimSurface {
                 session.observe(id, side)?
             }
             "netsim_link_set" => {
-                let link = LinkArgs::parse(args.0.get("link"), "/link")?;
+                let link = parse_link(args.0.get("link"), "/link")?;
                 let clients: Vec<usize> = match args.0.get("client") {
                     None => (0..session.clients()).collect(),
                     Some(_) => vec![client_arg(&args, session)?],

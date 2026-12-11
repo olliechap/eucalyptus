@@ -9,6 +9,7 @@ members = [
     "xtask/fixtures/web_3d",
     "xtask/fixtures/web_net",
     "xtask/fixtures/web_net_server",
+    "xtask/fixtures/web_soak",
     "crates/core/euc_math",
     "crates/core/euc_memory",
     "crates/core/euc_platform",

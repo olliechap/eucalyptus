@@ -19,10 +19,12 @@
 #![allow(clippy::disallowed_methods)]
 use std::time::{Duration, Instant};
 
-use euc_transport::Key;
+use std::net::SocketAddr;
+
+use euc_transport::{ConnectToken, ConnectTokenPublic, Key, PRIVATE_TOKEN_BYTES};
 use serde_json::{json, Value};
 
-use crate::process::{Child, Launcher, RecordLimits};
+use crate::process::{Child, Launcher, RecordLimits, WebLauncher};
 
 /// The longest record line a UDP child may write (L6).
 pub const MAX_RECORD_LINE_BYTES: usize = 256 * 1024;
@@ -40,6 +42,19 @@ fn record_limits() -> RecordLimits {
 /// Bytes of the session key.
 const KEY_BYTES: usize = 32;
 
+/// The source address the WebTransport gateway relays a browser client's datagrams from in a
+/// mixed session (VER-34), and the one gateway its server trusts (`net.trusted_gateways`).
+pub const GATEWAY_SOURCE: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 0, 13);
+
+/// What a child connects with: a native part's session key, or a browser client's connect
+/// token (VER-34), minted by the host for that client alone, so the key never reaches a page.
+#[derive(Clone)]
+enum Credential {
+    Key(Key),
+    /// The token's bytes ([`token_bytes`]), as hex.
+    Token(String),
+}
+
 /// A child's first line: the session it is part of and its role in it. It has no `Debug`, and
 /// the key's own is redacted.
 pub struct Start {
@@ -49,7 +64,10 @@ pub struct Start {
     pub scene: String,
     /// The session's wall time; the child exits when it is up.
     pub wall_s: u64,
-    key: Key,
+    /// For the server of a session with browser clients: the gateway it trusts
+    /// ([`GATEWAY_SOURCE`]).
+    pub gateway: Option<std::net::Ipv4Addr>,
+    credential: Credential,
 }
 
 /// A child's role in its session.
@@ -73,9 +91,15 @@ impl Start {
             "role": match self.role { Role::Server => "server", Role::Client { .. } => "client" },
             "clients": self.clients,
             "scene": self.scene,
-            "key": key_hex(&self.key),
             "wall_s": self.wall_s,
         });
+        match &self.credential {
+            Credential::Key(key) => line["key"] = key_hex(key).into(),
+            Credential::Token(token) => line["token"] = token.clone().into(),
+        }
+        if let Some(gateway) = self.gateway {
+            line["gateway"] = gateway.to_string().into();
+        }
         if let Role::Client {
             index,
             server_port,
@@ -106,10 +130,30 @@ impl Start {
             .filter(|n| (1..=max_clients).contains(n))
             .ok_or_else(|| bad("clients"))? as usize;
         let scene = start["scene"].as_str().unwrap_or("course").to_string();
-        let key = start["key"]
-            .as_str()
-            .and_then(key_from_hex)
-            .ok_or_else(|| bad("key"))?;
+        let credential = match (start.get("key"), start.get("token")) {
+            (Some(key), None) => Credential::Key(
+                key.as_str()
+                    .and_then(key_from_hex)
+                    .ok_or_else(|| bad("key"))?,
+            ),
+            (None, Some(token)) => Credential::Token(
+                token
+                    .as_str()
+                    .filter(|t| t.len() <= 2 * MAX_TOKEN_BYTES && t.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or_else(|| bad("token"))?
+                    .to_string(),
+            ),
+            _ => return Err(bad("key")),
+        };
+        let gateway = match start.get("gateway") {
+            None => None,
+            Some(g) => Some(
+                g.as_str()
+                    .and_then(|g| g.parse::<std::net::Ipv4Addr>().ok())
+                    .filter(|g| g.is_loopback())
+                    .ok_or_else(|| bad("gateway"))?,
+            ),
+        };
         let wall_s = start["wall_s"]
             .as_u64()
             .filter(|s| (1..=86_400).contains(s))
@@ -136,12 +180,16 @@ impl Start {
             }
             _ => return Err(bad("role")),
         };
+        if matches!(credential, Credential::Token(_)) && role == Role::Server {
+            return Err(bad("token"));
+        }
         Ok(Self {
             role,
             clients,
             scene,
             wall_s,
-            key,
+            gateway,
+            credential,
         })
     }
 
@@ -149,9 +197,107 @@ impl Start {
     /// line its host wrote. No host-side function takes or returns a key; a host cannot choose
     /// one, because a `Start` is built only by [`Start::parse`] and only `UdpSession::open`
     /// writes the line (#446 review F2).
-    pub fn key(&self) -> Key {
-        self.key
+    ///
+    /// `None` for a browser client's line, which carries its token instead.
+    pub fn key(&self) -> Option<Key> {
+        match &self.credential {
+            Credential::Key(key) => Some(*key),
+            Credential::Token(_) => None,
+        }
     }
+
+    /// A browser client's connect token (VER-34), as hex: `None` for a native child's line.
+    pub fn token_hex(&self) -> Option<&str> {
+        match &self.credential {
+            Credential::Key(_) => None,
+            Credential::Token(token) => Some(token),
+        }
+    }
+}
+
+/// The longest connect token a browser client's line carries, in bytes.
+const MAX_TOKEN_BYTES: usize = 1024;
+
+/// A connect token as bytes, for a browser client's start line (VER-34): the public part's
+/// fields in order, little-endian, the server addresses (IPv4 only) and the sealed private part.
+pub fn token_bytes(token: &ConnectToken) -> Option<Vec<u8>> {
+    let p = &token.public;
+    let mut out = Vec::new();
+    out.extend_from_slice(&p.protocol_id.to_le_bytes());
+    out.extend_from_slice(&p.created.to_le_bytes());
+    out.extend_from_slice(&p.expires.to_le_bytes());
+    out.extend_from_slice(&p.nonce);
+    out.extend_from_slice(&p.timeout_s.to_le_bytes());
+    out.extend_from_slice(&p.client_to_server_key.0);
+    out.extend_from_slice(&p.server_to_client_key.0);
+    out.push(u8::try_from(p.server_addrs.len()).ok()?);
+    for addr in &p.server_addrs {
+        let SocketAddr::V4(v4) = addr else {
+            return None;
+        };
+        out.extend_from_slice(&v4.ip().octets());
+        out.extend_from_slice(&v4.port().to_le_bytes());
+    }
+    out.extend_from_slice(&token.private_sealed[..]);
+    (out.len() <= MAX_TOKEN_BYTES).then_some(out)
+}
+
+/// The token [`token_bytes`] wrote, or `None` for anything else.
+pub fn token_from_bytes(bytes: &[u8]) -> Option<ConnectToken> {
+    let mut at = 0;
+    let mut take = |n: usize| {
+        let s = bytes.get(at..at + n)?;
+        at += n;
+        Some(s)
+    };
+    let u64_of = |s: &[u8]| s.try_into().ok().map(u64::from_le_bytes);
+    let protocol_id = u64_of(take(8)?)?;
+    let created = u64_of(take(8)?)?;
+    let expires = u64_of(take(8)?)?;
+    let nonce: [u8; 24] = take(24)?.try_into().ok()?;
+    let timeout_s = u16::from_le_bytes(take(2)?.try_into().ok()?);
+    let c2s = Key(take(32)?.try_into().ok()?);
+    let s2c = Key(take(32)?.try_into().ok()?);
+    let count = take(1)?[0] as usize;
+    let mut server_addrs = Vec::new();
+    for _ in 0..count {
+        let ip: [u8; 4] = take(4)?.try_into().ok()?;
+        let port = u16::from_le_bytes(take(2)?.try_into().ok()?);
+        server_addrs.push(SocketAddr::from((ip, port)));
+    }
+    let sealed: [u8; PRIVATE_TOKEN_BYTES] = take(PRIVATE_TOKEN_BYTES)?.try_into().ok()?;
+    if at != bytes.len() {
+        return None;
+    }
+    Some(ConnectToken {
+        public: ConnectTokenPublic {
+            protocol_id,
+            created,
+            expires,
+            nonce,
+            server_addrs,
+            timeout_s,
+            client_to_server_key: c2s,
+            server_to_client_key: s2c,
+        },
+        private_sealed: Box::new(sealed),
+    })
+}
+
+/// Bytes as lowercase hex.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Hex as bytes; `None` for anything but pairs of ASCII hex digits.
+pub fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
 }
 
 fn key_hex(key: &Key) -> String {
@@ -195,6 +341,28 @@ pub struct UdpScene {
     pub clients: usize,
     pub link: Value,
     pub seed: u64,
+    /// Browser clients (VER-34): the last `count` of `clients` run in a browser page, each
+    /// started by `launcher`, and reach the server through the WebTransport gateway.
+    pub web: Option<WebClients>,
+}
+
+/// The browser clients of a mixed session (VER-34).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WebClients {
+    pub count: usize,
+    pub launcher: WebLauncher,
+}
+
+impl UdpScene {
+    /// Browser clients in the session.
+    pub fn web_clients(&self) -> usize {
+        self.web.as_ref().map_or(0, |web| web.count)
+    }
+
+    /// Whether client `index` runs in a browser: the last [`Self::web_clients`] do.
+    pub fn is_web(&self, index: usize) -> bool {
+        index >= self.clients.saturating_sub(self.web_clients())
+    }
 }
 
 /// A side of a UDP session.
@@ -264,6 +432,11 @@ impl std::fmt::Display for UdpError {
 fn check_bounds(config: &UdpConfig, scene: &UdpScene) -> Result<(), UdpError> {
     if !(1..=MAX_CLIENTS).contains(&scene.clients) {
         return Err(UdpError::OutOfBounds("clients must be 1 to 32"));
+    }
+    if scene.web_clients() > scene.clients {
+        return Err(UdpError::OutOfBounds(
+            "browser clients must be at most the clients",
+        ));
     }
     if !(1..=MAX_WALL_S).contains(&config.wall_s) {
         return Err(UdpError::OutOfBounds("wall_s must be 1 to 86400"));
@@ -375,18 +548,19 @@ impl UdpSession {
         #[cfg(feature = "test-hooks")]
         test_hooks::record(&key);
         let failed = UdpError::NotStarted;
-        let start = |role: Role| Start {
+        let start = |role: Role, credential: Credential| Start {
+            gateway: (role == Role::Server && scene.web_clients() > 0).then_some(GATEWAY_SOURCE),
             role,
             clients: scene.clients,
             scene: scene.scene.clone(),
             wall_s: config.wall_s,
-            key,
+            credential,
         };
         let mut opening = Opening::default();
 
         // The server first: its answer is the port the OS gave it.
         let mut server = Child::spawn(launcher, None, memory_mb).map_err(UdpError::Spawn)?;
-        let sent = server.send(&start(Role::Server).line());
+        let sent = server.send(&start(Role::Server, Credential::Key(key)).line());
         opening.0.push(server);
         sent.map_err(failed)?;
         let opened = answer(opening.0[0].receive(by, memory_mb).map_err(failed)?)?;
@@ -399,16 +573,36 @@ impl UdpSession {
 
         // Every client, then every answer.
         for index in 0..scene.clients {
-            let mut child = Child::spawn(launcher, None, memory_mb).map_err(UdpError::Spawn)?;
-            let sent = child.send(
-                &start(Role::Client {
-                    index,
-                    server_port: port,
-                    link: scene.link.clone(),
-                    seed: scene.seed,
-                })
-                .line(),
-            );
+            let role = Role::Client {
+                index,
+                server_port: port,
+                link: scene.link.clone(),
+                seed: scene.seed,
+            };
+            let (mut child, credential) = match &scene.web {
+                // A browser client gets a token minted here for it alone: the key stays on
+                // this host and its native children.
+                Some(web) if scene.is_web(index) => {
+                    let token = euc_gameplay_net::harness::udp_token(
+                        &key,
+                        port,
+                        index as u64 + 1,
+                        euc_transport::NetInstant::now(),
+                        0,
+                    );
+                    let token = token_bytes(&token)
+                        .ok_or_else(|| failed("the connect token did not encode".into()))?;
+                    (
+                        Child::spawn_web(&web.launcher, memory_mb).map_err(UdpError::Spawn)?,
+                        Credential::Token(hex(&token)),
+                    )
+                }
+                _ => (
+                    Child::spawn(launcher, None, memory_mb).map_err(UdpError::Spawn)?,
+                    Credential::Key(key),
+                ),
+            };
+            let sent = child.send(&start(role, credential).line());
             opening.0.push(child);
             sent.map_err(failed)?;
         }
@@ -611,7 +805,8 @@ mod tests {
             clients: 2,
             scene: "soak".into(),
             wall_s: 60,
-            key: Key([7; KEY_BYTES]),
+            gateway: None,
+            credential: Credential::Key(Key([7; KEY_BYTES])),
         }
         .line()
     }
@@ -631,7 +826,8 @@ mod tests {
         let line = client_line();
         assert!(Start::is_start(&line));
         let start = Start::parse(&line, 32).expect("parses");
-        assert_eq!(start.key().0, [7; KEY_BYTES]);
+        assert_eq!(start.key().unwrap().0, [7; KEY_BYTES]);
+        assert!(start.token_hex().is_none());
         assert_eq!(start.scene, "soak");
         assert_eq!(
             start.role,
@@ -657,4 +853,54 @@ mod tests {
         assert!(err.contains("`key`"), "{err}");
         assert!(Start::parse(&client_line(), 1).is_err(), "too many clients");
     }
+
+    /// A browser client's line carries its token and no key, and the token reads back; a
+    /// server's line names its gateway, and a token on a server's line is refused (VER-34).
+    #[test]
+    fn a_browser_clients_line_carries_a_token_and_never_the_key() {
+        let key = Key([9; KEY_BYTES]);
+        let token = euc_gameplay_net::harness::udp_token(
+            &key,
+            4000,
+            2,
+            euc_transport::NetInstant::from_secs(1_000),
+            0,
+        );
+        let bytes = token_bytes(&token).expect("encodes");
+        let back = token_from_bytes(&bytes).expect("decodes");
+        assert_eq!(token_bytes(&back), Some(bytes.clone()));
+        assert!(token_from_bytes(&bytes[1..]).is_none());
+        let line = Start {
+            role: Role::Client {
+                index: 1,
+                server_port: 4000,
+                link: Value::Null,
+                seed: 7,
+            },
+            clients: 2,
+            scene: "soak".into(),
+            wall_s: 60,
+            gateway: None,
+            credential: Credential::Token(hex(&bytes)),
+        }
+        .line();
+        assert!(!line.to_string().contains(&key_hex(&key)));
+        let start = Start::parse(&line, 32).expect("parses");
+        assert!(start.key().is_none());
+        assert_eq!(unhex(start.token_hex().unwrap()), Some(bytes));
+
+        let mut server = line.clone();
+        server["net_udp"]["role"] = "server".into();
+        assert!(Start::parse(&server, 32).is_err(), "a server needs the key");
+        let mut server = client_line();
+        server["net_udp"]["role"] = "server".into();
+        server["net_udp"]["gateway"] = GATEWAY_SOURCE.to_string().into();
+        let start = Start::parse(&server, 32).expect("parses");
+        assert_eq!(start.gateway, Some(GATEWAY_SOURCE));
+        server["net_udp"]["gateway"] = "10.0.0.1".into();
+        assert!(Start::parse(&server, 32).is_err(), "only loopback gateways");
+        assert_eq!(unhex("0g"), None);
+        assert_eq!(unhex("+f"), None);
+    }
+
 }
