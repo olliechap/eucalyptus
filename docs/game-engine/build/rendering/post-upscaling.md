@@ -2043,7 +2043,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | POST-24 | review |
+| P4w | S | POST-24 | done |
 
 **Goal.** Filed by the #932 review (`reviews/p4m-pr932-review.md`, F1). POST-24's
 `nearer_beside` keeps the history (with a forced clip) beside a nearer edge it finds in the ring
@@ -2058,7 +2058,7 @@ hold.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
 
-**Review.** `taa_does_not_trail_a_slowly_moving_solid_edge` (euc_post's GPU tests): a light box
+**Built.** `taa_does_not_trail_a_slowly_moving_solid_edge` (euc_post's GPU tests): a light box
 1 by 2 m at 8 m slides right over a dark wall at 10.5 m, 1 render pixel a frame for 8 frames and
 then 2, at TAA 1 and TAAU 0.67, from frame 4. Each pose is also drawn alone without TAA at 4x and
 box-filtered to the output as the reference. Errors are a share of the box's contrast with the
@@ -2070,14 +2070,15 @@ wall, over the box's middle rows.
   depth test settle the wall after it.
 - No resolve code changed, so the existing TAA ghost, flicker and FLIP bounds hold as they were.
 
-Still open:
-- Person check: the three bounds (each the lavapipe measurement plus about 30%).
+Person check, met: the three bounds (each the lavapipe measurement plus about 30%) were approved by the qa-lead (delegated) in `reviews/p4w-pr1020-review.md` ("Golden approvals").
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 4: MARK; built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); its three bounds approved (qa-lead, delegated) there; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). Every dependency is `done`.
 
 ### POST-26 One masked-card golden for both history formats
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | POST-24 | review |
+| P4w | S | POST-24 | done |
 
 **Goal.** Filed by the #932 review (`reviews/p4m-pr932-review.md`, F2). While auto-exposure
 adapts, the compact history (Rg11b10Ufloat) lags the Rgba16Float one by one code on flat ground.
@@ -2101,7 +2102,7 @@ and ghost bounds hold; `cargo run -p xtask -- ci` passes.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
 
-**Review.** Built to `reviews/post26-golden-ruling.md` (C1 to C9).
+**Built.** Built to `reviews/post26-golden-ruling.md` (C1 to C9).
 - Measured on lavapipe at frames 8 to 11 of the masked-card scene: the formats differ by ±1 sRGB
   code on 6,800 to 8,900 pixel channels a frame (frame 11: 4,168 channels at −1 and 5,472 at +1;
   POST-24's 7,490 counted pixels), with a mean difference of 0.03 to 0.12 codes. Rg11b10Ufloat
@@ -2128,10 +2129,15 @@ and ghost bounds hold; `cargo run -p xtask -- ci` passes.
   ghost 0.0054 (0.01), FLIP 0.0076 (0.0091); native pan FLIP 0.0226 (0.027); every TAAU score
   beats bilinear at 0.67 and 0.5; and POST-25's slide.
 
-Still open:
-- Person check: the re-blessed golden and the 0.019 bound (approved in advance by the ruling).
+Person check, met: the re-blessed golden and the 0.019 bound were approved by the qa-lead
+(delegated) in `reviews/p4w-pr1020-review.md` ("Golden approvals"), as the ruling's C2 approved
+in advance.
+
+Standing rule:
 - C9: a change that moves either history path's pixels re-measures the cross bound beside its
   re-bless.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 5: MARK; built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); the golden and the 0.019 bound approved (qa-lead, delegated) there, to `reviews/post26-golden-ruling.md`; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). Every dependency is `done`.
 
 ### POST-27 Fog, cluster and cloud dispatches cover only the render rectangle
 

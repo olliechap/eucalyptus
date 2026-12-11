@@ -2456,7 +2456,7 @@ Still open:
 - Person check: PLAT-10, PLAT-11: in one sitting, on Windows and on Linux, a DualSense or Switch Pro: gyro turns the view, buttons and rumble work, unplug and replug keep the device id, and unplugging while a button is held sends the release; and Steam Deck built-in controls report motion and `handheld` (record whether Steam Input was off or the game ran outside Steam); and the five `input.gyro.*` rows PLAT-11 made live change the view as their help says (batch49-ruling-b.md B4).
 - Person check: MATH-15: run `cargo test -p euc_math --lib euler_strict_bits_are_pinned` on ARM and on Windows, and see `0xbb409551cd9ecf35` and `0x907546743e75e286`. (batch47-ruling-b.md B2)
 - Person check: REND-45: on a display with a real GPU, the `vt_residency` debug view (code 16) over a virtual-textured scene: the Okabe–Ito classes read apart on screen and match `VT_RESIDENCY_LEGEND`. (batch50-ruling.md B2)
-- Person check: PLAT-34: in desktop Chrome, a game's web build with a slow IndexedDB open, a blocked open (another tab holding an older version) and an upgraded open (a newer version opened elsewhere): each starts the game on local storage with the one warning, and the next start with IndexedDB answering moves the entries in. (reviews/p4w-pr1020-review.md C3)
+- Person check: PLAT-34: in desktop Chrome, a game's web build with a slow IndexedDB open, a blocked open (another tab holding an older version) and an upgraded open (a newer version opened elsewhere): each starts the game on local storage with the one warning, and the next start with IndexedDB answering moves the entries in. (reviews/p4w-pr1020-review.md C3) (batch-p4w-1020-ruling row 2)
 - Person check: POST-02: a Harding-type analyser run on a calibrated display: the post accessibility packet's clips 1 to 8 (`docs/game-engine/modules/rendering/reviews/post-accessibility.md`) on the GPU path at 60 fps and at 144 fps or more, flash limiter on and off, with the result written in the packet's reviewer's record. Ollie accepted the limits as written on 2026-12-08 (cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd) and did not rule on whether this run is needed.
 - Person check: SCRIPT-31: on Windows, `cargo test -p euc_script --test plugin_reload` passes: the pinned plugin's unload and swap are refused naming its holders, and it unloads once the pin drops. The refusal rests on `DynLib::image_range`'s Windows span (`GetModuleHandleExW`, `K32GetModuleInformation`), which no gate runs. A failure there is a soundness bug in hot reload: file it against SCRIPT-31's code. (batch55-ruling.md SCRIPT-31)
 
@@ -3089,7 +3089,7 @@ that the check stays fast (it reads the workspace in about 0.3 s in a debug buil
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | VER-31, RHI-34 | review |
+| P4w | XS | VER-31, RHI-34 | done |
 
 **Goal.** Filed by the VER-31 done ruling (`reviews/done-sweep/batch30-ruling.md` Q2 and F1; `reviews/done-sweep/retro-VER-31.md`
 S1). Run the browser smoke on the gate host. The qa-lead approves `shot.png`. Store it under
@@ -3102,7 +3102,7 @@ and names the path.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, IO-16.
 
-**Built (review).**
+**Built.**
 - The smoke ran on this ci host (a cloud container: SwiftShader's WebGL2 on ANGLE's Vulkan
   backend, Google Chrome for Testing 158.0.8127.88, headless): its WebGL2 shot matches the
   existing golden exactly (FLIP mean 0, p99 0, max 0, at 960 × 340), so the golden's pixels are
@@ -3118,9 +3118,9 @@ and names the path.
   (`ci-logs/p4w/rend48-ci-f5962730.log`). Only one Chromium build is installed here, so no
   second version was run.
 
-Still open:
-- qa-lead approval of `goldens/web/web_2d.png` (asked of the Decision Maker, delegated), with
-  this PR.
+Person check, met: the qa-lead (delegated) approved `goldens/web/web_2d.png` in `reviews/p4w-pr1020-review.md` ("Golden approvals"); it is byte-identical to the old fixture golden.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 7: MARK; built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); `goldens/web/web_2d.png` approved (qa-lead, delegated) there; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). Every dependency is `done`.
 
 
 ### VER-40 The page checks its own pixels on WebGPU
@@ -3660,7 +3660,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | — | review |
+| P4w | S | — | done |
 
 **Goal.** Filed by the Decision Maker's ruling on AUD-20's gate (2026-12-09). A full `xtask ci`
 takes about two hours in a cloud container, and on 2026-12-09 container restarts killed five runs
@@ -3680,7 +3680,7 @@ porcelain refuses, and the stage order is the one `ci` runs.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
 
-**Built (review).**
+**Built.**
 - `euc_build::resume`: `CiStamp` (HEAD, tree, and none for a non-empty `git status
   --porcelain`), `StageRecord` (pipeline, stamp, options, the steps passed with their logs) and
   `resume_plan`, which refuses another pipeline, HEAD, tree or options and, from a named step, a
@@ -3697,6 +3697,30 @@ porcelain refuses, and the stage order is the one `ci` runs.
   recorded; `--resume` ran the second and third only, and `--resume-from-stage` with an earlier
   step missing, a dirty tree, and other options were each refused.
 - The step output now goes through a pipe, so cargo prints without colour in a `ci` run.
+- Run again for the done ruling, at `180c614bf`'s tree (`ci-logs/p4w/batch-p4w-1020-ruler.log`): a three-step run killed in its second step kept the first; a dirty tree, other options and `--resume-from-stage` past an unpassed step were refused; `--resume` ran the second and third and ended `ci ok (resumed …)` naming the first's log.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 1: MARK WITH FILING (VER-53, a resume stamps `--base` by its commit); built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); the kill-and-resume run at `180c614bf`'s tree in `ci-logs/p4w/batch-p4w-1020-ruler.log`; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). It has no dependency.
+
+### VER-53 A resumed `xtask ci` stamps the affected base by commit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | VER-47 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/batch-p4w-1020-ruling.md` row 1 (VER-47), from
+`reviews/p4w-pr1020-review.md`'s note. `xtask ci` records a run's options as text, and
+`--affected --base origin/main` is recorded by the ref's name. A run killed part way and resumed
+after `origin/main` moved has the same options text, so it resumes, and its later steps run over
+another affected set than its earlier ones.
+
+**Scope.** Resolve `--base` to its commit when the run starts and record that commit in the
+options; a resume whose base resolves to another commit is refused, naming both. A run without
+`--affected` is unchanged.
+
+**Done when.** A `resume_plan` test where the record's base commit differs from the resume's
+refuses; the same base resumes; `cargo test -p euc_build`; `cargo run -p xtask -- ci` passes.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md).
 
 ### VER-48 Nightly gates get wall clocks of their own
 
