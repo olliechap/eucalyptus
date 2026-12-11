@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
+use crate::profile::ToolProfile;
 use crate::resources::Resources;
 use crate::token::{Authority, TokenLedger};
 use crate::{
@@ -24,6 +25,10 @@ pub enum RegistryError {
     DuplicateTool(String),
     #[error("tool `{0}` needs an object input schema")]
     BadSchema(String),
+    #[error("{0}")]
+    BadProfile(String),
+    #[error("no tool profile `{id}`; profiles: {known}")]
+    UnknownProfile { id: String, known: String },
 }
 
 /// A namespace as discovery shows it.
@@ -46,8 +51,9 @@ struct Entry {
 /// and appends an [`AuditEntry`].
 ///
 /// The registry adds a `surface` namespace for discovery: `surface_namespaces`,
-/// `surface_describe` and `surface_search`. They keep a model's context small when the
-/// catalogue grows past what fits in one tool list.
+/// `surface_describe`, `surface_search` and `surface_profiles`. They keep a model's context
+/// small when the catalogue grows past what fits in one tool list, as do tool profiles
+/// ([`ToolProfile`], [`Registry::use_profile`]).
 pub struct Registry {
     entries: Vec<Entry>,
     grants: Grants,
@@ -60,6 +66,10 @@ pub struct Registry {
     clock: fn() -> u64,
     router: Option<Box<dyn CallRouter>>,
     resources: Option<Resources>,
+    /// The tool profiles a client may pick (MCP-12), sorted by id.
+    profiles: Vec<ToolProfile>,
+    /// The profile [`Registry::listed_tools`] lists, if one is picked.
+    profile: Option<usize>,
 }
 
 /// Sees every admitted call, before and after it runs, and may run it somewhere else: a host
@@ -102,7 +112,75 @@ impl Registry {
             clock: crate::audit::unix_ms,
             router: None,
             resources: None,
+            profiles: Vec::new(),
+            profile: None,
         }
+    }
+
+    /// Offers `profiles` to clients ([`ToolProfile`]): checked, sorted by id, one per id.
+    pub fn with_profiles(mut self, profiles: Vec<ToolProfile>) -> Result<Self, RegistryError> {
+        let mut profiles = profiles;
+        profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        for (i, profile) in profiles.iter().enumerate() {
+            profile.validate().map_err(RegistryError::BadProfile)?;
+            if i > 0 && profiles[i - 1].id == profile.id {
+                return Err(RegistryError::BadProfile(format!(
+                    "profile `{}` is listed twice",
+                    profile.id
+                )));
+            }
+        }
+        self.profiles = profiles;
+        self.profile = None;
+        Ok(self)
+    }
+
+    /// Every profile, sorted by id.
+    pub fn profiles(&self) -> &[ToolProfile] {
+        &self.profiles
+    }
+
+    pub fn profile(&self, id: &str) -> Option<&ToolProfile> {
+        self.profiles.iter().find(|p| p.id == id)
+    }
+
+    /// The profile picked with [`Registry::use_profile`].
+    pub fn active_profile(&self) -> Option<&ToolProfile> {
+        self.profile.map(|i| &self.profiles[i])
+    }
+
+    /// Lists only `id`'s tools from now on, or every allowed tool for `None`.
+    pub fn use_profile(&mut self, id: Option<&str>) -> Result<(), RegistryError> {
+        self.profile = match id {
+            None => None,
+            Some(id) => Some(
+                self.profiles
+                    .iter()
+                    .position(|p| p.id == id)
+                    .ok_or_else(|| RegistryError::UnknownProfile {
+                        id: id.to_string(),
+                        known: self
+                            .profiles
+                            .iter()
+                            .map(|p| p.id.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    })?,
+            ),
+        };
+        Ok(())
+    }
+
+    /// What a client lists: the allowed tools, only the active profile's when one is picked,
+    /// and always the discovery tools (`surface_*`), so the rest can still be found.
+    pub fn listed_tools(&self) -> Vec<&ToolDesc> {
+        let profile = self.active_profile();
+        self.allowed_tools()
+            .into_iter()
+            .filter(|tool| {
+                profile.is_none_or(|p| tool.namespace() == "surface" || p.includes(tool.name))
+            })
+            .collect()
     }
 
     /// Passes every admitted call through `router` ([`CallRouter`]).
@@ -464,6 +542,22 @@ impl Registry {
                         .into(),
                 )
             }
+            "surface_profiles" => {
+                let profiles: Vec<Value> = self
+                    .profiles
+                    .iter()
+                    .map(|p| {
+                        let count = self.tools().iter().filter(|t| p.includes(t.name)).count();
+                        json!({
+                            "id": p.id,
+                            "summary": p.summary,
+                            "tool_count": count,
+                            "active": self.active_profile().is_some_and(|a| a.id == p.id)
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "profiles": profiles }).into())
+            }
             "surface_search" => {
                 let query = args.required_str("query")?.to_lowercase();
                 let words: Vec<&str> = query.split_whitespace().collect();
@@ -578,6 +672,13 @@ fn discovery_tools() -> Vec<ToolDesc> {
             "required": ["namespace"],
             "additionalProperties": false
         })),
+        ToolDesc::new(
+            "surface_profiles",
+            "List tool profiles",
+            "Lists the tool profiles: named sets of tools for one kind of task, such as gameplay_debug, with how many tools each holds and which one this connection lists. A client picks one at initialize (`_meta` `eucalyptus/profile`) or with `eucalyptus-mcp serve --profile`; tools outside it can still be found with surface_search and called.",
+            Permission::CatalogueRead,
+        )
+        .output(serde_json::json!({"type": "object", "properties": {"profiles": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "summary": {"type": "string"}, "tool_count": {"type": "integer"}, "active": {"type": "boolean"}}}}}, "required": ["profiles"]})),
         ToolDesc::new(
             "surface_search",
             "Search tools",
@@ -811,6 +912,50 @@ mod tests {
             registry.call("surface_describe", &json!({ "namespace": "nope" }), &ctx),
             Err(ToolError::NotFound { .. })
         ));
+    }
+
+    /// MCP-12: a profile narrows the list a client sees to its tools and the discovery tools;
+    /// calls outside it still run, and `surface_profiles` lists every profile.
+    #[test]
+    fn profiles_narrow_the_listed_tools() {
+        let profile = |id: &str, include: &[&str]| ToolProfile {
+            id: id.into(),
+            summary: format!("{id} work"),
+            include: include.iter().map(|s| s.to_string()).collect(),
+            exclude: Vec::new(),
+        };
+        let mut registry = Registry::new(Grants::all())
+            .with_profiles(vec![profile("talk", &["echo_say"]), profile("all", &["*"])])
+            .unwrap();
+        registry.register(Echo { calls: 0 }).unwrap();
+        assert_eq!(registry.profiles()[0].id, "all");
+        let everything = registry.listed_tools().len();
+        assert_eq!(everything, registry.allowed_tools().len());
+        registry.use_profile(Some("talk")).unwrap();
+        let listed: Vec<&str> = registry.listed_tools().iter().map(|t| t.name).collect();
+        assert!(listed.contains(&"echo_say"));
+        assert!(listed
+            .iter()
+            .all(|n| *n == "echo_say" || n.starts_with("surface_")));
+        assert!(listed.contains(&"surface_profiles"));
+        let ctx = CallContext::new("test");
+        let shown = registry.call("surface_profiles", &json!({}), &ctx).unwrap();
+        assert_eq!(shown.value["profiles"][1]["id"], "talk");
+        assert_eq!(shown.value["profiles"][1]["tool_count"], 1);
+        assert_eq!(shown.value["profiles"][1]["active"], true);
+        assert_eq!(shown.value["profiles"][0]["active"], false);
+        let unknown = registry.use_profile(Some("nope")).unwrap_err();
+        assert!(unknown.to_string().contains("all, talk"), "{unknown}");
+        registry.use_profile(None).unwrap();
+        assert_eq!(registry.listed_tools().len(), everything);
+        let twice = Registry::new(Grants::all())
+            .with_profiles(vec![profile("a", &["*"]), profile("a", &["*"])])
+            .err()
+            .unwrap();
+        assert!(twice.to_string().contains("twice"));
+        assert!(Registry::new(Grants::all())
+            .with_profiles(vec![profile("Bad", &["*"])])
+            .is_err());
     }
 
     /// A surface whose tools come and go, like a studio that opens and closes.

@@ -52,10 +52,12 @@ mod mcp;
 mod net_session;
 mod net_udp;
 mod process;
+pub mod profiles;
 mod resources;
 mod schema_catalogue;
 mod sessions;
 pub mod studio;
+pub mod subscriptions;
 mod sync_lane;
 mod tasks;
 mod terrain_capture;
@@ -98,6 +100,7 @@ pub use euc_replication::ReplSurface;
 pub use euc_script::ScriptSurface;
 pub use euc_settings::SettingsSurface;
 pub use euc_terrain_cook::TerrainSurface;
+pub use euc_tilemap::TilemapSurface;
 pub use euc_transport::NetSurface;
 pub use euc_ui::{UiSurface, UI_SCREENS};
 pub use euc_vfx::VfxSurface;
@@ -328,6 +331,7 @@ fn with_surfaces_at(
     registry.register(CharSurface::new(sessions.clone()))?;
     registry.register(VfxSurface::new(root, sessions.clone()))?;
     registry.register(VoxelSurface::new(root))?;
+    registry.register(TilemapSurface::new(root))?;
     registry.register(ProcgenSurface::new(
         root,
         std::sync::Arc::new(procgen_nodes()),
@@ -402,7 +406,12 @@ pub fn serve_registry_with(
     registry.register(StudioSurface::new(root, grants.clone()))?;
     registry.register(StudioSurface::collab(root, grants))?;
     registry.refresh();
-    Ok(registry)
+    // The built-in tool profiles and the project's own (MCP-12); a client picks one.
+    let (profiles, problems) = profiles::load_profiles(root);
+    for problem in problems {
+        eprintln!("eucalyptus-mcp: tool profiles: {problem}");
+    }
+    registry.with_profiles(profiles)
 }
 
 #[cfg(test)]
@@ -412,6 +421,27 @@ mod tests {
 
     /// DIAG-14: the capture tools are registered with the project's saved `diag.capture_*`
     /// values, not the defaults: a project that keeps 2 captures keeps 2.
+    /// MCP-12: every pattern of every built-in profile names a tool the server serves, so a
+    /// renamed tool cannot leave a profile quietly empty. The studio's `editor_*` and `collab_*`
+    /// tools come and go with a studio, so their patterns are not checked here.
+    #[test]
+    fn every_built_in_profile_names_served_tools() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let registry = serve_registry_with(&root, Grants::all(), None).unwrap();
+        let names: Vec<&str> = registry.tools().iter().map(|t| t.name).collect();
+        assert_eq!(registry.profiles().len(), 7);
+        for profile in registry.profiles() {
+            let unmatched: Vec<&str> = profile
+                .unmatched(&names)
+                .into_iter()
+                .filter(|p| !p.starts_with("editor_") && !p.starts_with("collab_"))
+                .collect();
+            assert!(unmatched.is_empty(), "{}: {unmatched:?}", profile.id);
+            let count = names.iter().filter(|n| profile.includes(n)).count();
+            assert!(count >= 5, "{} holds {count} tools", profile.id);
+        }
+    }
+
     #[test]
     fn the_capture_tools_take_the_project_s_capture_settings() {
         let root = std::env::temp_dir().join(format!("euc-mcp-capture-{}", std::process::id()));

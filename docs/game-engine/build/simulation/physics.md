@@ -2192,7 +2192,7 @@ fault token and is not in this WP (R33).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-32 | todo |
+| P4 | S | PHYS-32 | review |
 
 **Goal.** Every caller whose correctness argument treats a core-query normal as the gradient of
 the gap, or the gap as a bound, either holds with the default normal's accuracy (θ ≤ √(2Δ/D))
@@ -2208,6 +2208,30 @@ list.
 
 **Done when.** The audit table is in the PR. Each moved caller has a test showing its bound
 holds with the certificate. `cargo run -p xtask -- ci`.
+
+**Built (the audit).** No caller needed moving: PHYS-25 PR B already put every swept query of
+the character on PHYS-32's precise mode, and no other caller in scope reads a core-query normal
+as a gradient or its gap as a bound. Read on `main` at this WP's base. θ below is the default
+normal's error, at most √(2Δ/D) (8.9e-4 rad measured on triangles, PHYS-32).
+
+| Caller | What it reads | Gradient or bound? | Verdict |
+|---|---|---|---|
+| Swept CCD: rapier's CCD solver (`world.rs`) | rapier's own time of impact | Neither: never calls the core query | No change |
+| Swept queries: `SceneQuery::sweep_local` (casts, projectiles, PHYS-27's exact ball cast) | parry's shape cast or `ball_cast`'s `f64` cast | Neither: never calls the core query | No change |
+| The mover's advance (`character/mover.rs`, PHYS-25 PR B): detection, placement, final check | Certified samples (`precise::contact_at`), face-plane lines (`precise::face_lines`), the call's earlier samples | Both: the slope of every line is u·dir from the certificate, offset by `dist_lo` | Already precise |
+| The mover's fallback where PHYS-32 gives no certificate (cylinder, cone, touching cores) | The default query's `d` and `n` | The line is values-only (`d − 1e-6 − |x − t|`, slope 0, `Line::at_pose` takes −|P − E|), so no bound reads `n` (mutant 44 guards it). `n` picks "approaching" (`n·dir < TANGENT`) and weighs ρ's pose rounding: a choice of branch and a term whose error from θ is θ·√3·ulp(1,088 m) ≤ 2e-7 m, inside ρ's 1e-6 | Holds with the default; precise mode has no answer to give |
+| Ground snap, step-up and the ground probe (`probe_place`, `descend`, `step_up_mover`) | The mover's stops | As the advance | Already precise |
+| Slope limit (`walkable`, `clip`, the crease) | The stop's normal: the certificate's u when certified | Neither: a classification by `cos_max_slope` and a slide direction; the next advance proves its own stop | No change |
+| Depenetration (`character.rs` `depenetrate`, through `contacts_local` and `contact_pair`, the PHYS-24, PHYS-29 and PHYS-30 paths and PHYS-31's band) | Default `dist` as depth, `n` as push direction | Neither as a proof: each push re-queries, and the loop stops within 1e-4 of the skin. A push p along n raises the gap by at least p·cos θ: under 2e-7 m short for p ≤ r + 2·skin | Holds with the default |
+| The push credit rule (`credit`, `kept_character_push`) | Depenetration's pushes | Excluded (Addendum 4 (d)) | No change |
+| Solver contacts (rapier's narrow phase) | rapier's manifolds | Excluded (Addendum 4 (d)) | No change |
+| Navigation bakes (`euc_nav_build` `PhysicsSource`) | `SceneQuery::triangles`: collider triangles, slopes from their own geometry | Neither: never calls the core query | No change |
+| `faults.rs`, the agent surface, tests | Measurement and the `physics_raycast` tool | Neither | No change |
+
+The default mode is unchanged, so no Class B token and no pin moves. Since no caller moved,
+there is no new test; the mover's existing mutants already catch a default normal read in a
+bound (41: slope from `n`; 44: a values-only line given `n` as its shift).
+
 
 ### PHYS-34 The precise query's cost: allocation-free, one tightness cap
 

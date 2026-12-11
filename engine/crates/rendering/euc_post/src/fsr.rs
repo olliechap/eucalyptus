@@ -39,9 +39,9 @@ use euc_renderer::{
     RenderGraph, TextureRead, ViewId,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, Device, Format,
-    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, ShaderStages, StoreOp,
+    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
+    Buffer, BufferDesc, BufferUsage, ColorTarget, Device, Format, GraphicsPipelineDesc, LoadOp,
+    PipelineDesc, PipelineHandle, ShaderStages, StoreOp,
 };
 
 use crate::upscaler::{UpscaleCaps, UpscaleInputs, Upscaler};
@@ -643,17 +643,15 @@ impl Upscaler for FsrUpscaler {
                         return;
                     }
                     ctx.encoder.set_pipeline(pipeline);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "post.fsr",
-                            layout,
-                            vec![
-                                BindingResource::Texture(src),
-                                BindingResource::buffer(exposure),
-                                BindingResource::buffer(buffer),
-                            ],
-                        ),
+                        "post.fsr",
+                        layout,
+                        [
+                            BindingResource::Texture(src),
+                            BindingResource::buffer(exposure),
+                            BindingResource::buffer(buffer),
+                        ],
                     );
                     ctx.encoder.draw(3, 1, 0, 0);
                     ctx.end_render_pass();

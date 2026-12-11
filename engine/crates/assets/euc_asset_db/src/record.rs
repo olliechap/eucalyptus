@@ -46,6 +46,10 @@ pub mod metrics {
     pub const BONES: &str = "bones";
     pub const CLIP_SECONDS: &str = "clip_seconds";
     pub const SOURCE_BYTES: &str = "source_bytes";
+    /// An HDR texture's cooked levels in a `web-client-etc2` cook, and the same after zstd at
+    /// the default `io.zstd_level` (APIPE-50 C6).
+    pub const HDR_BYTES: &str = "hdr_bytes";
+    pub const HDR_ZSTD_BYTES: &str = "hdr_zstd_bytes";
 }
 
 /// Typed extracted values: dimensions, triangle counts, durations.

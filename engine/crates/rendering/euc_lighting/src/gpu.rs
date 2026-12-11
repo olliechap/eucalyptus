@@ -5,9 +5,9 @@ use euc_renderer::graph::{GraphTexture, PassBuilder, PassContext, TextureRead};
 use euc_renderer::shaders::{FULLSCREEN_WGSL, VIEW_WGSL};
 use euc_renderer::RenderError;
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, ColorAttachment, ColorTarget, Device, Format, GraphicsPipelineDesc,
-    PassTimestamps, PipelineDesc, PipelineHandle, RenderPassDesc, ShaderLibrary, ShaderStages,
+    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
+    ColorAttachment, ColorTarget, Device, Format, GraphicsPipelineDesc, PassTimestamps,
+    PipelineDesc, PipelineHandle, RenderPassDesc, ShaderLibrary, ShaderStages,
 };
 
 use crate::shaders::{BRDF_WGSL, COMMON_WGSL};
@@ -122,19 +122,14 @@ pub(crate) fn draw_fullscreen_targets(
         timestamps,
     });
     ctx.encoder.set_pipeline(pipeline);
-    ctx.encoder.bind_transient(
+    ctx.bind_sequential(
         0,
-        &BindGroupDesc::sequential(
-            "lighting.view",
-            view_layout,
-            vec![BindingResource::buffer(view)],
-        ),
+        "lighting.view",
+        view_layout,
+        [BindingResource::buffer(view)],
     );
     for (index, layout, resources) in groups {
-        ctx.encoder.bind_transient(
-            *index,
-            &BindGroupDesc::sequential("lighting.pass", *layout, resources.clone()),
-        );
+        ctx.bind_sequential(*index, "lighting.pass", *layout, resources.clone());
     }
     ctx.encoder.draw(3, 1, 0, 0);
     ctx.encoder.end_render_pass();

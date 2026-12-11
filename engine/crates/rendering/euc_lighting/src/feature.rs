@@ -50,13 +50,12 @@ use euc_renderer::{
     GBUFFER_EMISSIVE, GBUFFER_MODEL_WGSL, GBUFFER_MOTION, GBUFFER_NORMAL, SCENE_HDR,
 };
 use euc_rhi::{
-    AccessScope, BindGroup, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
-    BufferDesc, BufferUsage, CompareFunction, ComputePassDesc, ComputePipelineDesc,
-    DepthAttachment, Device, FilterMode, Format, IndexFormat, LoadOp, PassTimestamps, PipelineDesc,
-    PipelineHandle, RenderPassDesc, SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderLibrary,
-    ShaderStages, StorageAccess, StoreOp, Texture, TextureData, TextureDesc, TextureDimension,
-    TextureRegion, TextureState, TextureUsage, TextureView, TextureViewDesc, ViewDimension,
-    ViewRef,
+    AccessScope, BindGroup, BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc,
+    BufferUsage, CompareFunction, ComputePassDesc, ComputePipelineDesc, DepthAttachment, Device,
+    FilterMode, Format, IndexFormat, LoadOp, PassTimestamps, PipelineDesc, PipelineHandle,
+    RenderPassDesc, SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderLibrary, ShaderStages,
+    StorageAccess, StoreOp, Texture, TextureData, TextureDesc, TextureDimension, TextureRegion,
+    TextureState, TextureUsage, TextureView, TextureViewDesc, ViewDimension, ViewRef,
 };
 
 use crate::captures::{
@@ -1828,15 +1827,12 @@ impl ShadowJob {
                 )),
                 timestamps,
             });
-            let view_group = BindGroupDesc::sequential(
-                "lighting.shadow_view",
-                self.pipelines.view_layout,
-                vec![BindingResource::Buffer {
-                    buffer: self.views,
-                    offset: *slot as u64 * VIEW_SLOT,
-                    size: Some(ViewUniforms::SIZE),
-                }],
-            );
+            let view_entry = BindingResource::Buffer {
+                buffer: self.views,
+                offset: *slot as u64 * VIEW_SLOT,
+                size: Some(ViewUniforms::SIZE),
+            };
+            let view_layout = self.pipelines.view_layout;
             // Solid, then cross-fading (LGT-19), then each masked material's casters.
             let order = [
                 (0, false, false),
@@ -1865,15 +1861,18 @@ impl ShadowJob {
                         if let Some(m) = masked {
                             ctx.encoder.set_bind_group(3, m.bind_group);
                         }
-                        ctx.encoder.bind_transient(0, &view_group);
+                        ctx.bind_sequential(
+                            0,
+                            "lighting.shadow_view",
+                            view_layout,
+                            [view_entry.clone()],
+                        );
                         ctx.encoder.set_bind_group(1, self.scene_group);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             2,
-                            &BindGroupDesc::sequential(
-                                "lighting.shadow_visible",
-                                self.pipelines.draw_layout,
-                                vec![BindingResource::buffer(self.visible)],
-                            ),
+                            "lighting.shadow_visible",
+                            self.pipelines.draw_layout,
+                            [BindingResource::buffer(self.visible)],
                         );
                         ctx.encoder.set_vertex_buffer(0, self.vertices[bin], 0);
                         ctx.encoder
@@ -1893,11 +1892,10 @@ impl ShadowJob {
             // six vertices a caster from geometry's depth-only impostor pipeline (LGT-19).
             if let Some((kit, entries)) = self.impostors.as_ref().filter(|_| !runs.is_empty()) {
                 ctx.encoder.set_pipeline(kit.pipeline());
-                ctx.encoder.bind_transient(0, &view_group);
+                ctx.bind_sequential(0, "lighting.shadow_view", view_layout, [view_entry.clone()]);
                 ctx.encoder.set_bind_group(1, self.scene_group);
                 for (impostor, first, count) in runs {
-                    if let Some(group) = kit.bind_group(*impostor, *entries) {
-                        ctx.encoder.bind_transient(2, &group);
+                    if kit.bind(ctx, 2, *impostor, *entries) {
                         ctx.encoder.draw(6 * count, 1, 6 * first, 0);
                     }
                 }
@@ -1906,9 +1904,10 @@ impl ShadowJob {
             if let Some((casters, data)) = &self.casters {
                 for c in casters {
                     c.record(&mut MapCasterPass {
-                        encoder: &mut *ctx.encoder,
+                        ctx: &mut *ctx,
                         map: *slot as usize,
-                        view: &view_group,
+                        view_layout,
+                        view: view_entry.clone(),
                         scene: self.scene_group,
                         data: *data,
                     });
@@ -3449,7 +3448,7 @@ impl LightingFeature {
                     move |pass| {
                         pass.side_effect();
                         Box::new(move |ctx| {
-                            capture.record(ctx.encoder, timer.pass(SURFACE_CACHE_CAPTURE_PASS));
+                            capture.record(ctx, timer.pass(SURFACE_CACHE_CAPTURE_PASS));
                         })
                     },
                 );
@@ -3473,9 +3472,9 @@ impl LightingFeature {
                             Box::new(move |ctx| {
                                 let stamps = timer.pass(name);
                                 if combine {
-                                    dispatch.record_combine(ctx.encoder, stamps);
+                                    dispatch.record_combine(ctx, stamps);
                                 } else {
-                                    dispatch.record_light(ctx.encoder, stamps);
+                                    dispatch.record_light(ctx, stamps);
                                 }
                             })
                         },
@@ -4630,28 +4629,24 @@ impl LightingFeature {
                         timestamps,
                     });
                     ctx.encoder.set_pipeline(gpu.cluster);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "lighting.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view)],
-                        ),
+                        "lighting.view",
+                        view_layout,
+                        [BindingResource::buffer(view)],
                     );
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         1,
-                        &BindGroupDesc::sequential(
-                            "lighting.clusters",
-                            gpu.cluster_layout,
-                            vec![
-                                BindingResource::buffer(uniform),
-                                BindingResource::buffer(lights),
-                                BindingResource::buffer(grid_b),
-                                BindingResource::buffer(list_b),
-                                BindingResource::buffer(counter_b),
-                                BindingResource::buffer(capture_buffer),
-                            ],
-                        ),
+                        "lighting.clusters",
+                        gpu.cluster_layout,
+                        [
+                            BindingResource::buffer(uniform),
+                            BindingResource::buffer(lights),
+                            BindingResource::buffer(grid_b),
+                            BindingResource::buffer(list_b),
+                            BindingResource::buffer(counter_b),
+                            BindingResource::buffer(capture_buffer),
+                        ],
                     );
                     ctx.encoder.dispatch(groups, 1, 1);
                     ctx.encoder.end_compute_pass();
@@ -5127,44 +5122,38 @@ impl LightingFeature {
                             timestamps,
                         });
                         ctx.encoder.set_pipeline(gpu.volume);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "lighting.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view)],
-                            ),
+                            "lighting.view",
+                            view_layout,
+                            [BindingResource::buffer(view)],
                         );
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             1,
-                            &BindGroupDesc::sequential(
-                                "lighting.volume_data",
-                                gpu.volume_data_layout,
-                                vec![
-                                    BindingResource::buffer(uniform),
-                                    BindingResource::buffer(lights),
-                                    BindingResource::buffer(grid_b),
-                                    BindingResource::buffer(list_b),
-                                    BindingResource::buffer(layers_buffer),
-                                    BindingResource::buffer(slot_buffer),
-                                    BindingResource::buffer(probes_buffer),
-                                    BindingResource::buffer(volume_dims),
-                                ],
-                            ),
+                            "lighting.volume_data",
+                            gpu.volume_data_layout,
+                            [
+                                BindingResource::buffer(uniform),
+                                BindingResource::buffer(lights),
+                                BindingResource::buffer(grid_b),
+                                BindingResource::buffer(list_b),
+                                BindingResource::buffer(layers_buffer),
+                                BindingResource::buffer(slot_buffer),
+                                BindingResource::buffer(probes_buffer),
+                                BindingResource::buffer(volume_dims),
+                            ],
                         );
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             2,
-                            &BindGroupDesc::sequential(
-                                "lighting.volume_maps",
-                                gpu.volume_maps_layout,
-                                vec![
-                                    BindingResource::View(cascade_view),
-                                    BindingResource::View(local_view),
-                                    BindingResource::Sampler(gpu.sampler),
-                                    BindingResource::Texture(occlusion),
-                                    BindingResource::Texture(out),
-                                ],
-                            ),
+                            "lighting.volume_maps",
+                            gpu.volume_maps_layout,
+                            [
+                                BindingResource::View(cascade_view),
+                                BindingResource::View(local_view),
+                                BindingResource::Sampler(gpu.sampler),
+                                BindingResource::Texture(occlusion),
+                                BindingResource::Texture(out),
+                            ],
                         );
                         ctx.encoder.dispatch(groups[0], groups[1], 1);
                         ctx.encoder.end_compute_pass();

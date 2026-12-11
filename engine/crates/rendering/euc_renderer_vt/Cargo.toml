@@ -22,6 +22,7 @@ euc_io = { workspace = true }
 euc_kernel = { workspace = true }
 # Memory pressure levels shrink the atlas (REND-42).
 euc_memory = { workspace = true }
+euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 # The render feature (REND-39): a peer at L3, listed in layers.ron's peers.
 euc_renderer = { workspace = true }

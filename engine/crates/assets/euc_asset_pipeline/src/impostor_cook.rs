@@ -312,6 +312,7 @@ fn encode_recipe(settings: &ImpostorCookSettings, source: &ImpostorSource) -> Ve
     w.u8(match settings.compression {
         Compression::Uncompressed => 0,
         Compression::Block => 1,
+        Compression::Etc2 => 2,
     });
     w.put(&source.mesh.to_bytes());
     w.put(&source.mesh_hash.0);
@@ -366,6 +367,7 @@ fn decode_recipe(bytes: &[u8]) -> Result<Recipe, String> {
     let compression = match r.u8().map_err(e)? {
         0 => Compression::Uncompressed,
         1 => Compression::Block,
+        2 => Compression::Etc2,
         _ => return Err("the recipe has a bad compression".into()),
     };
     let mesh = AssetId::from_bytes(r.get().map_err(e)?);
@@ -548,6 +550,8 @@ impl CookStep for ImpostorStep<'_> {
                 stats.empty_frames, stats.frames
             ));
         }
+        // An `Etc2` target keeps the atlas uncompressed for now: ETC2 atlases come with the
+        // ETC2 atlas and page work (APIPE-50c).
         if settings.compression == Compression::Block {
             compress(ctx, &mut impostor);
         }
