@@ -832,6 +832,8 @@ impl Cooker {
             } else {
                 None
             },
+            // Only the web-client cook: a package read whole is checked against its root.
+            block_leaves: target.range_chunks,
         })
     }
 
@@ -2750,6 +2752,8 @@ struct ReleaseLayout {
     zstd_level: u8,
     range_chunk: u32,
     dependencies: Option<Vec<u8>>,
+    /// Write the block hash table, so a browser checks each signed block it fetches (IO-22).
+    block_leaves: bool,
 }
 
 /// The dependency index of a package read over HTTP (IO-17): for each content path, every
@@ -2810,6 +2814,7 @@ fn write_release(
         zstd_level,
         range_chunk,
         dependencies,
+        block_leaves,
     } = layout;
     std::fs::create_dir_all(dir)
         .map_err(|e| AssetError::Cook(format!("{}: {e}", dir.display())))?;
@@ -2824,6 +2829,10 @@ fn write_release(
     if range_chunk > 0 {
         build.field(b"range chunks");
         build.field(&range_chunk.to_le_bytes());
+    }
+    // The block hash table changes the bytes too; only packages that carry it name it.
+    if block_leaves {
+        build.field(b"block leaves");
     }
     // The dependency index: a changed hard edge changes it without changing any asset's bytes.
     if let Some(index) = &dependencies {
@@ -2845,6 +2854,7 @@ fn write_release(
     writer
         .set_range_chunk(range_chunk)
         .map_err(|e| AssetError::Cook(e.to_string()))?;
+    writer.set_block_leaves(block_leaves);
     let mut entries = Vec::new();
     let mut registry = RegistryWriter::new();
     let package_hint = registry.package(build_id)?;

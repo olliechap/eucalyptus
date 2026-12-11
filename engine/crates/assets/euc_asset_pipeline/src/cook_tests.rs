@@ -4131,6 +4131,12 @@ fn the_web_client_cooks_bc_and_opus_in_range_chunks() {
     let header = reader.header().clone();
     assert_eq!(header.range_chunks(), Some(64 * 1024));
     assert_eq!(header.platform, euc_io::package::type_code("web"));
+    // The block hash table, so a browser checks each signed block it fetches (IO-22).
+    assert_ne!(header.flags & euc_io::package::FLAG_BLOCK_LEAVES, 0);
+    assert_eq!(
+        reader.block_leaves().map(<[_]>::len),
+        Some(reader.blocks().len())
+    );
     for block in reader.blocks() {
         let chunks = header
             .chunks_for(block.offset, u64::from(block.csize))
@@ -4166,6 +4172,9 @@ fn the_web_client_cooks_bc_and_opus_in_range_chunks() {
     )
     .unwrap();
     assert_eq!(pc.header().range_chunks(), None);
+    // Only the web-client cook writes leaves; the build id names them only there (IO-22 C10).
+    assert_eq!(pc.header().flags & euc_io::package::FLAG_BLOCK_LEAVES, 0);
+    assert!(pc.block_leaves().is_none());
     assert_ne!(pc.header().build_id, header.build_id);
 }
 
