@@ -221,12 +221,15 @@ pub struct InterpolationBuffer<T> {
     /// Its type's delay multiplier was refused for it, its collider hit-relevant: counted once,
     /// and gone with the buffer (NETC-46).
     multiplier_refused: bool,
-    /// The entity's [`NetTeleport`](crate::NetTeleport) sequence as last read; the first is a
+    /// The entity's [`NetTeleport`](crate::NetTeleport) stamp as last read; the first is a
     /// baseline (NETC-26).
-    teleport_seq: Option<u8>,
+    teleport_stamp: Option<crate::NetTeleport>,
     /// The server tick of the newest teleport: no sample blends across it. States before it are
     /// drawn until render time reaches it, and states from it after (NETC-26).
     cut: Option<u64>,
+    /// A cut noted and not yet drawn: the first draw from the states at or after it is the frame
+    /// the entity's drawn discontinuity count moves on (ruling A11).
+    cut_pending: bool,
 }
 
 /// At most this many extrapolation sweeps a frame, over every interpolated type (NETC-46): an
@@ -276,24 +279,43 @@ impl<T: Interpolated> InterpolationBuffer<T> {
             blend: None,
             sweep: None,
             multiplier_refused: false,
-            teleport_seq: None,
+            teleport_stamp: None,
             cut: None,
+            cut_pending: false,
         }
     }
 
-    /// Reads the entity's teleport stamp (NETC-26): when its sequence changed since the last
-    /// read, the stamp's tick becomes the buffer's cut, any extrapolation blend is dropped, and
-    /// it returns true. The first stamp read is a baseline.
+    /// Reads the entity's teleport stamp (NETC-26): when it changed since the last read (its
+    /// `seq` or its `tick`: the whole stamp, ruling A3), the stamp's tick becomes the buffer's
+    /// cut, any extrapolation blend is dropped, and it returns true. The first stamp read is a
+    /// baseline.
     pub fn note_teleport(&mut self, stamp: &crate::NetTeleport) -> bool {
-        let changed = self.teleport_seq.is_some_and(|seq| seq != stamp.seq);
-        self.teleport_seq = Some(stamp.seq);
+        let changed = self.teleport_stamp.is_some_and(|seen| seen != *stamp);
+        self.teleport_stamp = Some(*stamp);
         if changed {
             let newest = self.newest_tick().unwrap_or(0);
             self.cut = Some(stamp.tick_at_or_before(newest));
+            self.cut_pending = true;
             self.blend = None;
             self.last = None;
         }
         changed
+    }
+
+    /// Whether a draw at `server_tick` is the first from the states at or after the noted cut
+    /// (NETC-26, ruling A11): true once a cut, on the frame the drawn pose crosses it. The
+    /// sampler moves the entity's drawn discontinuity count then, not when the stamp arrives,
+    /// which is a delay earlier, so a rig, the motion vectors and animation cut on the frame
+    /// that draws the jump.
+    fn take_cut_drawn(&mut self, server_tick: f64) -> bool {
+        let Some(cut) = self.cut.filter(|_| self.cut_pending) else {
+            return false;
+        };
+        let crossed = server_tick >= cut as f64 || self.oldest_tick().is_some_and(|o| o >= cut);
+        if crossed {
+            self.cut_pending = false;
+        }
+        crossed
     }
 
     /// The server tick of the newest teleport the buffer cuts at, if any (NETC-26).
@@ -1043,10 +1065,9 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
             .map(|p| p.query());
         self.cuts.clear();
         for (e, buffer, wt, drawn, net, handback, collider, teleport) in remote.iter_mut(world) {
-            // A teleport since the last frame (NETC-26): the buffer cuts at its tick, and the
-            // entity's drawn discontinuity count moves, so a rig following it cuts.
-            if teleport.is_some_and(|t| buffer.note_teleport(t)) {
-                self.cuts.push(e);
+            // A teleport since the last frame (NETC-26): the buffer cuts at its tick.
+            if let Some(t) = teleport {
+                buffer.note_teleport(t);
             }
             // The type's multiplier, unless this entity's collider is hit-relevant: lag
             // compensation rewinds it to the shooter's one view time, so it is drawn there
@@ -1093,6 +1114,13 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
                 self.values.push((e, sampled.value().clone()));
                 continue;
             };
+            // The frame that draws the pose across a teleport's cut: the entity's drawn
+            // discontinuity count moves, once, so a rig following it, its motion vectors and its
+            // animation cut on it (NETC-26, ruling A11). Only the type that carries the pose
+            // counts it, so an entity with several interpolated types cuts once.
+            if buffer.take_cut_drawn(render_tick) {
+                self.cuts.push(e);
+            }
             // A pose is drawn as an offset from the simulated one; none yet, nothing to draw.
             let Some(wt) = wt else {
                 continue;

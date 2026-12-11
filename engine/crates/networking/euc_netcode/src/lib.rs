@@ -289,7 +289,7 @@ pub use confirm::{
 };
 pub use euc_netcode_macros::{Interpolated, PredictedComponent};
 pub use limits::{FireLimits, MissingLimits, MovementEnvelope, NetValidation, ValidationLimits};
-pub use record::{FireBucket, ServerMotion, ServerRecord, FIRE_SLACK_S};
+pub use record::{FireBucket, MotionDiscontinuity, ServerMotion, ServerRecord, FIRE_SLACK_S};
 
 /// Paths `#[derive(Interpolated)]` generates, so a game crate needs no edge of its own.
 #[doc(hidden)]
@@ -354,7 +354,7 @@ pub use surface::{
     HitregError, HitregReport, HitregRequest, HitregRunner, NetcodeSurface, HITREG_128HZ_PLAYERS,
     HITREG_DEFAULT_TICKS, HITREG_MAX_TICKS, HITREG_SAMPLES,
 };
-pub use teleport::NetTeleport;
+pub use teleport::{mark_teleport, mark_teleport_at, NetTeleport};
 
 /// Errors from netcode.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
