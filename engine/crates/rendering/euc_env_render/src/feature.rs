@@ -3258,8 +3258,8 @@ impl RenderFeature for EnvironmentFeature {
     }
 
     /// Frees a gone view's sky uniform, atmosphere tables, cloud targets and fog (REND-46),
-    /// and drops its outputs. Fog is usually gone already: a view absent from a frame frees
-    /// its fog that frame (ENV-29).
+    /// and drops its outputs. One grace ([`euc_renderer::VIEW_KEEP_FRAMES`]) governs all of
+    /// them, so a view drawn round-robin keeps its fog (REND-50).
     fn forget_view(&mut self, device: &Device, view: ViewId) {
         if let Some(buffer) = self.views.remove(&view) {
             device.destroy_buffer(buffer);
@@ -3507,24 +3507,12 @@ impl RenderFeature for EnvironmentFeature {
                 fog.enabled = false;
             }
         }
-        // Fog off frees every view's fog, and a view not drawn this frame frees its own
-        // (ENV-29).
-        let gone: Vec<ViewId> = self
-            .fog_views
-            .keys()
-            .copied()
-            .filter(|id| self.frame_fog.is_none() || !ctx.views.iter().any(|v| v.id == *id))
-            .collect();
-        if !gone.is_empty() {
-            let mut shared = self.shared.lock();
-            for id in gone {
-                if let Some(old) = self.fog_views.remove(&id) {
-                    old.destroy(ctx.device);
-                }
-                shared.fog_outputs.remove(&id);
-            }
-        }
+        // Fog off frees every view's fog (ENV-29). A view not drawn keeps its fog until the
+        // renderer's grace frees it in `forget_view` (REND-50).
         if self.frame_fog.is_none() {
+            for (_, old) in std::mem::take(&mut self.fog_views) {
+                old.destroy(ctx.device);
+            }
             self.shared.lock().fog_outputs.clear();
         }
         let sun = lit_sun.unwrap_or(own_sun);
