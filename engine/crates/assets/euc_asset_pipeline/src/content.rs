@@ -752,8 +752,85 @@ impl Content {
             }
             Found::Asset(id) => {
                 let scope = LoadingScope::begin(format!("texture {path}"));
+                self.fetch_texture(id, path, &scope)
+            }
+        }
+    }
+
+    /// A cooked texture whole: one level, or every level of a texture the cook split into
+    /// mip levels (IO-06), asked for at once and put back together.
+    fn fetch_texture(
+        &self,
+        id: AssetId,
+        path: &str,
+        scope: &LoadingScope,
+    ) -> Result<CookedTexture, AssetError> {
+        let levels = self
+            .io
+            .vfs()
+            .asset_levels(id)
+            .map_or(1, |sizes| sizes.len());
+        if levels <= 1 {
+            let bytes = self.fetch_asset(id, StreamCategory::Textures, scope)?;
+            return CookedTexture::decode(&bytes).map_err(|e| context(path, e.into()));
+        }
+        let handles: Vec<RequestHandle> = (0..levels)
+            .map(|level| {
+                self.io.request(
+                    IoRequest::asset(id, level as u8, IoPriority::Critical)
+                        .with_deadline(Deadline::Asap)
+                        .with_category(StreamCategory::Textures),
+                )
+            })
+            .collect();
+        let mut parts = Vec::with_capacity(levels);
+        for handle in handles {
+            parts.push(handle.wait(scope)?);
+        }
+        self.io.residency().remove(id);
+        CookedTexture::from_stream_levels(&parts).map_err(|e| context(path, e.into()))
+    }
+
+    /// A texture to stream by distance (IO-06): its id and level 0 only, which for a texture
+    /// the cook split into mip levels is its mip tail, with the larger side of every level.
+    /// Hand [`StreamedTexture::asset`] to an `euc_io::LevelStreamer` to load the larger mips
+    /// as they are needed, and put each run of levels together with
+    /// `CookedTexture::from_stream_levels`. A texture that is one level (small, cooked with
+    /// `cook.stream_tail_px` 0, or a folder image) comes whole, and has nothing to stream.
+    pub fn streamed_texture(&self, path: &str) -> Result<StreamedTexture, AssetError> {
+        let loaded = self.load_streamed_texture(path);
+        self.fall_back(
+            path,
+            types::TEXTURE,
+            "streamed_texture",
+            PlaceholderKind::Texture,
+            loaded,
+            || StreamedTexture::whole(None, uncooked(&placeholder_texture(&stem(path)))),
+        )
+    }
+
+    fn load_streamed_texture(&self, path: &str) -> Result<StreamedTexture, AssetError> {
+        match self.locate(path, &[types::TEXTURE], "streamed_texture")? {
+            Found::Folder => self
+                .load_cooked_texture(path)
+                .map(|texture| StreamedTexture::whole(None, texture)),
+            Found::Asset(id) => {
+                let scope = LoadingScope::begin(format!("texture {path}"));
+                let levels = self
+                    .io
+                    .vfs()
+                    .asset_levels(id)
+                    .map_or(1, |sizes| sizes.len());
                 let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
-                CookedTexture::decode(&bytes).map_err(|e| context(path, e.into()))
+                let tail = CookedTexture::decode(&bytes).map_err(|e| context(path, e.into()))?;
+                Ok(StreamedTexture {
+                    id: Some(id),
+                    level_sides: euc_asset_format::stream_level_sides(
+                        tail.width.max(tail.height),
+                        levels,
+                    ),
+                    tail,
+                })
             }
         }
     }
@@ -784,8 +861,7 @@ impl Content {
         match self.locate(path, &[types::TEXTURE], "texture")? {
             Found::Folder => self.load_folder_texture(path).map(|(texture, _)| texture),
             Found::Asset(id) => {
-                let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
-                let cooked = CookedTexture::decode(&bytes).map_err(|e| context(path, e.into()))?;
+                let cooked = self.fetch_texture(id, path, &scope)?;
                 texture_ir(&cooked).map_err(|e| context(path, e))
             }
         }
@@ -1155,6 +1231,52 @@ fn package_paths(mount: &PackageMount) -> BTreeMap<String, (AssetId, u32)> {
         .assets()
         .filter_map(|asset| Some((asset.path?, (asset.id, asset.type_code))))
         .collect()
+}
+
+/// A texture read for streaming by distance ([`Content::streamed_texture`], IO-06).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StreamedTexture {
+    /// The cooked asset, `None` for a folder image or a placeholder, which have nothing to
+    /// stream.
+    pub id: Option<AssetId>,
+    /// Level 0: the mip tail of a split texture, or the whole texture.
+    pub tail: CookedTexture,
+    /// The larger side in pixels of each level, level 0 first; one entry when the texture is
+    /// one level.
+    pub level_sides: Vec<u32>,
+}
+
+impl StreamedTexture {
+    fn whole(id: Option<AssetId>, texture: CookedTexture) -> Self {
+        Self {
+            id,
+            level_sides: vec![texture.width.max(texture.height)],
+            tail: texture,
+        }
+    }
+
+    /// Levels the texture is stored in.
+    pub fn levels(&self) -> usize {
+        self.level_sides.len()
+    }
+
+    /// The texture as a streamer's asset, laid `world_size_m` across a bounding sphere at
+    /// `center` of `radius`; `None` when it has nothing to stream.
+    pub fn asset(
+        &self,
+        center: [f64; 3],
+        radius: f32,
+        world_size_m: f32,
+    ) -> Option<euc_io::StreamedAsset> {
+        let id = self.id.filter(|_| self.levels() > 1)?;
+        Some(euc_io::StreamedAsset {
+            id,
+            category: StreamCategory::Textures,
+            center,
+            radius,
+            detail_m: euc_io::streaming::texel_sizes(world_size_m, &self.level_sides),
+        })
+    }
 }
 
 /// An image as a one-level cooked texture: RGBA8 (sRGB for colour) or RGBA16F.
