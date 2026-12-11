@@ -1055,7 +1055,7 @@ touch nothing); `run_set_allocates_nothing_warm` (in `tests/wave_alloc.rs`); bot
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-04, ECS-06 | todo |
+| P4 | M | ECS-04, ECS-06 | doing |
 
 **Goal.** A function system's parameters borrow from its `Prepared` claim instead of consuming it,
 so when its run ends the claim (its columns, sparse sets and resources) goes back to the pool it
