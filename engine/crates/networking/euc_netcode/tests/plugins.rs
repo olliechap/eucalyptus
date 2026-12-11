@@ -4159,3 +4159,137 @@ fn an_undrained_inbox_drops_its_oldest() {
     assert_eq!((inbox.len(), inbox.dropped()), (HIT_CONFIRM_INBOX_CAP, 3));
     assert_eq!(inbox.drain().next().map(|c| c.shot), Some(3));
 }
+
+/// PHYS-47: netcode refuses physics on a pool outside the app's job mode, before it adds its
+/// plugin. In a Deterministic app: physics installed with `PhysicsPlugin::install(world)`, on
+/// the process's shared Normal pool, is refused naming `install_in` and `with_jobs`; a world
+/// whose `SimJobs` was removed (it then steps on a Normal pool) is refused too; physics installed
+/// with `install_in` passes. In a Normal app, a world given a Deterministic pool is refused. Both
+/// the server's and the client's plugin check it.
+#[test]
+fn netcode_refuses_physics_on_a_pool_outside_the_apps_job_mode() {
+    use euc_kernel::{JobMode, JobSystem};
+    use euc_physics::SimJobs;
+    let deterministic = JobMode::Deterministic {
+        single_thread: false,
+    };
+    #[derive(Clone, Copy, PartialEq)]
+    enum Physics {
+        /// `PhysicsPlugin::install(world)`: the process's shared Normal pool.
+        Detached,
+        /// `PhysicsPlugin::install_in(app, world)`: the app's pool.
+        InApp,
+        /// `install_in`, then the world's `SimJobs` removed.
+        NoJobs,
+        /// `PhysicsPlugin::with_jobs` naming a Deterministic pool, installed detached.
+        DeterministicPool,
+    }
+    let app_in = |job_mode: JobMode| {
+        App::new(AppDesc {
+            mode: AppMode::Test,
+            tick_rate: HZ,
+            job_mode,
+            workers: Some(2),
+            ..AppDesc::default()
+        })
+        .unwrap()
+    };
+    // One networked app in `job_mode`: its transport and replication, with physics installed
+    // as `how` says. Returns the install's result and whether the app holds netcode's plugin.
+    let networked = |server: bool, job_mode: JobMode, how: Physics| -> (Result<(), String>, bool) {
+        let mut app = app_in(job_mode);
+        let net = LoopbackNet::new();
+        let (desc, port) = if server {
+            let mut desc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+            desc.crypto.cookie_key = Some(Key::derive("cookie", b"fixed"));
+            (desc, SERVER_PORT)
+        } else {
+            (EndpointDesc::client(PROTOCOL, layout()), 41_000)
+        };
+        let endpoint = Arc::new(Mutex::new(
+            Endpoint::loopback(desc, &net, addr(port)).unwrap(),
+        ));
+        let events = Arc::new(Mutex::new(TransportEvents::default()));
+        let mut world = World::new(WorldDesc::default());
+        let physics = PhysicsPlugin::new(physics_desc(true)).with_step_mode(if server {
+            StepMode::Full
+        } else {
+            StepMode::External
+        });
+        match how {
+            Physics::Detached => physics.install(&mut world).unwrap(),
+            Physics::InApp => physics.install_in(&app, &mut world).unwrap(),
+            Physics::NoJobs => {
+                physics.install_in(&app, &mut world).unwrap();
+                world.remove_resource::<SimJobs>();
+            }
+            Physics::DeterministicPool => physics
+                .with_jobs(Arc::new(JobSystem::with_mode(2, deterministic)))
+                .install(&mut world)
+                .unwrap(),
+        }
+        let reg = registry(&mut world);
+        let world = Arc::new(Mutex::new(world));
+        let transport = TransportPlugin::new(
+            Arc::clone(&endpoint),
+            Arc::clone(&events),
+            NetClock::Simulated { start: START },
+        );
+        app.add_plugin(&transport).unwrap();
+        let host = ReplicationHost::new(world, endpoint, events, reg).unwrap();
+        let role = if server {
+            NetRole::DedicatedServer
+        } else {
+            NetRole::Client
+        };
+        let replication = ReplicationPlugin::new(role, host).unwrap();
+        app.add_plugin(&replication).unwrap();
+        let installed = if server {
+            NetcodeServerPlugin::new(
+                &replication,
+                prediction(),
+                schema(),
+                transport.poll_time(),
+                NetcodeConfig::default(),
+            )
+            .unwrap()
+            .install(&mut app)
+        } else {
+            NetcodeClientPlugin::new(
+                &replication,
+                prediction(),
+                schema(),
+                |_: &InputRequest, _: &mut InputFrame| true,
+                NetcodeConfig::default(),
+            )
+            .unwrap()
+            .install(&mut app)
+        };
+        let added = app.plugins().contains(&euc_netcode::NETCODE_PLUGIN);
+        (installed.map_err(|e| e.to_string()), added)
+    };
+    for server in [true, false] {
+        for how in [Physics::Detached, Physics::NoJobs] {
+            let (refused, added) = networked(server, deterministic, how);
+            let refused = refused.unwrap_err();
+            assert!(refused.contains("install_in"), "{refused}");
+            assert!(refused.contains("with_jobs"), "{refused}");
+            assert!(refused.contains("JobMode::Normal pool"), "{refused}");
+            // Refused before netcode added its plugin.
+            assert!(!added);
+        }
+        assert_eq!(
+            networked(server, deterministic, Physics::InApp),
+            (Ok(()), true)
+        );
+        assert_eq!(
+            networked(server, JobMode::Normal, Physics::Detached),
+            (Ok(()), true)
+        );
+    }
+    // Every mismatch is refused, not only a Normal pool in a Deterministic app.
+    let (refused, added) = networked(true, JobMode::Normal, Physics::DeterministicPool);
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("JobMode::Deterministic"), "{refused}");
+    assert!(!added);
+}
