@@ -43,8 +43,8 @@ use crate::fsr::FsrUpscaler;
 use crate::output::OutputMode;
 use crate::shaders::{
     BLOOM_WGSL, COMMON_WGSL, COMPACT_ROUND_WGSL, COMPOSITE_WGSL, DEPTH_WGSL, DOF_WGSL,
-    EXPOSURE_WGSL, HISTOGRAM_WGSL, LENS_WGSL, LUT_BAKE_WGSL, MOTION_BLUR_WGSL, TAA_WGSL,
-    TONEMAP_WGSL,
+    EXPOSURE_WGSL, HDR_FINITE_WGSL, HISTOGRAM_WGSL, LENS_WGSL, LUT_BAKE_WGSL, MOTION_BLUR_WGSL,
+    TAA_WGSL, TONEMAP_WGSL,
 };
 use crate::stack::{jitter, jitter_phases, PostDebug, PostStack, MAX_POST_MATERIALS, SETTINGS};
 use crate::timing::GpuTimer;
@@ -882,7 +882,7 @@ fn fullscreen(
     target: ColorTarget,
     extra: &[ColorTarget],
 ) -> Result<PipelineHandle, RenderError> {
-    let source = format!("{VIEW_WGSL}{COMMON_WGSL}{FULLSCREEN_WGSL}{body}");
+    let source = format!("{VIEW_WGSL}{COMMON_WGSL}{HDR_FINITE_WGSL}{FULLSCREEN_WGSL}{body}");
     let mut desc = GraphicsPipelineDesc::new(label, ctx.shaders.stage(&source, "vs_fullscreen"));
     desc.fragment = Some(ctx.shaders.stage(&source, entry));
     desc.color_targets = std::iter::once(target)
@@ -920,7 +920,7 @@ fn compute(
     entry: &str,
     layout: BindGroupLayout,
 ) -> Result<PipelineHandle, RenderError> {
-    let source = format!("{VIEW_WGSL}{COMMON_WGSL}{body}");
+    let source = format!("{VIEW_WGSL}{COMMON_WGSL}{HDR_FINITE_WGSL}{body}");
     create_pipeline(
         ctx.device,
         ctx.shaders,
@@ -1127,6 +1127,24 @@ pub fn taa_compact_round(c: [f32; 3]) -> [f32; 3] {
         channel(c[2], 5, 64512.0),
     ]
 }
+
+/// POST-30: post's entry rule, the CPU twin of `HDR_FINITE_WGSL`. A colour channel post reads
+/// goes no further unless finite: NaN becomes 0, and an infinity or any value beyond the largest
+/// finite half float (65504) becomes that value with its sign. So a lit value past a half float's
+/// range keeps its hue through history, bloom, the proxy and the grade on every device, whether
+/// the device stored it as +Inf (SwiftShader) or as 65504 (lavapipe).
+pub fn hdr_finite(c: [f32; 3]) -> [f32; 3] {
+    c.map(|v| {
+        if v.is_nan() {
+            0.0
+        } else {
+            v.clamp(-HDR_LARGEST, HDR_LARGEST)
+        }
+    })
+}
+
+/// The largest finite half float, the most a colour channel post reads may be (POST-30).
+pub const HDR_LARGEST: f32 = 65504.0;
 
 /// GPU memory one TAA view's history pairs take at an output size, both halves of each pair,
 /// as the RHI sizes them: [`TAA_HISTORY`] in `color` (see [`taa_history_format`]), [`TAA_AUX`]

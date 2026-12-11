@@ -105,9 +105,9 @@ use crate::settings::{
     KEYS,
 };
 use crate::shaders::{
-    shading_models_wgsl, AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, LTC_WGSL,
-    PREPARE_WGSL, RESOLVE_WGSL, SHADOW_LOOKUP_WGSL, SPECULAR_AMBIENT_WGSL, SSGI_WGSL, SSR_WGSL,
-    VOLUME_WGSL,
+    shading_models_wgsl, AMBIENT_WGSL, CLUSTER_WGSL, COMMON_WGSL, GTAO_WGSL, LIT_STORE_WGSL,
+    LTC_WGSL, PREPARE_WGSL, RESOLVE_WGSL, SHADOW_LOOKUP_WGSL, SPECULAR_AMBIENT_WGSL, SSGI_WGSL,
+    SSR_WGSL, VOLUME_WGSL,
 };
 use crate::shadow::{
     build_caster_draws, build_impostor_draws, cascade_splits, collect_casters, fit_cascades,
@@ -2477,6 +2477,7 @@ impl LightingFeature {
                 GBUFFER_MODEL_WGSL,
                 &model_part,
                 SHADOW_LOOKUP_WGSL,
+                LIT_STORE_WGSL,
                 RESOLVE_WGSL,
             ],
             "fs_resolve",

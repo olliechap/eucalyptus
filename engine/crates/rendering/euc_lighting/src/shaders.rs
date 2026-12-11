@@ -2250,6 +2250,34 @@ fn build_volume(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+/// POST-30: the store rule of the resolve's outputs, standalone so a test can run it. The
+/// resolve's source starts with it.
+pub const LIT_STORE_WGSL: &str = r#"
+// POST-30: the resolve stores only what a half float holds. A lit value past 65504 (a sunlit
+// specular core) would be stored as +Inf by some devices (SwiftShader) and 65504 by others
+// (lavapipe); an Inf in `lighting.gi_source` then turns to NaN in the reflection and GI
+// filters and comes back through the next frame's indirect light. So each channel is clamped
+// to the largest finite half float, and NaN (tested from the bits, which a compiler cannot
+// assume away) stored as 0: the rule post applies to what it reads (`euc_post::hdr_finite`).
+const LIT_HALF_MAX: f32 = 65504.0;
+
+fn lit_store_channel(v: f32) -> f32 {
+    let bits = bitcast<u32>(v);
+    if ((bits & 0x7f800000u) == 0x7f800000u && (bits & 0x007fffffu) != 0u) {
+        return 0.0;
+    }
+    if ((bits & 0x7fffffffu) >= 0x7f800000u) {
+        return select(LIT_HALF_MAX, -LIT_HALF_MAX, (bits & 0x80000000u) != 0u);
+    }
+    return clamp(v, -LIT_HALF_MAX, LIT_HALF_MAX);
+}
+
+fn lit_store(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(lit_store_channel(c.r), lit_store_channel(c.g), lit_store_channel(c.b), c.a);
+}
+
+"#;
+
 pub const RESOLVE_WGSL: &str = r#"
 @group(1) @binding(0) var albedo_tex: texture_2d<f32>;
 @group(1) @binding(1) var normal_tex: texture_2d<f32>;
@@ -2414,7 +2442,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
             ray = normalize(view_pos(pos.xy, 1.0));
         }
         let sky = vec4<f32>(select(sky_radiance(transpose(view_rot()) * ray), vec3<f32>(0.0), debug != 0u), 1.0);
-        return ResolveOut(sky, sky);
+        return ResolveOut(lit_store(sky), lit_store(sky));
     }
     let albedo = textureLoad(albedo_tex, pixel, 0);
     let base = albedo.rgb;
@@ -2661,7 +2689,7 @@ fn fs_resolve(@builtin(position) pos: vec4<f32>) -> ResolveOut {
     if ((flags & FLAG_NO_DRAWN_EMISSION) != 0u) {
         hdr = gi;
     }
-    return ResolveOut(vec4<f32>(hdr, 1.0), vec4<f32>(gi, 1.0));
+    return ResolveOut(lit_store(vec4<f32>(hdr, 1.0)), lit_store(vec4<f32>(gi, 1.0)));
 }
 "#;
 
