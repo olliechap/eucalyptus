@@ -81,7 +81,7 @@ fn desc() -> VirtualTextureDesc {
 
 /// Feedback asking for every page of `mip`.
 fn ask_all(id: VirtualTextureId, mip: u8) -> Vec<u32> {
-    let pages = 1024 / 128 >> mip;
+    let pages = (1024 / 128) >> mip;
     let mut words = Vec::new();
     for y in 0..pages {
         for x in 0..pages {
