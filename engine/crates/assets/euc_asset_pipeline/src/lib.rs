@@ -20,6 +20,7 @@ mod bc7;
 pub mod collider_cook;
 pub mod content;
 pub mod cook;
+mod etc2;
 /// The derived-data cache and the cook step harness, from `euc_ddc` (APIPE-09).
 pub mod ddc {
     pub use euc_ddc::*;
@@ -52,13 +53,14 @@ mod vt_cook;
 pub use agent_surface::{AssetSurface, MeshPreview, PreviewFrame};
 pub use anim::{compress_clip, AnimSettings, CompressedClip, ANIM_PROCESSOR_VERSION};
 pub use bc7::{bc7_encode_block_with, Bc7Quality};
+pub use etc2::{eac11_encode_block, eac_encode_block, etc2_rgb_encode_block};
 pub use vt_cook::{
     cook_virtual_texture, cook_virtual_texture_hdr, virtual_address, virtual_texture_id,
     vt_page_format, VtCookDesc, VtCookSettings, VIRTUAL_ADDRESS_SETTING, VIRTUAL_SETTING,
     VIRTUAL_TEXTURE_SUB_PATH, VT_COOK_VERSION,
 };
 // The virtual-texture layout and `MVTX` format the cook writes (APIPE-43).
-pub use content::{Content, ContentSource, SoundMedia};
+pub use content::{Content, ContentSource, SoundMedia, StreamedTexture};
 pub use cook::{
     check_texture_usage, cook_memory_estimate, decode_audio, decode_material, decode_skeleton,
     importer_for, is_notice_file, texture_preview, texture_usage, texture_usage_in, Artifact,

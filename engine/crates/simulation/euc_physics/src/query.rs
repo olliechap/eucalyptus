@@ -914,6 +914,13 @@ impl<T, A: Iterator<Item = T>, B: Iterator<Item = T>> Iterator for Either<A, B> 
     }
 }
 
+/// PHYS-39: parry's BVH leaf test, as `Bvh::intersect_aabb` makes it on a leaf built from a
+/// box: every axis's minimum at or under the other's maximum and its maximum at or over the
+/// other's minimum (a NaN fails it).
+pub(crate) fn aabb_meets(a: &Aabb, b: &Aabb) -> bool {
+    (0..3).all(|k| a.mins[k] <= b.maxs[k] && a.maxs[k] >= b.mins[k])
+}
+
 impl QueryTree {
     pub(crate) fn new(mut entries: Vec<QueryEntry>) -> Self {
         entries.sort_by_key(|e| e.collider);
@@ -988,6 +995,39 @@ impl QueryTree {
             )),
             (None, None) => Either::B(Either::B(self.plain_by_aabb(aabb))),
         }
+    }
+
+    /// PHYS-39: every entry [`Self::by_aabb`] would give for `aabb`, pushed onto `out` with the
+    /// tree's own lifetime, for the mover's per-call cache; `false`, with nothing pushed, on a
+    /// rewound tree, whose entries are posed as a query reaches them. On a plain or masked tree
+    /// the BVH's leaves are the entries' own boxes, so `by_aabb` gives exactly the entries whose
+    /// `aabb` meets the query's on every axis, bounds included ([`aabb_meets`]), less the hidden
+    /// ones.
+    pub(crate) fn collect_by_aabb<'a>(
+        &'a self,
+        aabb: &Aabb,
+        out: &mut Vec<&'a QueryEntry>,
+    ) -> bool {
+        if self.rewound.is_some() {
+            return false;
+        }
+        let (tree, hidden): (&'a QueryTree, &'a [ColliderHandle]) = match &self.masked {
+            Some((base, hidden)) => (&**base, hidden),
+            None => (self, &[]),
+        };
+        if tree.rewound.is_some() || tree.masked.is_some() {
+            return false;
+        }
+        if let Some(bvh) = &tree.bvh {
+            for i in bvh.intersect_aabb(aabb) {
+                if let Some(e) = tree.entries.get(i as usize)
+                    && !Self::hides(hidden, e.collider)
+                {
+                    out.push(e);
+                }
+            }
+        }
+        true
     }
 
     pub(crate) fn by_ray<'a>(

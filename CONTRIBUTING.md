@@ -21,7 +21,7 @@ On Debian or Ubuntu, the engine also needs:
 
 ```bash
 sudo apt-get install pkg-config cmake libudev-dev libasound2-dev libxkbcommon-dev libwayland-dev \
-  libxkbcommon-x11-0 mesa-vulkan-drivers
+  libxkbcommon-x11-0 mesa-vulkan-drivers vulkan-validationlayers
 ```
 
 `libudev-dev` lets SDL3, the gamepad backend, find and hot-plug pads (SDL builds without it when
@@ -30,7 +30,11 @@ backend; `mesa-vulkan-drivers` gives GPU tests a software Vulkan device (lavapip
 machines without a GPU, which the Vulkan loader finds like any other driver. On a host where it
 does not, point the loader at it in the shell before running anything
 (`export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`): no engine code writes the process
-environment. Windows needs the usual Rust linker (Visual Studio's C++ build tools) and
+environment. `vulkan-validationlayers` is the Khronos validation layer: where a Vulkan driver is
+installed, `xtask ci` makes the GPU tests run and fails before its first step unless the loader
+lists `VK_LAYER_KHRONOS_validation`, since the layer is the only automatic check of the Vulkan
+backend's calls (`--allow-missing vk-validation` runs without it, and the last line says so).
+Windows needs the usual Rust linker (Visual Studio's C++ build tools) and
 CMake on `PATH` (the "C++ CMake tools for Windows" component or cmake.org's installer). macOS needs
 the Xcode command line tools and CMake (`brew install cmake`).
 
@@ -55,7 +59,8 @@ which `rust-toolchain.toml` installs, and `wasm-bindgen-cli` at exactly the `was
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 ```
 
-It also needs `clang` on `PATH`, which compiles libzstd (`zstd-sys`) for wasm32: `apt-get install
+It also needs `clang` on `PATH`, which compiles libzstd (`zstd-sys`) and, for a client with
+`net`, `ring`'s packet AEAD (TRAN-34) for wasm32: `apt-get install
 clang` on Debian or Ubuntu, LLVM's installer on Windows (`winget install LLVM.LLVM`, then add
 `C:\Program Files\LLVM\bin` to `PATH` and open a new terminal), and on macOS Homebrew's LLVM
 (`brew install llvm`, then put `$(brew --prefix llvm)/bin` first on `PATH`), since Apple's clang

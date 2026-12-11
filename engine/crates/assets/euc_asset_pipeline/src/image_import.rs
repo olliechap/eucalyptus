@@ -55,8 +55,9 @@ pub fn is_ktx2(bytes: &[u8]) -> bool {
 
 /// The bytes a KTX2 file's levels hold, every mip, read from its level index without copying
 /// them (APIPE-45): what decoding it holds besides the image it returns. 0 for any other image,
-/// and for a KTX2 whose index does not read, whose decode then fails.
-#[cfg(import)]
+/// and for a KTX2 whose index does not read, whose decode then fails. Only the mesh importers
+/// call it, so a build with `import` alone (`euc_renderer_vt`) leaves it out.
+#[cfg(all(mesh, import))]
 pub(crate) fn ktx2_level_bytes(bytes: &[u8]) -> u64 {
     if !is_ktx2(bytes) {
         return 0;
@@ -69,7 +70,8 @@ pub(crate) fn ktx2_level_bytes(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Without the `import` feature no KTX2 decodes, so none holds anything.
+/// Without the `import` feature no KTX2 decodes, so none holds anything. Only the mesh importers
+/// call it, so a build without them (the 2D client on wasm32) leaves it out.
 #[cfg(all(mesh, not(import)))]
 pub(crate) fn ktx2_level_bytes(_bytes: &[u8]) -> u64 {
     0

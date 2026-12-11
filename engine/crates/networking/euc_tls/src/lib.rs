@@ -14,10 +14,16 @@
 //! - **`tokio`**: [`AsyncTlsServer`] and [`AsyncTlsClient`] over tokio streams, for the online
 //!   services only (ONLN-18). The server's pair can be replaced while it serves; the client
 //!   trusts PEM roots only. It links tokio, so no game client or server may turn it on.
+//! - **`quic`**: [`QuicServerTls`] for a QUIC server (TLS 1.3 only, the caller's ALPN, no 0-RTT),
+//!   [`webtransport_dev_certificate`] (ECDSA P-256, valid under 14 days, with the SHA-256 a
+//!   browser pins) and [`QuicClientTls`] with PEM roots for tests (TRAN-35). The QUIC stack takes
+//!   a rustls config, so these hand one out through a hidden accessor: only the WebTransport
+//!   gateway and `euc_transport_quic` (TRAN-05) may call it. It links no tokio.
 //!
 //! Every call of the blocking types blocks. Use it only on an IO thread or a background job (telemetry's upload job),
 //! never on the main thread or the sim tick, and set timeouts on the `TcpStream` first. TLS 1.3
-//! and 1.2 are offered. No rustls type appears in this crate's API.
+//! and 1.2 are offered (1.3 only under `quic`). No rustls type appears in this crate's API, apart
+//! from `quic`'s hidden accessors.
 //!
 //! After [`TlsClient::connect`] returns, the caller may set the `TcpStream` non-blocking
 //! ([`TlsStream::tcp`]). `Read` and `Write` then return `WouldBlock` instead of waiting. A `write`
@@ -32,6 +38,8 @@ compile_error!("euc_tls needs the `client`, `server` or `aead` feature");
 mod aead;
 #[cfg(feature = "tokio")]
 mod async_tls;
+#[cfg(feature = "quic")]
+mod quic;
 #[cfg(any(feature = "client", feature = "server"))]
 mod stream;
 
@@ -39,5 +47,9 @@ mod stream;
 pub use aead::{PacketAead, AEAD_KEY_BYTES, AEAD_NONCE_BYTES, AEAD_TAG_BYTES};
 #[cfg(feature = "tokio")]
 pub use async_tls::{AsyncTlsClient, AsyncTlsServer, AsyncTlsStream, CertInfo};
+#[cfg(feature = "quic")]
+pub use quic::{
+    webtransport_dev_certificate, DevCertificate, QuicClientTls, QuicServerTls, DEV_CERT_VALIDITY,
+};
 #[cfg(any(feature = "client", feature = "server"))]
 pub use stream::*;

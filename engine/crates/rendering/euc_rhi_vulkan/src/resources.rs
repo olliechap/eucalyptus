@@ -231,6 +231,12 @@ pub(crate) fn vk_format(format: Format, depth24_stencil8: vk::Format) -> vk::For
         Format::Bc6hRgbUfloat => V::BC6H_UFLOAT_BLOCK,
         Format::Bc7RgbaUnorm => V::BC7_UNORM_BLOCK,
         Format::Bc7RgbaUnormSrgb => V::BC7_SRGB_BLOCK,
+        Format::Etc2Rgb8Unorm => V::ETC2_R8G8B8_UNORM_BLOCK,
+        Format::Etc2Rgb8UnormSrgb => V::ETC2_R8G8B8_SRGB_BLOCK,
+        Format::Etc2Rgba8Unorm => V::ETC2_R8G8B8A8_UNORM_BLOCK,
+        Format::Etc2Rgba8UnormSrgb => V::ETC2_R8G8B8A8_SRGB_BLOCK,
+        Format::EacRg11Unorm => V::EAC_R11G11_UNORM_BLOCK,
+        Format::Rgb9e5Ufloat => V::E5B9G9R9_UFLOAT_PACK32,
     }
 }
 
@@ -345,8 +351,11 @@ impl Device {
                 TextureDesc::full_mip_count(w, h)
             )));
         }
-        if desc.format.is_compressed() && !self.shared.caps.texture_compression_bc {
-            return Err(RhiError::Unsupported("BC texture compression"));
+        if !self.shared.caps.supports(desc.format) {
+            return Err(RhiError::Unsupported(match desc.format.compression() {
+                Some(euc_rhi::TextureCompression::Etc2) => "ETC2 texture compression",
+                _ => "BC texture compression",
+            }));
         }
         if desc.dimension == TextureDimension::Cube && w != h {
             return Err(encoder_state(format!(

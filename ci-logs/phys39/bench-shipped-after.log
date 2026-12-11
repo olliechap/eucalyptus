@@ -1,0 +1,36 @@
+euc_physics::TEST_FAULTS = false
+load average at the start: 0.75 0.56 0.76 3/166 15584
+| scene | offset (m) | warm allocations | mean µs | p99 µs | worst µs | part-queries per pawn-tick | worst 15-tick replay, pawn 0 (ms) | bar | verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| open field | 0 | 0 | 4.23 | 6.82 | 21.49 | 3.00 | 0.086 | 0 allocations; mean ≤ 8 µs; part-queries ≤ 4 | pass |
+| wall | 0 | 0 | 9.27 | 23.93 | 106.77 | 5.00 | 0.241 | 0 allocations; mean ≤ 15 µs | pass |
+| 90° corner | 0 | 0 | 15.03 | 31.55 | 80.89 | 8.66 | 0.373 | 0 allocations | pass |
+| crease | 0 | 0 | 5.88 | 12.07 | 33.63 | 4.02 | 0.137 | 0 allocations | pass |
+| stairs | 0 | 0 | 8.93 | 25.59 | 169.18 | 6.12 | 0.415 | 0 allocations | pass |
+| 2 m trimesh | 0 | 0 | 10.55 | 23.07 | 41.21 | 6.24 | 0.219 | 0 allocations | pass |
+| dense 0.25 m mesh | 0 | 0 | 45.07 | 134.25 | 741.19 | 9.20 | 1.606 | 0 allocations | pass |
+| dense 0.1 m mesh | 0 | 0 | 112.08 | 136.98 | 157.08 | 6.66 | 1.810 | 0 allocations | pass |
+| height field 0.25 m | 0 | 0 | 38.24 | 59.28 | 70.91 | 9.26 | 0.675 | 0 allocations | pass |
+| height field 0.1 m | 0 | 0 | 133.83 | 160.71 | 249.74 | 6.65 | 2.184 | 0 allocations | pass |
+| crowd of 16 | 0 | 0 | 15.00 | 35.74 | 66.89 | 7.12 | 0.286 | 0 allocations | pass |
+| crowd of 150 | 0 | 0 | 10.62 | 29.39 | 161.21 | 5.15 | 0.361 | 0 allocations | pass |
+| open field | 1000 | 0 | 4.30 | 8.41 | 21.00 | 3.00 | 0.088 | 0 allocations; mean ≤ 8 µs; part-queries ≤ 4 | pass |
+| wall | 1000 | 0 | 9.54 | 17.39 | 29.34 | 5.99 | 0.171 | 0 allocations; mean ≤ 15 µs | pass |
+| 90° corner | 1000 | 0 | 15.31 | 30.42 | 35.84 | 10.55 | 0.288 | 0 allocations | pass |
+| crease | 1000 | 0 | 6.43 | 12.32 | 25.16 | 3.92 | 0.138 | 0 allocations | pass |
+| stairs | 1000 | 0 | 8.65 | 23.09 | 45.54 | 6.12 | 0.302 | 0 allocations | pass |
+| 2 m trimesh | 1000 | 0 | 10.59 | 21.44 | 29.71 | 6.37 | 0.214 | 0 allocations | pass |
+| dense 0.25 m mesh | 1000 | 0 | 38.32 | 61.73 | 82.97 | 13.38 | 0.717 | 0 allocations | pass |
+| dense 0.1 m mesh | 1000 | 0 | 120.85 | 147.38 | 199.62 | 16.55 | 1.948 | 0 allocations | pass |
+| height field 0.25 m | 1000 | 0 | 46.13 | 87.50 | 248.25 | 13.38 | 0.986 | 0 allocations | pass |
+| height field 0.1 m | 1000 | 0 | 147.30 | 211.81 | 575.00 | 16.55 | 2.818 | 0 allocations | pass |
+| crowd of 16 | 1000 | 0 | 17.17 | 39.68 | 53.66 | 9.43 | 0.376 | 0 allocations | pass |
+| crowd of 150 | 1000 | 0 | 11.36 | 33.12 | 265.49 | 5.82 | 0.466 | 0 allocations | pass |
+| open field | 1088 | 0 | 4.26 | 7.95 | 22.45 | 3.00 | 0.086 | 0 allocations | pass |
+| wall | 1088 | 0 | 9.44 | 22.43 | 27.65 | 5.99 | 0.162 | 0 allocations | pass |
+| crowd of 16, all axes | 1000 | 0 | 20.10 | 43.15 | 230.50 | 10.41 | 0.414 | 0 allocations | pass |
+| row M trimesh | 1088 | 0 | 15.70 | 40.48 | 170.80 | 6.41 | 0.601 | 0 allocations | pass |
+| row M height field | 1088 | 0 | 16.16 | 37.46 | 165.57 | 6.11 | 0.542 | 0 allocations | pass |
+load average at the end: 0.79 0.58 0.76 1/165 15584
+
+bars failed: 0

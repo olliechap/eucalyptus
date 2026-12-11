@@ -523,7 +523,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-02, PHYS-06 | todo |
+| P4 | S | TERR-02, PHYS-06b | todo |
 
 **Scope.** Height-field colliders per tile through physics' height-field shape. Gate: the sphere-drop
 integration test.
@@ -4222,7 +4222,7 @@ formats, brush stroke log).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-26 | todo |
+| P4 | S | TERR-26 | review |
 
 **Goal.** Filed by the TERR-26 done ruling (`reviews/done-sweep/batch43-ruling-a.md` A1, F1), from
 TERR-26's Still open. `bench_brush_stroke` (a 32-dab raise of radius 50 m along 40 m on the 513²
@@ -4250,6 +4250,54 @@ with the stroke ≤ 8 ms on the container used, recorded here; `cargo run -p xta
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Performance budgets,
 editor rows; What to build 16).
+
+**Built.** The same tiles, bit for bit, with no change for a person to approve. In
+`euc_terrain_cook` `src/edit.rs`:
+- **The circle, not its square.** Each row of a dab's footprint walks only the samples inside
+  the brush (`Dab::row`), and of them the samples inside the inner radius take weight 1 with no
+  smoothstep. Both runs are found by a few tests at their ends (`sublevel`), using the very
+  comparisons `Dab::weight` makes, so a sample left out is one `weight` gives 0 and a sample in
+  the core one it gives 1. The band's smoothstep is worked out for the whole row first
+  (`Dab::falloff_row`, the index counted through `i32` so the loop vectorises), in the same `f64`
+  operations in the same order; a sample weighed 0 is still left untouched.
+- **One pass over the stroke.** Raise, lower, flatten and paint change a sample from that
+  sample alone, so `TerrainDocument::stroke` gives each tile all its dabs and `stroke_tile`
+  takes them in one pass, every sample still taking the dabs in order. Paint brings its layer in
+  once and takes it out at the end if it is still all 0, which is where a dab at a time left it.
+  Paint goes layer by layer along a row, and its rounding (`round_weight`) is the whole part and
+  an exact comparison of the remainder with ½, not the `round` call x86-64's baseline makes.
+  Smoothing (it reads the heights the dab before left) and holes still go a dab at a time.
+- **Rows in bands.** A footprint over 65,536 samples is shared out by rows between up to eight
+  scoped threads (`std::thread::available_parallelism`), as the cooker's `par_map` does. No
+  row reads another, so the tile does not depend on the thread count.
+- The weights stay `f64`: `f32` weights would have changed the tiles. The undo compare is
+  unchanged.
+
+Tests (`src/edit.rs`): `the_row_kernel_gives_the_square_kernels_tiles_bit_for_bit` (600 dabs of
+every op but holes against TERR-26's kernel, kept in the test as the reference: tiles of 9 to
+257 samples, spacings 0.125 to 2.5 m, radii from a hundredth of a sample to three tiles, hard and
+soft edges, centres on samples, between them and off the tile, heights of `-0.0`),
+`a_stroke_in_one_pass_is_its_dabs_one_after_another_bit_for_bit` (40 strokes of up to 24 dabs on
+tiles to 513², on several threads, paint's new layer kept or taken out),
+`a_rows_spans_are_the_samples_the_weight_gives` (2,000 rows against `Dab::weight`) and
+`round_weight_is_round_clamp_and_cast`. `random_strokes_then_undo_give_the_sources_back_bit_for_bit`,
+the edit-log replay and the erosion stroke tests pass unchanged.
+
+Benches, `cargo test --release -p euc_terrain_cook --test bench_editor -- --ignored --nocapture`,
+on a 4-core container (Xeon at 2.1 GHz), medians of 20, three runs:
+
+| Bench | TERR-26 | Before, this container | After | After, one core (`taskset -c 0`) |
+|---|---|---|---|---|
+| `bench_brush_stroke` (row ≤ 8 ms, 16 ms) | 18.5 ms | 22.8 ms | 5.0 to 5.6 ms | 11.2 ms |
+| `bench_brush_paint` | 64 ms | 78.5 ms | 21.6 to 22.1 ms | 50.9 ms |
+| `bench_brush_dab` | 1.4 ms | 2.2 ms | 1.9 to 2.0 ms | 1.9 ms |
+
+Still open:
+- On one core the stroke is 11.2 ms, inside the hard limit and over the target: the band's
+  `sqrt` and divide are most of it, and making them cheaper would change the tiles. A dab's
+  fixed cost (the tile's copy, the compare and the undo patch) is about 1.4 ms of each.
+- Person check: the stroke and paint rows on reference hardware, with VER-20's benches.
+
 
 ## Module rules for implementers
 

@@ -267,6 +267,77 @@ fn desc(label: &str, layout: BindGroupLayout, entries: Vec<BindGroupEntry>) -> B
     }
 }
 
+/// Where a recorder that runs both inside a render graph pass and in a submit of its own records
+/// and binds (REND-53): a [`crate::PassContext`] binds groups kept across frames
+/// ([`crate::PassContext::bind`]); a bare [`CommandEncoder`], outside any frame (a bake, a
+/// tool's one-off submit), binds a transient group as before.
+pub trait Recorder {
+    /// The encoder commands go to.
+    fn encoder(&mut self) -> &mut CommandEncoder;
+
+    /// Binds `entries` with `layout` at group `index`.
+    fn bind(
+        &mut self,
+        index: u32,
+        label: &str,
+        layout: BindGroupLayout,
+        entries: impl IntoIterator<Item = BindGroupEntry>,
+    );
+
+    /// [`Self::bind`] with `resources` at bindings 0, 1, 2... in order.
+    fn bind_sequential(
+        &mut self,
+        index: u32,
+        label: &str,
+        layout: BindGroupLayout,
+        resources: impl IntoIterator<Item = BindingResource>,
+    ) {
+        self.bind(index, label, layout, sequential(resources));
+    }
+
+    /// [`Self::bind`] with a description made ahead.
+    fn bind_desc(&mut self, index: u32, desc: &BindGroupDesc) {
+        self.bind(
+            index,
+            &desc.label,
+            desc.layout,
+            desc.entries.iter().cloned(),
+        );
+    }
+}
+
+impl Recorder for CommandEncoder {
+    fn encoder(&mut self) -> &mut CommandEncoder {
+        self
+    }
+
+    fn bind(
+        &mut self,
+        index: u32,
+        label: &str,
+        layout: BindGroupLayout,
+        entries: impl IntoIterator<Item = BindGroupEntry>,
+    ) {
+        self.bind_transient(index, &desc(label, layout, entries.into_iter().collect()));
+    }
+}
+
+impl Recorder for crate::PassContext<'_> {
+    fn encoder(&mut self) -> &mut CommandEncoder {
+        self.encoder
+    }
+
+    fn bind(
+        &mut self,
+        index: u32,
+        label: &str,
+        layout: BindGroupLayout,
+        entries: impl IntoIterator<Item = BindGroupEntry>,
+    ) {
+        crate::PassContext::bind(self, index, label, layout, entries);
+    }
+}
+
 /// `resources` numbered 0, 1, 2... in order, as [`BindGroupDesc::sequential`] numbers them.
 pub fn sequential<I>(resources: I) -> impl Iterator<Item = BindGroupEntry>
 where

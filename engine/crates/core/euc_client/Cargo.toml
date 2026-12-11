@@ -19,7 +19,6 @@ default = ["world", "opus", "https", "online", "net"]
 # (KERN-16, KERN-18).
 world = [
     "euc_asset_pipeline/mesh",
-    "dep:euc_package",
     "euc_package/prewarm",
     "dep:euc_char_render",
     "dep:euc_animation",
@@ -86,9 +85,10 @@ euc_math = { workspace = true }
 euc_netcode = { workspace = true, optional = true }
 # The profile's roaming bytes through the account (SET-05), a peer at L5.
 euc_online = { workspace = true, optional = true }
-# The installed game's first-launch PSO warm-up (`euc_package::prewarm`, with `world`: it warms
-# the materials' pipelines), a peer at L5 (runtime-kernel spec, "Game client").
-euc_package = { workspace = true, optional = true }
+# The installed manifest's release id for crash reports and telemetry (`installed_release`,
+# PKG-14), and with `world` the first-launch PSO warm-up (`euc_package::prewarm`: it warms the
+# materials' pipelines), a peer at L5 (runtime-kernel spec, "Game client").
+euc_package = { workspace = true }
 # SDL3 gamepads (PLAT-10). `gamepads-gilrs` links gilrs on macOS only, until PLAT-13 (PLAT-11).
 euc_platform = { workspace = true, features = ["window", "gamepads", "gamepads-gilrs"] }
 euc_post = { workspace = true, optional = true }
@@ -115,6 +115,8 @@ wasm-bindgen-futures = { workspace = true }
 web-sys = { workspace = true, features = ["CanvasRenderingContext2d", "console", "Document", "Element", "Headers", "HtmlCanvasElement", "HtmlElement", "ImageData", "Node", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "Response", "Window"] }
 
 [dev-dependencies]
+# gi_scene.rs cooks a scene's fields and cards with the lighting baker's mesh processor (LGT-50).
+euc_lighting_bake = { workspace = true }
 # content_plays_cooked_opus writes a sound's .meta and cooks it.
 euc_asset_db = { workspace = true }
 # client_2d.rs builds Opus media by hand to check a build without Opus refuses it (AUD-12).
@@ -126,16 +128,17 @@ euc_gameplay_net = { workspace = true, features = ["tools"] }
 euc_math = { workspace = true }
 euc_physics = { workspace = true }
 euc_replication = { workspace = true }
-# net_hosts.rs runs telemetry's dedicated-server host (its `server_host` feature, KERN-35) and
-# reads the hosts' kept events as JSON.
-euc_telemetry = { workspace = true, default-features = false, features = ["server_host"] }
+# net_hosts.rs runs the engine's dedicated-server host (KERN-35, in euc_server since KERN-38)
+# and reads the hosts' kept events as JSON. A client's tests may start a server; the client
+# itself never links euc_server.
+euc_server = { workspace = true }
 serde_json = { workspace = true }
 # look.rs compares a masked card with a PNG golden by FLIP (KERN-28).
 euc_verify = { workspace = true }
 # page_ready.rs runs the client's features under a page's rules (`Device::simulate_page`, REND-47).
 euc_rhi = { workspace = true, features = ["test-support"] }
 
-# The networked loop and telemetry's dedicated-server host over loopback (KERN-35).
+# The networked loop and the dedicated-server host (euc_server) over loopback (KERN-35, KERN-38).
 [[test]]
 name = "net_hosts"
 required-features = ["net"]
@@ -146,6 +149,10 @@ required-features = ["gameplay-vfx"]
 
 [[test]]
 name = "character_poses"
+required-features = ["world"]
+
+[[test]]
+name = "gi_scene"
 required-features = ["world"]
 
 [[test]]

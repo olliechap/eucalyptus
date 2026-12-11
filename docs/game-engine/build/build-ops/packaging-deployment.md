@@ -31,8 +31,12 @@
   pipeline cache before it records done; every later launch starts a background boot walk
   (`BootWarmup`) that builds the payload's pipelines from that cache without blocking the first
   frame, with progress for a menu. `launch_install` picks the walk; `warm_pipelines` calls it.
+- PKG-06 (review): patches. `PatchPlan` downloads in three phases (`Boot` with each `.mpak`'s
+  tables, `CurrentCell` from a `PatchFocus` of new-image spans, `Rest`), and `apply::Patcher`
+  downloads a phase, reads the new tables from what has arrived, rebuilds the new build beside
+  the install, verifies it and swaps it in, resuming or rolling back after an interruption.
 - **Missing:** a loading screen or menu that draws the warm-up progress, real signing and store upload (need a person with
-  certificates and accounts), the delta applicator and live patch, DLC, the mod packer, console
+  certificates and accounts), live patch, DLC, the mod packer, console
   targets, server images, certification reports. Settings: 4
   keys, 2 live.
 
@@ -223,10 +227,79 @@ the milestone that prepares a release, beside the certification reports (PKG-07)
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PKG-01 | todo |
+| P4 | L | PKG-01 | review |
 
-**Scope.** The delta applicator for `PatchPlan`, the `CurrentCell` patch phase, one-byte patch tests,
-resume after an interrupted patch.
+**Goal.** A client goes from its installed build to a new one by downloading only the chunks it
+lacks, phase by phase (boot set, then its current cell, then the rest), and the delta applicator
+rebuilds the new build beside the old one, verifies it and swaps it in. An interrupted download,
+apply or swap resumes or rolls back, and the old build stays playable until the swap.
+
+**Read first.** Module spec "What to build" steps 4 to 6, "Install image and patches", the
+`PatchPlan` sketch and the patch rows of Performance budgets and Testing; `plan.rs`, `chunk.rs`,
+`store.rs` (`FirstPartyDepot`, `install_from_depot`), `verify.rs`; io-streaming's
+`PackageReader::level_span` and `PackageHeader::table_len`; world partition's `PayloadRecord`
+(a cell's payloads are assets in a `.mpak`).
+
+**Change.** Expanded from the outline (2026-12-11):
+
+- `PatchPhase` gains `CurrentCell` between `Boot` and `Rest`. `Boot` also takes every `.mpak`'s
+  header and tables, so a client can read where the new package keeps an asset before its data
+  arrives; for that the manifest records `MpakRoot::table_len` (optional and left out when
+  absent, so older manifests read and hash as before; no format bump).
+- `PatchFocus`: byte spans of the new image the current cell reads, added by span or by
+  `(AssetId, level)` over the new package's tables. Packaging names no world-partition type:
+  the client turns its cell's `PayloadRecord`s into assets. `PatchPlan::plan_with` puts every
+  chunk overlapping a span in `CurrentCell`, and a chunk needed twice downloads once, in its
+  earliest phase.
+- `euc_io::PackageReader::from_tables`: a reader over only a package's tables (spans and
+  lookups; data reads fail).
+- `apply.rs`: `ChunkSource` (a depot's `ChunkStore` is one), and `Patcher` over an install,
+  working in `<install>.patch/`: `download` one phase (resumes: chunks already there are checked
+  and kept, a damaged one fetched again), `package_tables` and `read_prefix` (the new tables
+  from what has arrived), `apply` (signed manifest checked first; refuses before writing if any
+  chunk is missing; rebuilds changed files from downloads and the old install's chunks, links or
+  copies unchanged ones, resumes files an earlier run finished; `verify_install` on the staged
+  build; a journal, then two renames), and `recover` for a swap cut between its renames.
+
+**Tests.** `plan.rs`: `package_tables_come_at_boot_and_the_current_cell_before_the_rest`,
+`a_chunk_needed_twice_downloads_once_in_its_earliest_phase`,
+`a_current_cell_in_a_file_the_build_lacks_is_refused`. `apply.rs`:
+`a_one_byte_change_downloads_a_few_chunks_and_applies_exactly`,
+`the_same_build_downloads_nothing_and_applies_as_a_no_op`,
+`apply_needs_every_chunk_and_changes_nothing_without_them`,
+`an_interrupted_download_and_apply_resume_where_they_stopped`,
+`a_swap_cut_between_its_renames_is_finished_or_rolled_back`,
+`a_client_names_its_current_cell_from_the_new_tables_and_gets_it_first`. `euc_io`:
+`a_reader_over_only_the_tables_finds_spans_and_reads_no_data`.
+
+**Done when.** `cargo test -p euc_package -p euc_io`; `cargo run -p xtask -- ci`.
+
+**Review.** The old build is never written before the swap; every byte of the new build is
+checked (chunk hashes, file hashes, then `verify_install`); no network code (a downloader is a
+`ChunkSource` a launcher supplies).
+
+**Built (review).** As in Change. Within the engine's rules: no new crate dependency
+(`euc_asset_db` was already a dev-dependency and is now an optional one under `tools`), and the
+applicator sits under `tools` like the depot install it extends.
+
+- **One-byte patch.** A one-byte change inside one asset of a 9.6 MB package, plus one byte of
+  the binary, downloads the package's header and tables (its Merkle root changed), the edited
+  data chunk and the binary's chunk: under 3% of the image and within six max-sized chunks.
+  Applied, the install matches the new build byte for byte.
+- **Resume.** A download cut after five chunks keeps them; one damaged on disk is fetched again.
+  An apply cut after three files keeps them (checked again) and removes a stray `.part`.
+- **Swap.** Cut between the renames, `recover` (and every `Patcher::open`) puts the new build in
+  place, or the old one back when the new one is gone.
+- Also in this change: the one-line `cfg(all(mesh, not(import)))` on `euc_asset_pipeline`'s
+  `ktx2_level_bytes` stand-in, without which `main`'s clippy fails.
+
+Still open:
+- `bench_plan` and `bench_apply` (Performance budgets) are not written; nothing here is timed.
+- The applicator is behind `tools`, so a game that links only the small part has none; a
+  launcher feature without the packer comes with live patch (PKG-09), as does applying at a cell
+  boundary with a mount swap.
+- The agent surface's "explain a patch plan" and the golden `PatchPlan` JSON for a fixture
+  corpus are not written.
 
 **Spec.** Task slicing step 4; module spec Patching.
 
@@ -336,7 +409,7 @@ Review fixes on #706 (`reviews/p4m-b6a-pr706-review-pkg.md`):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PKG-01 | todo |
+| P4 | M | PKG-01 | review |
 
 **Scope.** Three ids name a build today: packaging's `BuildId(u128)`, the compile-time
 `EUC_BUILD_ID` stamp and telemetry's `BuildId(u64)`. Bring the run-time id to the release id
@@ -347,6 +420,24 @@ manifest, passes it to `set_crash_identity` and to `TelemetryClient`; telemetry'
 and a dev build reports `dev` and its GNU id. A person may revisit the direction.
 
 **Spec.** Module spec, the manifest; the diagnostics and telemetry specs' build id notes.
+
+**Built (2026-12-10).** The recommended direction, as written. Packaging:
+`euc_package::installed_release(executable)` (base crate, no `tools`) reads the `build_id` of the
+manifest in the executable's `install_root`, checking the manifest's hash; `Ok(None)` outside an
+install. Diagnostics: the `EUC_BUILD_ID` stamp is gone; the release id defaults to
+`DEV_RELEASE` (`dev`), whose binary the report's modules name by GNU build-id (TELE-06), and
+`set_release_id` sets it without touching the session; `release_id()` reads it. The game client
+reads `running_release()` once at start (`euc_client`, which now takes `euc_package` without
+`world` too), sets diagnostics' release id before the crash hook installs, hands the same id to
+the hook (`CrashHook::install` takes any `&str` now) and to `TelemetryClient`. Telemetry:
+`BuildId` is `u128`, shown as 32 hex digits; `BuildId::parse`, which ingest runs, reads 1 to 32
+digits, so a live build's 16-digit id reads as the same number (`ingest_reads_both_build_id_widths`).
+The renderer's capture sidecar names `euc_diagnostics::release_id()` (tools only). Not changed:
+the dedicated server host still takes its `BuildId` from its caller, and remote config's
+`build_min` stays a `u64` compared against the wider id, though a content-derived release id has
+no order (both noted for the telemetry owner); `EUC_BUILD_IDENTITY`, the soak's source-tree
+identity, is a different thing and stays.
+
 
 ### PKG-15 Shipped binaries carry no build-machine paths
 
@@ -931,6 +1022,8 @@ Still open:
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md); [web-play.md](../../web-play.md).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 11 and Q1, Q3: `reviews/done-sweep/retro-PKG-24.md` approve; the licences accepted; `wasm-opt -Oz` met with binaryen 123; filing: PKG-27, a minimum wasm-opt version (F2); carry: the static host to VER-23 (P1); record `reviews/done-sweep/PKG-24.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
+
+**Later (APIPE-50b).** The web release also takes `content-etc2.mpak` (`xtask web --content-etc2`): hashed and shipped like `content.mpak`, refused without it, and listed with it in `<meta name="euc-content-variants">` for the page's choice (`content_variants`).
 
 ### PKG-25 Notices for code ported into first-party crates ship with the game
 

@@ -28,6 +28,8 @@
 #![deny(unsafe_code)]
 
 #[cfg(feature = "tools")]
+mod agent_call;
+#[cfg(feature = "tools")]
 mod agent_surface;
 pub mod api;
 pub mod compile;

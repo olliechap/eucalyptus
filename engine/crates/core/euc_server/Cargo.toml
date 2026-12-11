@@ -1,0 +1,44 @@
+[package]
+name = "euc_server"
+description = "The engine's dedicated-server host: a game's server app, netcode and telemetry on the server tick loop."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The engine's half of a game's dedicated server, as euc_client is its half of the game client
+# (KERN-38; reviews/kern38-euc-server-shape-ruling.md). Side "server": no client links it.
+[package.metadata.euc]
+side = "server"
+ships = true
+
+[features]
+default = ["https"]
+# The server's telemetry uploads to the operator's ingest over TLS through euc_tls, which links
+# no async runtime (`xtask check-server`).
+https = ["euc_telemetry/https"]
+
+[dependencies]
+euc_ecs = { workspace = true }
+euc_input = { workspace = true }
+euc_kernel = { workspace = true }
+euc_netcode = { workspace = true }
+euc_replication = { workspace = true }
+# The server's TelemetryClient and ServerNetTelemetry (a peer edge at L5, KERN-35, KERN-38).
+euc_telemetry = { workspace = true, default-features = false, features = ["net"] }
+euc_transport = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+euc_physics = { workspace = true }
+serde_json = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# Server crates may run on a server's fixed tick: no wall clock, unseeded RNG or default-hasher
+# containers.
+disallowed_methods = "deny"
+disallowed_types = "deny"

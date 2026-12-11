@@ -26,12 +26,12 @@ use euc_renderer::{
     ViewKind, GBUFFER_DEPTH, GBUFFER_MOTION, OUTPUT, SCENE_HDR,
 };
 use euc_rhi::{
-    AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
-    BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget,
-    ComputePassDesc, ComputePipelineDesc, Device, DeviceCaps, Format, FormatClass,
-    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, SampleKind, Sampler, SamplerDesc,
-    SamplerKind, ShaderStages, StorageAccess, StoreOp, Texture, TextureData, TextureDesc,
-    TextureDimension, TextureRegion, TextureState, TextureUsage, ViewDimension,
+    AccessScope, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
+    BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc,
+    ComputePipelineDesc, Device, DeviceCaps, Format, FormatClass, GraphicsPipelineDesc, LoadOp,
+    PipelineDesc, PipelineHandle, SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderStages,
+    StorageAccess, StoreOp, Texture, TextureData, TextureDesc, TextureDimension, TextureRegion,
+    TextureState, TextureUsage, ViewDimension,
 };
 
 use crate::access::{FLASH_MAX_RISE, FLASH_MIN_CHANGE};
@@ -131,7 +131,7 @@ const TAA_LOCK_FORMAT: Format = Format::Rg16Float;
 /// [`TAA_AUX`]'s format: a view distance and the packed history length and lock (POST-23).
 const TAA_AUX_FORMAT: Format = Format::Rg16Float;
 
-const PARAMS_BYTES: u64 = 272;
+const PARAMS_BYTES: u64 = 320;
 /// `GradeParams` in the bake shader: seven `vec4`s.
 const GRADE_PARAMS_BYTES: u64 = 112;
 /// Pixels a side of a motion blur tile (`TILE` in the shader).
@@ -737,10 +737,11 @@ impl PostFeature {
             PostDebug::History => 1.0,
         };
         let a = &s.access;
-        let m = a.filter_matrix();
+        let f = a.color_filter();
+        let (m, n, sep) = (f.planes[0], f.planes[1], f.separation);
         let (dof, blur, lens) = (&s.dof, &s.motion_blur, &s.lens);
         let on = |flag: bool, value: f32| if flag { value.max(0.0) } else { 0.0 };
-        let values: [f32; 68] = [
+        let values: [f32; 80] = [
             HISTOGRAM_MIN_EV,
             1.0 / (HISTOGRAM_MAX_EV - HISTOGRAM_MIN_EV),
             e.metering.code() as f32,
@@ -776,14 +777,26 @@ impl PostFeature {
             m[0][0],
             m[0][1],
             m[0][2],
-            0.0,
+            sep[0],
             m[1][0],
             m[1][1],
             m[1][2],
-            0.0,
+            sep[1],
             m[2][0],
             m[2][1],
             m[2][2],
+            sep[2],
+            n[0][0],
+            n[0][1],
+            n[0][2],
+            0.0,
+            n[1][0],
+            n[1][1],
+            n[1][2],
+            0.0,
+            n[2][0],
+            n[2][1],
+            n[2][2],
             0.0,
             dof.focus_distance_m.max(0.01),
             dof.coc_at_infinity(),
@@ -934,13 +947,11 @@ fn bind_view(ctx: &mut PassContext<'_>, env: &PassEnv) -> bool {
     let Some(view) = ctx.view_uniforms() else {
         return false;
     };
-    ctx.encoder.bind_transient(
+    ctx.bind_sequential(
         0,
-        &BindGroupDesc::sequential(
-            "post.view",
-            env.view_layout,
-            vec![BindingResource::buffer(view)],
-        ),
+        "post.view",
+        env.view_layout,
+        [BindingResource::buffer(view)],
     );
     true
 }
@@ -958,10 +969,7 @@ fn draw_fullscreen(
     }
     ctx.encoder.set_pipeline(pipeline);
     bind_view(ctx, env);
-    ctx.encoder.bind_transient(
-        1,
-        &BindGroupDesc::sequential("post.pass", layout, resources),
-    );
+    ctx.bind_sequential(1, "post.pass", layout, resources);
     ctx.encoder.draw(3, 1, 0, 0);
     ctx.end_render_pass();
 }
@@ -1795,17 +1803,15 @@ impl RenderFeature for PostFeature {
                         .begin_compute_pass(&ComputePassDesc::new("post.histogram"));
                     ctx.encoder.set_pipeline(histogram_pipe);
                     bind_view(ctx, &env);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         1,
-                        &BindGroupDesc::sequential(
-                            "post.histogram",
-                            histogram_layout,
-                            vec![
-                                hdr,
-                                BindingResource::buffer(hist),
-                                BindingResource::buffer(env.params),
-                            ],
-                        ),
+                        "post.histogram",
+                        histogram_layout,
+                        [
+                            hdr,
+                            BindingResource::buffer(hist),
+                            BindingResource::buffer(env.params),
+                        ],
                     );
                     ctx.encoder.dispatch(w.div_ceil(16), h.div_ceil(16), 1);
                     ctx.encoder.end_compute_pass();
@@ -1846,18 +1852,16 @@ impl RenderFeature for PostFeature {
                         .begin_compute_pass(&ComputePassDesc::new("post.exposure"));
                     ctx.encoder.set_pipeline(exposure_pipe);
                     bind_view(ctx, &env);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         1,
-                        &BindGroupDesc::sequential(
-                            "post.exposure",
-                            exposure_layout,
-                            vec![
-                                BindingResource::buffer(hist),
-                                BindingResource::buffer(state),
-                                BindingResource::buffer(env.params),
-                                BindingResource::buffer(env.flags),
-                            ],
-                        ),
+                        "post.exposure",
+                        exposure_layout,
+                        [
+                            BindingResource::buffer(hist),
+                            BindingResource::buffer(state),
+                            BindingResource::buffer(env.params),
+                            BindingResource::buffer(env.flags),
+                        ],
                     );
                     ctx.encoder.dispatch(1, 1, 1);
                     ctx.encoder.end_compute_pass();
@@ -2390,25 +2394,21 @@ impl RenderFeature for PostFeature {
                             };
                             ctx.encoder.set_pipeline(draw.pipeline);
                             bind_view(ctx, &env);
-                            ctx.encoder.bind_transient(
+                            ctx.bind_sequential(
                                 1,
-                                &BindGroupDesc::sequential(
-                                    "post.material.inputs",
-                                    mat.inputs_layout,
-                                    vec![color, depth, BindingResource::Sampler(env.sampler)],
-                                ),
+                                "post.material.inputs",
+                                mat.inputs_layout,
+                                [color, depth, BindingResource::Sampler(env.sampler)],
                             );
-                            ctx.encoder.bind_transient(
+                            ctx.bind_sequential(
                                 2,
-                                &BindGroupDesc::sequential(
-                                    "post.material.frame",
-                                    mat.frame_layout,
-                                    vec![BindingResource::Buffer {
-                                        buffer: frames,
-                                        offset,
-                                        size: Some(POST_FRAME_BYTES),
-                                    }],
-                                ),
+                                "post.material.frame",
+                                mat.frame_layout,
+                                [BindingResource::Buffer {
+                                    buffer: frames,
+                                    offset,
+                                    size: Some(POST_FRAME_BYTES),
+                                }],
                             );
                             ctx.encoder.set_bind_group(3, draw.bind_group);
                             ctx.encoder.draw(3, 1, 0, 0);
@@ -2452,18 +2452,16 @@ impl RenderFeature for PostFeature {
                         ctx.encoder
                             .begin_compute_pass(&ComputePassDesc::new("post.lut_bake"));
                         ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "post.lut_bake",
-                                layout,
-                                vec![
-                                    BindingResource::Texture(target),
-                                    BindingResource::Texture(look),
-                                    BindingResource::Sampler(sampler),
-                                    BindingResource::buffer(grade_params),
-                                ],
-                            ),
+                            "post.lut_bake",
+                            layout,
+                            [
+                                BindingResource::Texture(target),
+                                BindingResource::Texture(look),
+                                BindingResource::Sampler(sampler),
+                                BindingResource::buffer(grade_params),
+                            ],
                         );
                         let groups = lut_size.div_ceil(4);
                         ctx.encoder.dispatch(groups, groups, groups);

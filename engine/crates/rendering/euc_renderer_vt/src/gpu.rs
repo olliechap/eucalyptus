@@ -42,10 +42,12 @@ pub fn atlas_format(format: VtPageFormat) -> Format {
 }
 
 /// What an atlas of `format` pages holds on `device`: the format itself, or, for a block
-/// format on an adapter without BC (or a device asked for none), its uncompressed format,
-/// which each page is transcoded to as it lands (REND-40).
+/// format whose compression family the device lacks (an adapter without BC, or a device asked
+/// for none), its uncompressed format, which each page is transcoded to as it lands (REND-40).
+/// The family is checked against its own caps flag (APIPE-50 C4); pages are BC or uncompressed
+/// today, as `web-client-etc2` cooks its pages uncompressed.
 pub fn atlas_page_format(device: &Device, format: VtPageFormat) -> VtPageFormat {
-    if format.is_block() && !device.caps().texture_compression_bc {
+    if !device.caps().supports(atlas_format(format)) {
         format.uncompressed()
     } else {
         format
@@ -153,8 +155,16 @@ impl VtGpu {
                 side,
                 side,
                 atlas_format(format),
-                // Copied from when the atlas resizes.
-                TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
+                // Copied from when the atlas resizes; an uncompressed atlas is also drawn into
+                // by runtime textures' producers (REND-44).
+                if format.is_block() {
+                    TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC
+                } else {
+                    TextureUsage::SAMPLED
+                        | TextureUsage::COPY_DST
+                        | TextureUsage::COPY_SRC
+                        | TextureUsage::COLOR_TARGET
+                },
             ))
             .map_err(rhi)
     }

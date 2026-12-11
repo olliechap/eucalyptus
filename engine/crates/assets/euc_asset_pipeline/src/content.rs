@@ -27,7 +27,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use euc_asset_db::{meta_path_for, types, AssetId, MetaFile, RegistryEntry, RuntimeRegistry};
+use euc_asset_db::{
+    meta_path_for, types, AssetId, MetaFile, RegistryEntry, RuntimeRegistry, SubAssetIdPolicy,
+};
 use euc_io::package::type_code;
 use euc_io::ranged::RangedBytes;
 use euc_io::{
@@ -569,6 +571,59 @@ impl Content {
         self.fetch_asset(entry.id, StreamCategory::Misc, &scope)
     }
 
+    /// Each mesh's sub-asset `<kind>/<mesh name>` of the cooked scene at `path`, in the scene's
+    /// mesh order, as a mesh processor wrote it beside the mesh (LGT-30): `None` for a mesh
+    /// without one. `mesh_names` are the scene's meshes' names, as [`Content::scene`] gives
+    /// them. The sub-asset id policy the cook used is the one under which the scene's own mesh
+    /// ids derive. A content folder is not cooked, so it has none (every entry `None`), and so
+    /// has a scene whose meshes match no policy (LGT-50).
+    pub fn mesh_sub_assets(
+        &self,
+        path: &str,
+        mesh_names: &[&str],
+        kind: &str,
+    ) -> Result<Vec<Option<Vec<u8>>>, AssetError> {
+        let none = vec![None; mesh_names.len()];
+        if self.registry.is_none() {
+            return Ok(none);
+        }
+        let scope = LoadingScope::begin(format!("scene {path} {kind}"));
+        let Found::Asset(scene) = self.locate(path, &[types::SCENE], "scene")? else {
+            return Ok(none);
+        };
+        let bytes = self.fetch_asset(scene, StreamCategory::World, &scope)?;
+        let cooked = CookedScene::decode(&bytes).map_err(|e| context(path, e))?;
+        if cooked.meshes.len() != mesh_names.len() {
+            return Ok(none);
+        }
+        let sub_path = |policy: SubAssetIdPolicy, kind: &str, i: usize| {
+            let name = mesh_names[i];
+            let unique = mesh_names.iter().filter(|n| **n == name).count() == 1;
+            policy.sub_path(kind, i, name, unique)
+        };
+        let policy = [SubAssetIdPolicy::NodeName, SubAssetIdPolicy::StableIndex]
+            .into_iter()
+            .find(|policy| {
+                cooked
+                    .meshes
+                    .iter()
+                    .enumerate()
+                    .all(|(i, id)| *id == AssetId::derive(scene, &sub_path(*policy, "mesh", i)))
+            });
+        let Some(policy) = policy else {
+            return Ok(none);
+        };
+        (0..mesh_names.len())
+            .map(|i| {
+                let id = AssetId::derive(scene, &sub_path(policy, kind, i));
+                if self.resolve(id).is_none() {
+                    return Ok(None);
+                }
+                self.read_id(id).map(Some)
+            })
+            .collect()
+    }
+
     /// A cooked collider's `.mphys` bytes, by id, for `euc_physics::CookedShapeRef::decode`
     /// (APIPE-15). A scene's colliders are its sub-assets at `collider/<mesh name>`, so the id
     /// is `AssetId::derive(scene, "collider/<mesh name>")` under the default sub-asset policy.
@@ -697,8 +752,85 @@ impl Content {
             }
             Found::Asset(id) => {
                 let scope = LoadingScope::begin(format!("texture {path}"));
+                self.fetch_texture(id, path, &scope)
+            }
+        }
+    }
+
+    /// A cooked texture whole: one level, or every level of a texture the cook split into
+    /// mip levels (IO-06), asked for at once and put back together.
+    fn fetch_texture(
+        &self,
+        id: AssetId,
+        path: &str,
+        scope: &LoadingScope,
+    ) -> Result<CookedTexture, AssetError> {
+        let levels = self
+            .io
+            .vfs()
+            .asset_levels(id)
+            .map_or(1, |sizes| sizes.len());
+        if levels <= 1 {
+            let bytes = self.fetch_asset(id, StreamCategory::Textures, scope)?;
+            return CookedTexture::decode(&bytes).map_err(|e| context(path, e.into()));
+        }
+        let handles: Vec<RequestHandle> = (0..levels)
+            .map(|level| {
+                self.io.request(
+                    IoRequest::asset(id, level as u8, IoPriority::Critical)
+                        .with_deadline(Deadline::Asap)
+                        .with_category(StreamCategory::Textures),
+                )
+            })
+            .collect();
+        let mut parts = Vec::with_capacity(levels);
+        for handle in handles {
+            parts.push(handle.wait(scope)?);
+        }
+        self.io.residency().remove(id);
+        CookedTexture::from_stream_levels(&parts).map_err(|e| context(path, e.into()))
+    }
+
+    /// A texture to stream by distance (IO-06): its id and level 0 only, which for a texture
+    /// the cook split into mip levels is its mip tail, with the larger side of every level.
+    /// Hand [`StreamedTexture::asset`] to an `euc_io::LevelStreamer` to load the larger mips
+    /// as they are needed, and put each run of levels together with
+    /// `CookedTexture::from_stream_levels`. A texture that is one level (small, cooked with
+    /// `cook.stream_tail_px` 0, or a folder image) comes whole, and has nothing to stream.
+    pub fn streamed_texture(&self, path: &str) -> Result<StreamedTexture, AssetError> {
+        let loaded = self.load_streamed_texture(path);
+        self.fall_back(
+            path,
+            types::TEXTURE,
+            "streamed_texture",
+            PlaceholderKind::Texture,
+            loaded,
+            || StreamedTexture::whole(None, uncooked(&placeholder_texture(&stem(path)))),
+        )
+    }
+
+    fn load_streamed_texture(&self, path: &str) -> Result<StreamedTexture, AssetError> {
+        match self.locate(path, &[types::TEXTURE], "streamed_texture")? {
+            Found::Folder => self
+                .load_cooked_texture(path)
+                .map(|texture| StreamedTexture::whole(None, texture)),
+            Found::Asset(id) => {
+                let scope = LoadingScope::begin(format!("texture {path}"));
+                let levels = self
+                    .io
+                    .vfs()
+                    .asset_levels(id)
+                    .map_or(1, |sizes| sizes.len());
                 let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
-                CookedTexture::decode(&bytes).map_err(|e| context(path, e.into()))
+                let tail = CookedTexture::decode(&bytes).map_err(|e| context(path, e.into()))?;
+                Ok(StreamedTexture {
+                    id: Some(id),
+                    level_sides: euc_asset_format::stream_level_sides(
+                        tail.width.max(tail.height),
+                        levels,
+                    ),
+                    tail,
+                })
             }
         }
     }
@@ -729,8 +861,7 @@ impl Content {
         match self.locate(path, &[types::TEXTURE], "texture")? {
             Found::Folder => self.load_folder_texture(path).map(|(texture, _)| texture),
             Found::Asset(id) => {
-                let bytes = self.fetch_asset(id, StreamCategory::Textures, &scope)?;
-                let cooked = CookedTexture::decode(&bytes).map_err(|e| context(path, e.into()))?;
+                let cooked = self.fetch_texture(id, path, &scope)?;
                 texture_ir(&cooked).map_err(|e| context(path, e))
             }
         }
@@ -1102,6 +1233,52 @@ fn package_paths(mount: &PackageMount) -> BTreeMap<String, (AssetId, u32)> {
         .collect()
 }
 
+/// A texture read for streaming by distance ([`Content::streamed_texture`], IO-06).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StreamedTexture {
+    /// The cooked asset, `None` for a folder image or a placeholder, which have nothing to
+    /// stream.
+    pub id: Option<AssetId>,
+    /// Level 0: the mip tail of a split texture, or the whole texture.
+    pub tail: CookedTexture,
+    /// The larger side in pixels of each level, level 0 first; one entry when the texture is
+    /// one level.
+    pub level_sides: Vec<u32>,
+}
+
+impl StreamedTexture {
+    fn whole(id: Option<AssetId>, texture: CookedTexture) -> Self {
+        Self {
+            id,
+            level_sides: vec![texture.width.max(texture.height)],
+            tail: texture,
+        }
+    }
+
+    /// Levels the texture is stored in.
+    pub fn levels(&self) -> usize {
+        self.level_sides.len()
+    }
+
+    /// The texture as a streamer's asset, laid `world_size_m` across a bounding sphere at
+    /// `center` of `radius`; `None` when it has nothing to stream.
+    pub fn asset(
+        &self,
+        center: [f64; 3],
+        radius: f32,
+        world_size_m: f32,
+    ) -> Option<euc_io::StreamedAsset> {
+        let id = self.id.filter(|_| self.levels() > 1)?;
+        Some(euc_io::StreamedAsset {
+            id,
+            category: StreamCategory::Textures,
+            center,
+            radius,
+            detail_m: euc_io::streaming::texel_sizes(world_size_m, &self.level_sides),
+        })
+    }
+}
+
 /// An image as a one-level cooked texture: RGBA8 (sRGB for colour) or RGBA16F.
 fn uncooked(texture: &TextureIr) -> CookedTexture {
     uncooked_as(texture, None)
@@ -1147,10 +1324,10 @@ fn uncooked_as(texture: &TextureIr, known: Option<TextureUsage>) -> CookedTextur
 }
 
 /// A cooked texture's top level as an image: 8-bit RGBA (block formats decoded), or float
-/// for RGBA16F and BC6H.
+/// for RGBA16F, BC6H and RGB9E5; sRGB where the format is.
 pub(crate) fn texture_ir(cooked: &CookedTexture) -> Result<TextureIr, AssetError> {
     let (pixels, srgb) = match cooked.format {
-        TextureFormat::Rgba16F | TextureFormat::Bc6h => (
+        TextureFormat::Rgba16F | TextureFormat::Bc6h | TextureFormat::Rgb9e5 => (
             Pixels::RgbaF32(
                 cooked
                     .level_rgba16f(0)?
@@ -1162,10 +1339,7 @@ pub(crate) fn texture_ir(cooked: &CookedTexture) -> Result<TextureIr, AssetError
             ),
             false,
         ),
-        format => (
-            Pixels::Rgba8(cooked.level_rgba8(0)?),
-            matches!(format, TextureFormat::Rgba8Srgb | TextureFormat::Bc7Srgb),
-        ),
+        format => (Pixels::Rgba8(cooked.level_rgba8(0)?), format.is_srgb()),
     };
     Ok(TextureIr {
         name: cooked.name.clone(),
@@ -1239,6 +1413,30 @@ impl SoundMedia {
 #[cfg(all(test, mesh))]
 mod tests {
     use super::*;
+
+    /// PR #1015 review C2: every cooked format reads back as an image, float for the HDR
+    /// formats and sRGB exactly where the format is.
+    #[test]
+    fn texture_ir_reads_every_format() {
+        for format in TextureFormat::ALL {
+            let cooked = CookedTexture {
+                name: "t".into(),
+                format,
+                usage: crate::TextureUsage::Linear,
+                width: 4,
+                height: 4,
+                mips: vec![vec![0; format.level_bytes(4, 4).unwrap()]],
+            };
+            let ir = texture_ir(&cooked).unwrap_or_else(|e| panic!("{format:?}: {e}"));
+            let hdr = matches!(
+                format,
+                TextureFormat::Rgba16F | TextureFormat::Bc6h | TextureFormat::Rgb9e5
+            );
+            assert_eq!(matches!(ir.pixels, Pixels::RgbaF32(_)), hdr, "{format:?}");
+            assert_eq!(ir.srgb, format.is_srgb(), "{format:?}");
+            assert_eq!((ir.width, ir.height), (4, 4));
+        }
+    }
 
     /// APIPE-36: the OBJ import's `.mtl` read through the IO service stops at its bound. The file
     /// is 64 GiB and sparse, so reading it whole would not finish.

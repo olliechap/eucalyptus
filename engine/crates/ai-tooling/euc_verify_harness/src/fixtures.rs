@@ -98,13 +98,11 @@ pub fn seeded_world(seed: u64, desc: &SyntheticWorldDesc) -> World {
     world
 }
 
-/// FNV-1a over the world's RON snapshot: equal hashes mean equal reflected state. Zero when the
-/// world cannot be snapshotted.
+/// The world's state hash, `World::state_hash` (ECS-24): FNV-1a over its state view, the
+/// snapshot without cosmetic components. Equal hashes mean equal simulation state. Zero when
+/// the world cannot be snapshotted.
 pub fn state_hash(world: &World) -> u64 {
-    let Ok(text) = world.snapshot_ron() else {
-        return 0;
-    };
-    fnv1a(text.as_bytes())
+    world.state_hash().unwrap_or(0)
 }
 
 /// FNV-1a, 64 bit.

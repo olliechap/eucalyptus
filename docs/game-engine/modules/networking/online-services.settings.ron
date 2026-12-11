@@ -242,6 +242,21 @@
             live: true,
         ),
         (
+            // ONLN-26. Empty keeps browser access off; a game lists its page's origin to turn it
+            // on. Each is `https://host[:port]` (plain http only for localhost and loopback), no
+            // wildcard, at most 16. A bad origin stops the service at start.
+            key: "online.web_origins",
+            name: "Web origins",
+            help: "The web pages, by origin such as https://play.example.com, whose browser build may call the online services, separated by commas. Empty: no page may.",
+            section: "Services",
+            kind: Text,
+            default: "",
+            scope: Project,
+            phase: 4,
+            spec: "Browser builds",
+            live: true,
+        ),
+        (
             // The spec names no regions. Empty is the chosen default until a project has a fleet.
             key: "online.fleet_regions",
             name: "Fleet regions",

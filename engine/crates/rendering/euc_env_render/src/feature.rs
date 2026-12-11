@@ -1484,20 +1484,18 @@ impl EnvironmentFeature {
                             ctx.encoder
                                 .begin_compute_pass(&ComputePassDesc::new("env.sky_view"));
                             ctx.encoder.set_pipeline(sky_pipeline);
-                            ctx.encoder.bind_transient(
+                            ctx.bind_sequential(
                                 0,
-                                &BindGroupDesc::sequential(
-                                    "env.sky_view",
-                                    sky_layout,
-                                    vec![
-                                        BindingResource::buffer(uniform),
-                                        BindingResource::buffer(view_buffer),
-                                        BindingResource::Texture(transmittance),
-                                        BindingResource::Texture(multi),
-                                        BindingResource::Sampler(sampler),
-                                        BindingResource::Texture(target),
-                                    ],
-                                ),
+                                "env.sky_view",
+                                sky_layout,
+                                [
+                                    BindingResource::buffer(uniform),
+                                    BindingResource::buffer(view_buffer),
+                                    BindingResource::Texture(transmittance),
+                                    BindingResource::Texture(multi),
+                                    BindingResource::Sampler(sampler),
+                                    BindingResource::Texture(target),
+                                ],
                             );
                             let [w, h] = SKY_VIEW_LUT_SIZE;
                             ctx.encoder.dispatch(w.div_ceil(8), h.div_ceil(8), 1);
@@ -1509,28 +1507,24 @@ impl EnvironmentFeature {
                             ctx.encoder
                                 .begin_compute_pass(&ComputePassDesc::new("env.aerial"));
                             ctx.encoder.set_pipeline(aerial_pipeline);
-                            ctx.encoder.bind_transient(
+                            ctx.bind_sequential(
                                 0,
-                                &BindGroupDesc::sequential(
-                                    "env.view",
-                                    view_layout,
-                                    vec![BindingResource::buffer(view_uniforms)],
-                                ),
+                                "env.view",
+                                view_layout,
+                                [BindingResource::buffer(view_uniforms)],
                             );
-                            ctx.encoder.bind_transient(
+                            ctx.bind_sequential(
                                 1,
-                                &BindGroupDesc::sequential(
-                                    "env.aerial",
-                                    aerial_layout,
-                                    vec![
-                                        BindingResource::buffer(uniform),
-                                        BindingResource::buffer(view_buffer),
-                                        BindingResource::Texture(transmittance),
-                                        BindingResource::Texture(multi),
-                                        BindingResource::Sampler(sampler),
-                                        BindingResource::Texture(target),
-                                    ],
-                                ),
+                                "env.aerial",
+                                aerial_layout,
+                                [
+                                    BindingResource::buffer(uniform),
+                                    BindingResource::buffer(view_buffer),
+                                    BindingResource::Texture(transmittance),
+                                    BindingResource::Texture(multi),
+                                    BindingResource::Sampler(sampler),
+                                    BindingResource::Texture(target),
+                                ],
                             );
                             let [w, h, _] = AERIAL_VOLUME_SIZE;
                             ctx.encoder.dispatch(w.div_ceil(8), h.div_ceil(8), 1);
@@ -1615,13 +1609,11 @@ impl EnvironmentFeature {
                         ctx.encoder
                             .begin_compute_pass(&ComputePassDesc::new(CLOUD_SKY_PASS));
                         ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "env.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view_uniforms)],
-                            ),
+                            "env.view",
+                            view_layout,
+                            [BindingResource::buffer(view_uniforms)],
                         );
                         let mut resources = cloud_resources.to_vec();
                         resources.extend([
@@ -1632,10 +1624,7 @@ impl EnvironmentFeature {
                             BindingResource::Texture(out),
                             BindingResource::Texture(layer_out),
                         ]);
-                        ctx.encoder.bind_transient(
-                            1,
-                            &BindGroupDesc::sequential(CLOUD_SKY_PASS, layout, resources),
-                        );
+                        ctx.bind_sequential(1, CLOUD_SKY_PASS, layout, resources);
                         let [w, h] = crate::clouds::CLOUD_SKY_SIZE;
                         ctx.encoder
                             .dispatch((w / stride).div_ceil(8), (h / stride).div_ceil(8), 1);
@@ -1684,23 +1673,21 @@ impl EnvironmentFeature {
                         ctx.encoder
                             .begin_compute_pass(&ComputePassDesc::new(SKY_CAPTURE_PASS));
                         ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                SKY_CAPTURE_PASS,
-                                layout,
-                                vec![
-                                    BindingResource::buffer(uniform),
-                                    BindingResource::buffer(view_buffer),
-                                    BindingResource::Texture(transmittance),
-                                    BindingResource::Texture(multi),
-                                    BindingResource::Texture(sky_lut),
-                                    BindingResource::Sampler(sampler),
-                                    BindingResource::buffer(sums),
-                                    BindingResource::Texture(table.unwrap_or(no_cloud_sky)),
-                                    BindingResource::buffer(capture_clouds),
-                                ],
-                            ),
+                            SKY_CAPTURE_PASS,
+                            layout,
+                            [
+                                BindingResource::buffer(uniform),
+                                BindingResource::buffer(view_buffer),
+                                BindingResource::Texture(transmittance),
+                                BindingResource::Texture(multi),
+                                BindingResource::Texture(sky_lut),
+                                BindingResource::Sampler(sampler),
+                                BindingResource::buffer(sums),
+                                BindingResource::Texture(table.unwrap_or(no_cloud_sky)),
+                                BindingResource::buffer(capture_clouds),
+                            ],
                         );
                         ctx.encoder.dispatch(SKY_CAPTURE_GROUPS, 1, 1);
                         ctx.encoder.end_compute_pass();
@@ -1751,27 +1738,25 @@ impl EnvironmentFeature {
                             .begin_compute_pass(&ComputePassDesc::new(SKY_CUBEMAP_PASS));
                         ctx.encoder.set_pipeline(pipeline);
                         for (mip, view) in views.iter().enumerate() {
-                            ctx.encoder.bind_transient(
+                            ctx.bind_sequential(
                                 0,
-                                &BindGroupDesc::sequential(
-                                    SKY_CUBEMAP_PASS,
-                                    layout,
-                                    vec![
-                                        BindingResource::buffer(uniform),
-                                        BindingResource::buffer(view_buffer),
-                                        BindingResource::Texture(transmittance),
-                                        BindingResource::Texture(multi),
-                                        BindingResource::Texture(sky_lut),
-                                        BindingResource::Sampler(sampler),
-                                        BindingResource::Buffer {
-                                            buffer: targets,
-                                            offset: CUBE_TARGET_STRIDE * mip as u64,
-                                            size: Some(CUBE_TARGET_BYTES),
-                                        },
-                                        BindingResource::View(*view),
-                                        BindingResource::Texture(table),
-                                    ],
-                                ),
+                                SKY_CUBEMAP_PASS,
+                                layout,
+                                [
+                                    BindingResource::buffer(uniform),
+                                    BindingResource::buffer(view_buffer),
+                                    BindingResource::Texture(transmittance),
+                                    BindingResource::Texture(multi),
+                                    BindingResource::Texture(sky_lut),
+                                    BindingResource::Sampler(sampler),
+                                    BindingResource::Buffer {
+                                        buffer: targets,
+                                        offset: CUBE_TARGET_STRIDE * mip as u64,
+                                        size: Some(CUBE_TARGET_BYTES),
+                                    },
+                                    BindingResource::View(*view),
+                                    BindingResource::Texture(table),
+                                ],
                             );
                             let n = cube_mip_size(mip as u32).div_ceil(8);
                             ctx.encoder.dispatch(n, n, 1);
@@ -1826,31 +1811,27 @@ impl EnvironmentFeature {
                     }
                     if ctx.begin_render_pass() {
                         ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "env.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view_uniforms)],
-                            ),
+                            "env.view",
+                            view_layout,
+                            [BindingResource::buffer(view_uniforms)],
                         );
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             1,
-                            &BindGroupDesc::sequential(
-                                "env.sky_atmosphere",
-                                layout,
-                                vec![
-                                    BindingResource::Texture(depth),
-                                    BindingResource::buffer(env_params),
-                                    BindingResource::buffer(uniform),
-                                    BindingResource::buffer(view_buffer),
-                                    BindingResource::Texture(transmittance),
-                                    BindingResource::Texture(multi),
-                                    BindingResource::Texture(sky_lut),
-                                    BindingResource::Texture(aerial_lut),
-                                    BindingResource::Sampler(sampler),
-                                ],
-                            ),
+                            "env.sky_atmosphere",
+                            layout,
+                            [
+                                BindingResource::Texture(depth),
+                                BindingResource::buffer(env_params),
+                                BindingResource::buffer(uniform),
+                                BindingResource::buffer(view_buffer),
+                                BindingResource::Texture(transmittance),
+                                BindingResource::Texture(multi),
+                                BindingResource::Texture(sky_lut),
+                                BindingResource::Texture(aerial_lut),
+                                BindingResource::Sampler(sampler),
+                            ],
                         );
                         ctx.encoder.draw(3, 1, 0, 0);
                         ctx.end_render_pass();
@@ -1919,29 +1900,25 @@ impl EnvironmentFeature {
                     shared.lock().star_draws += 1;
                     if ctx.begin_render_pass() {
                         ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "env.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view_uniforms)],
-                            ),
+                            "env.view",
+                            view_layout,
+                            [BindingResource::buffer(view_uniforms)],
                         );
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             1,
-                            &BindGroupDesc::sequential(
-                                "env.stars",
-                                layout,
-                                vec![
-                                    BindingResource::Texture(depth),
-                                    BindingResource::buffer(env_params),
-                                    BindingResource::buffer(uniform),
-                                    BindingResource::buffer(view_buffer),
-                                    BindingResource::Texture(transmittance),
-                                    BindingResource::Sampler(sampler),
-                                    BindingResource::buffer(stars),
-                                ],
-                            ),
+                            "env.stars",
+                            layout,
+                            [
+                                BindingResource::Texture(depth),
+                                BindingResource::buffer(env_params),
+                                BindingResource::buffer(uniform),
+                                BindingResource::buffer(view_buffer),
+                                BindingResource::Texture(transmittance),
+                                BindingResource::Sampler(sampler),
+                                BindingResource::buffer(stars),
+                            ],
                         );
                         ctx.encoder.draw(6, count, 0, 0);
                         ctx.end_render_pass();
@@ -2262,30 +2239,26 @@ impl EnvironmentFeature {
                             ctx.encoder
                                 .begin_compute_pass(&ComputePassDesc::new(FOG_INJECT_PASS));
                             ctx.encoder.set_pipeline(dispatch.pipeline);
-                            ctx.encoder.bind_transient(0, &view_group);
-                            ctx.encoder.bind_transient(
+                            ctx.bind_desc(0, &view_group);
+                            ctx.bind_sequential(
                                 1,
-                                &BindGroupDesc::sequential(
-                                    FOG_INJECT_PASS,
-                                    inject_layout,
-                                    vec![
-                                        BindingResource::buffer(uniform),
-                                        BindingResource::buffer(volumes),
-                                        BindingResource::buffer(acc),
-                                    ],
-                                ),
+                                FOG_INJECT_PASS,
+                                inject_layout,
+                                [
+                                    BindingResource::buffer(uniform),
+                                    BindingResource::buffer(volumes),
+                                    BindingResource::buffer(acc),
+                                ],
                             );
-                            ctx.encoder.bind_transient(
+                            ctx.bind_sequential(
                                 2,
-                                &BindGroupDesc::sequential(
-                                    FOG_INJECT_PASS,
-                                    inject_target_layout,
-                                    vec![BindingResource::Buffer {
-                                        buffer: inject_targets,
-                                        offset: k as u64 * INJECT_TARGET_STRIDE,
-                                        size: Some(32),
-                                    }],
-                                ),
+                                FOG_INJECT_PASS,
+                                inject_target_layout,
+                                [BindingResource::Buffer {
+                                    buffer: inject_targets,
+                                    offset: k as u64 * INJECT_TARGET_STRIDE,
+                                    size: Some(32),
+                                }],
                             );
                             ctx.encoder.set_bind_group(3, dispatch.bind_group);
                             let n = [0, 1, 2].map(|a| (hi[a] - lo[a]).div_ceil(4));
@@ -2296,25 +2269,23 @@ impl EnvironmentFeature {
                     ctx.encoder
                         .begin_compute_pass(&ComputePassDesc::new(FOG_LIGHT_PASS));
                     ctx.encoder.set_pipeline(light_pipeline);
-                    ctx.encoder.bind_transient(0, &view_group);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_desc(0, &view_group);
+                    ctx.bind_sequential(
                         1,
-                        &BindGroupDesc::sequential(
-                            FOG_LIGHT_PASS,
-                            light_layout,
-                            vec![
-                                BindingResource::buffer(uniform),
-                                BindingResource::buffer(volumes),
-                                BindingResource::Texture(out),
-                                BindingResource::Texture(occlusion),
-                                BindingResource::buffer(media),
-                                BindingResource::Texture(history_in),
-                                BindingResource::Texture(history_out),
-                                BindingResource::buffer(smoke_target),
-                            ],
-                        ),
+                        FOG_LIGHT_PASS,
+                        light_layout,
+                        [
+                            BindingResource::buffer(uniform),
+                            BindingResource::buffer(volumes),
+                            BindingResource::Texture(out),
+                            BindingResource::Texture(occlusion),
+                            BindingResource::buffer(media),
+                            BindingResource::Texture(history_in),
+                            BindingResource::Texture(history_out),
+                            BindingResource::buffer(smoke_target),
+                        ],
                     );
-                    ctx.encoder.bind_transient(2, &forward);
+                    ctx.bind_desc(2, &forward);
                     let [x, y, z] = drawn;
                     ctx.encoder
                         .dispatch(x.div_ceil(4), y.div_ceil(4), z.div_ceil(4));
@@ -2356,25 +2327,21 @@ impl EnvironmentFeature {
                     ctx.encoder
                         .begin_compute_pass(&ComputePassDesc::new(FOG_INTEGRATE_PASS));
                     ctx.encoder.set_pipeline(integrate_pipeline);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "env.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view_uniforms)],
-                        ),
+                        "env.view",
+                        view_layout,
+                        [BindingResource::buffer(view_uniforms)],
                     );
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         1,
-                        &BindGroupDesc::sequential(
-                            FOG_INTEGRATE_PASS,
-                            integrate_layout,
-                            vec![
-                                BindingResource::buffer(uniform),
-                                BindingResource::Texture(lit),
-                                BindingResource::Texture(out),
-                            ],
-                        ),
+                        FOG_INTEGRATE_PASS,
+                        integrate_layout,
+                        [
+                            BindingResource::buffer(uniform),
+                            BindingResource::Texture(lit),
+                            BindingResource::Texture(out),
+                        ],
                     );
                     let [x, y, _] = drawn;
                     ctx.encoder.dispatch(x.div_ceil(8), y.div_ceil(8), 1);
@@ -2420,45 +2387,39 @@ impl EnvironmentFeature {
                     }
                     if ctx.begin_render_pass() {
                         ctx.encoder.set_pipeline(apply_pipeline);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "env.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view_uniforms)],
-                            ),
+                            "env.view",
+                            view_layout,
+                            [BindingResource::buffer(view_uniforms)],
                         );
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             1,
-                            &BindGroupDesc::sequential(
-                                FOG_APPLY_PASS,
-                                apply_layout,
-                                vec![
-                                    BindingResource::Texture(depth),
-                                    BindingResource::buffer(uniform),
-                                ],
-                            ),
+                            FOG_APPLY_PASS,
+                            apply_layout,
+                            [
+                                BindingResource::Texture(depth),
+                                BindingResource::buffer(uniform),
+                            ],
                         );
-                        ctx.encoder.bind_transient(
+                        ctx.bind(
                             2,
-                            &BindGroupDesc {
-                                label: "env.fog_apply.forward".into(),
-                                layout: apply_fog_layout,
-                                entries: vec![
-                                    BindGroupEntry {
-                                        binding: 10,
-                                        resource: BindingResource::buffer(forward_fog),
-                                    },
-                                    BindGroupEntry {
-                                        binding: 11,
-                                        resource: BindingResource::Texture(fog),
-                                    },
-                                    BindGroupEntry {
-                                        binding: 12,
-                                        resource: BindingResource::Sampler(fog_sampler),
-                                    },
-                                ],
-                            },
+                            "env.fog_apply.forward",
+                            apply_fog_layout,
+                            [
+                                BindGroupEntry {
+                                    binding: 10,
+                                    resource: BindingResource::buffer(forward_fog),
+                                },
+                                BindGroupEntry {
+                                    binding: 11,
+                                    resource: BindingResource::Texture(fog),
+                                },
+                                BindGroupEntry {
+                                    binding: 12,
+                                    resource: BindingResource::Sampler(fog_sampler),
+                                },
+                            ],
                         );
                         ctx.encoder.draw(3, 1, 0, 0);
                         ctx.end_render_pass();
@@ -2840,18 +2801,13 @@ impl EnvironmentFeature {
                     };
                     if ctx.begin_render_pass() {
                         ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "env.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view_uniforms)],
-                            ),
+                            "env.view",
+                            view_layout,
+                            [BindingResource::buffer(view_uniforms)],
                         );
-                        ctx.encoder.bind_transient(
-                            1,
-                            &BindGroupDesc::sequential(CLOUD_DENSITY_PASS, layout, resources),
-                        );
+                        ctx.bind_sequential(1, CLOUD_DENSITY_PASS, layout, resources);
                         ctx.encoder.draw(3, 1, 0, 0);
                         ctx.end_render_pass();
                     }
@@ -2911,24 +2867,20 @@ impl EnvironmentFeature {
                     }
                     if ctx.begin_render_pass() {
                         ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "env.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view_uniforms)],
-                            ),
+                            "env.view",
+                            view_layout,
+                            [BindingResource::buffer(view_uniforms)],
                         );
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             1,
-                            &BindGroupDesc::sequential(
-                                CLOUDS_FLAT_PASS,
-                                layout,
-                                vec![
-                                    BindingResource::Texture(depth),
-                                    BindingResource::Texture(layer),
-                                ],
-                            ),
+                            CLOUDS_FLAT_PASS,
+                            layout,
+                            [
+                                BindingResource::Texture(depth),
+                                BindingResource::Texture(layer),
+                            ],
                         );
                         ctx.encoder.draw(3, 1, 0, 0);
                         ctx.end_render_pass();
@@ -3126,39 +3078,35 @@ impl EnvironmentFeature {
                     ctx.encoder
                         .begin_compute_pass(&ComputePassDesc::new(CLOUDS_PASS));
                     ctx.encoder.set_pipeline(pipeline);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "env.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view_uniforms)],
-                        ),
+                        "env.view",
+                        view_layout,
+                        [BindingResource::buffer(view_uniforms)],
                     );
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         1,
-                        &BindGroupDesc::sequential(
-                            CLOUDS_PASS,
-                            layout,
-                            vec![
-                                BindingResource::buffer(uniform),
-                                BindingResource::buffer(atmo_uniform),
-                                BindingResource::Texture(cover_map),
-                                BindingResource::Texture(cover_noise),
-                                BindingResource::Texture(shape),
-                                BindingResource::Texture(detail),
-                                BindingResource::Sampler(noise_sampler),
-                                BindingResource::Texture(transmittance),
-                                BindingResource::Sampler(lut_sampler),
-                                BindingResource::Texture(depth),
-                                BindingResource::Texture(color_out),
-                                BindingResource::Texture(distance_out),
-                                BindingResource::buffer(temporal_buffer),
-                                BindingResource::Texture(textures[0]),
-                                BindingResource::Texture(textures[1]),
-                                BindingResource::Texture(textures[2]),
-                                BindingResource::Texture(textures[3]),
-                            ],
-                        ),
+                        CLOUDS_PASS,
+                        layout,
+                        [
+                            BindingResource::buffer(uniform),
+                            BindingResource::buffer(atmo_uniform),
+                            BindingResource::Texture(cover_map),
+                            BindingResource::Texture(cover_noise),
+                            BindingResource::Texture(shape),
+                            BindingResource::Texture(detail),
+                            BindingResource::Sampler(noise_sampler),
+                            BindingResource::Texture(transmittance),
+                            BindingResource::Sampler(lut_sampler),
+                            BindingResource::Texture(depth),
+                            BindingResource::Texture(color_out),
+                            BindingResource::Texture(distance_out),
+                            BindingResource::buffer(temporal_buffer),
+                            BindingResource::Texture(textures[0]),
+                            BindingResource::Texture(textures[1]),
+                            BindingResource::Texture(textures[2]),
+                            BindingResource::Texture(textures[3]),
+                        ],
                     );
                     ctx.encoder
                         .dispatch(drawn[0].div_ceil(8), drawn[1].div_ceil(8), 1);
@@ -3213,31 +3161,27 @@ impl EnvironmentFeature {
                     }
                     if ctx.begin_render_pass() {
                         ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "env.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view_uniforms)],
-                            ),
+                            "env.view",
+                            view_layout,
+                            [BindingResource::buffer(view_uniforms)],
                         );
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             1,
-                            &BindGroupDesc::sequential(
-                                CLOUDS_APPLY_PASS,
-                                layout,
-                                vec![
-                                    BindingResource::buffer(uniform),
-                                    BindingResource::buffer(atmo_uniform),
-                                    BindingResource::buffer(view_buffer),
-                                    BindingResource::Texture(depth),
-                                    BindingResource::Texture(clouds),
-                                    BindingResource::Texture(distances),
-                                    BindingResource::Texture(transmittance),
-                                    BindingResource::Texture(sky_lut),
-                                    BindingResource::Sampler(lut_sampler),
-                                ],
-                            ),
+                            CLOUDS_APPLY_PASS,
+                            layout,
+                            [
+                                BindingResource::buffer(uniform),
+                                BindingResource::buffer(atmo_uniform),
+                                BindingResource::buffer(view_buffer),
+                                BindingResource::Texture(depth),
+                                BindingResource::Texture(clouds),
+                                BindingResource::Texture(distances),
+                                BindingResource::Texture(transmittance),
+                                BindingResource::Texture(sky_lut),
+                                BindingResource::Sampler(lut_sampler),
+                            ],
                         );
                         ctx.encoder.draw(3, 1, 0, 0);
                         ctx.end_render_pass();
@@ -3258,8 +3202,8 @@ impl RenderFeature for EnvironmentFeature {
     }
 
     /// Frees a gone view's sky uniform, atmosphere tables, cloud targets and fog (REND-46),
-    /// and drops its outputs. Fog is usually gone already: a view absent from a frame frees
-    /// its fog that frame (ENV-29).
+    /// and drops its outputs. One grace ([`euc_renderer::VIEW_KEEP_FRAMES`]) governs all of
+    /// them, so a view drawn round-robin keeps its fog (REND-50).
     fn forget_view(&mut self, device: &Device, view: ViewId) {
         if let Some(buffer) = self.views.remove(&view) {
             device.destroy_buffer(buffer);
@@ -3507,24 +3451,12 @@ impl RenderFeature for EnvironmentFeature {
                 fog.enabled = false;
             }
         }
-        // Fog off frees every view's fog, and a view not drawn this frame frees its own
-        // (ENV-29).
-        let gone: Vec<ViewId> = self
-            .fog_views
-            .keys()
-            .copied()
-            .filter(|id| self.frame_fog.is_none() || !ctx.views.iter().any(|v| v.id == *id))
-            .collect();
-        if !gone.is_empty() {
-            let mut shared = self.shared.lock();
-            for id in gone {
-                if let Some(old) = self.fog_views.remove(&id) {
-                    old.destroy(ctx.device);
-                }
-                shared.fog_outputs.remove(&id);
-            }
-        }
+        // Fog off frees every view's fog (ENV-29). A view not drawn keeps its fog until the
+        // renderer's grace frees it in `forget_view` (REND-50).
         if self.frame_fog.is_none() {
+            for (_, old) in std::mem::take(&mut self.fog_views) {
+                old.destroy(ctx.device);
+            }
             self.shared.lock().fog_outputs.clear();
         }
         let sun = lit_sun.unwrap_or(own_sun);
@@ -3726,26 +3658,22 @@ impl RenderFeature for EnvironmentFeature {
                     }
                     if ctx.begin_render_pass() {
                         ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "env.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view_uniforms)],
-                            ),
+                            "env.view",
+                            view_layout,
+                            [BindingResource::buffer(view_uniforms)],
                         );
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             1,
-                            &BindGroupDesc::sequential(
-                                "env.sky_fog",
-                                layout,
-                                vec![
-                                    BindingResource::Texture(depth),
-                                    BindingResource::buffer(params),
-                                    BindingResource::buffer(sun),
-                                    BindingResource::buffer(view_buffer),
-                                ],
-                            ),
+                            "env.sky_fog",
+                            layout,
+                            [
+                                BindingResource::Texture(depth),
+                                BindingResource::buffer(params),
+                                BindingResource::buffer(sun),
+                                BindingResource::buffer(view_buffer),
+                            ],
                         );
                         ctx.encoder.draw(3, 1, 0, 0);
                         ctx.end_render_pass();

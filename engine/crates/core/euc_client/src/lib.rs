@@ -100,10 +100,13 @@ pub use character_poses::{
     install_character_poses, write_character_poses, CharacterPoseScratch, CHARACTER_POSES,
 };
 pub use client::{
-    Camera, Client, ClientDesc, DeviceLost, FrameShot, SettingsListener, SettingsStep, MAX_FRAME_S,
-    OFFSCREEN_VIEW, WINDOW_VIEW,
+    running_release, Camera, Client, ClientDesc, DeviceLost, FrameShot, SettingsListener,
+    SettingsStep, MAX_FRAME_S, OFFSCREEN_VIEW, WINDOW_VIEW,
 };
-pub use content::{content_source, content_source_from, packaged_content};
+pub use content::{
+    content_source, content_source_from, packaged_content, parse_content_variants,
+    pick_content_variant, ContentVariant, KNOWN_CONTENT_FEATURES,
+};
 pub use euc_asset_pipeline::{Content, ContentSource};
 #[cfg(feature = "world")]
 pub use features::{shading_models, WorldFeatures, FEATURES, FEATURES_WORLD_2D};
@@ -131,7 +134,10 @@ pub fn console_line(line: &str) {
     println!("{line}");
 }
 #[cfg(feature = "world")]
-pub use scene_spawn::{mesh_data_from_ir, pbr_from_ir, SceneInstance, SceneNode, SceneOptions};
+pub use scene_spawn::{
+    mesh_data_from_ir, pbr_from_ir, SceneInstance, SceneNode, SceneOptions, GI_CARDS_KIND,
+    GI_SDF_KIND,
+};
 #[cfg(feature = "gameplay-vfx")]
 pub use smoke::{draw_smoke, install_smoke_occluders, SMOKE_OCCLUDERS};
 #[cfg(feature = "world")]

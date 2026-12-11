@@ -190,6 +190,95 @@ pub fn cook_light_bake(
     out: Option<&Path>,
     payloads: Option<&Path>,
 ) -> Result<LightBakeReport, String> {
+    cook_light_bake_at(
+        project,
+        content,
+        world_dir,
+        bake_file,
+        cells,
+        out,
+        payloads,
+        BakeQuality::Project,
+    )
+}
+
+/// A bake's quality preset (LGT-35): how many paths the probes, the lightmap texels and the
+/// captures trace. [`BakeQuality::Project`] keeps the project's values and the bake file's,
+/// as `eucalyptus-cook light bake` bakes; the others set all three over them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BakeQuality {
+    /// The project's `r.gi.bake_rays_per_probe` and the bake file's samples.
+    #[default]
+    Project,
+    /// A quick look: 128 rays a probe, 16 samples a lightmap texel, 8 a capture texel.
+    Preview,
+    /// The shipping bake's defaults: 1,024 rays a probe, 256 samples a texel, 64 a capture texel.
+    Standard,
+    /// Less noise for a final bake: 4,096 rays a probe, 1,024 samples a texel, 256 a capture texel.
+    High,
+}
+
+impl BakeQuality {
+    pub const ALL: [BakeQuality; 4] = [
+        BakeQuality::Project,
+        BakeQuality::Preview,
+        BakeQuality::Standard,
+        BakeQuality::High,
+    ];
+
+    /// The name tools take: `project`, `preview`, `standard` or `high`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            BakeQuality::Project => "project",
+            BakeQuality::Preview => "preview",
+            BakeQuality::Standard => "standard",
+            BakeQuality::High => "high",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|q| q.as_str() == name)
+    }
+
+    /// Rays a probe, samples a lightmap texel and samples a capture texel; `None` for
+    /// [`BakeQuality::Project`], which changes nothing.
+    pub const fn samples(self) -> Option<(u32, u32, u32)> {
+        match self {
+            BakeQuality::Project => None,
+            BakeQuality::Preview => Some((128, 16, 8)),
+            BakeQuality::Standard => Some((1024, 256, 64)),
+            BakeQuality::High => Some((4096, 1024, 256)),
+        }
+    }
+
+    /// Sets `settings`' rays and samples to the preset's. A bake that bakes no captures
+    /// (`capture_samples` 0) or no lightmaps keeps baking none.
+    pub fn apply(self, settings: &mut CellBakeSettings) {
+        let Some((rays, texel, capture)) = self.samples() else {
+            return;
+        };
+        settings.rays_per_probe = rays;
+        if let Some(lightmap) = &mut settings.lightmap {
+            lightmap.samples_per_texel = texel;
+        }
+        if settings.capture_samples > 0 {
+            settings.capture_samples = capture;
+        }
+    }
+}
+
+/// [`cook_light_bake`] at a quality preset (LGT-35's `light_bake` tool).
+#[allow(clippy::too_many_arguments)]
+pub fn cook_light_bake_at(
+    project: &Path,
+    content: &Path,
+    world_dir: &Path,
+    bake_file: &Path,
+    cells: &[CellId],
+    out: Option<&Path>,
+    payloads: Option<&Path>,
+    quality: BakeQuality,
+) -> Result<LightBakeReport, String> {
     let text =
         std::fs::read_to_string(bake_file).map_err(|e| format!("{}: {e}", bake_file.display()))?;
     let file: BakeFile =
@@ -242,6 +331,7 @@ pub fn cook_light_bake(
     }
     settings.capture_samples = file.capture_samples;
     settings.seed = file.seed;
+    quality.apply(&mut settings);
 
     // The world: its manifest and every file named by an asset id.
     let manifest_path = world_dir.join(WORLD_MANIFEST_FILE);

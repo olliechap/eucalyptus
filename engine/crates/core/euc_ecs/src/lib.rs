@@ -17,27 +17,34 @@ mod chunk;
 mod guid;
 mod guid_mint;
 mod hierarchy;
+mod hooks;
 mod query;
 mod removals;
 mod rollback;
+mod schedule;
 mod storage;
 mod system;
+mod world_rollback;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{ComponentType, EcsSurface};
 pub use guid::EntityGuid;
 use guid::{ComponentHooks, HookVerdict};
 pub use guid_mint::{GuidMinter, GuidMinterState};
+pub use hooks::HookContext;
 pub use query::{
     Access, Added, Changed, ChunkView, QueryData, QueryFilter, QueryIter, QueryState,
     ReadOnlyQueryData, With, Without,
 };
 pub use removals::Removal;
 pub use rollback::{ColumnRestore, ColumnSnapshot, RollbackSet, RollbackSetBuilder};
+pub use schedule::{Ambiguity, OrderTarget, ScheduleReport, SetConfig, SystemSet};
+use schedule::{Anchor, SetEntry};
 pub use system::{
-    Commands, EventReader, EventWriter, IntoSystem, Local, Pool, Prepared, Query, Res, ResMut,
-    RunInfo, SpawnCommands, System, SystemParam,
+    Commands, EventReader, EventWriter, Fetching, IntoSystem, Local, Pool, Prepared, Query, Res,
+    ResMut, RunInfo, SpawnCommands, System, SystemParam,
 };
+pub use world_rollback::{WorldRestore, WorldRollbackSet, WorldRollbackSetBuilder, WorldSnapshot};
 
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
@@ -242,6 +249,28 @@ pub trait Component: Send + Sync + 'static {
     /// `World::map_parallel` then fail to build for it. The check runs when the code is
     /// monomorphised, so `cargo build` and `cargo test` report it and `cargo check` does not.
     const MUTABLE: bool = true;
+
+    /// True for a type whose public hooks run (ECS-17). Without it the four hook functions
+    /// below are never called, whatever they hold, and `insert` and `remove` pay nothing for
+    /// hooks (the check is settled at compile time). Hooks are infallible, see the world
+    /// read-only and make structural changes through their [`HookContext::commands`], which
+    /// apply once the `insert`, `remove` or `despawn` that ran them returns. A hooked type
+    /// cannot go in a [`RollbackSet`]. The module spec's Component hooks section gives the order.
+    const HOOKED: bool = false;
+
+    /// After a value is stored on an entity that did not hold one, before `on_insert`.
+    fn on_add(_ctx: HookContext<'_>) {}
+
+    /// After every store through `insert`, a replace included.
+    fn on_insert(_ctx: HookContext<'_>) {}
+
+    /// Before a stored value is replaced or removed (a despawn included), while it is still
+    /// stored.
+    fn on_replace(_ctx: HookContext<'_>) {}
+
+    /// Before a value leaves the entity (a remove or a despawn), after `on_replace`, while it
+    /// is still stored.
+    fn on_remove(_ctx: HookContext<'_>) {}
 }
 
 /// A post-monomorphisation check that `T` may be written in place.
@@ -285,8 +314,21 @@ impl Component for ChildOf {
 /// let parent = world.spawn();
 /// world.get_mut::<Children>(parent);
 /// ```
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Children(pub Vec<Entity>);
+
+/// By hand, so `clone_from` keeps the list's buffer: a whole-world rollback copies `Children`
+/// that way every frame (ECS-23), and `derive(Clone)` would reallocate.
+impl Clone for Children {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.0.clone_from(&source.0);
+    }
+}
+
 impl Component for Children {
     const MUTABLE: bool = false;
 }
@@ -508,6 +550,10 @@ impl CommandBuffer {
         Self { ops: Vec::new() }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
     pub fn push(&mut self, op: impl FnOnce(&mut World) + Send + 'static) {
         self.ops.push(Box::new(op));
     }
@@ -576,6 +622,9 @@ struct Codec {
     name: &'static str,
     pull: PullFn,
     decode: DecodeFn,
+    /// Presentation state (ECS-24): in snapshots, out of [`World::state_view_ron`] and
+    /// [`World::state_hash`].
+    cosmetic: bool,
 }
 
 type SystemFn = Box<dyn FnMut(&mut World) + Send>;
@@ -658,51 +707,70 @@ fn run_prepared<'a>(
     slots: &'a mut [WaveSlot],
     jobs: Option<&euc_kernel::JobSystem>,
 ) {
-    let mut pool = system::Pool::new(world);
+    let mut parts = system::PoolParts::new(world);
     // One slot per system for its prepared run, from a list the world keeps (ECS-35).
-    let mut prepared = pool.prepared_slots(slots.len());
-    // Each system is prepared just before its job is spawned (ECS-33). The claims are disjoint
-    // (the planner put only non-conflicting systems in the wave), so a system that already runs
-    // never sees a later system's claim.
-    let mut runs = slots
-        .iter_mut()
-        .zip(prepared.iter_mut())
-        .map(|(slot, place)| {
-            *place = Some(
-                slot.body
-                    .prepare(&mut pool, slot.tick)
-                    .expect("a parallel wave holds only function systems"),
-            );
-            (slot, place)
-        });
-    match jobs {
-        Some(jobs) => jobs.scope(|scope| {
-            for (slot, place) in runs.by_ref() {
-                let desc = euc_kernel::JobDesc {
-                    name: slot.name,
-                    priority: euc_kernel::TaskPriority::Normal,
-                    tag: MemTag::Ecs,
-                };
-                // Never boxed, and nothing in it is: the capture (the slot, which holds the
-                // system, and its prepared run's place) fits the kernel's inline job slot,
-                // checked at compile time (KERN-34, ECS-35).
-                scope.spawn_inline(desc, move || run_timed(slot, place));
+    let mut prepared: Vec<Option<system::Prepared<'_, '_>>> =
+        query::recycle(parts.prepared_slots());
+    prepared.resize_with(slots.len(), || None);
+    {
+        let mut pool = system::Pool::new(&parts);
+        {
+            // Each system is prepared just before its job is spawned (ECS-33). The claims are
+            // disjoint (the planner put only non-conflicting systems in the wave, and the
+            // pool's counts check it), so a system that already runs never sees a later
+            // system's claim.
+            let mut runs = slots
+                .iter_mut()
+                .zip(prepared.iter_mut())
+                .map(|(slot, place)| {
+                    *place = Some(
+                        slot.body
+                            .prepare(&mut pool, slot.tick)
+                            .expect("a parallel wave holds only function systems"),
+                    );
+                    (slot, place)
+                });
+            match jobs {
+                Some(jobs) => jobs.scope(|scope| {
+                    for (slot, place) in runs.by_ref() {
+                        let desc = euc_kernel::JobDesc {
+                            name: slot.name,
+                            priority: euc_kernel::TaskPriority::Normal,
+                            tag: MemTag::Ecs,
+                        };
+                        // Never boxed, and nothing in it is: the capture (the slot, which holds
+                        // the system, and its prepared run's place) fits the kernel's inline
+                        // job slot, checked at compile time (KERN-34, ECS-35).
+                        scope.spawn_inline(desc, move || run_timed(slot, place));
+                    }
+                }),
+                None => {
+                    for (slot, place) in runs {
+                        run_timed(slot, place);
+                    }
+                }
             }
-        }),
-        None => {
-            for (slot, place) in runs {
-                run_timed(slot, place);
+        }
+        // Each finished run's claim goes back to the pool, then its lists to its system
+        // (ECS-12c). The wave ends here anyway, so nothing claims after it yet; the ready-queue
+        // executor (ECS-12d) gives each back as its system finishes.
+        for (slot, place) in slots.iter_mut().zip(prepared.iter_mut()) {
+            if let Some(mut run) = place.take() {
+                pool.give_back(&mut run);
+                slot.body.close(run);
             }
         }
     }
-    pool.keep_prepared_slots(prepared);
+    let back = query::recycle(prepared);
+    parts.keep_prepared_slots(back);
 }
 
-/// Runs a wave slot's system with its prepared parameters, timing it.
-fn run_timed(slot: &mut WaveSlot, place: &mut Option<system::Prepared<'_>>) {
+/// Runs a wave slot's system with its prepared parameters, timing it, and puts the finished
+/// run's claim back in its place for the pool.
+fn run_timed<'p, 'w>(slot: &mut WaveSlot, place: &mut Option<system::Prepared<'p, 'w>>) {
     let prepared = place.take().expect("prepared before its job was spawned");
     let start = euc_kernel::Stopwatch::start();
-    named_panic(slot.name, || slot.body.run_prepared(prepared));
+    *place = Some(named_panic(slot.name, || slot.body.run_prepared(prepared)));
     slot.nanos = start.elapsed().as_nanos();
     slot.done = true;
 }
@@ -752,18 +820,13 @@ enum SyncItem {
 }
 type RunIf = Box<dyn Fn(&World) -> bool + Send>;
 
-/// Where an added system is ordered: before or after a named system.
-#[derive(Clone, Copy)]
-pub(crate) enum Anchor {
-    Before(&'static str),
-    After(&'static str),
-}
-
 struct SystemEntry {
     desc: SystemDesc,
     label: ScheduleLabel,
-    before: Option<&'static str>,
-    after: Option<&'static str>,
+    /// Where it is ordered: before or after systems and sets, any number (ECS-12a).
+    anchors: Vec<Anchor>,
+    /// The sets it was added in with [`System::in_set`].
+    sets: Vec<SystemSet>,
     run_if: Option<RunIf>,
     body: Body,
     /// A function system's parameter access; `None` for systems that take the world.
@@ -833,6 +896,12 @@ pub struct World {
     registry: Vec<CompReg>,
     resources: BTreeMap<TypeId, Box<dyn Any + Send + Sync>>,
     systems: Vec<SystemEntry>,
+    /// Every set a schedule names, with its configuration (ECS-12a).
+    set_entries: Vec<SetEntry>,
+    /// [`World::add_to_set`]'s memberships by system name, resolved at plan time.
+    memberships: Vec<(ScheduleLabel, &'static str, SystemSet)>,
+    /// Pairs [`World::allow_ambiguity`] declared, each name pair sorted.
+    allowed_ambiguities: Vec<(&'static str, &'static str)>,
     deferred: Vec<WorldOp>,
     events: EventQueues,
     codecs: Vec<Codec>,
@@ -865,12 +934,22 @@ pub struct World {
     /// The component hook table, in registration order. Only immutable types are hooked, so
     /// `insert` and `remove` of a mutable component never read it.
     hooks: Vec<(TypeId, ComponentHooks)>,
+    /// What public hooks queued, applied after the operation that ran them (ECS-17).
+    hook_commands: CommandBuffer,
+    /// Set while [`World::flush_hook_commands`] applies them, so nested operations leave the
+    /// queue to it.
+    flushing_hooks: bool,
+    /// Set while a snapshot restore inserts: public hooks do not run.
+    hooks_muted: bool,
     /// Removal records (ECS-19), from the first `track_removals`; `None` costs one branch per
     /// remove and despawn.
     removals: Option<Box<removals::RemovalLog>>,
     /// Reused by [`World::restore_columns`], so a steady-state restore allocates nothing.
     rollback_scratch: rollback::Scratch,
     removal_capacity: usize,
+    /// Bumped by every restore that changes the allocator (ECS-23), so a holder of `Entity`
+    /// values outside the world can tell that an id it holds may now name another entity.
+    timeline: u64,
     /// The copies' interners, the host's when the host made this world (SCRIPT-23).
     interners: Interners,
 }
@@ -894,6 +973,9 @@ impl World {
             registry: Vec::new(),
             resources: BTreeMap::new(),
             systems: Vec::new(),
+            set_entries: Vec::new(),
+            memberships: Vec::new(),
+            allowed_ambiguities: Vec::new(),
             deferred: Vec::new(),
             events: EventQueues::default(),
             codecs: Vec::new(),
@@ -911,9 +993,13 @@ impl World {
             archetype_epoch: 0,
             guids: BTreeMap::new(),
             hooks: Vec::new(),
+            hook_commands: CommandBuffer::new(),
+            flushing_hooks: false,
+            hooks_muted: false,
             removals: None,
             rollback_scratch: rollback::Scratch::default(),
             removal_capacity: removals::clamp_capacity(desc.removal_log_capacity),
+            timeline: 0,
             interners: Interners::OWN,
         };
         // By `TypeId`, so no `ComponentId` is allocated and no world's ids shift.
@@ -1114,6 +1200,13 @@ impl World {
     pub fn despawn(&mut self, entity: Entity) -> Result<(), EcsError> {
         // A despawn frees a slot, which would move the ids already reserved.
         self.flush_reserved();
+        let outcome = self.despawn_cascade(entity);
+        // After the whole cascade, so no hook's commands run in the middle of it (ECS-17).
+        self.flush_hook_commands();
+        outcome
+    }
+
+    fn despawn_cascade(&mut self, entity: Entity) -> Result<(), EcsError> {
         self.ensure_alive(entity)?;
         let kids = self
             .get::<Children>(entity)
@@ -1129,7 +1222,7 @@ impl World {
         self.live -= 1;
         for kid in kids {
             if self.is_alive(kid) {
-                let _ = self.despawn(kid);
+                let _ = self.despawn_cascade(kid);
             }
         }
         self.remove_from_storage(entity);
@@ -1141,9 +1234,14 @@ impl World {
         // Only an immutable type can be hooked (`World::hook`), so for every mutable component
         // this branch is gone at compile time and its insert pays nothing for hooks.
         if !T::MUTABLE
+            && !T::HOOKED
             && let Some(hook) = self.hook_for(TypeId::of::<T>())
         {
             return self.insert_hooked(entity, component, hook);
+        }
+        // Likewise gone at compile time for a type without public hooks (ECS-17).
+        if T::HOOKED {
+            return self.insert_public(entity, component);
         }
         self.insert_inner(entity, component)
     }
@@ -1180,6 +1278,9 @@ impl World {
         // `Children` is the engine's: the hierarchy changes through `ChildOf` (ECS-16).
         if !T::MUTABLE && TypeId::of::<T>() == TypeId::of::<Children>() {
             return Err(EcsError::EngineMaintained("Children"));
+        }
+        if T::HOOKED {
+            return self.remove_public::<T>(entity);
         }
         self.remove_inner::<T>(entity)
     }
@@ -1488,7 +1589,7 @@ impl World {
         self.push_system(
             desc,
             ScheduleLabel::Tick,
-            None,
+            (Vec::new(), Vec::new()),
             None,
             Body::Legacy(Box::new(system)),
             None,
@@ -1505,7 +1606,10 @@ impl World {
         self.push_system(
             desc,
             ScheduleLabel::Tick,
-            Some(Anchor::Before(before)),
+            (
+                vec![Anchor::Before(OrderTarget::System(before))],
+                Vec::new(),
+            ),
             None,
             Body::Legacy(Box::new(system)),
             None,
@@ -1523,7 +1627,7 @@ impl World {
         self.push_system(
             desc,
             ScheduleLabel::Tick,
-            Some(Anchor::After(after)),
+            (vec![Anchor::After(OrderTarget::System(after))], Vec::new()),
             None,
             Body::Legacy(Box::new(system)),
             None,
@@ -1540,18 +1644,20 @@ impl World {
         desc: SystemDesc,
         system: impl FnMut(&mut World) + Send + 'static,
     ) {
-        self.schedule_version += 1;
-        self.systems.push(SystemEntry {
-            desc: self.interners.desc(desc),
-            label: ScheduleLabel::Tick,
-            before: Some((self.interners.name)(before)),
-            after: Some((self.interners.name)(after)),
-            run_if: None,
-            body: Body::Legacy(Box::new(system)),
-            access: None,
-            boxed: false,
-            nanos: 0,
-        });
+        self.push_system(
+            desc,
+            ScheduleLabel::Tick,
+            (
+                vec![
+                    Anchor::Before(OrderTarget::System(before)),
+                    Anchor::After(OrderTarget::System(after)),
+                ],
+                Vec::new(),
+            ),
+            None,
+            Body::Legacy(Box::new(system)),
+            None,
+        );
     }
 
     pub fn add_scheduled_system(
@@ -1563,7 +1669,7 @@ impl World {
         self.push_system(
             desc,
             label,
-            None,
+            (Vec::new(), Vec::new()),
             None,
             Body::Legacy(Box::new(system)),
             None,
@@ -1579,7 +1685,7 @@ impl World {
         self.push_system(
             desc,
             ScheduleLabel::Tick,
-            None,
+            (Vec::new(), Vec::new()),
             Some(Box::new(when)),
             Body::Legacy(Box::new(system)),
             None,
@@ -1609,7 +1715,7 @@ impl World {
                 writes: &[],
             },
             label,
-            system.anchor,
+            (system.anchors, system.sets),
             None,
             Body::Boxed(system.body),
             system.access,
@@ -1746,6 +1852,7 @@ impl World {
             name,
             pull: Box::new(|world| world.rows_ron::<T>()),
             decode: Box::new(decode_rows::<T>),
+            cosmetic: false,
         });
     }
 
@@ -1799,7 +1906,48 @@ impl World {
             name,
             pull: Box::new(|world| world.rows_reflect::<T>()),
             decode: Box::new(decode_rows_reflect::<T>),
+            cosmetic: false,
         });
+    }
+
+    /// [`Self::register_reflected`] for a component that is presentation state (ECS-24), such
+    /// as a camera's lag or its frame's view: it stays in [`Self::snapshot_ron`], so hot reload
+    /// and agent sessions restore it and agents read it, and it is left out of
+    /// [`Self::state_view_ron`] and [`Self::state_hash`], so a hash cannot see frame times.
+    pub fn register_reflected_cosmetic<T>(&mut self, name: &'static str)
+    where
+        T: Component + Serialize + DeserializeOwned + Clone,
+    {
+        self.register_reflected::<T>(name);
+        self.mark_cosmetic(name);
+    }
+
+    /// [`Self::register_reflect`] for a component that is presentation state, as
+    /// [`Self::register_reflected_cosmetic`].
+    pub fn register_reflect_cosmetic<T: Component + euc_reflect::FromReflect>(&mut self) {
+        self.register_reflect::<T>();
+        self.mark_cosmetic(T::type_info().path);
+    }
+
+    fn mark_cosmetic(&mut self, name: &str) {
+        if let Some(codec) = self.codecs.iter_mut().find(|codec| codec.name == name) {
+            codec.cosmetic = true;
+        }
+    }
+
+    /// Whether the snapshot column `name` is a cosmetic component's (ECS-24).
+    pub fn is_cosmetic(&self, name: &str) -> bool {
+        self.codecs
+            .iter()
+            .any(|codec| codec.cosmetic && codec.name == name)
+    }
+
+    /// The snapshot names of the cosmetic components, in registration order.
+    pub fn cosmetic_names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.codecs
+            .iter()
+            .filter(|codec| codec.cosmetic)
+            .map(|codec| codec.name)
     }
 
     /// Starts at 0 and rises by one each time [`Self::register_reflect`] or
@@ -1978,6 +2126,27 @@ impl World {
     /// ids exactly (an `Entity` inside a component is stored as its id and never remapped) and
     /// the free list's order, so a restored world hands out the ids the live one would (ECS-21).
     pub fn snapshot_ron(&self) -> Result<String, EcsError> {
+        self.snapshot_ron_of(true)
+    }
+
+    /// The world's simulation state as text (ECS-24): [`Self::snapshot_ron`] without the
+    /// columns of cosmetic components. It is the one state view every state hash reads:
+    /// [`Self::state_hash`], agent sessions and `euc_verify`'s determinism checker. A world with
+    /// no cosmetic component gives its snapshot's text.
+    pub fn state_view_ron(&self) -> Result<String, EcsError> {
+        self.snapshot_ron_of(false)
+    }
+
+    /// FNV-1a 64 over [`Self::state_view_ron`]: equal hashes mean equal simulation state, and
+    /// two worlds that differ only in cosmetic components hash the same (ECS-24).
+    pub fn state_hash(&self) -> Result<u64, EcsError> {
+        let text = self.state_view_ron()?;
+        Ok(text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        }))
+    }
+
+    fn snapshot_ron_of(&self, cosmetic: bool) -> Result<String, EcsError> {
         // The built-in guid column comes first, and only while a live entity holds a guid, so
         // the bytes depend on the world's state and not on when its first guid arrived. The
         // `ChildOf` column follows by the same rule (ECS-16).
@@ -1985,10 +2154,15 @@ impl World {
             .guid_column()
             .into_iter()
             .chain(self.child_of_column())
-            .chain(self.codecs.iter().map(|codec| ColumnSnap {
-                type_name: codec.name.to_string(),
-                rows: (codec.pull)(self),
-            }))
+            .chain(
+                self.codecs
+                    .iter()
+                    .filter(|codec| cosmetic || !codec.cosmetic)
+                    .map(|codec| ColumnSnap {
+                        type_name: codec.name.to_string(),
+                        rows: (codec.pull)(self),
+                    }),
+            )
             .collect();
         ron::to_string(&WorldSnap {
             generations: self.generations.clone(),
@@ -2021,10 +2195,8 @@ impl World {
         self.restore_entity_state(snap.generations, snap.alive, snap.free)?;
         self.restore_guids(guids)?;
         self.restore_child_of(links)?;
-        for apply in staged {
-            apply(self)?;
-        }
-        Ok(())
+        // A restore runs no public hooks (ECS-17).
+        self.with_hooks_muted(|world| staged.into_iter().try_for_each(|apply| apply(world)))
     }
 
     /// Like [`Self::restore_ron`], but a column whose name no registered component has is
@@ -2064,10 +2236,9 @@ impl World {
             self.restore_child_of(links)?;
             restored += 1;
         }
-        for apply in staged {
-            apply(self)?;
-            restored += 1;
-        }
+        restored += staged.len();
+        // A restore runs no public hooks (ECS-17).
+        self.with_hooks_muted(|world| staged.into_iter().try_for_each(|apply| apply(world)))?;
         Ok((restored, skipped))
     }
 
@@ -2132,24 +2303,26 @@ impl World {
             .collect()
     }
 
+    /// The `Tick` schedule as JSON: each system with what it reads and writes and its sets,
+    /// the waves, every conflicting pair, and the schedule report's ambiguities, anchors that
+    /// name nothing and order cycles (ECS-12a).
     pub fn system_graph_json(&self) -> String {
-        let order = self.ordered(ScheduleLabel::Tick);
-        let waves = self.pack(&order, self.executor);
+        let graph = self.schedule_graph(ScheduleLabel::Tick);
+        let order = graph.order();
+        let waves = self.pack(&graph, &order, self.executor);
         let mut systems = String::from("[");
-        for (index, system) in self
-            .systems
-            .iter()
-            .filter(|system| system.label == ScheduleLabel::Tick)
-            .enumerate()
-        {
-            if index > 0 {
+        for (at, index) in graph.systems.iter().enumerate() {
+            let system = &self.systems[*index];
+            if at > 0 {
                 systems.push(',');
             }
+            let sets: Vec<&str> = self.sets_of(*index).iter().map(|set| set.name()).collect();
             systems.push_str(&format!(
-                "{{\"name\":\"{}\",\"reads\":{},\"writes\":{}}}",
+                "{{\"name\":\"{}\",\"reads\":{},\"writes\":{},\"sets\":{}}}",
                 system.desc.name,
                 json_list(system.desc.reads),
-                json_list(system.desc.writes)
+                json_list(system.desc.writes),
+                json_list(&sets)
             ));
         }
         systems.push(']');
@@ -2173,11 +2346,64 @@ impl World {
             conflicts.push_str(&format!("[\"{left}\",\"{right}\"]"));
         }
         conflicts.push(']');
-        format!("{{\"systems\":{systems},\"waves\":{wave_json},\"conflicts\":{conflicts}}}")
+        let report = self.schedule_report(ScheduleLabel::Tick);
+        let ambiguities: Vec<String> = report
+            .ambiguities
+            .iter()
+            .map(|pair| {
+                format!(
+                    "{{\"first\":\"{}\",\"second\":\"{}\",\"on\":{}}}",
+                    pair.first,
+                    pair.second,
+                    json_list(&pair.on)
+                )
+            })
+            .collect();
+        let unresolved: Vec<String> = report
+            .unresolved
+            .iter()
+            .map(|(from, target)| match target {
+                OrderTarget::System(name) => {
+                    format!("{{\"from\":\"{from}\",\"system\":\"{name}\"}}")
+                }
+                OrderTarget::Set(set) => {
+                    format!("{{\"from\":\"{from}\",\"set\":\"{}\"}}", set.name())
+                }
+            })
+            .collect();
+        let cycles: Vec<String> = report.cycles.iter().map(|cycle| json_list(cycle)).collect();
+        format!(
+            "{{\"systems\":{systems},\"waves\":{wave_json},\"conflicts\":{conflicts},\"ambiguities\":[{}],\"unresolved\":[{}],\"cycles\":[{}]}}",
+            ambiguities.join(","),
+            unresolved.join(","),
+            cycles.join(",")
+        )
     }
 
+    /// Conflicting pairs as edges, with each `Tick` set drawn as a cluster of its members.
     pub fn system_graph_dot(&self) -> String {
         let mut out = String::from("digraph systems {\n");
+        let mut clusters: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (index, system) in self.systems.iter().enumerate() {
+            if system.label != ScheduleLabel::Tick {
+                continue;
+            }
+            for set in self.sets_of(index) {
+                clusters
+                    .entry(set.name())
+                    .or_default()
+                    .push(system.desc.name);
+            }
+        }
+        for (set, members) in &clusters {
+            out.push_str(&format!(
+                "  subgraph \"cluster_{set}\" {{\n    label=\"{set}\";\n"
+            ));
+            for member in members {
+                out.push_str(&format!("    \"{member}\";\n"));
+            }
+            out.push_str("  }\n");
+        }
         for (left, right) in self.conflicts() {
             out.push_str(&format!("  \"{left}\" -> \"{right}\";\n"));
         }
@@ -2199,25 +2425,36 @@ impl World {
         &mut self,
         desc: SystemDesc,
         label: ScheduleLabel,
-        anchor: Option<Anchor>,
+        (anchors, sets): (Vec<Anchor>, Vec<SystemSet>),
         run_if: Option<RunIf>,
         body: Body,
         access: Option<query::Access>,
     ) {
-        // The anchors and the access's type names are the world's own copies too: a library
-        // plugin's system names them from the library (SCRIPT-17).
+        // The anchors, sets and the access's type names are the world's own copies too: a
+        // library plugin's system names them from the library (SCRIPT-17).
         let interners = self.interners;
-        let (before, after) = match anchor {
-            Some(Anchor::Before(name)) => (Some((interners.name)(name)), None),
-            Some(Anchor::After(name)) => (None, Some((interners.name)(name))),
-            None => (None, None),
-        };
+        let anchors: Vec<Anchor> = anchors
+            .into_iter()
+            .map(|anchor| self.intern_anchor(anchor))
+            .collect();
+        let sets: Vec<SystemSet> = sets.into_iter().map(|set| self.intern_set(set)).collect();
+        // A set first named here gets its heap key before the system joins.
+        for set in &sets {
+            self.note_set(label, *set);
+        }
+        for anchor in &anchors {
+            if let Anchor::Before(OrderTarget::Set(set)) | Anchor::After(OrderTarget::Set(set)) =
+                anchor
+            {
+                self.note_set(label, *set);
+            }
+        }
         self.schedule_version += 1;
         self.systems.push(SystemEntry {
             desc: interners.desc(desc),
             label,
-            before,
-            after,
+            anchors,
+            sets,
             run_if,
             boxed: matches!(body, Body::Boxed(_)),
             body,
@@ -2251,8 +2488,9 @@ impl World {
 
     /// `label`'s order and waves in `mode`, planned from the systems as they stand.
     fn plan(&self, label: ScheduleLabel, mode: ExecutorMode) -> Plan {
-        let order = self.ordered(label);
-        let waves = self.pack(&order, mode);
+        let graph = self.schedule_graph(label);
+        let order = graph.order();
+        let waves = self.pack(&graph, &order, mode);
         let names = waves
             .iter()
             .map(|wave| {
@@ -2572,99 +2810,38 @@ impl World {
         true
     }
 
-    fn ordered(&self, label: ScheduleLabel) -> Vec<usize> {
-        let nodes: Vec<usize> = self
-            .systems
-            .iter()
-            .enumerate()
-            .filter(|(_, system)| system.label == label)
-            .map(|(index, _)| index)
-            .collect();
-        let mut indegree: BTreeMap<usize, usize> = nodes.iter().map(|index| (*index, 0)).collect();
-        let mut outgoing: BTreeMap<usize, Vec<usize>> =
-            nodes.iter().map(|index| (*index, Vec::new())).collect();
-        for (first, then) in self.order_edges(&nodes) {
-            outgoing.entry(first).or_default().push(then);
-            *indegree.entry(then).or_default() += 1;
-        }
-        let mut ready: Vec<usize> = nodes
-            .iter()
-            .copied()
-            .filter(|index| indegree[index] == 0)
-            .collect();
-        ready.sort_unstable();
-        let mut out = Vec::new();
-        while !ready.is_empty() {
-            let index = ready.remove(0);
-            out.push(index);
-            let nexts = outgoing.get(&index).cloned().unwrap_or_default();
-            for next in nexts {
-                let degree = indegree.get_mut(&next).expect("degree");
-                *degree -= 1;
-                if *degree == 0 {
-                    ready.push(next);
-                    ready.sort_unstable();
-                }
-            }
-        }
-        for index in nodes {
-            if !out.contains(&index) {
-                out.push(index);
-            }
-        }
-        out
-    }
-
-    /// The ordering edges among `nodes`, as (the system that runs first, the one after it): one
-    /// per anchor, two for a system added between two others.
-    fn order_edges(&self, nodes: &[usize]) -> Vec<(usize, usize)> {
-        let named = |name: &str| {
-            nodes
-                .iter()
-                .copied()
-                .find(|candidate| self.systems[*candidate].desc.name == name)
-        };
-        let mut edges = Vec::new();
-        for &index in nodes {
-            let system = &self.systems[index];
-            edges.extend(
-                [
-                    system
-                        .before
-                        .and_then(|name| named(name).map(|later| (index, later))),
-                    system
-                        .after
-                        .and_then(|name| named(name).map(|earlier| (earlier, index))),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-        }
-        edges
-    }
-
     /// Waves for `order` (a topological order). Deterministic mode runs one system a wave.
     /// Parallel mode puts each system, in order, in the wave one past the latest wave that holds
     /// one of its ordering predecessors or a system before it in `order` whose access conflicts
     /// with it (ECS-32): never earlier, so a system never runs before what it must follow, and
     /// conflicting systems keep their order across waves, which makes the modes agree. A system
     /// that takes the whole world counts as conflicting with every earlier system.
-    fn pack(&self, order: &[usize], mode: ExecutorMode) -> Vec<Vec<usize>> {
+    fn pack(
+        &self,
+        graph: &schedule::Graph,
+        order: &[usize],
+        mode: ExecutorMode,
+    ) -> Vec<Vec<usize>> {
         if mode == ExecutorMode::Deterministic {
             return order.iter().copied().map(|index| vec![index]).collect();
         }
-        let mut predecessors: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for (first, then) in self.order_edges(order) {
-            predecessors.entry(then).or_default().push(first);
-        }
+        // For each placed node, the first wave its successors may take: one past a system's
+        // wave, and for a set's virtual node the latest of its predecessors' (ECS-12a), so an
+        // order through a set binds as a direct one does.
+        let mut floor: Vec<Option<usize>> = vec![None; graph.node_count()];
         let mut wave_of: BTreeMap<usize, usize> = BTreeMap::new();
         let mut waves: Vec<Vec<usize>> = Vec::new();
-        for (at, &index) in order.iter().enumerate() {
-            let after_predecessor = predecessors
-                .get(&index)
-                .into_iter()
-                .flatten()
-                .filter_map(|first| wave_of.get(first));
+        let mut at = 0;
+        for node in graph.placement() {
+            let after_predecessor = graph
+                .preds(node)
+                .iter()
+                .filter_map(|first| floor[*first])
+                .max();
+            let Some(index) = graph.system_of(node) else {
+                floor[node] = Some(after_predecessor.unwrap_or(0));
+                continue;
+            };
             // A system that takes the whole world (an `add_system*` or exclusive system) keeps
             // its schedule order against every earlier system: it may spawn or despawn at once,
             // which no declared name shows. Such a wave runs one system at a time anyway, so
@@ -2677,10 +2854,11 @@ impl World {
                         || !self.is_function_system(**other)
                         || self.pair_conflict(index, **other)
                 })
-                .filter_map(|other| wave_of.get(other));
+                .filter_map(|other| wave_of.get(other))
+                .map(|w| w + 1);
             let wave = after_predecessor
+                .into_iter()
                 .chain(after_conflict)
-                .map(|w| w + 1)
                 .max()
                 .unwrap_or(0);
             if wave == waves.len() {
@@ -2688,6 +2866,8 @@ impl World {
             }
             waves[wave].push(index);
             wave_of.insert(index, wave);
+            floor[node] = Some(wave + 1);
+            at += 1;
         }
         waves
     }
@@ -3030,6 +3210,8 @@ impl World {
         // The checks passed: removal records from before the restore describe another world.
         self.reset_removals();
         *self.reserved.get_mut() = 0;
+        let same_slots = self.generations == generations && self.alive == alive;
+        let old_free = std::mem::take(&mut self.free);
         // Every hook forgets its state; the restore's own inserts rebuild it.
         for at in 0..self.hooks.len() {
             if let Some(reset) = self.hooks[at].1.reset {
@@ -3049,6 +3231,10 @@ impl World {
                 })
                 .collect()
         });
+        // Every restore that changes the allocator starts a new timeline (ECS-23).
+        if !same_slots || self.free != old_free {
+            self.timeline += 1;
+        }
         self.archetypes.clear();
         self.archetype_epoch += 1;
         self.archetypes.push(Archetype::empty());

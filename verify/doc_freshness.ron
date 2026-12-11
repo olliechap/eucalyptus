@@ -31,7 +31,6 @@
             "session_replay",
             "surface_get_tool",
             "surface_invariants",
-            "surface_profiles",
         ],
         "ai-tooling/verification.md": [
             "verify_approve_golden",
@@ -308,7 +307,6 @@
             "geo_validate",
         ],
         "rendering/lighting-gi.md": [
-            "light_bake",
             "light_capture",
             "light_debug_view",
             "light_explain_pixel",

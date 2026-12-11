@@ -1,0 +1,6 @@
+// A headless world's kernel, ECS, memory and captures: the first look at an engine bug.
+ToolProfile(
+    id: "core_debug",
+    summary: "Debug the kernel, ECS and memory in a headless session.",
+    include: ["engine_*", "session_*", "ecs_*", "kernel_*", "mem_*", "diag_*", "resource_*", "schema_*", "settings_*", "tasks_*"],
+)
