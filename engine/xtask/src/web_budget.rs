@@ -712,6 +712,10 @@ pub fn summary(runs: &[Run], targets: &Targets, refresh_ms: Option<f64>) -> Vec<
             targets.link_mbit
         ));
     }
+    let both = |(c, w): (Option<f64>, Option<f64>)| {
+        let ms = |v: Option<f64>| v.map_or("none".to_string(), |v| format!("{v:.2} ms"));
+        format!("cold {}, warm {}", ms(c), ms(w))
+    };
     if let (Some(p95), Some(median)) = (judged.frame_p95_ms, judged.frame_median_ms) {
         match targets.frame_ms() {
             Some(target_ms) => {
@@ -742,11 +746,6 @@ pub fn summary(runs: &[Run], targets: &Targets, refresh_ms: Option<f64>) -> Vec<
                     target(format!(" (target {} fps)", targets.fps.unwrap_or_default()))
                 ));
                 if let (Some(stats), Some(cb)) = (stats, cb) {
-                    let both = |(c, w): (Option<f64>, Option<f64>)| {
-                        let ms =
-                            |v: Option<f64>| v.map_or("none".to_string(), |v| format!("{v:.2} ms"));
-                        format!("cold {}, warm {}", ms(c), ms(w))
-                    };
                     let (task_cold, task_warm) = judged.task_ms_per_frame;
                     lines.push(format!(
                         "main thread per frame: rAF callback median {:.2} ms, p95 {:.2} ms; TaskDuration {}; ScriptDuration {}; binding limit: {}",
@@ -767,9 +766,17 @@ pub fn summary(runs: &[Run], targets: &Targets, refresh_ms: Option<f64>) -> Vec<
                     ));
                 }
             }
-            None => lines.push(format!(
-                "frame time p95 {p95:.2} ms, median {median:.2} ms (no target)"
-            )),
+            None => {
+                lines.push(format!(
+                    "frame time p95 {p95:.2} ms{}, median {median:.2} ms (no target)",
+                    Range::text(judged.frame_p95_range, 1.0, " ms"),
+                ));
+                lines.push(format!(
+                    "main thread per frame: TaskDuration {}; ScriptDuration {}",
+                    both(judged.task_ms_per_frame),
+                    both(judged.script_ms_per_frame),
+                ));
+            }
         }
     } else {
         lines.push("not judged: frame times (no valid run drew frames)".into());
