@@ -1312,6 +1312,21 @@ impl Client {
         }
     }
 
+    /// The page's quality at its first whole frame (VER-52): the preset in effect and, with the
+    /// world features, post's render scale, for `xtask web-budget`'s report.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn first_frame_line(&self) -> String {
+        #[cfg(feature = "world")]
+        if let Some(world) = &self.features.world {
+            return format!(
+                "euc: first frame quality {:?}, render scale {:.2}",
+                self.settings.quality(),
+                world.post.render_scale()
+            );
+        }
+        format!("euc: first frame quality {:?}", self.settings.quality())
+    }
+
     /// A page's first launch once its GPU's facts have landed (SET-14): the recommended preset,
     /// recorded and applied, or why there is none.
     fn rank_gpu(&mut self, facts: Option<&euc_settings::AdapterFacts>) {

@@ -179,8 +179,34 @@ pub(crate) fn fail(message: &str) {
     set_status(&format!("{COULD_NOT_START}{message}"));
 }
 
-/// The game has started: the page's loading line goes.
+/// The User Timing mark a page sets at its first whole frame (VER-52): its `startTime` is the
+/// milliseconds from navigation, which `xtask web-budget` reads as the time to first frame. It is
+/// set in every build, release included, since that is the build a player loads.
+pub(crate) const FIRST_FRAME_MARK: &str = "euc:first-frame";
+
+/// Sets [`FIRST_FRAME_MARK`] through the global `performance`, once per page. A global without
+/// `performance.mark` sets nothing. `xtask web`'s smoke checks that a page holds exactly one.
+pub(crate) fn mark_first_frame() {
+    static MARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if MARKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let global = js_sys::global();
+    let mark = js_sys::Reflect::get(&global, &"performance".into()).and_then(|performance| {
+        let mark = js_sys::Reflect::get(&performance, &"mark".into())?;
+        match mark.dyn_ref::<js_sys::Function>() {
+            Some(mark) => mark.call1(&performance, &FIRST_FRAME_MARK.into()),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    });
+    if let Err(err) = mark {
+        warn(&format!("could not mark the first frame: {err:?}"));
+    }
+}
+
+/// The game has started: the page's loading line goes, and the first frame is marked (VER-52).
 pub(crate) fn started() {
+    mark_first_frame();
     if let Some(status) = status() {
         status.remove();
     }

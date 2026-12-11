@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -593,6 +593,42 @@ pub fn serve(dir: &Path, port: u16) -> Result<(), String> {
 /// connections it may never send a request on (preconnects), and one of those must not hold up
 /// the page's requests. A connection that sends nothing for `IDLE` is dropped.
 pub(crate) fn listen(listener: &TcpListener, dir: &Path, report: bool) {
+    listen_with(listener, dir, report, Caching::NoStore);
+}
+
+/// How the loopback server tells the browser to cache what it sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Caching {
+    /// `no-store` for everything: every smoke run loads afresh.
+    NoStore,
+    /// As a static host serves a web release (VER-52's warm runs): content-hashed files
+    /// (`game.<16 hex>.js`, PKG-24) `public, max-age=31536000, immutable`, the page and anything
+    /// else `no-cache`.
+    Static,
+}
+
+/// The `Cache-Control` value for `name` under `caching`.
+pub(crate) fn cache_control(name: &str, caching: Caching) -> &'static str {
+    match caching {
+        Caching::NoStore => "no-store",
+        Caching::Static if content_hashed(name) => "public, max-age=31536000, immutable",
+        Caching::Static => "no-cache",
+    }
+}
+
+/// Whether a file name carries a content hash the way PKG-24's `hashed_name` writes it: 16 hex
+/// digits between dots before the extension.
+fn content_hashed(name: &str) -> bool {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    let parts: Vec<&str> = name.split('.').collect();
+    parts.len() >= 3
+        && parts[1..parts.len() - 1]
+            .iter()
+            .any(|p| p.len() == 16 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// [`listen`] with a choice of caching.
+pub(crate) fn listen_with(listener: &TcpListener, dir: &Path, report: bool, caching: Caching) {
     const IDLE: std::time::Duration = std::time::Duration::from_secs(10);
     for stream in listener.incoming() {
         match stream {
@@ -602,7 +638,7 @@ pub(crate) fn listen(listener: &TcpListener, dir: &Path, report: bool) {
                     let answered = stream
                         .set_read_timeout(Some(IDLE))
                         .map_err(|err| err.to_string())
-                        .and_then(|()| answer(stream, &dir));
+                        .and_then(|()| answer(stream, &dir, caching));
                     if let (Err(err), true) = (answered, report) {
                         eprintln!("web: {err}");
                     }
@@ -614,8 +650,20 @@ pub(crate) fn listen(listener: &TcpListener, dir: &Path, report: bool) {
     }
 }
 
+/// The bytes `start..end` of `source`: a seek to `start` and a read of exactly that many bytes.
+pub(crate) fn read_range<R: Read + Seek>(
+    source: &mut R,
+    start: u64,
+    end: u64,
+) -> std::io::Result<Vec<u8>> {
+    source.seek(SeekFrom::Start(start))?;
+    let mut body = vec![0u8; end.saturating_sub(start) as usize];
+    source.read_exact(&mut body)?;
+    Ok(body)
+}
+
 /// Answers one request on `stream` with the file it names under `dir`.
-fn answer(mut stream: TcpStream, dir: &Path) -> Result<(), String> {
+fn answer(mut stream: TcpStream, dir: &Path, caching: Caching) -> Result<(), String> {
     let mut reader = BufReader::new(&stream);
     let mut request = String::new();
     reader
@@ -649,29 +697,29 @@ fn answer(mut stream: TcpStream, dir: &Path) -> Result<(), String> {
     let (status, kind, body) = match (method, file_for(dir, target)) {
         // A range of the file itself, never of a precompressed copy: a browser reads a package
         // in range chunks a chunk at a time (IO-17).
-        ("GET" | "HEAD", Some(path)) if range.is_some() => match fs::read(&path) {
-            Ok(file) => match range
-                .as_deref()
-                .and_then(|r| byte_range(r, file.len() as u64))
-            {
-                Some(bytes) => {
-                    content_range = format!(
-                        "Content-Range: bytes {}-{}/{}\r\n",
-                        bytes.start,
-                        bytes.end - 1,
-                        file.len()
-                    );
-                    (
-                        "206 Partial Content",
-                        mime(&path),
-                        file[bytes.start as usize..bytes.end as usize].to_vec(),
-                    )
+        // Only the range is read, never the whole file (VER-52: a package of hundreds of MB read
+        // whole for every chunk inflated a page's first frame).
+        ("GET" | "HEAD", Some(path)) if range.is_some() => match fs::File::open(&path) {
+            Ok(mut file) => {
+                let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+                match range.as_deref().and_then(|r| byte_range(r, len)) {
+                    Some(bytes) => match read_range(&mut file, bytes.start, bytes.end) {
+                        Ok(body) => {
+                            content_range = format!(
+                                "Content-Range: bytes {}-{}/{len}\r\n",
+                                bytes.start,
+                                bytes.end - 1
+                            );
+                            ("206 Partial Content", mime(&path), body)
+                        }
+                        Err(_) => ("404 Not Found", "text/plain", b"not found\n".to_vec()),
+                    },
+                    None => {
+                        content_range = format!("Content-Range: bytes */{len}\r\n");
+                        ("416 Range Not Satisfiable", "text/plain", Vec::new())
+                    }
                 }
-                None => {
-                    content_range = format!("Content-Range: bytes */{}\r\n", file.len());
-                    ("416 Range Not Satisfiable", "text/plain", Vec::new())
-                }
-            },
+            }
             Err(_) => ("404 Not Found", "text/plain", b"not found\n".to_vec()),
         },
         ("GET" | "HEAD", Some(path)) => {
@@ -693,8 +741,9 @@ fn answer(mut stream: TcpStream, dir: &Path) -> Result<(), String> {
         ("200 OK", Some(coding)) => format!("Content-Encoding: {coding}\r\n"),
         _ => String::new(),
     };
+    let cache = cache_control(target.split('?').next().unwrap_or(target), caching);
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{encoding}{content_range}Content-Length: {}\r\nAccept-Ranges: bytes\r\nVary: Accept-Encoding\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{encoding}{content_range}Content-Length: {}\r\nAccept-Ranges: bytes\r\nVary: Accept-Encoding\r\nCache-Control: {cache}\r\nConnection: close\r\n\r\n",
         body.len()
     );
     stream
@@ -1389,6 +1438,8 @@ fn smoke_on(
         }
     }
     check_audio(&page.events, fixture).map_err(|err| format!("web smoke failed: {err}"))?;
+    let marks = evaluate(&mut page, FIRST_FRAME_MARKS)?;
+    check_first_frame_mark(&marks).map_err(|err| format!("web smoke failed: {err}"))?;
     let loaded = evaluate(
         &mut page,
         r#"performance.getEntriesByType("resource").map((e) => [e.name, e.encodedBodySize, e.decodedBodySize])"#,
@@ -1407,6 +1458,22 @@ fn smoke_on(
         adapter,
         warnings,
     })
+}
+
+/// How many `euc:first-frame` marks the page holds (VER-52).
+const FIRST_FRAME_MARKS: &str = r#"performance.getEntriesByName("euc:first-frame", "mark").length"#;
+
+/// The page set the first-frame mark `xtask web-budget` reads exactly once, however many frames
+/// it drew (VER-52).
+fn check_first_frame_mark(count: &serde_json::Value) -> Result<(), String> {
+    match count.as_u64() {
+        Some(1) => Ok(()),
+        _ => Err(format!(
+            "the page holds {count} `{}` marks, not one: euc_client sets it at its first whole frame \
+             and xtask web-budget reads it (VER-52)",
+            crate::web_budget::FIRST_FRAME_MARK
+        )),
+    }
 }
 
 /// The page's console lines below warning level (`console.log`, `console.info`), as text.
@@ -3078,6 +3145,101 @@ mod tests {
         assert!(ranged("bytes=0-1,4-5").starts_with("HTTP/1.1 416"));
         let whole = get(port, "/content.mpak");
         assert!(whole.contains("Accept-Ranges: bytes\r\n"), "{whole}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// VER-52: a range answer seeks to its start and reads only its bytes, never the whole file.
+    #[test]
+    fn a_range_answer_reads_only_its_range() {
+        struct Counted {
+            inner: std::io::Cursor<Vec<u8>>,
+            read: u64,
+            furthest: u64,
+        }
+        impl Read for Counted {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                self.read += n as u64;
+                self.furthest = self.furthest.max(self.inner.position());
+                Ok(n)
+            }
+        }
+        impl Seek for Counted {
+            fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+                self.inner.seek(to)
+            }
+        }
+        let bytes: Vec<u8> = (0..=255u8).cycle().take(1 << 20).collect();
+        let mut source = Counted {
+            inner: std::io::Cursor::new(bytes.clone()),
+            read: 0,
+            furthest: 0,
+        };
+        let range = super::byte_range("bytes=1000-1999", bytes.len() as u64).unwrap();
+        let body = super::read_range(&mut source, range.start, range.end).unwrap();
+        assert_eq!(body, bytes[1000..2000]);
+        assert_eq!(source.read, 1000, "read past the range");
+        assert_eq!(source.furthest, 2000, "read past the range");
+    }
+
+    /// VER-52: the smoke wants the first-frame mark `xtask web-budget` reads, exactly once.
+    #[test]
+    fn the_smoke_wants_exactly_one_first_frame_mark() {
+        assert!(check_first_frame_mark(&serde_json::json!(1)).is_ok());
+        for count in [
+            serde_json::json!(0),
+            serde_json::json!(2),
+            serde_json::Value::Null,
+        ] {
+            let err = check_first_frame_mark(&count).unwrap_err();
+            assert!(
+                err.contains("euc:first-frame") && err.contains("VER-52"),
+                "{err}"
+            );
+        }
+    }
+
+    /// VER-52's warm runs: a static host's caching, hashed files for a year and the page
+    /// revalidated; the smokes keep `no-store`.
+    #[test]
+    fn budget_mode_sends_hashed_files_immutable_and_the_page_no_cache() {
+        use super::{cache_control, Caching};
+        let year = "public, max-age=31536000, immutable";
+        assert_eq!(
+            cache_control("/game.0123456789abcdef.js", Caching::Static),
+            year
+        );
+        assert_eq!(
+            cache_control("/content.0123456789abcdef.mpak", Caching::Static),
+            year
+        );
+        assert_eq!(
+            cache_control("/game_bg.0123456789abcdef.wasm", Caching::Static),
+            year
+        );
+        assert_eq!(cache_control("/", Caching::Static), "no-cache");
+        assert_eq!(cache_control("/index.html", Caching::Static), "no-cache");
+        assert_eq!(cache_control("/game.js", Caching::Static), "no-cache");
+        assert_eq!(
+            cache_control("/game.0123456789abcdeg.js", Caching::Static),
+            "no-cache"
+        );
+        assert_eq!(
+            cache_control("/game.0123456789abcdef.js", Caching::NoStore),
+            "no-store"
+        );
+        // The headers the server sends.
+        let dir = std::env::temp_dir().join(format!("euc-xtask-web-cache-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("index.html"), b"page").unwrap();
+        fs::write(dir.join("game.0123456789abcdef.js"), b"js").unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let root = dir.clone();
+        std::thread::spawn(move || super::listen_with(&listener, &root, false, Caching::Static));
+        assert!(get(port, "/").contains("Cache-Control: no-cache\r\n"));
+        let js = get(port, "/game.0123456789abcdef.js");
+        assert!(js.contains(&format!("Cache-Control: {year}\r\n")), "{js}");
         let _ = fs::remove_dir_all(&dir);
     }
 
