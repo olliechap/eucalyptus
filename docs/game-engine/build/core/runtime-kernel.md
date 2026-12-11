@@ -1559,7 +1559,7 @@ pass; `cargo run -p xtask -- ci` passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | KERN-35 | todo |
+| P4w | S | KERN-35 | review |
 
 **Goal.** Filed by the #932 review (`reviews/p4m-pr932-review-sec.md`, L2). `xtask
 check-server`'s `WEB_BUILDS` resolve `euc_client` with `[]` and `["world", "online"]` only.
@@ -1575,6 +1575,16 @@ async runtimes or compiling on wasm32.
 `cargo run -p xtask -- ci` passes.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (game client), KERN-35.
+
+**Built (review).** Both options, since the first alone cannot pass yet.
+- `WEB_BUILDS` gains `("euc_client", &["world", "online", "net"])`. `check-server` resolves it on wasm32 and finds no TLS and no async runtime ("3 browser builds").
+- A wasm32 `cargo check` of that build fails today, and so does one with `world` and `online`:
+  - getrandom 0.2 (through ring) and 0.4 (through `euc_transport`) need their browser features;
+  - more to the point, `euc_transport`'s UDP sockets (`euc_platform::open_udp`) have no wasm32 build.
+  - That is TRAN-34's work, so no compile step goes into `ci/pre-merge.ron` now.
+- `docs/games.md` has a new "Browser builds" section. A browser build turns off `https`, `opus`, `online` and `net` until TRAN-34 and TRAN-35, and keeps at most `world`. It also says the `check-server` row is a resolve, not a compile.
+- `cargo check -p euc_client --no-default-features --features world --target wasm32-unknown-unknown` passes.
+- Filed for TRAN-34 (noted there): the wasm32 compile check of this row, with getrandom's `js`/`wasm_js` features for ring and the transport.
 
 ### KERN-40 Partial telemetry consent through the networked hosts
 
@@ -1665,6 +1675,31 @@ it dependable.
 `euc_platform::guard_current_thread` now does nothing under Miri, which delivers no signals and
 cannot map a signal stack: without that, the guarded workers stopped the kernel's scoped-job
 tests in the Miri step (`sigaltstack` is unsupported there). `xtask miri` passes.
+
+### KERN-43 The headless hosts take the app's job pool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PHYS-47 | todo |
+
+**Goal.** Filed by the #986 review of PHYS-47 (`reviews/p4m-pr986-review.md`, C4b and the
+ruling's amendment 1). `DedicatedServerHost` (`euc_telemetry/src/server_host.rs`) and
+`NetClientLoop` (`euc_client/src/net.rs`) build their `App` with `App::new` from `desc.app`
+after the game has built `desc.world`, so the game cannot install physics with
+`PhysicsPlugin::install_in`. In a Deterministic host the only way past netcode's job-mode check
+(PHYS-47) is `PhysicsPlugin::with_jobs` with a second pool of its own, the oversubscription
+PHYS-44 removed.
+
+**Scope.** `DedicatedServerDesc` and `NetClientDesc` take an `Arc<JobSystem>` and the hosts build
+with `App::with_jobs` (KERN-41 checks the mode), so the game gives the same pool to its world
+with `PhysicsPlugin::with_jobs`; or the host builds the app first and hands it to the game's world
+builder. The review prefers the first, as additive and like `Client::app`.
+
+**Tests.** A Deterministic dedicated server and client loop whose world shares the host's pool
+pass netcode's check and run one pool; `cargo test -p euc_telemetry --test net_host` and
+`cargo test -p euc_client --test net_hosts`.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); PHYS-44; PHYS-47; KERN-41.
 
 ## Module rules for implementers
 
