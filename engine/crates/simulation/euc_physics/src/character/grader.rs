@@ -663,6 +663,7 @@ pub(crate) fn ctx_of<'a>(
             .clamp(0.0, std::f32::consts::FRAC_PI_2)
             .cos(),
         filter,
+        near: super::mover::Near::default(),
     }
 }
 

@@ -79,8 +79,10 @@ impl GameplayPlugin {
         world.register_reflected::<crate::Riding>("euc_gameplay::Riding");
         world.register_reflected::<Checkpoint>("euc_gameplay::Checkpoint");
         world.register_reflected::<RespawnPoint>("euc_gameplay::RespawnPoint");
-        world.register_reflected::<CameraRig>("euc_gameplay::CameraRig");
-        world.register_reflected::<CameraView>("euc_gameplay::CameraView");
+        // Presentation state (ECS-24): a rig's lag and its view move with frame times under
+        // `Frame` presentation, so they stay in snapshots and out of state hashes.
+        world.register_reflected_cosmetic::<CameraRig>("euc_gameplay::CameraRig");
+        world.register_reflected_cosmetic::<CameraView>("euc_gameplay::CameraView");
         world.register_reflected::<crate::camera::ViewCandidate>("euc_gameplay::ViewCandidate");
         world.register_reflected::<AimRig>("euc_gameplay::AimRig");
         world.register_reflected::<PawnEye>("euc_gameplay::PawnEye");

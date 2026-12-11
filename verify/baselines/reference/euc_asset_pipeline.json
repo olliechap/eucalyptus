@@ -79,6 +79,19 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/assets/asset-pipeline.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_asset_pipeline::bench_etc2_4k",
+      "metric": "ETC2 compression, 4K texture with mips (CPU, 16 cores)",
+      "unit": "s",
+      "dimension": "time",
+      "target": 1.5,
+      "hard_limit": 4.0,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/assets/asset-pipeline.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

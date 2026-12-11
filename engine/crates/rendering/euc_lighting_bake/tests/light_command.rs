@@ -316,3 +316,199 @@ fn bad_input_is_refused() {
     assert!(!ok && err.contains(WORLD_MANIFEST_FILE), "{err}");
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// LGT-35: `light_bake`, through `euc_lighting`'s surface and a registry as the engine server
+/// serves it.
+#[cfg(feature = "tools")]
+mod light_bake_tool {
+    use super::*;
+    use std::sync::Arc;
+
+    use euc_agent_surface::session::{SessionAccess, SessionMut};
+    use euc_agent_surface::{CallContext, Grants, Permission, Registry, ToolError};
+    use euc_lighting::LightSurface;
+    use euc_lighting_bake::{BakeQuality, CellBakeSettings, ProjectBaker};
+    use serde_json::{json, Value};
+
+    struct NoSessions;
+
+    impl SessionAccess for NoSessions {
+        fn ids(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn with_session_dyn(
+            &self,
+            id: &str,
+            _: &mut dyn FnMut(&mut dyn SessionMut) -> Result<(), ToolError>,
+        ) -> Result<(), ToolError> {
+            Err(ToolError::not_found(format!("session `{id}`"), "none open"))
+        }
+    }
+
+    /// A project holding a cooked world under `cooked/world` and its bake file.
+    fn project(root: &Path, name: &str) -> PathBuf {
+        let project = root.join(name);
+        std::fs::create_dir_all(project.join("content")).unwrap();
+        std::fs::create_dir_all(project.join("config")).unwrap();
+        std::fs::create_dir_all(project.join("cooked/world")).unwrap();
+        std::fs::write(project.join("config/lighting-gi.ron"), QUICK).unwrap();
+        write_world(&project.join("cooked/world"));
+        std::fs::write(project.join("bake.ron"), BAKE).unwrap();
+        project
+    }
+
+    fn registry(project: &Path, grants: Grants) -> Registry {
+        let mut reg = Registry::new(grants);
+        reg.register(
+            LightSurface::new(Arc::new(NoSessions))
+                .with_baker(Arc::new(ProjectBaker::new(project))),
+        )
+        .unwrap();
+        reg
+    }
+
+    fn bake(reg: &mut Registry, args: Value) -> Result<Value, ToolError> {
+        reg.call("light_bake", &args, &CallContext::new("test"))
+            .map(|out| out.value)
+    }
+
+    #[test]
+    fn one_cell_gives_the_bytes_the_command_gives() {
+        let root = scratch("tool-gate");
+        // The command bakes in one project, the tool in another: two caches, so neither run
+        // reads the other's results.
+        let by_command = project(&root, "command");
+        let by_tool = project(&root, "tool");
+        let out = root.join("command-out");
+        let (ok, text, err) = run(&[
+            "bake",
+            "--world",
+            &by_command.join("cooked/world").display().to_string(),
+            "--bake",
+            &by_command.join("bake.ron").display().to_string(),
+            "--project",
+            &by_command.display().to_string(),
+            "--cell",
+            "0/8/8/0",
+            "--out",
+            &out.display().to_string(),
+        ]);
+        assert!(ok, "{text}{err}");
+
+        let mut reg = registry(&by_tool, Grants::all());
+        let args = json!({ "world": "cooked/world", "bake": "bake.ron", "cells": ["0/8/8/0"], "out": "baked" });
+        let first = bake(&mut reg, args.clone()).unwrap();
+        assert_eq!(first["quality"], "project");
+        assert_eq!(first["cells"][0]["cell"], "0/8/8/0");
+        // A probe volume and the slab's lightmap, both baked now.
+        assert_eq!(first["steps"], 2, "{first}");
+        assert_eq!(first["cache_hits"], 0, "{first}");
+        assert_eq!(first["cells"][0]["lightmaps"], 1);
+        let (command, tool) = (listing(&out), listing(&by_tool.join("baked")));
+        assert_eq!(command.len(), 2, "{:?}", command.keys());
+        assert_eq!(command, tool, "the tool writes the command's bytes");
+
+        // Again: every step from the project's cache, the same bytes.
+        let second = bake(&mut reg, args).unwrap();
+        assert_eq!(second["cache_hits"], 2, "{second}");
+        assert_eq!(listing(&by_tool.join("baked")), command);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_quality_preset_sets_rays_and_samples() {
+        let mut settings = CellBakeSettings::new(Vec::new());
+        settings.rays_per_probe = 16;
+        let mut kept = settings.clone();
+        BakeQuality::Project.apply(&mut kept);
+        assert_eq!(kept.rays_per_probe, 16);
+        BakeQuality::Preview.apply(&mut settings);
+        assert_eq!(settings.rays_per_probe, 128);
+        assert_eq!(settings.lightmap.as_ref().unwrap().samples_per_texel, 16);
+        assert_eq!(settings.capture_samples, 8);
+        // A bake without captures keeps none.
+        settings.capture_samples = 0;
+        BakeQuality::High.apply(&mut settings);
+        assert_eq!(
+            (settings.rays_per_probe, settings.capture_samples),
+            (4096, 0)
+        );
+        for q in BakeQuality::ALL {
+            assert_eq!(BakeQuality::parse(q.as_str()), Some(q));
+        }
+
+        let root = scratch("tool-quality");
+        let project = project(&root, "p");
+        let mut reg = registry(&project, Grants::all());
+        let base = json!({ "world": "cooked/world", "bake": "bake.ron", "cells": ["0/9/8/0"] });
+        let mut preview = base.clone();
+        preview["quality"] = json!("preview");
+        preview["out"] = json!("preview");
+        let mut plain = base;
+        plain["out"] = json!("plain");
+        let a = bake(&mut reg, preview).unwrap();
+        assert_eq!(a["quality"], "preview");
+        bake(&mut reg, plain).unwrap();
+        let (a, b) = (
+            listing(&project.join("preview")),
+            listing(&project.join("plain")),
+        );
+        assert_eq!(a.len(), 1);
+        assert_ne!(
+            a, b,
+            "128 rays a probe trace other paths than the project's 16"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn light_bake_needs_asset_write_and_stays_in_the_project() {
+        let root = scratch("tool-refuse");
+        let project = project(&root, "p");
+        let mut reader = registry(
+            &project,
+            Grants::only([Permission::WorldRead, Permission::AssetRead]),
+        );
+        let args = json!({ "world": "cooked/world", "bake": "bake.ron", "cells": ["0/9/8/0"] });
+        assert!(bake(&mut reader, args).is_err());
+        let mut reg = registry(&project, Grants::all());
+        for (args, needle) in [
+            (
+                json!({ "world": "../p/cooked/world", "bake": "bake.ron" }),
+                "/world",
+            ),
+            (
+                json!({ "world": "cooked/world", "bake": "../bake.ron" }),
+                "/bake",
+            ),
+            (
+                json!({ "world": "cooked/none", "bake": "bake.ron" }),
+                "cooked/none",
+            ),
+            (
+                json!({ "world": "cooked/world", "bake": "none.ron" }),
+                "none.ron",
+            ),
+            (
+                json!({ "world": "cooked/world", "bake": "bake.ron", "out": "../x" }),
+                "/out",
+            ),
+            (
+                json!({ "world": "cooked/world", "bake": "bake.ron", "quality": "ultra" }),
+                "quality",
+            ),
+            (
+                json!({ "world": "cooked/world", "bake": "bake.ron", "cells": ["nine"] }),
+                "cells",
+            ),
+        ] {
+            let err = bake(&mut reg, args).unwrap_err().to_string();
+            assert!(err.contains(needle), "{needle}: {err}");
+        }
+        // Without a baker, no `light_bake`.
+        use euc_agent_surface::AgentSurface;
+        let plain = LightSurface::new(Arc::new(NoSessions));
+        assert!(plain.tools().iter().all(|t| t.name != "light_bake"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

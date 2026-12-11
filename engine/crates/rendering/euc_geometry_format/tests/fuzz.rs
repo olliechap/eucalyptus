@@ -145,6 +145,17 @@ fn impostors() -> Vec<Vec<u8>> {
         impostor(2, 16, 1, blocks),
         sphere_layout,
         impostor(2, 16, 1, [PlaneFormat::Rgba8; 3]),
+        // APIPE-50c's planes.
+        impostor(
+            2,
+            16,
+            1,
+            [
+                PlaneFormat::Etc2Rgba8,
+                PlaneFormat::EacRg11,
+                PlaneFormat::Etc2Rgba8,
+            ],
+        ),
     ]
     .iter()
     .map(Impostor::encode)

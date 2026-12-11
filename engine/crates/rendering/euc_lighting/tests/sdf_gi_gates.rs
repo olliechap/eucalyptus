@@ -7,9 +7,9 @@
 //!
 //! The scenes are boxes in the shared rig (`common`), held by the GI caches with fields and
 //! cards made as the cook's defaults make them (`common::gi`). The reference is traced once at
-//! 4,096 samples a pixel and checked in as `tests/goldens/sdf_gi_reference.png` beside the hash of
+//! 65,536 samples a pixel (LGT-47; 4,096 before) and checked in as `tests/goldens/sdf_gi_reference.png` beside the hash of
 //! the scene it was traced from: `the_reference_is_the_scene_s` fails when the scene changes
-//! without it, and `EUC_LIGHTING_BLESS_REFERENCE=1` traces it again (about two minutes on
+//! without it, and `EUC_LIGHTING_BLESS_REFERENCE=1` traces it again (about half an hour on
 //! lavapipe). The engine's own images are goldens too (`EUC_LIGHTING_BLESS=1`), held to FLIP 0.01
 //! on the software driver as every lighting golden is. GPU tests return early without an adapter.
 //! No game content.
@@ -30,8 +30,12 @@ use common::*;
 
 /// Wall thickness of the window room.
 const WALL: f32 = 0.2;
-/// Samples a pixel of the checked-in reference, and its seed.
-const GI_REF_SPP: u32 = 4096;
+/// Samples a pixel of the checked-in reference, and its seed. LGT-47 traced it again at 16
+/// times LGT-42's 4,096: two traces of the room with different seeds differ by FLIP 0.023 at
+/// 4,096 samples, 0.014 at 16,384, 0.011 at 32,768 and 0.0093 at 65,536 (measured: seed 8
+/// against this reference), so the reference's own noise is about a fifth of High's 0.05 rather
+/// than half.
+const GI_REF_SPP: u32 = 65_536;
 const GI_REF_SEED: u32 = 7;
 /// Linear radiance to the goldens' 8 bits: the sunlit floor patch, about 4,000 nits, is white.
 const GI_EXPOSURE: f32 = 1.0 / 4000.0;
@@ -296,13 +300,13 @@ fn the_reference_is_the_scene_s() {
 
 #[test]
 fn medium_and_high_match_the_path_traced_reference() {
-    // Medium at the module spec's ceiling, 0.10 (LGT-44; measured on lavapipe 0.0950).
+    // Medium at the module spec's ceiling, 0.10 (measured on lavapipe 0.0739; LGT-44 0.0950).
     // High over its ceiling, 0.05, by POST-03's rule: the measured FLIP times 1.3, rounded up to
-    // three decimals (measured 0.0802; Still open in LGT-44). LGT-42's bounds were 0.213 and
-    // 0.196.
+    // three decimals (measured 0.0697 against the 65,536-sample reference; Still open in
+    // LGT-47). LGT-44's bound was 0.105, LGT-42's 0.196.
     let cases = [
         ("sdf_gi_medium", QualityTier::Medium, 0.100f32),
-        ("sdf_gi_high", QualityTier::High, 0.105f32),
+        ("sdf_gi_high", QualityTier::High, 0.091f32),
     ];
     let Some(device) = Device::headless_for_test() else {
         return;
@@ -409,8 +413,8 @@ fn test_gi_response() {
         eprintln!("{t:?} lamp: {lamp} frames to 90%; {curve:.2?}");
         assert!(rig.r.device().take_validation_errors().is_empty());
         // The budget row's target, 4 frames, for the door; the lamp at what is reached, under
-        // the hard limit of 8 (LGT-44, Still open). Measured on lavapipe: door 4 and 4 frames, lamp 6 and 6 at
-        // Medium and High. LGT-42
+        // the hard limit of 8 (Still open in LGT-46: a bounce a frame through the lit image).
+        // Measured on lavapipe: door 4 and 4 frames, lamp 5 and 6 at Medium and High. LGT-42
         // held both to 8.
         for (name, frames, bound) in [("door", door, 4), ("lamp", lamp, 6)] {
             assert!(
@@ -475,10 +479,12 @@ fn exterior_luminance(setup: &Setup) -> f32 {
 #[test]
 fn the_sealed_room_stays_dark() {
     // The module spec's row: luminance in sealed rooms with the sun at noon at most 0.5% of the
-    // exterior's, over the view; and no 8 × 8 block over 1.3% (the worst measured, 0.98% at
-    // Medium beside the 40 cm wall, times 1.3). Walls 40 cm, 12.5 cm (one voxel of a cooked 6 m
-    // wall's field) and 10 cm (the spec's minimum for generated walls, under a voxel). Measured on
-    // lavapipe: means 0.061% to 0.079% at Medium, 0% to 0.016% at High.
+    // exterior's, over the view; and no 8 × 8 block over 0.17% (the worst measured, 0.127% at
+    // High beside the 10 cm wall, times 1.3; LGT-42's bound was 1.3%, before LGT-46 mirrored the
+    // probes' back texels, which had carried light from beyond the 40 cm wall's top into a block
+    // at 1.16%). Walls 40 cm, 12.5 cm (one voxel of a cooked 6 m wall's field) and 10 cm (the
+    // spec's minimum for generated walls, under a voxel). Measured on lavapipe: means 0.006% at
+    // Medium, 0% to 0.023% at High.
     for t in [QualityTier::Medium, QualityTier::High] {
         for thickness in [0.4f32, 0.125, 0.1] {
             let setup = two_rooms(thickness);
@@ -504,7 +510,7 @@ fn the_sealed_room_stays_dark() {
                 100.0 * worst / exterior
             );
             assert!(mean <= 0.005 * exterior, "{t:?} {thickness}: {mean}");
-            assert!(worst <= 0.013 * exterior, "{t:?} {thickness}: {worst}");
+            assert!(worst <= 0.0017 * exterior, "{t:?} {thickness}: {worst}");
         }
     }
 }
@@ -646,17 +652,17 @@ fn the_gi_is_stable_over_300_frames() {
             100.0 * steady,
             100.0 * view
         );
-        // Bounds by POST-03's rule, the measured values times 1.3 (Medium 19.3% and 1.86%,
-        // High 11.2% and 1.64% on lavapipe). The module spec's row asks for 1% variance: read
-        // as the relative variance σ²/μ², High measures 1.26% and Medium 3.7%; read as σ/μ, the
-        // screen probes' gather is ten to twenty times over it without TAA (Still open in
-        // LGT-44). Read pixel by pixel, 38.6% (Medium) and 45.3% (High) of pixels have σ²/μ²
-        // within 1% (LGT-45, which traced the noise to the probes' sampling; LGT-46).
+        // Bounds by POST-03's rule, the measured values times 1.3 (Medium 8.39% and 1.17%,
+        // High 7.75% and 1.10% on lavapipe; LGT-44's were 19.3% and 1.86%, 11.2% and 1.64%,
+        // under a history clamped to its probes' range). The module spec's row, read as
+        // batch 52's ruling reads it (σ²/μ² a pixel, before TAA), holds for 58.2% (Medium) and
+        // 58.9% (High) of pixels (LGT-44: 38.6% and 45.3%); the rest is the probes' sampling
+        // that 16 frames of history leave (Still open in LGT-46).
         let bound = match t {
-            QualityTier::Medium => 0.251,
-            _ => 0.146,
+            QualityTier::Medium => 0.110,
+            _ => 0.101,
         };
         assert!(pixel <= bound, "{t:?}: per-pixel σ/μ {pixel}");
-        assert!(view <= 0.025, "{t:?}: the view's σ/μ {view}");
+        assert!(view <= 0.016, "{t:?}: the view's σ/μ {view}");
     }
 }

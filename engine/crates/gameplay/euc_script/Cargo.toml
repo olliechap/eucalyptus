@@ -55,6 +55,11 @@ required-features = ["interpreter"]
 name = "rotation_strict"
 required-features = ["interpreter"]
 
+# The `script_call` tool (SCRIPT-19), through a registry as a host calls it.
+[[test]]
+name = "script_call"
+required-features = ["tools"]
+
 [lints.rust]
 # README §7.3 allows `unsafe` here at the host boundary: one allow, on `LoadedPlugin::unload`.
 unsafe_code = "deny"

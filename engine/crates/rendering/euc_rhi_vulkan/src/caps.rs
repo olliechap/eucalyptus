@@ -349,6 +349,9 @@ pub(crate) fn query(
         push_constant_bytes: limits.max_push_constants_size.min(MAX_PUSH_CONSTANT_BYTES),
         wireframe: supported.fill_mode_non_solid,
         texture_compression_bc: supported.bc,
+        // Not enabled on this backend yet; ETC2 is for browsers (APIPE-50b).
+        texture_compression_etc2: false,
+        texture_compression_astc: false,
         float32_filterable,
         rg11b10_renderable,
         shader_depth_loads: true,

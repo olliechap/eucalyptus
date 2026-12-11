@@ -76,6 +76,20 @@ fn presentation_never_feeds_back_into_simulation() {
         assert_eq!(pa, pb, "tick {i}");
     }
     assert_eq!(tick.position().0, frame.position().0);
+    // ECS-24: the rig and its view are cosmetic, so the frame-driven world keeps them in its
+    // snapshot and the two worlds still hash the same.
+    for name in ["euc_gameplay::CameraRig", "euc_gameplay::CameraView"] {
+        assert!(frame.world.is_cosmetic(name), "{name}");
+    }
+    assert_ne!(
+        tick.world.snapshot_ron().unwrap(),
+        frame.world.snapshot_ron().unwrap(),
+        "the frame world's camera differs"
+    );
+    assert_eq!(
+        tick.world.state_hash().unwrap(),
+        frame.world.state_hash().unwrap()
+    );
 }
 
 #[test]
