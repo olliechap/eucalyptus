@@ -16,7 +16,8 @@
 //!   damages with authority; on a client it is a cosmetic `ShotImpact`, played on a tick's first
 //!   prediction. Either side despawns a projectile that hits or expires through
 //!   `PredictionContext::despawn`.
-//! - Positions and velocities are stored on their codec grid, as the pawn's are.
+//! - Positions and velocities are stored exact, as the pawn's are: the shooter gets them bit for
+//!   bit (REPL-25).
 //! - Lag compensation (NETC-07): a client's projectile aims in the shooter's view, as hitscan
 //!   does, and flies there. On the server it carries [`ProjectileRewind`], its shot's rewind, and
 //!   each step sweeps the live world without the hit-relevant movers plus those movers rewound
@@ -24,8 +25,6 @@
 //!   (`ProjectileSight::Drawn`), which are as far behind. A hit on a target is checked against
 //!   the cover rule first, from the projectile's position at the start of its impact step:
 //!   refused, it does no damage. Movers that are not hit-relevant are swept live.
-
-use std::ops::RangeInclusive;
 
 use euc_ecs::{Component, Entity, World};
 use euc_gameplay::ExternalStep;
@@ -44,7 +43,6 @@ use euc_reflect::Reflect;
 use euc_replication::{NetEntity, NetId, NetReplicate, Replicated};
 use euc_transport::NetCodec;
 
-use crate::mirror::on_grid;
 use crate::weapon::{PredictionKey, MAX_PELLET};
 
 /// The replication class a server gives the projectiles it launches (ACHT-03): a resource the
@@ -66,15 +64,14 @@ pub struct ProjectileRewind {
 
 impl Component for ProjectileRewind {}
 
-/// The position fields' codec range: ±1024 m at 21 bits, a power-of-two grid (2^-10 m).
-pub const PROJECTILE_POSITION_RANGE: RangeInclusive<f32> = -1024.0..=1024.0 - 1.0 / 1024.0;
-/// The velocity fields' codec range: ±512 m/s at 18 bits, a power-of-two grid (2^-8 m/s).
-pub const PROJECTILE_VELOCITY_RANGE: RangeInclusive<f32> = -512.0..=512.0 - 1.0 / 256.0;
-
 /// A networked projectile's flight, for everyone, predicted by its shooter's owner: position,
 /// velocity, the ticks it has flown and its pellet. The pose carrier for smoothing.
+///
+/// `owner_exact` (REPL-25): the projectile carries its weapon's `Owner`, so the shooter's client
+/// gets it exactly. Everyone else gets position at ±1024 m on a 2^-10 m grid and velocity at
+/// ±512 m/s on a 2^-8 m/s grid.
 #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
-#[replicated(stream = snapshot, condition = All)]
+#[replicated(stream = snapshot, condition = All, owner_exact)]
 #[predicted(pose)]
 pub struct NetProjectile {
     #[net(range = -1024.0..=1023.9990234375, bits = 21)]
@@ -116,19 +113,10 @@ pub struct NetProjectileSpec {
 
 impl Component for NetProjectileSpec {}
 
-fn keep_outside(exact: f32, snapped: f32, range: &RangeInclusive<f32>) -> f32 {
-    if range.contains(&exact) {
-        snapped
-    } else {
-        exact
-    }
-}
-
 impl NetProjectile {
-    /// The mirror of `s` after `age` ticks of flight, on the codec's grid; a value outside its
-    /// range keeps its exact value.
+    /// The mirror of `s` after `age` ticks of flight, exact.
     pub fn capture(s: &ProjectileShot, age: u32) -> Self {
-        let exact = Self {
+        Self {
             x: s.position.0.x as f32,
             y: s.position.0.y as f32,
             z: s.position.0.z as f32,
@@ -137,17 +125,6 @@ impl NetProjectile {
             vz: s.velocity.z,
             age,
             pellet: s.pellet,
-        };
-        let grid = on_grid(&exact);
-        let (p, v) = (&PROJECTILE_POSITION_RANGE, &PROJECTILE_VELOCITY_RANGE);
-        Self {
-            x: keep_outside(exact.x, grid.x, p),
-            y: keep_outside(exact.y, grid.y, p),
-            z: keep_outside(exact.z, grid.z, p),
-            vx: keep_outside(exact.vx, grid.vx, v),
-            vy: keep_outside(exact.vy, grid.vy, v),
-            vz: keep_outside(exact.vz, grid.vz, v),
-            ..grid
         }
     }
 
@@ -523,8 +500,17 @@ fn server_refuses(
 mod tests {
     use super::*;
 
+    /// `value` after the quantised codec, as a client that does not own it gets it.
+    fn wire(value: &NetProjectile) -> NetProjectile {
+        let mut buf = [0u8; 64];
+        let mut w = euc_transport::BitWriter::new(&mut buf);
+        value.encode(&mut w).unwrap();
+        let used = w.finish();
+        NetProjectile::decode(&mut euc_transport::BitReader::new(&buf[..used])).unwrap()
+    }
+
     #[test]
-    fn the_codec_ranges_match_their_constants() {
+    fn the_codec_ranges_clamp_to_their_tops() {
         let top = NetProjectile {
             x: 2000.0,
             y: -2000.0,
@@ -535,15 +521,13 @@ mod tests {
             age: 0,
             pellet: 0,
         };
-        let g = on_grid(&top);
-        assert_eq!(g.x, *PROJECTILE_POSITION_RANGE.end());
-        assert_eq!(g.y, *PROJECTILE_POSITION_RANGE.start());
-        assert_eq!(g.vx, *PROJECTILE_VELOCITY_RANGE.end());
-        assert_eq!(g.vy, *PROJECTILE_VELOCITY_RANGE.start());
+        let g = wire(&top);
+        assert_eq!((g.x, g.y), (1024.0 - 1.0 / 1024.0, -1024.0));
+        assert_eq!((g.vx, g.vy), (512.0 - 1.0 / 256.0, -512.0));
     }
 
     #[test]
-    fn a_projectile_round_trips_on_its_grid() {
+    fn a_projectile_round_trips_exactly() {
         let mut world = World::new(euc_ecs::WorldDesc::default());
         let nobody = world.spawn();
         let s = ProjectileShot {
@@ -552,7 +536,8 @@ mod tests {
             def: euc_gameplay_weapons::WeaponId(0),
             shot_seq: 3,
             pellet: 5,
-            position: WorldPos(DVec3::new(12.345_678, -0.5, 700.0)),
+            // An `f32` value, as the mirror stores it.
+            position: WorldPos(DVec3::new(f64::from(12.345_678_f32), -0.5, 700.0)),
             velocity: Vec3::new(80.123, -3.3, 0.0),
             radius: 0.1,
             gravity: Vec3::ZERO,
@@ -561,7 +546,7 @@ mod tests {
             travelled: 0.0,
         };
         let net = NetProjectile::capture(&s, 7);
-        assert_eq!(on_grid(&net), net, "stored on the grid");
+        assert_eq!(net.position(), s.position, "stored exact (REPL-25)");
         assert_eq!((net.age, net.pellet, net.vz), (7, 5, 0.0));
         let mut back = s;
         net.load_into(&mut back);

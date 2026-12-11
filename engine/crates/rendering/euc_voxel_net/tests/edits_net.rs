@@ -1646,14 +1646,16 @@ fn the_voxel_types_pin_the_schema_hash() {
     // The edit list and chunk-edit versions the wire carries (V7).
     assert_eq!(EDITS_VERSION, 2);
     assert_eq!(CHUNK_EDITS_VERSION, 1);
+    // REPL-25's schema encoding 3 moved both, from 0xa4f8_275e_42db_e260 and
+    // 0xc27f_e621_4cc8_e9b8.
     assert_eq!(
         voxel.schema_hash(),
-        0xa4f8_275e_42db_e260,
+        0xffea_3fdb_a270_b8a5,
         "schema_hash with the voxel types"
     );
     assert_eq!(
         voxel.class_table_hash(),
-        0xc27f_e621_4cc8_e9b8,
+        0xbf68_284a_063b_d60b,
         "class_table_hash at a 40 m region radius"
     );
 }

@@ -701,7 +701,7 @@ such as a pawn walking into a standing one at an angle.
     after `sync_out` in the same tick, which a comment in the code now says.
   - The mirror is on the codec's 2^-10 m grid inside ±1024 m. When REPL-25 gives owners exact
     values, or a large world leaves that range, the record moves to the step's exact pose.
-    REPL-25's scope says so.
+    REPL-25's scope says so. *(REPL-25, review: the mirror holds the step's exact pose now.)*
   - The same order puts every server pawn's body, and the rewind slot, a tick behind (two for a
     turning pawn's hit zones on alternate ticks). Making `sync_out` skip kinematic poses turned
     the hit-registration mutation `ignoring_the_press_loses_the_head` green. So it is filed as

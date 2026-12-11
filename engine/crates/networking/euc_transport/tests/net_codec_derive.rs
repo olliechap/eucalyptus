@@ -806,3 +806,89 @@ fn the_runtime_parser_reads_data_defined_fields() {
         assert!(message.contains(expected.key()), "{message}");
     }
 }
+
+// ---------- The exact codec (REPL-25) ----------
+
+fn exact_trip<T: NetCodec + std::fmt::Debug>(value: &T) -> T {
+    let mut buf = vec![0u8; (T::MAX_EXACT_BITS as usize).div_ceil(8) + 8];
+    let mut w = BitWriter::new(&mut buf);
+    value.encode_exact(&mut w).unwrap();
+    let bits = w.bits_written();
+    assert!(
+        bits <= u64::from(T::MAX_EXACT_BITS),
+        "{bits} bits over MAX_EXACT_BITS for {value:?}"
+    );
+    let used = w.finish();
+    T::decode_exact(&mut BitReader::new(&buf[..used])).unwrap()
+}
+
+fn exact_delta_trip<T: NetCodec + std::fmt::Debug>(value: &T, base: &T) -> (T, u64) {
+    let mut buf = vec![0u8; (T::MAX_EXACT_DELTA_BITS as usize).div_ceil(8) + 8];
+    let mut w = BitWriter::new(&mut buf);
+    value.encode_delta_exact(base, &mut w).unwrap();
+    let bits = w.bits_written();
+    assert!(
+        bits <= u64::from(T::MAX_EXACT_DELTA_BITS),
+        "{bits} delta bits over MAX_EXACT_DELTA_BITS"
+    );
+    let used = w.finish();
+    (
+        T::decode_delta_exact(base, &mut BitReader::new(&buf[..used])).unwrap(),
+        bits,
+    )
+}
+
+#[test]
+fn the_exact_codec_round_trips_bit_for_bit() {
+    // A type with a quantised `f32` anywhere in it has an exact form; one without has none, and
+    // its exact form is its ordinary one.
+    const {
+        assert!(Pawn::EXACT && Squad::EXACT && Act::EXACT && Position::EXACT);
+        assert!(!Marker::EXACT && !StringId::EXACT && !Only::EXACT);
+        // A ranged `f32` goes as its 32 bits: `x` (17) and `aim` (8) grow by 15 and 24.
+        assert!(Pawn::MAX_EXACT_BITS == Pawn::MAX_BITS + 15 + 24);
+        assert!(Marker::MAX_EXACT_BITS == Marker::MAX_BITS);
+    }
+    let mut rng = rng("exact");
+    for _ in 0..CASES {
+        let (a, b) = (Pawn::random(&mut rng), Pawn::random(&mut rng));
+        let got = exact_trip(&a);
+        assert_eq!(
+            (got.x.to_bits(), got.aim.to_bits()),
+            (a.x.to_bits(), a.aim.to_bits())
+        );
+        assert_eq!(got, a);
+        assert_eq!(exact_delta_trip(&a, &b).0, a);
+        let squad = Squad {
+            lead: a.clone(),
+            size: 1 + (rng.next_u32() % 16) as u8,
+            act: Act::random(&mut rng),
+        };
+        assert_eq!(exact_trip(&squad), squad);
+        let base = Squad {
+            lead: b,
+            size: 3,
+            act: Act::random(&mut rng),
+        };
+        assert_eq!(exact_delta_trip(&squad, &base).0, squad);
+        let act = Act::random(&mut rng);
+        assert_eq!(exact_trip(&act), act);
+        assert_eq!(exact_delta_trip(&act, &base.act).0, act);
+    }
+    // A change below the codec's step is a change to the exact delta, compared by bits: the last
+    // bit of a float, and the sign of zero.
+    let a = Pawn::random(&mut rng);
+    let mut b = a.clone();
+    b.x = f32::from_bits(a.x.to_bits() ^ 1);
+    let (got, bits) = exact_delta_trip(&b, &a);
+    assert_eq!(got.x.to_bits(), b.x.to_bits());
+    assert!(bits > exact_delta_trip(&a, &a).1);
+    let (mut zero, mut minus) = (a.clone(), a);
+    (zero.aim, minus.aim) = (0.0, -0.0);
+    assert_eq!(
+        exact_delta_trip(&minus, &zero).0.aim.to_bits(),
+        (-0.0f32).to_bits()
+    );
+    // The ordinary codec is unchanged by the exact one.
+    assert_eq!(round_trip(&zero), zero.q());
+}

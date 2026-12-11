@@ -79,7 +79,7 @@ fn replicated_error_messages() {
         (
             parse_quote!(#[replicated(rate = 1)] struct S;),
             "type `S`: unknown `replicated` key `rate`; the keys are `stream`, `condition`, \
-             `priority`, `max_hz` and `profile`",
+             `priority`, `max_hz`, `profile` and `owner_exact`",
         ),
         (
             parse_quote!(#[replicated(channel = snapshot)] struct S;),
