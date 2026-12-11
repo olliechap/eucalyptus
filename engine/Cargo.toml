@@ -77,6 +77,7 @@ members = [
     "crates/networking/euc_replication_attrs",
     "crates/networking/euc_online",
     "crates/networking/euc_online_svc",
+    "crates/networking/euc_webtransport_gw",
     "crates/networking/euc_tls",
     "crates/networking/euc_anticheat",
     "crates/networking/euc_anticheat_integrity",
@@ -117,6 +118,7 @@ members = [
     "crates/build-ops/euc_package",
     "crates/build-ops/euc_keycopy",
     "crates/core/euc_client",
+    "crates/core/euc_server",
 ]
 
 [workspace.package]
@@ -241,6 +243,7 @@ euc_keycopy = { path = "crates/build-ops/euc_keycopy" }
 # `default-features = false` against a line that keeps them); a game that wants them writes
 # `features = ["default"]` (MCP-18).
 euc_client = { path = "crates/core/euc_client", default-features = false }
+euc_server = { path = "crates/core/euc_server", default-features = false }
 
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
@@ -260,6 +263,9 @@ gimli = { version = "0.34", default-features = false, features = ["read"] }
 brotli = { version = "9.1", default-features = false, features = ["std"] }
 # Unix signal handlers for the crash handler (MIT OR Apache-2.0).
 libc = "0.2"
+# Model-checks the job pool's lock-free parts (KERN-11a), a dev-dependency only (MIT; already
+# in Cargo.lock through tracy-client).
+loom = "0.7"
 # UDP socket options for euc_platform's open_udp: dual stack, buffer sizes, DSCP (MIT OR Apache-2.0).
 socket2 = { version = "0.6", features = ["all"] }
 # The global allocator's backend (MIT).
@@ -381,8 +387,16 @@ tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-th
 tonic = { version = "0.14.9", default-features = false, features = ["server", "codegen", "router"] }
 tonic-prost = "0.14.9"
 tonic-web = "0.14.9"
+# The services' CORS layer (ONLN-26); already under tonic.
+tower-layer = "0.3"
 tonic-prost-build = "0.14.9"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+# The WebTransport gateway (TRAN-35; reviews/tran35-crate-ruling.md, delegated review
+# 2026-12-11): wtransport with the ring provider and its quinn front end, in
+# `euc_webtransport_gw` only (deny.toml wraps it). `quinn` only exposes the custom-TLS builder;
+# `self-signed` stays off, so certificates come from euc_tls. Lock floors held in Cargo.lock:
+# quinn-proto 0.11.19, quinn-udp 0.5.16, url 2.5.9.
+wtransport = { version = "0.7.2", default-features = false, features = ["ring", "quinn"] }
 gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
 exr = { version = "1.74", default-features = false }
 ufbx = "0.11"

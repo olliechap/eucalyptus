@@ -1800,7 +1800,7 @@ larger than one frame of motion.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NETC-05, REND-17, GAME-28 | todo |
+| P4 | M | NETC-05, REND-17, GAME-28 | review |
 
 **Goal.** A remote entity that teleports (a respawn, a warp) is drawn at its new place at once,
 and a camera that follows it cuts. Today remote entities carry `NoTickInterpolation` and are
@@ -1825,6 +1825,13 @@ two places, and a lagged rig following it cuts. Mutation: the marker ignored.
 
 **Review.** Filed by GAME-28's PR review (`reviews/game28-pr420-review.md`, F1), confirmed by
 reading `interp.rs`. NETC-25 is the hit verdict latency WP filed by VER-05's ruling.
+
+**Built (review).** On the same ruling as NETC-41, with its stamp.
+- `InterpolationBuffer::note_teleport` reads the entity's `NetTeleport` each frame in the sampler (the first read is a baseline). On a change the stamp's tick, widened against the newest state, becomes the buffer's cut (`cut_tick()`), and any extrapolation blend is dropped. `sample` never blends across the cut: before it, the states before it are drawn, held at the last of them rather than run on; from it, the states from it.
+- A new `euc_physics::DrawnCuts(u32)`, a wrapping count on an entity drawn outside tick interpolation, which the sampler bumps on each teleport. `drawn_snaps` reads it for an entity with no tracked `PreviousTransform`, so the camera's `note_followed` counts a cut on `CameraRig::cuts`, and a drawer keeping motion history resets it. The cut is counted when the new state arrives (the camera frames the target's `WorldTransform`, its newest state); the drawn pose crosses it one interpolation delay later.
+- `gameplay.camera`: when `note_followed` counts a cut, the rig snaps (`started = false`), as `CameraRig::cut` does. That also applies to a change of target, which already snapped while the world interpolates between ticks.
+- Test: `tests/pawn.rs` `a_remote_teleport_is_drawn_as_a_cut`: at 50 ms and 1% loss, with four client frames a tick so render time falls between states, another player's pawn respawns about 20 m away. Client 1 draws it with one jump the whole way and no step over 1 m otherwise, and a rig with rotation lag following it counts one cut. With the stamp ignored it fails (no single jump; the pawn is drawn part way).
+- Not done: `tests/interp_followups.rs` has no case of its own; the test above runs the whole client.
 
 ### NETC-27 A shot test whose outcome changed with how the test binary was built
 
@@ -2146,6 +2153,28 @@ grow only by the claims older frames now carry. G3 at 57ffcb75 with `known_red` 
 three valid and PASSED, with 0 unexplained shots, 0 fired on a real frame with no claim and 0
 claims dropped past the newest three (2 to 3 phantoms each, NETC-39's, reported). The second
 commit takes the label off (`KNOWN_RED_UNFIRED` is `None`).
+
+### NETC-56 Netcode's prediction steps run on the world's physics pool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | PHYS-47 | todo |
+
+**Goal.** Filed by the #986 review of PHYS-47 (`reviews/p4m-pr986-review.md`, C4a). PHYS-47's
+backstop checks the world's `SimJobs` pool against the app's job mode, but netcode steps a
+client's predicted bodies on pools of its own: the held-tick step uses `JobSystem::new(0)`
+(`euc_netcode/src/plugin.rs`, the client state's `jobs`) and reconcile's re-simulation does the
+same (`reconcile.rs`). Those are Normal pools whatever the app runs, so a Deterministic client's
+prediction is not covered by the check. `step_subset` ignores its jobs today, so no result
+differs yet.
+
+**Scope.** The client's held-tick step and reconcile's re-simulation run on the world's
+`SimJobs` pool, not a `JobSystem` netcode makes. The allocation tests stay green.
+
+**Tests.** A Deterministic client's held-tick step and re-simulation run on the world's pool (by
+pointer or mode); `cargo test -p euc_netcode`, the allocation tests included.
+
+**Spec.** [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md); PHYS-47.
 
 ## Module rules for implementers
 
@@ -4230,7 +4259,7 @@ spec records `[1, 1]` and why.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | todo |
+| P4 | M | — | review |
 
 **Goal.** A server that moves a predicted pawn outside its movement step (a respawn, a
 teleport, a scripted placement) tells its client, so the client takes the new pose as a
@@ -4248,6 +4277,12 @@ respawns and teleports a predicted pawn under 1% loss, with no correction or sna
 it and the next misprediction still counted, and `cargo run -p xtask -- ci`.
 
 **Review.** A replication and prediction change: networking code gets a person's review.
+
+**Built (review).** On the plan ruled in `reviews/netc41-netc26-plan.md` (approved by Ollie on 2026-12-10, options O1 and O2 as recommended).
+- `euc_netcode::NetTeleport { seq: u8, tick: u16 }`, a replicated snapshot-stream component (condition `All`), registered by `GameplayNetPlugin::register_replication` beside `SpawnKey`, so the replication schema hash moves once. `bumped(tick)` and `tick_at_or_before(state_tick)` (the low 16 bits widened back).
+- Server (`euc_gameplay_net`'s `record_motion`): every networked pawn gets the stamp at its first record, so a client's first state holds the baseline. A respawn (feet changed across `gameplay.respawn`) and the new `mark_teleport(world, pawn)` (marker `MotionTeleport`) bump it and also stamp `ServerMotion::discontinuity_tick`, as before. The other discontinuity causes (carried, a mover's push, an impulse, `External`) bump nothing (O1).
+- Client (`PredictionClient::reconcile`): a compared state whose `seq` differs from the one last reconciled for the entity is a teleport (`ReconcileReport::teleports`, `PredictionStats::teleports`). Inside the history it is written and re-simulated as a correction, but a rollback for teleports alone counts no rollback; outside it (ahead or too old) it is written in place without counting `ahead`, `too_old` or a snap. Its drawn pose cuts (O2): the `NetVisualOffset` and `VisualOffset` are zeroed and `PreviousTransform::snap` runs; it adds nothing to `max_position_error_m` or `max_drawn_snap_m`. The soaks' correction count (`rollbacks + too_old + ahead`) therefore leaves teleports out; the soaks do not teleport anything today, so no row counts them yet.
+- Test: `euc_gameplay_net`'s `tests/pawn.rs` `server_teleports_are_accepted_not_corrected`: at 50 ms and 1% loss the server respawns the predicted pawn about 20 m away and then warps it 30 m with `mark_teleport`; the client counts 2 teleports and no rollback or snap, draws the pawn at the server's place with no offset left, and an unmarked 0.5 m push afterwards still counts a rollback. With the stamp ignored it fails (2 rollbacks, 0 teleports).
 
 ### NETC-42 Predicting against remote pawns
 

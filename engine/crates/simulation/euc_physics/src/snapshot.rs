@@ -11,17 +11,23 @@
 //! state when the snapshot is restored. The full in-memory snapshot
 //! ([`PhysicsWorld::snapshot`](crate::PhysicsWorld::snapshot)) keeps everything, contacts
 //! included, and is the bit-exact rollback. A later format version may add the contact cache as
-//! an optional section; a reader of that version will still read version 1.
+//! an optional section; a reader of that version will still read versions 1 and 2.
+//!
+//! Version 2 (PHYS-06a) adds each body's [`RegionId`] after the kinds, and is what a world with
+//! a region grid writes; a world without one writes version 1, byte for byte as before, and a
+//! version 1 file reads with every body in region `(0, 0)`.
 
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 
 use crate::query::BodyMove;
+use crate::region::RegionId;
 use crate::types::{BodyHandle, BodyKind, JointHandle, PhysicsError};
 
 /// The binary format's first four bytes.
 pub const SNAPSHOT_MAGIC: [u8; 4] = *b"MPSN";
-/// The binary format version this build writes and reads.
-pub const SNAPSHOT_VERSION: u16 = 1;
+/// The newest binary format version this build writes and reads. It also reads version 1, and
+/// writes it for a world without a region grid.
+pub const SNAPSHOT_VERSION: u16 = 2;
 /// The header's length: magic, version, layout, tick and the two counts.
 const HEADER_LEN: usize = 30;
 /// The most bodies one binary snapshot may hold.
@@ -63,7 +69,7 @@ impl PhysicsSnapshotFilter {
     }
 }
 
-/// One body's mutable state, in the world's local `f32` frame.
+/// One body's mutable state, in its region's local `f32` frame (the world's, without a grid).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyState {
     pub handle: BodyHandle,
@@ -80,6 +86,8 @@ pub struct BodyState {
     pub next_rotation: Quat,
     /// How a kinematic body moved in the last step.
     pub moved: Option<BodyMove>,
+    /// The region whose origin `translation` and `next_translation` are measured from.
+    pub region: RegionId,
 }
 
 /// Body states and the joints among them.
@@ -87,6 +95,8 @@ pub struct BodyState {
 pub(crate) struct BodyStates {
     pub bodies: Vec<BodyState>,
     pub joints: Vec<JointHandle>,
+    /// Taken from a world with a region grid: written as version 2.
+    pub regioned: bool,
 }
 
 fn kind_code(kind: BodyKind) -> u8 {
@@ -106,9 +116,14 @@ fn corrupt(what: impl Into<String>) -> PhysicsError {
 pub(crate) fn write_into(layout: u64, tick: u64, states: &BodyStates, out: &mut Vec<u8>) {
     let n = states.bodies.len();
     let moves = states.bodies.iter().filter(|s| s.moved.is_some()).count();
-    out.reserve(HEADER_LEN + n * 95 + moves * 64 + states.joints.len() * 8);
+    let (version, per_body) = if states.regioned {
+        (2u16, 103)
+    } else {
+        (1, 95)
+    };
+    out.reserve(HEADER_LEN + n * per_body + moves * 64 + states.joints.len() * 8);
     out.extend_from_slice(&SNAPSHOT_MAGIC);
-    out.extend_from_slice(&SNAPSHOT_VERSION.to_le_bytes());
+    out.extend_from_slice(&version.to_le_bytes());
     out.extend_from_slice(&layout.to_le_bytes());
     out.extend_from_slice(&tick.to_le_bytes());
     out.extend_from_slice(&(n as u32).to_le_bytes());
@@ -131,6 +146,12 @@ pub(crate) fn write_into(layout: u64, tick: u64, states: &BodyStates, out: &mut 
     }
     for s in b {
         out.push(kind_code(s.kind));
+    }
+    if states.regioned {
+        for s in b {
+            out.extend_from_slice(&s.region.x.to_le_bytes());
+            out.extend_from_slice(&s.region.z.to_le_bytes());
+        }
     }
     for s in b {
         v3(out, s.translation);
@@ -194,6 +215,11 @@ impl<'a> Reader<'a> {
     fn u16(&mut self) -> Result<u16, PhysicsError> {
         let b = self.take(2)?;
         Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn i32(&mut self) -> Result<i32, PhysicsError> {
+        let b = self.take(4)?;
+        Ok(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
     fn u32(&mut self) -> Result<u32, PhysicsError> {
@@ -266,31 +292,37 @@ const BLANK: BodyState = BodyState {
     next_translation: Vec3::ZERO,
     next_rotation: Quat::IDENTITY,
     moved: None,
+    region: RegionId::ZERO,
 };
 
 /// Reads a binary snapshot into `out`, whose buffers are cleared and reused, in one pass over
 /// `data`: each field array is read straight into the bodies. Never panics; anything malformed
-/// is [`PhysicsError::SnapshotCorrupt`] and a newer version is
-/// [`PhysicsError::SnapshotMismatch`]. On an error `out` holds what was read so far.
+/// is [`PhysicsError::SnapshotCorrupt`] and an unknown version is
+/// [`PhysicsError::SnapshotMismatch`]. Version 1 reads with every body in region `(0, 0)`. On an
+/// error `out` holds what was read so far.
 pub(crate) fn read_into(data: &[u8], out: &mut BodyStates) -> Result<Header, PhysicsError> {
     out.bodies.clear();
     out.joints.clear();
+    out.regioned = false;
     let mut r = Reader { data, at: 0 };
     if r.take(4)? != SNAPSHOT_MAGIC {
         return Err(corrupt("not a physics snapshot: the magic is not MPSN"));
     }
-    if r.u16()? != SNAPSHOT_VERSION {
-        return Err(PhysicsError::SnapshotMismatch);
-    }
+    let regioned = match r.u16()? {
+        1 => false,
+        2 => true,
+        _ => return Err(PhysicsError::SnapshotMismatch),
+    };
+    let per_body: usize = if regioned { 103 } else { 95 };
     let layout = r.u64()?;
     let tick = r.u64()?;
     let n = r.u32()? as usize;
     let joints = r.u32()? as usize;
-    // Each body takes at least 95 bytes and each joint 8, so counts the data cannot hold are
-    // refused before anything is allocated for them.
+    // Each body takes at least 95 bytes (103 in version 2) and each joint 8, so counts the
+    // data cannot hold are refused before anything is allocated for them.
     let rest = data.len() - r.at;
     if n > MAX_SNAPSHOT_BODIES
-        || n.saturating_mul(95)
+        || n.saturating_mul(per_body)
             .saturating_add(joints.saturating_mul(8))
             > rest
     {
@@ -311,6 +343,14 @@ pub(crate) fn read_into(data: &[u8], out: &mut BodyStates) -> Result<Header, Phy
             2 => BodyKind::Static,
             _ => return Err(corrupt("unknown body kind")),
         };
+    }
+    if regioned {
+        for b in bodies.iter_mut() {
+            b.region = RegionId {
+                x: r.i32()?,
+                z: r.i32()?,
+            };
+        }
     }
     for b in bodies.iter_mut() {
         b.translation = r.vec3("a translation")?;
@@ -385,6 +425,7 @@ pub(crate) fn read_into(data: &[u8], out: &mut BodyStates) -> Result<Header, Phy
             data.len() - r.at
         )));
     }
+    out.regioned = regioned;
     Ok(Header { layout, tick })
 }
 
@@ -395,6 +436,63 @@ mod tests {
     use euc_math::{DVec3, Vec3, WorldPos};
 
     use crate::*;
+
+    fn balls(world: &mut PhysicsWorld, at: &[f64]) {
+        for x in at {
+            let ball = world
+                .create_body(&BodyDesc::dynamic(WorldPos(DVec3::new(*x, 2.0, -*x))))
+                .unwrap();
+            world
+                .attach_collider(ball, &ColliderDesc::new(ShapeRef::sphere(0.5)))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn mpsn_v1_reads_as_region_zero() {
+        let mut world = PhysicsWorld::new(PhysicsWorldDesc::default()).unwrap();
+        balls(&mut world, &[0.0, 30.0, 900.0]);
+        let bytes = world.snapshot().to_bytes();
+        assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 1);
+        let read = PhysicsSnapshot::from_bytes(&bytes).unwrap();
+        assert_eq!(read.bodies().len(), 3);
+        assert!(read.bodies().iter().all(|b| b.region == RegionId::ZERO));
+        assert_eq!(read.bodies(), world.snapshot().bodies());
+        // It writes back byte for byte, still version 1.
+        assert_eq!(read.to_bytes(), bytes);
+        world.restore(&read).unwrap();
+    }
+
+    #[test]
+    fn mpsn_v2_round_trips_region_ids() {
+        let mut world = PhysicsWorld::new(PhysicsWorldDesc {
+            regions: Some(RegionGrid::new(WorldPos::ORIGIN, 1024.0).unwrap()),
+            ..PhysicsWorldDesc::default()
+        })
+        .unwrap();
+        balls(&mut world, &[0.0, 3_000.0, -70_000.0]);
+        let snap = world
+            .snapshot_filtered(&PhysicsSnapshotFilter::all())
+            .unwrap();
+        let bytes = snap.to_bytes();
+        assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 2);
+        let read = PhysicsSnapshot::from_bytes(&bytes).unwrap();
+        let regions: Vec<RegionId> = read.bodies().iter().map(|b| b.region).collect();
+        let expected: Vec<RegionId> = world
+            .bodies()
+            .iter()
+            .map(|b| world.body_region(*b).unwrap())
+            .collect();
+        assert_eq!(regions, expected);
+        assert_eq!(regions.len(), 3);
+        assert!(regions.iter().any(|r| *r != RegionId::ZERO));
+        assert_eq!(read.to_bytes(), bytes);
+        // Every cut is refused, never a panic.
+        for cut in 0..bytes.len() {
+            assert!(PhysicsSnapshot::from_bytes(&bytes[..cut]).is_err());
+        }
+        world.restore(&read).unwrap();
+    }
 
     #[test]
     fn a_body_state_restore_keeps_the_static_query_tree() {

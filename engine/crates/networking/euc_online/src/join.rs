@@ -89,6 +89,8 @@ impl Drop for SessionJoinKey {
 /// them.
 #[cfg(test)]
 pub(crate) mod wipe_hook {
+    // The native-only tests (agones) use the rest.
+    #![cfg_attr(target_family = "wasm", allow(dead_code))]
     use std::cell::RefCell;
 
     thread_local! {

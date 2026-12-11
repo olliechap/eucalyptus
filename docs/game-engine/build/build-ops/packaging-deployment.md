@@ -409,7 +409,7 @@ Review fixes on #706 (`reviews/p4m-b6a-pr706-review-pkg.md`):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PKG-01 | todo |
+| P4 | M | PKG-01 | review |
 
 **Scope.** Three ids name a build today: packaging's `BuildId(u128)`, the compile-time
 `EUC_BUILD_ID` stamp and telemetry's `BuildId(u64)`. Bring the run-time id to the release id
@@ -420,6 +420,24 @@ manifest, passes it to `set_crash_identity` and to `TelemetryClient`; telemetry'
 and a dev build reports `dev` and its GNU id. A person may revisit the direction.
 
 **Spec.** Module spec, the manifest; the diagnostics and telemetry specs' build id notes.
+
+**Built (2026-12-10).** The recommended direction, as written. Packaging:
+`euc_package::installed_release(executable)` (base crate, no `tools`) reads the `build_id` of the
+manifest in the executable's `install_root`, checking the manifest's hash; `Ok(None)` outside an
+install. Diagnostics: the `EUC_BUILD_ID` stamp is gone; the release id defaults to
+`DEV_RELEASE` (`dev`), whose binary the report's modules name by GNU build-id (TELE-06), and
+`set_release_id` sets it without touching the session; `release_id()` reads it. The game client
+reads `running_release()` once at start (`euc_client`, which now takes `euc_package` without
+`world` too), sets diagnostics' release id before the crash hook installs, hands the same id to
+the hook (`CrashHook::install` takes any `&str` now) and to `TelemetryClient`. Telemetry:
+`BuildId` is `u128`, shown as 32 hex digits; `BuildId::parse`, which ingest runs, reads 1 to 32
+digits, so a live build's 16-digit id reads as the same number (`ingest_reads_both_build_id_widths`).
+The renderer's capture sidecar names `euc_diagnostics::release_id()` (tools only). Not changed:
+the dedicated server host still takes its `BuildId` from its caller, and remote config's
+`build_min` stays a `u64` compared against the wider id, though a content-derived release id has
+no order (both noted for the telemetry owner); `EUC_BUILD_IDENTITY`, the soak's source-tree
+identity, is a different thing and stays.
+
 
 ### PKG-15 Shipped binaries carry no build-machine paths
 

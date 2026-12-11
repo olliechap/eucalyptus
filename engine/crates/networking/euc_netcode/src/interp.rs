@@ -221,6 +221,12 @@ pub struct InterpolationBuffer<T> {
     /// Its type's delay multiplier was refused for it, its collider hit-relevant: counted once,
     /// and gone with the buffer (NETC-46).
     multiplier_refused: bool,
+    /// The entity's [`NetTeleport`](crate::NetTeleport) sequence as last read; the first is a
+    /// baseline (NETC-26).
+    teleport_seq: Option<u8>,
+    /// The server tick of the newest teleport: no sample blends across it. States before it are
+    /// drawn until render time reaches it, and states from it after (NETC-26).
+    cut: Option<u64>,
 }
 
 /// At most this many extrapolation sweeps a frame, over every interpolated type (NETC-46): an
@@ -270,6 +276,47 @@ impl<T: Interpolated> InterpolationBuffer<T> {
             blend: None,
             sweep: None,
             multiplier_refused: false,
+            teleport_seq: None,
+            cut: None,
+        }
+    }
+
+    /// Reads the entity's teleport stamp (NETC-26): when its sequence changed since the last
+    /// read, the stamp's tick becomes the buffer's cut, any extrapolation blend is dropped, and
+    /// it returns true. The first stamp read is a baseline.
+    pub fn note_teleport(&mut self, stamp: &crate::NetTeleport) -> bool {
+        let changed = self.teleport_seq.is_some_and(|seq| seq != stamp.seq);
+        self.teleport_seq = Some(stamp.seq);
+        if changed {
+            let newest = self.newest_tick().unwrap_or(0);
+            self.cut = Some(stamp.tick_at_or_before(newest));
+            self.blend = None;
+            self.last = None;
+        }
+        changed
+    }
+
+    /// The server tick of the newest teleport the buffer cuts at, if any (NETC-26).
+    pub fn cut_tick(&self) -> Option<u64> {
+        self.cut
+    }
+
+    /// The states a sample at `server_tick` may use, as `lo..hi`, and whether a teleport ends
+    /// them (`hi` is the cut): with a cut inside the buffer, the states before it until render
+    /// time reaches it, and the states from it after.
+    fn sample_range(&self, server_tick: f64) -> (usize, usize, bool) {
+        let len = self.states.len();
+        let Some(cut) = self.cut else {
+            return (0, len, false);
+        };
+        let k = self.states.partition_point(|s| s.0 < cut);
+        if k == 0 || k == len {
+            // Every state is on one side of it.
+            (0, len, false)
+        } else if server_tick < cut as f64 {
+            (0, k, true)
+        } else {
+            (k, len, false)
         }
     }
 
@@ -334,10 +381,17 @@ impl<T: Interpolated> InterpolationBuffer<T> {
 
     /// The state at fractional server tick `server_tick`. Before the oldest state it holds the
     /// oldest; past the newest it extrapolates, by at most `cap_s`.
+    ///
+    /// Never blends across a teleport (NETC-26): before its tick the states before it are drawn,
+    /// held at the last of them rather than run on; from its tick, the states after it.
     pub fn sample(&self, server_tick: f64, cap_s: f32) -> Option<Sampled<T>> {
-        let (first, last) = (self.states.front()?, self.states.back()?);
+        let (lo, hi, before_cut) = self.sample_range(server_tick);
+        let (first, last) = (self.states.get(lo)?, self.states.get(hi.checked_sub(1)?)?);
         if server_tick <= first.0 as f64 {
             return Some(Sampled::Interpolated(first.2.clone()));
+        }
+        if before_cut && server_tick >= last.0 as f64 {
+            return Some(Sampled::Interpolated(last.2.clone()));
         }
         if server_tick >= last.0 as f64 {
             let age_s = ((server_tick - last.0 as f64) * self.tick_s) as f32;
@@ -349,8 +403,13 @@ impl<T: Interpolated> InterpolationBuffer<T> {
                 age_s,
             });
         }
-        // first.0 < server_tick < last.0, so a bracketing pair exists.
-        let b = self.states.partition_point(|s| (s.0 as f64) <= server_tick);
+        // first.0 < server_tick < last.0, so a bracketing pair exists in `lo..hi`.
+        let b = lo
+            + self
+                .states
+                .range(lo..hi)
+                .take_while(|s| (s.0 as f64) <= server_tick)
+                .count();
         let (a, b) = (&self.states[b - 1], &self.states[b]);
         let span = (b.0 - a.0) as f64;
         let t = ((server_tick - a.0 as f64) / span) as f32;
@@ -873,6 +932,7 @@ type Remote<T> = QueryState<
         Option<&'static mut NetVisualOffset>,
         Option<&'static HandBack>,
         Option<&'static Collider>,
+        Option<&'static crate::NetTeleport>,
     ),
     (Without<Predicted>, Without<Unspawned>),
 >;
@@ -917,6 +977,8 @@ pub(crate) struct TypedSampler<T: Component> {
     handed: Vec<Entity>,
     /// Sampled values of a type without a pose, for [`Drawn`], reused.
     values: Vec<(Entity, T)>,
+    /// Entities whose teleport stamp moved this frame (NETC-26), reused.
+    cuts: Vec<Entity>,
     /// Its class and delay multiplier (NETC-46).
     options: InterpOptions,
     /// Whether that has been logged for this type.
@@ -935,6 +997,7 @@ impl<T: Component> TypedSampler<T> {
             nets: Vec::new(),
             handed: Vec::new(),
             values: Vec::new(),
+            cuts: Vec::new(),
             options: InterpOptions::default(),
             warned: false,
             _t: PhantomData,
@@ -978,7 +1041,13 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         let scene = world
             .resource::<euc_physics::PhysicsWorld>()
             .map(|p| p.query());
-        for (e, buffer, wt, drawn, net, handback, collider) in remote.iter_mut(world) {
+        self.cuts.clear();
+        for (e, buffer, wt, drawn, net, handback, collider, teleport) in remote.iter_mut(world) {
+            // A teleport since the last frame (NETC-26): the buffer cuts at its tick, and the
+            // entity's drawn discontinuity count moves, so a rig following it cuts.
+            if teleport.is_some_and(|t| buffer.note_teleport(t)) {
+                self.cuts.push(e);
+            }
             // The type's multiplier, unless this entity's collider is hit-relevant: lag
             // compensation rewinds it to the shooter's one view time, so it is drawn there
             // (NETC-46; decided per entity on every draw, the collider flag the authority).
@@ -1095,6 +1164,9 @@ impl<T: Interpolated + Component> Sampler for TypedSampler<T> {
         }
         for &e in &self.handed {
             let _ = world.remove::<HandBack>(e);
+        }
+        for &e in &self.cuts {
+            euc_physics::DrawnCuts::bump(world, e);
         }
         for (e, value) in self.values.drain(..) {
             match world.get_mut::<Drawn<T>>(e) {

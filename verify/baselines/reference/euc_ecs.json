@@ -196,6 +196,32 @@
       "tolerance_pct": 5.0,
       "source_doc": "docs/game-engine/modules/core/ecs.md#performance-budgets",
       "updated_from": ""
+    },
+    {
+      "bench": "euc_ecs::bench_world_rollback_8",
+      "metric": "Whole-world rollback of a P1-scale world (2k entities): one restore, then 8 ticks with a capture before each",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.001,
+      "hard_limit": 0.002,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/ecs.md#performance-budgets",
+      "updated_from": ""
+    },
+    {
+      "bench": "euc_ecs::bench_world_capture_p1",
+      "metric": "Capture a P1-scale world (2k entities) into a reused whole-world snapshot",
+      "unit": "s",
+      "dimension": "time",
+      "target": 0.00005,
+      "hard_limit": 0.0001,
+      "higher_is_better": false,
+      "samples": [],
+      "tolerance_pct": 5.0,
+      "source_doc": "docs/game-engine/modules/core/ecs.md#performance-budgets",
+      "updated_from": ""
     }
   ]
 }

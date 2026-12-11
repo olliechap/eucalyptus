@@ -155,6 +155,37 @@ impl DatagramIo for MemIo {
     }
 }
 
+/// A browser session as a WebTransport gateway relays it (TRAN-35), over a [`MemIo`]: a relay
+/// frame naming `player` in front of every datagram, written into a buffer made once.
+pub struct MemRelayIo {
+    inner: MemIo,
+    player: SocketAddr,
+    buf: Box<[u8]>,
+}
+
+impl DatagramIo for MemRelayIo {
+    fn send(&mut self, now: NetInstant, to: SocketAddr, data: &[u8]) -> Result<(), TransportError> {
+        let n = euc_transport::relay::write_relay_frame(self.player, &mut self.buf).unwrap();
+        let Some(body) = self.buf.get_mut(n..n + data.len()) else {
+            return Ok(());
+        };
+        body.copy_from_slice(data);
+        self.inner.send(now, to, &self.buf[..n + data.len()])
+    }
+
+    fn recv(
+        &mut self,
+        now: NetInstant,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, SocketAddr)>, TransportError> {
+        self.inner.recv(now, buf)
+    }
+
+    fn local_addr(&self) -> SocketAddr {
+        self.player
+    }
+}
+
 impl Drop for MemIo {
     fn drop(&mut self) {
         let addr = self.addr;
@@ -186,6 +217,16 @@ impl MemWorld {
 
     /// [`MemWorld::new`] with the endpoints' config changed by `edit` first.
     pub fn with_config(clients: usize, edit: impl FnOnce(&mut TransportConfig)) -> Self {
+        Self::build(clients, edit, false)
+    }
+
+    /// [`MemWorld::new`] with every client relayed by a WebTransport gateway on `127.0.0.1`,
+    /// which the server trusts, each naming a player address of its own (TRAN-35).
+    pub fn relayed(clients: usize) -> Self {
+        Self::build(clients, |_| {}, true)
+    }
+
+    fn build(clients: usize, edit: impl FnOnce(&mut TransportConfig), relayed: bool) -> Self {
         let net = MemNet::new(WORLD_SLOTS);
         let mut config = TransportConfig {
             max_connections: clients as u32,
@@ -196,6 +237,11 @@ impl MemWorld {
         let server = Endpoint::new(
             EndpointDesc {
                 config: config.clone(),
+                trusted_gateways: if relayed {
+                    vec![addr(SERVER).ip()]
+                } else {
+                    Vec::new()
+                },
                 ..EndpointDesc::server(PROTOCOL, layout(), server_key())
             },
             Box::new(net.socket(addr(SERVER))),
@@ -212,12 +258,23 @@ impl MemWorld {
             ev: TransportEvents::default(),
         };
         for i in 0..clients {
+            let socket = world.net.socket(addr(41_000 + i as u16));
+            let io: Box<dyn DatagramIo> = if relayed {
+                Box::new(MemRelayIo {
+                    inner: socket,
+                    player: SocketAddr::from(([203, 0, 113, i as u8 + 1], 50_000)),
+                    buf: vec![0u8; MAX_DATAGRAM + euc_transport::relay::MAX_RELAY_FRAME]
+                        .into_boxed_slice(),
+                })
+            } else {
+                Box::new(socket)
+            };
             let mut client = Endpoint::new(
                 EndpointDesc {
                     config: config.clone(),
                     ..EndpointDesc::client(PROTOCOL, layout())
                 },
-                Box::new(world.net.socket(addr(41_000 + i as u16))),
+                io,
             )
             .unwrap();
             let id = client

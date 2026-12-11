@@ -69,7 +69,7 @@ pub use manifest::{
 };
 pub use sign::{KeyKind, PublicKey};
 pub use target::{Arch, PcOs, PcStore, PlatformTarget};
-pub use verify::{install_root, verify_install, VerifiedPackage, VerifyPolicy};
+pub use verify::{install_root, installed_release, verify_install, VerifiedPackage, VerifyPolicy};
 
 use std::path::Path;
 
