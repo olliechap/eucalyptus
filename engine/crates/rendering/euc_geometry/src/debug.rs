@@ -23,7 +23,7 @@ use euc_renderer::{
     DRAW_VISIBLE, GBUFFER_DEPTH, OUTPUT,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
+    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, BlendMode, ColorTarget, CompareFunction, DepthState, Format, GraphicsPipelineDesc,
     IndexFormat, LoadOp, PipelineDesc, RasterState, ShaderStages, StoreOp, VertexAttribute,
     VertexBufferLayout, VertexFormat, VertexStepMode,
@@ -294,22 +294,18 @@ impl RenderFeature for GeometryDebugFeature {
                         let skinned = bin_is_skinned(*bin) as usize;
                         ctx.encoder
                             .set_pipeline(pipelines[(*bin % DRAW_BINS) as usize]);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "geometry.debug.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view)],
-                            ),
+                            "geometry.debug.view",
+                            view_layout,
+                            [BindingResource::buffer(view)],
                         );
                         ctx.encoder.set_bind_group(1, scene_group);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             2,
-                            &BindGroupDesc::sequential(
-                                "geometry.debug.visible",
-                                visible_layout,
-                                vec![BindingResource::buffer(visible)],
-                            ),
+                            "geometry.debug.visible",
+                            visible_layout,
+                            [BindingResource::buffer(visible)],
                         );
                         ctx.encoder.set_vertex_buffer(0, vertices[skinned], 0);
                         ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);

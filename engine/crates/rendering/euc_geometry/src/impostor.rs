@@ -62,6 +62,7 @@ use euc_math::{Quat, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{create_pipeline, gbuffer_uses};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
+use euc_renderer::PassContext;
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, GeometryId, GpuScene, GraphBufferDesc, InsertionPoint,
     Mat4Ext, PassKind, PrepareContext, Projection, RenderError, RenderFeature, RenderGraph,
@@ -424,15 +425,25 @@ impl ImpostorCasterKit {
         self.placement_pipeline
     }
 
-    /// Group 2 of a draw of `impostor`'s casters: its parameters, atlases and sampler, then
-    /// `entries`, a storage buffer of draw entries (`euc_renderer::shaders::draw_entry(slot, 0, fade)`).
-    /// `None` when the impostor is not uploaded.
-    pub fn bind_group(&self, impostor: ImpostorId, entries: Buffer) -> Option<BindGroupDesc> {
-        let (textures, params) = self.impostors.get(&impostor)?;
-        Some(BindGroupDesc::sequential(
+    /// Binds group `index` of a draw of `impostor`'s casters through the pass's kept groups
+    /// (REND-53): its parameters, atlases and sampler, then `entries`, a storage buffer of draw
+    /// entries (`euc_renderer::shaders::draw_entry(slot, 0, fade)`). False, binding nothing,
+    /// when the impostor is not uploaded.
+    pub fn bind(
+        &self,
+        ctx: &mut PassContext<'_>,
+        index: u32,
+        impostor: ImpostorId,
+        entries: Buffer,
+    ) -> bool {
+        let Some((textures, params)) = self.impostors.get(&impostor) else {
+            return false;
+        };
+        ctx.bind_sequential(
+            index,
             IMPOSTOR_CASTERS,
             self.layout,
-            vec![
+            [
                 BindingResource::buffer(*params),
                 BindingResource::Texture(textures[0]),
                 BindingResource::Texture(textures[1]),
@@ -440,7 +451,8 @@ impl ImpostorCasterKit {
                 BindingResource::Sampler(self.sampler),
                 BindingResource::buffer(entries),
             ],
-        ))
+        );
+        true
     }
 }
 
@@ -870,17 +882,16 @@ impl MapCasterDraws for GroupDraws {
         self.casters
     }
 
-    fn record(&self, pass: &mut MapCasterPass<'_>) {
+    fn record(&self, pass: &mut MapCasterPass<'_, '_>) {
         let Some(runs) = self.runs.get(pass.map).filter(|r| !r.is_empty()) else {
             return;
         };
-        pass.encoder.set_pipeline(self.kit.placement_pipeline);
-        pass.encoder.bind_transient(0, pass.view);
-        pass.encoder.set_bind_group(1, pass.scene);
+        pass.ctx.encoder.set_pipeline(self.kit.placement_pipeline);
+        pass.bind_view(0);
+        pass.ctx.encoder.set_bind_group(1, pass.scene);
         for (impostor, first, count) in runs {
-            if let Some(group) = self.kit.bind_group(*impostor, pass.data) {
-                pass.encoder.bind_transient(2, &group);
-                pass.encoder.draw(6 * count, 1, 6 * first, 0);
+            if self.kit.bind(pass.ctx, 2, *impostor, pass.data) {
+                pass.ctx.encoder.draw(6 * count, 1, 6 * first, 0);
             }
         }
     }
@@ -2271,15 +2282,13 @@ impl ImpostorFeature {
                     ctx.encoder
                         .begin_compute_pass(&ComputePassDesc::new(IMPOSTOR_CULL_PASS));
                     ctx.encoder.set_pipeline(cull);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "geometry.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view_buffer)],
-                        ),
+                        "geometry.view",
+                        view_layout,
+                        [BindingResource::buffer(view_buffer)],
                     );
-                    ctx.encoder.bind_transient(1, &group);
+                    ctx.bind_desc(1, &group);
                     let groups = entries.div_ceil(64).max(1);
                     let x = groups.min(ROW_WORKGROUPS);
                     ctx.encoder.dispatch(x, groups.div_ceil(x), 1);
@@ -2762,7 +2771,7 @@ impl RenderFeature for ImpostorFeature {
                         };
                         if bound != Some(variant) {
                             ctx.encoder.set_pipeline(variant);
-                            ctx.encoder.bind_transient(0, &view_group);
+                            ctx.bind_desc(0, &view_group);
                             ctx.encoder.set_bind_group(1, scene_group);
                             bound = Some(variant);
                         }
@@ -2772,10 +2781,7 @@ impl RenderFeature for ImpostorFeature {
                                 first,
                                 count,
                             } => {
-                                ctx.encoder.bind_transient(
-                                    2,
-                                    &BindGroupDesc::sequential(IMPOSTOR_PASS, layout, resources),
-                                );
+                                ctx.bind_sequential(2, &IMPOSTOR_PASS, layout, resources);
                                 ctx.encoder.draw(6 * count, 1, 6 * first, 0);
                             }
                             Draw::Pool {
@@ -2786,13 +2792,11 @@ impl RenderFeature for ImpostorFeature {
                                     continue;
                                 };
                                 resources.insert(5, BindingResource::buffer(visible));
-                                ctx.encoder.bind_transient(
+                                ctx.bind_sequential(
                                     2,
-                                    &BindGroupDesc::sequential(
-                                        "geometry.impostors.pool",
-                                        pool_layout,
-                                        resources,
-                                    ),
+                                    "geometry.impostors.pool",
+                                    pool_layout,
+                                    resources,
                                 );
                                 ctx.encoder
                                     .draw_indirect(args, u64::from(index) * ARGS_BYTES);
@@ -2805,10 +2809,7 @@ impl RenderFeature for ImpostorFeature {
                                     continue;
                                 };
                                 resources.push(BindingResource::buffer(handover));
-                                ctx.encoder.bind_transient(
-                                    2,
-                                    &BindGroupDesc::sequential(IMPOSTOR_PASS, layout, resources),
-                                );
+                                ctx.bind_sequential(2, &IMPOSTOR_PASS, layout, resources);
                                 ctx.encoder
                                     .draw_indirect(handover, u64::from(index) * ARGS_BYTES);
                             }

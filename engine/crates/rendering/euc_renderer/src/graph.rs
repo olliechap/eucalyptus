@@ -24,9 +24,9 @@ use std::sync::{Arc, OnceLock};
 use euc_kernel::{JobDesc, JobSystem, TaskPriority};
 use euc_memory::MemTag;
 use euc_rhi::{
-    AccessScope, Barrier, BindGroupEntry, BindGroupLayout, BindingResource, Buffer, BufferDesc,
-    BufferUsage, ColorAttachment, CommandEncoder, CommandList, DepthAttachment, Device, Format,
-    GpuTimestamp, LoadOp, QueueKind, RenderPassDesc, SplitPhase, StoreOp, SubresourceRange,
+    AccessScope, Barrier, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
+    BufferDesc, BufferUsage, ColorAttachment, CommandEncoder, CommandList, DepthAttachment, Device,
+    Format, GpuTimestamp, LoadOp, QueueKind, RenderPassDesc, SplitPhase, StoreOp, SubresourceRange,
     Texture, TextureDesc, TextureState, TextureUsage,
 };
 
@@ -2435,6 +2435,17 @@ impl PassContext<'_> {
     ) {
         self.bind_groups
             .bind(self.device, self.encoder, index, label, layout, entries);
+    }
+
+    /// [`Self::bind`] with a description made ahead, such as one a pass's setup built once for
+    /// all its draws (REND-53): its label, layout and entries, kept like any other.
+    pub fn bind_desc(&mut self, index: u32, desc: &BindGroupDesc) {
+        self.bind(
+            index,
+            &desc.label,
+            desc.layout,
+            desc.entries.iter().cloned(),
+        );
     }
 
     /// [`Self::bind`] with `resources` at bindings 0, 1, 2... in order.

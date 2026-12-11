@@ -40,7 +40,7 @@ use euc_renderer::{
     ViewId, GBUFFER_DEPTH, VIS_CLUSTERS, VIS_IDS,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
+    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc,
     ComputePipelineDesc, CullMode, DepthState, Device, Format, FrontFace, GraphicsPipelineDesc,
     LoadOp, PipelineDesc, PipelineHandle, ShaderStages, StoreOp,
@@ -399,13 +399,11 @@ impl VisRaster {
                     ctx.encoder
                         .begin_compute_pass(&ComputePassDesc::new("geometry.vis_clamp"));
                     ctx.encoder.set_pipeline(clamp);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "geometry.vis_clamp",
-                            clamp_layout,
-                            vec![BindingResource::buffer(draws)],
-                        ),
+                        "geometry.vis_clamp",
+                        clamp_layout,
+                        [BindingResource::buffer(draws)],
                     );
                     ctx.encoder.dispatch(1, 1, 1);
                     ctx.encoder.end_compute_pass();
@@ -438,27 +436,23 @@ impl VisRaster {
                 }
                 for (group, pipeline) in self.pipelines.into_iter().enumerate() {
                     ctx.encoder.set_pipeline(pipeline);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "geometry.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view)],
-                        ),
+                        "geometry.view",
+                        view_layout,
+                        [BindingResource::buffer(view)],
                     );
                     ctx.encoder.set_bind_group(1, scene_group);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         2,
-                        &BindGroupDesc::sequential(
-                            "geometry.vis_fetch",
-                            self.fetch_layout,
-                            vec![
-                                BindingResource::buffer(clusters),
-                                BindingResource::buffer(mesh_buffers[0]),
-                                BindingResource::buffer(mesh_buffers[1]),
-                                BindingResource::buffer(mesh_buffers[2]),
-                            ],
-                        ),
+                        "geometry.vis_fetch",
+                        self.fetch_layout,
+                        [
+                            BindingResource::buffer(clusters),
+                            BindingResource::buffer(mesh_buffers[0]),
+                            BindingResource::buffer(mesh_buffers[1]),
+                            BindingResource::buffer(mesh_buffers[2]),
+                        ],
                     );
                     ctx.encoder
                         .draw_indirect(draws, (first_draw + group as u64 * 4) * 4);

@@ -33,7 +33,7 @@ use euc_renderer::{
     PrepareContext, RenderError, RenderGraph, TextureRead, View, ViewId, ViewKind, VIS_CLUSTERS,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
+    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device,
     PipelineDesc, PipelineHandle, ShaderStages, Texture, TextureDesc,
 };
@@ -1085,31 +1085,27 @@ impl MeshletPath {
                     ctx.encoder
                         .begin_compute_pass(&ComputePassDesc::new("geometry.meshlet_cull"));
                     ctx.encoder.set_pipeline(cull);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "geometry.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view_buffer)],
-                        ),
+                        "geometry.view",
+                        view_layout,
+                        [BindingResource::buffer(view_buffer)],
                     );
                     ctx.encoder.set_bind_group(1, scene_group);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         2,
-                        &BindGroupDesc::sequential(
-                            "geometry.meshlet_cull",
-                            cull_layout,
-                            vec![
-                                BindingResource::buffer(params),
-                                BindingResource::buffer(items),
-                                BindingResource::buffer(table),
-                                BindingResource::buffer(clusters),
-                                BindingResource::buffer(draws),
-                                BindingResource::buffer(stats),
-                                BindingResource::Texture(hzb_texture.unwrap_or(dummy_hzb)),
-                                BindingResource::Texture(cull_data.unwrap_or(instance.dummy_data)),
-                            ],
-                        ),
+                        "geometry.meshlet_cull",
+                        cull_layout,
+                        [
+                            BindingResource::buffer(params),
+                            BindingResource::buffer(items),
+                            BindingResource::buffer(table),
+                            BindingResource::buffer(clusters),
+                            BindingResource::buffer(draws),
+                            BindingResource::buffer(stats),
+                            BindingResource::Texture(hzb_texture.unwrap_or(dummy_hzb)),
+                            BindingResource::Texture(cull_data.unwrap_or(instance.dummy_data)),
+                        ],
                     );
                     let [x, y, z] = dispatch;
                     ctx.encoder.dispatch(x, y, z);

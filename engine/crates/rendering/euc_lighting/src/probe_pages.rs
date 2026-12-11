@@ -22,8 +22,8 @@ use euc_renderer::forward_light::{
 };
 use euc_renderer::{InsertionPoint, PassKind, RenderError, RenderGraph};
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindingResource, Buffer, BufferDesc, BufferUsage,
-    ComputePassDesc, Device, PipelineHandle, ShaderLibrary,
+    BindGroupLayout, BindingResource, Buffer, BufferDesc, BufferUsage, ComputePassDesc, Device,
+    PipelineHandle, ShaderLibrary,
 };
 
 use crate::lights::LightKey;
@@ -706,18 +706,16 @@ impl ProbePages {
                     });
                     ctx.encoder.set_pipeline(pipeline);
                     for blend in &blends {
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                PAGE_BLEND_PASS,
-                                group,
-                                vec![
-                                    BindingResource::buffer(blend.params),
-                                    BindingResource::buffer(blend.a),
-                                    BindingResource::buffer(blend.b),
-                                    BindingResource::buffer(probes),
-                                ],
-                            ),
+                            &PAGE_BLEND_PASS,
+                            group,
+                            [
+                                BindingResource::buffer(blend.params),
+                                BindingResource::buffer(blend.a),
+                                BindingResource::buffer(blend.b),
+                                BindingResource::buffer(probes),
+                            ],
                         );
                         ctx.encoder
                             .dispatch(blend.entries.div_ceil(WORKGROUP), 1, 1);

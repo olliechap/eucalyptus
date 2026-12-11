@@ -5,12 +5,13 @@
 //! [`CpuSurfaceCache`]: crate::surface_cache::CpuSurfaceCache
 
 use euc_renderer::deferred::create_pipeline;
+use euc_renderer::Recorder;
 use euc_renderer::RenderError;
 use euc_rhi::{
-    f16_to_f32, f32_to_f16, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
-    BufferDesc, BufferUsage, CommandEncoder, ComputePassDesc, ComputePipelineDesc, Device, Format,
-    PassTimestamps, PipelineDesc, PipelineHandle, SampleKind, ShaderLibrary, ShaderStages,
-    StorageAccess, Texture, TextureDesc, TextureRegion, TextureUsage, ViewDimension,
+    f16_to_f32, f32_to_f16, BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc,
+    BufferUsage, ComputePassDesc, ComputePipelineDesc, Device, Format, PassTimestamps,
+    PipelineDesc, PipelineHandle, SampleKind, ShaderLibrary, ShaderStages, StorageAccess, Texture,
+    TextureDesc, TextureRegion, TextureUsage, ViewDimension,
 };
 
 use crate::card_capture_gpu::{
@@ -895,13 +896,9 @@ pub(crate) struct SurfaceCacheDispatch {
 }
 
 impl SurfaceCacheDispatch {
-    pub(crate) fn record_light(
-        &self,
-        encoder: &mut CommandEncoder,
-        stamps: Option<PassTimestamps>,
-    ) {
+    pub(crate) fn record_light(&self, rec: &mut impl Recorder, stamps: Option<PassTimestamps>) {
         Self::record(
-            encoder,
+            rec,
             SURFACE_CACHE_LIGHT_PASS,
             self.light,
             &self.light_bindings,
@@ -910,13 +907,9 @@ impl SurfaceCacheDispatch {
         );
     }
 
-    pub(crate) fn record_combine(
-        &self,
-        encoder: &mut CommandEncoder,
-        stamps: Option<PassTimestamps>,
-    ) {
+    pub(crate) fn record_combine(&self, rec: &mut impl Recorder, stamps: Option<PassTimestamps>) {
         Self::record(
-            encoder,
+            rec,
             SURFACE_CACHE_COMBINE_PASS,
             self.combine,
             &self.combine_bindings,
@@ -926,7 +919,7 @@ impl SurfaceCacheDispatch {
     }
 
     pub(crate) fn record(
-        encoder: &mut CommandEncoder,
+        rec: &mut impl Recorder,
         label: &str,
         (pipeline, group): (PipelineHandle, BindGroupLayout),
         bindings: &[BindingResource],
@@ -936,17 +929,14 @@ impl SurfaceCacheDispatch {
         if groups[0] == 0 {
             return;
         }
-        encoder.begin_compute_pass(&ComputePassDesc {
+        rec.encoder().begin_compute_pass(&ComputePassDesc {
             label: label.to_string(),
             timestamps,
         });
-        encoder.set_pipeline(pipeline);
-        encoder.bind_transient(
-            0,
-            &BindGroupDesc::sequential(label, group, bindings.to_vec()),
-        );
-        encoder.dispatch(groups[0], groups[1], 1);
-        encoder.end_compute_pass();
+        rec.encoder().set_pipeline(pipeline);
+        rec.bind_sequential(0, &label, group, bindings.to_vec());
+        rec.encoder().dispatch(groups[0], groups[1], 1);
+        rec.encoder().end_compute_pass();
     }
 }
 

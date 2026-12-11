@@ -31,7 +31,7 @@ use euc_renderer::{
     PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, View,
 };
 use euc_rhi::{
-    AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    AccessScope, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
     BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc,
     ComputePipelineDesc, Device, PipelineDesc, PipelineHandle, ShaderStages,
 };
@@ -1140,20 +1140,18 @@ impl Skinning {
                     desc.timestamps = timings.pass(SKIN_PASS);
                     ctx.encoder.begin_compute_pass(&desc);
                     ctx.encoder.set_pipeline(pipeline);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            SKIN_PASS,
-                            layout,
-                            vec![
-                                BindingResource::buffer(jobs),
-                                BindingResource::buffer(source),
-                                BindingResource::buffer(output),
-                                BindingResource::buffer(params),
-                                BindingResource::buffer(morph_deltas),
-                                BindingResource::buffer(uses),
-                            ],
-                        ),
+                        &SKIN_PASS,
+                        layout,
+                        [
+                            BindingResource::buffer(jobs),
+                            BindingResource::buffer(source),
+                            BindingResource::buffer(output),
+                            BindingResource::buffer(params),
+                            BindingResource::buffer(morph_deltas),
+                            BindingResource::buffer(uses),
+                        ],
                     );
                     ctx.encoder.set_bind_group(1, scene_group);
                     ctx.encoder.dispatch(groups, 1, 1);

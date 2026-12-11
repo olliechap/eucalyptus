@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
+    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, BlendMode, BufferDesc, BufferUsage, ColorTarget, Device, Format,
     GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, PipelineStatus, Sampler,
     SamplerDesc, SamplerKind, ShaderLibrary, ShaderStages, StoreOp, Texture, TextureDesc,
@@ -878,7 +878,7 @@ impl RenderFeature for Canvas2dFeature {
                         if let Ok(gpu) = ink_gpu.lock()
                             && !vertices.is_empty()
                         {
-                            record(&gpu, ctx.encoder, false, &vertices, &batches, &[], None);
+                            record(&gpu, ctx, false, &vertices, &batches, &[], None);
                         }
                         ctx.end_render_pass();
                     })
@@ -909,18 +909,10 @@ impl RenderFeature for Canvas2dFeature {
                                 first: 0,
                                 count: (lights.len() * 4 / LIGHT_VERTEX_BYTES) as u32,
                             }];
-                            record(&gpu, ctx.encoder, false, &lights, &batch, &[], None);
+                            record(&gpu, ctx, false, &lights, &batch, &[], None);
                         }
                         if !emissive.is_empty() {
-                            record(
-                                &gpu,
-                                ctx.encoder,
-                                false,
-                                &emissive,
-                                &emissive_batches,
-                                &[],
-                                None,
-                            );
+                            record(&gpu, ctx, false, &emissive, &emissive_batches, &[], None);
                         }
                     }
                     ctx.end_render_pass();
@@ -954,15 +946,7 @@ impl RenderFeature for Canvas2dFeature {
                 if let Ok(gpu) = draw_gpu.lock()
                     && !vertices.is_empty()
                 {
-                    record(
-                        &gpu,
-                        ctx.encoder,
-                        overlay,
-                        &vertices,
-                        &batches,
-                        &masks,
-                        None,
-                    );
+                    record(&gpu, ctx, overlay, &vertices, &batches, &masks, None);
                 }
                 ctx.end_render_pass();
             })
@@ -999,15 +983,7 @@ impl RenderFeature for Canvas2dFeature {
                             first: 0,
                             count: 6,
                         }];
-                        record(
-                            &gpu,
-                            ctx.encoder,
-                            overlay,
-                            &scale,
-                            &batch,
-                            &[],
-                            Some(source),
-                        );
+                        record(&gpu, ctx, overlay, &scale, &batch, &[], Some(source));
                     }
                     ctx.end_render_pass();
                 })
