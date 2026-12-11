@@ -4053,7 +4053,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | REND-34, REND-48, GEOM-15 | review |
+| P4w | S | REND-34, REND-48, GEOM-15 | done |
 
 **Goal.** A defect, filed by the TERR-18 ruling (`reviews/done-sweep/batch41-ruling-a.md` Q4 and
 F1: the cause and the numbers are there). Since REND-48 (#912) the GPU scene is held to one
@@ -4127,7 +4127,7 @@ P4 WP depend on a P4w one.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md); [renderer.md](../../modules/rendering/renderer.md) (GPU scene, compact static layout).
 
-**Built (review).** To `reviews/terr34-scope-ruling.md` (option (a), amended; C1 to C11).
+**Built.** To `reviews/terr34-scope-ruling.md` (option (a), amended; C1 to C11).
 - `InstanceBatch::spawn_static` spawns a batch into a static cell with `spawn`'s
   all-or-nothing contract; both share one body. `despawn` is unchanged.
 - `FoliageFeature` adds one GPU-scene static cell per foliage cell: its frame is the cell's
@@ -4182,6 +4182,8 @@ P4 WP depend on a P4w one.
 Still open:
 - TERR-18's draw gate on lavapipe and WebGPU waits on GEOM-30; TERR-18 is marked once GEOM-30 is
   done and the ci gate prints `drawn` on lavapipe.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 6: MARK; TERR-18 not marked, it waits on GEOM-30; built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); to `reviews/terr34-scope-ruling.md`, the ci step approved as qa-lead in its C5; the gate's `refused:` line in `ci-logs/p4w/batch-ci-b9124849-steps/15-foliage-forest-dense-gate.log`; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). Every dependency is `done`.
 
 
 ### TERR-35 Mesh ground cover in `bench_ground_cover`

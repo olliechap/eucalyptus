@@ -1678,7 +1678,7 @@ the engine's settings files pass.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-27 | review |
+| P4w | S | PLAT-27 | done |
 
 **Goal.** Filed by `reviews/done-sweep/opencode-ruling.md` F1, from PLAT-27's retro-review
 (`reviews/retro-opencode-PLAT-27.md` N1, N2, N3 and N5). A browser build always starts its
@@ -1704,7 +1704,7 @@ IndexedDB, otherwise a person check carried to VER-23.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
 
-**Built (review).**
+**Built.**
 - `open_web_storage` sets a timer (`OPEN_TIMEOUT_MS`, 10 s, in `storage_web_files.rs`); the
   first of `success`, `error`, `blocked` and the timer decides the open (`OpenRace`). When the
   timer wins, `done` gets `LocalStorage { reason }`; a later `success`, or a load that finishes
@@ -1722,7 +1722,9 @@ IndexedDB, otherwise a person check carried to VER-23.
 - Tests, native: undecodable entries are named; the open is decided once; writes after a close
   all reach the journal and the next start moves them in. The browser glue has no wasm test
   (ci's runner is node, with no IndexedDB): a person check carried to VER-23 (a slow, blocked
-  and upgraded open in Chrome).
+  and upgraded open in Chrome), in VER-23's list (verification.md; batch-p4w-1020-ruling row 2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 2: MARK WITH CARRY (VER-23: the slow, blocked and upgraded open in Chrome); built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). Every dependency is `done`.
 
 ### PLAT-35 One home-folder rule for platform and diagnostics, with both Windows forms
 
