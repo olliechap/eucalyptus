@@ -1965,7 +1965,7 @@ BUILD-36.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | todo |
+| P4 | XS | — | review |
 
 **Goal.** Filed by the batch 38 ruling (`reviews/done-sweep/batch38-ruling-a.md`, RHI-10a). The
 full ci at 356e91b5 printed "validation layer not installed" (L12200): the Vulkan backend's
