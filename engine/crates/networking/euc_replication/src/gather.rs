@@ -291,7 +291,7 @@ impl Gatherer {
         let value = if held {
             self.scratch.fill(0);
             let mut w = BitWriter::new(&mut self.scratch);
-            match (c.encode)(world, entity, &mut w) {
+            match (c.encode[0])(world, entity, &mut w) {
                 Ok(true) => {
                     let bits = u32::try_from(w.bits_written()).unwrap_or(u32::MAX);
                     w.finish();
@@ -351,9 +351,9 @@ impl Gatherer {
         held: bool,
         exact: &mut StateHistory,
     ) {
-        let Some(x) = c.exact else {
+        if c.exact.is_none() {
             return;
-        };
+        }
         let owned = held && world.get::<crate::Owner>(entity).is_some();
         if !owned {
             // Nothing to record for an entity that never had one.
@@ -367,7 +367,7 @@ impl Gatherer {
         // The quantised encode of the same value succeeded, so this one cannot fail on range;
         // a failure leaves the owner's history without the component, and the owner gets the
         // quantised state ([`crate::server`]'s `exact_at`).
-        let bits = match (x.encode)(world, entity, &mut w) {
+        let bits = match (c.encode[1])(world, entity, &mut w) {
             Ok(true) => u32::try_from(w.bits_written()).unwrap_or(u32::MAX),
             _ => {
                 exact.set(net, c.net_id, None);
@@ -500,7 +500,7 @@ mod tests {
             }
             let mut buf = vec![0u8; (c.max_bits as usize).div_ceil(8) + 1];
             let mut w = BitWriter::new(&mut buf);
-            if (c.encode)(world, entity, &mut w).unwrap() {
+            if (c.encode[0])(world, entity, &mut w).unwrap() {
                 let bits = w.bits_written() as u32;
                 w.finish();
                 buf.truncate((bits as usize).div_ceil(8));

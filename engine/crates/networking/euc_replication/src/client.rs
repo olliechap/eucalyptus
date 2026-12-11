@@ -1153,21 +1153,21 @@ impl ReplicationClient {
         owned: bool,
         report: &mut ApplyReport,
     ) -> Result<(), ReplicationError> {
-        let codec = c.codec(exact);
+        let x = c.form(exact);
         match route {
             None => {
-                if (codec.apply)(world, entity, &mut BitReader::new(bytes), &mut self.scratch)? {
+                if (c.apply[x])(world, entity, &mut BitReader::new(bytes), &mut self.scratch)? {
                     report.updated += 1;
                 }
             }
             Some(s) => {
                 // Presence is replication's; the value is the sink's.
                 if !(c.has)(world, entity) {
-                    (codec.decode_insert)(world, entity, &mut BitReader::new(bytes))?;
+                    (c.decode_insert[x])(world, entity, &mut BitReader::new(bytes))?;
                     report.updated += 1;
                 }
                 let sink = &mut self.sinks.sinks[usize::from(s)];
-                (codec.decode_with)(&mut BitReader::new(bytes), &mut |value| {
+                (c.decode_with[x])(&mut BitReader::new(bytes), &mut |value| {
                     sink.receive(
                         world,
                         entity,
@@ -1622,14 +1622,14 @@ impl ReplicationClient {
                 if self.sinks.tracked(id) {
                     let mut buf = std::mem::take(&mut self.value_buf);
                     buf.clear();
-                    let delivered = (c.read_value)(r, &mut buf).and_then(|bits| {
+                    let delivered = (c.read_value[0])(r, &mut buf).and_then(|bits| {
                         self.deliver(
                             world, net, entity, tick, c, bits, &buf, false, owned, report,
                         )
                     });
                     self.value_buf = buf;
                     delivered?;
-                } else if (c.apply)(world, entity, r, &mut self.scratch)? {
+                } else if (c.apply[0])(world, entity, r, &mut self.scratch)? {
                     self.notice(id, entity, net, tick, false);
                 }
             }
@@ -1789,7 +1789,7 @@ impl ReplicationClient {
                     if present {
                         let mut buf = std::mem::take(&mut self.value_buf);
                         buf.clear();
-                        let delivered = (c.read_value)(&mut r, &mut buf).and_then(|bits| {
+                        let delivered = (c.read_value[0])(&mut r, &mut buf).and_then(|bits| {
                             self.deliver(
                                 world, net, entity, tick, c, bits, &buf, false, owned, report,
                             )
@@ -1800,7 +1800,7 @@ impl ReplicationClient {
                         self.remove_tracked(world, net, entity, tick, c, report)?;
                     }
                 } else if present {
-                    if (c.apply)(world, entity, &mut r, &mut self.scratch)? {
+                    if (c.apply[0])(world, entity, &mut r, &mut self.scratch)? {
                         report.updated += 1;
                         self.notice(id, entity, net, tick, false);
                     }
@@ -1899,7 +1899,7 @@ impl ReplicationClient {
             }
             let c = self.snapshot_component(id)?;
             let start = out.bytes.len();
-            let bits = (c.codec(exact).read_value)(r, &mut out.bytes)?;
+            let bits = (c.read_value[c.form(exact)])(r, &mut out.bytes)?;
             out.comps.push(Comp::appended(id, bits, start, &out.bytes));
             prev = Some(id.index());
         }
@@ -1928,7 +1928,7 @@ impl ReplicationClient {
             }
             if r.read_bool()? {
                 let c = self.snapshot_component(id)?;
-                let bits = (c.codec(base.exact).delta_decode)(bytes, r, &mut out.bytes)?;
+                let bits = (c.delta_decode[c.form(base.exact)])(bytes, r, &mut out.bytes)?;
                 out.comps.push(Comp::appended(id, bits, start, &out.bytes));
             }
         }
@@ -2063,7 +2063,7 @@ impl ReplicationClient {
             }
             match held {
                 Some((_, bytes)) => {
-                    if (c.codec(exact).apply)(
+                    if (c.apply[c.form(exact)])(
                         world,
                         entity,
                         &mut BitReader::new(bytes),

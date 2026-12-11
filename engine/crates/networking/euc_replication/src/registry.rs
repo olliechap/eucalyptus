@@ -197,36 +197,36 @@ pub struct RegisteredComponent {
     /// The plan read from reflection, which `register` checked against the derived one.
     pub(crate) plan: OwnedNetPlan,
     /// Writes the entity's value; `Ok(false)` when the entity has none.
-    pub(crate) encode: EncodeFn,
+    pub(crate) encode: [EncodeFn; 2],
     /// Decodes a value and inserts it. Untrusted input: errors, never panics.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) decode_insert: DecodeInsertFn,
+    pub(crate) decode_insert: [DecodeInsertFn; 2],
     /// Removes the component; `Ok(false)` when the entity had none.
     pub(crate) remove: RemoveFn,
     /// Decodes a value and drops it, to validate a message before applying any of it.
     pub(crate) skip: SkipFn,
     /// Decodes a value and inserts it only when the entity holds none, or one that encodes
     /// differently; `Ok(true)` when it inserted. The `Vec` is scratch space.
-    pub(crate) apply: ApplyFn,
+    pub(crate) apply: [ApplyFn; 2],
     /// Writes `target`'s delta against `base`, both encodings of the value (REPL-04): from
     /// the encodings' bits when the type has `NetCodec::DELTA_BITS` (TRAN-22), else by decoding
     /// both and calling `NetCodec::encode_delta`. The two give the same bits or the same
     /// refusal for any input. Today's callers pass the server's own encodings.
-    pub(crate) delta_encode: DeltaEncodeFn,
+    pub(crate) delta_encode: [DeltaEncodeFn; 2],
     /// Reads a delta against the encoding `base` and appends the new value's encoding to the
     /// arena, zero-padded to whole bytes; returns its bits. Untrusted input: errors, never panics,
     /// and validation is the decode.
-    pub(crate) delta_decode: DeltaDecodeFn,
+    pub(crate) delta_decode: [DeltaDecodeFn; 2],
     /// Decodes a value and appends its encoding to the arena, zero-padded to whole bytes;
     /// returns its bits. Untrusted input, like `delta_decode`.
-    pub(crate) read_value: ReadValueFn,
+    pub(crate) read_value: [ReadValueFn; 2],
     /// Decodes a value on the stack and passes it to `f` (REPL-22 sinks). Untrusted input:
     /// errors, never panics.
-    pub(crate) decode_with: DecodeWithFn,
-    /// The exact codec's functions, which an entity's owner gets on the snapshot stream
-    /// (REPL-25): `Some` when the component is `owner_exact` on the snapshot stream and
+    pub(crate) decode_with: [DecodeWithFn; 2],
+    /// The exact codec's sizes, which an entity's owner gets on the snapshot stream (REPL-25),
+    /// its functions the second entry of each codec function: `Some` when the component is `owner_exact` on the snapshot stream and
     /// `NetCodec::EXACT` (its exact encoding differs from the quantised one).
-    pub(crate) exact: Option<ExactCodec>,
+    pub(crate) exact: Option<ExactSizes>,
     /// [`euc_transport::EntityRefs::ENTITY_REFS`]: its value can hold a `NetEntity`, which a
     /// replay recording maps (REPL-38). Not part of the schema: it changes no byte on the wire.
     pub entity_refs: bool,
@@ -238,19 +238,12 @@ pub struct RegisteredComponent {
     pub(crate) notify: NotifyFn,
 }
 
-/// The exact codec of an `owner_exact` component (REPL-25): the functions of
-/// [`RegisteredComponent`] of the same names, over `NetCodec::encode_exact` and its kin.
+/// The exact codec's sizes of an `owner_exact` component (REPL-25). Its functions are the
+/// second entry of each of [`RegisteredComponent`]'s codec functions.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ExactCodec {
+pub(crate) struct ExactSizes {
     pub max_bits: u32,
     pub max_delta_bits: u32,
-    pub encode: EncodeFn,
-    pub decode_insert: DecodeInsertFn,
-    pub apply: ApplyFn,
-    pub delta_encode: DeltaEncodeFn,
-    pub delta_decode: DeltaDecodeFn,
-    pub read_value: ReadValueFn,
-    pub decode_with: DecodeWithFn,
 }
 
 impl RegisteredComponent {
@@ -259,22 +252,17 @@ impl RegisteredComponent {
         self.exact.is_some()
     }
 
-    /// The codec of a state that is exact (`true`) or not: the exact one only for an
-    /// `owner_exact` component.
-    pub(crate) fn codec(&self, exact: bool) -> ExactCodec {
+    /// The index into the codec functions of a state that is exact (`true`) or not: 1, the
+    /// exact codec, only for an `owner_exact` component.
+    pub(crate) fn form(&self, exact: bool) -> usize {
+        usize::from(exact && self.exact.is_some())
+    }
+
+    /// `max_delta_bits` of a state that is exact or not.
+    pub(crate) fn max_delta_bits_of(&self, exact: bool) -> u32 {
         match self.exact {
-            Some(x) if exact => x,
-            _ => ExactCodec {
-                max_bits: self.max_bits,
-                max_delta_bits: self.max_delta_bits,
-                encode: self.encode,
-                decode_insert: self.decode_insert,
-                apply: self.apply,
-                delta_encode: self.delta_encode,
-                delta_decode: self.delta_decode,
-                read_value: self.read_value,
-                decode_with: self.decode_with,
-            },
+            Some(x) if exact => x.max_delta_bits,
+            _ => self.max_delta_bits,
         }
     }
 }
@@ -362,27 +350,20 @@ impl ReplicationRegistryBuilder {
                 max_delta_bits: T::MAX_DELTA_BITS,
                 delta_bits: T::DELTA_BITS,
                 plan,
-                encode: encode::<T, false>,
-                decode_insert: decode_insert::<T, false>,
+                encode: [encode::<T, false>, encode::<T, true>],
+                decode_insert: [decode_insert::<T, false>, decode_insert::<T, true>],
                 remove: remove::<T>,
                 skip: skip::<T>,
-                apply: apply::<T, false>,
-                delta_encode: delta_encode::<T, false>,
-                delta_decode: delta_decode::<T, false>,
-                read_value: read_value::<T, false>,
-                decode_with: decode_with::<T, false>,
+                apply: [apply::<T, false>, apply::<T, true>],
+                delta_encode: [delta_encode::<T, false>, delta_encode::<T, true>],
+                delta_decode: [delta_decode::<T, false>, delta_decode::<T, true>],
+                read_value: [read_value::<T, false>, read_value::<T, true>],
+                decode_with: [decode_with::<T, false>, decode_with::<T, true>],
                 // Snapshot stream only: events go to every client alike.
                 exact: (T::DESC.owner_exact && T::EXACT && T::DESC.stream == StreamKind::Snapshot)
-                    .then_some(ExactCodec {
+                    .then_some(ExactSizes {
                         max_bits: T::MAX_EXACT_BITS,
                         max_delta_bits: T::MAX_EXACT_DELTA_BITS,
-                        encode: encode::<T, true>,
-                        decode_insert: decode_insert::<T, true>,
-                        apply: apply::<T, true>,
-                        delta_encode: delta_encode::<T, true>,
-                        delta_decode: delta_decode::<T, true>,
-                        read_value: read_value::<T, true>,
-                        decode_with: decode_with::<T, true>,
                     }),
                 entity_refs: T::ENTITY_REFS,
                 map_refs: map_refs::<T>,

@@ -82,7 +82,7 @@ impl ReplicatedState {
             if !keep(c.net_id) {
                 continue;
             }
-            if let Ok(Some(enc)) = Enc::new(c.max_bits, |w| (c.encode)(world, entity, w)) {
+            if let Ok(Some(enc)) = Enc::new(c.max_bits, |w| (c.encode[0])(world, entity, w)) {
                 components.push((c.net_id, enc.bytes));
             }
         }

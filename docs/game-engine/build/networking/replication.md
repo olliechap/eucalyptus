@@ -2657,8 +2657,9 @@ everyone else; the wire digests are re-pinned on purpose.
   `encode_exact`, `decode_exact`, `encode_delta_exact`, `decode_delta_exact`, defaulting to the
   shared form. The derive sends a ranged `f32` as its 32 bits, compares floats by `to_bits` in
   exact deltas (a last-bit change or `-0.0` is a change), and reaches nested types and enum
-  variants through their exact calls. The registry's codec functions are generic over the form
-  (`ExactCodec`), built only for a snapshot-stream component with the flag and an exact form.
+  variants through their exact calls. Each of the registry's codec functions is a pair, shared
+  and exact (so the plugin code-pin table gains no rows); the exact one is used only for a
+  snapshot-stream component with the flag and an exact form (`ExactSizes`).
 - **The wire, version 6.** The plan expected the owned bit to ride each snapshot entry; it rides
   only `Spawn` and `Ownership`. So every full body starts with an `exact` bit, a delta inherits
   its baseline's, and the client stores it with each state (`StateRef`, `Staged`, sink

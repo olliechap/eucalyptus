@@ -2592,7 +2592,7 @@ impl ReplicationServer {
             rec.owner = owner;
             let mut components = Vec::new();
             for c in self.registry.components() {
-                match Enc::new(c.max_bits, |w| (c.encode)(world, rec.entity, w)) {
+                match Enc::new(c.max_bits, |w| (c.encode[0])(world, rec.entity, w)) {
                     Ok(Some(enc)) => components.push((c.net_id, enc)),
                     Ok(None) => {}
                     Err(e) => {
@@ -4272,7 +4272,7 @@ fn write_delta_body(
         let mut targets = target.iter().peekable();
         for (id, _, _) in base.iter() {
             let c = registry.component(id)?;
-            bound += 1 + u64::from(c.codec(exact).max_delta_bits);
+            bound += 1 + u64::from(c.max_delta_bits_of(exact));
             while let Some(&(t, b, _)) = targets.peek() {
                 if t >= id {
                     break;
@@ -4312,7 +4312,7 @@ fn write_delta_body(
                     let c = registry
                         .component(id)
                         .ok_or(euc_transport::BitError::OutOfRange)?;
-                    (c.codec(exact).delta_encode)(bytes, now, &mut w)
+                    (c.delta_encode[c.form(exact)])(bytes, now, &mut w)
                         .map_err(|_| euc_transport::BitError::OutOfRange)?;
                 }
                 None => w.write_bool(false)?,

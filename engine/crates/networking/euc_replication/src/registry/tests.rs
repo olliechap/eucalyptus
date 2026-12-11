@@ -50,13 +50,13 @@ fn copy<T: Replicated>(
 ) -> Option<Entity> {
     let mut buf = [0u8; 64];
     let mut w = BitWriter::new(&mut buf);
-    if !(entry::<T>(from.1).encode)(from.0, entity, &mut w).unwrap() {
+    if !(entry::<T>(from.1).encode[0])(from.0, entity, &mut w).unwrap() {
         return None;
     }
     let used = w.finish();
     let target = to.0.spawn();
     let mut r = BitReader::new(&buf[..used]);
-    (entry::<T>(to.1).decode_insert)(to.0, target, &mut r).unwrap();
+    (entry::<T>(to.1).decode_insert[0])(to.0, target, &mut r).unwrap();
     Some(target)
 }
 
@@ -87,7 +87,7 @@ fn erased_codec_round_trips() {
     let bare = server.spawn();
     let mut buf = [0u8; 8];
     let mut w = BitWriter::new(&mut buf);
-    assert!(!(entry::<Badge>(&server_reg).encode)(&server, bare, &mut w).unwrap());
+    assert!(!(entry::<Badge>(&server_reg).encode[0])(&server, bare, &mut w).unwrap());
     assert_eq!(w.bits_written(), 0);
 }
 
@@ -99,7 +99,7 @@ fn decode_insert_refuses_dead_entities() {
     world.despawn(e).unwrap();
     let buf = [0u8; 8];
     let mut r = BitReader::new(&buf);
-    let result = (entry::<Badge>(&reg).decode_insert)(&mut world, e, &mut r);
+    let result = (entry::<Badge>(&reg).decode_insert[0])(&mut world, e, &mut r);
     assert!(
         matches!(result, Err(ReplicationError::World(_))),
         "{result:?}"
@@ -128,7 +128,7 @@ fn decode_insert_refuses_bad_bits() {
             break;
         }
         let mut r = BitReader::new(&buf[..cut]);
-        let result = (entry::<Badge>(&reg).decode_insert)(&mut world, e, &mut r);
+        let result = (entry::<Badge>(&reg).decode_insert[0])(&mut world, e, &mut r);
         assert!(
             matches!(result, Err(ReplicationError::Decode(_))),
             "{cut}: {result:?}"
@@ -147,8 +147,8 @@ fn decode_insert_refuses_bad_bits() {
         let len = (next() % 6) as usize;
         let bytes: Vec<u8> = (0..len).map(|_| next() as u8).collect();
         for decode in [
-            entry::<Badge>(&reg).decode_insert,
-            entry::<Stance>(&reg).decode_insert,
+            entry::<Badge>(&reg).decode_insert[0],
+            entry::<Stance>(&reg).decode_insert[0],
         ] {
             let mut r = BitReader::new(&bytes);
             let _ = decode(&mut world, e, &mut r);
@@ -712,10 +712,12 @@ fn erased_remove_skip_and_apply() {
     Badge { rank: 7, team: 2 }.encode(&mut w).unwrap();
     let n = w.finish();
     let mut scratch = Vec::new();
-    assert!((badge.apply)(&mut world, e, &mut BitReader::new(&buf[..n]), &mut scratch).unwrap());
+    assert!((badge.apply[0])(&mut world, e, &mut BitReader::new(&buf[..n]), &mut scratch).unwrap());
     assert_eq!(world.get::<Badge>(e), Some(&Badge { rank: 7, team: 2 }));
     // An equal value is not inserted again.
-    assert!(!(badge.apply)(&mut world, e, &mut BitReader::new(&buf[..n]), &mut scratch).unwrap());
+    assert!(
+        !(badge.apply[0])(&mut world, e, &mut BitReader::new(&buf[..n]), &mut scratch).unwrap()
+    );
     let mut r = BitReader::new(&buf[..n]);
     (badge.skip)(&mut r).unwrap();
     assert!(r.bits_remaining() < 8);
@@ -819,14 +821,14 @@ fn round_trip<T: Replicated>(
         for base in &ring {
             let mut buf = vec![0u8; (c.max_delta_bits as usize).div_ceil(8) + 1];
             let mut w = BitWriter::new(&mut buf);
-            (c.delta_encode)(base, &target, &mut w).unwrap();
+            (c.delta_encode[0])(base, &target, &mut w).unwrap();
             let bits = w.bits_written();
             assert!(bits <= u64::from(c.max_delta_bits));
             let used = w.finish();
             arena.clear();
             arena.push(0xAA);
             let mut r = BitReader::new(&buf[..used]);
-            let got = (c.delta_decode)(base, &mut r, &mut arena).unwrap();
+            let got = (c.delta_decode[0])(base, &mut r, &mut arena).unwrap();
             assert_eq!(&arena[1..], target.as_slice(), "{}", c.name);
             assert_eq!(got as usize, {
                 let value = T::decode(&mut BitReader::new(&target)).unwrap();
@@ -840,7 +842,7 @@ fn round_trip<T: Replicated>(
                 let short = (bits - 1).div_ceil(8) as usize - 1;
                 let mut r = BitReader::new(&buf[..short]);
                 let before = arena.len();
-                if (c.delta_decode)(base, &mut r, &mut arena).is_err() {
+                if (c.delta_decode[0])(base, &mut r, &mut arena).is_err() {
                     assert_eq!(arena.len(), before);
                 }
             }
@@ -880,7 +882,7 @@ fn delta_decode_refuses_hostile_bytes() {
         let bytes: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
         let mut r = BitReader::new(&bytes);
         let before = arena.len();
-        match (c.delta_decode)(&base, &mut r, &mut arena) {
+        match (c.delta_decode[0])(&base, &mut r, &mut arena) {
             Ok(bits) => assert_eq!(arena.len() - before, (bits as usize).div_ceil(8)),
             Err(_) => assert_eq!(arena.len(), before),
         }
