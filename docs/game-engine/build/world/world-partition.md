@@ -3949,7 +3949,7 @@ value, and a cell that needs more fails its allocation with `OutOfMemory`; `chec
 - `memorys_settings_reach_the_partitions_arenas` covers the setting.
 - The person check carried from MEM-19 (whether 16 MB suits the slice's cells) is carried to VER-20.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/batch56-ruling.md` B3: MARK WITH CARRY (VER-20, the 16 MB check against the slice's cells) and FILING (WPART-38, the web backend's run of `cell_arenas` gated); the protected `euc_memory` change approved as architect in `reviews/p4w-pr991-review.md`; built in #991 (`abbbbfe24`), merged tree = #991's head (`e1953222`), on the full ci at CI_COMMIT (`CI_LOG`, "ci ok", with Miri's `euc_web_memory` run and the wasm tests). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/batch56-ruling.md` B3: MARK WITH CARRY (VER-20, the 16 MB check against the slice's cells) and FILING (WPART-38, the web backend's run of `cell_arenas` gated); the protected `euc_memory` change approved as architect in `reviews/p4w-pr991-review.md`; built in #991 (`abbbbfe24`), merged tree = #991's head (`e1953222`), on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check", with Miri's `euc_web_memory` run) and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, with the wasm tests, "ci ok"), both holding #991 and accepted for batch 56 by `reviews/done-sweep/batch55-ruling.md` ("The same log releases batch 56's holds"). Every dependency is `done`.
 
 ### WPART-35 The world cook writes `static_meshes` payloads
 

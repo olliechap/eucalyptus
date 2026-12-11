@@ -2245,7 +2245,7 @@ async runtimes or compiling on wasm32.
 - Filed for TRAN-34 (noted there): the wasm32 compile check of this row, with getrandom's `js`/`wasm_js` features for ring and the transport.
 - The `docs/games.md` snippet uses the workspace's `euc_client` line (`workspace = true`), as the #991 review's C2 asked (batch56-ruling B2).
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/batch56-ruling.md` B2: MARK; the row passes `check-server` as a resolve and `docs/games.md` keeps browser builds to `world` until TRAN-34; the #991 review's C2 met, its `workspace = true` form in the marking PR; built in #991 (`abbbbfe24`), merged tree = #991's head (`e1953222`), on the full ci at CI_COMMIT (`CI_LOG`, "ci ok"). Every dependency is `done`.
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/batch56-ruling.md` B2: MARK; the row passes `check-server` as a resolve and `docs/games.md` kept browser builds to `world` until TRAN-34 (its "Browser builds" section has since followed TRAN-34); the #991 review's C2 met, its `workspace = true` form in the marking PR; built in #991 (`abbbbfe24`), merged tree = #991's head (`e1953222`), on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"), both holding #991 and accepted for batch 56 by `reviews/done-sweep/batch55-ruling.md` ("The same log releases batch 56's holds"). Every dependency is `done`.
 
 ### KERN-40 Crash-only telemetry consent through the networked hosts
 

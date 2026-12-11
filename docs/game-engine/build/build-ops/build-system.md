@@ -1111,7 +1111,7 @@ The manifest lists the Ubuntu font and its licence, the sample box, the locomoti
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | BUILD-26 | review |
+| P4m | XS | BUILD-26 | done |
 
 **Goal.** Filed by BUILD-26's done ruling (`reviews/done-sweep/batch-m6-ruling.md`, F1; the #679 review's BUILD-26 nit).
 `xtask check-deps`'s content check reads only `Cargo.toml` files under `engine/crates/`. A
@@ -1126,7 +1126,7 @@ the repository itself passes.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the content check).
 
-**Built (review).** After the review's conditions (`reviews/p4m-pr975-review.md`, C1 to C6):
+**Built.** After the review's conditions (`reviews/p4m-pr975-review.md`, C1 to C6):
 - `xtask/src/content.rs` `check_crates` checks every package manifest in the repository: every
   `Cargo.toml` in the tracked and untracked files, not only `engine/crates` or the workspace's
   members. A non-`euc_` package fails. This covers a member anywhere, a path dependency under
@@ -1163,6 +1163,8 @@ the repository itself passes.
   dotted `package.name`, and a package table with no name.
 
 `the_repository_passes` and `cargo run -p xtask -- check-deps` pass.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 4: MARK; record `reviews/done-sweep/BUILD-38.md`; built in #975 (747f0561); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### BUILD-27 `ci ok` names a non-default pipeline
 
@@ -1855,7 +1857,7 @@ link-checked. The fuzz workspace's lock is not committed, so the fuzz step can d
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | TELE-23 | review |
+| P4m | XS | TELE-23 | done |
 
 **Goal.** Filed by the TELE-23 done ruling (`reviews/done-sweep/batch34-ruling.md` F1, Q7). "test telemetry net"
 (`engine/ci/pre-merge.ron`:73) runs `cargo test -p euc_telemetry --features net --test net_adapters`,
@@ -1871,7 +1873,7 @@ qa-lead approves the step change at the WP's review.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md), TELE-23.
 
-**Built (review).**
+**Built.**
 - `ci/pre-merge.ron`: "test telemetry net" runs `cargo test -p euc_telemetry --features net
   --tests`, every test target with the feature: `net_adapters` (3), `net_host` (4) and the
   rest.
@@ -1929,6 +1931,8 @@ the weak feature, the default members, and the one-`-p` rule for bare features.
 `euc_build`'s `the_pre_merge_pipeline_reads` lists the new step.
 `cargo test -p euc_telemetry --features net --tests` runs `net_host`'s 4 tests.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 5: MARK; record `reviews/done-sweep/BUILD-37.md`; built in #974 (bb7b69fc); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
+
 ### BUILD-39 The fuzz workspace builds from a committed lock
 
 | Milestone | Size | Depends on | Status |
@@ -1985,6 +1989,64 @@ layer (refused, and allowed with the flag), no driver (not required).
 
 **Done when.** `cargo run -p xtask -- ci` on a host with the package prints "Vulkan CTS runs on …,
 validation layer on" and ends `ci ok`.
+
+### BUILD-41 `xtask ci --restamp`: rule (d) as a command
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | — | todo |
+
+**Goal.** Filed from `reviews/stale-gate-rule-ruling.md` (scaling path (i), and (d) v2's last
+paragraph), through `reviews/done-sweep/batch55-ruling.md`. Rule (d) lets a PR whose stamped
+gate ran on main M0 merge at M1 after a fast check and the tests of I, the crates both changes
+reach; today I and the clause-2 tests are computed by hand.
+
+**Scope.** `cargo run -p xtask -- ci --restamp <M0>` at the merged head H′:
+- clause 1: the merge of M1 is clean and no file in the PR's diff changed in M0..M1, except
+  docs and progress.md hunks under rule (c);
+- clause 2 as (d) v2 states it, mechanically: the runner files, the root `Cargo.toml`,
+  `layers.ron`, `deny.toml`, the toolchain and `.cargo/` refuse ("full targeted re-gate");
+  `Cargo.lock` compared with every workspace member's entry removed, and each changed member's
+  own manifest changed; `ci/pre-merge.ron`'s step diff, running each added or changed step;
+  `ci/code-pins/`, `ci/det-math/`, `ci/web-storage-*.ron` and `ci/profiles.ron` mapped to their
+  checks and crates; `engine/xtask/` outside the runner counted as xtask, with each subcommand
+  whose module changed or that uses one (`crate::<module>`) re-run;
+- I from the two changes' crate sets with dependents, plus a docs-to-reader map (the crates that
+  `include_str!` a `*.settings.ron`, `euc_verify`'s `doc_freshness`, and the crates that read
+  specs and build specs), so a `docs/` path reaches its readers;
+- step 3's fast check and step 4's tests for I; a stamp naming M0, M1, I, the clause-2
+  sub-clause each non-crate path used, the test counts, and H′'s tree.
+It adds a mode; the plain `ci` and `ci --affected` are unchanged. It is the gate runner, so the
+qa-lead reviews it, and its own PR merges on a full targeted gate, not a restamp.
+
+**Done when.** Unit tests over fixture repositories for each clause (a refused global path, a
+lock with only member entries changed and one with a third-party entry changed, a pipeline step
+added, an xtask helper module changed, a docs path reaching a settings reader); a restamp of a
+real recent merge pair reproduces its hand-computed I; `cargo run -p xtask -- ci`.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate);
+`reviews/stale-gate-rule-ruling.md`.
+
+### BUILD-42 `xtask ci --from <step>`: a gate's tail without a copied pipeline
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | — | todo |
+
+**Goal.** Filed by `reviews/done-sweep/batch55-ruling.md`. When a full ci stops at a step (a
+failure fixed in docs, a container's time limit), the rest is run by copying the pipeline's
+later steps into a file by hand (`ci-logs/p4w/tail-io22.ron`); batch 55's base left six steps
+after the failed one unrun, and the evidence called the failed step the last.
+
+**Scope.** `ci --from "<step name>"` runs the pipeline from that step to its end, with the same
+header and settings, stamps HEAD, tree and porcelain at start and end, and ends
+`ci ok (from <step>)`. A full ci that fails prints, beside the failed step, the steps it did not
+run. Unknown step names fail.
+
+**Done when.** A test that `--from` runs exactly the named step and those after it, in order; a
+failed run's log lists the unrun steps; `cargo run -p xtask -- ci`.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
 
 ## Module rules for implementers
 

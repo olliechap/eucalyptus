@@ -2099,7 +2099,7 @@ regular file, a FIFO, a folder and a link.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | REPL-41 | review |
+| P4m | XS | REPL-41 | done |
 
 **Goal.** Filed by `reviews/done-sweep/batch54-ruling.md` B1 (S1, S2, N1), the security review
 of REPL-41. `read_regions` allocates a page table (`vec![None; pages]`, up to 65 entries) for
@@ -2176,6 +2176,8 @@ allocator, no more than it charged. `container.rs`:
 `a_source_name_that_is_not_module_name_is_refused`. `tests/fuzz_seeds.rs`:
 `the_voxel_replay_keyframe_seeds_are_current`. `tests/edits_net.rs`'s
 `a_seek_shows_the_field_as_it_was_at_the_tick_sought` passes unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 20: MARK (module rule 4 review given here); record `reviews/done-sweep/VOX-16.md`; built in #961 (7b1b145a); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`. Module rule 4 review given in the ruling.
 
 ## Module rules for implementers
 

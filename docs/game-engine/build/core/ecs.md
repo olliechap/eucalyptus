@@ -2495,7 +2495,7 @@ Amended by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`): a trac
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-49 | review |
+| P4m | S | NETC-49 | done |
 
 **Goal.** Filed by NETC-49's done ruling (`reviews/done-sweep/batch-m2-ruling.md`, the #709 review's N4).
 `World::read_events::<ShotImpact>()` copies the tick's events into a new `Vec` once a tick for
@@ -2509,7 +2509,7 @@ in `euc_replication/tests/alloc.rs`); the gather's copy is gone too.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (events).
 
-**Built (review).** No new ECS API: the borrowing reader already exists, `World::events::<T>()`
+**Built.** No new ECS API: the borrowing reader already exists, `World::events::<T>()`
 (BEH-20). Its callers on the server's steady tick move to it:
 - **Melee** (`euc_gameplay_net`). `outcome::swing_hits_from_impacts` reads the tick's
   `ShotImpact`s in place and gathers the swing's targets into a buffer `PendingOutcomes` keeps
@@ -2536,6 +2536,8 @@ because they outlive the world lock it reads them under; tests and tools callers
 - `euc_gameplay_net` `outcome::tests::a_swing_counts_only_its_own_impacts` (review C1): two
   swings hit disjoint targets, then one hits nothing new; each counts exactly its own, which
   fails with the buffer's `clear` removed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 9: MARK (security sign-off for `euc_anticheat` given here); record `reviews/done-sweep/ECS-34.md`; built in #978 (f8a34e36); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`. Security sign-off for `euc_anticheat` in the ruling.
 
 ### ECS-35 A warm schedule run allocates nothing
 
@@ -2593,7 +2595,7 @@ nondeterministic system diverges at tick 1, before the order mutation the test e
 test has nothing to show in that build. The fixture's run in `xtask determinism` is unchanged
 and still fails as it should. `cargo test -p euc_ecs --all-features` passes.
 
-**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/batch56-ruling.md` B1: MARK; `cargo test -p euc_ecs --all-features` passes (`reviews/p4w-pr991-review.md`; `ci-logs/sweep2/extra-b56-ruler.log`); built in #991 (`abbbbfe24`), merged tree = #991's head (`e1953222`), on the full ci at CI_COMMIT (`CI_LOG`, "ci ok", with Miri). It has no dependency.
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/batch56-ruling.md` B1: MARK; `cargo test -p euc_ecs --all-features` passes (`reviews/p4w-pr991-review.md`; `ci-logs/sweep2/extra-b56-ruler.log`); built in #991 (`abbbbfe24`), merged tree = #991's head (`e1953222`), on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check", with Miri) and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"), both holding #991 and accepted for batch 56 by `reviews/done-sweep/batch55-ruling.md` ("The same log releases batch 56's holds"). It has no dependency.
 
 ## Module rules for implementers
 

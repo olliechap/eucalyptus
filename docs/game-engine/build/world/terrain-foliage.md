@@ -4163,7 +4163,12 @@ P4 WP depend on a P4w one.
 - The release gate on lavapipe (about 25 s with the test built): `forest_dense(16): 2138724
   instances in 256 cells, 1262 batches, 2138724 compact, full_layout 0, 27350 switching to
   impostors; first frame 658.497222ms` then `refused: geometry.draw_args 342195840 B >
-  max_storage_buffer_binding_size 134217728 B`. The ci log's line is pasted at the batch's gate.
+  max_storage_buffer_binding_size 134217728 B`. The batch's full ci ("ci ok", not resumed, at
+  `b9124849d`, `ci-logs/p4w/batch-ci-b9124849-full.log`) printed in its step log
+  `ci-logs/p4w/batch-ci-b9124849-steps/15-foliage-forest-dense-gate.log`: `forest_dense(16):
+  2138724 instances in 256 cells, 1262 batches, 2138724 compact, full_layout 0, 27350 switching
+  to impostors; first frame 613.020985ms` then `refused: geometry.draw_args 342195840 B >
+  max_storage_buffer_binding_size 134217728 B`.
 - What the gate proves in ci: ci is lavapipe only, so its draw branch never runs there. It
   proves that all 2,138,724 instances spawn compact, that the scene's tables fit one 128 MiB
   binding, that the first frame gets through extract, spawn and upload in release, and that the
