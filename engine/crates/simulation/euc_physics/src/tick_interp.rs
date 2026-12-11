@@ -79,6 +79,29 @@ pub struct PreviousTransform {
 
 impl Component for PreviousTransform {}
 
+/// Discontinuities of an entity drawn outside tick interpolation (one with
+/// [`NoTickInterpolation`], such as netcode's remote entities), wrapping: whoever draws it bumps
+/// the count when it moves it by a teleport, as [`PreviousTransform::snap`] does for a tracked
+/// one. [`drawn_snaps`] reads it for an entity that is not tracked, so a camera following it and
+/// a drawer keeping motion history cut (NETC-26).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DrawnCuts(pub u32);
+
+impl Component for DrawnCuts {}
+
+impl DrawnCuts {
+    /// Adds one to `entity`'s count, giving it one first if it has none.
+    pub fn bump(world: &mut World, entity: Entity) {
+        match world.get_mut::<DrawnCuts>(entity) {
+            Some(c) => c.0 = c.0.wrapping_add(1),
+            None => {
+                world.register_component::<DrawnCuts>("euc_physics::DrawnCuts", true);
+                let _ = world.insert(entity, DrawnCuts(1));
+            }
+        }
+    }
+}
+
 /// Keeps an entity out of tick interpolation: it is never tracked by default. Netcode sets it
 /// on the remote entities it already draws in the past (NETC-05).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -377,6 +400,10 @@ pub fn drawn_snaps(world: &World, entity: Entity) -> u32 {
             && world.get::<WorldTransform>(at).is_some()
         {
             return previous.snaps;
+        }
+        // Not tracked, and drawn by its own discontinuities (NETC-26).
+        if let Some(cuts) = world.get::<DrawnCuts>(at) {
+            return cuts.0;
         }
         match world.get::<ChildOf>(at) {
             Some(ChildOf(parent)) => at = *parent,

@@ -655,7 +655,7 @@ fn a_server_only_montage_is_corrected_with_a_fade() {
 
 /// Under loss and a budget too tight for every entity every tick, each owner's animation
 /// mirrors after its last re-simulation of a tick are the server's for that tick, and the
-/// owner fades no more often than its movement rolls back.
+/// owner fades no more often than its movement rolls back or takes a teleport (NETC-41).
 #[test]
 fn owners_match_the_server_under_loss_and_a_tight_budget() {
     let mut scene = Scene::with(
@@ -673,11 +673,20 @@ fn owners_match_the_server_under_loss_and_a_tight_budget() {
     let server = log_of(&mut scene.server_world.lock().unwrap());
     for i in 0..3 {
         let rollbacks = scene.rollbacks(i);
+        let teleports = scene.clients[i]
+            .netcode
+            .inspect(|p, _, _| p.stats().teleports)
+            .unwrap();
         let w = &mut scene.clients[i].world.lock().unwrap();
         let client = log_of(w);
         let s = stats(w);
-        println!("client {i}: {s:?}, {rollbacks} rollbacks");
-        assert!(s.correction_fades <= rollbacks, "client {i}: {s:?}");
+        println!("client {i}: {s:?}, {rollbacks} rollbacks, {teleports} teleports");
+        // A respawn re-simulates as a teleport, not a rollback, since NETC-41: this script's
+        // pawn that falls into the gap respawns ten times.
+        assert!(
+            s.correction_fades <= rollbacks + teleports,
+            "client {i}: {s:?}"
+        );
         // The newest ticks may not be confirmed yet.
         let mut client = client;
         let newest = *client.rows.keys().last().unwrap();
