@@ -169,6 +169,8 @@ pub trait MountSource: Send + Sync {
     fn fetch_stats(&self) -> Option<ranged::RangedStats> {
         None
     }
+    /// Ends a frame for a mount read over HTTP ([`ranged::RangedBytes::end_frame`], IO-21).
+    fn end_fetch_frame(&self) {}
 }
 
 impl<T: MountSource + ?Sized> MountSource for Arc<T> {
@@ -203,6 +205,9 @@ impl<T: MountSource + ?Sized> MountSource for Arc<T> {
     }
     fn fetch_stats(&self) -> Option<ranged::RangedStats> {
         (**self).fetch_stats()
+    }
+    fn end_fetch_frame(&self) {
+        (**self).end_fetch_frame()
     }
 }
 
@@ -492,6 +497,12 @@ impl MountSource for PackageMount {
         self.reader.ranged().map(|bytes| bytes.stats())
     }
 
+    fn end_fetch_frame(&self) {
+        if let Some(bytes) = self.reader.ranged() {
+            bytes.end_frame();
+        }
+    }
+
     fn kind(&self) -> MountKind {
         MountKind::Package
     }
@@ -677,9 +688,18 @@ impl Vfs {
                 total.bytes_fetched += stats.bytes_fetched;
                 total.chunks_in += stats.chunks_in;
                 total.fetches += stats.fetches;
+                total.bytes_budget += stats.bytes_budget;
+                total.evictions += stats.evictions;
             }
         }
         total
+    }
+
+    /// Ends a frame for every mount read over HTTP (IO-21): [`Io::pump`] calls it.
+    pub fn end_fetch_frame(&self) {
+        for mount in self.read_mounts().iter() {
+            mount.source.end_fetch_frame();
+        }
     }
 
     fn mount_reader_verified(

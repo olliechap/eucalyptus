@@ -1654,8 +1654,12 @@ impl EnginePlugin for NetcodeServerPlugin {
                         .or_default()
                         .push(confirm, o.tick);
                 }
+                // Ticks the server's kernel dropped after a stall (NETC-54): each puts its tick one
+                // further behind its clients' estimate, so they take it out of their lead.
+                let dropped = ctx.clock.dropped_ticks() as u16;
                 for (conn, buffer) in &mut st.buffers {
                     let mut report = buffer.timing_report(now);
+                    report.server_ticks_dropped = dropped;
                     if let Some(ring) = st.confirms.get_mut(conn) {
                         ring.fill(&mut report.confirms, now);
                     }

@@ -38,8 +38,8 @@ pub const CELL_ARENA_RESERVE_SETTING: &str = "mem.cell_arena_reserve_mb";
 pub const CELL_ARENA_COMMIT_SETTING: &str = "mem.cell_arena_commit_kb";
 
 /// The setting the browser build's cap on a cell arena's reserve is read from, in MB
-/// ([`WEB_CELL_ARENA_RESERVE`] is its default). Nothing reads it yet, so the default applies
-/// (MEM-20).
+/// ([`WEB_CELL_ARENA_RESERVE`] is its default, [`CellArenaConfig::web_reserve_bytes`] the
+/// value). World partition reads it for its arenas (WPART-34).
 pub const WEB_CELL_ARENA_RESERVE_SETTING: &str = "mem.web_cell_arena_reserve_mb";
 
 /// The most a cell arena reserves in a browser build, whatever [`CellArenaConfig::reserve_bytes`]
@@ -50,15 +50,20 @@ pub const WEB_CELL_ARENA_RESERVE_SETTING: &str = "mem.web_cell_arena_reserve_mb"
 /// does.
 pub const WEB_CELL_ARENA_RESERVE: usize = 16 << 20;
 
-/// The reserve a cell arena takes on this build: [`WEB_CELL_ARENA_RESERVE`] at most on wasm32
-/// (and with `--cfg euc_web_memory`, which runs the browser build's ranges on any host).
-pub fn cell_arena_reserve(reserve_bytes: usize) -> usize {
-    if crate::r#virtual::WHOLE_BLOCKS {
-        reserve_bytes.min(WEB_CELL_ARENA_RESERVE)
+/// The reserve a cell arena made by `config` takes on this build:
+/// [`CellArenaConfig::web_reserve_bytes`] at most on wasm32 (and with `--cfg euc_web_memory`,
+/// which runs the browser build's ranges on any host), else [`CellArenaConfig::reserve_bytes`].
+pub fn cell_arena_reserve(config: &CellArenaConfig) -> usize {
+    if WEB_CELL_ARENAS {
+        config.reserve_bytes.min(config.web_reserve_bytes)
     } else {
-        reserve_bytes
+        config.reserve_bytes
     }
 }
+
+/// Whether this build's cell arenas take their whole (web-capped) reserve at their first
+/// allocation: wasm32, or `--cfg euc_web_memory` (MEM-19).
+pub const WEB_CELL_ARENAS: bool = crate::r#virtual::WHOLE_BLOCKS;
 
 /// How a subsystem's cell arenas are made. The defaults are those of
 /// `mem.cell_arena_reserve_mb` and `mem.cell_arena_commit_kb`, under [`MemTag::World`].
@@ -71,6 +76,9 @@ pub struct CellArenaConfig {
     pub reserve_bytes: usize,
     /// The least an arena commits when it grows; 0 commits only the pages an allocation needs.
     pub commit_step_bytes: usize,
+    /// The most each arena reserves in a browser build, whatever `reserve_bytes` asks:
+    /// `mem.web_cell_arena_reserve_mb` ([`WEB_CELL_ARENA_RESERVE`] by default, WPART-34).
+    pub web_reserve_bytes: usize,
 }
 
 impl Default for CellArenaConfig {
@@ -79,6 +87,7 @@ impl Default for CellArenaConfig {
             tag: MemTag::World,
             reserve_bytes: 64 << 20,
             commit_step_bytes: 64 << 10,
+            web_reserve_bytes: WEB_CELL_ARENA_RESERVE,
         }
     }
 }
@@ -228,15 +237,15 @@ impl<T: std::fmt::Debug> std::fmt::Debug for ArenaView<T> {
 }
 
 impl CellArena {
-    /// Reserves `config.reserve_bytes` of address space for `cell` ([`cell_arena_reserve`] of
-    /// it on wasm32) and commits none of it.
+    /// Reserves [`cell_arena_reserve`] of `config` (`config.reserve_bytes`, capped at
+    /// `config.web_reserve_bytes` on wasm32) for `cell` and commits none of it.
     pub fn new(cell: u64, config: &CellArenaConfig) -> Result<Self, MemoryError> {
         Ok(Self {
             cell,
             tag: config.tag,
             serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
             range: Arc::new(SharedRange(
-                VirtualRange::reserve_tagged(cell_arena_reserve(config.reserve_bytes), config.tag)?
+                VirtualRange::reserve_tagged(cell_arena_reserve(config), config.tag)?
                     .with_commit_step(config.commit_step_bytes),
             )),
             _not_sync: PhantomData,
@@ -510,6 +519,7 @@ mod tests {
             tag,
             reserve_bytes: 256 << 10,
             commit_step_bytes: 16 << 10,
+            ..CellArenaConfig::default()
         }
     }
 
