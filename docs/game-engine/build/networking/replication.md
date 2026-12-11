@@ -3777,7 +3777,7 @@ loss stalls); `reviews/p4m-repl42-burst-ruling.md`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | — | todo |
+| P4w | S | — | review |
 
 **Goal.** Filed by `reviews/ver34-scope-ruling.md`. VER-34 must show that a browser client holds the
 same server state as native clients over real sockets. The UDP soak compares only positions after a
@@ -3815,3 +3815,22 @@ applied that snapshot. Both sides hash the same quantity, so the comparison does
 
 **Spec.** [replication.md](../../modules/networking/replication.md); update its Implementation status
 and `progress.md`.
+
+**Built.** As the module spec's Implementation status says (`src/digest.rs`, the `sample_digest`
+functions in `server.rs` and `client.rs`, `tests/digest.rs`, `tests/alloc.rs`). Three choices the
+scope left open:
+- **The piece key.** The code sends a tick's snapshot as several `SnapshotMsg`s, each planned per
+  connection, so the digest is per message. `piece` is the first entity the message lists
+  (`NetEntity::to_bits`, `u64::MAX` for an empty message), not a count of messages, which a lost
+  message would shift on the client.
+- **Order.** Within a message, entities are hashed in its wire order (baseline offset largest first,
+  then index), which both sides share, rather than re-sorted by network id; components are in
+  ascending net id.
+- **The client side.** The client hashes the decoded message's absolute state as `apply_snapshot`
+  starts, which is what it applies; an entity whose delta baseline is gone is skipped and the
+  digest's `entities` count says so. The `test-faults` hook (`faults::set_digest_flip_tick`) flips
+  one bit of the first component's value as the client hashes that tick's message, not in the
+  world.
+
+Checked: `cargo test -p euc_replication --features tools,test-faults` (every test), clippy with
+`-D warnings` for default, `tools`, `tools,test-faults` and no default features, fmt.

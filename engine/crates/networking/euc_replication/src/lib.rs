@@ -126,6 +126,8 @@ mod client;
 mod commands;
 mod config;
 mod desc;
+#[cfg(feature = "tools")]
+mod digest;
 #[cfg(feature = "test-faults")]
 #[doc(hidden)]
 pub mod faults;
@@ -164,6 +166,8 @@ pub use client::{OwnershipState, ReplicationClient};
 pub use commands::ReplicationCommandsExt;
 pub use config::ReplicationConfig;
 pub use desc::{ConditionId, ReplicatedDesc, ReplicationCondition, StreamKind};
+#[cfg(feature = "tools")]
+pub use digest::{DigestSampler, SnapshotDigest, DIGEST_RING};
 pub use euc_replication_macros::{rpc, Replicated};
 pub use host::{replication_channels, ReplicationChannels, ReplicationHost};
 pub use ids::{

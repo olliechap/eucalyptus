@@ -71,6 +71,11 @@ pub struct ReplicationClient {
     /// Proxies client code despawned, until the server's `Despawn` for them.
     gone: BTreeSet<NetEntity>,
     connection: Option<ConnectionId>,
+    /// REPL-47: when to digest a decoded snapshot, and the digests.
+    #[cfg(feature = "tools")]
+    digest_sampler: Option<crate::digest::DigestSampler>,
+    #[cfg(feature = "tools")]
+    digests: Option<crate::digest::DigestRing>,
     hello_sent: bool,
     hello_ok: bool,
     server_tick: Option<u64>,
@@ -253,6 +258,10 @@ impl ReplicationClient {
             map: NetEntityMap::default(),
             gone: BTreeSet::new(),
             connection: None,
+            #[cfg(feature = "tools")]
+            digest_sampler: None,
+            #[cfg(feature = "tools")]
+            digests: None,
             hello_sent: false,
             hello_ok: false,
             server_tick: None,
@@ -1943,6 +1952,71 @@ impl ReplicationClient {
         Ok(())
     }
 
+    /// REPL-47: on a sampled tick, the digest of a decoded `SnapshotMsg`, over each listed
+    /// entity's whole state at the message's tick (what a delta decoded to), in wire order. An
+    /// entity whose baseline was gone is left out and the count says so.
+    #[cfg(feature = "tools")]
+    fn sample_digest(&mut self, tick: u64, decoded: &Decoded) {
+        if !self.digest_sampler.is_some_and(|d| d.due(tick)) {
+            return;
+        }
+        let mut hash = crate::digest::Fnv::default();
+        let mut entities = 0u32;
+        #[cfg(feature = "test-faults")]
+        let mut flip = crate::faults::digest_flip_tick() == Some(tick);
+        for s in &decoded.entities {
+            if let Some(state) = decoded.state(s) {
+                #[cfg(feature = "test-faults")]
+                if flip && let Some((id, bits, bytes)) = state.iter().next() {
+                    flip = false;
+                    let mut wrong = bytes.to_vec();
+                    wrong[0] ^= 1;
+                    let rest = state.iter().skip(1);
+                    hash.entity(
+                        s.net,
+                        state.exact,
+                        state.len(),
+                        std::iter::once((id, bits, &wrong[..])).chain(rest),
+                    );
+                    entities += 1;
+                    continue;
+                }
+                hash.entity(s.net, state.exact, state.len(), state.iter());
+                entities += 1;
+            }
+        }
+        let Some(ring) = self.digests.as_mut() else {
+            return;
+        };
+        ring.push(crate::digest::SnapshotDigest {
+            tick,
+            piece: decoded
+                .entities
+                .first()
+                .map_or(u64::MAX, |s| u64::from(s.net.to_bits())),
+            connection: self.connection.unwrap_or(ConnectionId(0)),
+            digest: hash.finish(),
+            entities,
+        });
+    }
+
+    /// REPL-47 (`tools`): digest every `SnapshotMsg` received for a tick divisible by the
+    /// sampler's `every_ticks`, or none (`None`, the default).
+    #[cfg(feature = "tools")]
+    pub fn set_digest_sampler(&mut self, sampler: Option<crate::digest::DigestSampler>) {
+        self.digest_sampler = sampler;
+        if sampler.is_some() && self.digests.is_none() {
+            self.digests = Some(crate::digest::DigestRing::new());
+        }
+    }
+
+    /// The last [`crate::DIGEST_RING`] snapshot digests, oldest first. `connection` is this
+    /// client's connection to the server, whose id the server's side does not share.
+    #[cfg(feature = "tools")]
+    pub fn snapshot_digests(&self) -> impl Iterator<Item = &crate::digest::SnapshotDigest> + '_ {
+        self.digests.iter().flat_map(|r| r.iter())
+    }
+
     /// Records a decoded `SnapshotMsg` in the history and applies what is newer than each
     /// proxy's state.
     fn apply_snapshot(
@@ -1953,6 +2027,8 @@ impl ReplicationClient {
         nacks: &mut Vec<NetEntity>,
         report: &mut ApplyReport,
     ) -> Result<(), ReplicationError> {
+        #[cfg(feature = "tools")]
+        self.sample_digest(tick, decoded);
         self.heard(tick);
         let newest = self.newest.map_or(tick, |n| n.max(tick));
         self.newest = Some(newest);
