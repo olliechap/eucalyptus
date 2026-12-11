@@ -884,7 +884,7 @@ today's does.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ECS-04, ECS-06 | todo |
+| P4 | L | ECS-04, ECS-06 | review |
 
 **Goal.** Systems can belong to named sets, and sets can be ordered before or after systems and
 other sets and nested in each other. The planner builds one graph per schedule in time linear in
@@ -1009,6 +1009,16 @@ catalogue); `cargo run -p xtask -- ci`. `tests/wave_alloc.rs` still pins 0.
 re-derivation). No per-run cost added: everything here happens at plan time. The ambiguity rule
 for whole-world systems is the declared names, and the docs say so.
 
+**Built (review).**
+- **Where.** `src/schedule.rs` (new) holds `SystemSet`, `OrderTarget`, `SetConfig`, `Ambiguity`, `ScheduleReport`, the graph and the report; `World::ordered` and `order_edges` are gone. `SystemEntry` keeps `anchors: Vec<Anchor>` and `sets`; `push_system` takes them as one `(anchors, sets)` argument (clippy's argument limit). `System::before` and `after` now add an anchor.
+- **Graph.** One node per system, a start and an end node per set (every set a schedule names gets an entry when it first appears, keyed by the system count then), and a start-to-end edge per set so an empty set still passes order on. Set lookups are by `BTreeMap`. Kahn's algorithm with a `BinaryHeap` keyed `(insertion index, system before set node, node)`.
+- **Waves.** `pack` walks the graph's placement order: a set node takes the latest floor of its predecessors, a system the latest of those and of ECS-32's conflict rule. A set-free graph gives the old waves.
+- **Report.** Conflicts are indexed by `(space, name)`: a function system's component reads, filter reads and writes and resource reads and writes; a whole-world system's declared `reads` and `writes` in both spaces (so an exclusive function system, which declares none, is never reported). Reachability is one bitset row per node over the reached nodes in reverse order; pairs with a system a cycle left are skipped (the cycle is reported). Cycles are Tarjan's strongly connected components of the nodes Kahn's algorithm left, with more than one node or a self-edge, named in node order (a set's two nodes named once).
+- **Reading of the WP.** `add_to_set` is resolved by name at plan time, to the first system with the name, like an anchor; one naming no system is reported in `unresolved` as (that name, the set). A set target names nothing while the set has no member, no nested set and no `configure_set`. `allow_ambiguity` applies in every schedule. The `ecs_schedule` tool stays at version 1: its new output keys are additions, and tool versions are not sent to clients yet (MCP-01). `World::planned_order(label)` is public (a schedule's order without a run); `system_anchors` and `schedule_report_examined` are `#[doc(hidden)]` for the tests and the bench.
+- **Ruling applied.** The module spec's API sketch and the netcode spec's `PredictionSet` sketch now use a named `SystemSet` (`PREDICTION_SET`); netcode's code is not moved (ECS-12b).
+- **Tests.** `tests/sets.rs`: `no_sets_plan_matches_the_old_order` (the headless fixture's three function systems, four 500-system schedules with random `before`, `after` and `between` anchors, some naming nothing, and a cycle, each against a copy of the old `ordered`), `set_before_set_orders_every_member` (both executors and the waves), `nested_sets_inherit_order`, `a_system_in_two_sets`, `ambiguity_is_reported_once_per_pair`, `ordered_through_a_set_is_not_ambiguous`, `whole_world_systems_report_by_declared_names`, `unresolved_anchor_is_reported`, `cycle_is_reported_and_the_run_still_runs`, and the ignored `bench_plan_5000_systems` (release, best of three: 2,500 systems 14.2 ms and 11,250 pairs, 5,000 systems 24.8 ms and 22,500 pairs, in a container shared with other builds). `euc_gameplay/tests/schedule_order.rs`: the physics, gameplay and animation world, animation installed first and last, every schedule against the same copy. `src/tests.rs` `plan_cache_moves_on_set_changes`; `agent_surface.rs` `ecs_schedule_reports_ambiguities`. `catalogue.json` regenerated.
+- **Checks run.** `cargo fmt --all`; `cargo clippy -p euc_ecs --all-targets --all-features -- -D warnings` and `-p euc_gameplay --tests`; `cargo test -p euc_ecs --all-features` (18 targets, all pass, `wave_alloc` still pins 0); `cargo test -p euc_gameplay --test schedule_order`; `cargo test -p euc_engine_mcp --lib` (105) and `--test contract` (6). Not run here: the other `euc_engine_mcp` test targets and `euc_engine_mcp_client`'s `catalogue` test (the container ran out of disk with four builds at once; the catalogue was written by `eucalyptus-mcp catalogue` itself), and `cargo run -p xtask -- ci`.
+
 ### ECS-12b Run one system set
 
 | Milestone | Size | Depends on | Status |
@@ -1055,7 +1065,7 @@ touch nothing); `run_set_allocates_nothing_warm` (in `tests/wave_alloc.rs`); bot
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-04, ECS-06 | todo |
+| P4 | M | ECS-04, ECS-06 | review |
 
 **Goal.** A function system's parameters borrow from its `Prepared` claim instead of consuming it,
 so when its run ends the claim (its columns, sparse sets and resources) goes back to the pool it
@@ -1091,6 +1101,49 @@ give back, claim mutably again from the same pool); `a_shared_claim_blocks_a_wri
 
 **Review.** No `unsafe` and no lifetime transmute; the borrow checker, not a runtime flag, keeps a
 given-back claim from being used by the system that gave it back.
+
+**Built (review).**
+- **Why a lock per part.** The WP's API (shared claims as `&'w` borrows moved out of the pool)
+  cannot give a column back for a writer once readers have had it, in safe Rust: a `&'w`
+  handed to a reader can never be turned back into the `&'w mut` the writer needs. So each
+  column, sparse set and resource of a run's pool (`PoolParts`, split off the world as `Pool`
+  was) sits behind a `std::sync::RwLock`, and a run holds its parts through lock guards
+  (`Lease`) taken on the system's job and dropped when the run ends. The guards are not
+  `Send`, so they are taken on the job, never on the scheduling thread.
+- **Claims and give-back.** `Pool<'p, 'w>` is the scheduling thread's handle on the parts.
+  `SystemParam::claim` records which parts a system takes and how (`Mode`: read, write, or
+  the ticks and a sparse index alone) in its `Prepared<'p, 'w>` and holds each in the part's
+  count (0, `u32::MAX` for a writer, or the readers), refusing a conflicting claim with the
+  existing panics ("writes X while another system holds it", "reads X while another system
+  writes it"). `Pool::give_back(&mut Prepared)` (crate-private) releases the counts:
+  a written part is free again, a read part is free for a writer after its last reader.
+  `run_prepared` returns the `Prepared`; `run_wave` (`run_prepared` in `lib.rs`) gives each
+  finished run back and then closes its lists into the system (`RunSystem::close`).
+  The counts are what keep claims disjoint, so the locks are never contended
+  (`try_read`/`try_write`, a failure is the planner's guarantee failing and panics).
+- **Fetch borrows.** `SystemParam::fetch<'s>(state: &'s mut State, fetching: &mut
+  Fetching<'s, '_, '_>, info: &RunInfo) -> Item<'s, 's>`: `Fetching` (exported) walks the
+  run's claim and leases in parameter order, and every parameter borrows its part for the run
+  and no longer, so the borrow checker keeps a given-back claim from being used. `claim` no
+  longer takes a `RunInfo` (the `Prepared` carries it). The parameter types and user systems
+  are unchanged. A `Query` builds its claim's view (`Claimed`) from the leases into the lists
+  it keeps, as before.
+- **Allocations.** The lease list's allocation is kept by the system between runs as
+  `[usize; N]` words of the guard's size (`LeaseSpace`), since a guard is not `Send`;
+  `recycle` checks the layouts agree. `tests/wave_alloc.rs` and `tests/param_iter_alloc.rs`
+  still pin 0 in every pool mode. `bench_schedule_500_systems` (release, cloud container):
+  median 260 ns a system.
+- **Tests.** `system::tests::a_given_back_column_is_claimed_again_in_one_pool` (two writers
+  of one column and one resource, one after the other, from one pool) and
+  `a_shared_claim_blocks_a_writer_until_returned` (two readers hold; a writer is refused, still
+  refused after one gives back, and claims and runs after the last); both fail with
+  `give_back`'s release made a no-op (logged in the PR). Every `euc_ecs` test passes with
+  `--all-features`. Miri is not published for toolchain 1.99.0, so the chunk tests' Miri run
+  was not made.
+- **Differences from the WP.** The lock per part (above) is a runtime mechanism the WP's Review
+  line did not expect; it is uncontended and only serves the borrow, while the borrow checker
+  still ends each parameter with its run. `fetch` takes a `Fetching` cursor rather than
+  `&mut Prepared`, so a tuple's parameters can borrow disjoint parts of one run.
 
 ### ECS-12d The ready-queue executor
 

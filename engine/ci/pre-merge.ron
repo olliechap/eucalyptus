@@ -95,6 +95,10 @@
         // through an erased lifetime (KERN-03), and euc_ecs's chunk tests (ECS-29). With Miri not
         // installed the step skips, unless the change touches those paths or the pin (MEM-17).
         (name: "miri", step: Xtask(["miri"])),
+        // The job pool's loom models (KERN-11a), in a `--cfg loom` build of their own. They run
+        // when the change touches the pool's lock-free files or the models; otherwise the step
+        // says it did not run.
+        (name: "loom", step: Xtask(["loom"])),
         (name: "layer check", step: Xtask(["check-deps"])),
         (name: "server check", step: Xtask(["check-server"])),
         // Shared and server crates call euc_math::det, not platform transcendentals: a clippy pass
