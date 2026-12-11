@@ -1317,7 +1317,7 @@ with the services' CORS rules for the game's web origin.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | ONLN-20 | todo |
+| P4m | XS | ONLN-20 | review |
 
 **Goal.** Filed by `reviews/p4-batch957-965-security.md` (F1.1, ONLN-20's review). ONLN-20 wipes the parsed private key in
 `euc_tls`'s `load_pair` and in the services' async path, but the blocking `TlsServer`
@@ -1328,11 +1328,36 @@ signer is built, as `load_pair` does.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md) (join keys and TLS).
 
+**Built.** The Goal's premise was wrong (`reviews/p4m-pr1028-review.md`, condition 1): in rustls
+0.23.46, `with_single_cert` hands the parsed DER to ring's key provider inside a `Zeroizing`, so the
+old `TlsServer` path already wiped it, whether ring took the key or refused it. ONLN-27 makes that
+wipe `euc_tls`'s own, and tested, rather than a rustls internal; it closes no copy that was left
+open. `TlsServer::from_pem` (`euc_tls/src/stream.rs`) parses the key into `KeyDer`, a DER buffer
+`euc_tls` owns, builds ring's signer from a borrow of it (`any_supported_type`, as `load_pair`
+does), and wipes the buffer through `zeroize` when it drops, right after the signer is built,
+whether ring took the key or refused it. The config then takes the signer through
+`SingleCertAndKey`, with the same key-to-certificate check `with_single_cert` made (a mismatch is
+refused, an unknown consistency is not). `zeroize` moves from `euc_tls`'s `tokio` feature to its
+`server` feature. Tests (`stream::tests`, a test-only hook that records each key buffer's address,
+length and whether it is all zero, when parsed and when wiped):
+`the_blocking_server_wipes_the_key_buffer_it_parsed` (the buffer wiped is the buffer parsed, in
+full), `a_key_ring_refuses_is_wiped_too` (a non-zero PKCS#8 body ring refuses; it fails with the
+wipe removed) and `a_key_for_another_certificate_is_refused` (the mismatch error itself).
+
+What the wipe is worth: it removes one encoded copy of the key from freed heap, defence in depth;
+the key stays in memory while the server runs. Still unwiped: ring's own parsed key
+(`EcdsaKeyPair`'s scalar and nonce key, or the RSA limbs), held for the config's whole life and
+freed unwiped, since ring has no wiping `Drop`; the PEM reader's base64 scratch (rustls-pki-types'
+`SliceIter::b64_buf`, 1 KiB, so an RSA key regrows it and leaves one more freed copy); rustls's
+SEC1-to-PKCS#8 wrap buffers for an `EC PRIVATE KEY`; and the caller's PEM. `QuicServerTls`'s DER
+is wiped by rustls in the same way as the old `TlsServer` path; the gateway's unwiped read of its
+key file is TRAN-44.
+
 ### ONLN-28 The client wipes its account token on the gRPC-Web path
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ONLN-20 | todo |
+| P4m | S | ONLN-20 | review |
 
 **Goal.** Filed by `reviews/p4-batch957-965-security.md` (F1.2). `euc_online::grpc_web::encode_request` builds the
 `Bearer <hex>` header `String` and the request bytes holding the player's account token and
@@ -1344,11 +1369,35 @@ ONLN-20 wipe hook.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
 
+**Built.** `grpc_web::encode_request` returns `RequestBytes`, the request in one buffer of
+exactly its length (`http1::request_with_body`), wiped on drop and never printed by `Debug`;
+the `Bearer <hex>` value is one exactly-sized `String` (`bearer`), and it and the framed message
+are wiped before `encode_request` returns. The socket transport holds a call's token copy as
+`Zeroizing` and drops it once encoded, and its write phase holds the `RequestBytes`, so the
+request is wiped once written and flushed or when its connection drops. The browser path wipes
+its header values once handed to `fetch` (the page's copies are the browser's). Tests, with the
+ONLN-20 wipe hook watching for the token's header text:
+`grpc_web::tests::the_buffers_that_held_the_token_are_wiped` (the header at encode, the request at
+drop, both exactly sized) and
+`grpc_web_transport::native::tests::the_token_s_buffers_are_wiped_once_the_request_is_written`
+(through the driver, with partial writes).
+
+Scope (`reviews/p4m-pr1028-review.md`, condition 2): this wipes the `Bearer` header, the request
+bytes, the framed message and the transport's queued copy of the token, not every copy of the
+token. Still unwiped: the client's long-lived copy, `SessionState::auth` in `client.rs`; the Login
+call's protobuf request (the platform sign-in token) in `CallState::Queued::request`, dropped
+unwiped once encoded (its framed copy and the `RequestBytes` are wiped); the login reply's decode
+buffers; and, in a browser build, the JS strings and `Headers` the page holds.
+
+**Still open.** Carried to TRAN-44 (the WebTransport gateway reads its key PEM with
+`std::fs::read` and never wipes it; `QuicServerTls::from_pem` to reuse `KeyDer`) and ONLN-30 (the
+client's stored account token and the Login request body).
+
 ### ONLN-29 The allocation body cannot grow in a release build
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | ONLN-20 | todo |
+| P4m | XS | ONLN-20 | review |
 
 **Goal.** Filed by `reviews/p4-batch957-965-security.md` (F1.3). `AgonesFleet::allocation_body` writes the body, which holds
 the session's join key, into a buffer of `MAX_ALLOCATION_BODY_BYTES`, but its "never grows" check
@@ -1358,6 +1407,37 @@ body cannot pass the capacity, or refuse a body that would, in every build.
 
 **Tests.** A fleet or region name at the bound fits; one past it is refused before the key is
 written.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md).
+
+**Built.** `AgonesFleet::allocation_body` returns `Result`: a region that is not a region id
+(`euc_online::valid_region_id`, at most `REGION_ID_MAX` = 16 bytes) is refused as
+`FleetError::OutOfBounds` before the key's hex is written, and a fleet name over
+`MAX_FLEET_NAME_BYTES` (63, a Kubernetes label value's limit) is refused when the fleet is made.
+The body is written through `FixedBuffer`, a writer that refuses to pass the buffer's capacity
+instead of growing it, so in every build a body that would not fit is wiped and refused, never
+moved; the `debug_assert!` is gone. Tests (`fleet::tests`):
+`the_allocation_body_cannot_outgrow_its_buffer` (a 63-byte fleet and a 16-byte region fit without
+the buffer moving; a 64-byte fleet is refused; a 17-byte, a 4096-byte, a quoted and an empty
+region are refused with no key written, through a test-only counter) and
+`the_fixed_buffer_refuses_to_grow`.
+
+### ONLN-30 The client wipes its stored account token and the Login request
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | ONLN-28 | todo |
+
+**Goal.** Filed by `reviews/p4m-pr1028-review.md` (condition 3b). ONLN-28 wipes the `Bearer`
+header, the request bytes and the transport's queued token copy, but the client's long-lived copy,
+`SessionState::auth: Option<Vec<u8>>` (`euc_online/src/client.rs`), is never wiped, and the Login
+call's protobuf request, which holds the platform sign-in token, is dropped unwiped from
+`CallState::Queued::request` once encoded. Wipe `SessionState::auth` on sign-out and on drop, and
+wipe the Login request body once encoded. Where a token is read from the login reply, wipe the
+reply's decode buffers that held it.
+
+**Tests.** With the ONLN-20 wipe hook: a sign-out and a client drop wipe the stored token; a Login
+call's request body is wiped once encoded.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
 

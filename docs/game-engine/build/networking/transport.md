@@ -2488,6 +2488,25 @@ joins through it; the pod's open-file limit passes the gateway's start check.
 **Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway");
 [web-play.md](../../web-play.md) ("Online").
 
+### TRAN-44 The WebTransport gateway wipes its key file
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | TRAN-35, ONLN-27 | todo |
+
+**Goal.** Filed by `reviews/p4m-pr1028-review.md` (condition 3a). The gateway reads its
+deployment key PEM with `std::fs::read` (`euc_webtransport_gw/src/main.rs`, `run`) and never wipes
+it, and it is the production key's path. Read the key file into a capped buffer that never moves
+and is wiped on drop, as `euc_online_svc::tls` does (ONLN-20), and have `QuicServerTls::from_pem`
+(`euc_tls/src/quic.rs`) parse through `euc_tls`'s `KeyDer` (ONLN-27), so its DER wipe is
+`euc_tls`'s own and tested rather than a rustls internal. No change to the TLS config, the
+certificate or the provider.
+
+**Tests.** An oversized key file is refused after a bounded read; the key file's buffer and the
+DER `QuicServerTls` parses are wiped (a test-only hook, as ONLN-27's).
+
+**Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway").
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.

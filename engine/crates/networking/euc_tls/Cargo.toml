@@ -19,15 +19,16 @@ default = ["client"]
 # `TlsClient`: a blocking client stream over a `TcpStream`, checked by the OS trust store or by
 # PEM roots.
 client = ["dep:rustls", "dep:rustls-platform-verifier"]
-# `TlsServer` from a PEM certificate and key, and `self_signed` certificates through rcgen.
-server = ["dep:rustls", "dep:rcgen"]
+# `TlsServer` from a PEM certificate and key, and `self_signed` certificates through rcgen. The
+# parsed key's DER is wiped once ring holds it (ONLN-27).
+server = ["dep:rustls", "dep:rcgen", "dep:zeroize"]
 # `PacketAead`: ChaCha20-Poly1305 over ring for the transport's packets (TRAN-11), with no
 # rustls and no verifier.
 aead = ["dep:ring"]
 # `AsyncTlsServer` and `AsyncTlsClient`: TLS over tokio streams for the online services only
 # (ONLN-18; reviews/onln18-plan-review.md). Links tokio, so no game client or server may turn it
 # on (`xtask check-server`). ring gives the certificate fingerprint.
-tokio = ["server", "dep:tokio", "dep:tokio-rustls", "dep:ring", "dep:zeroize"]
+tokio = ["server", "dep:tokio", "dep:tokio-rustls", "dep:ring"]
 # `QuicServerTls`, the WebTransport development certificate and a PEM-roots `QuicClientTls` for
 # tests (TRAN-35; reviews/tran35-crate-ruling.md C3): rustls configs for a QUIC stack, for the
 # WebTransport gateway and `euc_transport_quic` (TRAN-05) only. Links no tokio.
@@ -41,7 +42,7 @@ rcgen = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 thiserror = { workspace = true }
-# The parsed key's DER wiped once ring holds the key (ONLN-20).
+# The parsed key's DER wiped once ring holds the key (ONLN-20, ONLN-27).
 zeroize = { workspace = true, optional = true }
 
 # ring on wasm32-unknown-unknown (TRAN-34): its getrandom 0.2 takes randomness from the page's
