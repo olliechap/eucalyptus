@@ -74,6 +74,8 @@ euc_voxel_bake = { workspace = true, features = ["tools"] }
 euc_procgen = { workspace = true }
 euc_procgen_bake = { workspace = true, features = ["tools"] }
 euc_procgen_nodes_offline = { workspace = true }
+# The `tilemap_*` tools (TILE-04): the project's cooked 2D maps.
+euc_tilemap = { workspace = true, features = ["tools"] }
 euc_netcode = { workspace = true, features = ["tools"] }
 euc_replication = { workspace = true, features = ["tools"] }
 euc_gameplay_net = { workspace = true, features = ["tools"] }

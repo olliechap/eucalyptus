@@ -67,6 +67,26 @@ impl ChunkStore {
         Ok(refs)
     }
 
+    /// Stores a chunk fetched from elsewhere, after checking it is the chunk asked for.
+    pub fn put(&self, chunk: &ChunkRef, bytes: &[u8]) -> Result<(), PackageError> {
+        if bytes.len() != chunk.size as usize || Digest::of(bytes) != chunk.hash {
+            return Err(PackageError::Chunk(chunk.hash.to_hex()));
+        }
+        crate::write_atomic(&self.chunk_path(&chunk.hash), bytes)
+    }
+
+    /// Whether the store holds the chunk with the right bytes. A damaged copy is removed, so
+    /// the next fetch replaces it.
+    pub fn has_valid(&self, chunk: &ChunkRef) -> bool {
+        match self.read(&chunk.hash) {
+            Ok(bytes) if bytes.len() == chunk.size as usize => true,
+            _ => {
+                let _ = std::fs::remove_file(self.chunk_path(&chunk.hash));
+                false
+            }
+        }
+    }
+
     /// A chunk's bytes, checked against its hash.
     pub fn read(&self, hash: &Digest) -> Result<Vec<u8>, PackageError> {
         let bytes =

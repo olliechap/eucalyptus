@@ -187,6 +187,15 @@ impl<'a> CellStaging<'a> {
         Ok(Some(stored))
     }
 
+    /// Counts `bytes` a kind stored in [`Self::arena`] itself, not through [`Self::store`] or
+    /// [`Self::stage`], to it in the world's memory report (NAV-20: navigation's tiles move
+    /// their own arrays into the arena). Does nothing with no arena.
+    pub fn count_stored(&self, bytes: u64) {
+        if let (Some(_), Some(counted)) = (self.arena, self.counted) {
+            counted.set(counted.get() + bytes);
+        }
+    }
+
     /// What `at` was stored from, or `None` when another arena made it (another cell's, or
     /// an earlier arena of this cell) or there is no arena.
     pub fn read<T: Copy>(&self, at: ArenaSlice<T>) -> Option<&'a [T]> {

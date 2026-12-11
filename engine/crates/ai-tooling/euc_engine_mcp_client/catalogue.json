@@ -2674,8 +2674,79 @@
     },
     {
       "name": "engine",
-      "summary": "Engine status and the module catalogue: what each module has built and what is still to do.",
+      "summary": "Engine status and the module catalogue: what each module has built and what is still to do, and lexical search over the specs, design decisions and public symbols.",
       "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "query": "EMCP-D7"
+              },
+              "title": "Example"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "description": "At most this many results, 1 to 50. Default 10.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "offset": {
+                "description": "Results to skip. Default 0.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "query": {
+                "description": "A decision id such as `EMCP-D7`, or words a decision, rationale or rejected alternative holds.",
+                "type": "string"
+              },
+              "refresh": {
+                "description": "Read the specs and crates again first, after they changed. Default false.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object"
+          },
+          "name": "engine_decision_search",
+          "output": {
+            "properties": {
+              "next_offset": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "results": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "total": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "offset",
+              "next_offset",
+              "results"
+            ],
+            "type": "object"
+          },
+          "permission": "catalogue.read",
+          "summary": "Finds rows of the module specs' design-decision tables by id (`EMCP-D7`) or by words in the decision, rationale or rejected alternatives, best first, with the spec and line.",
+          "title": "Search design decisions",
+          "version": 1
+        },
         {
           "examples": [
             {
@@ -2729,6 +2800,82 @@
           "permission": "catalogue.read",
           "summary": "Lists the engine modules from their specs: group, layer, crates, whether work has started, and the first thing still to do.",
           "title": "List engine modules",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "path": "modules/",
+                "query": "resource subscriptions"
+              },
+              "title": "Example"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "description": "At most this many results, 1 to 50. Default 10.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "offset": {
+                "description": "Results to skip. Default 0.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "path": {
+                "description": "Only files whose path holds this, such as `modules/core` or `build/`.",
+                "type": "string"
+              },
+              "query": {
+                "description": "Words to find, such as `resource subscriptions`. A section must hold every word.",
+                "type": "string"
+              },
+              "refresh": {
+                "description": "Read the specs and crates again first, after they changed. Default false.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object"
+          },
+          "name": "engine_spec_search",
+          "output": {
+            "properties": {
+              "next_offset": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "results": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "total": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "offset",
+              "next_offset",
+              "results"
+            ],
+            "type": "object"
+          },
+          "permission": "catalogue.read",
+          "summary": "Finds spec sections (module and build specs) that hold every word of the query, best first: file, title, heading with its anchor, line and the start of the text. Lexical, no model.",
+          "title": "Search the specs",
           "version": 1
         },
         {
@@ -2804,6 +2951,86 @@
           "permission": "catalogue.read",
           "summary": "Summarises the engine and this project: version, how many modules are started, the games, and the open tasks. Call it first.",
           "title": "Engine status",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "kind": "struct",
+                "query": "TileMapAsset"
+              },
+              "title": "Example"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "crate_name": {
+                "description": "Only this crate, such as `euc_ecs`.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Only this kind: fn, struct, enum, trait, type, const, static or mod.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "At most this many results, 1 to 50. Default 10.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "offset": {
+                "description": "Results to skip. Default 0.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "query": {
+                "description": "A name or words of one, such as `SearchIndex` or `tile layer`.",
+                "type": "string"
+              },
+              "refresh": {
+                "description": "Read the specs and crates again first, after they changed. Default false.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object"
+          },
+          "name": "engine_symbol_search",
+          "output": {
+            "properties": {
+              "next_offset": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "results": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "total": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "total",
+              "offset",
+              "next_offset",
+              "results"
+            ],
+            "type": "object"
+          },
+          "permission": "catalogue.read",
+          "summary": "Finds public items (fn, struct, enum, trait, type, const, static, mod) of the engine's crates by name, best first, an exact name first: crate, kind, file, line and the declaring line.",
+          "title": "Search public symbols",
           "version": 1
         }
       ]
@@ -12813,6 +13040,52 @@
         {
           "examples": [
             {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "surface_profiles",
+          "output": {
+            "properties": {
+              "profiles": {
+                "items": {
+                  "properties": {
+                    "active": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "summary": {
+                      "type": "string"
+                    },
+                    "tool_count": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "profiles"
+            ],
+            "type": "object"
+          },
+          "permission": "catalogue.read",
+          "summary": "Lists the tool profiles: named sets of tools for one kind of task, such as gameplay_debug, with how many tools each holds and which one this connection lists. A client picks one at initialize (`_meta` `eucalyptus/profile`) or with `eucalyptus-mcp serve --profile`; tools outside it can still be found with surface_search and called.",
+          "title": "List tool profiles",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
               "args": {
                 "query": "mesh preview"
               },
@@ -14966,6 +15239,465 @@
           "permission": "world.write",
           "summary": "Undoes the newest edit, putting back exactly what it changed, and moves it to the redo list. Then cooks the stale region again unless recook is false. Fails when there is nothing to undo.",
           "title": "Undo the newest edit",
+          "version": 1
+        }
+      ]
+    },
+    {
+      "name": "tilemap",
+      "summary": "The project's cooked 2D maps (.tilemap.ron): list them, read tile sets, layers and cells, paint tile and value layers, and validate.",
+      "tools": [
+        {
+          "examples": [
+            {
+              "args": {
+                "map": "content/maps/town.tilemap.ron"
+              },
+              "title": "A town map"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "map": {
+                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "map"
+            ],
+            "type": "object"
+          },
+          "name": "tilemap_info",
+          "output": {
+            "properties": {
+              "height": {
+                "type": "integer"
+              },
+              "layers": {
+                "type": "array"
+              },
+              "map": {
+                "type": "string"
+              },
+              "object_layers": {
+                "type": "array"
+              },
+              "properties": {
+                "type": "array"
+              },
+              "tile_size": {
+                "type": "array"
+              },
+              "tilesets": {
+                "type": "array"
+              },
+              "value_layers": {
+                "type": "array"
+              },
+              "version": {
+                "type": "integer"
+              },
+              "width": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "map",
+              "width",
+              "height",
+              "tile_size",
+              "tilesets",
+              "layers",
+              "value_layers",
+              "object_layers"
+            ],
+            "type": "object"
+          },
+          "permission": "asset.read",
+          "summary": "A map's grid, its tile sets (index, name, image, tile count, tile size), its tile layers (size, draw order, tile set, offset, parallax, hidden, filled cells), value layers, object layers and property names.",
+          "title": "Describe a map",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {},
+              "title": "No arguments"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "name": "tilemap_list",
+          "output": {
+            "properties": {
+              "dir": {
+                "type": "string"
+              },
+              "maps": {
+                "type": "array"
+              },
+              "total": {
+                "type": "integer"
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "dir",
+              "total",
+              "truncated",
+              "maps"
+            ],
+            "type": "object"
+          },
+          "permission": "asset.read",
+          "summary": "Every .tilemap.ron file under content/, with its size in cells, tile size and layer counts, or why it does not load.",
+          "title": "List maps",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "cells": [
+                  {
+                    "col": 3,
+                    "row": 4,
+                    "tile": 12
+                  },
+                  {
+                    "col": 4,
+                    "row": 4,
+                    "tile": 12
+                  }
+                ],
+                "layer": "ground",
+                "map": "content/maps/town.tilemap.ron"
+              },
+              "title": "Paint a path of two tiles"
+            },
+            {
+              "args": {
+                "dry_run": true,
+                "fill": {
+                  "col": 0,
+                  "height": 2,
+                  "row": 0,
+                  "tile": null,
+                  "width": 4
+                },
+                "layer": "decor",
+                "map": "content/maps/town.tilemap.ron"
+              },
+              "title": "Clear a rectangle"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "cells": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "col": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "flip": {
+                      "description": "1 flips x, 2 flips y, 4 swaps the diagonal.",
+                      "maximum": 7,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "row": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "tile": {
+                      "description": "A tile id in the layer's tile set, null for an empty cell; on a value layer, 0 to 255.",
+                      "maximum": 65534,
+                      "minimum": 0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "col",
+                    "row",
+                    "tile"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 65536,
+                "type": "array"
+              },
+              "dry_run": {
+                "type": "boolean"
+              },
+              "fill": {
+                "additionalProperties": false,
+                "properties": {
+                  "col": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "flip": {
+                    "description": "1 flips x, 2 flips y, 4 swaps the diagonal.",
+                    "maximum": 7,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "height": {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "row": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tile": {
+                    "description": "A tile id in the layer's tile set, null for an empty cell; on a value layer, 0 to 255.",
+                    "maximum": 65534,
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "width": {
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "col",
+                  "row",
+                  "width",
+                  "height",
+                  "tile"
+                ],
+                "type": "object"
+              },
+              "layer": {
+                "description": "A tile layer's or value layer's name.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "map": {
+                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "map",
+              "layer"
+            ],
+            "type": "object"
+          },
+          "name": "tilemap_paint",
+          "output": {
+            "properties": {
+              "changed": {
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "tiles",
+                  "values"
+                ]
+              },
+              "layer": {
+                "type": "string"
+              },
+              "map": {
+                "type": "string"
+              },
+              "painted": {
+                "type": "integer"
+              },
+              "previous": {
+                "type": "array"
+              },
+              "previous_truncated": {
+                "type": "boolean"
+              },
+              "written": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "map",
+              "layer",
+              "kind",
+              "painted",
+              "changed",
+              "written",
+              "previous",
+              "previous_truncated"
+            ],
+            "type": "object"
+          },
+          "permission": "asset.write",
+          "summary": "Paints cells of a tile or value layer, one by one (`cells`) or a rectangle (`fill`), at most 65,536 a call, checks the whole map and saves it. Returns the changed cells as they were, so painting them back undoes it. `dry_run` checks without saving.",
+          "title": "Paint cells",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "col": 0,
+                "height": 16,
+                "layer": "ground",
+                "map": "content/maps/town.tilemap.ron",
+                "row": 0,
+                "width": 16
+              },
+              "title": "The top-left 16 by 16 of the ground"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "col": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "height": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "layer": {
+                "description": "A tile layer's or value layer's name.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "map": {
+                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "row": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "width": {
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "map",
+              "layer"
+            ],
+            "type": "object"
+          },
+          "name": "tilemap_read",
+          "output": {
+            "properties": {
+              "col": {
+                "type": "integer"
+              },
+              "flips": {
+                "type": "array"
+              },
+              "height": {
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "tiles",
+                  "values"
+                ]
+              },
+              "layer": {
+                "type": "string"
+              },
+              "map": {
+                "type": "string"
+              },
+              "row": {
+                "type": "integer"
+              },
+              "rows": {
+                "type": "array"
+              },
+              "width": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "map",
+              "layer",
+              "kind",
+              "col",
+              "row",
+              "width",
+              "height",
+              "rows"
+            ],
+            "type": "object"
+          },
+          "permission": "asset.read",
+          "summary": "A rectangle of a tile or value layer, row by row from its top-left cell: tile ids (null for empty) and, when any is flipped, their flips; or values. At most 4096 cells; the whole layer when no rectangle is given and it fits.",
+          "title": "Read a layer's cells",
+          "version": 1
+        },
+        {
+          "examples": [
+            {
+              "args": {
+                "map": "content/maps/town.tilemap.ron"
+              },
+              "title": "Check the town map"
+            }
+          ],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "map": {
+                "description": "A map's path from the project root, ending in .tilemap.ron.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "map"
+            ],
+            "type": "object"
+          },
+          "name": "tilemap_validate",
+          "output": {
+            "properties": {
+              "error": {
+                "type": "string"
+              },
+              "map": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "map",
+              "ok"
+            ],
+            "type": "object"
+          },
+          "permission": "asset.read",
+          "summary": "Loads a map and checks every tile set, layer and object as the game would: ok, or the first problem.",
+          "title": "Validate a map",
           "version": 1
         }
       ]

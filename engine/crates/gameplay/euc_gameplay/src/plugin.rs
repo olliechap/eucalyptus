@@ -540,7 +540,13 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
     // A new target or a snapped one is a discontinuity of the view (GAME-23). It may insert
     // `RigFollowed`, which moves the entity to another archetype, so the rig goes back through
     // a fresh `get_mut`.
+    // A cut the target's drawn discontinuity count shows (a remote pawn's teleport, NETC-26)
+    // snaps the rig as a cut does.
+    let cuts = rig.cuts;
     crate::camera::note_followed(world, e, &mut rig, follow.target);
+    if rig.cuts != cuts {
+        rig.started = false;
+    }
     let shake = rig.shake_at(crate::shake::clock(world), crate::shake::scale(world));
     let view = rig.update_shaken(&query, &follow.filter, &follow.pose, dt, &shake);
     if let Some(slot) = world.get_mut::<CameraRig>(e) {
