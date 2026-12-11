@@ -1604,28 +1604,24 @@ impl VfxFeature {
                     }
                     if let Some(d) = draw {
                         let depth = depth.and_then(|t| ctx.texture(t)).unwrap_or(dummy_depth);
-                        ctx.encoder
-                            .bind_transient(0, &view_group(view_layout, view_buffer));
-                        ctx.encoder.bind_transient(
+                        ctx.bind_desc(0, &view_group(view_layout, view_buffer));
+                        ctx.bind_sequential(
                             1,
-                            &BindGroupDesc::sequential(
-                                "vfx.sprite",
-                                sprite_layout,
-                                vec![
-                                    BindingResource::buffer(params),
-                                    BindingResource::buffer(particles),
-                                    BindingResource::buffer(d.entries),
-                                    BindingResource::buffer(page_params),
-                                    range(d.uniforms, DRAW_REGION, UNIFORM_REGION),
-                                ],
-                            ),
+                            "vfx.sprite",
+                            sprite_layout,
+                            [
+                                BindingResource::buffer(params),
+                                BindingResource::buffer(particles),
+                                BindingResource::buffer(d.entries),
+                                BindingResource::buffer(page_params),
+                                range(d.uniforms, DRAW_REGION, UNIFORM_REGION),
+                            ],
                         );
                         // Occluding paint is unlit (VFX-11 rule 4): the depth-only group 2.
                         // The composite uses the paint as the smoke's tint, under its own
                         // alpha, so the paint takes no fog: the fallback's (ENV-19).
                         let fog = ForwardFogReads::default().entries(ctx, &fog_bindings);
-                        ctx.encoder
-                            .bind_transient(2, &particle_inputs_group(inputs_layout, depth, fog));
+                        ctx.bind_desc(2, &particle_inputs_group(inputs_layout, depth, fog));
                         for (i, pipeline, group3) in d.runs {
                             ctx.encoder.set_pipeline(pipeline);
                             ctx.encoder.set_bind_group(3, group3);
@@ -1658,19 +1654,16 @@ impl VfxFeature {
                 };
                 let Some(buffer) = buffer else { return };
                 ctx.encoder.set_pipeline(composite);
-                ctx.encoder
-                    .bind_transient(0, &view_group(view_layout, view_buffer));
-                ctx.encoder.bind_transient(
+                ctx.bind_desc(0, &view_group(view_layout, view_buffer));
+                ctx.bind_sequential(
                     1,
-                    &BindGroupDesc::sequential(
-                        "vfx.smoke",
-                        smoke_layout,
-                        vec![
-                            BindingResource::buffer(buffer),
-                            BindingResource::Texture(paint),
-                            BindingResource::Texture(depth),
-                        ],
-                    ),
+                    "vfx.smoke",
+                    smoke_layout,
+                    [
+                        BindingResource::buffer(buffer),
+                        BindingResource::Texture(paint),
+                        BindingResource::Texture(depth),
+                    ],
                 );
                 ctx.encoder.draw(3, 1, 0, 0);
             })
@@ -2497,37 +2490,31 @@ impl RenderFeature for VfxFeature {
                         ctx.encoder
                             .begin_compute_pass(&ComputePassDesc::new(FOG_MEDIA_PASS));
                         ctx.encoder.set_pipeline(media_splat);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "vfx.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view_uniforms)],
-                            ),
+                            "vfx.view",
+                            view_layout,
+                            [BindingResource::buffer(view_uniforms)],
                         );
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             1,
-                            &BindGroupDesc::sequential(
-                                FOG_MEDIA_PASS,
-                                media_layout,
-                                vec![
-                                    BindingResource::buffer(params),
-                                    BindingResource::buffer(particles),
-                                    BindingResource::buffer(jobs_buffer),
-                                    BindingResource::buffer(head_buffer),
-                                ],
-                            ),
+                            FOG_MEDIA_PASS,
+                            media_layout,
+                            [
+                                BindingResource::buffer(params),
+                                BindingResource::buffer(particles),
+                                BindingResource::buffer(jobs_buffer),
+                                BindingResource::buffer(head_buffer),
+                            ],
                         );
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             2,
-                            &BindGroupDesc::sequential(
-                                "vfx.fog_media_target",
-                                media_target_layout,
-                                vec![
-                                    BindingResource::buffer(grid),
-                                    BindingResource::buffer(target),
-                                ],
-                            ),
+                            "vfx.fog_media_target",
+                            media_target_layout,
+                            [
+                                BindingResource::buffer(grid),
+                                BindingResource::buffer(target),
+                            ],
                         );
                         ctx.encoder.dispatch(groups[0], groups[1], 1);
                         ctx.encoder.end_compute_pass();
@@ -2693,46 +2680,41 @@ impl RenderFeature for VfxFeature {
 
                         let mut desc = ComputePassDesc::new(SIM_PASS);
                         desc.timestamps = timings.pass(SIM_PASS);
-                        let encoder = &mut *ctx.encoder;
-                        encoder.begin_compute_pass(&desc);
-                        encoder.bind_transient(0, &view_group(view_layout, view_buffer));
+                        ctx.encoder.begin_compute_pass(&desc);
+                        ctx.bind_desc(0, &view_group(view_layout, view_buffer));
                         // Groups touch disjoint records and slots, so each runs its four
                         // dispatches in turn.
                         for g in plans.into_iter().flatten() {
                             if g.count == 0 {
                                 continue;
                             }
-                            encoder.bind_transient(
+                            ctx.bind_sequential(
                                 1,
-                                &BindGroupDesc::sequential(
-                                    "vfx.simulate",
-                                    sim_layout,
-                                    vec![
-                                        range(jobs_buffer, g.jobs_offset, g.jobs_bytes),
-                                        BindingResource::buffer(params),
-                                        BindingResource::buffer(particles),
-                                        BindingResource::buffer(dead),
-                                        BindingResource::buffer(counters),
-                                        range(steps_buffer, g.uniform, UNIFORM_REGION),
-                                        BindingResource::Texture(depth_tex.unwrap_or(dummy_depth)),
-                                        BindingResource::Texture(
-                                            normal_tex.unwrap_or(dummy_normal),
-                                        ),
-                                        BindingResource::buffer(user_block),
-                                        BindingResource::Texture(wind_tex),
-                                        BindingResource::Texture(field_tex),
-                                    ],
-                                ),
+                                "vfx.simulate",
+                                sim_layout,
+                                [
+                                    range(jobs_buffer, g.jobs_offset, g.jobs_bytes),
+                                    BindingResource::buffer(params),
+                                    BindingResource::buffer(particles),
+                                    BindingResource::buffer(dead),
+                                    BindingResource::buffer(counters),
+                                    range(steps_buffer, g.uniform, UNIFORM_REGION),
+                                    BindingResource::Texture(depth_tex.unwrap_or(dummy_depth)),
+                                    BindingResource::Texture(normal_tex.unwrap_or(dummy_normal)),
+                                    BindingResource::buffer(user_block),
+                                    BindingResource::Texture(wind_tex),
+                                    BindingResource::Texture(field_tex),
+                                ],
                             );
                             let (update, spawn) =
                                 g.fused.map_or((update, spawn), |f| (f.update, f.spawn));
-                            dispatch(encoder, reset, g.count);
-                            dispatch(encoder, update, g.update_total);
-                            dispatch(encoder, reserve, g.count);
-                            dispatch(encoder, spawn, g.spawn_total);
+                            dispatch(ctx.encoder, reset, g.count);
+                            dispatch(ctx.encoder, update, g.update_total);
+                            dispatch(ctx.encoder, reserve, g.count);
+                            dispatch(ctx.encoder, spawn, g.spawn_total);
                         }
-                        encoder.end_compute_pass();
-                        timings.resolve(encoder, SIM_PASS);
+                        ctx.encoder.end_compute_pass();
+                        timings.resolve(ctx.encoder, SIM_PASS);
                     })
                 },
             );
@@ -2932,13 +2914,12 @@ impl RenderFeature for VfxFeature {
                         },
                     );
                     drop(guard);
-                    let encoder = &mut *ctx.encoder;
                     let mut desc = ComputePassDesc::new("vfx.sort");
                     if timed {
                         desc.timestamps = timings.pass(DRAW_PASS);
                     }
-                    encoder.begin_compute_pass(&desc);
-                    encoder.bind_transient(0, &view_group(view_layout, view_buffer));
+                    ctx.encoder.begin_compute_pass(&desc);
+                    ctx.bind_desc(0, &view_group(view_layout, view_buffer));
                     let group = |offset: u64| {
                         BindGroupDesc::sequential(
                             "vfx.gather",
@@ -2953,18 +2934,18 @@ impl RenderFeature for VfxFeature {
                             ],
                         )
                     };
-                    encoder.bind_transient(1, &group(0));
-                    dispatch(encoder, clear, n.max(4 * r).max(4));
-                    dispatch(encoder, gather, total);
+                    ctx.bind_desc(1, &group(0));
+                    dispatch(ctx.encoder, clear, n.max(4 * r).max(4));
+                    dispatch(ctx.encoder, gather, total);
                     for s in 0..stages.len() as u64 {
-                        encoder.bind_transient(1, &group((s + 1) * UNIFORM_REGION));
-                        dispatch(encoder, sort, n);
+                        ctx.bind_desc(1, &group((s + 1) * UNIFORM_REGION));
+                        dispatch(ctx.encoder, sort, n);
                     }
-                    encoder.set_pipeline(runs);
-                    encoder.dispatch(1, 1, 1);
-                    encoder.end_compute_pass();
+                    ctx.encoder.set_pipeline(runs);
+                    ctx.encoder.dispatch(1, 1, 1);
+                    ctx.encoder.end_compute_pass();
                     if timed {
-                        timings.resolve(encoder, DRAW_PASS);
+                        timings.resolve(ctx.encoder, DRAW_PASS);
                     }
                 })
             },
@@ -3090,28 +3071,25 @@ impl RenderFeature for VfxFeature {
                         };
                         (key.pipeline, g2)
                     };
-                    let encoder = &mut *ctx.encoder;
-                    encoder.bind_transient(0, &view_group(view_layout, view_buffer));
-                    encoder.bind_transient(
+                    ctx.bind_desc(0, &view_group(view_layout, view_buffer));
+                    ctx.bind_sequential(
                         1,
-                        &BindGroupDesc::sequential(
-                            "vfx.sprite",
-                            sprite_layout,
-                            vec![
-                                BindingResource::buffer(params),
-                                BindingResource::buffer(particles),
-                                BindingResource::buffer(entries),
-                                BindingResource::buffer(page_params),
-                                range(uniforms, DRAW_REGION, UNIFORM_REGION),
-                            ],
-                        ),
+                        "vfx.sprite",
+                        sprite_layout,
+                        [
+                            BindingResource::buffer(params),
+                            BindingResource::buffer(particles),
+                            BindingResource::buffer(entries),
+                            BindingResource::buffer(page_params),
+                            range(uniforms, DRAW_REGION, UNIFORM_REGION),
+                        ],
                     );
-                    encoder.set_pipeline(pipeline);
-                    encoder.set_bind_group(2, group2);
+                    ctx.encoder.set_pipeline(pipeline);
+                    ctx.encoder.set_bind_group(2, group2);
                     if !over {
-                        encoder.set_bind_group(3, key.group);
+                        ctx.encoder.set_bind_group(3, key.group);
                     }
-                    encoder.draw_indirect(args, 16 + 16 * u64::from(slot));
+                    ctx.encoder.draw_indirect(args, 16 + 16 * u64::from(slot));
                 })
             });
             ctx.translucent
@@ -3138,15 +3116,12 @@ impl RenderFeature for VfxFeature {
                         debug_lines
                     };
                     ctx.encoder.set_pipeline(pipeline);
-                    ctx.encoder
-                        .bind_transient(0, &view_group(view_layout, view_buffer));
-                    ctx.encoder.bind_transient(
+                    ctx.bind_desc(0, &view_group(view_layout, view_buffer));
+                    ctx.bind_sequential(
                         1,
-                        &BindGroupDesc::sequential(
-                            "vfx.debug",
-                            debug_layout,
-                            vec![BindingResource::buffer(buffer)],
-                        ),
+                        "vfx.debug",
+                        debug_layout,
+                        [BindingResource::buffer(buffer)],
                     );
                     ctx.encoder.draw(vertices, 1, 0, 0);
                 })

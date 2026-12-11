@@ -19,11 +19,11 @@ use euc_renderer::{
     GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, SHADOW_DEPTH,
 };
 use euc_rhi::{
-    AddressMode, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
-    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, CullMode, DepthState, Device,
-    Format, GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, PrimitiveTopology,
-    RasterState, RhiError, SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderStages, StoreOp,
-    Texture, TextureAspect, TextureDesc, TextureRegion, TextureUsage, ViewDimension,
+    AddressMode, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
+    BindingType, Buffer, BufferDesc, BufferUsage, CullMode, DepthState, Device, Format,
+    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, PrimitiveTopology, RasterState,
+    RhiError, SampleKind, Sampler, SamplerDesc, SamplerKind, ShaderStages, StoreOp, Texture,
+    TextureAspect, TextureDesc, TextureRegion, TextureUsage, ViewDimension,
 };
 use euc_terrain::{
     HeightfieldTile, Terrain, TerrainLayer, TerrainLayerId, MAX_TILE_LAYERS, MAX_WORLD_LAYERS,
@@ -1173,27 +1173,15 @@ impl RenderFeature for TerrainFeature {
                         return;
                     }
                     ctx.encoder.set_pipeline(pipeline);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "renderer.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view)],
-                        ),
+                        "renderer.view",
+                        view_layout,
+                        [BindingResource::buffer(view)],
                     );
-                    ctx.encoder.bind_transient(
-                        1,
-                        &BindGroupDesc::sequential("terrain.data", layout, resources),
-                    );
+                    ctx.bind_sequential(1, "terrain.data", layout, resources);
                     if let Some(material_group) = material_group {
-                        ctx.encoder.bind_transient(
-                            2,
-                            &BindGroupDesc::sequential(
-                                "terrain.layers",
-                                layers_layout,
-                                layer_resources,
-                            ),
-                        );
+                        ctx.bind_sequential(2, "terrain.layers", layers_layout, layer_resources);
                         ctx.encoder.set_bind_group(3, material_group);
                     }
                     ctx.encoder.draw(PATCH_VERTICES, count, 0, first);

@@ -266,6 +266,24 @@ pub enum Format {
     Bc6hRgbUfloat,
     Bc7RgbaUnorm,
     Bc7RgbaUnormSrgb,
+    /// ETC2 and EAC (`texture-compression-etc2`; APIPE-50b): 4x4 blocks of 8 bytes (RGB8) or
+    /// 16 (RGBA8 with EAC alpha, and EAC RG11).
+    Etc2Rgb8Unorm,
+    Etc2Rgb8UnormSrgb,
+    Etc2Rgba8Unorm,
+    Etc2Rgba8UnormSrgb,
+    EacRg11Unorm,
+    /// Shared-exponent RGB (`rgb9e5ufloat`): core, filterable, not renderable.
+    Rgb9e5Ufloat,
+}
+
+/// The optional feature a compressed format needs (APIPE-50 C4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextureCompression {
+    /// `texture-compression-bc`.
+    Bc,
+    /// `texture-compression-etc2`.
+    Etc2,
 }
 
 /// How texel values read back: as normalised bytes, floats or integers.
@@ -314,6 +332,12 @@ impl Format {
             Format::Bc6hRgbUfloat => T::Bc6hRgbUfloat,
             Format::Bc7RgbaUnorm => T::Bc7RgbaUnorm,
             Format::Bc7RgbaUnormSrgb => T::Bc7RgbaUnormSrgb,
+            Format::Etc2Rgb8Unorm => T::Etc2Rgb8Unorm,
+            Format::Etc2Rgb8UnormSrgb => T::Etc2Rgb8UnormSrgb,
+            Format::Etc2Rgba8Unorm => T::Etc2Rgba8Unorm,
+            Format::Etc2Rgba8UnormSrgb => T::Etc2Rgba8UnormSrgb,
+            Format::EacRg11Unorm => T::EacRg11Unorm,
+            Format::Rgb9e5Ufloat => T::Rgb9e5Ufloat,
         }
     }
 
@@ -351,11 +375,34 @@ impl Format {
                 | Format::Bc1RgbaUnormSrgb
                 | Format::Bc3RgbaUnormSrgb
                 | Format::Bc7RgbaUnormSrgb
+                | Format::Etc2Rgb8UnormSrgb
+                | Format::Etc2Rgba8UnormSrgb
         )
     }
 
     pub fn is_compressed(self) -> bool {
         self.block_dims().0 > 1
+    }
+
+    /// The compression feature the format needs, `None` for a format every device has.
+    pub fn compression(self) -> Option<TextureCompression> {
+        match self {
+            Format::Bc1RgbaUnorm
+            | Format::Bc1RgbaUnormSrgb
+            | Format::Bc3RgbaUnorm
+            | Format::Bc3RgbaUnormSrgb
+            | Format::Bc4RUnorm
+            | Format::Bc5RgUnorm
+            | Format::Bc6hRgbUfloat
+            | Format::Bc7RgbaUnorm
+            | Format::Bc7RgbaUnormSrgb => Some(TextureCompression::Bc),
+            Format::Etc2Rgb8Unorm
+            | Format::Etc2Rgb8UnormSrgb
+            | Format::Etc2Rgba8Unorm
+            | Format::Etc2Rgba8UnormSrgb
+            | Format::EacRg11Unorm => Some(TextureCompression::Etc2),
+            _ => None,
+        }
     }
 
     /// Texel block width, height and bytes: `(4, 4, 16)` for BC7, `(1, 1, 4)` for RGBA8.
@@ -374,7 +421,12 @@ impl Format {
             | Format::Bc5RgUnorm
             | Format::Bc6hRgbUfloat
             | Format::Bc7RgbaUnorm
-            | Format::Bc7RgbaUnormSrgb => (4, 4),
+            | Format::Bc7RgbaUnormSrgb
+            | Format::Etc2Rgb8Unorm
+            | Format::Etc2Rgb8UnormSrgb
+            | Format::Etc2Rgba8Unorm
+            | Format::Etc2Rgba8UnormSrgb
+            | Format::EacRg11Unorm => (4, 4),
             _ => (1, 1),
         }
     }
@@ -393,17 +445,25 @@ impl Format {
             | Format::R32Float
             | Format::Rgb10a2Unorm
             | Format::Rg11b10Ufloat
+            | Format::Rgb9e5Ufloat
             | Format::Depth32Float
             | Format::Depth24PlusStencil8 => 4,
             Format::Rgba16Float | Format::Rg32Uint | Format::Rg32Float => 8,
             Format::Rgba32Uint | Format::Rgba32Float => 16,
-            Format::Bc1RgbaUnorm | Format::Bc1RgbaUnormSrgb | Format::Bc4RUnorm => 8,
+            Format::Bc1RgbaUnorm
+            | Format::Bc1RgbaUnormSrgb
+            | Format::Bc4RUnorm
+            | Format::Etc2Rgb8Unorm
+            | Format::Etc2Rgb8UnormSrgb => 8,
             Format::Bc3RgbaUnorm
             | Format::Bc3RgbaUnormSrgb
             | Format::Bc5RgUnorm
             | Format::Bc6hRgbUfloat
             | Format::Bc7RgbaUnorm
-            | Format::Bc7RgbaUnormSrgb => 16,
+            | Format::Bc7RgbaUnormSrgb
+            | Format::Etc2Rgba8Unorm
+            | Format::Etc2Rgba8UnormSrgb
+            | Format::EacRg11Unorm => 16,
         }
     }
 
@@ -423,8 +483,13 @@ impl Format {
             | Format::Rg16Float
             | Format::Rg32Uint
             | Format::Rg32Float
-            | Format::Bc5RgUnorm => 2,
-            Format::Rg11b10Ufloat | Format::Bc6hRgbUfloat => 3,
+            | Format::Bc5RgUnorm
+            | Format::EacRg11Unorm => 2,
+            Format::Rg11b10Ufloat
+            | Format::Bc6hRgbUfloat
+            | Format::Rgb9e5Ufloat
+            | Format::Etc2Rgb8Unorm
+            | Format::Etc2Rgb8UnormSrgb => 3,
             _ => 4,
         }
     }
@@ -442,7 +507,9 @@ impl Format {
             Format::R16Uint | Format::R32Uint | Format::Rg32Uint | Format::Rgba32Uint => {
                 FormatClass::Uint
             }
-            Format::Rgb10a2Unorm | Format::Rg11b10Ufloat => FormatClass::Packed,
+            Format::Rgb10a2Unorm | Format::Rg11b10Ufloat | Format::Rgb9e5Ufloat => {
+                FormatClass::Packed
+            }
             Format::Depth16Unorm | Format::Depth32Float | Format::Depth24PlusStencil8 => {
                 FormatClass::Depth
             }

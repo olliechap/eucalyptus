@@ -166,13 +166,16 @@ window.
 ## The colour-vision filters
 
 **Where.** `ColorVision::simulation` and `ColorVision::correction` in `access.rs`.
-`AccessSettings::filter_matrix` combines them into the one matrix the tonemap pass applies, after the
-grade, to linear display RGB, then clamps each channel to 0..1. Settings: `r.post.colorblind_filter`
-(off, protan, deutan, tritan), `r.post.colorblind_strength` (0 to 1) and
-`r.post.colorblind_simulation`.
+`AccessSettings::color_filter` folds them into one matrix a simulation plane (`ColorFilter`), which the
+tonemap pass applies after the grade to linear display RGB, then brings into 0..1 with the
+hue-preserving range step `fit_range` (POST-28; before it, each channel was clamped). Settings:
+`r.post.colorblind_filter` (off, protan, deutan, tritan), `r.post.colorblind_strength` (0 to 1),
+`r.post.colorblind_simulation` and `r.post.colorblind_simulation_severity` (0.1 to 1, default 1).
 
-**Simulation.** Machado, Oliveira and Fernandes (2009), full severity (1.0), in linear RGB, row-major.
-Each row sums to 1, so greys stay grey.
+**Simulation.** Machado, Oliveira and Fernandes (2009), in linear RGB, row-major, for protan and deutan:
+the authors' published matrices at severity 0, 0.1, ... 1, interpolated linearly between the steps;
+Each row sums to 1, so greys stay grey. The correction is built on the full-severity matrices
+below; tritan's is used by the correction only.
 
 | Protan | | |
 |---|---|---|
@@ -191,6 +194,17 @@ Each row sums to 1, so greys stay grey.
 | 1.255528 | -0.076749 | -0.178779 |
 | -0.078411 | 0.930809 | 0.147602 |
 | 0.004733 | 0.691367 | 0.303900 |
+
+Tritan is simulated with Brettel, Viénot and Mollon (1997) since POST-28: a colour's S-cone response
+(Hunt-Pointer-Estevez cones, scaled so white is 1, 1, 1) is replaced so it lies on the half-plane
+through white and 485 nm when its M:L ratio is above white's, else the half-plane through white and
+660 nm (CIE 1931 2° values at both). Each plane is one matrix, so the GPU picks one of two per pixel.
+Below severity 1 the tritan simulation is mixed with the image by the severity. The CPU check
+(`tritan_machado_and_brettel_disagree_visibly` in `access.rs`) over clip 2's colours and the
+primaries found Machado's tritan matrix (determinant 0.24, so it keeps a third dimension a tritanope
+does not see) up to 0.106 Oklab apart from Brettel's (green; purple 0.059, magenta 0.072), with
+purple, yellow and green 34° to 41° of hue away, where 0.02 is about one just-noticeable step. Brettel's
+output keeps to two hues, about 12° and -138°, as a dichromat's should.
 
 **Correction.** Daltonisation: the colour lost to the simulation (identity minus the simulation) is
 moved by a fixed shift matrix into channels that vision can see, and the result is mixed with the
@@ -217,7 +231,12 @@ the tritan shift is the engine's own analogue (question 7, ruled 2026-12-08). At
 | 0.0000 | 0.0000 | 1.0000 |
 
 Rows sum to 1, so greys stay grey. The negative weights push saturated colours out of range (pure
-green through the protan correction has blue at -0.69), and the clamp then changes their hue.
+green through the protan correction has blue at -0.69). The range step after the filter keeps the hue
+the correction makes: below 0, the colour is mixed towards its own Rec.709 luminance just enough that
+its least channel is 0, which keeps its luminance; then, above 1, it is scaled by 1 over its largest
+channel. Over the six primaries and secondaries through each full-strength correction, the Oklab hue
+moves at most 5.1° (the test's bound is 6°) where a per-channel clamp moved it up to 21°
+(`the_range_step_keeps_the_hue_the_correction_makes`).
 
 **Test clips.**
 
@@ -225,13 +244,16 @@ green through the protan correction has blue at -0.69), and the clamp then chang
    with each correction on, then viewed through the matching simulation.
 2. Blue against purple and yellow against pink, for tritan.
 3. A grey ramp, to check that greys stay neutral.
-4. Fully saturated primaries, to see what the clamp does.
+4. Fully saturated primaries, to see what the range step does: their hue stays within 6° of the
+   correction's (Oklab) where the old clamp moved it up to 21°, and those that went below 0 lose
+   saturation, not lightness.
 5. Each correction at strength 0.25, 0.5 and 1.
 
 **How to reproduce.** `colour_filters_are_identity_off_and_separate_red_from_green_for_protan` in
 `access.rs` checks that a red and green pair is further apart after the protan correction as seen
 through the protan simulation. `colour_filters_apply_their_matrix_and_the_setting_turns_them_on` in `euc_post/tests/gpu.rs` checks
-the GPU against the CPU matrix. `post_capture` with the settings above writes the final image of a built-in
+the GPU against the CPU filter, with a green the deutan correction pushes out of range and Brettel's
+tritan at severity 0.5 with one pixel on each plane. `post_capture` with the settings above writes the final image of a built-in
 scene as a PNG.
 
 **Questions for the reviewer.**

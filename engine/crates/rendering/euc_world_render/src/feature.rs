@@ -31,8 +31,8 @@ use euc_renderer::{
     GBUFFER_DEPTH, SHADOW_CONSTANT_BIAS, SHADOW_SLOPE_BIAS,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, CullMode, DepthState, Format,
+    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
+    Buffer, BufferDesc, BufferUsage, ColorTarget, CullMode, DepthState, Format,
     GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc, PipelineHandle, RasterState,
     ShaderStages, StoreOp, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
@@ -549,23 +549,14 @@ impl RenderFeature for HlodFeature {
                         return;
                     }
                     ctx.encoder.set_pipeline(pipeline);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "world.hlod.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view)],
-                        ),
+                        "world.hlod.view",
+                        view_layout,
+                        [BindingResource::buffer(view)],
                     );
                     ctx.encoder.set_bind_group(1, scene_group);
-                    ctx.encoder.bind_transient(
-                        2,
-                        &BindGroupDesc::sequential(
-                            HLOD_PASS,
-                            layout,
-                            vec![BindingResource::buffer(records)],
-                        ),
-                    );
+                    ctx.bind_sequential(2, HLOD_PASS, layout, [BindingResource::buffer(records)]);
                     for d in draws {
                         ctx.encoder.set_vertex_buffer(0, d.vertices, 0);
                         ctx.encoder.set_index_buffer(d.indices, 0, IndexFormat::U32);
@@ -701,7 +692,7 @@ impl MapCasterDraws for ProxyDraws {
         self.casters
     }
 
-    fn record(&self, pass: &mut MapCasterPass<'_>) {
+    fn record(&self, pass: &mut MapCasterPass<'_, '_>) {
         let Some(lists) = self.maps.get(pass.map) else {
             return;
         };
@@ -710,22 +701,22 @@ impl MapCasterDraws for ProxyDraws {
             if draws.is_empty() {
                 continue;
             }
-            pass.encoder.set_pipeline(pipeline);
-            pass.encoder.bind_transient(0, pass.view);
-            pass.encoder.set_bind_group(1, pass.scene);
-            pass.encoder.bind_transient(
+            pass.ctx.encoder.set_pipeline(pipeline);
+            pass.bind_view(0);
+            pass.ctx.encoder.set_bind_group(1, pass.scene);
+            pass.ctx.bind_sequential(
                 2,
-                &BindGroupDesc::sequential(
-                    "world.hlod.shadow",
-                    layout,
-                    vec![BindingResource::buffer(pass.data)],
-                ),
+                "world.hlod.shadow",
+                layout,
+                [BindingResource::buffer(pass.data)],
             );
             for d in draws {
-                pass.encoder.set_vertex_buffer(0, d.vertices, 0);
-                pass.encoder
+                pass.ctx.encoder.set_vertex_buffer(0, d.vertices, 0);
+                pass.ctx
+                    .encoder
                     .set_index_buffer(d.indices, 0, IndexFormat::U32);
-                pass.encoder
+                pass.ctx
+                    .encoder
                     .draw_indexed(d.index_count, 1, d.first_index, 0, d.record);
             }
         }

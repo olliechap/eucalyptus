@@ -732,41 +732,37 @@ impl HzbBuild {
         ctx.encoder
             .begin_compute_pass(&ComputePassDesc::new("geometry.hzb"));
         ctx.encoder.set_pipeline(self.copy);
-        ctx.encoder.bind_transient(
+        ctx.bind_sequential(
             0,
-            &BindGroupDesc::sequential(
-                "geometry.hzb.copy",
-                self.copy_layout,
-                vec![
-                    BindingResource::Texture(depth),
-                    BindingResource::TextureMip {
-                        texture: target,
-                        mip: 0,
-                    },
-                ],
-            ),
+            "geometry.hzb.copy",
+            self.copy_layout,
+            [
+                BindingResource::Texture(depth),
+                BindingResource::TextureMip {
+                    texture: target,
+                    mip: 0,
+                },
+            ],
         );
         ctx.encoder
             .dispatch(width.div_ceil(8), height.div_ceil(8), 1);
         ctx.encoder.set_pipeline(self.reduce);
         for mip in 1..self.mips {
             let (w, h) = ((width >> mip).max(1), (height >> mip).max(1));
-            ctx.encoder.bind_transient(
+            ctx.bind_sequential(
                 0,
-                &BindGroupDesc::sequential(
-                    "geometry.hzb.reduce",
-                    self.reduce_layout,
-                    vec![
-                        BindingResource::TextureMip {
-                            texture: target,
-                            mip: mip - 1,
-                        },
-                        BindingResource::TextureMip {
-                            texture: target,
-                            mip,
-                        },
-                    ],
-                ),
+                "geometry.hzb.reduce",
+                self.reduce_layout,
+                [
+                    BindingResource::TextureMip {
+                        texture: target,
+                        mip: mip - 1,
+                    },
+                    BindingResource::TextureMip {
+                        texture: target,
+                        mip,
+                    },
+                ],
             );
             ctx.encoder.dispatch(w.div_ceil(8), h.div_ceil(8), 1);
         }
@@ -1607,12 +1603,9 @@ impl RenderFeature for CullingFeature {
                     ctx.encoder
                         .begin_compute_pass(&ComputePassDesc::new("geometry.cull"));
                     ctx.encoder.set_pipeline(pipeline);
-                    ctx.encoder.bind_transient(0, &view_group);
+                    ctx.bind_desc(0, &view_group);
                     ctx.encoder.set_bind_group(1, scene_group);
-                    ctx.encoder.bind_transient(
-                        2,
-                        &BindGroupDesc::sequential("geometry.cull", layout, entries),
-                    );
+                    ctx.bind_sequential(2, "geometry.cull", layout, entries);
                     ctx.encoder
                         .dispatch(instance_count.div_ceil(64).max(1), 1, 1);
                     ctx.encoder.end_compute_pass();
@@ -1632,7 +1625,7 @@ impl RenderFeature for CullingFeature {
                             entries: instance_count,
                             count_draws: counted_bins,
                         };
-                        batcher.record(ctx.encoder, &view_group, scene_group, run);
+                        batcher.record(ctx, &view_group, scene_group, run);
                     }
                     if let Some((frozen, frozen_vis)) = capture {
                         for ((from, to), size) in lists.iter().zip(frozen).zip(sizes) {
@@ -1784,18 +1777,18 @@ impl RenderFeature for CullingFeature {
                                 "geometry.vis_late_begin",
                             ));
                             ctx.encoder.set_pipeline(late_begin);
-                            ctx.encoder.bind_transient(0, &view_group);
+                            ctx.bind_desc(0, &view_group);
                             ctx.encoder.set_bind_group(1, scene_group);
-                            ctx.encoder.bind_transient(2, &group);
+                            ctx.bind_desc(2, &group);
                             ctx.encoder.dispatch(1, 1, 1);
                             ctx.encoder.end_compute_pass();
                         }
                         ctx.encoder
                             .begin_compute_pass(&ComputePassDesc::new("geometry.cull_late"));
                         ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(0, &view_group);
+                        ctx.bind_desc(0, &view_group);
                         ctx.encoder.set_bind_group(1, scene_group);
-                        ctx.encoder.bind_transient(2, &group);
+                        ctx.bind_desc(2, &group);
                         // One thread per instance: the candidates are at most that many.
                         ctx.encoder
                             .dispatch(instance_count.div_ceil(64).max(1), 1, 1);
@@ -1816,7 +1809,7 @@ impl RenderFeature for CullingFeature {
                                 entries: instance_count,
                                 count_draws: DRAW_BINS,
                             };
-                            batcher.record(ctx.encoder, &view_group, scene_group, run);
+                            batcher.record(ctx, &view_group, scene_group, run);
                         }
                     })
                 },

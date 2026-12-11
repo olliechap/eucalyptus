@@ -76,9 +76,16 @@ A page has no file system. A 2D game's cooked package is small enough to fetch w
 game starts and mount from memory (IO-16). A 3D game's is not: its reads go to an IO backend that
 issues HTTP range requests and completes on later frames (IO-17), with the package laid out for
 that (APIPE-38). The package's signature check runs either way. Not yet met over HTTP: a
-package read in range chunks mounts unverified until its blocks have signed hashes (IO-22),
+package read in range chunks can be checked block by block against its signature (IO-22,
+review), but `Content` has no trusted key yet, so it mounts unverified,
 and its fetched chunks stay in memory until IO-21, which must land before a 3D web game whose
 package is over about 1 GiB ships.
+
+A 3D game can ship two packages: `web-client` (BC) and `web-client-etc2` (ETC2, EAC and RGB9E5)
+for adapters without BC, which would otherwise decode every BC texture on the CPU at four to eight
+times the memory. The release lists them in order in `<meta name="euc-content-variants">`, and the
+page fetches the first one its WebGPU adapter's features can load, with the BC package last as the
+fallback (APIPE-50b). ASTC is not cooked yet; the list takes a third entry when it is.
 
 ### Sound
 
