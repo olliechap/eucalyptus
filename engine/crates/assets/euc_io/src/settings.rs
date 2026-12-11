@@ -34,6 +34,10 @@ pub struct IoSettings {
     pub zstd_level: u8,
     /// `io.backend`: what package files are read with (IO-07).
     pub backend: ReadBackendChoice,
+    /// `io.web_chunk_budget_mb`: a browser's budget for a package's fetched chunks (IO-21).
+    pub web_chunk_budget_mb: u64,
+    /// `io.web_fetches_in_flight`: a browser's range fetches at once (IO-21).
+    pub web_fetches_in_flight: u32,
 }
 
 impl Default for IoSettings {
@@ -51,6 +55,8 @@ impl Default for IoSettings {
             verify_blocks: VerifyMode::FirstRead,
             zstd_level: 9,
             backend: ReadBackendChoice::Auto,
+            web_chunk_budget_mb: 768,
+            web_fetches_in_flight: 8,
         }
     }
 }
@@ -114,6 +120,12 @@ impl IoSettings {
                 out.budgets_mb[category as usize] = value;
             }
         }
+        if let Some(value) = int("io.web_chunk_budget_mb") {
+            out.web_chunk_budget_mb = value.clamp(64, 3072);
+        }
+        if let Some(value) = int("io.web_fetches_in_flight") {
+            out.web_fetches_in_flight = value.clamp(1, 64) as u32;
+        }
         if let Some(value) = int("io.zstd_level") {
             out.zstd_level = value.min(u64::from(crate::package::MAX_ZSTD_LEVEL)) as u8;
         }
@@ -171,6 +183,14 @@ impl IoSettings {
         FileReads::shared(self.backend)
     }
 
+    /// How much of a package read over HTTP is held and fetched at once (IO-21).
+    pub fn ranged_limits(&self) -> crate::ranged::RangedLimits {
+        crate::ranged::RangedLimits {
+            budget_bytes: self.web_chunk_budget_mb * MB,
+            max_fetches: self.web_fetches_in_flight as usize,
+        }
+    }
+
     pub fn io_config(&self) -> IoConfig {
         IoConfig {
             threads: match self.queue_depth {
@@ -207,6 +227,8 @@ mod tests {
                 "io.verify_blocks": "always",
                 "io.zstd_level": 25,
                 "io.backend": "portable",
+                "io.web_chunk_budget_mb": 10,
+                "io.web_fetches_in_flight": 3,
             }"#,
         )
         .unwrap();
@@ -232,6 +254,13 @@ mod tests {
         assert_eq!(settings.backend, ReadBackendChoice::Portable);
         assert_eq!(IoSettings::default().backend, ReadBackendChoice::Auto);
         assert_eq!(IoSettings::default().io_config().threads, 4);
+        let limits = settings.ranged_limits();
+        assert_eq!(limits.budget_bytes, 64 * MB, "the budget's floor");
+        assert_eq!(limits.max_fetches, 3);
+        assert_eq!(
+            IoSettings::default().ranged_limits(),
+            crate::ranged::RangedLimits::default()
+        );
         let shares: u64 = StreamCategory::ALL
             .iter()
             .map(|c| c.default_share_pct())

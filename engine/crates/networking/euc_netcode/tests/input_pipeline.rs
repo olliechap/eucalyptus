@@ -1164,21 +1164,23 @@ fn layout_carries_the_schemas() {
         channel()
             .schema("euc.input", schema.hash())
             .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
-            .schema(TIMING_REPORT_SCHEMA_NAME, 3)
+            .schema(TIMING_REPORT_SCHEMA_NAME, 4)
             .build()
             .unwrap(),
         "timing version",
     );
-    // A build from before NETC-32's hit confirms (1).
-    refuse(
-        channel()
-            .schema("euc.input", schema.hash())
-            .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
-            .schema(TIMING_REPORT_SCHEMA_NAME, 1)
-            .build()
-            .unwrap(),
-        "timing version",
-    );
+    // Builds from before NETC-32's hit confirms (1) and NETC-54's dropped ticks (2).
+    for old in [1, 2] {
+        refuse(
+            channel()
+                .schema("euc.input", schema.hash())
+                .schema(INPUT_MESSAGE_SCHEMA_NAME, INPUT_MESSAGE_SCHEMA_VERSION)
+                .schema(TIMING_REPORT_SCHEMA_NAME, old)
+                .build()
+                .unwrap(),
+            "timing version",
+        );
+    }
     // A game's own priority is accepted.
     assert!(NetcodeChannels::from_layout(&full(channel()).build().unwrap(), &schema).is_ok());
 }
