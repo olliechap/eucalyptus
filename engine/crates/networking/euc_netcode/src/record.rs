@@ -7,7 +7,8 @@
 //!
 //! This module holds only the server's per-tick record of its own simulation's outcome for
 //! predicted actions: a pawn's motion sample (server tick, feet, movement mode code, the last
-//! discontinuity tick, the pushes out of overlaps its steps made) and a weapon's fire bucket. It is server-only, never replicated and never
+//! discontinuity tick, the pushes out of overlaps its steps made), the marker that asks for a
+//! discontinuity in the next sample ([`MotionDiscontinuity`], NETC-41) and a weapon's fire bucket. It is server-only, never replicated and never
 //! written from a client value. It holds no gameplay types, no thresholds and no detection
 //! logic. Bounds live in [`crate::ValidationLimits`] (the `limits` fence); anything that fits
 //! neither fence is the trigger to move both into a contracts crate at L3, which is a
@@ -71,6 +72,16 @@ fn insert_sorted(v: &mut Vec<Entity>, e: Entity) {
         v.insert(at, e);
     }
 }
+
+/// On a server pawn that something other than its movement step moved this tick: the next
+/// [`ServerMotion`] the game's net layer writes carries a discontinuity, and the marker goes.
+/// Server-only and never replicated. The game's net layer inserts it for its own causes (its
+/// `mark_discontinuity`: a launch pad's impulse, a placement), and [`crate::mark_teleport`]
+/// inserts it on a pawn, because every teleport is a discontinuity (the reverse is not true).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MotionDiscontinuity;
+
+impl Component for MotionDiscontinuity {}
 
 /// Where the server's step left one pawn on a tick, written after physics' sync-out by the
 /// game's net layer. Server-only.

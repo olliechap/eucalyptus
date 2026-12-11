@@ -49,6 +49,8 @@ struct Opts {
     ao: bool,
     edges: bool,
     dither: bool,
+    /// The scene's dither amount (ISO-26); `None` is the default, 1.
+    amount: Option<f32>,
 }
 
 impl Opts {
@@ -56,6 +58,7 @@ impl Opts {
         IsoShading {
             dither: self.dither,
             edge_outlines: self.edges,
+            dither_amount: self.amount.unwrap_or(1.0),
         }
     }
 }
@@ -309,6 +312,7 @@ const COMBOS: [(&str, Opts); 6] = [
             ao: false,
             edges: false,
             dither: false,
+            amount: None,
         },
     ),
     (
@@ -318,6 +322,7 @@ const COMBOS: [(&str, Opts); 6] = [
             ao: false,
             edges: false,
             dither: true,
+            amount: None,
         },
     ),
     (
@@ -327,6 +332,7 @@ const COMBOS: [(&str, Opts); 6] = [
             ao: false,
             edges: false,
             dither: true,
+            amount: None,
         },
     ),
     (
@@ -336,6 +342,7 @@ const COMBOS: [(&str, Opts); 6] = [
             ao: false,
             edges: true,
             dither: true,
+            amount: None,
         },
     ),
     (
@@ -345,6 +352,7 @@ const COMBOS: [(&str, Opts); 6] = [
             ao: true,
             edges: false,
             dither: true,
+            amount: None,
         },
     ),
     (
@@ -354,6 +362,7 @@ const COMBOS: [(&str, Opts); 6] = [
             ao: true,
             edges: true,
             dither: true,
+            amount: None,
         },
     ),
 ];
@@ -500,6 +509,48 @@ fn dither_thresholds_are_exact_and_the_setting_off_shows_hard_bands() {
         assert_eq!(upper, if dither { 32 * 32 * 6 / 16 } else { 0 });
         assert!(gpu_colours.iter().all(|c| c[0] == 120 || c[0] == 170));
     }
+}
+
+#[test]
+fn dither_amounts_and_ramp_finishes_match_the_cpu_exactly() {
+    // ISO-26: the scene's amount, a ramp's own amount and a solid ramp, on the floor away from
+    // every threshold.
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(g) = gpu() else { return };
+    let proj = IsoProjection {
+        origin: Vec2::new(16.0, 16.0),
+        ..IsoProjection::top_down(4.0)
+    };
+    let colours = |c: &Case<'_>, o: Opts| {
+        let cpu: Vec<_> = cpu_run(c, o).texels().iter().map(|t| t.color).collect();
+        let (gpu, _) = gpu_run(&g, c, o);
+        let gpu: Vec<_> = gpu.iter().map(|t| t.color).collect();
+        assert_eq!(cpu, gpu, "{o:?}");
+        gpu.iter().filter(|c| c[0] == 170).count()
+    };
+    let plain = floor_case(proj, 32, 32);
+    for (amount, upper) in [(1.0, 6), (0.5, 5), (0.2, 0), (0.0, 0)] {
+        let o = Opts {
+            dither: true,
+            amount: Some(amount),
+            ..Opts::default()
+        };
+        assert_eq!(colours(&plain, o), 32 * 32 * upper / 16, "amount {amount}");
+    }
+    let dithered = Opts {
+        dither: true,
+        ..Opts::default()
+    };
+    let mut own = floor_case(proj, 32, 32);
+    own.palette.ramps[0] = own.palette.ramps[0].clone().with_dither(0.5);
+    assert_eq!(colours(&own, dithered), 32 * 32 * 5 / 16);
+    // A solid ramp in full shadow takes its second step, undithered.
+    let mut solid = floor_case(proj, 32, 32);
+    solid.palette.ramps[0] = solid.palette.ramps[0].clone().solid();
+    solid.sun.ambient = 0.0;
+    colours(&solid, dithered);
+    let (gpu, _) = gpu_run(&g, &solid, dithered);
+    assert!(gpu.iter().all(|t| t.color == [70, 70, 70, 255]));
 }
 
 #[test]

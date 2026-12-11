@@ -11,6 +11,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Need | Use |
 |---|---|
 | A seeded random stream (dice, loot, spawns) | `euc_math::Rng` (PCG, seeded with SplitMix64; one `StreamId` per use) and `Rng::range_u32` for unbiased ranges |
+| A fresh seed for a new run, on desktop and in the browser | `euc_platform::entropy_seed()` (outside the fixed tick; record it with the run) |
 | A random value from a position or an id, with no state | `euc_math::HashRng` |
 | Value, Perlin or simplex noise, fBm, domain warp | `euc_math::Noise` (`value2`, `perlin2`, `simplex2`, `fbm3`, `domain_warp3`) |
 | Points spread evenly with a minimum gap (trees, rocks, spawn points) | `euc_math::poisson_disc` |
@@ -58,6 +59,11 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Fog of war drawn over an iso frame | `euc_iso::draw_explore_mask` |
 | Objects that appear whole when the ground they stand on is seen, with the ground behind showing until then | `Draw::with_anchor`, `IsoFrame::with_under_layer` (or `ChunkCache::with_under_layer`), `reveal_anchors` |
 | Leaves and grass that sway in baked chunks; stains added after the bake | `Draw::with_sway` and `ChunkCache::set_flutter_time`; `ChunkCache::add_decal` with a `Decal` |
+| Swaying scenery that holds still for players who turn on reduced motion | `ChunkCache::apply_setting` with `ui.reduced_motion` (or `set_reduced_motion`) |
+| Softer dither, and figures that read as solid | `IsoShading::dither_amount` (`iso.dither_amount`), `Ramp::with_dither`, `Ramp::solid` |
+| A game's own step offset on baked scenery too | `ChunkCache::shade_baked_with` (as `IsoFrame::shade_with` on the frame) |
+| Ramps from a style's formula (scale, then mix toward a colour) | `Ramp::from_recipe` with `RampStep`s |
+| A figure or creature drawn at another size | `Draw::scaled_about(pivot, k)` |
 | Textured ground (grass, road, moving water) under everything | `IsoFrame::draw_ground` with `GroundPaint`, `repaint_animated`; `ChunkCache::update_with_ground` |
 | Roofs thinning round the player, a silhouette through walls | `IsoFrame::cut_near` / `CutAway`, `IsoFrame::xray` with `XRay` |
 | A keyed clip on the arms over procedural legs | `blend_poses` with a `BoneMask` (`Rig::subtree_mask`), `FigureClip::sample_over` |

@@ -19,6 +19,7 @@
 
 mod crash;
 mod display;
+mod entropy;
 pub mod env;
 // gilrs, macOS's gamepad backend until PLAT-13. Linux and Windows link no gilrs (PLAT-11), and
 // without its feature neither does a macOS server.
@@ -88,6 +89,7 @@ pub use display::{
     parse_resolution, pick_mode, DisplaySettings, MonitorInfo, VideoMode, WindowMode, MONITOR_KEY,
     REFRESH_KEY, RESOLUTION_KEY, WINDOW_MODE_KEY,
 };
+pub use entropy::{entropy_seed, try_entropy_seed, EntropyError};
 pub use input::{
     now_ns, DeviceDesc, DeviceEvent, DeviceId, DeviceInfo, DeviceKind, GamepadBackend,
     HapticsCommand, PadAxis, PadButton, PadTriggerEffect, RawInput, RawInputDesc, RawInputEvent,

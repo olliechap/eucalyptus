@@ -40,7 +40,9 @@
   repainted, and swaying scenery (ISO-24).
 - **Built (review):** on the GPU, the chunk cache's decals and baked shadows, with shadow marks
   on every layer (ISO-25).
-- **Missing:** nothing in P3c or P4.
+- **Missing:** the fifth round of feedback (ISO-26 to ISO-37): dither amount and ramp finishes,
+  a ramp recipe, reduced motion, scaled draws, shadow tints and direction, gloss and bounce, tinted
+  edges, a clamped follow camera, a scene grade, grass tufts and PNG frames.
 
 ## Work packages
 
@@ -2100,6 +2102,499 @@ Person check:
   wherever no baked shadow was marked, as before.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 3: MARK; built in #725 (`53fb2502`); retro read and its PSO checks decided in this ruling (P1); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
+
+## Fifth round of feedback (ISO-26 to ISO-37)
+
+A cozy isometric game built on the public engine, and the house style guide written for it, sent
+their notes on 2026-12-11. Like the rounds before, the engine takes no code, palette or content
+from either: each WP is generic and proves itself with generated scenes. Most of the notes are
+shading and motion details the CPU path lacks; a few (shadow tint, edge tint, the night grade)
+the game wrote as its own post passes, which confirms the need. Where a WP changes what the CPU
+path draws, the GPU path follows it in the same WP, since the CPU path is the reference (module
+rule 1).
+
+### ISO-26 Dither amount and ramp finishes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ISO-22, ISO-13 | review |
+
+**Goal.** A scene can soften the dither between ramp steps, a ramp can carry its own finish (a
+dither amount of its own, and a lowest step it never goes below, so figures read as solid), and
+the shading baked with the chunks takes the game's own step offset like the frame's shade does.
+
+**Read first.** ISO-03, ISO-18, ISO-22 above; `shade.rs`, `bake.rs` (`shade_baked`),
+`gpu/passes.rs` and `gpu/passes.wgsl` (`fs_shade`).
+
+**Change.** `shade.rs`, `bake.rs`, `gpu/passes.rs`, `gpu/passes.wgsl`, `iso.settings.ron`.
+
+**API.**
+
+```rust
+pub const DITHER_AMOUNT: &str = "iso.dither_amount";
+pub struct IsoShading { pub dither: bool, pub edge_outlines: bool, pub dither_amount: f32 } // PartialEq, no longer Eq
+impl IsoShading { pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool; }
+impl Ramp {
+    pub fn with_dither(self, amount: f32) -> Self;
+    pub fn with_lowest_step(self, step: usize) -> Self;
+    pub fn solid(self) -> Self;
+    pub fn dither(&self) -> Option<f32>;
+    pub fn lowest_step(&self) -> usize;
+}
+pub fn dither_threshold(threshold: f32, amount: f32) -> Option<f32>;
+impl ChunkCache {
+    pub fn shade_baked_with(&mut self, palette: &Palette, sun: &Sun, shading: &IsoShading, offset: StepOffset<'_>) -> u32;
+    pub fn shade_baked_with_parallel(&mut self, jobs: &JobSystem, palette: &Palette, sun: &Sun, shading: &IsoShading, offset: StepOffset<'_>) -> u32;
+}
+```
+
+**Steps.**
+1. The amount is the width of the band the Bayer threshold spans, in ramp steps: 1 (the
+   default) is today's full-step dither, 0.7 spans ±0.35 of a step round the midpoint, 0 rounds.
+   `dither_threshold(t, a)` gives `0.5 + (t - 0.5) * a` for an amount in (0, 1] (clamped), and
+   `None` (round) for 0, so an amount of 0 picks exactly the steps `iso.dither` off picks.
+2. A ramp's own amount (`with_dither`) wins over the scene's. `with_lowest_step(k)` clamps the
+   picked step to at least `k` (and at most the top step); light still spreads over every step.
+   `solid()` is `with_dither(0.0).with_lowest_step(1)`.
+3. `shade`, `shade_with`, their parallel forms and `shade_baked` use both. `shade_baked_with`
+   adds the offset as `shade_with` does; a cache shaded with an offset is shaded again only on
+   `unshade_baked` or a new sun or setting, as the offset cannot be compared.
+4. The GPU's `fs_shade` reads the scene amount from the params and each ramp's amount and lowest
+   step from two more words per ramp (`RAMP_WORDS` 23 to 25), with the same formula.
+
+**Tests.** `round5_tests.rs`: `amount_one_is_the_full_dither` (the step counts ISO-03's test
+counts; the hash goldens hold); `amount_zero_picks_what_dither_off_picks`; `amount_narrows_the_band`
+(a level 0.4 of a step above a step takes the upper step at 6 of 16 pixels with amount 1, 5 of 16
+with 0.5 and none with 0.2);
+`a_ramps_amount_wins_over_the_scene`; `solid_never_takes_the_lowest_step`;
+`iso_dither_amount_applies`. `round4_tests.rs`: `baked_shading_with_an_offset_equals_shade_with`.
+GPU: `fs_shade` with an amount and a solid ramp matches the CPU within ISO-07d's tolerance
+(`gpu/passes_tests.rs`, skipped without an adapter).
+
+**Settings.** Add `iso.dither_amount` (Float 0 to 1, default 1, `scope: Game`, live).
+
+**Done when.** `cargo test -p euc_iso`, `cargo run -p xtask -- check-settings`, clippy and fmt.
+
+**Review.** The default draws the same texels as before (the existing goldens do not move). The
+PSO `iso.gpu.shade` is rebuilt from new text (a person check, as ISO-23's). The GPU agrees
+exactly on lavapipe; a GPU that fuses `0.5 + (t − 0.5) × amount` into one multiply-add may flip a
+pixel at an exact tie, which ISO-07d's tolerance covers.
+
+**Built (review).** As above. `dither_threshold` returns the Bayer threshold itself for an
+amount of 1 or more, so the default draws the same texels (the hash goldens hold), and `None` for
+0, NaN or infinity. `IsoShading` lost `Eq` (it holds an `f32`); a game that builds it by a struct
+literal adds `..IsoShading::default()`. Tests as listed, in `round5_tests.rs`, `round4_tests.rs`
+and `gpu/passes_tests.rs` (`dither_amounts_and_ramp_finishes_match_the_cpu_exactly`, exact on
+lavapipe). Person check: the PSO `iso.gpu.shade` is rebuilt from new text (its bind group layout
+is unchanged).
+
+### ISO-27 A ramp from a step recipe
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ISO-03 | review |
+
+**Goal.** A style that defines its ramps by a formula (each step the base scaled, then mixed
+toward a shadow or highlight colour) can build them from a base colour, rather than loading the
+steps from a file. `Ramp::generate` works in OKLab and gives other colours.
+
+**Read first.** ISO-03; `shade.rs` (`Ramp::generate`).
+
+**Change.** `shade.rs`.
+
+**API.**
+
+```rust
+pub struct RampStep { pub scale: f32, pub toward: Rgba8, pub mix: f32 }
+impl RampStep { pub const fn new(scale: f32, toward: Rgba8, mix: f32) -> Self; }
+impl Ramp { pub fn from_recipe(base: Rgba8, recipe: &[RampStep]) -> Option<Self>; }
+```
+
+**Steps.** Each step is `lerp(base × scale, toward, mix)` per channel in sRGB bytes, as the style
+writes it, rounded and clamped to 0 to 255, with the base's alpha. `None` for an empty recipe or
+more than `MAX_RAMP_STEPS` steps. The recipe is the game's (a style constant), not the engine's.
+
+**Tests.** `a_recipe_step_scales_then_mixes` (hand-worked bytes for a five-step recipe);
+`a_recipe_of_scale_one_and_no_mix_is_the_base`; `an_empty_or_long_recipe_is_none`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** sRGB bytes, not linear light: that is what the style's formula means.
+
+**Built (review).** As above, with `RampStep::apply` public for a single colour. A scale or
+mix that is not finite counts as 1 and 0. Tests as listed, in `round5_tests.rs`.
+
+### ISO-28 Scenery holds still with reduced motion
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ISO-09, ISO-24 | review |
+
+**Goal.** A player who turns on `ui.reduced_motion` sees swaying scenery hold still, on the CPU
+and GPU chunk caches.
+
+**Read first.** ISO-09, ISO-24; `bake.rs` (`apply_setting`, `set_flutter_time`),
+`gpu/chunks.rs`; player settings' `ui.reduced_motion`.
+
+**Change.** `bake.rs`, `gpu/chunks.rs`, `iso.settings.ron` (comment only).
+
+**API.**
+
+```rust
+pub const REDUCED_MOTION: &str = "ui.reduced_motion";
+impl ChunkCache { pub fn set_reduced_motion(&mut self, on: bool); pub fn reduced_motion(&self) -> bool; }
+impl GpuChunkCache { pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool; pub fn set_reduced_motion(&mut self, on: bool); }
+```
+
+**Steps.** `apply_setting` also takes `ui.reduced_motion` (a toggle). While it is on,
+`set_flutter_time` and `set_flutter_step` hold the step at 0, so every swaying texel sits at
+rest; turning it off resumes from the clock. The GPU cache forwards to its layout.
+
+**Tests.** `reduced_motion_holds_the_flutter_still` (a composed frame at two times is identical
+with it on and differs with it off); `reduced_motion_applies_from_the_setting`; the GPU cache's
+forward.
+
+**Settings.** None new: the module reads `ui.reduced_motion`, owned by player settings. The
+comment at the top of `iso.settings.ron` says so.
+
+**Done when.** `cargo test -p euc_iso`, `check-settings`, clippy and fmt.
+
+**Review.** The setting stays owned by `ui.`; no copy of it under `iso.`.
+
+**Built (review).** As above, plus `GpuChunkCache::reduced_motion`. `REDUCED_MOTION` is the
+player setting's key, re-exported; `iso.settings.ron`'s header says the module reads it. Tests:
+`reduced_motion_holds_the_flutter_still` and `reduced_motion_applies_from_the_setting` in
+`bake_tests.rs` (held frames equal the scene baked without a sway: reduced motion composes every
+swaying texel at offset 0, whatever its phase, not at step 0);
+`the_gpu_cache_takes_reduced_motion_from_the_setting` in `gpu/chunks_tests.rs`.
+
+### ISO-29 Scaled draws
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ISO-02 | review |
+
+**Goal.** A game draws a figure or creature built as a list of draws at another size (a child, a
+large fish) without rebuilding it.
+
+**Read first.** ISO-02; `frame.rs` (`Prim`, `Draw`).
+
+**Change.** `frame.rs`.
+
+**API.**
+
+```rust
+impl<'a> Prim<'a> { pub fn scaled_about(self, pivot: Vec3, k: f32) -> Self; }
+impl<'a> Draw<'a> { pub fn scaled_about(self, pivot: Vec3, k: f32) -> Self; }
+```
+
+**Steps.** Positions move to `pivot + (p - pivot) × k`; radii, halves and heights scale by `k`;
+yaw is kept; the anchor (a ground point) moves with the pivot's x and y. A sprite moves its feet
+only (sprites are pixel art and do not resample). A `k` that is not positive and finite returns
+the draw unchanged.
+
+**Tests.** `scaling_by_one_changes_nothing`; `a_box_scaled_about_its_base_keeps_its_base`;
+`scaled_draws_cover_the_scaled_area` (a sphere at k = 2 covers about four times the pixels);
+`a_sprite_moves_but_keeps_its_size`; `bad_scales_change_nothing`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** Pure functions; no allocation.
+
+**Built (review).** As above; a `k` of exactly 1 also returns the draw unchanged, so a list
+scaled by 1 is bit-identical. Tests as listed, in `round5_tests.rs`.
+
+### ISO-30 Shadows on flat paint and a shadow tint
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-15, ISO-22, ISO-13 | todo |
+
+**Goal.** Shadows show on flat-painted texels too (ground painted per pixel through
+`GroundPaint`, flat props), as a multiply by a tint, so a style can give shadows a colour
+instead of the ambient step of a ramp. Shadows do not stack: a texel is either in shadow or not.
+
+**Read first.** ISO-04, ISO-10, ISO-15; `shade.rs` (`ShadeAt::shade` returns early for texels
+that are not ramp texels), `passes.rs`, `gpu/passes.wgsl`.
+
+**Change.** `shade.rs`, `passes.rs`, the GPU shade pass.
+
+**API.**
+
+```rust
+pub struct ShadowTint { pub flat: [f32; 3], pub ramps: Option<[f32; 3]> }
+impl Sun { pub fn with_tint(self, tint: ShadowTint) -> Self; } // Sun gains `pub tint: Option<ShadowTint>`
+```
+
+`Sun` stays `Copy + PartialEq` (the baked-shading key compares it). A game that builds a `Sun`
+by struct literal adds `..Sun::default()`, as ISO-26 asked of `IsoShading`.
+
+**Steps.** With a tint, `shade` multiplies a shadowed flat texel's colour by `flat` once (the
+`SHADED` flag keeps a second shade from tinting it again). `ramps`, when set, multiplies a
+shadowed ramp texel's picked colour as well (the ambient step still applies). Without a tint
+nothing changes. The GPU pass does the same.
+
+**Tests.** `a_tint_darkens_shadowed_flat_ground`; `flat_texels_are_tinted_once`;
+`no_tint_changes_nothing` (goldens hold); `ramp_tint_multiplies_the_picked_step`; GPU match.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** Contact marks (ISO-31) use the same tint path with their own colour.
+
+### ISO-31 A shadow direction of its own and contact marks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-30 | todo |
+
+**Goal.** Faces keep the light of the sun while shadows fall longer and flatter in their own
+direction, and a small darker ellipse sits under a caster's base apart from its cast shadow.
+
+**Read first.** ISO-04, ISO-15, ISO-16; `passes.rs` (`sun_projection`, `shadows_with`),
+`bake.rs` (baked shadows).
+
+**Change.** `shade.rs`, `passes.rs`, `bake.rs`, the GPU shadow pass.
+
+**API.**
+
+```rust
+impl Sun { pub fn with_shadow_offset(self, per_metre: Vec2) -> Self; } // Sun gains `pub shadow: Option<Vec2>`
+pub struct ContactMark { pub base: Vec3, pub half: Vec2, pub tint: [f32; 3] }
+impl IsoFrame { pub fn contact_marks(&mut self, proj: &IsoProjection, marks: &[ContactMark]); }
+```
+
+**Steps.** With `shadow` set, the shadow passes (live and baked) cast along the ground offset
+`per_metre × height` instead of along the face light's direction; `light` is unchanged.
+`contact_marks` multiplies the ground texels inside each ellipse (on the ground plane at the
+base's height) by its tint once, on top of a cast shadow but never twice.
+
+**Tests.** `a_shadow_offset_moves_the_shadow_and_not_the_faces`;
+`baked_and_live_shadows_agree_with_an_offset`; `contact_marks_do_not_stack`; GPU match.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** The shadow's sun view for baked shadows is keyed by the offset, so a change re-bakes.
+
+### ISO-32 Gloss and ground bounce on spheres
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-26 | todo |
+
+**Goal.** A ramp can carry a highlight (light above a level becomes a fixed colour) and a
+ground bounce (the lower half of a rounded surface keeps a floor of light that grows downward),
+so spheres and capsules read as round.
+
+**Read first.** ISO-03, ISO-26; `shade.rs`.
+
+**Change.** `shade.rs`, the GPU shade pass.
+
+**API.**
+
+```rust
+pub struct Gloss { pub above: f32, pub color: Rgba8 }
+pub struct Bounce { pub floor: f32, pub grow: f32 }
+impl Ramp { pub fn with_gloss(self, gloss: Gloss) -> Self; pub fn with_bounce(self, bounce: Bounce) -> Self; }
+```
+
+**Steps.** Gloss: a lit level above `above` takes `color` (no dither). Bounce: a texel whose
+normal points down (`n.z < 0`) keeps at least `floor + grow × (-n.z)`. Both apply after the
+ambient and occlusion and before the pick.
+
+**Tests.** `gloss_paints_the_brightest_texels`; `bounce_lifts_the_underside`;
+`ramps_without_them_are_unchanged`; GPU match.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** Per ramp, so boxes are untouched.
+
+### ISO-33 Edges that tint
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-04, ISO-13 | todo |
+
+**Goal.** Edges can darken or warm the object's own colour instead of replacing it, measure the
+depth jump without the ground's own slope, and leave ground texels alone.
+
+**Read first.** ISO-04; `passes.rs` (`EdgeStyle`, `edges`), `gpu/passes.wgsl` (`fs_edges`).
+
+**Change.** `passes.rs`, the GPU edge pass.
+
+**API.**
+
+```rust
+pub enum EdgeMode { Replace, Tint }
+pub struct EdgeStyle { /* as now */ pub mode: EdgeMode, pub outline_tint: [f32; 3], pub behind_tint: [f32; 3], pub rim_toward: Rgba8, pub rim_mix: [f32; 3], pub skip_ground: bool }
+```
+
+**Steps.** In `Tint` mode: an object texel whose neighbour is ground or empty is multiplied by
+`outline_tint`; one whose neighbour is a nearer object by `behind_tint`; a top or left texel in
+front of another object is mixed toward `rim_toward` by `rim_mix` per channel. With
+`skip_ground`, ground texels are never edges. The jump is measured after removing the depth the
+ground's slope gives a neighbour one pixel away, so flat ground never edges. `Replace` is today's
+behaviour and the default.
+
+**Tests.** `replace_is_unchanged` (goldens); `tint_multiplies_outlines`;
+`behind_tint_marks_the_farther_object`; `rims_mix_toward_the_colour`; `ground_never_edges`; GPU
+match.
+
+**Settings.** None (`iso.edge_outlines` still turns edges off).
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** `EdgeStyle::default()` draws today's edges.
+
+### ISO-34 A follow camera on the projected map
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-01, ISO-06 | todo |
+
+**Goal.** The open-world framing comes from the engine: `FollowCamera2d`'s dead zone and easing
+in screen pixels, clamped so the view never shows past the map's projected diamond (not a
+screen-space box), the origin on whole pixels, and the chunks near the view baked as it moves.
+
+**Read first.** ISO-01 (`IsoCamera`, the follow example), ISO-06 (`chunks_near`);
+`euc_gameplay_topdown`'s `FollowCamera2d`.
+
+**Change.** `projection.rs`, `bake.rs` (an example in docs only).
+
+**API.**
+
+```rust
+impl IsoCamera {
+    pub fn clamp_to_ground(&mut self, lo: Vec2, hi: Vec2, height: f32);
+    pub fn ground_bounds_px(&self, lo: Vec2, hi: Vec2, height: f32) -> [Vec2; 4];
+}
+```
+
+**Steps.** `clamp_to_ground` moves `center_px` the least so that the view's four corners, put on
+the ground, lie inside the rectangle `lo..hi` (the map's ground bounds) seen from `height`; a view
+larger than the map centres it on that axis. It runs after the follow and before the snap. The
+module spec's camera section shows the whole loop with `chunks_near` and `update`.
+
+**Tests.** `a_clamped_view_never_shows_past_the_map` (a walk round a map's edge, every corner
+inside); `a_view_wider_than_the_map_centres`; `the_clamp_keeps_whole_pixels`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** No new camera type: the follow stays `FollowCamera2d`.
+
+### ISO-35 A scene grade
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-14, ISO-13 | todo |
+
+**Goal.** Night (or any mood) as a whole-scene grade, each channel `c × mul + add`, with
+emissive paints (lamp glass) and chosen paints (paper) left ungraded, under ISO-14's pools of
+light.
+
+**Read first.** ISO-14; `light.rs`, `gpu/passes.wgsl` (light pass).
+
+**Change.** `light.rs`, the GPU light pass.
+
+**API.**
+
+```rust
+pub struct SceneGrade { pub mul: [f32; 3], pub add: [f32; 3], pub keep: Vec<u16> }
+impl IsoLights { pub fn with_grade(self, grade: SceneGrade) -> Self; }
+```
+
+**Steps.** `IsoFrame::light` grades every drawn texel whose paint is not in `keep` before the
+pools add their light. The grade stacks after `IsoLights::ambient` (itself a per-channel
+multiply): ambient keeps darkening as today, and the grade adds the offset a multiply cannot; pools then lift the graded colour toward the ungraded one in the existing
+dithered bands. `add` is in bytes.
+
+**Tests.** `a_grade_maps_each_channel`; `kept_paints_are_not_graded`;
+`pools_lift_toward_the_ungraded_colour`; GPU match.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** A grade of `mul` 1 and `add` 0 changes nothing.
+
+### ISO-36 Grass tufts and bending sway
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ISO-09, ISO-10, ISO-24, ISO-28 | todo |
+
+**Goal.** Ground can grow short blades whose tips bend with a rolling gust while their bases stay
+put, and leaf clusters move in x and y with a reach that grows with height.
+
+**Read first.** ISO-09, ISO-10, ISO-24; `frame.rs` (`Sway`, `sway_offset`), `ground.rs`,
+`bake.rs`.
+
+**Change.** `frame.rs`, `ground.rs`, `bake.rs`, the GPU chunk cache.
+
+**API.**
+
+```rust
+pub struct Tufts { pub share: f32, pub height: [u8; 2], pub bloom_share: f32, pub seed: u64, pub blade: Paint, pub bloom: Paint }
+pub enum SwayShape { Shift, Bend, Reach } // Sway gains `pub shape: SwayShape`, default Shift
+pub struct Gust { pub direction: Vec2, pub wavelength: f32, pub speed: f32 }
+impl ChunkCache { pub fn with_tufts(self, tufts: Tufts) -> Self; pub fn set_gust(&mut self, gust: Option<Gust>); }
+```
+
+**Steps.** Tufts are generated per ground texel from the seed at bake (a share of texels grow a
+blade 1 to 3 px tall; a smaller share are blooms), kept with the swaying texels. `Bend` moves a
+texel by its height above the base, `Reach` in x and y scaled by height; a `Gust` gives each
+texel's phase from its ground point, so a wave rolls across. Reduced motion (ISO-28) holds them
+still.
+
+**Tests.** `tufts_are_the_same_every_bake`; `blade_bases_never_move`; `a_gust_rolls_across`;
+`reach_grows_with_height`; GPU match.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** Shares and heights are the game's; the engine has no default grass.
+
+### ISO-37 Frames to images without a GPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ISO-02 | todo |
+
+**Goal.** A game's tests and agents can save what an `IsoFrame` shows, scaled by whole pixels,
+as a PNG, with no GPU, window or audio, for style checks and regression shots.
+
+**Read first.** ISO-02; `frame.rs` (`IsoFrame::rgba`); the workspace's `image` crate (PNG only).
+
+**Change.** `frame.rs` (behind a `png` feature, off by default).
+
+**API.**
+
+```rust
+impl IsoFrame { pub fn to_png(&mut self, scale: u32) -> Vec<u8>; }
+```
+
+**Steps.** Nearest-neighbour scale by `scale` (1 to 8), RGBA8, through the workspace's `image`
+crate (PNG only). The module spec shows the loop a game uses: step its state, draw, shade, save.
+
+**Tests.** `a_png_round_trips_the_frame`; `scaling_repeats_pixels`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso --features png`, clippy and fmt.
+
+**Review.** No new third-party crate.
 
 ## Module rules for implementers
 

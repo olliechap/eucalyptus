@@ -18,6 +18,7 @@ pub const CRATES: &[&str] = &[
     "euc_audio_codec",
     "euc_transport",
     "euc_online",
+    "euc_platform",
 ];
 
 /// Crates whose library tests run on wasm32 lean, each in a run of its own with these features
@@ -26,7 +27,7 @@ pub const CRATES: &[&str] = &[
 pub const LEAN_CRATES: &[(&str, &str)] = &[("euc_client", "net")];
 
 /// Tests that must run and pass on wasm32: KERN-32's, MEM-18's, RHI-34's, AUD-20's (and
-/// AUD-22's), TRAN-34's, ONLN-26's and KERN-45's. Others may
+/// AUD-22's), TRAN-34's, ONLN-26's, KERN-45's and PLAT-36's. Others may
 /// run beside them. Node has no WebCodecs, so AUD-20's checks the refusal there; its decode test
 /// runs here too and checks the decode only in a browser that has WebCodecs.
 pub const REQUIRED: &[&str] = &[
@@ -63,6 +64,8 @@ pub const REQUIRED: &[&str] = &[
     "net_web::tests::a_session_that_closes_first_fails_naming_the_gateway",
     "net_web::tests::a_session_that_never_opens_fails_at_the_deadline",
     "net_web::tests::no_failure_text_holds_a_token",
+    "entropy::tests::try_entropy_seed_works_on_this_platform",
+    "entropy::tests::two_seeds_differ",
 ];
 
 /// What the step needs that this machine lacks, or `None`: node, the wasm32 target and the

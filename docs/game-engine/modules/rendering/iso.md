@@ -123,6 +123,20 @@ paints the baked rasters in every layer and keeps the decal for chunks baked lat
 animated ground leaving the repaint; `invalidate` drops the chunks a shadow reaches. Readback
 fills `Texel::shadowed` from the mark.
 
+**Built (the fifth round, ISO-26 to ISO-29, review).** From a cozy isometric game's feedback and
+its style guide. A dither amount (`IsoShading::dither_amount`, `iso.dither_amount`, live): the
+Bayer threshold becomes `0.5 + (t − 0.5) × amount` (`dither_threshold`), so 1 is the full-step
+dither, 0.7 spans ±0.35 of a step and 0 picks what dither off picks. A ramp may carry its own
+amount (`Ramp::with_dither`) and a lowest step (`with_lowest_step`); `Ramp::solid` is no dither and
+never the darkest step, for figures. The GPU's `fs_shade` reads both (two more words a ramp) and
+matches the CPU exactly on lavapipe. `ChunkCache::shade_baked_with` (and its parallel form) bakes
+the game's own step offset with the chunks, as `shade_with` does on the frame. `Ramp::from_recipe`
+builds a ramp from a base colour and `RampStep`s (scale, then mix toward a colour, in sRGB bytes),
+for styles whose ramps are a formula. `ChunkCache::apply_setting` (and `GpuChunkCache`'s) takes
+`ui.reduced_motion` and holds swaying scenery at rest while it is on (`set_reduced_motion`).
+`Prim::scaled_about` and `Draw::scaled_about` scale a primitive or a list of draws about a pivot;
+sprites move but keep their size. Filed for the rest of the notes: ISO-30 to ISO-37.
+
 **Done (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
 when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and
 `IsoGpu::ready` says whether every pipeline on the device has settled, so a page draws its first
