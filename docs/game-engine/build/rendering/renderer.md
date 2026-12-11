@@ -4753,7 +4753,7 @@ to the one-view counts of live textures and buffers after the grace, with no val
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-30, REND-11, RHI-32 | todo |
+| P4 | L | REND-30, REND-11, RHI-32 | review |
 
 **Goal.** Filed by the REND-30 done ruling (`reviews/done-sweep/batch41-ruling-b.md` R1, F1).
 The renderer's invariant 8 and its Known-traps gate ("zero heap allocations in
@@ -4780,6 +4780,75 @@ transient bind group and the same allocation count on every frame.
 crates' tests; `cargo run -p xtask -- ci`.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Invariants, Known traps).
+
+**Built.** Every pass executor in the engine binds through `PassContext::bind`,
+`bind_sequential` or `bind_desc` (new: a description made ahead, kept like any other): lighting
+(shadow maps, captures, the surface cache and card capture, probes, lightmaps), geometry
+(culling and its batcher, impostors, skinning, meshlets, the visibility buffer, debug),
+environment, VFX, post and FSR, terrain and ground cover, materials, characters, world
+partition's HLOD proxies, the UI's occluded draw, and this crate's `visbuffer.rs` and canvas.
+Recorders that also run in a submit of their own (the surface cache, card capture, the UI's
+`record_occluded`) take `impl Recorder` (new, `bind_cache.rs`): a `PassContext` binds kept
+groups, a bare `CommandEncoder` binds a transient group as before. `MapCasterPass` (geometry)
+holds the map's `PassContext` and its view entry instead of an encoder and a description, with
+`bind_view`; `ImpostorCasterKit::bind` replaces `bind_group`. The graph keeps its per-frame
+structure across frames: `RenderGraph::reusing(&mut GraphCache)` starts from the last
+compiled graph's lists (resources, passes, name maps, declaration order, pass infos and their
+access lists) and its name strings, so declaring the same graph allocates no name and grows no
+list; `FrameReport::alias` is the schedule's `Arc<AliasReport>` (`CompiledGraph::alias_report_shared`);
+the graph dump is written into a kept string (`CompiledGraph::write_json`); the kept report
+reuses its lists (`Renderer::last_report`); a pass's attachment list moves into its context
+instead of being cloned.
+
+Measured with `bench_frame_steady_state` (lavapipe, 4-vCPU cloud VM, 100 frames after 20):
+
+| Zone | Before, debug | After, debug | After, release | Limit |
+|---|---|---|---|---|
+| prepare | 85 | 85 | 13 | 85 |
+| build | 70 | 14 | 6 | 14 |
+| compile | 48 | 22 | 22 | 22 |
+| execute (record included) | 143 | 138 | 134 | 138 |
+| record | 33 | 33 | 33 | 33 |
+| submit | 97..107 | 75..85 | 47..57 | 95 |
+| whole frame | 443..453 | 334..344 | 222..232 | |
+
+`Renderer::render` takes 0.38 ms of CPU in release (median of 100; 0.47 ms at REND-30). The
+bench now asserts every zone against `LIMITS` on every frame, and build, compile and record
+the same on every frame. `bench_frame_features` (`euc_terrain_render/tests`, new, no harness)
+runs the steady frame with materials, lighting and the sun's shadows, the sky and fog, a
+particle fountain, post, terrain and ground cover (36 passes, 60 frames after 40) and asserts
+that no bind group is made once frames repeat, none falls back to a transient one, build,
+compile and record allocate the same on every frame, and no source under `crates/rendering`
+or `crates/gameplay` calls `bind_transient` outside a named list of non-executor paths. Its
+figures, debug: prepare 130, build 412 (706 before the graph's reuse), compile 143 (241),
+execute 1,510 with record 796, submit 78..149.
+
+Provisional on: nothing (REND-30, REND-11 and RHI-32 are `done`).
+
+Choices:
+- **`Recorder` for shared recorders.** The surface cache, card capture and the UI's occluded
+  draw also record in a submit of their own outside any frame; a trait over both keeps one
+  body, and the bare encoder's transient bind is only ever outside a steady frame.
+- **Reused strings, not interned names.** The graph's names stay `String`s (its public types
+  hold them); spares start at 64 bytes, so a reused string rarely grows.
+- **The limit on what is left.** The literal zero is not reachable without changing types this
+  WP does not own: what is left is named per zone in the bench's docs.
+
+Still open:
+- What is left in the base bench: build's boxed setup per pass and compile's boxed executor per
+  pass (the graph's closure shape); compile's new `FrameReport` (returned by value, its pass
+  names new strings each frame) and the frame's origin and executor lists; execute's resolved
+  handle maps, per-pass barrier lists, `ExecutedGraph::recorded` names and exported map, and
+  `wgpu`'s `CommandEncoder::finish` (about 60); prepare's and submit's RHI staging and
+  retiring. Each needs a public type or the RHI to change.
+- In the features bench, record's 796 are mostly executors building descriptions each frame
+  (`view_group(..)` helpers and setup-built `BindGroupDesc`s, now bound through `bind_desc`) and
+  `ComputePassDesc`'s label `String` (`euc_rhi`); build's are the features' closures and their
+  captured lists.
+- Not executors, so still transient: clouds' shadow map and noise bake, the GPU wind volume,
+  the atmosphere's table rebake, ground cover's scatter and interaction field (prepare-time
+  submits of their own), `gpu_bc6h_encode_nudging` (a tool), and `euc_iso`'s renderer, which
+  records outside the render graph.
 
 ## Module rules for implementers
 
