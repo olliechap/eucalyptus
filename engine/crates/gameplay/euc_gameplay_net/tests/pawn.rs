@@ -483,7 +483,8 @@ fn prediction_stats(scene: &Scene) -> euc_netcode::PredictionStats {
 /// NETC-41: the server respawns and then warps a predicted pawn under 1% loss. Its owner takes
 /// each as a teleport (its `NetTeleport` stamp changed): no correction, rollback or snap is
 /// counted for either, the pawn is drawn at the new place with no smoothing offset, and the
-/// next misprediction, a push the server does not mark, is still counted.
+/// next misprediction, a push the server does not mark, is still counted. The teleports'
+/// re-simulated ticks are counted (ruling A6).
 #[test]
 fn server_teleports_are_accepted_not_corrected() {
     let mut scene = Scene::new(
@@ -529,13 +530,19 @@ fn server_teleports_are_accepted_not_corrected() {
         let mut t = *w.get::<WorldTransform>(pawn).unwrap();
         t.position.0.x += 30.0;
         w.insert(pawn, t).unwrap();
-        euc_gameplay_net::mark_teleport(&mut w, pawn);
+        euc_netcode::mark_teleport(&mut w, pawn);
     }
     scene.frames(90);
     let after = prediction_stats(&scene);
     assert_eq!(after.teleports - before.teleports, 2, "{after:?}");
     assert_eq!(after.rollbacks, before.rollbacks, "{after:?}");
     assert_eq!(after.snaps, before.snaps, "{after:?}");
+    // A teleport still re-simulates, and counts its ticks (ruling A6); none landed as a snap.
+    assert!(
+        after.ticks_resimulated > before.ticks_resimulated,
+        "{after:?}"
+    );
+    assert_eq!(after.teleport_snaps, before.teleport_snaps, "{after:?}");
     assert!(
         (feet(&scene).0.x - after_respawn.0.x) > 25.0,
         "the warp moved the pawn: {after_respawn:?} then {:?}",
@@ -566,8 +573,10 @@ fn server_teleports_are_accepted_not_corrected() {
 
 /// NETC-26: another player's pawn respawns about 20 m away on a lossy link. Client 1 draws it
 /// by snapshot interpolation: no drawn frame lies between the two places (it is drawn at its old
-/// place until render time reaches the respawn, then at the new one), and a lagged rig
-/// following it cuts once.
+/// place until render time reaches the respawn, then at the new one). On that frame, and only
+/// on it, everything that keeps motion history cuts once (ruling A11): a lagged rig following
+/// it, the motion vectors (`drawn_snaps` changes) and its animation's skinning palette (its
+/// `snaps` follows, so the joints carry no motion across the cut).
 #[test]
 fn a_remote_teleport_is_drawn_as_a_cut() {
     // Four frames a tick, so render time falls between states.
@@ -580,6 +589,21 @@ fn a_remote_teleport_is_drawn_as_a_cut() {
         false,
         Setup {
             frames_per_tick: 4,
+            // The rigs move every frame, so the lagged rig can cut on the frame of the jump.
+            frame_presentation: true,
+            anim: true,
+            server: |w, _, pawns| {
+                let graph = euc_gameplay_net::harness::net_pawn_root_graph();
+                for p in pawns {
+                    w.insert(*p, euc_animation::AnimGraphInstance::new(graph.clone()))
+                        .unwrap();
+                }
+            },
+            client: |w| {
+                w.insert_resource(euc_gameplay_net::NetAnimLibrary(vec![
+                    euc_gameplay_net::harness::net_pawn_root_graph(),
+                ]));
+            },
             ..Setup::pawn()
         },
     );
@@ -599,11 +623,28 @@ fn a_remote_teleport_is_drawn_as_a_cut() {
         (remote, cam)
     };
     scene.frames(30);
-    let cuts = |scene: &Scene| {
-        let w = scene.clients[1].world.lock().unwrap();
-        w.get::<CameraRig>(cam).unwrap().cuts
+    // The harness runs no `Extract`; animation writes its palette there, once a drawn frame.
+    let extract = |scene: &Scene| {
+        scene.clients[1]
+            .world
+            .lock()
+            .unwrap()
+            .run_label(euc_ecs::ScheduleLabel::Extract);
     };
-    let cuts_before = cuts(&scene);
+    extract(&scene);
+    // The rig's cuts, the remote's `drawn_snaps` (what motion vectors read) and its palette's
+    // `snaps` (what animation's motion history reads).
+    let counts = |scene: &Scene| {
+        let w = scene.clients[1].world.lock().unwrap();
+        (
+            w.get::<CameraRig>(cam).unwrap().cuts,
+            euc_physics::drawn_snaps(&w, remote),
+            w.get::<euc_animation::SkinningPalette>(remote)
+                .expect("the remote pawn is skinned")
+                .snaps,
+        )
+    };
+    let before = counts(&scene);
     let (old, new) = {
         let mut w = scene.server_world.lock().unwrap();
         let old = w.get::<WorldTransform>(pawn).unwrap().position.0;
@@ -629,8 +670,19 @@ fn a_remote_teleport_is_drawn_as_a_cut() {
         let w = scene.clients[1].world.lock().unwrap();
         drawn_transform(&w, remote).unwrap().position.0
     };
+    // Where the rig frames from.
+    let framed = |scene: &Scene| {
+        let w = scene.clients[1].world.lock().unwrap();
+        w.get::<euc_gameplay::camera::CameraView>(cam)
+            .unwrap()
+            .position
+            .0
+    };
     let mut last = drawn(&scene);
-    let (mut jumps, mut partial) = (0, Vec::new());
+    let mut last_framed = framed(&scene);
+    let mut last_counts = before;
+    let (mut jumps, mut partial, mut cut_frames) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut rig_jumps, mut rig_cut_frames) = (Vec::new(), Vec::new());
     for f in 0..90 * 4 {
         // One server tick in four client frames, client 1's checked after each of its own.
         if f % 4 == 0 {
@@ -640,21 +692,265 @@ fn a_remote_teleport_is_drawn_as_a_cut() {
             }
         }
         scene.clients[1].app.step_frames(1, DT / 4.0);
+        extract(&scene);
         let now = drawn(&scene);
         let step = flat(last, now);
         if step > 15.0 {
-            jumps += 1;
+            jumps.push(f);
             assert!(flat(now, new) < 2.0, "frame {f}: jumped to {now:?}");
         } else if step > 1.0 {
             partial.push((f, step));
         }
         last = now;
+        let view = framed(&scene);
+        if flat(last_framed, view) > 15.0 {
+            rig_jumps.push(f);
+        }
+        last_framed = view;
+        let c = counts(&scene);
+        if (c.1, c.2) != (last_counts.1, last_counts.2) {
+            cut_frames.push((f, c));
+        }
+        if c.0 != last_counts.0 {
+            rig_cut_frames.push(f);
+        }
+        last_counts = c;
     }
-    assert_eq!(jumps, 1, "drawn as one jump");
+    assert_eq!(jumps.len(), 1, "drawn as one jump");
     assert!(partial.is_empty(), "drawn part way: {partial:?}");
-    assert_eq!(
-        cuts(&scene).wrapping_sub(cuts_before),
-        1,
-        "the rig cut once"
+    // Each cut once, all three on the frame of the jump.
+    let after = counts(&scene);
+    assert_eq!(after.0.wrapping_sub(before.0), 1, "the rig cut once");
+    assert_eq!(after.1.wrapping_sub(before.1), 1, "motion vectors cut once");
+    assert_eq!(after.2.wrapping_sub(before.2), 1, "animation cut once");
+    // Motion vectors and animation cut on the frame that draws the jump.
+    assert_eq!(cut_frames.len(), 1, "{cut_frames:?}");
+    assert_eq!(cut_frames[0].0, jumps[0], "{cut_frames:?} {jumps:?}");
+    // The rig frames the new place once and cuts once. It frames at `LateLatch`, before the
+    // frame's `Extract` draws the remote and moves the count, from the remote's transform as the
+    // frame's tick left it: that tick may already have moved it to its newest state, so the rig
+    // can frame the jump a frame before the count it reads moves. It then cuts on the next
+    // frame (NETC-57).
+    assert_eq!(rig_jumps.len(), 1, "{rig_jumps:?}");
+    assert_eq!(rig_cut_frames.len(), 1, "{rig_cut_frames:?}");
+    assert!(
+        (rig_jumps[0]..=rig_jumps[0] + 1).contains(&rig_cut_frames[0]),
+        "{rig_cut_frames:?} {rig_jumps:?}"
     );
+}
+
+/// Respawns server pawn `i` at `(x, z)` on the floor's height, as the NETC-41 tests do.
+fn respawn_at(scene: &Scene, i: usize, x: f64, z: f64) {
+    let pawn = scene.pawns[i];
+    let mut w = scene.server_world.lock().unwrap();
+    let y = w.get::<WorldTransform>(pawn).unwrap().position.0.y;
+    w.insert(
+        pawn,
+        euc_gameplay::RespawnPoint {
+            position: euc_math::WorldPos(euc_math::DVec3::new(x, y.max(0.0), z)),
+            yaw: 0.0,
+            checkpoint: None,
+        },
+    )
+    .unwrap();
+    w.insert(pawn, euc_gameplay::RespawnRequest).unwrap();
+}
+
+/// The server's teleport stamp on pawn `i`.
+fn server_stamp(scene: &Scene, i: usize) -> euc_netcode::NetTeleport {
+    let w = scene.server_world.lock().unwrap();
+    *w.get::<euc_netcode::NetTeleport>(scene.pawns[i]).unwrap()
+}
+
+/// NETC-41, ruling A1: `mark_teleport` lives in netcode, bumps the stamp at most once a tick
+/// however often it is called, marks a pawn's motion record discontinuous, and does nothing for
+/// an entity with no stamp but give it one.
+#[test]
+fn mark_teleport_bumps_once_a_tick_and_marks_the_discontinuity() {
+    let mut scene = Scene::new(1, CLEAN, false);
+    scene.connect_and_own();
+    scene.frames(30);
+    let pawn = scene.pawns[0];
+    let before = server_stamp(&scene, 0);
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        assert!(w.get::<euc_netcode::ServerMotion>(pawn).is_some());
+        euc_netcode::mark_teleport(&mut w, pawn);
+        euc_netcode::mark_teleport(&mut w, pawn);
+        euc_netcode::mark_teleport(&mut w, pawn);
+        let now = *w.get::<euc_netcode::NetTeleport>(pawn).unwrap();
+        assert_eq!(now.seq, before.seq.wrapping_add(1), "{before:?} {now:?}");
+        assert!(w.get::<euc_netcode::MotionDiscontinuity>(pawn).is_some());
+    }
+    scene.frames(1);
+    let after = server_stamp(&scene, 0);
+    {
+        let w = scene.server_world.lock().unwrap();
+        // The record read the marker and stamped the move, and the marker went.
+        assert!(w.get::<euc_netcode::MotionDiscontinuity>(pawn).is_none());
+        let motion = w.get::<euc_netcode::ServerMotion>(pawn).unwrap();
+        assert_eq!(motion.discontinuity_tick, Some(motion.tick), "{motion:?}");
+    }
+    assert_eq!(after.seq, before.seq.wrapping_add(1));
+    // The next tick may bump again.
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        euc_netcode::mark_teleport(&mut w, pawn);
+    }
+    assert_eq!(server_stamp(&scene, 0).seq, before.seq.wrapping_add(2));
+}
+
+/// The far floor the re-entry test sends pawn 0 to: 1 km east of the course, past the 150 m pawn
+/// radius.
+const FAR_X: f64 = 1000.0;
+const FAR_Z: f64 = 0.0;
+
+fn far_floor(world: &mut World) {
+    euc_gameplay::harness::GreyboxBuilder::new()
+        .block(
+            euc_gameplay::harness::wp(FAR_X - 30.0, -1.0, FAR_Z - 30.0),
+            euc_gameplay::harness::wp(FAR_X + 30.0, 0.0, FAR_Z + 30.0),
+            900,
+        )
+        .spawn(world);
+}
+
+/// Client `i`'s view of server pawn `j` when it does not predict it: the remote entity, by net
+/// id.
+fn remote_of(scene: &Scene, i: usize, j: usize) -> Option<Entity> {
+    let net = scene
+        .replication
+        .lock()
+        .unwrap()
+        .net_entity(scene.pawns[j])?;
+    let mut w = scene.clients[i].world.lock().unwrap();
+    let e = w
+        .query_filtered::<(Entity, &euc_replication::NetId), Without<Predicted>>()
+        .iter(&w)
+        .find(|(_, id)| id.0 == net)
+        .map(|(e, _)| e)?;
+    Some(e)
+}
+
+/// Client `i`'s cut count for server pawn `j` drawn remote, and the teleports its reconcile
+/// counted.
+fn cuts_and_teleports(scene: &Scene, i: usize, j: usize) -> (Option<u32>, u64) {
+    let cuts = remote_of(scene, i, j).map(|e| {
+        let w = scene.clients[i].world.lock().unwrap();
+        euc_physics::drawn_snaps(&w, e)
+    });
+    let teleports = scene.clients[i]
+        .netcode
+        .inspect(|p, _, _| p.stats().teleports)
+        .unwrap();
+    (cuts, teleports)
+}
+
+/// NETC-41, ruling A5: the first stamp a client sees for an entity is a baseline. Client 1 joins
+/// after both pawns teleported three times: it counts no teleport for its own pawn and draws no
+/// cut for the other, then counts the next of each. Pawn 0 then leaves client 1's relevancy,
+/// teleports three times out of it and comes back with a changed stamp: the re-entered entity
+/// draws no cut, and the next teleport in view cuts once.
+#[test]
+fn first_stamps_are_baselines_at_a_late_join_and_a_re_entry() {
+    let mut scene = Scene::with(
+        2,
+        CLEAN,
+        false,
+        Setup {
+            server: |w, _, _| far_floor(w),
+            client: far_floor,
+            ..Setup::pawn()
+        },
+    );
+    // Only the server and client 0 run: client 1 has not joined.
+    let step_without_1 = |scene: &mut Scene, n: u64| {
+        for _ in 0..n {
+            scene.server.step_frames(1, DT);
+            scene.clients[0].app.step_frames(1, DT);
+        }
+    };
+    for _ in 0..400 {
+        if scene.conn(0).is_some()
+            && scene.clients[0]
+                .netcode
+                .clock_sync()
+                .is_some_and(|s| s.is_synced())
+        {
+            break;
+        }
+        step_without_1(&mut scene, 1);
+    }
+    let conn0 = scene.conn(0).expect("client 0 connected");
+    scene
+        .server_world
+        .lock()
+        .unwrap()
+        .insert(scene.pawns[0], euc_replication::Owner(conn0))
+        .unwrap();
+    step_without_1(&mut scene, 60);
+    let start = [server_stamp(&scene, 0), server_stamp(&scene, 1)];
+    for k in 0..3 {
+        respawn_at(&scene, 0, -16.0 + 4.0 * f64::from(k), 20.0);
+        respawn_at(&scene, 1, -16.0 + 4.0 * f64::from(k), 14.0);
+        step_without_1(&mut scene, 30);
+    }
+    assert_eq!(server_stamp(&scene, 0).seq, start[0].seq.wrapping_add(3));
+    assert_eq!(server_stamp(&scene, 1).seq, start[1].seq.wrapping_add(3));
+    // Client 1 joins and takes its pawn.
+    for _ in 0..400 {
+        if scene.conn(1).is_some() && scene.synced() {
+            break;
+        }
+        scene.frames(1);
+    }
+    let conn1 = scene.conn(1).expect("client 1 connected");
+    scene
+        .server_world
+        .lock()
+        .unwrap()
+        .insert(scene.pawns[1], euc_replication::Owner(conn1))
+        .unwrap();
+    for _ in 0..200 {
+        if scene.own_pawn(1).is_some() && remote_of(&scene, 1, 0).is_some() {
+            break;
+        }
+        scene.frames(1);
+    }
+    scene.frames(60);
+    assert_eq!(
+        cuts_and_teleports(&scene, 1, 0),
+        (Some(0), 0),
+        "a late joiner's first stamps are baselines"
+    );
+    // The next teleport of each counts once.
+    respawn_at(&scene, 0, 0.0, 20.0);
+    respawn_at(&scene, 1, 4.0, 14.0);
+    scene.frames(60);
+    assert_eq!(cuts_and_teleports(&scene, 1, 0), (Some(1), 1));
+    // Pawn 0 leaves client 1's relevancy for the far floor, teleports three times there and
+    // comes back.
+    respawn_at(&scene, 0, FAR_X, FAR_Z);
+    // Past replication's 2 s despawn grace.
+    scene.frames(180);
+    assert_eq!(remote_of(&scene, 1, 0), None, "pawn 0 left relevancy");
+    for k in 0..3 {
+        respawn_at(&scene, 0, FAR_X + 4.0 * f64::from(k), FAR_Z + 4.0);
+        scene.frames(30);
+    }
+    assert_eq!(remote_of(&scene, 1, 0), None);
+    respawn_at(&scene, 0, -8.0, 20.0);
+    scene.frames(60);
+    let back = remote_of(&scene, 1, 0).expect("pawn 0 re-entered relevancy");
+    let (cuts, teleports) = cuts_and_teleports(&scene, 1, 0);
+    assert_eq!(
+        cuts,
+        Some(0),
+        "a re-entered entity's first stamp is a baseline"
+    );
+    assert_eq!(teleports, 1, "client 1's own pawn did not teleport");
+    respawn_at(&scene, 0, 0.0, 20.0);
+    scene.frames(60);
+    assert_eq!(remote_of(&scene, 1, 0), Some(back));
+    assert_eq!(cuts_and_teleports(&scene, 1, 0).0, Some(1));
 }
