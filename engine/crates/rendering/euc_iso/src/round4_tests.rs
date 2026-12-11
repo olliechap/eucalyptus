@@ -391,6 +391,57 @@ fn baked_shading_equals_shading_the_composed_frame() {
 }
 
 #[test]
+fn baked_shading_with_an_offset_equals_shade_with() {
+    // ISO-26: the game's own step offset, baked with the chunks, as the frame's shade_with.
+    let palette = palette();
+    let offset = |ramp: u16, p: Vec3, _n: Vec3| {
+        if ramp == 0 {
+            0.0
+        } else {
+            0.6 * ((p.x * 3.0).floor() + (p.y * 2.0).floor()).rem_euclid(2.0) - 0.3
+        }
+    };
+    let shading = IsoShading {
+        dither_amount: 0.6,
+        ..IsoShading::default()
+    };
+    let proj = view(Vec2::new(-33.0, 21.0));
+    let mut plain = cache(true, true);
+    let mut baked = cache(true, true);
+    for c in [&mut plain, &mut baked] {
+        c.update_with_ground(&proj, VIEW, 1, still, meadow);
+    }
+    assert!(baked.shade_baked_with(&palette, &sun(), &shading, &offset) > 4);
+    let frames = [&mut plain, &mut baked].map(|c| {
+        let mut f = frame(true, true);
+        c.compose(&mut f, &proj);
+        f.draw(&proj, &walker());
+        f.shade_with(&proj, &palette, &sun(), &shading, &offset);
+        f
+    });
+    assert_eq!(colours(&frames[1]), colours(&frames[0]));
+    // Without the offset the baked colours differ, so the offset reached the bake.
+    let mut bare = cache(true, true);
+    bare.update_with_ground(&proj, VIEW, 1, still, meadow);
+    bare.shade_baked(&palette, &sun(), &shading);
+    let mut f = frame(true, true);
+    bare.compose(&mut f, &proj);
+    f.draw(&proj, &walker());
+    f.shade_with(&proj, &palette, &sun(), &shading, &offset);
+    assert_ne!(colours(&f), colours(&frames[0]));
+    // The parallel form shades the same.
+    let jobs = JobSystem::with_mode(4, JobMode::Shuffle { seed: 9 });
+    let mut par = cache(true, true);
+    par.update_with_ground(&proj, VIEW, 1, still, meadow);
+    par.shade_baked_with_parallel(&jobs, &palette, &sun(), &shading, &offset);
+    let mut g = frame(true, true);
+    par.compose(&mut g, &proj);
+    g.draw(&proj, &walker());
+    g.shade_with(&proj, &palette, &sun(), &shading, &offset);
+    assert_eq!(colours(&g), colours(&frames[0]));
+}
+
+#[test]
 fn a_shadow_marked_after_the_bake_is_shaded_again() {
     let palette = palette();
     let proj = view(Vec2::new(3.0, 2.0));

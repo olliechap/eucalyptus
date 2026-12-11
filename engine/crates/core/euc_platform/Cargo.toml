@@ -31,6 +31,8 @@ test-crash-gate = []
 
 [dependencies]
 euc_reflect = { workspace = true }
+# A seed from the system's randomness (PLAT-36). MIT OR Apache-2.0.
+getrandom = { workspace = true }
 thiserror = { workspace = true }
 # `Instant` and `SystemTime` that work in a browser too (wasm32); std's own on native.
 web-time = { workspace = true }
@@ -47,6 +49,8 @@ socket2 = { workspace = true }
 # The browser build (wasm32): the clock, saves in the page's IndexedDB and local storage, the
 # page's canvas (PLAT-26), and with `gamepads` the page's Gamepad API (PLAT-25).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# The page's crypto.getRandomValues for entropy_seed (PLAT-36).
+getrandom = { workspace = true, features = ["wasm_js"] }
 wasm-bindgen = { workspace = true }
 web-sys = { workspace = true, features = ["console", "Document", "DomException", "DomRect", "DomStringList", "Element", "Event", "EventTarget", "Gamepad", "GamepadButton", "GamepadMappingType", "HtmlCanvasElement", "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "Navigator", "Performance", "Storage", "Window"] }
 
@@ -73,6 +77,10 @@ euc_platform = { path = ".", default-features = false, features = ["test-net", "
 euc_math = { workspace = true }
 # tests/crash.rs reads the reports back with diagnostics' own reader.
 euc_diagnostics = { workspace = true }
+# The browser test of entropy_seed (PLAT-36), run in node by `xtask wasm-test`.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = { workspace = true }
+
 [target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }
 

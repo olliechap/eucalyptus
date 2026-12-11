@@ -374,6 +374,60 @@ fn the_flutter_step_follows_the_clock_and_its_setting() {
     assert_eq!(cache.flutter_step(), 5);
 }
 
+#[test]
+fn reduced_motion_holds_the_flutter_still() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let proj = view_proj();
+    let iso = IsoProjection::dimetric_2to1(12.0);
+    let sway = Sway::new(1, 2);
+    let composed = |reduced: bool| {
+        let mut cache = ChunkCache::new(iso, CHUNK, 3.0, usize::MAX);
+        cache.set_reduced_motion(reduced);
+        cache.update(&proj, VIEW, 0, |k, out| leafy(k, out, Some(sway)));
+        [0.0, 0.25, 0.5]
+            .map(|t| {
+                cache.set_flutter_time(t);
+                let mut frame = IsoFrame::new(VIEW[0], VIEW[1]);
+                cache.compose(&mut frame, &proj);
+                hash(&frame)
+            })
+            .to_vec()
+    };
+    let moving = composed(false);
+    assert!(
+        moving[0] != moving[1] || moving[1] != moving[2],
+        "{moving:?}"
+    );
+    let held = composed(true);
+    // At rest: the frame of the same scene baked without a sway, whatever the phase.
+    let mut rest = ChunkCache::new(iso, CHUNK, 3.0, usize::MAX);
+    rest.update(&proj, VIEW, 0, |k, out| leafy(k, out, None));
+    let mut frame = IsoFrame::new(VIEW[0], VIEW[1]);
+    rest.compose(&mut frame, &proj);
+    let rest = hash(&frame);
+    assert!(held.iter().all(|h| *h == rest), "{held:?} {rest:#x}");
+    // Phase 1 sits off its rest position at step 0, so the clock's first frame is not at rest.
+    assert_ne!(moving[0], rest);
+}
+
+#[test]
+fn reduced_motion_applies_from_the_setting() {
+    use euc_reflect::settings::SettingValue;
+    let iso = IsoProjection::dimetric_2to1(12.0);
+    let mut cache = ChunkCache::new(iso, CHUNK, 3.0, usize::MAX);
+    cache.set_flutter_step(5);
+    assert!(cache.apply_setting(crate::REDUCED_MOTION, &SettingValue::Bool(true)));
+    assert!(cache.reduced_motion());
+    assert_eq!(cache.flutter_step(), 0);
+    cache.set_flutter_step(3);
+    cache.set_flutter_time(2.0);
+    assert_eq!(cache.flutter_step(), 0);
+    assert!(!cache.apply_setting(crate::REDUCED_MOTION, &SettingValue::Float(1.0)));
+    assert!(cache.apply_setting(crate::REDUCED_MOTION, &SettingValue::Bool(false)));
+    cache.set_flutter_time(1.0);
+    assert_eq!(cache.flutter_step(), 8);
+}
+
 /// A seen ground pixel near `p` in `frame`, with its index.
 fn ground_pixel(frame: &IsoFrame, proj: &IsoProjection, p: Vec2) -> usize {
     let s = proj.world_to_screen(Vec3::new(p.x, p.y, 0.0));

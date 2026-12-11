@@ -29,6 +29,7 @@ mod shade;
 
 pub use bake::{
     draw_explore_mask, BakeReport, ChunkCache, ChunkKey, Decal, DecalShape, FLUTTER_FPS,
+    REDUCED_MOTION,
 };
 pub use figure::{
     blend_poses, rotation_about, Bone, BoneMask, BonePose, ClipPlayer, FigureClip, FigureError,
@@ -57,8 +58,8 @@ pub use passes::{
 };
 pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
 pub use shade::{
-    bayer_threshold, lightness, Grain, IsoShading, Palette, Ramp, StepOffset, Sun, BAYER4, DITHER,
-    MAX_RAMP_STEPS,
+    bayer_threshold, dither_threshold, lightness, Grain, IsoShading, Palette, Ramp, RampStep,
+    StepOffset, Sun, BAYER4, DITHER, DITHER_AMOUNT, MAX_RAMP_STEPS,
 };
 
 #[cfg(test)]
@@ -79,6 +80,8 @@ mod passes_tests;
 mod round3_tests;
 #[cfg(test)]
 mod round4_tests;
+#[cfg(test)]
+mod round5_tests;
 #[cfg(test)]
 mod shade_tests;
 #[cfg(test)]

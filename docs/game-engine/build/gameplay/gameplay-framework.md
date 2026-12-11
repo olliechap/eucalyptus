@@ -2661,6 +2661,44 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A8, #928 (`01d3b665`): merged tree = the final head 31e2b4e3, full ci with both tests; approved at `reviews/p4m-pr928-review.md` (228befa5); record `reviews/done-sweep/GAME-56.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
 
+### GAME-57 Walk to a point: arrival and giving up
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | — | todo |
+
+**Goal.** Tap-to-walk is a few lines: `GridPathFollower` already plans, steers and re-plans when
+pinned; it also says when the body has arrived and when it has given up, so a game stops the
+walk and shows the player. Asked for by a game that wrote its own steering and stuck test.
+
+**Read first.** `euc_gameplay_topdown/src/follower.rs`; `docs/what-to-use.md`.
+
+**Change.** `follower.rs`, `docs/what-to-use.md`.
+
+**API.**
+
+```rust
+pub enum FollowStatus { Idle, Walking, Arrived, Stuck }
+impl GridPathFollower {
+    pub fn with_give_up(self, pinned_replans: u32) -> Self;
+    pub fn status(&self) -> FollowStatus;
+}
+```
+
+**Steps.** `Arrived` once `steer` passes the last point; `Stuck` after `pinned_replans` early
+re-plans in a row that leave the body pinned, or when the plan is `Unreachable`; `Idle` before a
+plan. A new `plan` resets it. `what-to-use.md` gets a row: tap to walk is `cursor_canvas`,
+`screen_to_plane` (or the 2D camera's inverse), `plan`, `steer`, `status`.
+
+**Tests.** `a_walk_arrives`; `a_walled_in_goal_is_stuck_after_the_replans`;
+`a_new_plan_resets_the_status`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_gameplay_topdown`, clippy and fmt.
+
+**Review.** Deterministic: counts in ticks, no clock.
+
 ## Module rules for implementers
 
 1. Players, bots and NPCs share one path for movement, weapons and damage.

@@ -35,14 +35,27 @@ pub const LIGHT_FORMAT: Format = Format::Rg8Unorm;
 
 const PARAM_WORDS: usize = 56;
 /// Per ramp: the step count, the steps, then its grain (ISO-13): 1 when it has one, the cell's
-/// two sides and the strength as `f32` bits, and the noise key's low and high words.
-const RAMP_WORDS: usize = 1 + MAX_RAMP_STEPS + 6;
+/// two sides and the strength as `f32` bits, and the noise key's low and high words; then its
+/// finish (ISO-26): its own dither amount as `f32` bits or [`NO_DITHER`], and its lowest step.
+const RAMP_WORDS: usize = 1 + MAX_RAMP_STEPS + 6 + 2;
+/// A ramp without a dither amount of its own (ISO-26).
+const NO_DITHER: u32 = u32::MAX;
 /// Per point light (ISO-13): the position, the radius, the inner share and the colour.
 const LIGHT_WORDS: usize = 8;
 pub(super) const RECEIVE_ALL: u32 = 0;
 pub(super) const RECEIVE_GROUND: u32 = 1;
 pub(super) const RECEIVE_PAINTS: u32 = 2;
 const FLAG_DITHER: u32 = 1;
+
+/// A dither amount as `fs_shade` reads it: what [`crate::dither_threshold`] would do with it,
+/// in 0 to 1 (0 rounds, 1 is the full step).
+fn gpu_dither_amount(amount: f32) -> f32 {
+    if amount.is_finite() {
+        amount.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
 
 /// What the shadow and occlusion passes leave for [`IsoGpuPasses::shade`]: per pixel the
 /// [`Texel::shadowed`](crate::Texel::shadowed) flag and the
@@ -330,6 +343,7 @@ impl IsoGpuPasses {
         params.vec4f(7, [d.x, d.y, d.z, sun.ambient.clamp(0.0, 1.0)]);
         let origin = [proj.origin.x.floor() as i32, proj.origin.y.floor() as i32];
         params.vec4i(8, [1, origin[0], origin[1], 0]);
+        params.vec4f(9, [0.0, 0.0, gpu_dither_amount(shading.dither_amount), 0.0]);
         let mut words = Vec::with_capacity(palette.ramps.len().max(1) * RAMP_WORDS);
         for ramp in &palette.ramps {
             let steps = ramp.steps();
@@ -351,6 +365,11 @@ impl IsoGpuPasses {
                 }
                 _ => words.extend([0; 6]),
             }
+            words.push(
+                ramp.dither()
+                    .map_or(NO_DITHER, |a| gpu_dither_amount(a).to_bits()),
+            );
+            words.push(ramp.lowest_step() as u32);
         }
         if words.is_empty() {
             words.resize(RAMP_WORDS, 0);

@@ -77,6 +77,8 @@
 
 **Built (a library's address span, SCRIPT-31, done).** `DynLib::image_range(symbol)` and `PluginInstance::image_range` give the span of the loaded image that holds an exported symbol: on Linux the `dl_iterate_phdr` record one of whose `PT_LOAD` segments holds it, from its lowest to its highest `PT_LOAD` (the crash handler's module walk, which now also records every `PT_LOAD`); on Windows `GetModuleHandleExW` and `K32GetModuleInformation`; `None` on macOS and under Miri. `create_plugin` also calls a link symbol, `fn(&'static L)` (`PluginSymbols::link`), with a value the caller passes, after the checks and before `create`, and refuses a library without it (SCRIPT-31: the host's code pin registry). `PluginInstance::into_library` drops the plugin value and returns a `PluginLibrary`, which leaks on a plain drop and unmaps only in its `unsafe fn unload`, so a host can check something between the two.
 
+**Built (a seed from the system's entropy, PLAT-36, review).** `entropy_seed()` gives 64 bits from the OS source, or in a browser from `crypto.getRandomValues` (getrandom with `wasm_js` on wasm32), and falls back to the time mixed with a process counter rather than panic; `try_entropy_seed()` returns the error. It seeds a run outside the fixed tick; sim code draws from seeded `euc_math` streams.
+
 ## Purpose and scope
 
 `euc_platform` is the only place in Eucalyptus that talks to the operating system (graphics APIs

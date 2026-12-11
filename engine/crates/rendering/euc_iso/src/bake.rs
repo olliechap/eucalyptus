@@ -19,11 +19,15 @@ use crate::ground::{GroundPaint, GroundSample};
 use crate::layers::unseen;
 use crate::passes::{mark_shadows, ShadowPass, ShadowReceivers, SunView};
 use crate::projection::{IsoBasis, IsoProjection};
-use crate::shade::{shade_rows, IsoShading, Palette, ShadeAt, Sun};
+use crate::shade::{shade_rows, IsoShading, Palette, ShadeAt, StepOffset, Sun};
 use crate::BAND_ROWS;
 
 /// `iso.flutter_fps`: how many times a second baked scenery's sway steps.
 pub const FLUTTER_FPS: &str = "iso.flutter_fps";
+
+/// `ui.reduced_motion`, owned by player settings: while it is on, swaying scenery holds still
+/// (ISO-28).
+pub const REDUCED_MOTION: &str = "ui.reduced_motion";
 
 /// A square chunk of the ground plane, by its index: chunk (`x`, `y`) covers
 /// `[x·size, (x+1)·size) × [y·size, (y+1)·size)` metres.
@@ -238,6 +242,7 @@ impl Baked {
         palette: &Palette,
         sun: &Sun,
         shading: &IsoShading,
+        offset: Option<StepOffset<'_>>,
     ) -> bool {
         if self.shaded_with == Some((*sun, *shading)) {
             return false;
@@ -247,7 +252,7 @@ impl Baked {
             origin: Vec2::new(-self.at[0] as f32, -self.at[1] as f32),
             ..*cache
         };
-        let at = ShadeAt::new(&proj, palette, sun, shading, None);
+        let at = ShadeAt::new(&proj, palette, sun, shading, offset);
         let w = self.width as usize;
         for layer in [&mut self.texels, &mut self.under, &mut self.ground] {
             if !layer.is_empty() {
@@ -344,6 +349,7 @@ pub struct ChunkCache {
     ground_height: f32,
     flutter_fps: f32,
     flutter_step: u32,
+    reduced_motion: bool,
     decals: Vec<Decal>,
     ground_layer: bool,
     /// The sun and receivers of baked shadows (ISO-16), when the cache bakes them.
@@ -375,6 +381,7 @@ impl ChunkCache {
             ground_height: 0.0,
             flutter_fps: Self::DEFAULT_FLUTTER_FPS,
             flutter_step: 0,
+            reduced_motion: false,
             decals: Vec::new(),
             ground_layer: false,
             shadows: None,
@@ -501,8 +508,15 @@ impl ChunkCache {
         }
     }
 
-    /// Applies [`FLUTTER_FPS`]. True when the key is it and the value is a positive number.
+    /// Applies [`FLUTTER_FPS`] (a positive number) or [`REDUCED_MOTION`] (a toggle). True when
+    /// the key is one of them and the value fits.
     pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        if key == REDUCED_MOTION {
+            return value.as_bool().is_some_and(|on| {
+                self.set_reduced_motion(on);
+                true
+            });
+        }
         if key != FLUTTER_FPS {
             return false;
         }
@@ -525,15 +539,39 @@ impl ChunkCache {
         self.flutter_step
     }
 
-    /// Sets the flutter step directly.
-    pub fn set_flutter_step(&mut self, step: u32) {
-        self.flutter_step = step;
+    /// Holds swaying scenery still at rest while `on` (ISO-28): every swaying texel composes at
+    /// its rest position (offset 0, whatever its phase), the flutter step stays 0 until it is
+    /// turned off, and the next [`ChunkCache::set_flutter_time`] resumes from the clock.
+    pub fn set_reduced_motion(&mut self, on: bool) {
+        self.reduced_motion = on;
+        if on {
+            self.flutter_step = 0;
+        }
     }
 
-    /// Sets the flutter step from the frame clock: `floor(time_s × flutter_fps)`.
+    /// The step swaying texels move by, or `None` while reduced motion holds them at rest
+    /// (offset 0, whatever their phase).
+    pub(crate) fn sway_step(&self) -> Option<u32> {
+        (!self.reduced_motion).then_some(self.flutter_step)
+    }
+
+    /// Whether swaying scenery is held still ([`REDUCED_MOTION`]).
+    pub fn reduced_motion(&self) -> bool {
+        self.reduced_motion
+    }
+
+    /// Sets the flutter step directly; 0 while [`ChunkCache::reduced_motion`] is on.
+    pub fn set_flutter_step(&mut self, step: u32) {
+        self.flutter_step = if self.reduced_motion { 0 } else { step };
+    }
+
+    /// Sets the flutter step from the frame clock: `floor(time_s × flutter_fps)`; 0 while
+    /// [`ChunkCache::reduced_motion`] is on.
     pub fn set_flutter_time(&mut self, time_s: f64) {
         let step = (time_s * self.flutter_fps as f64).floor();
-        self.flutter_step = if step.is_finite() && step > 0.0 {
+        self.flutter_step = if self.reduced_motion {
+            0
+        } else if step.is_finite() && step > 0.0 {
             (step as u64 % (u32::MAX as u64 + 1)) as u32
         } else {
             0
@@ -575,10 +613,34 @@ impl ChunkCache {
     /// swaying texel keeps the shade of where it rests, so its grain and dither move with it.
     /// After changing a ramp in `palette`, call [`ChunkCache::unshade_baked`] first.
     pub fn shade_baked(&mut self, palette: &Palette, sun: &Sun, shading: &IsoShading) -> u32 {
+        self.shade_baked_inner(palette, sun, shading, None)
+    }
+
+    /// [`ChunkCache::shade_baked`], with `offset` adding the game's own step offset to every
+    /// ramp texel as [`IsoFrame::shade_with`] does (ISO-26). The offset cannot be compared, so
+    /// a chunk shaded once is shaded again only for a new sun or setting, or after
+    /// [`ChunkCache::unshade_baked`]: call that after changing what the offset returns.
+    pub fn shade_baked_with(
+        &mut self,
+        palette: &Palette,
+        sun: &Sun,
+        shading: &IsoShading,
+        offset: StepOffset<'_>,
+    ) -> u32 {
+        self.shade_baked_inner(palette, sun, shading, Some(offset))
+    }
+
+    fn shade_baked_inner(
+        &mut self,
+        palette: &Palette,
+        sun: &Sun,
+        shading: &IsoShading,
+        offset: Option<StepOffset<'_>>,
+    ) -> u32 {
         let proj = &self.projection;
         let mut shaded = 0;
         for b in self.baked.values_mut() {
-            if b.shade(proj, palette, sun, shading) {
+            if b.shade(proj, palette, sun, shading, offset) {
                 shaded += 1;
             }
         }
@@ -593,6 +655,29 @@ impl ChunkCache {
         sun: &Sun,
         shading: &IsoShading,
     ) -> u32 {
+        self.shade_baked_parallel_inner(jobs, palette, sun, shading, None)
+    }
+
+    /// [`ChunkCache::shade_baked_with`] over `jobs`, as [`ChunkCache::shade_baked_parallel`].
+    pub fn shade_baked_with_parallel(
+        &mut self,
+        jobs: &JobSystem,
+        palette: &Palette,
+        sun: &Sun,
+        shading: &IsoShading,
+        offset: StepOffset<'_>,
+    ) -> u32 {
+        self.shade_baked_parallel_inner(jobs, palette, sun, shading, Some(offset))
+    }
+
+    fn shade_baked_parallel_inner(
+        &mut self,
+        jobs: &JobSystem,
+        palette: &Palette,
+        sun: &Sun,
+        shading: &IsoShading,
+        offset: Option<StepOffset<'_>>,
+    ) -> u32 {
         let proj = &self.projection;
         let mut todo: Vec<&mut Baked> = self
             .baked
@@ -602,7 +687,7 @@ impl ChunkCache {
         let shaded = todo.len() as u32;
         jobs.parallel_chunks_mut(&mut todo, 1, |_, part| {
             for b in part {
-                b.shade(proj, palette, sun, shading);
+                b.shade(proj, palette, sun, shading, offset);
             }
         });
         shaded
@@ -903,7 +988,7 @@ impl ChunkCache {
     /// sideways by [`sway_offset`] at the cache's flutter step.
     pub fn compose(&mut self, frame: &mut IsoFrame, proj: &IsoProjection) {
         self.touch();
-        let at = ComposeAt::new(frame, proj, self.flutter_step);
+        let at = ComposeAt::new(frame, proj, self.sway_step());
         let (top, under, ground) = frame.all_layers_mut();
         compose_rows(&self.baked, &at, 0, top, under, ground);
     }
@@ -923,7 +1008,7 @@ impl ChunkCache {
         if width == 0 {
             return;
         }
-        let at = &ComposeAt::new(frame, proj, self.flutter_step);
+        let at = &ComposeAt::new(frame, proj, self.sway_step());
         let baked = &self.baked;
         match frame.all_layers_mut() {
             (top, None, None) => jobs.parallel_rows(width, BAND_ROWS, top, |row, t| {
@@ -961,11 +1046,12 @@ struct ComposeAt {
     fw: i32,
     fh: i32,
     origin: [i32; 2],
-    step: u32,
+    /// The flutter step, or `None` to hold every swaying texel at rest (ISO-28).
+    step: Option<u32>,
 }
 
 impl ComposeAt {
-    fn new(frame: &IsoFrame, proj: &IsoProjection, step: u32) -> Self {
+    fn new(frame: &IsoFrame, proj: &IsoProjection, step: Option<u32>) -> Self {
         Self {
             width: frame.width() as usize,
             fw: frame.width() as i32,
@@ -1052,7 +1138,10 @@ fn compose_rows(
         let first = b.flutter.partition_point(|f| f.y < f_lo);
         let last = first + b.flutter[first..].partition_point(|f| f.y < f_hi);
         for f in &b.flutter[first..last] {
-            let x = bx + f.x + sway_offset(f.sway.phase, at.step, f.sway.amplitude);
+            let dx = at
+                .step
+                .map_or(0, |step| sway_offset(f.sway.phase, step, f.sway.amplitude));
+            let x = bx + f.x + dx;
             let y = by + f.y;
             if x < 0 || x >= at.fw {
                 continue;
