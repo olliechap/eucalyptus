@@ -63,12 +63,12 @@ use euc_renderer::{
     SHADOW_DEPTH, SHADOW_SLOPE_BIAS, TRANSLUCENT_QUEUE,
 };
 use euc_rhi::{
-    AddressMode, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc,
-    BindGroupLayoutEntry, BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage,
-    ColorTarget, CullMode, DepthState, Device, Format, GraphicsPipelineDesc, IndexFormat, LoadOp,
-    PipelineDesc, PipelineHandle, RasterState, Sampler, SamplerDesc, SamplerKind, ShaderStages,
-    StoreOp, Texture, TextureDesc, TextureRegion, TextureState, TextureUsage, VertexAttribute,
-    VertexBufferLayout, VertexFormat, VertexStepMode,
+    AddressMode, BindGroupEntry, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
+    BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget,
+    CullMode, DepthState, Device, Format, GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc,
+    PipelineHandle, RasterState, Sampler, SamplerDesc, SamplerKind, ShaderStages, StoreOp, Texture,
+    TextureDesc, TextureRegion, TextureState, TextureUsage, VertexAttribute, VertexBufferLayout,
+    VertexFormat, VertexStepMode,
 };
 
 use crate::casters::{self, CharacterCasters, MapDraw, MapFrame, MapPipelines, MapShared, Planes};
@@ -2319,25 +2319,21 @@ impl RenderFeature for CharacterFeature {
                     if current != Some(wanted) {
                         ctx.encoder.set_pipeline(wanted);
                         if current.is_none() {
-                            ctx.encoder.bind_transient(
+                            ctx.bind_sequential(
                                 0,
-                                &BindGroupDesc::sequential(
-                                    "renderer.view",
-                                    view_layout,
-                                    vec![BindingResource::buffer(view)],
-                                ),
+                                "renderer.view",
+                                view_layout,
+                                [BindingResource::buffer(view)],
                             );
                             ctx.encoder.set_bind_group(1, scene_group);
-                            ctx.encoder.bind_transient(
+                            ctx.bind_sequential(
                                 2,
-                                &BindGroupDesc::sequential(
-                                    "char.visible",
-                                    visible_layout,
-                                    vec![
-                                        BindingResource::buffer(visible),
-                                        BindingResource::buffer(curvature),
-                                    ],
-                                ),
+                                "char.visible",
+                                visible_layout,
+                                [
+                                    BindingResource::buffer(visible),
+                                    BindingResource::buffer(curvature),
+                                ],
                             );
                             ctx.encoder.set_vertex_buffer(0, output, 0);
                             ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
@@ -2347,17 +2343,15 @@ impl RenderFeature for CharacterFeature {
                     let maps = draw.maps(flat_normal, white);
                     let needs_maps = !shadow || wanted == depth_cut;
                     if needs_maps && bound != Some(maps) {
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             3,
-                            &BindGroupDesc::sequential(
-                                "char.normal_map",
-                                normal_layout,
-                                vec![
-                                    BindingResource::Texture(maps.0),
-                                    BindingResource::Sampler(normal_sampler),
-                                    BindingResource::Texture(maps.1),
-                                ],
-                            ),
+                            "char.normal_map",
+                            normal_layout,
+                            [
+                                BindingResource::Texture(maps.0),
+                                BindingResource::Sampler(normal_sampler),
+                                BindingResource::Texture(maps.1),
+                            ],
                         );
                         bound = Some(maps);
                     }

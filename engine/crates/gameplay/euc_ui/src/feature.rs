@@ -155,7 +155,7 @@ impl RenderFeature for UiFeature {
                             let depth = depth.and_then(|d| ctx.texture(d));
                             if ctx.begin_render_pass() {
                                 match depth {
-                                    Some(depth) => draw.record_occluded(ctx.encoder, depth),
+                                    Some(depth) => draw.record_occluded(ctx, depth),
                                     None => draw.record(ctx.encoder),
                                 }
                                 ctx.end_render_pass();

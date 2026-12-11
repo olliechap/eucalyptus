@@ -6,7 +6,7 @@ use euc_math::Vec3;
 use euc_renderer::deferred::create_pipeline;
 use euc_renderer::{InsertionPoint, PassKind, RenderError, RenderGraph};
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc, BufferUsage,
+    BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc, BufferUsage,
     ComputePassDesc, ComputePipelineDesc, Device, PipelineDesc, PipelineHandle, ShaderLibrary,
     ShaderStages,
 };
@@ -186,18 +186,16 @@ impl ProbeKeys {
                         timestamps: timer.pass(PROBE_BLEND_PASS),
                     });
                     ctx.encoder.set_pipeline(pipeline);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            PROBE_BLEND_PASS,
-                            group,
-                            vec![
-                                BindingResource::buffer(params),
-                                BindingResource::buffer(a),
-                                BindingResource::buffer(b),
-                                BindingResource::buffer(probes),
-                            ],
-                        ),
+                        PROBE_BLEND_PASS,
+                        group,
+                        [
+                            BindingResource::buffer(params),
+                            BindingResource::buffer(a),
+                            BindingResource::buffer(b),
+                            BindingResource::buffer(probes),
+                        ],
                     );
                     ctx.encoder.dispatch(entries.div_ceil(WORKGROUP), 1, 1);
                     ctx.encoder.end_compute_pass();
