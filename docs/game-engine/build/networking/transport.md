@@ -2222,6 +2222,17 @@ sized, and add the line to `CONTRIBUTING.md` beside cmake. This answers the Open
 (WebTransport)…", whose lean was no), against its lean. Ollie accepted it on 2026-12-01 (project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S), so it is
 ready.
 
+**From KERN-39.** The browser client with `world`, `online` and `net` is in `check-server`'s
+`WEB_BUILDS`, but only as a resolve. On wasm32 it does not compile:
+- `euc_transport` imports `euc_platform`'s UDP socket, which has no wasm32 build;
+- getrandom 0.2 (through ring) needs ring's `wasm32_unknown_unknown_js` feature;
+- getrandom 0.4 (through the transport) needs `wasm_js`.
+
+This WP makes that build compile. It adds a wasm32 `cargo check` of
+`euc_client --no-default-features --features world,online,net` to the pre-merge pipeline
+(`ci/pre-merge.ron`, protected: qa-lead), and drops the `docs/games.md` note that browser builds
+turn `online` and `net` off.
+
 **Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
 
 ### TRAN-35 A WebTransport gateway in front of the dedicated server

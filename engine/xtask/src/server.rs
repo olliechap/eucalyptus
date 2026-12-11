@@ -43,10 +43,15 @@ pub const NO_WEB_TLS: &[&str] = &["rustls", "rustls-platform-verifier", "webpki-
 
 /// Browser builds: a workspace crate built for [`WEB_TARGET`] with no default features and the
 /// listed ones, which must link no TLS ([`NO_WEB_TLS`]) and no async runtime
-/// ([`NO_ASYNC_RUNTIME`]). The 2D client, and the client with every default feature but `https`
-/// (TLS through `euc_telemetry`) and `opus` (libopus has no wasm32 build; AUD-20).
-pub const WEB_BUILDS: &[(&str, &[&str])] =
-    &[("euc_client", &[]), ("euc_client", &["world", "online"])];
+/// ([`NO_ASYNC_RUNTIME`]). The 2D client, the 3D client with `online`, and the client with every
+/// default feature but `https` (TLS through `euc_telemetry`) and `opus` (libopus has no wasm32
+/// build; AUD-20), so `net` too (KERN-39). These are resolves: `online` and `net` link the UDP
+/// transport, which compiles for wasm32 only once TRAN-34 lands (`docs/games.md`).
+pub const WEB_BUILDS: &[(&str, &[&str])] = &[
+    ("euc_client", &[]),
+    ("euc_client", &["world", "online"]),
+    ("euc_client", &["world", "online", "net"]),
+];
 
 /// Lean builds: a workspace crate built with no default features, and the packages that build
 /// must not link. A 2D client links the canvas, the UI, input, sound and settings, and none of

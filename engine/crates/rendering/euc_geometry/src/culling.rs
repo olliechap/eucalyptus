@@ -1020,8 +1020,9 @@ impl CullingFeature {
             if *room >= capacity {
                 return Some((*params, stats));
             }
-            device.destroy_buffer(stats);
         }
+        // Create first (GEOM-29; REND-48 C1's order): a failed create leaves the view's old
+        // buffers live and in place, and only a buffer swapped out is destroyed, once.
         let params = match self.views.get(&view) {
             Some((params, _)) => *params,
             None => device
@@ -1040,7 +1041,9 @@ impl CullingFeature {
             ))
             .ok()?;
         self.views.insert(view, (params, capacity));
-        stats_map.insert(view, stats);
+        if let Some(old) = stats_map.insert(view, stats) {
+            device.destroy_buffer(old);
+        }
         Some((params, stats))
     }
 }
@@ -1976,5 +1979,44 @@ mod tests {
         assert!(storage(&cull_source(false)) <= 8);
         assert_eq!(storage(&cull_source(true)), VIS_CULL_STORAGE_BUFFERS);
         const { assert!(VIS_CULL_STORAGE_BUFFERS > 8) };
+    }
+
+    /// GEOM-29: a view's stats buffer is replaced create first. A create that fails (a room
+    /// past the device's largest buffer) leaves the old buffer live, in the map and readable;
+    /// a replacement destroys the old buffer once.
+    #[test]
+    fn a_failed_stats_create_keeps_the_views_old_buffer() {
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        let mut feature = CullingFeature::new();
+        let view = ViewId(3);
+        let (params, stats) = feature.view_buffers(&device, view, 16).unwrap();
+        let reader = feature.stats();
+        let bytes = reader.stats_bytes(&device, view).unwrap();
+        assert!(
+            feature.view_buffers(&device, view, u32::MAX).is_none(),
+            "the create failed"
+        );
+        assert_eq!(
+            reader.stats_bytes(&device, view),
+            Some(bytes),
+            "the old buffer is kept"
+        );
+        assert!(device.buffer_desc(stats).is_some(), "and is still live");
+        assert!(reader.read(&device, view).is_some(), "and readable");
+        assert_eq!(
+            feature.view_buffers(&device, view, 8),
+            Some((params, stats))
+        );
+        // A real replacement: the old buffer is destroyed once, the new one is in the map.
+        let (_, grown) = feature.view_buffers(&device, view, 64).unwrap();
+        assert_ne!(grown, stats);
+        assert!(
+            device.buffer_desc(stats).is_none(),
+            "the old buffer was destroyed"
+        );
+        assert!(reader.stats_bytes(&device, view).unwrap() > bytes);
+        assert!(reader.read(&device, view).is_some());
     }
 }

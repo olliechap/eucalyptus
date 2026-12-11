@@ -3922,7 +3922,7 @@ resident; a fade hold is still dropped; `holds_dropped_on_pressure` is updated t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | WPART-22, MEM-20 | todo |
+| P4w | S | WPART-22, MEM-20 | review |
 
 **Goal.** Filed by the MEM-19 done ruling (`reviews/done-sweep/batch38-ruling-a.md`). On wasm32 a
 cell arena reserves at most 16 MB (`WEB_CELL_ARENA_RESERVE`), and a cell takes all of it at its
@@ -3939,6 +3939,16 @@ value, and a cell that needs more fails its allocation with `OutOfMemory`; `chec
 Still open:
 - Person check (carried from MEM-19): whether 16 MB suits the P4w 3D slice's cells. Measure the
   slice's largest cell's arena use on a page and set the default from it with headroom.
+
+**Built (review).**
+- `CellArenaConfig` gains `web_reserve_bytes`, which defaults to `WEB_CELL_ARENA_RESERVE` (16 MB).
+- `euc_memory::cell_arena_reserve(&config)` caps `reserve_bytes` at that value when `WEB_CELL_ARENAS` is set, that is on wasm32 or with `--cfg euc_web_memory`. The constant is no longer applied directly.
+- `PartitionSettings::from_settings` reads `mem.web_cell_arena_reserve_mb` (1 to 1024 MB), which is now `live`. `euc_world` re-exports `WEB_CELL_ARENA_RESERVE_SETTING`.
+- Test `a_web_cell_arena_reserves_the_web_cap` (`euc_world` `tests/cell_arenas.rs`), which checks both builds:
+  - Under `--cfg euc_web_memory`, a cell arena reserves the cap, and a cell that needs more fails its allocation.
+  - Natively, the arena reserves the full amount.
+- `memorys_settings_reach_the_partitions_arenas` covers the setting.
+- The person check carried from MEM-19 (whether 16 MB suits the slice's cells) stays open.
 
 ### WPART-35 The world cook writes `static_meshes` payloads
 

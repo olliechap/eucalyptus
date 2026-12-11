@@ -510,6 +510,10 @@ mod determinism {
     /// VER-24: two systems in one wave whose result depends on which starts first, through
     /// state the schedule cannot see, fail the shuffled comparison, on every run: the order is
     /// drawn from a fixed seed, not from a thread race. The serial runs agree with each other.
+    /// With `determinism-fixture` on (an `--all-features` run), the fixture's own
+    /// nondeterministic system diverges first, so this test has nothing to show then; xtask's
+    /// fixture run checks that divergence (ECS-36).
+    #[cfg(not(feature = "determinism-fixture"))]
     #[test]
     fn a_wave_order_dependence_fails_the_shuffled_run() {
         let check = DeterminismCheck {

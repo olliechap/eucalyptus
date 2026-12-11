@@ -1205,6 +1205,30 @@ wasm32 has at most 4 GiB of address space and Chrome caps a tab below that.
   `saved_values_reach_the_scheduler_and_budgets` covers the settings.
 - Provisional on: IO-17, APIPE-38, AUD-20 (at `review`).
 
+**Follow-up (review).** This answers `reviews/p4w-pr987-postmerge-review.md`, F1 to F5.
+- **F1.** `Content::fetch_start` fetches with `RangedBytes::prefetch`, which asks within the fetch cap, holds nothing, and reports a failed fetch.
+  - With no start content, the start set is the package's chunks from `data_off` that fit `io.web_chunk_budget_mb`.
+  - A named start set larger than the budget fails with an error that names the setting and both sizes.
+  - Test: `a_web_client_start_set_is_its_paths_with_everything_they_need`, budget sections.
+- **F2.**
+  - `ready` registers its hold inside `want`'s lock, before any fetch starts (`want_and_wait`).
+  - `PackageReader::stored_blocks` copies a ranged span with one `bytes_at` under one lock, then checks each block.
+  - `read_range` reads its blocks through `stored_blocks` too, so a range is held and copied as one span. `read_block` and `read_block_into` are gone.
+  - Test: `a_read_keeps_its_chunks_from_before_its_fetches_start`, with a fetcher that delivers inside `fetch` and a one-chunk budget.
+- **F3.**
+  - A failed fetch releases the read's hold (`take_failure`).
+  - A block that fails its hash had already released its hold, because the span is copied before it is checked.
+  - Test: `a_failed_read_stops_keeping_its_chunks`.
+- **F4.** Tests `a_range_read_larger_than_the_budget_completes_and_lets_its_chunks_go` and `asking_for_a_chunk_that_is_in_marks_it_used`. Mutation pass, each mutant caught:
+  - the release in `copy_in`: 4 tests fail;
+  - the touch in `want`: 1 test fails;
+  - holding in `ready`: 5 tests fail;
+  - the release on a failed fetch: 1 test fails.
+- **F5.**
+  - Holds keep a per-chunk count (`held`).
+  - `evict` walks the LRU only until enough bytes are freed, with no copy of the LRU and no rebuilt set.
+  - The module spec's "Still to do" line is fixed.
+
 ### IO-22 Signed per-block hashes for packages read over HTTP
 
 | Milestone | Size | Depends on | Status |
