@@ -27,7 +27,8 @@ use crate::AssetError;
 ///
 /// 5: BC7 in every mode, chosen per block (APIPE-14).
 /// 6: BC6H nudges every two-region mode near the best, not only the best (APIPE-40).
-pub const TEXTURE_PROCESSOR_VERSION: u32 = 6;
+/// 7: the sRGB stage reads checked-in tables, not the platform's `powf` (APIPE-51).
+pub const TEXTURE_PROCESSOR_VERSION: u32 = 7;
 
 /// Whether a cook target wants block compression.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -49,9 +50,9 @@ pub enum Compression {
 pub struct TextureCookOptions {
     /// `cook.bc7_quality`: how hard the BC7 encoder searches.
     pub bc7: Bc7Quality,
-    /// A pool to spread a level's blocks over; `None` encodes them on the calling thread. Each
-    /// block is encoded on its own into its own slot, so the bytes are the same either way and
-    /// on any number of workers.
+    /// A pool to spread level preparation and a level's blocks over; `None` does both on the
+    /// calling thread. Each texel and each block is made on its own into its own slot, so the
+    /// bytes are the same either way and on any number of workers (APIPE-14, APIPE-52).
     pub jobs: Option<Arc<JobSystem>>,
 }
 
@@ -71,6 +72,65 @@ const BLOCKS_PER_JOB: usize = 1024;
 #[cfg(test)]
 const BLOCKS_PER_JOB: usize = 8;
 
+/// Texels a pool job prepares at once in level preparation (APIPE-52): linearising the
+/// source, filtering a mip and storing a level. Tests split small images too.
+#[cfg(not(test))]
+const TEXELS_PER_JOB: usize = 16 * 1024;
+#[cfg(test)]
+const TEXELS_PER_JOB: usize = 64;
+
+/// `count` values, value `i` from `make(i)`, made `per_job` at a time on `jobs` when there is
+/// one. Each result goes to its own index and depends on `i` alone, so the bytes are the same
+/// on the calling thread and on any number of workers.
+fn par_map<T: Copy + Default + Send>(
+    count: usize,
+    per_job: usize,
+    jobs: Option<&JobSystem>,
+    make: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    par_fill(T::default(), count, per_job, jobs, make)
+}
+
+/// [`par_map`] over a buffer first filled with `zero`: an all-zero value lets the allocator
+/// hand over zeroed pages instead of writing every slot on the calling thread (the review of
+/// #1030, C3), so the serial part of a level stays an allocation.
+fn par_fill<T: Copy + Send>(
+    zero: T,
+    count: usize,
+    per_job: usize,
+    jobs: Option<&JobSystem>,
+    make: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    let mut out = vec![zero; count];
+    match jobs {
+        Some(jobs) if count > per_job => {
+            jobs.parallel_chunks_mut(&mut out, per_job, |offset, part| {
+                for (k, value) in part.iter_mut().enumerate() {
+                    *value = make(offset + k);
+                }
+            });
+        }
+        _ => {
+            for (i, value) in out.iter_mut().enumerate() {
+                *value = make(i);
+            }
+        }
+    }
+    out
+}
+
+/// Whether `test` holds for every index below `count`, checked `TEXELS_PER_JOB` at a time on
+/// `jobs` when there is one.
+fn par_all(count: usize, jobs: Option<&JobSystem>, test: impl Fn(usize) -> bool + Sync) -> bool {
+    let parts = count.div_ceil(TEXELS_PER_JOB);
+    par_map(parts, 1, jobs, |part| {
+        let start = part * TEXELS_PER_JOB;
+        (start..(start + TEXELS_PER_JOB).min(count)).all(&test)
+    })
+    .into_iter()
+    .all(|held| held)
+}
+
 /// Encodes `count` 16-byte blocks, block `i` from `encode(i)`, on `jobs` when there is one.
 /// Each result goes to its own index, so the order the jobs run in never shows.
 fn encode_blocks<const N: usize>(
@@ -78,22 +138,7 @@ fn encode_blocks<const N: usize>(
     jobs: Option<&JobSystem>,
     encode: impl Fn(usize) -> [u8; N] + Sync,
 ) -> Vec<u8> {
-    let mut blocks = vec![[0u8; N]; count];
-    match jobs {
-        Some(jobs) if count > BLOCKS_PER_JOB => {
-            jobs.parallel_chunks_mut(&mut blocks, BLOCKS_PER_JOB, |offset, part| {
-                for (k, block) in part.iter_mut().enumerate() {
-                    *block = encode(offset + k);
-                }
-            });
-        }
-        _ => {
-            for (i, block) in blocks.iter_mut().enumerate() {
-                *block = encode(i);
-            }
-        }
-    }
-    blocks.into_iter().flatten().collect()
+    par_fill([0u8; N], count, BLOCKS_PER_JOB, jobs, encode).into_flattened()
 }
 
 /// [`cook_texture_with`] with the default options.
@@ -146,13 +191,15 @@ pub fn cook_texture_with(
         });
     }
     let hdr = texture.is_hdr();
-    // Filter in linear float.
+    let jobs = options.jobs.as_deref();
+    // Filter in linear float. Level preparation runs on the pool too (APIPE-52), one texel to
+    // a slot, so its bytes do not depend on the worker count.
+    let texels = texture.width as usize * texture.height as usize;
     let mut level: Vec<[f32; 4]> = match &texture.pixels {
-        Pixels::Rgba8(p) => p
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| {
+        Pixels::Rgba8(p) => {
+            let p = p.as_chunks::<4>().0;
+            par_map(texels, TEXELS_PER_JOB, jobs, |i| {
+                let c = p[i];
                 let lin = |v: u8| {
                     if usage == TextureUsage::Color {
                         srgb_decode(v)
@@ -162,22 +209,21 @@ pub fn cook_texture_with(
                 };
                 [lin(c[0]), lin(c[1]), lin(c[2]), f32::from(c[3]) / 255.0]
             })
-            .collect(),
-        Pixels::RgbaF32(p) => p
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| [c[0], c[1], c[2], c[3]])
-            .collect(),
+        }
+        Pixels::RgbaF32(p) => {
+            let p = p.as_chunks::<4>().0;
+            par_map(texels, TEXELS_PER_JOB, jobs, |i| p[i])
+        }
     };
     let bc6h_safe = usage != TextureUsage::Normal
-        && level
-            .iter()
-            .all(|p| p[3] == 1.0 && p[..3].iter().all(|c| !c.is_finite() || *c >= 0.0));
+        && par_all(level.len(), jobs, |i| {
+            let p = level[i];
+            p[3] == 1.0 && p[..3].iter().all(|c| !c.is_finite() || *c >= 0.0)
+        });
     // ETC2 RGB8 has no alpha: a texture whose alpha is not all 255 once stored takes RGBA8.
-    let opaque = level
-        .iter()
-        .all(|p| (p[3].clamp(0.0, 1.0) * 255.0).round() == 255.0);
+    let opaque = par_all(level.len(), jobs, |i| {
+        (level[i][3].clamp(0.0, 1.0) * 255.0).round() == 255.0
+    });
     let format = match (hdr, usage, compression) {
         (true, _, Compression::Block) if bc6h_safe => TextureFormat::Bc6h,
         (true, _, Compression::Etc2) if bc6h_safe => TextureFormat::Rgb9e5,
@@ -219,17 +265,28 @@ pub fn cook_texture_with(
             break;
         }
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-        level = downsample(&level, w, h, nw, nh, usage == TextureUsage::Normal);
+        level = downsample(&level, w, h, nw, nh, usage == TextureUsage::Normal, jobs);
         (w, h) = (nw, nh);
     }
     Ok(out)
 }
 
-fn downsample(src: &[[f32; 4]], w: u32, h: u32, nw: u32, nh: u32, normal: bool) -> Vec<[f32; 4]> {
+/// The next mip of `src`: each texel the box filter of its 2 x 2 parent texels, edges
+/// clamped, a normal map's renormalised. Texels are made on `jobs` when there is one.
+fn downsample(
+    src: &[[f32; 4]],
+    w: u32,
+    h: u32,
+    nw: u32,
+    nh: u32,
+    normal: bool,
+    jobs: Option<&JobSystem>,
+) -> Vec<[f32; 4]> {
     let (w, h) = (w as usize, h as usize);
-    let mut out = Vec::with_capacity(nw as usize * nh as usize);
-    for y in 0..nh as usize {
-        for x in 0..nw as usize {
+    let nw = nw as usize;
+    par_map(nw * nh as usize, TEXELS_PER_JOB, jobs, |i| {
+        let (x, y) = (i % nw, i / nw);
+        {
             let mut sum = [0.0f32; 4];
             for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 let sx = (x * 2 + dx).min(w - 1);
@@ -248,10 +305,9 @@ fn downsample(src: &[[f32; 4]], w: u32, h: u32, nw: u32, nh: u32, normal: bool) 
                     }
                 }
             }
-            out.push(sum);
+            sum
         }
-    }
-    out
+    })
 }
 
 fn encode_level(
@@ -277,28 +333,36 @@ fn encode_level(
             (p[3].clamp(0.0, 1.0) * 255.0).round() as u8,
         ]
     };
+    let jobs = options.jobs.as_deref();
+    let rgba8 = || par_map(level.len(), TEXELS_PER_JOB, jobs, |i| to8(&level[i]));
     match format {
-        TextureFormat::Rgba16F => level
-            .iter()
-            .flat_map(|p| p.iter().flat_map(|v| f32_to_f16(*v).to_le_bytes()))
-            .collect(),
-        TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb => level.iter().flat_map(to8).collect(),
-        TextureFormat::Rgb9e5 => level
-            .iter()
-            .flat_map(|p| rgb9e5_encode([p[0], p[1], p[2]]).to_le_bytes())
-            .collect(),
+        TextureFormat::Rgba16F => par_map(level.len(), TEXELS_PER_JOB, jobs, |i| {
+            let p = level[i];
+            let mut out = [0u8; 8];
+            for (c, v) in p.iter().enumerate() {
+                out[c * 2..c * 2 + 2].copy_from_slice(&f32_to_f16(*v).to_le_bytes());
+            }
+            out
+        })
+        .into_flattened(),
+        TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb => rgba8().into_flattened(),
+        TextureFormat::Rgb9e5 => par_map(level.len(), TEXELS_PER_JOB, jobs, |i| {
+            let p = level[i];
+            rgb9e5_encode([p[0], p[1], p[2]]).to_le_bytes()
+        })
+        .into_flattened(),
         TextureFormat::Etc2Rgb8
         | TextureFormat::Etc2Rgb8Srgb
         | TextureFormat::Etc2Rgba8
         | TextureFormat::Etc2Rgba8Srgb => {
-            let rgba8: Vec<[u8; 4]> = level.iter().map(to8).collect();
+            let rgba8 = rgba8();
             let alpha = matches!(
                 format,
                 TextureFormat::Etc2Rgba8 | TextureFormat::Etc2Rgba8Srgb
             );
             let texels = block_texels(&rgba8, w, h);
             if alpha {
-                encode_blocks(texels.count, options.jobs.as_deref(), |b| {
+                encode_blocks(texels.count, jobs, |b| {
                     let t = texels.get(b);
                     let mut out = [0u8; 16];
                     out[..8].copy_from_slice(&eac_encode_block(&t.map(|t| t[3])));
@@ -306,7 +370,7 @@ fn encode_level(
                     out
                 })
             } else {
-                encode_blocks(texels.count, options.jobs.as_deref(), |b| {
+                encode_blocks(texels.count, jobs, |b| {
                     etc2_rgb_encode_block(&texels.get(b))
                 })
             }
@@ -314,9 +378,11 @@ fn encode_level(
         TextureFormat::EacRg11 => {
             // Eleven bits from the float level, not eight: finer than BC5's endpoints.
             let to11 = |v: f32| round_half_away(v.clamp(0.0, 1.0) * 2047.0) as u16;
-            let rg: Vec<[u16; 2]> = level.iter().map(|p| [to11(p[0]), to11(p[1])]).collect();
+            let rg = par_map(level.len(), TEXELS_PER_JOB, jobs, |i| {
+                [to11(level[i][0]), to11(level[i][1])]
+            });
             let texels = block_texels(&rg, w, h);
-            encode_blocks(texels.count, options.jobs.as_deref(), |b| {
+            encode_blocks(texels.count, jobs, |b| {
                 let t = texels.get(b);
                 let mut out = [0u8; 16];
                 out[..8].copy_from_slice(&eac11_encode_block(&t.map(|t| t[0])));
@@ -327,7 +393,7 @@ fn encode_level(
         TextureFormat::Bc6h => {
             let (w, h) = (w as usize, h as usize);
             let across = w.div_ceil(4);
-            encode_blocks(across * h.div_ceil(4), options.jobs.as_deref(), |b| {
+            encode_blocks(across * h.div_ceil(4), jobs, |b| {
                 let (bx, by) = (b % across, b / across);
                 let texels: [[f32; 3]; 16] = std::array::from_fn(|i| {
                     let x = (bx * 4 + i % 4).min(w - 1);
@@ -339,10 +405,10 @@ fn encode_level(
             })
         }
         TextureFormat::Bc7 | TextureFormat::Bc7Srgb | TextureFormat::Bc5 => {
-            let rgba8: Vec<[u8; 4]> = level.iter().map(to8).collect();
+            let rgba8 = rgba8();
             let (w, h) = (w as usize, h as usize);
             let across = w.div_ceil(4);
-            encode_blocks(across * h.div_ceil(4), options.jobs.as_deref(), |b| {
+            encode_blocks(across * h.div_ceil(4), jobs, |b| {
                 let (bx, by) = (b % across, b / across);
                 let texels: [[u8; 4]; 16] = std::array::from_fn(|i| {
                     let x = (bx * 4 + i % 4).min(w - 1);
@@ -1529,7 +1595,8 @@ mod tests {
     }
 
     /// APIPE-14: a level's blocks spread over a pool give the bytes one thread does, for
-    /// every block format and BC7 quality, on any worker count.
+    /// every block format and BC7 quality, on any worker count; and since APIPE-52 so does
+    /// level preparation (linearising, mips, storing), uncompressed and ETC2 too.
     #[test]
     fn blocks_encode_alike_on_any_worker_count() {
         let (w, h) = (42u32, 30u32);
@@ -1563,35 +1630,89 @@ mod tests {
             (
                 &ldr,
                 TextureUsage::Color,
+                Compression::Block,
                 Bc7Quality::Fast,
                 TextureFormat::Bc7Srgb,
             ),
             (
                 &ldr,
                 TextureUsage::Linear,
+                Compression::Block,
                 Bc7Quality::Balanced,
                 TextureFormat::Bc7,
             ),
             (
                 &ldr,
                 TextureUsage::Linear,
+                Compression::Block,
                 Bc7Quality::Thorough,
                 TextureFormat::Bc7,
             ),
             (
                 &ldr,
                 TextureUsage::Normal,
+                Compression::Block,
                 Bc7Quality::Balanced,
                 TextureFormat::Bc5,
             ),
             (
                 &hdr,
                 TextureUsage::Linear,
+                Compression::Block,
                 Bc7Quality::Balanced,
                 TextureFormat::Bc6h,
             ),
+            (
+                &ldr,
+                TextureUsage::Color,
+                Compression::Uncompressed,
+                Bc7Quality::Balanced,
+                TextureFormat::Rgba8Srgb,
+            ),
+            (
+                &ldr,
+                TextureUsage::Normal,
+                Compression::Uncompressed,
+                Bc7Quality::Balanced,
+                TextureFormat::Rgba8,
+            ),
+            (
+                &hdr,
+                TextureUsage::Linear,
+                Compression::Uncompressed,
+                Bc7Quality::Balanced,
+                TextureFormat::Rgba16F,
+            ),
+            (
+                &ldr,
+                TextureUsage::Color,
+                Compression::Etc2,
+                Bc7Quality::Balanced,
+                TextureFormat::Etc2Rgba8Srgb,
+            ),
+            (
+                &ldr,
+                TextureUsage::Linear,
+                Compression::Etc2,
+                Bc7Quality::Balanced,
+                TextureFormat::Etc2Rgba8,
+            ),
+            (
+                &ldr,
+                TextureUsage::Normal,
+                Compression::Etc2,
+                Bc7Quality::Balanced,
+                TextureFormat::EacRg11,
+            ),
+            (
+                &hdr,
+                TextureUsage::Linear,
+                Compression::Etc2,
+                Bc7Quality::Balanced,
+                TextureFormat::Rgb9e5,
+            ),
         ];
-        for (image, usage, bc7, format) in cases {
+        for (image, usage, compression, bc7, format) in cases {
             let cooks: Vec<CookedTexture> = pools
                 .iter()
                 .map(|jobs| {
@@ -1599,14 +1720,22 @@ mod tests {
                         bc7,
                         jobs: jobs.clone(),
                     };
-                    cook_texture_with(image, usage, Compression::Block, true, &options).unwrap()
+                    cook_texture_with(image, usage, compression, true, &options).unwrap()
                 })
                 .collect();
             assert_eq!(cooks[0].format, format);
-            assert!(
-                cooks[0].mips[0].len() / 16 > 2 * BLOCKS_PER_JOB,
-                "split over jobs"
-            );
+            assert!((w * h) as usize > 2 * TEXELS_PER_JOB, "prepared over jobs");
+            if compression != Compression::Uncompressed && format != TextureFormat::Rgb9e5 {
+                let block = if format == TextureFormat::Etc2Rgb8Srgb {
+                    8
+                } else {
+                    16
+                };
+                assert!(
+                    cooks[0].mips[0].len() / block > 2 * BLOCKS_PER_JOB,
+                    "split over jobs"
+                );
+            }
             assert_eq!(cooks[0], cooks[1], "{format:?} {bc7:?}: one worker");
             assert_eq!(cooks[0], cooks[2], "{format:?} {bc7:?}: four workers");
         }

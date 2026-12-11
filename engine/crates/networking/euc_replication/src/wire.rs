@@ -1,5 +1,5 @@
-//! Replication's wire format, version 5 (REPL-04; REPL-08 adds ownership, REPL-05 RPCs, REPL-10
-//! the join's `SpawnBatch`).
+//! Replication's wire format, version 6 (REPL-04; REPL-08 adds ownership, REPL-05 RPCs, REPL-10
+//! the join's `SpawnBatch`, REPL-25 the full body's exact flag).
 //!
 //! Every message starts with a `u8` kind, then the tick. Fields use `BitWriter`; the writer pads
 //! to a byte with zeros, and a reader refuses more than 7 trailing bits or any set padding bit.
@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! events (Reliable ordered):
-//!   Hello      { kind 0, version u16 = 5, schema_hash u64, class_table_hash u64, tick_rate u16,
+//!   Hello      { kind 0, version u16 = 6, schema_hash u64, class_table_hash u64, tick_rate u16,
 //!                server_tick u64, ring_ticks u16 (0 from a client) }          // 31 bytes
 //!   Spawn      { kind 2, tick u64, NetEntity, NetClass u16, template: bool [+ AssetId u128],
 //!                owned: bool, components: count varuint, [ ComponentNetId, encode(T) ] }
@@ -45,11 +45,15 @@
 //!             len: varuint (bits of the body that follows),
 //!             body ] ],
 //!     despawn_hints: count varuint (0 until REPL-06), [ NetEntity 32 bits ] }
-//!   full body:  count varuint, [ id-gap varuint (first: the id; then id − previous − 1),
-//!               encode(T) ]
+//!   full body:  exact bool, count varuint, [ id-gap varuint (first: the id; then
+//!               id − previous − 1), encode(T) ]
+//!               exact (REPL-25): `owner_exact` components are `encode_exact(T)`; only ever
+//!               set for the entity's owner; a delta is in its baseline's codec
 //!   delta body: changed mask (1 bit per component present in the baseline state, id order),
 //!               for each set bit: present bool [ encode_delta(T, base) ],
 //!               additions bool [ count varuint, [ id-gap varuint, encode(T) ] ]
+//!               (`encode_delta_exact` and `encode_exact` for `owner_exact` components when the
+//!               baseline is exact)
 //! snapshot (Unreliable), client to server:
 //!   SnapshotNack { kind 6, tick u64, entities: count varuint (1..=64),
 //!                  [ NetEntity 32, increasing ] }
@@ -66,7 +70,7 @@ use crate::{ComponentNetId, NetClass, NetEntity, ReplicationError};
 
 /// Replication's wire version, sent first in `Hello` and compared for equality. There is no
 /// negotiation, as in transport's MNP: any change to replication's wire format bumps it.
-pub const WIRE_VERSION: u16 = 5;
+pub const WIRE_VERSION: u16 = 6;
 
 /// Dynamic `NetEntity` indices stay below this; REPL-18's stable ids for level-placed entities
 /// sit at or above it. A REPL-03 client refuses a `Spawn` at or above it.
@@ -786,24 +790,24 @@ mod tests {
         let bytes = hello.encode();
         assert_eq!(bytes.len(), HELLO_BYTES);
         assert_eq!(Hello::decode(&bytes).unwrap(), hello);
-        // A version 3 `Hello` (the same length) and a version 6 one.
+        // A version 3 `Hello` (the same length) and a version 7 one.
         let mut v3 = bytes.clone();
         v3[1] = 3;
         assert!(matches!(
             Hello::decode(&v3),
             Err(ReplicationError::ProtocolVersion {
-                local: 5,
+                local: 6,
                 remote: 3
             })
         ));
-        let mut v6 = bytes.clone();
-        v6[1] = 6;
-        v6.push(0);
+        let mut v7 = bytes.clone();
+        v7[1] = 7;
+        v7.push(0);
         assert!(matches!(
-            Hello::decode(&v6),
+            Hello::decode(&v7),
             Err(ReplicationError::ProtocolVersion {
-                local: 5,
-                remote: 6
+                local: 6,
+                remote: 7
             })
         ));
         assert!(matches!(

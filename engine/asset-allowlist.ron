@@ -5,7 +5,7 @@
 (
     allow: [
         (path: "engine/crates/*/*/tests/goldens/*.png", why: "Golden images the engine's own renderers draw in its tests, compared pixel by pixel"),
-        (path: "engine/xtask/fixtures/web_2d/golden.png", why: "The web smoke fixture's golden (VER-31), approved by a person; the smoke compares its SwiftShader WebGL2 shot against it by FLIP"),
+        (path: "goldens/web/web_2d.png", why: "The web smoke fixture's golden (VER-31, VER-36), approved by the qa-lead; the smoke compares its SwiftShader WebGL2 shot against it by FLIP"),
         (path: "engine/crates/assets/euc_io/tests/fixtures/v1.mpak", why: "A version 1 package the I/O tests read, so older packages keep loading"),
     ],
 )

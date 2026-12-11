@@ -222,21 +222,22 @@ the dedicated server on a loopback address the server lists in `net.trusted_gate
 game page's origin in `net.gateway.origins`; and online services from a page need their `fetch`
 driver (ONLN-26). Until ONLN-26 lands, keep `online` off in a browser build.
 
-Cargo merges every entry for one dependency into one, whatever target it is under, so a
+Cargo merges every entry for one dependency that applies to the target being built, so a
 wasm32-only entry with `default-features = false` beside a normal entry with defaults still gets
-them. Turn the defaults off in the one normal entry, and add the native-only features in a
-non-wasm32 entry:
+them. Keep `default-features = false` on the workspace's `euc_client` line, as `games_create`
+writes it, and in the game crate name `world` in the normal entry and the defaults in a
+non-wasm32 entry, both from the workspace line:
 
 ```toml
 [dependencies]
-euc_client = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine commit>", default-features = false, features = ["world"] }
+euc_client = { workspace = true, features = ["world"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-euc_client = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine commit>", default-features = false, features = ["world", "opus", "https", "online", "net"] }
+euc_client = { workspace = true, features = ["default"] }
 ```
 
 With Cargo's version 2 resolver (edition 2021 and later), the second entry's features are on
-only in a native build.
+only in a native build, and the `rev` stays the workspace's one.
 
 A 2D game's browser build keeps none of them. `xtask check-server` resolves the browser client
 with `world`, `online` and `net` on, and checks it links no TLS and no async runtime, and the

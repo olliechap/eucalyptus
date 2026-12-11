@@ -32,6 +32,7 @@ use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
 use euc_renderer::PassContext;
 use euc_renderer::{
     GeometryId, GpuScene, InstanceDesc, InstanceId, MaterialId, PrepareContext, RenderError,
+    StaticCellId,
 };
 use euc_rhi::{
     BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, ComputePassDesc, Device,
@@ -817,6 +818,50 @@ impl InstanceBatch {
         transforms: &[BatchTransform],
         culling: Option<(&InstanceCulling, InstanceCullData)>,
     ) -> Result<Self, BatchError> {
+        Self::spawn_with(
+            geometry,
+            material,
+            flags,
+            transforms,
+            culling,
+            scene,
+            |s, d| s.spawn(d),
+        )
+    }
+
+    /// As [`Self::spawn`], with every instance a static one of `cell`
+    /// ([`GpuScene::spawn_static`]): kept in the compact static layout where it fits, in the
+    /// full layout where it does not, and removed with the cell. Despawning the batch still
+    /// removes its instances one by one, for a batch that leaves the cell on its own.
+    pub fn spawn_static(
+        scene: &mut GpuScene,
+        cell: StaticCellId,
+        geometry: GeometryId,
+        material: MaterialId,
+        flags: u32,
+        transforms: &[BatchTransform],
+        culling: Option<(&InstanceCulling, InstanceCullData)>,
+    ) -> Result<Self, BatchError> {
+        Self::spawn_with(
+            geometry,
+            material,
+            flags,
+            transforms,
+            culling,
+            scene,
+            |s, d| s.spawn_static(cell, d),
+        )
+    }
+
+    fn spawn_with(
+        geometry: GeometryId,
+        material: MaterialId,
+        flags: u32,
+        transforms: &[BatchTransform],
+        culling: Option<(&InstanceCulling, InstanceCullData)>,
+        scene: &mut GpuScene,
+        mut spawn: impl FnMut(&mut GpuScene, InstanceDesc) -> Result<InstanceId, RenderError>,
+    ) -> Result<Self, BatchError> {
         if let Some((_, data)) = culling {
             data.check().map_err(BatchError::CullData)?;
         }
@@ -830,7 +875,7 @@ impl InstanceBatch {
                 material,
                 flags,
             };
-            match scene.spawn(desc) {
+            match spawn(scene, desc) {
                 Ok(id) => instances.push(id),
                 Err(e) => {
                     for id in instances {

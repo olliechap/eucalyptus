@@ -93,7 +93,11 @@ pub(crate) struct Gatherer {
 
 impl Gatherer {
     pub fn new(registry: &ReplicationRegistry) -> Self {
-        let max = registry.components().map(|c| c.max_bits).max().unwrap_or(0);
+        let max = registry
+            .components()
+            .map(|c| c.max_bits.max(c.exact.map_or(0, |x| x.max_bits)))
+            .max()
+            .unwrap_or(0);
         Gatherer {
             last: None,
             net_replicate: None,
@@ -177,6 +181,8 @@ impl Gatherer {
     /// resync; else every component of each entity in `new` (the NetEntities `assign` created
     /// this tick, in NetEntity order), then the changed components of the other entities
     /// `resolve` maps. The history must hold every NetEntity `resolve`, `new` and `table` give.
+    /// With `exact`, each `owner_exact` component it encodes on an entity with an `Owner` is
+    /// also encoded exactly into `exact`, and removed there from an entity without one (REPL-25).
     #[allow(clippy::too_many_arguments)]
     pub fn encode<'t>(
         &mut self,
@@ -186,6 +192,7 @@ impl Gatherer {
         new: &[(NetEntity, Entity)],
         table: impl Iterator<Item = (NetEntity, Entity)> + 't,
         history: &mut StateHistory,
+        mut exact: Option<&mut StateHistory>,
         mut on_error: impl FnMut(Entity, &'static str, &crate::ReplicationError),
     ) -> Encoded {
         let mut out = Encoded::default();
@@ -202,6 +209,7 @@ impl Gatherer {
                         entity,
                         c.net_id,
                         history,
+                        exact.as_deref_mut(),
                         &mut out,
                         &mut on_error,
                     );
@@ -218,6 +226,7 @@ impl Gatherer {
                         entity,
                         c.net_id,
                         history,
+                        exact.as_deref_mut(),
                         &mut out,
                         &mut on_error,
                     );
@@ -245,6 +254,7 @@ impl Gatherer {
                 entity,
                 id,
                 history,
+                exact.as_deref_mut(),
                 &mut out,
                 &mut on_error,
             );
@@ -270,6 +280,7 @@ impl Gatherer {
         entity: Entity,
         id: ComponentNetId,
         history: &mut StateHistory,
+        exact: Option<&mut StateHistory>,
         out: &mut Encoded,
         on_error: &mut impl FnMut(Entity, &'static str, &crate::ReplicationError),
     ) {
@@ -280,7 +291,7 @@ impl Gatherer {
         let value = if held {
             self.scratch.fill(0);
             let mut w = BitWriter::new(&mut self.scratch);
-            match (c.encode)(world, entity, &mut w) {
+            match (c.encode[0])(world, entity, &mut w) {
                 Ok(true) => {
                     let bits = u32::try_from(w.bits_written()).unwrap_or(u32::MAX);
                     w.finish();
@@ -306,6 +317,69 @@ impl Gatherer {
                 self.event_changed.push(net);
             }
         }
+        if let Some(exact) = exact {
+            self.encode_exact_one(world, c, net, entity, held, exact);
+        }
+    }
+
+    /// Encodes `entity`'s `owner_exact` components into `exact` when it has an `Owner`, and
+    /// removes them there when it has none (REPL-25): for an entity whose owner changed with no
+    /// component change.
+    pub fn encode_exact(
+        &mut self,
+        world: &World,
+        registry: &ReplicationRegistry,
+        net: NetEntity,
+        entity: Entity,
+        exact: &mut StateHistory,
+    ) {
+        for c in registry.components() {
+            if c.exact.is_none() {
+                continue;
+            }
+            let held = world.is_alive(entity) && world.has_component(entity, c.component);
+            self.encode_exact_one(world, c, net, entity, held, exact);
+        }
+    }
+
+    fn encode_exact_one(
+        &mut self,
+        world: &World,
+        c: &crate::RegisteredComponent,
+        net: NetEntity,
+        entity: Entity,
+        held: bool,
+        exact: &mut StateHistory,
+    ) {
+        if c.exact.is_none() {
+            return;
+        }
+        let owned = held && world.get::<crate::Owner>(entity).is_some();
+        if !owned {
+            // Nothing to record for an entity that never had one.
+            if exact.latest(net, c.net_id).is_some() {
+                exact.set(net, c.net_id, None);
+            }
+            return;
+        }
+        self.scratch.fill(0);
+        let mut w = BitWriter::new(&mut self.scratch);
+        // The quantised encode of the same value succeeded, so this one cannot fail on range;
+        // a failure leaves the owner's history without the component, and the owner gets the
+        // quantised state ([`crate::server`]'s `exact_at`).
+        let bits = match (c.encode[1])(world, entity, &mut w) {
+            Ok(true) => u32::try_from(w.bits_written()).unwrap_or(u32::MAX),
+            _ => {
+                exact.set(net, c.net_id, None);
+                return;
+            }
+        };
+        w.finish();
+        exact.set(
+            net,
+            c.net_id,
+            Some((bits, &self.scratch[..(bits as usize).div_ceil(8)])),
+        );
     }
 
     fn bind(&mut self, world: &mut World, registry: &ReplicationRegistry) {
@@ -426,7 +500,7 @@ mod tests {
             }
             let mut buf = vec![0u8; (c.max_bits as usize).div_ceil(8) + 1];
             let mut w = BitWriter::new(&mut buf);
-            if (c.encode)(world, entity, &mut w).unwrap() {
+            if (c.encode[0])(world, entity, &mut w).unwrap() {
                 let bits = w.bits_written() as u32;
                 w.finish();
                 buf.truncate((bits as usize).div_ceil(8));
@@ -602,6 +676,7 @@ mod tests {
                 &new,
                 table.iter().map(|(n, e)| (*n, *e)),
                 &mut history,
+                None,
                 |_, _, e| panic!("{e}"),
             );
             assert_eq!(encoded.errors, 0);
@@ -676,6 +751,7 @@ mod tests {
                 &[],
                 [(net, e)].into_iter(),
                 &mut history,
+                None,
                 |_, _, _| {},
             );
             if tick == 1 {

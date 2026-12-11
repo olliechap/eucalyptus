@@ -2684,7 +2684,7 @@ allow.ron approval (p4-pr927) stands; its condition is met by the base ci (L2338
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-44, KERN-41 | review |
+| P4m | S | PHYS-44, KERN-41 | done |
 
 **Goal.** Filed by KERN-41 (#938), from PHYS-44 (#936, 1dfb1325). `PhysicsPlugin::new()`
 in an app that supplies no `SimJobs` gives the world `SimJobs::shared(physics.sim_workers)`, a
@@ -2707,7 +2707,7 @@ ignored without a word.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md), PHYS-43, PHYS-44, KERN-15.
 
-**Built (review).**
+**Built.**
 - **Chosen: the app's pool, and a refusal for a pool in another mode.**
   `PhysicsPlugin::install_in(app, world)` is the install that can see the app. A world without
   `SimJobs` runs on the pool `with_jobs` names, or else the app's own pool (`SimJobs::of_app`),
@@ -2744,14 +2744,16 @@ ignored without a word.
 **Still open.** `install(world)` still gives a world with no `SimJobs` the shared Normal pool,
 whatever app the game runs, and does no mode check. The step ignores its jobs today, so nothing
 differs yet. A backstop refusal where netcode's plugins already check the world's physics, and
-a decision on requiring an app at the next API break, are filed as PHYS-47 (the backstop is at
-review there).
+a decision on requiring an app at the next API break, are filed as PHYS-47 (the backstop is
+done there).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 21: MARK; record `reviews/done-sweep/PHYS-46.md`; built in #981 (f0cc145a); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-47 Netcode refuses physics on a pool outside the app's job mode
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-46 | review |
+| P4m | S | PHYS-46 | done |
 
 **Goal.** Filed by the #981 review of PHYS-46 (`reviews/p4m-pr981-review.md`, C4).
 `PhysicsPlugin::install_in` refuses a pool in another job mode, but `install(world)` does no
@@ -2817,6 +2819,8 @@ Delegated ruling: (b) with the host and backstop amendments, `reviews/p4m-pr986-
 person records it as decided. The amendments: the hosts accept the pool (KERN-43) before or with
 the rename, the netcode backstop stays after it, and `install_detached` keeps the shared-pool
 fallback for app-less worlds only. Until then (a) holds.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 22: MARK (its Decision for a person stays open); record `reviews/done-sweep/PHYS-47.md`; built in #986 (f61dc70d); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`. The Decision for a person stays open.
 
 ## Module rules for implementers
 

@@ -2002,10 +2002,12 @@ bound with either history format. Existing TAA FLIP, flicker and ghost bounds ho
   it went from 0 to 0.0069 (p99 0.114, max 0.234), within 0.01. With the Rgba16Float history it
   went from 0.0161 to 0.0180, so it does not fit. The edges are no longer what parts the formats
   (within 4 codes everywhere). The flat ground is: 7490 pixels differ by one code between the
-  formats, since the compact history's rounding lags auto exposure, which is still adapting on
-  frame 11. That is FLIP 0.0142 between the two settled images, more than one golden's bound.
+  formats, from rounding noise of the compact history (6 and 5 mantissa bits; any lag under 0.1
+  code, POST-26). That is FLIP 0.0142 between the two settled images, more than one golden's
+  bound.
   So the Rgba16Float history gets its own golden, the new `masked_card_rgba16f.png` (FLIP 0;
   blessed from that history after this change), and each format is within 0.01 of its own.
+  (POST-26 deleted it: `masked_card.png` is the one golden again.)
 - The existing TAA bounds hold. Measured on lavapipe, before and after:
   - Native thin wires: FLIP 0.0186 and 0.0179, flicker 0.0013 and 0.00063, luma spread 0.0040
     and 0.0020 (the flicker and the spread back to the Rgba16Float history's 0.00067 and
@@ -2032,8 +2034,8 @@ Still open:
   POST-26 (one masked-card golden again, F2).
 - Carried from POST-23 (review), which this WP builds on: a look at thin features on hardware
   at 4K, since lavapipe's numbers stand in for the goldens; with VER-23.
-- Not in this WP: the compact history's one-code lag on flat ground while exposure adapts,
-  which keeps the two formats from sharing one golden (POST-26).
+- Not in this WP: the compact history's rounding noise on flat ground (6 and 5 mantissa bits;
+  any lag under 0.1 code), which keeps the two formats from sharing one golden at 0.01 (POST-26).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B7; record `reviews/done-sweep/POST-24.md`. Carried to VER-23: POST-23's look at thin features on hardware at 4K, beside POST-23.
 
@@ -2041,7 +2043,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | POST-24 | todo |
+| P4w | S | POST-24 | done |
 
 **Goal.** Filed by the #932 review (`reviews/p4m-pr932-review.md`, F1). POST-24's
 `nearer_beside` keeps the history (with a forced clip) beside a nearer edge it finds in the ring
@@ -2056,11 +2058,27 @@ hold.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
 
+**Built.** `taa_does_not_trail_a_slowly_moving_solid_edge` (euc_post's GPU tests): a light box
+1 by 2 m at 8 m slides right over a dark wall at 10.5 m, 1 render pixel a frame for 8 frames and
+then 2, at TAA 1 and TAAU 0.67, from frame 4. Each pose is also drawn alone without TAA at 4x and
+box-filtered to the output as the reference. Errors are a share of the box's contrast with the
+wall, over the box's middle rows.
+- The band revealed this frame (the reference's box share fell by more than half): largest 0.175
+  at TAA 1 and 0.269 at TAAU 0.67, means 0.048 and 0.053. Bounds 0.23 and 0.35.
+- Behind it, revealed one or two frames before: 0.013 and 0.010, bound 0.02. Nothing trails:
+  `nearer_beside` keeps the history beside the moving edge for a frame, and the clip and the
+  depth test settle the wall after it.
+- No resolve code changed, so the existing TAA ghost, flicker and FLIP bounds hold as they were.
+
+Person check, met: the three bounds (each the lavapipe measurement plus about 30%) were approved by the qa-lead (delegated) in `reviews/p4w-pr1020-review.md` ("Golden approvals").
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 4: MARK; built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); its three bounds approved (qa-lead, delegated) there; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). Every dependency is `done`.
+
 ### POST-26 One masked-card golden for both history formats
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | POST-24 | todo |
+| P4w | S | POST-24 | done |
 
 **Goal.** Filed by the #932 review (`reviews/p4m-pr932-review.md`, F2). While auto-exposure
 adapts, the compact history (Rg11b10Ufloat) lags the Rgba16Float one by one code on flat ground.
@@ -2073,10 +2091,53 @@ it. Then `euc_client`'s `look.rs` compares both formats with one golden, and
 `masked_card_rgba16f.png` is deleted. Re-bless `masked_card.png` with the reason in the PR, and
 restore its headroom.
 
+**Note (2026-12-11).** The scope's premise was found false: the two formats differ by rounding
+noise of the compact history, not a lag (any lag is under 0.1 code), and no change to its
+rounding or to the exposure scaling removes it. The Decision Maker chose option (a) of three
+(`reviews/post26-golden-ruling.md`): one golden from the compact history, and the Rgba16Float
+run compared with it at a measured bound of its own. That is what was built.
+
 **Done when.** One golden, within its bound with either history format; the TAA FLIP, flicker
 and ghost bounds hold; `cargo run -p xtask -- ci` passes.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
+
+**Built.** Built to `reviews/post26-golden-ruling.md` (C1 to C9).
+- Measured on lavapipe at frames 8 to 11 of the masked-card scene: the formats differ by ±1 sRGB
+  code on 6,800 to 8,900 pixel channels a frame (frame 11: 4,168 channels at −1 and 5,472 at +1;
+  POST-24's 7,490 counted pixels), with a mean difference of 0.03 to 0.12 codes. Rg11b10Ufloat
+  rounds radiance by up to 0.78% in red and green and 1.56% in blue, about half a code and a
+  code at the ground's code 150. The sign follows the channel and the grey level, not time. A
+  dead-band change (a history within n half steps of the current value no longer stays put)
+  took FLIP from 0.0142 to 0.0146, and was reverted.
+- `masked_card.png` is re-blessed from the compact history in a commit of its own (it was last
+  blessed before POST-24's resolve change; nothing here moves pixels), and
+  `masked_card_rgba16f.png` is deleted.
+- `look.rs`: `against_golden` takes its bound (`GOLDEN_FLIP`, 0.01, for every existing call)
+  and prints it, and blesses only a run held to 0.01. Each masked-card run asserts the colour
+  history it used, by the `post.taa` pair's bytes (131,072 compact, 262,144 Rgba16Float at
+  128 × 128), and picks its bound from that: a forced Rgba16Float run that fell back to the
+  compact history fails, and so does a compact run on a driver that cannot draw to
+  Rg11b10Ufloat.
+- Against the one golden: the compact run FLIP mean 0, p99 0, max 0 (bound 0.01); the
+  Rgba16Float run 0.0142, p99 0.044, max 0.048 (bound `MASKED_CARD_FULL_HISTORY_FLIP`, 0.019,
+  the measurement times 1.3 rounded up at two significant figures).
+- `MASKED_EDGE_VARIANCE` (200; 153 and 153 measured) and `SEAM_VARIANCE` (3) are unchanged and
+  asserted for both formats (seam 2.19 and 2.19). The TAA bounds hold,
+  re-measured on lavapipe at this head (no TAA code changed): native thin wires FLIP 0.0179
+  (bound 0.020), flicker 0.00063 (0.0017), luma spread 0.0020 (0.0052); native moving wire
+  ghost 0.0054 (0.01), FLIP 0.0076 (0.0091); native pan FLIP 0.0226 (0.027); every TAAU score
+  beats bilinear at 0.67 and 0.5; and POST-25's slide.
+
+Person check, met: the re-blessed golden and the 0.019 bound were approved by the qa-lead
+(delegated) in `reviews/p4w-pr1020-review.md` ("Golden approvals"), as the ruling's C2 approved
+in advance.
+
+Standing rule:
+- C9: a change that moves either history path's pixels re-measures the cross bound beside its
+  re-bless.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 5: MARK; built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); the golden and the 0.019 bound approved (qa-lead, delegated) there, to `reviews/post26-golden-ruling.md`; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). Every dependency is `done`.
 
 ### POST-27 Fog, cluster and cloud dispatches cover only the render rectangle
 
@@ -2246,8 +2307,118 @@ cannot close it.
 **Spec.** The [accessibility review packet](../../modules/rendering/reviews/post-accessibility.md),
 question 7.
 
+### POST-30 Bright lit surfaces keep their colour on WebGPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | VER-32 | review |
+
+**Goal.** Filed by `reviews/ver32-webgpu-bug-ruling.md`. On WebGPU in headless Chromium
+(SwiftShader), the brightest channel of the brightest pixels collapses: the 3D fixture's sunlit
+red face draws (12,101,88) instead of about (201,108,98), and the sphere's highlight draws
+(169,195,72) instead of (198,214,233) (the ruling's figures; the smoke judges its check points
+against `NATIVE_COLOURS`: the highlight point at (446,186) is (181,199,232) natively). Validation reports 0 errors, and the native web profile does
+not reproduce it. Afterwards, HDR values up to and beyond the largest finite half float, and
+non-finite ones, go through the post chain to a defined, hue-keeping result on every history format
+a device can choose, and the 3D smoke draws those regions within 8 of native.
+
+**Read first.** The ruling above; `ci-logs/p4w-large/ver32/`; post-upscaling.md (TAA, bloom,
+exposure, tonemap and LUT sections) and POST-23; `euc_post/src/shaders.rs` (`proxy_at`,
+`grade_proxy`, `COMPACT_ROUND_WGSL`, `BLOOM_WGSL`, `COMPOSITE_WGSL`, the LUT bake, `agx`);
+`taa_history_format`; `euc_rhi/src/caps.rs`; RHI-35's "Limits of the audit".
+
+**Change.** `euc_post` (expected). If step 1 places the fault upstream of post, in the deferred
+resolve or clustered lighting (`euc_renderer`, `euc_lighting`) or in the RHI, the fix goes there
+under this id, and that module's spec and progress row move with it. If the fix is outside those
+crates or over M, stop and ask.
+
+**Steps.**
+1. Localise it, cheapest first:
+   - Log the page device's `Caps` flags once at start (the fixture only) and diff them against
+     the native web profile's.
+   - Run native with the page's caps: `rg11b10_renderable` off (history in `Rgba16Float`), and
+     any other flag the diff shows. If it reproduces natively, the rest of the work is browser-free.
+   - Otherwise bisect on the page with the post settings: `r.post.debug_view` history (forces
+     `Rgba16Float`), `r.post.bloom` off, `r.post.tonemapper` other than AgX, `r.post.upscaler`
+     off/TAA, exposure fixed, render scale 1.
+   - Read back the HDR target post receives on the page, at the red face's point, to settle
+     whether the value is already non-finite there.
+   - Record each run (settings, point colours) in the PR.
+2. Fix the cause. Also make post's entry robust whatever the cause: a non-finite HDR input
+   channel never reaches history, bloom or the proxy (NaN to 0, +Inf to the largest finite value
+   of the format it is written to). State this rule in post-upscaling.md. Every history format
+   applies it, not only the compact one.
+3. Native goldens stay as they are. If the fix moves one (a real engine bug that also showed
+   natively), the change is named in the PR and a person approves the new golden.
+4. Empty VER-32's `known_bad: POST-30` list.
+
+**Tests.**
+- `bright_and_non_finite_hdr_keeps_its_hue_through_post` (euc_post `tests/gpu.rs`). A generated
+  HDR image of per-channel ramps, log-spaced from 0.5 to 65504, for an R-dominant, a B-dominant and
+  a white hue, plus pixels holding +Inf and NaN in one channel. It runs through the default stack
+  (TAA for at least the history length in frames, bloom, auto exposure, AgX by the LUT), once per
+  history format (`Rg11b10Ufloat` and `Rgba16Float`), on a device from `DeviceDesc::for_test`
+  with the web profile. It asserts:
+  - no non-finite value in the history, aux, bloom mips or composite read back;
+  - along each ramp, the input's dominant channel stays the output's dominant channel, and
+    output luminance does not fall;
+  - a channel beyond the largest finite value gives what the largest finite gives;
+  - a NaN pixel gives a defined colour and does not spread past TAA's 3×3 neighbourhood.
+- A test pinned to the cause, failing at VER-32's head without the fix, browser-free where any
+  path reproduces it. If the cause is a WGSL function whose result differs between compilers,
+  give it a CPU twin and a test that runs the WGSL beside it at the boundary inputs, as
+  `COMPACT_ROUND_WGSL` and `taa_compact_round` do. If no browser-free path reproduces it (a
+  Tint or SwiftShader-only behaviour), the PR says so, with step 1's evidence, and the 3D smoke's
+  points are the regression guard.
+- The 3D smoke (`xtask web-3d`, the 3D fixture on WebGPU): the red face and the sphere
+  highlight are within 8 of native; every point passes with the known-bad list empty; 0
+  validation errors. Record the FLIP mean of the settled WebGPU image against native lavapipe's in
+  the PR (VER-49 sets the threshold).
+
+**Settings.** none.
+
+**Done when.** The tests above pass. The smoke run is in `ci-logs/p4w/post30-*.log` with its
+image. `cargo run -p xtask -- ci` passes. post-upscaling.md's Implementation status and post's
+`progress.md` row name the non-finite rule.
+
+**Review.** The robustness rule is applied at post's entry and in every history format, not only
+where this fixture hit it. Nothing hides the symptom downstream (no clamp in tonemap alone that
+leaves Inf in history). The pinned test fails without the fix.
+
+**Built.** Step 1 on the page: the device reports `rg11b10_renderable` and `float32_filterable` as native lavapipe does, so the history is `Rg11b10Ufloat` on both and the ruling's lead does not hold; the neutral tonemapper draws the same teal, a 40 000 lux sun draws the red box right and a 20 000 lux sun the highlight; a readback of `scene.hdr` before post found the highlight's blue NaN at (293..295, 122..125) of the render rectangle. Natively, post fed +Inf red drew teal (quiet stack) and black (TAA). The red box's cause (corrected by `reviews/p4w-pr1037-review.md`, Finding A): `scene.hdr`'s red peaks at 26 176, so the lighting store never overflowed there; `post.bloom.0`, an additively blended Rgba16Float, saturates past 65504, which SwiftShader stores as +Inf. The entry rule covers it on every read, but a bloom level can still hold +Inf on such a device, and the test's non-finite scans cannot see that on lavapipe, which stores 65504; POST-31 keeps the bloom chain within half range. Two fixes: post's entry rule (`hdr_finite` on every colour read, every history format) and the lighting resolve's store (`lit_store` on `scene.hdr` and `lighting.gi_source`, in `euc_lighting` under this id). With both, the page's red box draws (200,106,96) and the highlight's check point (183,201,232), its core within 3 of native, and no channel of `scene.hdr` is non-finite. `KNOWN_BAD` is empty. Tests: `the_hdr_entry_rule_matches_its_cpu_twin`, `a_channel_past_a_half_float_keeps_its_hue` (pinned: fails without the rule), `bright_and_non_finite_hdr_keeps_its_hue_through_post` (both history formats, web profile, history, aux, bloom mips and composite read back), `the_resolve_store_rule_sends_inf_and_nan_to_halves` (pinned: fails without it) and `the_resolve_stores_only_what_a_half_float_holds`. Native goldens did not move. Only the pinned compute test guards the lighting fix: with the post rule alone the highlight draws (186,203,224) against native (181,199,232), blue off by 8, within the smoke's tolerance, so the 3D smoke would not catch a regression of the lighting store. Evidence: `ci-logs/p4w-large/post30/`.
+
 ## Module rules for implementers
 
 1. Every GPU effect has a CPU reference and a GPU test against it.
 2. Competitive rules are enforced in code; settings cannot bypass them.
 3. Accessibility thresholds are approved by a person, never by an agent.
+
+### POST-31 Bloom's chain stays within half-float range
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | POST-30 | todo |
+
+**Goal.** Filed by `reviews/p4w-pr1037-review.md` (condition C3). Bloom's up passes fill
+`post.bloom.0` and the other Rgba16Float levels by additive blending, so a bright field (a red of
+about 26 000, the 3D web fixture's sunlit face) saturates a level past 65504. A device that stores
+overflow as +Inf (SwiftShader, and IEEE-conforming GPUs) then holds +Inf in the level. POST-30's
+entry rule makes every read of it defined, but the level itself should hold only finite halves.
+Afterwards, no bloom level holds a value past the largest finite half float on any device.
+
+**Read first.** POST-30 and its Built paragraph; the review's Finding A; `euc_post/src/shaders.rs`
+(`BLOOM_WGSL`, `COMPOSITE_WGSL`, `HDR_FINITE_WGSL`); the bloom section of post-upscaling.md.
+
+**Change.** `euc_post`. For example, accumulate in exposed units, or make the up pass a
+non-blended pass that adds and clamps before the store. The choice and its cost go in the PR.
+
+**Done when.**
+- A test drives a field bright enough to saturate a bloom level and reads every level back,
+  asserting each value is finite and at most 65504. It fails without the change on an adapter
+  that stores overflow as +Inf, or, where no such adapter is available browser-free, it checks
+  the pre-store value the shader computes (the PR says which).
+- The bloom output for in-range input does not move: the existing bloom tests and native goldens
+  pass unchanged, or any moved golden is explained in the PR.
+- `bright_and_non_finite_hdr_keeps_its_hue_through_post` still passes on both history formats.
+
+**Spec.** [Post and upscaling](../../modules/rendering/post-upscaling.md), bloom.

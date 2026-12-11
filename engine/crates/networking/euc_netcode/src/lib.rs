@@ -49,7 +49,7 @@
 //! use euc_transport::NetCodec;
 //!
 //! #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, PartialEq)]
-//! #[replicated(stream = snapshot, condition = All)]
+//! #[replicated(stream = snapshot, condition = All, owner_exact)]
 //! #[predicted]
 //! struct Walker {
 //!     #[net(range = -512.0..=512.0, precision = 0.001)]
@@ -60,11 +60,13 @@
 //! # impl euc_ecs::Component for Walker {}
 //! ```
 //!
-//! The tolerance is at least the field's codec step: an exact compare of quantised state always
-//! rolls back, and after a correction the client carries up to a step of the server's
-//! quantisation. A field whose own type quantises inside its `NetCodec` has no step the derive
-//! can see, so it compares by `==` and rolls back every tick until REPL-25: split it into ranged
-//! `f32` fields, or write `matches` by hand.
+//! A type with a quantised field is `#[replicated(owner_exact)]` (REPL-25): its entity's owner
+//! gets the exact value, so a corrected client carries no quantisation and the tolerance may go
+//! below the codec step. A client predicting an entity it does not own yet gets the quantised
+//! codec, so a game that does that keeps the tolerance at least the step. A field whose own type
+//! quantises inside its `NetCodec` has no step the derive can see and compares by `==`, which
+//! holds for the owner of an `owner_exact` type (the nested derived codec has an exact form).
+//! Without the key the derive refuses:
 //!
 //! ```compile_fail
 //! # use euc_netcode::PredictedComponent;
@@ -72,11 +74,11 @@
 //! # use euc_replication::Replicated;
 //! # use euc_transport::NetCodec;
 //! #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, PartialEq)]
-//! #[replicated(stream = snapshot, condition = All)]
+//! #[replicated(stream = snapshot, condition = All)] // no `owner_exact`
 //! #[predicted]
 //! struct Walker {
 //!     #[net(range = -64.0..=64.0, precision = 0.01)]
-//!     #[predict(tolerance = 0.001)] // the step is 128 / (2^14 - 1), about 0.0078
+//!     #[predict(tolerance = 0.01)]
 //!     vx: f32,
 //! }
 //! # impl euc_ecs::Component for Walker {}
@@ -107,7 +109,7 @@
 //! # use euc_replication::Replicated;
 //! # use euc_transport::NetCodec;
 //! #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, PartialEq)]
-//! #[replicated(stream = snapshot, condition = All)]
+//! #[replicated(stream = snapshot, condition = All, owner_exact)]
 //! #[predicted]
 //! struct Walker {
 //!     #[net(range = -512.0..=512.0, precision = 0.001)]

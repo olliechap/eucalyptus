@@ -306,6 +306,50 @@ fn distance_range(table_width: Option<u32>) {
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 }
 
+/// TERR-34: per-view draw lists past the binding fail the frame by name, before anything is
+/// recorded, instead of the backend refusing their bind groups and nothing being drawn.
+#[test]
+fn draw_lists_past_the_binding_fail_the_frame() {
+    // A bound of 1,000 B holds 6 slots of 8 bins' draw arguments, below the 25 instances'
+    // lists, whatever the adapter allows.
+    let feature = CullingFeature::new().with_draw_list_bytes(1000);
+    let Some((mut r, _stats)) = renderer(feature, 1024) else {
+        return;
+    };
+    let tree = species(&mut r, 0.2);
+    let row: Vec<_> = (1..=25)
+        .map(|i| BatchTransform::at(at(0.0, -1.0, -(i as f64) * 1.5)))
+        .collect();
+    InstanceBatch::spawn(
+        r.scene_mut(),
+        tree,
+        MaterialId::DEFAULT,
+        FLAG_CAST_SHADOW,
+        &row,
+        None,
+    )
+    .unwrap();
+    let capacity = r.scene().capacity();
+    let view = camera(WorldPos::ORIGIN);
+    let err = r
+        .render(&FrameInput {
+            views: std::slice::from_ref(&view),
+            time: 0.0,
+        })
+        .unwrap_err()
+        .to_string();
+    let need = u64::from(capacity) * 8 * 20;
+    assert!(
+        err.contains("geometry.draw_args") && err.contains(&format!("{need} B")),
+        "{err}"
+    );
+    assert!(
+        err.contains("over the test's draw-list bound 1000 B"),
+        "{err}"
+    );
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
 #[test]
 fn a_lod_bias_picks_coarser_lods_sooner() {
     let culling = InstanceCulling::new();

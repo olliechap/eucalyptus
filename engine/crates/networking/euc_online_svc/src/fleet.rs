@@ -61,8 +61,13 @@ pub const MAX_ALLOCATION_BUCKETS: usize = 65_536;
 /// The largest Kubernetes API reply read.
 pub const MAX_REPLY_BYTES: usize = 64 * 1024;
 /// Room for an allocation's body: about 450 bytes with the longest labels, so it is written into
-/// one buffer that never moves (ONLN-20).
+/// one buffer that never moves (ONLN-20). A body that would not fit is refused, in every build
+/// (ONLN-29).
 const MAX_ALLOCATION_BODY_BYTES: usize = 4096;
+/// The longest fleet name: a Kubernetes label value's limit, since the fleet's servers carry it
+/// under [`FLEET_LABEL`] (ONLN-29). With the region's [`euc_online::REGION_ID_MAX`], it bounds
+/// the allocation body well inside its buffer.
+pub const MAX_FLEET_NAME_BYTES: usize = 63;
 /// Where the services' projected service-account volume is mounted (C13): the token and the
 /// cluster CA, `ca.crt`, from the `kube-root-ca.crt` ConfigMap.
 pub const SERVICE_ACCOUNT_DIR: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
@@ -187,6 +192,10 @@ pub enum FleetError {
     /// unknown issuer, or no IP SAN for the address dialled). Nothing was sent.
     #[error("the fleet API's certificate was refused")]
     Untrusted,
+    /// The allocation's region is not a region id ([`euc_online::valid_region_id`]), so its
+    /// body could outgrow its buffer. Refused before the join key is written (ONLN-29).
+    #[error("the allocation's region is not a region id, or its body would not fit")]
+    OutOfBounds,
 }
 
 /// The game-server name the start-up self-check reads (#438 addendum, D1): a valid object name
@@ -679,6 +688,24 @@ pub fn loopback_base(url: &str) -> Result<SocketAddr, FleetError> {
     Ok(SocketAddr::new(ip, port))
 }
 
+/// A writer into a `Vec` that refuses a write past the `Vec`'s capacity instead of growing it,
+/// so a buffer that holds a key never moves and leaves a copy behind (ONLN-29).
+struct FixedBuffer<'a>(&'a mut Vec<u8>);
+
+impl std::io::Write for FixedBuffer<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() > self.0.capacity() - self.0.len() {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -750,7 +777,9 @@ impl AgonesFleet {
         image: ImageDigest,
         timeout: Duration,
     ) -> Result<Self, FleetError> {
-        if !valid_name(namespace) || !valid_name(fleet) {
+        // The fleet name is a label value in every allocation body, so it is bounded here
+        // (ONLN-29).
+        if !valid_name(namespace) || !valid_name(fleet) || fleet.len() > MAX_FLEET_NAME_BYTES {
             return Err(FleetError::Malformed);
         }
         Ok(Self {
@@ -767,9 +796,17 @@ impl AgonesFleet {
     ///
     /// The body holds the session's join key: it is written into one buffer that never moves,
     /// and the hex and the JSON value it was built from are wiped (ONLN-20). The caller wipes
-    /// the body once sent.
-    pub fn allocation_body(&self, request: &AllocationRequest) -> Vec<u8> {
+    /// the body once sent. The fleet name ([`MAX_FLEET_NAME_BYTES`], checked when the fleet is
+    /// made) and the region (a region id, checked here before the key is written) are bounded
+    /// so the body fits; a body that would still outgrow the buffer is refused and wiped, in
+    /// every build, rather than moved (ONLN-29).
+    pub fn allocation_body(&self, request: &AllocationRequest) -> Result<Vec<u8>, FleetError> {
+        if !euc_online::valid_region_id(&request.region.0) {
+            return Err(FleetError::OutOfBounds);
+        }
         let mut key = request.join_key.annotation_hex();
+        #[cfg(test)]
+        tests::key_written();
         let mut value = serde_json::json!({
             "apiVersion": "allocation.agones.dev/v1",
             "kind": "GameServerAllocation",
@@ -792,14 +829,13 @@ impl AgonesFleet {
         });
         key.zeroize();
         let mut body = Vec::with_capacity(MAX_ALLOCATION_BODY_BYTES);
-        // Writing into a Vec fails only when it cannot grow.
-        let _ = serde_json::to_writer(&mut body, &value);
+        let wrote = serde_json::to_writer(FixedBuffer(&mut body), &value);
         wipe_json(&mut value);
-        debug_assert!(
-            body.capacity() == MAX_ALLOCATION_BODY_BYTES,
-            "the body grew"
-        );
-        body
+        if wrote.is_err() {
+            body.zeroize();
+            return Err(FleetError::OutOfBounds);
+        }
+        Ok(body)
     }
 
     /// One read of [`FLEET_SELF_CHECK_NAME`] through the same call path as allocate and
@@ -991,7 +1027,7 @@ impl Fleet for AgonesFleet {
             "/apis/allocation.agones.dev/v1/namespaces/{}/gameserverallocations",
             self.namespace
         );
-        let body = Zeroizing::new(self.allocation_body(request));
+        let body = Zeroizing::new(self.allocation_body(request)?);
         loop {
             let (status, reply) = self.call("POST", &path, &body, deadline).await?;
             if !(200..300).contains(&status) {
@@ -1092,6 +1128,112 @@ pub async fn check_fleet_api(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        static KEYS_WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Called by `allocation_body` as soon as it has written the join key's hex (ONLN-29).
+    pub(super) fn key_written() {
+        KEYS_WRITTEN.with(|k| k.set(k.get() + 1));
+    }
+
+    fn keys_written() -> usize {
+        KEYS_WRITTEN.with(|k| k.replace(0))
+    }
+
+    /// An in-cluster fleet named `fleet`, which is never dialled: a test CA, and an obviously
+    /// fake key and image.
+    fn fleet_named(fleet: &str) -> Result<AgonesFleet, FleetError> {
+        let ca = euc_tls::LocalCa::new("euc test cluster CA").unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("euc_bound_{}_{}", std::process::id(), fleet.len()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = ServiceAccountFiles {
+            token: dir.join("token"),
+            ca: dir.join("ca.crt"),
+        };
+        std::fs::write(&files.ca, &ca.cert_pem).unwrap();
+        let api =
+            Api::InCluster(InClusterApi::new("10.96.0.1:443".parse().unwrap(), files).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        AgonesFleet::with_api(
+            api,
+            "euc",
+            fleet,
+            ImageDigest([9; 32]),
+            Duration::from_secs(1),
+        )
+    }
+
+    fn request_in(region: &str) -> AllocationRequest {
+        let session = SessionId(0x0123_4567);
+        AllocationRequest {
+            session,
+            region: RegionId(region.into()),
+            join_key: SessionJoinKey::from_bytes(7, session, [0x5a; 32]),
+        }
+    }
+
+    /// ONLN-29: a fleet name and a region at their bounds make a body that fits its buffer
+    /// without moving it; one past either bound is refused, the region before the key is
+    /// written.
+    #[test]
+    fn the_allocation_body_cannot_outgrow_its_buffer() {
+        let longest_fleet = "f".repeat(MAX_FLEET_NAME_BYTES);
+        let longest_region = "r".repeat(euc_online::REGION_ID_MAX);
+        let fleet = fleet_named(&longest_fleet).unwrap();
+        keys_written();
+        let body = fleet.allocation_body(&request_in(&longest_region)).unwrap();
+        assert_eq!(keys_written(), 1);
+        assert_eq!(
+            body.capacity(),
+            MAX_ALLOCATION_BODY_BYTES,
+            "the body never moved"
+        );
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains(&longest_fleet) && text.contains(&longest_region));
+        // The bounds leave the body well inside its buffer.
+        assert!(body.len() < MAX_ALLOCATION_BODY_BYTES / 4, "{}", body.len());
+
+        // One past the fleet bound: no fleet, so no body and no key.
+        let err = fleet_named(&"f".repeat(MAX_FLEET_NAME_BYTES + 1)).err();
+        assert_eq!(err, Some(FleetError::Malformed));
+
+        // One past the region bound, and a region that is not a region id: refused before the
+        // key is written.
+        for region in [
+            "r".repeat(euc_online::REGION_ID_MAX + 1),
+            "r".repeat(MAX_ALLOCATION_BODY_BYTES),
+            "\"quoted\"".to_string(),
+            String::new(),
+        ] {
+            let got = fleet.allocation_body(&request_in(&region));
+            assert_eq!(got, Err(FleetError::OutOfBounds), "{}", region.len());
+            assert_eq!(
+                keys_written(),
+                0,
+                "the key was written for {}",
+                region.len()
+            );
+        }
+    }
+
+    /// ONLN-29: the writer under the body refuses a write past its capacity, in every build,
+    /// instead of growing the buffer.
+    #[test]
+    fn the_fixed_buffer_refuses_to_grow() {
+        use std::io::Write;
+        let mut buf = Vec::with_capacity(8);
+        let start = buf.as_ptr();
+        let mut w = FixedBuffer(&mut buf);
+        assert_eq!(w.write(b"12345").unwrap(), 5);
+        assert!(w.write(b"6789").is_err());
+        assert_eq!(w.write(b"678").unwrap(), 3);
+        assert!(w.write(b"9").is_err());
+        assert_eq!((buf.as_slice(), buf.capacity()), (&b"12345678"[..], 8));
+        assert_eq!(buf.as_ptr(), start, "the buffer never moved");
+    }
 
     /// C11: an IPv6 API address is dialled by its bare literal, checked against the IP SAN under
     /// that name, and bracketed only in the `Host` header. (The ci host has no IPv6 loopback to

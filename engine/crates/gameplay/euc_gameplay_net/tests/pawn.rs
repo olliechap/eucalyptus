@@ -380,7 +380,21 @@ fn a_pawn_with_no_owner_is_stepped_by_gameplay() {
         .iter(&w)
         .copied()
         .collect();
-    assert_eq!(seen, vec![pawn], "the client follows the unowned pawn");
+    // It does not own the pawn, so it holds the server's value on the codec's grid (REPL-25).
+    assert_eq!(
+        seen,
+        vec![wire(&pawn)],
+        "the client follows the unowned pawn"
+    );
+}
+
+/// `value` after the shared (quantised) codec, as a client that does not own it gets it.
+fn wire<T: euc_transport::NetCodec>(value: &T) -> T {
+    let mut buf = [0u8; 256];
+    let mut w = euc_transport::BitWriter::new(&mut buf);
+    value.encode(&mut w).unwrap();
+    let used = w.finish();
+    T::decode(&mut euc_transport::BitReader::new(&buf[..used])).unwrap()
 }
 
 #[test]

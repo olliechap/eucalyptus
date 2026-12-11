@@ -6,14 +6,10 @@
 //!
 //! - A field that gates a branch (a timer, stamina, a mode, a bool, a grip) is lossless and
 //!   compared exactly: quantising it would flip a comparison and mispredict every tick.
-//! - Only continuous pose and speed values are quantised, with a tolerance of at least their
-//!   codec step (NETC-12). REPL-25 re-pins these ranges in one place, the `#[net]` attributes.
-//! - The quantised mirrors are stored quantised, on the server and in prediction alike
-//!   ([`on_grid`]): every step ends on the codec's grid, so the state a client receives is
-//!   exactly the state the server simulates from, and a client predicting the same inputs
-//!   computes the same bits. Without it the owner would carry a step of quantisation after every
-//!   correction, and the exact fields that depend on the pose (the ground normal, a mantle's
-//!   path) would mispredict until REPL-25 sends the owner lossless values.
+//! - Only continuous pose and speed values are quantised, with a tolerance (NETC-12), and only for
+//!   clients that do not own the pawn: the quantised mirrors are `owner_exact` (REPL-25), so the
+//!   owner gets each value bit for bit, the state its prediction compares and rolls back to is
+//!   exactly the state the server simulates from, and the mirrors store exact values.
 //! - Nothing world-local goes on the wire: `CharacterMovement::ground_body` is probed again on
 //!   load, and no `Entity` is sent. `f64` values travel as their bits (`i64`).
 
@@ -22,7 +18,6 @@ use euc_gameplay::{
     AimPose, AimRig, AimStance, CharacterMovement, LadderGrip, Mantle, MovementMode,
     MovementParams, PawnEye, Shoulder, SprintStamina, Stamina, StaminaParams, WallGrip,
 };
-use std::ops::RangeInclusive;
 
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_netcode::{
@@ -31,21 +26,7 @@ use euc_netcode::{
 use euc_physics::LayerMask;
 use euc_reflect::Reflect;
 use euc_replication::Replicated;
-use euc_transport::{BitReader, BitWriter, NetCodec};
-
-/// `value` as it arrives after its codec: the nearest point of its quantisation grid. A value
-/// that does not encode (a NaN) is returned unchanged.
-pub fn on_grid<T: NetCodec>(value: &T) -> T {
-    let mut buf = [0u8; 256];
-    debug_assert!(T::MAX_BITS as usize <= buf.len() * 8);
-    let mut w = BitWriter::new(&mut buf);
-    if value.encode(&mut w).is_err() {
-        return value.clone();
-    }
-    let used = w.finish();
-    let mut r = BitReader::new(&buf[..used]);
-    T::decode(&mut r).unwrap_or_else(|_| value.clone())
-}
+use euc_transport::NetCodec;
 
 /// [`MovementMode`] on the wire.
 #[derive(Reflect, NetCodec, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -102,7 +83,7 @@ impl From<NetMode> for MovementMode {
 /// (step 2^-9 m/s) and yaw `-4..=4 - 2^-13` (step 2^-13 rad, over movement's `-π..=π`). A pawn at
 /// rest, or facing yaw 0, stays exactly so.
 #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
-#[replicated(stream = snapshot, condition = All)]
+#[replicated(stream = snapshot, condition = All, owner_exact)]
 #[predicted(pose)]
 pub struct NetPawn {
     #[net(range = -1024.0..=1023.9990234375, bits = 21)]
@@ -138,25 +119,6 @@ impl Component for NetPawn {}
 // stops that is a compile error here, not a silent slowdown.
 euc_transport::assert_delta_bits!(NetPawn, NetAimStance);
 
-/// The position fields' codec range: a power-of-two grid (2^-10 m) with zero on it.
-pub const POSITION_RANGE: RangeInclusive<f32> = -1024.0..=1024.0 - 1.0 / 1024.0;
-/// The velocity fields' codec range: a power-of-two grid (2^-9 m/s) with zero on it, so a pawn
-/// at rest stays exactly at rest.
-pub const VELOCITY_RANGE: RangeInclusive<f32> = -64.0..=64.0 - 1.0 / 512.0;
-/// The yaw field's codec range: wider than movement's `-π..=π` so that it is a power-of-two grid
-/// (2^-13 rad) with zero, a common facing, on it.
-pub const YAW_RANGE: RangeInclusive<f32> = -4.0..=4.0 - 1.0 / 8192.0;
-
-/// `snapped` where `exact` is inside `range`, else `exact`: a value the codec would clamp keeps
-/// its exact value in the simulation rather than being moved onto the range's edge.
-fn keep_outside(exact: f32, snapped: f32, range: &RangeInclusive<f32>) -> f32 {
-    if range.contains(&exact) {
-        snapped
-    } else {
-        exact
-    }
-}
-
 /// `a` wrapped into `-π..=π`.
 fn wrap_angle(a: f32) -> f32 {
     let tau = std::f32::consts::TAU;
@@ -169,11 +131,10 @@ fn wrap_angle(a: f32) -> f32 {
 }
 
 impl NetPawn {
-    /// The mirror of `m` with its feet at `feet`, on the codec's grid ([`on_grid`]). This is an
-    /// interim measure until REPL-25 sends the owner exact values: a field outside its codec range
-    /// keeps its exact value, which the codec then clamps on the wire.
+    /// The mirror of `m` with its feet at `feet`, exact: its owner gets it bit for bit
+    /// (REPL-25), and other clients get it quantised, a value outside a codec range clamped.
     pub fn capture(m: &CharacterMovement, feet: WorldPos) -> Self {
-        let exact = Self {
+        Self {
             x: feet.0.x as f32,
             y: feet.0.y as f32,
             z: feet.0.z as f32,
@@ -185,17 +146,6 @@ impl NetPawn {
             grounded: m.grounded,
             crouched: m.crouched,
             hanging: m.hanging,
-        };
-        let grid = on_grid(&exact);
-        Self {
-            x: keep_outside(exact.x, grid.x, &POSITION_RANGE),
-            y: keep_outside(exact.y, grid.y, &POSITION_RANGE),
-            z: keep_outside(exact.z, grid.z, &POSITION_RANGE),
-            yaw: keep_outside(exact.yaw, grid.yaw, &YAW_RANGE),
-            vx: keep_outside(exact.vx, grid.vx, &VELOCITY_RANGE),
-            vy: keep_outside(exact.vy, grid.vy, &VELOCITY_RANGE),
-            vz: keep_outside(exact.vz, grid.vz, &VELOCITY_RANGE),
-            ..grid
         }
     }
 
@@ -444,7 +394,7 @@ pub enum NetShoulder {
 /// The pawn's aim stance, which `aim_of` and the server's rewound aim read. Predicted by its
 /// owner; no pose.
 #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
-#[replicated(stream = snapshot, condition = All)]
+#[replicated(stream = snapshot, condition = All, owner_exact)]
 #[predicted]
 pub struct NetAimStance {
     pub shoulder: NetShoulder,
@@ -460,9 +410,9 @@ pub struct NetAimStance {
 impl Component for NetAimStance {}
 
 impl NetAimStance {
-    /// The mirror of `s`, on the codec's grid ([`on_grid`]).
+    /// The mirror of `s`, exact (REPL-25).
     pub fn capture(s: &AimStance) -> Self {
-        on_grid(&Self {
+        Self {
             shoulder: match s.shoulder {
                 Shoulder::Right => NetShoulder::Right,
                 Shoulder::Left => NetShoulder::Left,
@@ -470,7 +420,7 @@ impl NetAimStance {
             started: s.started,
             side: s.side,
             aim_blend: s.aim_blend,
-        })
+        }
     }
 
     pub fn load(&self) -> AimStance {
@@ -760,6 +710,25 @@ impl NetSprint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use euc_transport::{BitReader, BitWriter};
+
+    /// `value` after the quantised codec, as a client that does not own the pawn gets it.
+    fn wire<T: NetCodec>(value: &T) -> T {
+        let mut buf = [0u8; 256];
+        let mut w = BitWriter::new(&mut buf);
+        value.encode(&mut w).unwrap();
+        let used = w.finish();
+        T::decode(&mut BitReader::new(&buf[..used])).unwrap()
+    }
+
+    /// `value` after the exact codec, as the pawn's owner gets it (REPL-25).
+    fn exact<T: NetCodec>(value: &T) -> T {
+        let mut buf = [0u8; 256];
+        let mut w = BitWriter::new(&mut buf);
+        value.encode_exact(&mut w).unwrap();
+        let used = w.finish();
+        T::decode_exact(&mut BitReader::new(&buf[..used])).unwrap()
+    }
 
     #[test]
     fn a_climber_on_a_mantle_round_trips_through_its_mirrors() {
@@ -795,15 +764,15 @@ mod tests {
         let pawn = NetPawn::capture(&m, feet);
         let motion = NetPawnMotion::capture(&m);
         let back = load_movement(&pawn, Some(&motion), &params);
-        // The exact fields come back exactly; the pose and speed on their grid.
+        // Every field comes back exactly.
         assert_eq!(NetPawnMotion::capture(&back), motion);
         assert_eq!(
             (back.mode, back.mantle, back.ladder, back.wall),
             (m.mode, m.mantle, m.ladder, m.wall)
         );
-        assert!((back.velocity - m.velocity).length() < 0.002);
-        assert!(pawn.feet().relative_to(feet).length() < 0.001);
-        assert_eq!(on_grid(&pawn), pawn, "the grid is a fixed point");
+        assert_eq!(back.velocity, m.velocity);
+        assert_eq!(pawn.feet(), feet);
+        assert_eq!(exact(&pawn), pawn, "the owner gets it bit for bit");
         assert!(NetPawnMotion::matches(
             &motion,
             &NetPawnMotion::capture(&back)
@@ -832,10 +801,10 @@ mod tests {
             (back.shoulder, back.started),
             (stance.shoulder, stance.started)
         );
-        assert!(
-            (back.side - stance.side).abs() < 0.002
-                && (back.aim_blend - stance.aim_blend).abs() < 0.001
-        );
+        assert_eq!((back.side, back.aim_blend), (stance.side, stance.aim_blend));
+        let net = NetAimStance::capture(&stance);
+        assert_eq!(exact(&net), net, "the owner gets it bit for bit");
+        assert_ne!(wire(&net), net, "everyone else gets it quantised");
     }
 
     #[test]
@@ -848,7 +817,7 @@ mod tests {
         };
         let net = NetMovementParams::capture(&params);
         assert_eq!(net.load(), params);
-        assert_eq!(on_grid(&net), net, "every field travels exactly");
+        assert_eq!(wire(&net), net, "every field travels exactly");
     }
 
     #[test]
@@ -862,13 +831,13 @@ mod tests {
         };
         let net = NetSprintParams::capture(&params);
         assert_eq!(net.load(), params);
-        assert_eq!(on_grid(&net), net, "every param travels exactly");
+        assert_eq!(wire(&net), net, "every param travels exactly");
         // A rested meter: `since_use_s` is `INFINITY`, and the wire carries it exactly.
         let mut meter = Stamina::full(&params);
         let rested = NetSprint::capture(&meter);
         assert_eq!(rested.since_use_s, f32::INFINITY);
-        assert_eq!(on_grid(&rested), rested);
-        assert_eq!(on_grid(&rested).load(), meter);
+        assert_eq!(wire(&rested), rested);
+        assert_eq!(wire(&rested).load(), meter);
         // Through a drain to empty, the exhausted walk and the refill, every meter travels and
         // loads back exactly.
         let mut exhausted = false;
@@ -876,9 +845,9 @@ mod tests {
             meter.step(&params, i < 120, 1.0 / 60.0);
             exhausted |= meter.exhausted();
             let net = NetSprint::capture(&meter);
-            assert_eq!(on_grid(&net), net, "tick {i}");
-            assert_eq!(on_grid(&net).load(), meter, "tick {i}");
-            assert!(NetSprint::matches(&net, &on_grid(&net)));
+            assert_eq!(wire(&net), net, "tick {i}");
+            assert_eq!(wire(&net).load(), meter, "tick {i}");
+            assert!(NetSprint::matches(&net, &wire(&net)));
         }
         assert!(
             exhausted && !meter.exhausted(),
@@ -931,47 +900,58 @@ mod tests {
         assert_eq!((pawn.x, pawn.y, pawn.z), (0.0, 0.0, 0.0));
         assert_eq!((pawn.vx, pawn.vy, pawn.vz), (0.0, 0.0, 0.0));
         assert_eq!(pawn.yaw, 0.0);
-        // A pawn at rest after a step stays at rest: the grid adds nothing.
+        // A pawn at rest stays at rest, on the wire too: zero is on every grid.
         assert_eq!(NetPawn::capture(&m, pawn.feet()), pawn);
+        assert_eq!(wire(&pawn), pawn);
     }
 
     #[test]
-    fn the_codec_ranges_match_their_constants() {
-        // The top of each range encodes to itself, and the step past it clamps to it.
+    fn the_codec_ranges_are_power_of_two_grids() {
+        // Position: ±1024 m at 2^-10 m; velocity: ±64 m/s at 2^-9 m/s; yaw: ±4 rad at 2^-13. The
+        // top of each range encodes to itself, and past it clamps to it.
+        let (p_top, v_top) = (1024.0 - 1.0 / 1024.0, 64.0 - 1.0 / 512.0);
+        let pawn = NetPawn {
+            x: p_top,
+            y: -1024.0,
+            z: 1.0 / 1024.0,
+            yaw: 4.0 - 1.0 / 8192.0,
+            vx: v_top,
+            vy: -64.0,
+            vz: 1.0 / 512.0,
+            mode: NetMode::Walking,
+            grounded: true,
+            crouched: false,
+            hanging: false,
+        };
+        assert_eq!(wire(&pawn), pawn);
+        let far = NetPawn {
+            x: 2000.0,
+            vx: 80.0,
+            ..pawn
+        };
+        let clamped = wire(&far);
+        assert_eq!((clamped.x, clamped.vx), (p_top, v_top));
+    }
+
+    #[test]
+    fn the_owner_gets_exact_values_and_everyone_else_the_grid() {
         let params = MovementParams::default();
-        let mut m = CharacterMovement::new(&params, 0.0);
-        let top = *POSITION_RANGE.end();
-        m.velocity = Vec3::new(*VELOCITY_RANGE.end(), *VELOCITY_RANGE.start(), 0.0);
-        let pawn = on_grid(&NetPawn::capture(
-            &m,
-            WorldPos(DVec3::new(
-                f64::from(top),
-                f64::from(*POSITION_RANGE.start()),
-                0.0,
-            )),
-        ));
-        assert_eq!((pawn.x, pawn.y), (top, *POSITION_RANGE.start()));
+        let mut m = CharacterMovement::new(&params, 0.123_456_7);
+        m.velocity = Vec3::new(-90.0, 0.123_456, 1.0 / 3.0);
+        let pawn = NetPawn::capture(&m, WorldPos(DVec3::new(1500.0, -2.000_123, 3.125_77)));
+        // The mirror holds what movement holds, outside a codec range too.
+        assert_eq!((pawn.x, pawn.vx, pawn.yaw), (1500.0, -90.0, 0.123_456_7));
+        let owned = exact(&pawn);
         assert_eq!(
-            (pawn.vx, pawn.vy),
-            (*VELOCITY_RANGE.end(), *VELOCITY_RANGE.start())
+            [owned.x, owned.y, owned.z, owned.yaw, owned.vx, owned.vy, owned.vz].map(f32::to_bits),
+            [pawn.x, pawn.y, pawn.z, pawn.yaw, pawn.vx, pawn.vy, pawn.vz].map(f32::to_bits)
         );
-        let mut far = pawn;
-        far.x = 2000.0;
-        far.vx = 80.0;
-        let wire = on_grid(&far);
-        assert_eq!((wire.x, wire.vx), (top, *VELOCITY_RANGE.end()));
-    }
-
-    #[test]
-    fn values_outside_the_codec_range_keep_their_exact_value() {
-        let params = MovementParams::default();
-        let mut m = CharacterMovement::new(&params, 0.0);
-        m.velocity = Vec3::new(-90.0, 0.25, 0.0);
-        let pawn = NetPawn::capture(&m, WorldPos(DVec3::new(1500.0, -2000.5, 3.0)));
-        assert_eq!((pawn.x, pawn.y, pawn.vx), (1500.0, -2000.5, -90.0));
-        // Fields inside the range are still on the grid.
-        assert_eq!((pawn.z, pawn.vy), (3.0, 0.25));
-        assert_eq!(on_grid(&pawn).z, pawn.z);
+        let seen = wire(&pawn);
+        assert_eq!((seen.x, seen.vx), (1024.0 - 1.0 / 1024.0, -64.0));
+        assert_ne!(seen.y, pawn.y);
+        assert!((seen.y - pawn.y).abs() <= 1.0 / 2048.0);
+        // The exact codec costs 32 bits a ranged float; the rest are as quantised.
+        assert_eq!(NetPawn::MAX_EXACT_BITS, NetPawn::MAX_BITS + 3 * 11 + 4 * 16);
     }
 
     #[test]

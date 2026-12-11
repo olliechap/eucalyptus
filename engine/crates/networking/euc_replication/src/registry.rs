@@ -26,7 +26,8 @@ use crate::{
 
 /// The version of the hash encoding and of [`ReplicationRegistry::export_schema`]'s shape.
 /// Version 2 adds the RPC section (REPL-05).
-pub const SCHEMA_ENCODING: u16 = 2;
+/// Version 3 adds `owner_exact` and the exact codec's sizes (REPL-25).
+pub const SCHEMA_ENCODING: u16 = 3;
 
 /// The most RPCs a registry holds.
 pub const MAX_RPCS: usize = 4096;
@@ -196,32 +197,36 @@ pub struct RegisteredComponent {
     /// The plan read from reflection, which `register` checked against the derived one.
     pub(crate) plan: OwnedNetPlan,
     /// Writes the entity's value; `Ok(false)` when the entity has none.
-    pub(crate) encode: EncodeFn,
+    pub(crate) encode: [EncodeFn; 2],
     /// Decodes a value and inserts it. Untrusted input: errors, never panics.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) decode_insert: DecodeInsertFn,
+    pub(crate) decode_insert: [DecodeInsertFn; 2],
     /// Removes the component; `Ok(false)` when the entity had none.
     pub(crate) remove: RemoveFn,
     /// Decodes a value and drops it, to validate a message before applying any of it.
     pub(crate) skip: SkipFn,
     /// Decodes a value and inserts it only when the entity holds none, or one that encodes
     /// differently; `Ok(true)` when it inserted. The `Vec` is scratch space.
-    pub(crate) apply: ApplyFn,
+    pub(crate) apply: [ApplyFn; 2],
     /// Writes `target`'s delta against `base`, both encodings of the value (REPL-04): from
     /// the encodings' bits when the type has `NetCodec::DELTA_BITS` (TRAN-22), else by decoding
     /// both and calling `NetCodec::encode_delta`. The two give the same bits or the same
     /// refusal for any input. Today's callers pass the server's own encodings.
-    pub(crate) delta_encode: DeltaEncodeFn,
+    pub(crate) delta_encode: [DeltaEncodeFn; 2],
     /// Reads a delta against the encoding `base` and appends the new value's encoding to the
     /// arena, zero-padded to whole bytes; returns its bits. Untrusted input: errors, never panics,
     /// and validation is the decode.
-    pub(crate) delta_decode: DeltaDecodeFn,
+    pub(crate) delta_decode: [DeltaDecodeFn; 2],
     /// Decodes a value and appends its encoding to the arena, zero-padded to whole bytes;
     /// returns its bits. Untrusted input, like `delta_decode`.
-    pub(crate) read_value: ReadValueFn,
+    pub(crate) read_value: [ReadValueFn; 2],
     /// Decodes a value on the stack and passes it to `f` (REPL-22 sinks). Untrusted input:
     /// errors, never panics.
-    pub(crate) decode_with: DecodeWithFn,
+    pub(crate) decode_with: [DecodeWithFn; 2],
+    /// The exact codec's sizes, which an entity's owner gets on the snapshot stream (REPL-25),
+    /// its functions the second entry of each codec function: `Some` when the component is `owner_exact` on the snapshot stream and
+    /// `NetCodec::EXACT` (its exact encoding differs from the quantised one).
+    pub(crate) exact: Option<ExactSizes>,
     /// [`euc_transport::EntityRefs::ENTITY_REFS`]: its value can hold a `NetEntity`, which a
     /// replay recording maps (REPL-38). Not part of the schema: it changes no byte on the wire.
     pub entity_refs: bool,
@@ -231,6 +236,35 @@ pub struct RegisteredComponent {
     pub(crate) has: HasFn,
     /// Sends its [`crate::NetReplicated`] change event (REPL-23).
     pub(crate) notify: NotifyFn,
+}
+
+/// The exact codec's sizes of an `owner_exact` component (REPL-25). Its functions are the
+/// second entry of each of [`RegisteredComponent`]'s codec functions.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ExactSizes {
+    pub max_bits: u32,
+    pub max_delta_bits: u32,
+}
+
+impl RegisteredComponent {
+    /// Whether an entity's owner gets this component's exact codec (REPL-25).
+    pub fn owner_exact(&self) -> bool {
+        self.exact.is_some()
+    }
+
+    /// The index into the codec functions of a state that is exact (`true`) or not: 1, the
+    /// exact codec, only for an `owner_exact` component.
+    pub(crate) fn form(&self, exact: bool) -> usize {
+        usize::from(exact && self.exact.is_some())
+    }
+
+    /// `max_delta_bits` of a state that is exact or not.
+    pub(crate) fn max_delta_bits_of(&self, exact: bool) -> u32 {
+        match self.exact {
+            Some(x) if exact => x.max_delta_bits,
+            _ => self.max_delta_bits,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -316,15 +350,21 @@ impl ReplicationRegistryBuilder {
                 max_delta_bits: T::MAX_DELTA_BITS,
                 delta_bits: T::DELTA_BITS,
                 plan,
-                encode: encode::<T>,
-                decode_insert: decode_insert::<T>,
+                encode: [encode::<T, false>, encode::<T, true>],
+                decode_insert: [decode_insert::<T, false>, decode_insert::<T, true>],
                 remove: remove::<T>,
                 skip: skip::<T>,
-                apply: apply::<T>,
-                delta_encode: delta_encode::<T>,
-                delta_decode: delta_decode::<T>,
-                read_value: read_value::<T>,
-                decode_with: decode_with::<T>,
+                apply: [apply::<T, false>, apply::<T, true>],
+                delta_encode: [delta_encode::<T, false>, delta_encode::<T, true>],
+                delta_decode: [delta_decode::<T, false>, delta_decode::<T, true>],
+                read_value: [read_value::<T, false>, read_value::<T, true>],
+                decode_with: [decode_with::<T, false>, decode_with::<T, true>],
+                // Snapshot stream only: events go to every client alike.
+                exact: (T::DESC.owner_exact && T::EXACT && T::DESC.stream == StreamKind::Snapshot)
+                    .then_some(ExactSizes {
+                        max_bits: T::MAX_EXACT_BITS,
+                        max_delta_bits: T::MAX_EXACT_DELTA_BITS,
+                    }),
                 entity_refs: T::ENTITY_REFS,
                 map_refs: map_refs::<T>,
                 has: has::<T>,
@@ -560,7 +600,7 @@ impl ReplicationRegistryBuilder {
 ///
 /// ```text
 /// schema_hash = ContentHash prefix_u64 of:
-///   field(b"euc.replication.schema")   u16 version = 2   u32 component count
+///   field(b"euc.replication.schema")   u16 version = 3   u32 component count
 ///   per component, in ComponentNetId order:
 ///     field(NAME)
 ///     u8  stream       Snapshot 0, Event 1
@@ -569,6 +609,9 @@ impl ReplicationRegistryBuilder {
 ///     u16 max_hz       0 for none
 ///     field(profile)   empty for none
 ///     u32 MAX_BITS     u32 MAX_DELTA_BITS
+///     u8  owner_exact                                                   (version 3)
+///     u8  exact codec  1 when owner_exact and NetCodec::EXACT, then
+///                      u32 MAX_EXACT_BITS, u32 MAX_EXACT_DELTA_BITS; else 0
 ///     u8  is_enum      u32 shape count (1 for a struct; enum variants in declaration order)
 ///     per shape: u32 field count, then per field:
 ///       u8 codec       Inner 0, IntRange 1, UintBits 2, FloatRange 3
@@ -587,7 +630,7 @@ impl ReplicationRegistryBuilder {
 ///                      not reflect, so only `MAX_BITS` covers an inner field's type)
 ///
 /// class_table_hash = ContentHash prefix_u64 of:
-///   field(b"euc.replication.classes")  u16 version = 2   u32 class count
+///   field(b"euc.replication.classes")  u16 version = 3   u32 class count
 ///   per class, in NetClass order:
 ///     field(name)
 ///     u32 relevancy_radius_m, base_priority, min_hz, max_hz, dormancy_after_s (each to_bits)
@@ -771,26 +814,26 @@ fn bind<T: Replicated>(world: &mut World) -> ComponentId {
 
 /// `World::get` only: a replicated component may be immutable, and `get_mut` on one fails to
 /// build.
-fn encode<T: Replicated>(
+fn encode<T: Replicated, const X: bool>(
     world: &World,
     entity: Entity,
     w: &mut BitWriter<'_>,
 ) -> Result<bool, ReplicationError> {
     match world.get::<T>(entity) {
         Some(value) => {
-            value.encode(w)?;
+            enc::<T, X>(value, w)?;
             Ok(true)
         }
         None => Ok(false),
     }
 }
 
-fn decode_insert<T: Replicated>(
+fn decode_insert<T: Replicated, const X: bool>(
     world: &mut World,
     entity: Entity,
     r: &mut BitReader<'_>,
 ) -> Result<(), ReplicationError> {
-    let value = T::decode(r)?;
+    let value = dec::<T, X>(r)?;
     world.insert(entity, value)?;
     Ok(())
 }
@@ -808,34 +851,66 @@ fn skip<T: Replicated>(r: &mut BitReader<'_>) -> Result<(), ReplicationError> {
     Ok(())
 }
 
+/// `value`'s encoding, exact when `X` (REPL-25).
+#[inline]
+fn enc<T: NetCodec, const X: bool>(
+    value: &T,
+    w: &mut BitWriter<'_>,
+) -> Result<(), euc_transport::BitError> {
+    if X {
+        value.encode_exact(w)
+    } else {
+        value.encode(w)
+    }
+}
+
+/// A value read from its encoding, exact when `X` (REPL-25).
+#[inline]
+fn dec<T: NetCodec, const X: bool>(r: &mut BitReader<'_>) -> Result<T, euc_transport::BitError> {
+    if X {
+        T::decode_exact(r)
+    } else {
+        T::decode(r)
+    }
+}
+
+/// The most bits of `T`'s encoding, exact when `X`.
+const fn max_bits_of<T: NetCodec, const X: bool>() -> u32 {
+    if X {
+        T::MAX_EXACT_BITS
+    } else {
+        T::MAX_BITS
+    }
+}
+
 /// The bytes `value` encodes to, into `scratch`, which is resized to fit.
-fn encode_into<T: Replicated>(
+fn encode_into<T: Replicated, const X: bool>(
     value: &T,
     scratch: &mut Vec<u8>,
     at: usize,
 ) -> Result<usize, ReplicationError> {
-    let len = (T::MAX_BITS as usize).div_ceil(8) + 1;
+    let len = (max_bits_of::<T, X>() as usize).div_ceil(8) + 1;
     if scratch.len() < at + len {
         scratch.resize(at + len, 0);
     }
     let buf = &mut scratch[at..at + len];
     buf.fill(0);
     let mut w = BitWriter::new(buf);
-    value.encode(&mut w)?;
+    enc::<T, X>(value, &mut w)?;
     Ok(w.finish())
 }
 
-fn apply<T: Replicated>(
+fn apply<T: Replicated, const X: bool>(
     world: &mut World,
     entity: Entity,
     r: &mut BitReader<'_>,
     scratch: &mut Vec<u8>,
 ) -> Result<bool, ReplicationError> {
-    let value = T::decode(r)?;
+    let value = dec::<T, X>(r)?;
     if let Some(held) = world.get::<T>(entity) {
-        let len = (T::MAX_BITS as usize).div_ceil(8) + 1;
-        let new = encode_into(&value, scratch, 0)?;
-        let old = encode_into(held, scratch, len)?;
+        let len = (max_bits_of::<T, X>() as usize).div_ceil(8) + 1;
+        let new = encode_into::<T, X>(&value, scratch, 0)?;
+        let old = encode_into::<T, X>(held, scratch, len)?;
         if new == old && scratch[..new] == scratch[len..len + old] {
             return Ok(false);
         }
@@ -844,11 +919,18 @@ fn apply<T: Replicated>(
     Ok(true)
 }
 
-fn delta_encode<T: Replicated>(
+fn delta_encode<T: Replicated, const X: bool>(
     base: &[u8],
     target: &[u8],
     w: &mut BitWriter<'_>,
 ) -> Result<(), ReplicationError> {
+    // The exact codec (REPL-25) goes to one owner per entity, and writes by value.
+    if X {
+        let base = T::decode_exact(&mut BitReader::new(base))?;
+        let target = T::decode_exact(&mut BitReader::new(target))?;
+        target.encode_delta_exact(&base, w)?;
+        return Ok(());
+    }
     // TRAN-22: a type whose fields are fixed-width words writes its delta from the two
     // encodings, with no decode and no float work. The branch is a constant per component.
     if T::DELTA_BITS {
@@ -895,29 +977,33 @@ pub mod value_deltas {
     }
 }
 
-fn delta_decode<T: Replicated>(
+fn delta_decode<T: Replicated, const X: bool>(
     base: &[u8],
     r: &mut BitReader<'_>,
     arena: &mut Vec<u8>,
 ) -> Result<u32, ReplicationError> {
-    let base = T::decode(&mut BitReader::new(base))?;
-    let value = T::decode_delta(&base, r)?;
-    append_encoding(&value, arena)
+    let base = dec::<T, X>(&mut BitReader::new(base))?;
+    let value = if X {
+        T::decode_delta_exact(&base, r)?
+    } else {
+        T::decode_delta(&base, r)?
+    };
+    append_encoding::<T, X>(&value, arena)
 }
 
-fn read_value<T: Replicated>(
+fn read_value<T: Replicated, const X: bool>(
     r: &mut BitReader<'_>,
     arena: &mut Vec<u8>,
 ) -> Result<u32, ReplicationError> {
-    let value = T::decode(r)?;
-    append_encoding(&value, arena)
+    let value = dec::<T, X>(r)?;
+    append_encoding::<T, X>(&value, arena)
 }
 
-fn decode_with<T: Replicated>(
+fn decode_with<T: Replicated, const X: bool>(
     r: &mut BitReader<'_>,
     f: &mut dyn FnMut(&dyn std::any::Any),
 ) -> Result<(), ReplicationError> {
-    let value = T::decode(r)?;
+    let value = dec::<T, X>(r)?;
     f(&value);
     Ok(())
 }
@@ -937,7 +1023,7 @@ fn map_refs<T: NetCodec + EntityRefs>(
 ) -> Result<u32, ReplicationError> {
     let mut value = T::decode(r)?;
     value.map_entity_refs(f);
-    append_encoding(&value, out)
+    append_encoding::<T, false>(&value, out)
 }
 
 /// The first field under `info` that is a `NetEntity`, as `at.field.field` (REPL-38's second
@@ -995,12 +1081,15 @@ fn entity_ref_field(
     found
 }
 
-fn append_encoding<T: NetCodec>(value: &T, arena: &mut Vec<u8>) -> Result<u32, ReplicationError> {
+fn append_encoding<T: NetCodec, const X: bool>(
+    value: &T,
+    arena: &mut Vec<u8>,
+) -> Result<u32, ReplicationError> {
     let at = arena.len();
-    let len = (T::MAX_BITS as usize).div_ceil(8) + 1;
+    let len = (max_bits_of::<T, X>() as usize).div_ceil(8) + 1;
     arena.resize(at + len, 0);
     let mut w = BitWriter::new(&mut arena[at..at + len]);
-    let written = value.encode(&mut w);
+    let written = enc::<T, X>(value, &mut w);
     let bits = w.bits_written();
     let used = w.finish();
     if let Err(error) = written {
@@ -1012,7 +1101,7 @@ fn append_encoding<T: NetCodec>(value: &T, arena: &mut Vec<u8>) -> Result<u32, R
 }
 
 /// The first field of `desc` that differs from `parsed`, in the order stream, condition,
-/// priority (by bits), max_hz, profile. The destructure is exhaustive on purpose: a field added
+/// priority (by bits), max_hz, profile, owner_exact. The destructure is exhaustive on purpose: a field added
 /// to `ReplicatedDesc` fails to build here until it is compared, and then hashed.
 fn desc_mismatch(desc: ReplicatedDesc, parsed: ReplicatedDesc) -> Option<&'static str> {
     let ReplicatedDesc {
@@ -1021,6 +1110,7 @@ fn desc_mismatch(desc: ReplicatedDesc, parsed: ReplicatedDesc) -> Option<&'stati
         priority,
         max_hz,
         profile,
+        owner_exact,
     } = desc;
     if stream != parsed.stream {
         Some("stream")
@@ -1032,6 +1122,8 @@ fn desc_mismatch(desc: ReplicatedDesc, parsed: ReplicatedDesc) -> Option<&'stati
         Some("max_hz")
     } else if profile != parsed.profile {
         Some("profile")
+    } else if owner_exact != parsed.owner_exact {
+        Some("owner_exact")
     } else {
         None
     }
@@ -1193,6 +1285,7 @@ fn schema_hash(components: &[RegisteredComponent], rpcs: &[RegisteredRpc]) -> u6
             priority,
             max_hz,
             profile,
+            owner_exact,
         } = c.desc;
         enc.field(c.name.as_bytes());
         enc.u8(stream_code(stream));
@@ -1202,6 +1295,16 @@ fn schema_hash(components: &[RegisteredComponent], rpcs: &[RegisteredRpc]) -> u6
         enc.field(profile.unwrap_or("").as_bytes());
         enc.u32(c.max_bits);
         enc.u32(c.max_delta_bits);
+        // Version 3 (REPL-25): the key, and the exact codec's sizes when it has one.
+        enc.u8(u8::from(owner_exact));
+        match c.exact {
+            Some(x) => {
+                enc.u8(1);
+                enc.u32(x.max_bits);
+                enc.u32(x.max_delta_bits);
+            }
+            None => enc.u8(0),
+        }
         enc.u8(u8::from(c.plan.is_enum));
         enc.count(c.plan.variants.len());
         for (codecs, fields) in c.plan.variants.iter().zip(shapes(c.type_info)) {
@@ -1321,6 +1424,9 @@ fn component_json(c: &RegisteredComponent) -> Value {
         "profile": c.desc.profile,
         "max_bits": c.max_bits,
         "max_delta_bits": c.max_delta_bits,
+        "owner_exact": c.desc.owner_exact,
+        "max_exact_bits": c.exact.map(|x| x.max_bits),
+        "max_exact_delta_bits": c.exact.map(|x| x.max_delta_bits),
     });
     let shapes = shapes(c.type_info);
     let (key, shape) = if c.plan.is_enum {

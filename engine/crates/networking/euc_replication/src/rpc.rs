@@ -212,6 +212,14 @@ impl<R: Rpc> RpcInbox<R> {
         &self.received
     }
 
+    /// Adds an arrival, as replication's receive does: for a host or a test that feeds a
+    /// reader without a live connection (ACHT-21's audit tests), as
+    /// [`RpcRejections::record`] does for rejections. A pushed arrival skips the RPC's
+    /// validator and rate limit: a reader must hold its own rules against whatever arrives.
+    pub fn push(&mut self, received: RpcReceived<R>) {
+        self.received.push(received);
+    }
+
     /// Takes this tick's arrivals, leaving the inbox empty.
     pub fn drain(&mut self) -> std::vec::Drain<'_, RpcReceived<R>> {
         self.received.drain(..)

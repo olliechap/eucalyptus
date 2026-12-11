@@ -2244,6 +2244,7 @@ Still open:
 - Person check: APIPE-40: run `cargo test --release -p euc_lighting --test bench -- --ignored --exact bench_capture_encode --nocapture` on the reference GPU and record LGT-31's (LGT-34's) reference sample of `bench_capture_encode` (High, two-region on) against the "Capture BC6H encode (128², 8,190 blocks)" row (≤ 0.3 ms target, hard limit 0.6 ms). It is the run-time encoder's cost without APIPE-40's: run-time captures keep LGT-34's best-only nudge (`lighting.capture_encode_two_region`, ratio 1/1), and only the cook nudges every mode within 5/4 (`reviews/p4m-pr926-review-b.md` C6; on lavapipe the two-region encode is 151.1 ms at APIPE-40's head against 168.9 ms on main, `ci-logs/p4m/apipe40-c5-evidence-*.log`). A wider run-time nudge (5/4) is a later setting, ruled on with that sample in hand (LGT-48).
 - Person check: VOX-12: on the reference machine, run `cargo test --release -p euc_voxel_net --test edits_net -- --exact the_sync_pass_cost_at_64_clients_and_1024_regions --nocapture` and put the printed figure in the voxel spec's CPU row ("The server's voxel flush, sync pass included, with nothing to send, at 64 clients × 1,024 regions", ≤ 0.25 ms a send; 0.110 to 0.114 ms optimised in a cloud container). Over 0.25 ms, file a WP. (batch52-ruling.md B1)
 - Person check: LGT-43: on the reference GPU at 1440p with SDF GI on, the card capture's GPU time (the capture raster and `lighting.surface_cache_capture`) in a steady frame at `r.gi.surface_cache_captures` 16 (Medium) and 64 (High), and over a camera cut that makes hundreds of cards resident, against the spec's 1.0 ms for both caches; over it, file a WP to batch cards into one pass (a scratch atlas). (batch53-ruling.md B1)
+- Person check: WPART-34: (carried from MEM-19) whether 16 MB suits the P4w 3D slice's cells. Measure the slice's largest cell's arena use on a page (the P3a phase game's web build in Chrome, with VER-33's run) and set `mem.web_cell_arena_reserve_mb`'s default from it with headroom; a cell over the cap fails its allocation. (batch56-ruling.md B3)
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -2390,7 +2391,7 @@ Still open:
 - Person check: AUD-20: in desktop Chrome, Edge, Firefox and Safari, and on Android Chrome and iOS Safari, run `euc_audio_codec`'s `webcodecs_decodes_the_cooked_packets_as_libopus_does` (`wasm-bindgen-test-runner` with `WASM_BINDGEN_USE_BROWSER=1`, a visible browser); it must match libopus with the exact frame count and at least 120 dB for the whole fixture and each seek, and a browser without WebCodecs must refuse Opus with `NO_WEBCODECS` and play the rest. Record each browser's dB. Node has no WebCodecs, so the gate has no browser-decode guard; if a headless browser with WebCodecs can run it, file a WP that adds it to the gate (reviews/p4w-pr953-review.md N4, N5).
 - Person check: GEOM-22: look at a real tree's and a real building's impostor shadow on the ground in a viewport against its mesh's.
 - Person check: GEOM-22, GEOM-23, GEOM-24, GEOM-27: run `euc_geometry` `tests/impostor.rs` and `euc_terrain_render` `far_trees_cast_their_impostors_shadow` on real GPU hardware; GEOM-23's byte-for-byte GPU and CPU comparisons must hold.
-- Person check: LGT-08, LGT-29, LGT-30: run `euc_lighting_bake` `the_field_bytes_are_pinned` and `the_card_bytes_are_pinned` on an ARM machine and on Windows; the pinned bytes must hold there (if the field's differ, see reviews/done-sweep/retro-b30-prs.md LGT-08 N1).
+- Person check: LGT-08, LGT-29, LGT-30, LGT-49: run `euc_lighting_bake` `the_field_bytes_are_pinned` and `the_card_bytes_are_pinned` on an ARM machine and on Windows; the pinned bytes must hold there (since LGT-49, `MSDF` version 2's zstd frames; batch55-ruling) (if the field's differ, see reviews/done-sweep/retro-b30-prs.md LGT-08 N1).
 - Person check: DIAG-05: connect the Tracy 0.11 GUI to a client that installs `TracyProfiler` and `Device::use_profiler_clock`, and confirm the GPU zones sit on the CPU timeline under their frames.
 - Person check: GEOM-25: on real GPU hardware with TAA on, watch the impostor cross-fade for screen-door shimmer under TAA jitter, check whether the 8 m fade suits real content, and run `euc_geometry` `tests/impostor.rs` there.
 - Person check: ENV-16: on a real scene and GPU with `r.env.cloud_temporal` on, the spec's Temporal row: no visible ghost trails under a 300 km/h camera and a 500 km/h flight, and at most 2% of cloud pixels re-marched by rejection (the tests hold this on lavapipe at 16 × 16).
@@ -2455,7 +2456,9 @@ Still open:
 - Person check: PLAT-10, PLAT-11: in one sitting, on Windows and on Linux, a DualSense or Switch Pro: gyro turns the view, buttons and rumble work, unplug and replug keep the device id, and unplugging while a button is held sends the release; and Steam Deck built-in controls report motion and `handheld` (record whether Steam Input was off or the game ran outside Steam); and the five `input.gyro.*` rows PLAT-11 made live change the view as their help says (batch49-ruling-b.md B4).
 - Person check: MATH-15: run `cargo test -p euc_math --lib euler_strict_bits_are_pinned` on ARM and on Windows, and see `0xbb409551cd9ecf35` and `0x907546743e75e286`. (batch47-ruling-b.md B2)
 - Person check: REND-45: on a display with a real GPU, the `vt_residency` debug view (code 16) over a virtual-textured scene: the Okabe–Ito classes read apart on screen and match `VT_RESIDENCY_LEGEND`. (batch50-ruling.md B2)
+- Person check: PLAT-34: in desktop Chrome, a game's web build with a slow IndexedDB open, a blocked open (another tab holding an older version) and an upgraded open (a newer version opened elsewhere): each starts the game on local storage with the one warning, and the next start with IndexedDB answering moves the entries in. (reviews/p4w-pr1020-review.md C3) (batch-p4w-1020-ruling row 2)
 - Person check: POST-02: a Harding-type analyser run on a calibrated display: the post accessibility packet's clips 1 to 8 (`docs/game-engine/modules/rendering/reviews/post-accessibility.md`) on the GPU path at 60 fps and at 144 fps or more, flash limiter on and off, with the result written in the packet's reviewer's record. Ollie accepted the limits as written on 2026-12-08 (cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd) and did not rule on whether this run is needed.
+- Person check: SCRIPT-31: on Windows, `cargo test -p euc_script --test plugin_reload` passes: the pinned plugin's unload and swap are refused naming its holders, and it unloads once the pin drops. The refusal rests on `DynLib::image_range`'s Windows span (`GetModuleHandleExW`, `K32GetModuleInformation`), which no gate runs. A failure there is a soundness bug in hot reload: file it against SCRIPT-31's code. (batch55-ruling.md SCRIPT-31)
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
@@ -2879,7 +2882,7 @@ QA-lead sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cm
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-35, IO-17, VER-31, REND-47, REND-48, GEOM-28, MAT-24, CHAR-24, VER-42 | todo |
+| P4w | M | RHI-35, IO-17, VER-31, REND-47, REND-48, GEOM-28, MAT-24, CHAR-24, VER-42 | review |
 
 **Scope.** The browser smoke runs a 3D fixture scene (lit meshes, a skinned character, post) on
 WebGPU in headless Chromium, compares a screenshot with its golden and reports frame time;
@@ -2891,19 +2894,26 @@ and VER-42's allow-list must be empty when it starts. Before it runs, `xtask web
 passes at its head (`reviews/p4w-ver42-budget-ruling.md` §3), so the subset the pre-merge step runs
 still creates every pipeline.
 
+The golden moved to VER-49 (`reviews/ver32-webgpu-bug-ruling.md`); bright regions are known bad until POST-30.
+
+**Built.** `xtask/fixtures/web_3d` (`web_smoke_3d`): ground, a red box, a blue sphere with a highlight, a pale green box and a skinned two-joint bar bent at its middle joint under an 80 000 lux sun, on the `deferred` pipeline at 640×360 with a fixed camera. Once the renderer's pipelines are ready it draws 40 settle frames, checks its own frame (VER-40) at seven named points, times 30 frames and logs its validation errors; it logs progress every 10 frames before the check. `xtask web-3d [--out <dir>] [shot.png]` builds it for wasm32 and plays it on WebGPU in headless Chromium: each point is judged against `NATIVE_COLOURS`, the same frame natively on lavapipe within 8 (`tests/scene.rs` keeps the table true), with the known-bad ratchet (`KNOWN_BAD`: a listed point is reported, a listed point that comes out right fails with "remove the ... known-bad entry", any other wrong point fails); frame times are reported with the adapter and not gated; the page must settle within 420 s ("pipelines did not settle", naming the frame reached and the last frame time) and finish within 300 s more; a drawn screenshot must match the page's readback within 2 at the points judged right; the last line says the golden comparison is skipped and names VER-49 and any known-bad point. The tables live in `src/table.rs`, which `xtask` includes. Its own `ci/nightly.ron` step, "web smoke 3d", has a 20-minute limit (qa-lead sign-off: `reviews/ver32-protected-signoff.md`; an xtask test keeps settle, frames, launch and a 5-minute build inside it); `xtask ci` fails it when the browser's tools are missing unless `--allow-missing chromium`. On SwiftShader it settled in 148 to 299 s, frame time 2.9 to 3.8 s median; a cold build plus a run took 382 s (153 s of build; `ci-logs/p4w-large/ver32/web3d-cold.log`). The prerequisite cover is PR 1034. A strict `web-storage --full` ran with this change on #1020's head before #1034's cover reached it (`ci-logs/p4w-large/ver32/web-storage-full-on-1020.log`, exit 1): its one finding was the cover missing `test.paint#444270`, which #1034's cover holds with the same signature, and no pipeline was over 8 storage buffers outside the allow-list. Before VER-32 is done, one strict `--full` must exit 0 on a main commit that contains it (reviews/p4w-pr1036-review.md C4). Q4: Playwright 1.63.0's default headless (`chrome-headless-shell`) drew the WebGPU canvas, and so does xtask's own launch (`--headless=new`, ANGLE on Vulkan, Chrome for Testing 158) for both fixtures, so the stale "a screenshot of one is blank" text is corrected and no VER-50 is filed.
+
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
 
 ### VER-33 Frame budget of the 3D slice in Chrome
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | VER-32, KERN-32, MEM-18, PLAT-26, AUD-20, APIPE-38, PKG-24 | todo |
+| P4w | S | VER-32, KERN-32, MEM-18, PLAT-26, AUD-20, APIPE-38, PKG-24, VER-52 | todo |
 
 **Scope.** A person's check on real hardware: the P3a phase game's web build in desktop Chrome on
 the reference machine, with frame times, memory and load time recorded against the targets in
 [web-play.md](../../web-play.md). Its result decides whether threads (KERN-33) come next.
 
 **Spec.** [web-play.md](../../web-play.md) ("Targets").
+
+Still open:
+- Person check: VER-33: on the reference machine (a person names it; the player-settings reference GPU is an RTX 4070 Laptop, SET-02), on mains power, in desktop Google Chrome stable, run `cargo run -p xtask -- web-budget <the P3a phase game's web release folder>` (headed, WebGPU, canvas 1920×1080, the page's default quality; 3 cold and 3 warm runs) at a recorded engine commit and game commit. Put the report folder in `ci-logs/p4w/ver33-<machine>-<engine sha>/` and record here: the fingerprint line; first frame (cold median and warm median; bytes before first frame); frame time (median and p95 of rAF intervals, main-thread time per frame, and which limit binds); tab memory peak (renderer, and the GPU process beside it); compressed bytes in total; each against web-play.md's Targets. Also record whether bright sunlit surfaces draw right (reviews/ver32-webgpu-bug-ruling.md Q2) and, for VER-20's WPART-34 line, the largest cell's arena use if the report has it. Also record the MEM-18 N2 and PLAT-26 N2 notes, from the report (reviews/done-sweep/retro-MEM-18.md, retro-PLAT-26.md). Each miss files a WP. The KERN-33 input (threads or not) goes to a person (reviews/ver33-tooling-scope-ruling.md).
 
 ### VER-34 Browser and native clients in one session
 
@@ -3082,7 +3092,7 @@ that the check stays fast (it reads the workspace in about 0.3 s in a debug buil
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | VER-31, RHI-34 | todo |
+| P4w | XS | VER-31, RHI-34 | done |
 
 **Goal.** Filed by the VER-31 done ruling (`reviews/done-sweep/batch30-ruling.md` Q2 and F1; `reviews/done-sweep/retro-VER-31.md`
 S1). Run the browser smoke on the gate host. The qa-lead approves `shot.png`. Store it under
@@ -3094,6 +3104,27 @@ versions. Carries VER-31's and IO-16's golden checks.
 and names the path.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, IO-16.
+
+**Built.**
+- The smoke ran on this ci host (a cloud container: SwiftShader's WebGL2 on ANGLE's Vulkan
+  backend, Google Chrome for Testing 158.0.8127.88, headless): its WebGL2 shot matches the
+  existing golden exactly (FLIP mean 0, p99 0, max 0, at 960 × 340), so the golden's pixels are
+  unchanged and only its place moves.
+- The golden moves from `engine/xtask/fixtures/web_2d/golden.png` to the protected
+  `goldens/web/web_2d.png` (qa-lead), and `FIXTURE_GOLDEN` points there (from the engine folder,
+  `../goldens/web/web_2d.png`); `engine/asset-allowlist.ron`'s entry follows it.
+- A missing golden now fails the step, naming its path and the shot a person would approve
+  (`web::golden_present`). Tests in `xtask` `web.rs`: `a_missing_golden_fails_and_names_its_path`
+  and `the_fixture_golden_is_in_the_protected_goldens`.
+- The FLIP threshold stays the verify settings' default (mean 0.01, p99 0.10). Across Chromium
+  versions on record: mean 0 here on Chrome 158; mean 0 at REND-48's ci
+  (`ci-logs/p4w/rend48-ci-f5962730.log`). Only one Chromium build is installed here, so no
+  second version was run.
+
+Person check, met: the qa-lead (delegated) approved `goldens/web/web_2d.png` in `reviews/p4w-pr1020-review.md` ("Golden approvals"); it is byte-identical to the old fixture golden.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 7: MARK; built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); `goldens/web/web_2d.png` approved (qa-lead, delegated) there; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). Every dependency is `done`.
+
 
 ### VER-40 The page checks its own pixels on WebGPU
 
@@ -3446,7 +3477,7 @@ on a render feature the targets file does not list; the step runs in 10 minutes 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-40 | doing |
+| P4w | S | VER-40 | review |
 
 **Goal.** Filed by the #907 review (`reviews/p4w-pr907-review.md` K1). On Ollie's Windows run the
 fixture's canvas was about 936 wide rather than 960, and its height differed between the WebGPU and
@@ -3466,8 +3497,22 @@ size mismatch is gone: the full ci at REND-48's head compares the fixture's gold
 at the pinned size, mean 0 (`ci-logs/p4w/rend48-ci-f5962730.log`). Left:
 - Why the canvas is 936 wide on Windows, unless a person drops that question now that the viewport
   is pinned.
-- The golden compare on hardware adapters, with a threshold of their own.
 - A person's Windows and macOS runs.
+
+The golden compare on hardware adapters is built: `golden_verdict` compares a named hardware
+adapter's WebGL2 shot at the golden's size, off Linux or on Linux under `EUC_SMOKE_CHROME_ARGS`,
+within limits of its own, `verify.golden.hardware_image_mean_max` (0.02) and
+`verify.golden.hardware_image_p99_max` (0.2), through `euc-verify flip --hardware`, and the log
+names the adapter and the limits. SwiftShader keeps the golden's own limits on any OS, so R1's
+software-only rule is retired. The two values are twice the software ones, a guess for flat
+axis-aligned quads, provisional until a person's runs measure a GPU; raising them needs a person.
+The decision tests (`the_golden_compares_swiftshader_and_a_hardware_adapter_at_its_size_with_their_own_limits`
+and `on_linux_only_the_override_lets_a_hardware_or_unnamed_adapter_skip`) cover the compared
+hardware adapter. The 936-wide canvas on Windows and the person's runs are left for a person; ci
+here has no hardware adapter. Status review on that basis.
+
+Still open:
+- Person check: VER-43: approve verify.golden.hardware_image_mean_max (0.02) and verify.golden.hardware_image_p99_max (0.2) from the FLIP mean and p99 of the Windows and macOS hardware runs at the pinned 960×540; set each from the worst run with margin, not as twice the software limits (reviews/ver33-tooling-scope-ruling.md).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, VER-40.
 
@@ -3632,7 +3677,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | — | todo |
+| P4w | S | — | done |
 
 **Goal.** Filed by the Decision Maker's ruling on AUD-20's gate (2026-12-09). A full `xtask ci`
 takes about two hours in a cloud container, and on 2026-12-09 container restarts killed five runs
@@ -3649,6 +3694,48 @@ or a dirty tree is refused.
 
 **Tests.** xtask unit tests on the stage record: same stamp resumes, a changed HEAD, tree or
 porcelain refuses, and the stage order is the one `ci` runs.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md).
+
+**Built.**
+- `euc_build::resume`: `CiStamp` (HEAD, tree, and none for a non-empty `git status
+  --porcelain`), `StageRecord` (pipeline, stamp, options, the steps passed with their logs) and
+  `resume_plan`, which refuses another pipeline, HEAD, tree or options and, from a named step, a
+  step before it that has not passed. `StepStatus::Resumed` and `CiReport::resumed` carry the
+  last line's note.
+- `xtask ci` writes the record after each step that passes, so a killed run keeps what passed,
+  and tees each step's output to `target/ci/logs/<run>/<n>-<step>.log`. `--resume` and
+  `--resume-from-stage <name>` read it.
+- Tests (in `euc_build`, where the record lives, rather than xtask): same stamp resumes from the
+  first step not passed and from a named one; a record passed out of order skips only the
+  leading passed steps in the pipeline's order; another HEAD, tree, dirty tree, pipeline or
+  options refuses; a step passed again keeps one entry; log names; the resumed `ci ok` line.
+- Checked by hand on a three-step pipeline: a run killed in its second step left the first
+  recorded; `--resume` ran the second and third only, and `--resume-from-stage` with an earlier
+  step missing, a dirty tree, and other options were each refused.
+- The step output now goes through a pipe, so cargo prints without colour in a `ci` run.
+- Run again for the done ruling, at `180c614bf`'s tree (`ci-logs/p4w/batch-p4w-1020-ruler.log`): a three-step run killed in its second step kept the first; a dirty tree, other options and `--resume-from-stage` past an unpassed step were refused; `--resume` ran the second and third and ended `ci ok (resumed …)` naming the first's log.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 1: MARK WITH FILING (VER-53, a resume stamps `--base` by its commit); built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); the kill-and-resume run at `180c614bf`'s tree in `ci-logs/p4w/batch-p4w-1020-ruler.log`; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). It has no dependency.
+
+### VER-53 A resumed `xtask ci` stamps the affected base by commit
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | VER-47 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/batch-p4w-1020-ruling.md` row 1 (VER-47), from
+`reviews/p4w-pr1020-review.md`'s note. `xtask ci` records a run's options as text, and
+`--affected --base origin/main` is recorded by the ref's name. A run killed part way and resumed
+after `origin/main` moved has the same options text, so it resumes, and its later steps run over
+another affected set than its earlier ones.
+
+**Scope.** Resolve `--base` to its commit when the run starts and record that commit in the
+options; a resume whose base resolves to another commit is refused, naming both. A run without
+`--affected` is unchanged.
+
+**Done when.** A `resume_plan` test where the record's base commit differs from the resume's
+refuses; the same base resumes; `cargo test -p euc_build`; `cargo run -p xtask -- ci` passes.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
 
@@ -3680,3 +3767,150 @@ quietly.
 named gates out, and the check fails on a step whose limit is below its gates' sum.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
+
+### VER-49 The 3D web smoke's golden
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | VER-32, POST-30, VER-36 | todo |
+
+**Goal.** Filed by `reviews/ver32-webgpu-bug-ruling.md`. Take the 3D fixture's WebGPU golden on
+the gate host (SwiftShader on Linux, at the fixture's size). The frame is a fixed index after the
+pipelines settle, so TAA's jitter phase is the same each run. The qa-lead approves it. Store it
+under `goldens/web/` beside VER-36's, apart from the lavapipe goldens, and from then on a missing
+golden fails the step. Set the FLIP threshold from two runs on the gate host and one on another
+Chromium build, and record all three. The image is the screenshot, which xtask's own launch draws
+(VER-32), held to the page's readback within 2 as VER-40's check does. The smoke is
+`xtask web-3d`.
+
+**Tests.** The smoke compares with the stored golden. A missing golden fails and names the path.
+The WebGPU golden against the native lavapipe image is within the cross-backend threshold POST-30
+recorded.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-32, VER-36, POST-30.
+
+### VER-51 A new pipeline cannot land outside the web-storage cover
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | VER-42 | todo |
+
+**Goal.** Filed by `reviews/ver32-protected-signoff.md`. Twice a PR created a pipeline the
+committed `ci/web-storage-targets.ron` does not cover (SET-14 #933, `euc_rhi.timed_pass`; REND-44
+#1002, `test.paint`). The pre-merge step passed both times, and only a later `--full` found it,
+blocking a done-sweep or VER-32. Afterwards, a change that creates a (label, layout signature)
+pair the targets do not create fails pre-merge. The failure names the pair, the test that creates
+it, and the smallest edit to the targets. A regenerated cover changes only what it must.
+
+**Scope.**
+- A pre-merge check, within the web storage step's 10-minute budget, that finds pairs a change
+  adds in the 19 crates of `web_storage::CRATES` (and `euc_rhi`) and fails when the targets miss
+  one. Options to weigh, not chosen here:
+  - run `--full` over only the test binaries of the crates `--affected` reaches;
+  - log pairs during the existing `test` step and compare them with the pairs the targets file
+    records;
+  - a source scan for pipeline labels, as G2 scans `RenderFeature`s (dynamic labels limit it).
+  The design is reviewed before it is built.
+- `web-storage --full --update`: keep every current entry that still creates a needed pair, add
+  the cheapest tests for missing pairs, and drop only entries that no longer contribute. The diff
+  is then the change, not timing noise. The plain `--full` cover stays available.
+- The tool writes the header line naming the run's commit and log, instead of a person adding it.
+- Settle whether test-only pipelines (labels a test creates for itself, such as `test.paint`)
+  belong in the cover, and if not, how they are excluded without hiding an engine pipeline.
+- `ci/web-storage-targets.ron` and the step stay qa-lead paths. Changing the step in
+  `ci/pre-merge.ron` needs the qa-lead's sign-off.
+
+**Done when.** With a test pipeline planted in one renderer crate, the pre-merge step fails naming
+it and its test, and `--update` adds exactly that test; with the plant removed, it passes. The
+step stays under its budget. `cargo run -p xtask -- ci` passes.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the web storage step), VER-42, VER-46.
+
+### VER-52 `xtask web-budget`: a web build's load, frame, memory and download figures in Chrome
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | L | VER-31, PKG-24, VER-32 | todo |
+
+- Provisional on: VER-32 (review), per the ruling.
+
+**Goal.** Filed by `reviews/ver33-tooling-scope-ruling.md`. `cargo run -p xtask -- web-budget
+<site>` (or `--url <https URL>`) plays a web build in desktop Chrome over the DevTools protocol on a
+throttled link. It records first frame, frame times, main-thread time per frame, memory and
+compressed download, over cold and warm loads and repeat runs, with the machine's fingerprint. It
+prints each figure against web-play.md's Targets, read from the `verify.web.*` settings, and saves a
+report. It never gates. VER-33's person run uses it.
+
+**Read first.** The ruling above; web-play.md ("Targets", "Checking it"); VER-31, VER-32, VER-40
+and VER-43; `xtask/src/cdp.rs`; `xtask/src/web.rs` (`serve`, `answer`, `byte_range`,
+`precompressed`, `check_precompressed`); `xtask/src/cross_build.rs` (`TICKS_KEY`, how xtask
+resolves a verify setting); `euc_verify/src/settings.rs`; `euc_client/src/web.rs` (`started`) and
+`run.rs` (REND-47).
+
+**Change.**
+- `xtask/src/web_budget.rs` (new) and `main.rs` (the subcommand).
+- `cdp.rs`: a hardware launch, headed, with no SwiftShader, unsafe-WebGPU, vsync or frame-rate
+  flags, and network conditions.
+- `web.rs`: a range answer reads only its range; a budget mode sends hashed release files
+  cacheable and immutable, and the page `no-cache`.
+- `euc_client/src/web.rs`: `started()` marks `euc:first-frame` once, in every build.
+- `euc_verify/src/settings.rs`: the `verify.web.*` key constants.
+- `verification.settings.ron`.
+- The verification module spec: a "Web budgets" heading and Implementation status.
+- The client spec's Implementation status.
+- web-play.md: Targets names the keys; no number changes.
+- progress.md: the verification and client rows.
+
+**Steps.** As the ruling's Q2 and Q3 set out:
+- Find Chrome stable first; Playwright's Chromium only with `--allow-chromium`.
+- Headed by default; `--headless` only for the software self-check.
+- Canvas pinned to 1920×1080 at a device scale of 1 unless `--native-size`.
+- Throttle before navigation.
+- 3 cold runs (a fresh profile each) and 3 warm runs (a reload in the same profile).
+- A settle period, then a measured window: rAF intervals, rAF callback time,
+  `Performance.getMetrics` deltas, and the display refresh measured first.
+- The page visible and focused throughout, or the run is invalid.
+- Memory sampled each second (wasm, JS heap, renderer and GPU process footprints, with their
+  source).
+- Download from `Network.loadingFinished`, split at first frame and by kind.
+- The console's `euc:` lines kept, and one screenshot.
+- The report as `euc.web_budget.v1` in `<target>/web-budget/<UTC stamp>/` (`--out` overrides).
+- `--targets 3d|2d`, default 3d.
+- On a software adapter, figures are "not judged".
+- Exit non-zero only when the run itself failed: no first frame within the start limit, a page
+  error, a `gl` backend under `--targets 3d`, or a hidden page. Never on a missed target.
+
+**Tests.** Synthetic and deterministic. No timing assertions, no network beyond loopback (rule 11).
+- `frame_statistics_from_known_intervals`: median, p95, p99, worst frame, and the share over the
+  target.
+- `first_frame_bytes_split_at_the_mark`: from synthetic Network events.
+- `figures_are_judged_against_the_settings_targets`: with a project `config/verification.ron`
+  overriding a key.
+- `a_software_adapter_is_not_judged`.
+- `a_hidden_page_invalidates_the_run`.
+- `a_gl_backend_fails_a_3d_run`.
+- `the_report_matches_its_schema`.
+- `a_range_answer_reads_only_its_range`: a file larger than the range; the bytes and
+  `Content-Range` are right, and the server never reads past the range.
+- `budget_mode_sends_hashed_files_immutable_and_the_page_no_cache`.
+- `started_marks_the_first_frame_once`: in `xtask wasm-test`.
+
+**Settings.** The `verify.web.*` rows in the ruling's Q4, `live: true`, read by xtask through
+`euc_knowledge` with their constants in `euc_verify/src/settings.rs`.
+
+**Done when.**
+- The tests pass.
+- `cargo run -p xtask -- check-settings` passes.
+- `cargo run -p xtask -- ci` passes.
+- `ci-logs/p4w/ver52-*.log` holds one headless SwiftShader run of the 2D fixture and one of
+  VER-32's 3D fixture (`--runs 1 --warm 0`), each with its report folder.
+- The docs listed under Change are updated.
+
+**Review.**
+- Nothing gates on a figure.
+- No target number is written outside `verification.settings.ron`.
+- The mark is in release builds and fires once.
+- The hardware launch adds no SwiftShader or unsafe flags.
+- No game's name or content is in the engine or its tests.
+- The range fix is covered by a test.
+- Main-thread time and process memory are present, not stubbed.

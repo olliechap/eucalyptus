@@ -2615,7 +2615,7 @@ stays at 0.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REPL-24, NETC-12 | todo |
+| P4 | S | REPL-24, NETC-12 | review |
 
 **Goal.** Predicted fields (marked by NETC-12's `predicted` attribute) go lossless to their
 owner, so a corrected client carries no quantisation error and prediction tolerances can drop
@@ -2645,6 +2645,48 @@ everyone else; the wire digests are re-pinned on purpose.
 **Done when.** `cargo test -p euc_replication -p euc_netcode`; `cargo run -p xtask -- ci`.
 
 **Review.** No owner-only precision reaches a client that does not own the entity.
+
+**Built (review).** On `reviews/repl25-plan.md`, with these choices made in the build:
+- **The marker.** `#[replicated(owner_exact)]`, a bare flag (`ReplicatedKey::OwnerExact`, a new
+  `ValueKind::Flag`; `owner_exact = …` is refused), in `ReplicatedDesc` and the schema hash
+  (`SCHEMA_ENCODING` 3: a byte for the flag, and the exact codec's two sizes or a 0). It marks the
+  component, not fields: every quantised field in it goes exact to the owner. NETC-12's
+  `predicted` attribute is not what turns it on, so a type opts in where the plan's reflection
+  read would have needed a runtime check.
+- **The codec.** `NetCodec` gains `EXACT`, `MAX_EXACT_BITS`, `MAX_EXACT_DELTA_BITS` and
+  `encode_exact`, `decode_exact`, `encode_delta_exact`, `decode_delta_exact`, defaulting to the
+  shared form. The derive sends a ranged `f32` as its 32 bits, compares floats by `to_bits` in
+  exact deltas (a last-bit change or `-0.0` is a change), and reaches nested types and enum
+  variants through their exact calls. Each of the registry's codec functions is a pair, shared
+  and exact (so the plugin code-pin table gains no rows); the exact one is used only for a
+  snapshot-stream component with the flag and an exact form (`ExactSizes`).
+- **The wire, version 6.** The plan expected the owned bit to ride each snapshot entry; it rides
+  only `Spawn` and `Ownership`. So every full body starts with an `exact` bit, a delta inherits
+  its baseline's, and the client stores it with each state (`StateRef`, `Staged`, sink
+  `Record`/`SinkValue::exact`). A baseline whose exactness differs from the target (the owner
+  changed) is not used: the entity goes as full state.
+- **The server.** A second `StateHistory` holds exact encodings for owner-exact components on
+  entities with an `Owner`; it is filled in the same gather, mirrored on spawn and despawn, and
+  re-encoded on an owner change. A send to the owner substitutes them (`filtered`); the judge,
+  the resent loop and dormancy take the newer of the two histories' changed ticks for an owner.
+  Spawns, `EventState`, the full-state oracle and replay records stay quantised; an owner gets
+  exact values from its next snapshot.
+- **Prediction (NETC-12's rules).** The derive now requires `#[replicated(owner_exact)]` on a
+  type with a quantised predicted field and takes tolerances below the step. A game that predicts
+  entities it does not own keeps tolerances at least the step for them (documented).
+- **Gameplay.** `NetPawn`, `NetAimStance`, `NetWeapon` and `NetProjectile` are `owner_exact` and
+  store exact values: `on_grid`, `PROJECTILE_POSITION_RANGE`, `PROJECTILE_VELOCITY_RANGE`,
+  `BLOOM_RANGE` and `RECOIL_RANGE` are gone. GAME-13's scenes still show no rollbacks on a clean
+  link. ACHT-11's motion record reads the mirror, which is now the step's exact pose.
+- **Tests.** `tests/owner_exact.rs`: the owner's sink gets bit-exact values and every other
+  client the quantised encoding byte for byte, on a clean link and through loss and an owner
+  change; the registry reads the flag. `net_codec_derive.rs`: exact round trips and deltas for
+  structs, nested types and enums, last-bit and signed-zero changes. Mirror tests check the
+  owner gets the value exact and others the grid.
+- **Re-pinned on purpose:** both empty hashes and the golden schema, the wire digests in
+  `tests/deltas.rs` (old values in comments), the bandwidth goldens, the replay golden and fuzz
+  seeds, the duel capture golden in `euc_netcode`, the gameplay registry's schema hashes, and the
+  anti-cheat scenes' end positions, which leave the 2^-10 m grid.
 
 ### REPL-26 Hide with the parent (`NetRelevancyParent`)
 
@@ -3624,7 +3666,7 @@ Networking review made (delegated, 2026-12-08, `reviews/done-sweep/batch42-rulin
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-41 | review |
+| P4m | S | REPL-41 | done |
 
 **Scope.** Filed by the review of REPL-41's draft (`reviews/p4m-repl41-draft-review.md` F1).
 REPL-41 checks that a recording with keyframe hooks is the same bytes twice in one test process
@@ -3635,7 +3677,7 @@ session with a keyframe source (the voxel source, or a test source) in each of t
 compare the digests, so the v2 bytes are compared across processes, and across platforms where
 the double run's results are compared.
 
-**Built (review).**
+**Built.**
 - `euc_replication` `tests/keyframe_hooks.rs`: `hooked_replay_trace`, ignored, run by the
   determinism step with `EUC_DETERMINISM_TRACE` and `EUC_DETERMINISM_TRACE_TICKS`. It records
   the hooked session (the test source `test::Counter`, two moving entities, one multicast at
@@ -3669,11 +3711,13 @@ builds over 600 ticks`. `xtask`'s `traces_of_different_lengths_fail` and
 
 **Review.** Networking code, a person's review (module rule 4).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 16: MARK (module rule 4 review given here); record `reviews/done-sweep/REPL-45.md`; built in #970 (4537e9be); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`. Module rule 4 review given in the ruling.
+
 ### REPL-46 The RPC burst harness counts its tail
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | REPL-42 | review |
+| P4m | XS | REPL-42 | done |
 
 **Goal.** Filed by `reviews/done-sweep/batch54-ruling.md` B2 (Q3). `rpc_burst_measurement`
 runs 256 seeds and asserts that nothing is refused at `SERVER_BURST_SECONDS`, but the tail
@@ -3700,7 +3744,7 @@ rpc_burst_measurement` passes and prints the rates; `cargo test -p euc_replicati
 **Spec.** [replication.md](../../modules/networking/replication.md) (Burst headroom against
 loss stalls); `reviews/p4m-repl42-burst-ruling.md`.
 
-**Built (review).** Test code only; the limiter and `SERVER_BURST_SECONDS` do not change.
+**Built.** Test code only; the limiter and `SERVER_BURST_SECONDS` do not change.
 - `rpc_burst_measurement` (ignored, run by hand in release) runs 4,096 seeds a case, about
   2.5 minutes on 10 threads here. Each case prints the bucket its runs needed, its refused runs
   with their seeds, and its sessions that did not connect. Refusals and sessions that did not
@@ -3726,4 +3770,6 @@ loss stalls); `reviews/p4m-repl42-burst-ruling.md`.
 **Tests.** `the_rate_bound_is_clopper_pearson`: `1 − 0.05^(1/n)` at k = 0 for 64, 256 and
 4,096, 0.1158% for 1 in 4,096, and 1 at k = n. The guard
 `an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links` passes as before.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 17: MARK (module rule 4 review given here); record `reviews/done-sweep/REPL-46.md`; built in #982 (6b7a10c8); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`. Module rule 4 review given in the ruling.
 

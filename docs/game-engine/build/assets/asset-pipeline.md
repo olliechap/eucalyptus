@@ -1896,7 +1896,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-24 | review |
+| P4m | S | APIPE-24 | done |
 
 **Goal.** Filed by APIPE-24's done ruling (`reviews/done-sweep/batch-m1-ruling.md`, F2): the PR 710 review's N5, recorded under
 APIPE-24 as not covered. Charge every mip of an embedded KTX2 image against
@@ -1909,7 +1909,7 @@ at the limit; a writing worker past the cap is killed and the parent's memory st
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers, the FBX worker).
 
-**Built (review).**
+**Built.**
 - **KTX2 mips.** `ImageBudget::decode` takes `held`, what a decode holds besides the image it
   returns, and charges it before decoding. For an embedded KTX2 that is every level's bytes
   (`image_import::ktx2_level_bytes`, read from the level index without copying), in glTF and
@@ -1938,6 +1938,8 @@ at the limit; a writing worker past the cap is killed and the parent's memory st
 its stdout or stderr: the parent's reader threads would wait on it until it exits. The worker
 starts none today. If it ever runs sandboxed code that could, kill the worker's process group
 (Unix), or detach the readers so the parent returns at the deadline regardless (#979 review C2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 2: MARK; record `reviews/done-sweep/APIPE-45.md`; built in #979 (99950e5f), #1018 (550ff4d1); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### APIPE-25 Checked sizes in cooked texture decode
 
@@ -3768,7 +3770,7 @@ in `reviews/p4w-pr1015-review.md` (delegated).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** Filed by the PR #1015 review (condition 4). The texture cook's sRGB stage
 (`srgb_decode` and `srgb_encode` in `euc_asset_pipeline/src/raster.rs`) calls the platform's
@@ -3785,11 +3787,32 @@ check; `cargo run -p xtask -- ci`.
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (determinism rules,
 PIPE-D3).
 
+**Built (review).** `raster.rs`'s `srgb_decode` reads `SRGB_DECODE_BITS`, the linear value of each
+of the 256 codes, and `srgb_encode` counts the `SRGB_ENCODE_THRESHOLD_BITS` at or below its input
+(the 255 linear values at the half-codes, `s = (k + 0.5) / 255`), so a value at a boundary takes
+the code above as rounding half away from zero did, below 0 and NaN give 0, and above 1 gives 255.
+Both tables are the transfer function evaluated to 60 decimal digits and checked in as bit
+patterns: a decode value correctly rounded to f32, a threshold the least f32 at or above its
+boundary, so an f32 takes the code its exact value is in (the review of #1026, C2). No `powf` remains in the texture cook. `TEXTURE_PROCESSOR_VERSION`
+is 7, so every texture re-cooks once; the two pinned key tests are re-pinned.
+
+`srgb_tables_hold` checks each entry equals the f32 its f64 evaluation gives (exactly, C3), both
+tables sorted, each threshold between the decodes of its two codes, the encode inverting the
+decode on every code, the encode rising with its input, the edge values, and a hash
+of the tables. Against the `powf` stage on this host (release, x86-64): the decode differs in the
+last bit on 214 of the 256 codes, and the encode on 218 of the 1,065,353,217 f32 values in 0..=1;
+every code still round-trips. So a colour texture's mips can move by one code where an average
+sits on a boundary. The BC7 and ETC2 goldens (`etc2_format_goldens`, the BC7 determinism hashes)
+did not change, so there was nothing to re-bless.
+
+Tests: `srgb_tables_hold`; the re-pinned `a_png_key_is_pinned_and_sheets_key_on_their_own_input`
+and `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default`.
+
 ### APIPE-52 The 4K texture cook within its budget
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | APIPE-51, APIPE-50b | todo |
+| P4w | L | APIPE-51, APIPE-50b | review |
 
 **Goal.** Filed by the PR #1022 review (condition 3). The texture cook's 4K budget (1.5 s target,
 4 s hard limit on 16 cores) is likely missed by `bench_etc2_4k`: only block encoding runs on the
@@ -3807,6 +3830,61 @@ ETC2's half, each M).
 **Done when.** Both benches' scaling records project within the 1.5 s target on 16 cores (or the
 reference run shows it), every texture's bytes are unchanged on any worker count, and
 `cargo run -p xtask -- ci`.
+
+**Built (review).** Provisional on: APIPE-51, APIPE-50b (both merged and at `review`).
+
+(a) Level preparation runs on the cook's pool: `texture.rs`'s `par_map`
+makes each texel of the linearised source, of each mip (`downsample`) and of each stored level
+(RGBA8, RGBA16F, RGB9E5, the 8-bit and 11-bit inputs of the block encoders) into its own slot,
+16 Ki texels a job, into a buffer allocated zeroed (`vec![T::default(); count]`, so the calling
+thread does not write every slot first; the review of #1030, C3), and `par_all` checks the BC6H and ETC2 alpha conditions the same way;
+`encode_blocks` is `par_map` over blocks. Every value depends on its index alone, so the bytes do
+not depend on the worker count. (b) The ETC2 RGB search keeps its candidates and its bytes and
+spends less on each: a mode's search scores its block with the decoder's arithmetic, so the
+block is no longer decoded to be scored; each mode is told the error of the best block so far
+and stops as soon as it cannot beat it (a base candidate, a table, a planar corner trial and a
+T or H distance each stop at the texel that reaches the bound); and where no paint clamps, a
+paint `c + m` is scored in closed form from each texel's squared distance and summed difference
+to `c`, with the sign of that sum choosing between `m` and `-m`. The first least error still wins
+everywhere, so `etc2_encode_is_deterministic`'s golden and every cooked texture are unchanged:
+the 4096, 2048 and 1024 `bench_etc2` images hash the same before and after, and no version moves.
+One core cooks the 2048 x 2048 ETC2 texture in 3.1 to 3.4 s, against 5.0 to 5.5 s before.
+
+(c) `measure_cook_scaling_4k` (`tests/bench_etc2.rs`) cooks the 4K texture over pools of 1, 2 and
+4 workers, fits `serial + parallel / workers` and projects 16. In the cloud container (4 vCPUs;
+"before" was taken with a CPU probe finding about 2 cores' worth free, "after" with all 4 free and
+the zeroed allocation of C3):
+
+| Cook | 1 / 2 / 4 workers before | Projected on 16 before | 1 / 2 / 4 workers after | Projected on 16 after |
+|---|---|---|---|---|
+| Uncompressed | 0.97 / 0.85 / 0.94 s | 0.89 s | 0.54 / 0.33 / 0.24 s | 0.16 s |
+| BC7 `balanced` | 5.12 / 5.15 / 3.25 s | 3.39 s | 4.24 / 2.91 / 2.39 s | 1.88 s |
+| ETC2 | 10.99 / 7.03 / 5.91 s | 4.37 s | 6.43 / 4.59 / 3.49 s | 2.82 s |
+
+Both are within the 4 s hard limit and still project over the 1.5 s target here. Level preparation
+alone (the uncompressed cook) leaves 0.14 s serial, yet the fit gives BC7 1.72 s and ETC2 2.57 s:
+on 4 shared vCPUs, 4 block-encoding workers run well below 4 times one (memory bandwidth, turbo and
+the host's other tenants all count as serial in this fit), so the projection is pessimistic but not
+proof. Whether the target holds
+on 16 real cores is the reference run's (below). This projection supersedes APIPE-39's "about
+1.03 s scaled" for `bench_bc7_4k`, which assumed linear scaling.
+
+Tests: `blocks_encode_alike_on_any_worker_count` now covers uncompressed, RGBA16F, ETC2 RGBA8,
+EAC RG11 and RGB9E5 cooks too, prepared over jobs; `a_bounded_mode_is_its_full_search_or_nothing`
+(each mode given a bound returns its full search's block or nothing);
+`offset_paints_fit_as_the_decoders_paints` (the closed form equals `t_paint` and `h_paint`'s fit,
+clamped paints included); `each_mode_round_trips_through_the_decoder` and a debug assertion in
+`etc2_rgb_encode_block` (a mode's error is its decoded block's).
+
+Still open:
+- Person check: on a 16-core reference machine, run `cargo test --release -p euc_asset_pipeline
+  --test bench_bc7 bench_bc7_4k -- --ignored --nocapture`, the same for `--test bench_etc2
+  bench_etc2_4k`, and `measure_cook_scaling_4k`, against the two 4K rows of the module spec's
+  budgets (BC7 and ETC2 compression, 4K texture with mips: 1.5 s target, 4 s hard limit). This
+  also closes APIPE-50b's `bench_etc2_4k` check, carried forward here. If either misses 1.5 s,
+  APIPE-52 is not reopened: a new WP narrows the ETC2 or BC7 search's breadth (three base
+  candidates a half, eight distances a T or H seed, the refit) with a version bump, re-blessed
+  goldens and a quality floor, and the 1.5 s target moves to it (`reviews/p4w-pr1030-review.md`).
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (performance budgets).
 

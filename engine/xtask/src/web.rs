@@ -134,8 +134,9 @@ impl Args {
 
 /// The engine's 2D fixture game, which `web --smoke` plays when no game is named.
 pub const FIXTURE: &str = "xtask/fixtures/web_2d/Cargo.toml";
-/// The fixture's approved screenshot, which a person adds; the smoke compares with it by FLIP.
-pub const FIXTURE_GOLDEN: &str = "xtask/fixtures/web_2d/golden.png";
+/// The fixture's approved screenshot, from the engine folder: in the repository's protected
+/// `goldens/` (qa-lead; VER-36). The smoke compares with it by FLIP, and fails without it.
+pub const FIXTURE_GOLDEN: &str = "../goldens/web/web_2d.png";
 /// The content package's name beside the page, which a browser client fetches (IO-16).
 const PACKAGE: &str = "content.mpak";
 /// Where `--content-etc2` puts the ETC2 package (`euc_package::web::CONTENT_ETC2_FILE`).
@@ -591,7 +592,7 @@ pub fn serve(dir: &Path, port: u16) -> Result<(), String> {
 /// Answers every connection `listener` takes, each on its own thread: a browser opens
 /// connections it may never send a request on (preconnects), and one of those must not hold up
 /// the page's requests. A connection that sends nothing for `IDLE` is dropped.
-fn listen(listener: &TcpListener, dir: &Path, report: bool) {
+pub(crate) fn listen(listener: &TcpListener, dir: &Path, report: bool) {
     const IDLE: std::time::Duration = std::time::Duration::from_secs(10);
     for stream in listener.incoming() {
         match stream {
@@ -926,15 +927,39 @@ fn smoke_extra_switches() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// What the fixture's golden does with a smoke run's WebGL2 shot (VER-31; the #907 review's R1).
+/// The limits a golden compare uses (VER-43): the golden was taken on SwiftShader, so a hardware
+/// adapter's shot is held to `verify.golden.hardware_image_*` instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoldenLimits {
+    /// `verify.golden.image_*`, the golden's own adapter.
+    Software,
+    /// `verify.golden.hardware_image_*` (`euc-verify flip --hardware`).
+    Hardware,
+}
+
+/// What the fixture's golden does with a smoke run's WebGL2 shot (VER-31; the #907 review's R1;
+/// VER-43).
 #[derive(Debug, PartialEq, Eq)]
 pub enum GoldenVerdict {
-    /// SwiftShader at the golden's size: compare by FLIP.
-    Compare,
+    /// A shot at the golden's size from a named adapter: compare by FLIP within these limits.
+    Compare(GoldenLimits),
     /// Not comparable, and not a failure: the reason, for one log line.
     Skip(String),
     /// SwiftShader on Linux at another size: the golden's own platform changed.
     Fail(String),
+}
+
+/// The fixture's golden must be there (VER-36): without it the smoke fails, naming the path and
+/// the shot a person would approve.
+pub fn golden_present(golden: &Path, shot: &Path) -> Result<(), String> {
+    if golden.is_file() {
+        return Ok(());
+    }
+    Err(format!(
+        "no golden at {}: the fixture's approved golden is missing; a person approves one from {}",
+        golden.display(),
+        shot.display()
+    ))
 }
 
 /// Whether an adapter line names a software adapter: SwiftShader, of type `cpu`.
@@ -942,13 +967,16 @@ fn software_adapter(adapter: &str) -> bool {
     adapter.contains("SwiftShader") && adapter.contains("(cpu")
 }
 
-/// The golden came from SwiftShader on Linux at its own size, which is where ci runs, so only
-/// such a shot is compared. On Linux a SwiftShader shot of another size fails, and so does a
-/// missing or hardware adapter line, unless [`SMOKE_SWITCHES_VAR`] chose the switches (`overridden`;
-/// the #907 review's E2): ci's default switches always give SwiftShader there, so anything else
-/// means the run changed under the golden. Anything else (a hardware adapter off Linux or under
-/// the override, or SwiftShader at another size off Linux, where the page's canvas is not the
-/// golden's size) is skipped with a line naming the adapter and size.
+/// The golden came from SwiftShader on Linux at its own size, which is where ci runs. Such a shot
+/// is compared within the golden's limits, and so is SwiftShader at that size on any OS. On Linux a
+/// SwiftShader shot of another size fails, and so does a missing or hardware adapter line, unless
+/// [`SMOKE_SWITCHES_VAR`] chose the switches (`overridden`; the #907 review's E2): ci's default
+/// switches always give SwiftShader there, so anything else means the run changed under the
+/// golden. A named hardware adapter at the golden's size off Linux, or on Linux under the
+/// override, is compared within the hardware limits (VER-43; the fixture is flat axis-aligned
+/// quads, so a GPU should come close). Anything else (an unnamed adapter, or a shot of another
+/// size off Linux, where the page's canvas is not the golden's size) is skipped with a line naming
+/// the adapter and size.
 pub fn golden_verdict(
     adapter: Option<&str>,
     shot: (u32, u32),
@@ -962,7 +990,7 @@ pub fn golden_verdict(
     let software = adapter.is_some_and(software_adapter);
     let size = |(w, h): (u32, u32)| format!("{w}x{h}");
     if software && shot == golden {
-        return GoldenVerdict::Compare;
+        return GoldenVerdict::Compare(GoldenLimits::Software);
     }
     if software && linux {
         return GoldenVerdict::Fail(format!(
@@ -975,6 +1003,9 @@ pub fn golden_verdict(
         return GoldenVerdict::Fail(format!(
             "the WebGL2 run drew on {name}, not SwiftShader, on Linux with the default switches, so the golden cannot be compared; set {SMOKE_SWITCHES_VAR} to run on another adapter on purpose"
         ));
+    }
+    if adapter.is_some() && !software && shot == golden {
+        return GoldenVerdict::Compare(GoldenLimits::Hardware);
     }
     GoldenVerdict::Skip(format!(
         "golden not compared: the WebGL2 run drew on {name}, {}; the golden is SwiftShader's at {} (Linux)",
@@ -1067,9 +1098,9 @@ const KEY_LINE: &str = "euc: the key reached the game (frame ";
 /// The fixture's frame count line, before its device loss and after the recovery.
 const FRAMES_LINE: &str = "euc: frames drawn ";
 /// What a WebGPU run prints when its shots are blank, so every log says what it did not check.
-pub const WEBGPU_PIXELS_NOT_JUDGED: &str = "web smoke: WebGPU pixels not judged (headless Chrome does not composite a WebGPU canvas); a game's page does not check its own frames (VER-40)";
+pub const WEBGPU_PIXELS_NOT_JUDGED: &str = "web smoke: WebGPU pixels not judged (the shot was blank: headless Chrome may not composite a WebGPU canvas); a game's page does not check its own frames (VER-40)";
 /// What the fixture's WebGPU run prints instead: its own frame checks judged its pixels.
-pub const WEBGPU_SHOT_NOT_JUDGED: &str = "web smoke: WebGPU screenshot not judged (headless Chrome does not composite a WebGPU canvas); the page's frame checks judged its pixels (VER-40)";
+pub const WEBGPU_SHOT_NOT_JUDGED: &str = "web smoke: WebGPU screenshot not judged (the shot was blank: headless Chrome may not composite a WebGPU canvas); the page's frame checks judged its pixels (VER-40)";
 /// The prefix of `euc_client`'s frame check lines (VER-40).
 const FRAME_CHECK_LINE: &str = "euc: frame check ";
 /// How far a checked colour may be from the one the fixture draws, per channel.
@@ -1125,9 +1156,10 @@ pub struct Smoke {
 /// no WebGPU adapter fails, naming the switch. With `fixture`, each run also sees the page
 /// lose its device and recover, and the fixture's validation-error count must be 0 before the
 /// loss and after the recovery, and its frame counts must rise from before the loss, to after
-/// the recovery, to the frame that drew the key. Headless Chromium does not composite a
-/// WebGPU canvas, so the WebGPU run judges its screenshots only when they are not one flat
-/// colour, and otherwise says so (see VER-40).
+/// the recovery, to the frame that drew the key. A screenshot of a WebGPU canvas in
+/// headless Chromium may be blank (VER-40 saw blank ones; VER-32's was drawn), so the WebGPU
+/// run judges its screenshots only when they are not one flat colour, and otherwise says so
+/// (see VER-40).
 pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
     let exe = crate::cdp::find_chromium().ok_or("no Chromium: set CHROME or install one")?;
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -1334,7 +1366,7 @@ fn smoke_on(
             println!("web smoke ({}): {line}", gpu.backend());
         }
     }
-    // Headless Chromium does not composite a WebGPU canvas (a screenshot of one is blank), so
+    // A screenshot of a WebGPU canvas in headless Chromium may be blank (VER-40), so
     // the WebGPU run judges its pixels only when the shot is not one flat colour; the frame
     // lines above stand in for them meanwhile.
     let pixels = if gpu == PageGpu::Gl {
@@ -1396,7 +1428,7 @@ pub fn console_lines(events: &[serde_json::Value]) -> Vec<String> {
 }
 
 /// Whether `png` is one flat colour (or not a PNG).
-fn is_flat(png: &[u8]) -> bool {
+pub(crate) fn is_flat(png: &[u8]) -> bool {
     let Ok(image) = image::load_from_memory_with_format(png, image::ImageFormat::Png) else {
         return true;
     };
@@ -1993,7 +2025,10 @@ fn failure(what: &str, errors: &[String]) -> String {
 }
 
 /// Runs `script` in the page, waiting for its promise, and returns its value or its rejection.
-fn evaluate(page: &mut crate::cdp::Page, script: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn evaluate(
+    page: &mut crate::cdp::Page,
+    script: &str,
+) -> Result<serde_json::Value, String> {
     let result = page.call(
         "Runtime.evaluate",
         serde_json::json!({ "expression": script, "awaitPromise": true, "returnByValue": true }),
@@ -2173,7 +2208,7 @@ pub fn check_shot(png: &[u8], fixture: bool) -> Result<(), String> {
 }
 
 /// Standard base64 with padding, as DevTools sends screenshots.
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let value = |c: u8| match c {
         b'A'..=b'Z' => Some(c - b'A'),
         b'a'..=b'z' => Some(c - b'a' + 26),
@@ -2498,17 +2533,45 @@ mod tests {
     }
 
     /// RHI-34 C8: the fixture's loss must be recovered, with no validation errors either side.
-    /// R1 of the #907 review: the golden compares only SwiftShader at its own size.
+    /// VER-36: the golden is recorded, so a missing one fails and names its path.
     #[test]
-    fn the_golden_compares_only_swiftshader_at_its_size() {
-        use super::{golden_verdict, GoldenVerdict};
+    fn a_missing_golden_fails_and_names_its_path() {
+        let dir = std::env::temp_dir().join(format!("euc-ver36-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let golden = dir.join("web_2d.png");
+        let shot = dir.join("shot.png");
+        let err = super::golden_present(&golden, &shot).unwrap_err();
+        assert!(err.contains(&golden.display().to_string()), "{err}");
+        assert!(err.contains("shot.png"), "{err}");
+        std::fs::write(&golden, b"png").unwrap();
+        assert!(super::golden_present(&golden, &shot).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The recorded golden is in the protected `goldens/` and is there.
+    #[test]
+    fn the_fixture_golden_is_in_the_protected_goldens() {
+        assert!(super::FIXTURE_GOLDEN.starts_with("../goldens/"));
+        let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        assert!(engine.join(super::FIXTURE_GOLDEN).is_file());
+    }
+
+    /// R1 of the #907 review, and VER-43: SwiftShader at the golden's size is compared within the
+    /// golden's limits, a named hardware adapter at that size off Linux within the hardware ones.
+    #[test]
+    fn the_golden_compares_swiftshader_and_a_hardware_adapter_at_its_size_with_their_own_limits() {
+        use super::{golden_verdict, GoldenLimits, GoldenVerdict};
         // The adapter lines of the Linux ci logs and of Ollie's Windows run.
         let swiftshader = "euc: gpu adapter ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver) (cpu,  WebGL 2.0 (OpenGL ES 3.0 Chromium))";
         let d3d11 = "euc: gpu adapter ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11) (integrated, WebGL 2.0 (OpenGL ES 3.0 Chromium))";
         let golden = (960, 340);
         assert_eq!(
             golden_verdict(Some(swiftshader), golden, golden, true, false),
-            GoldenVerdict::Compare
+            GoldenVerdict::Compare(GoldenLimits::Software)
+        );
+        assert_eq!(
+            golden_verdict(Some(swiftshader), golden, golden, false, false),
+            GoldenVerdict::Compare(GoldenLimits::Software)
         );
         assert!(matches!(
             golden_verdict(Some(swiftshader), (936, 442), golden, true, false),
@@ -2522,11 +2585,16 @@ mod tests {
             golden_verdict(Some(swiftshader), (936, 442), golden, false, false),
             GoldenVerdict::Skip(_)
         ));
-        // Off Linux a hardware adapter at the golden's size is still not compared.
-        assert!(matches!(
+        // Off Linux a hardware adapter at the golden's size is compared within the hardware
+        // limits (VER-43), with or without the override.
+        assert_eq!(
             golden_verdict(Some(d3d11), golden, golden, false, false),
-            GoldenVerdict::Skip(_)
-        ));
+            GoldenVerdict::Compare(GoldenLimits::Hardware)
+        );
+        assert_eq!(
+            golden_verdict(Some(d3d11), golden, golden, false, true),
+            GoldenVerdict::Compare(GoldenLimits::Hardware)
+        );
         assert!(matches!(
             golden_verdict(None, golden, golden, false, false),
             GoldenVerdict::Skip(_)
@@ -2537,7 +2605,7 @@ mod tests {
     /// missing or hardware adapter line fails, unless EUC_SMOKE_CHROME_ARGS chose the switches.
     #[test]
     fn on_linux_only_the_override_lets_a_hardware_or_unnamed_adapter_skip() {
-        use super::{golden_verdict, GoldenVerdict, SMOKE_SWITCHES_VAR};
+        use super::{golden_verdict, GoldenLimits, GoldenVerdict, SMOKE_SWITCHES_VAR};
         let vulkan = "euc: gpu adapter ANGLE (NVIDIA, Vulkan 1.3.277 (NVIDIA GeForce RTX 3060), NVIDIA) (discrete, WebGL 2.0 (OpenGL ES 3.0 Chromium))";
         let golden = (960, 340);
         assert!(matches!(
@@ -2548,6 +2616,12 @@ mod tests {
             golden_verdict(None, golden, golden, true, false),
             GoldenVerdict::Fail(why) if why.contains("an adapter it did not name")
         ));
+        // Under the override a hardware adapter at the golden's size is compared within the
+        // hardware limits (VER-43); at another size it is skipped.
+        assert_eq!(
+            golden_verdict(Some(vulkan), golden, golden, true, true),
+            GoldenVerdict::Compare(GoldenLimits::Hardware)
+        );
         assert!(matches!(
             golden_verdict(Some(vulkan), (1024, 512), golden, true, true),
             GoldenVerdict::Skip(why) if why.contains("RTX 3060") && why.contains("1024x512")
