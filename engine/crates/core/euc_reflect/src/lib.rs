@@ -581,7 +581,7 @@ pub use function::{
     signature_type, Deprecation, FnId, FnInfo, FnRegisterError, ParamInfo, Pass, Receiver,
     ScriptApiError, ScriptMethods, Stability,
 };
-pub use loc::{LocIdError, LocIdSite, LocKey, LocKeyCollision, LocKeySet};
+pub use loc::{with_loc_ids, LocIdError, LocIdSite, LocKey, LocKeyCollision, LocKeySet};
 pub use migrate::{
     decode_versioned, encode_versioned, FieldWrites, Migration, MigrationSet, VERSIONED_FORMAT,
     VERSIONED_MAGIC,
