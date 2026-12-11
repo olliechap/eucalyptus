@@ -2150,6 +2150,8 @@ fn compressed_impostors_draw_on_a_device_with_or_without_their_family() {
 #[allow(clippy::disallowed_methods)] // Times the decode on the wall clock; not sim code.
 fn measure_impostor_cpu_decode() {
     use euc_geometry::impostor::decode_plane_level;
+    // Alone in this process for the whole measurement (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
     let mut seed = 0x2545_f491_4f6c_dd1du64;
     let mut levels = Vec::new();
     let mut px = 2048u32;
