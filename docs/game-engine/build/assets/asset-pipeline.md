@@ -3785,6 +3785,30 @@ check; `cargo run -p xtask -- ci`.
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (determinism rules,
 PIPE-D3).
 
+### APIPE-52 The 4K texture cook within its budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | APIPE-51 | todo |
+
+**Goal.** Filed by the PR #1022 review (condition 3). The texture cook's 4K budget (1.5 s target,
+4 s hard limit on 16 cores) is likely missed by `bench_etc2_4k`: only block encoding runs on the
+job pool, and mip filtering, the sRGB stage and level assembly run on one thread (a 4K
+`Uncompressed` cook takes 1.70 s on 4 workers), so runs pinned to 1, 2 and 4 CPUs project about
+2.9 s on 16 cores. The same serial floor sits under `bench_bc7_4k`'s "about 1.03 s scaled"
+(APIPE-39), which assumed linear scaling. Scope: (a) level preparation (mip filtering, the sRGB
+stage, level assembly) on the job pool, the same bytes on any worker count; (b) the ETC2 search's
+cost (`etc2_rgb_encode_block` decodes and scores every candidate, eight distances for each T/H
+seed, plus a refit), keeping its quality as a floor; (c) a 16-core or `taskset` scaling record for
+both `bench_bc7_4k` and `bench_etc2_4k`. The milestone and size are placeholders the plan check
+requires (P4, M); a person sets them.
+
+**Done when.** Both benches' scaling records project within the 1.5 s target on 16 cores (or the
+reference run shows it), every texture's bytes are unchanged on any worker count, and
+`cargo run -p xtask -- ci`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (performance budgets).
+
 ### APIPE-50b The ETC2 web package on the GPU, the page's choice and measurements
 
 | Milestone | Size | Depends on | Status |
@@ -3846,7 +3870,8 @@ entry that names a feature the client does not know (so a later ASTC entry ahead
 for an older client), else none. The page reads the meta, asks `navigator.gpu.requestAdapter()`
 for its features, and logs `euc: content package {url} (texture-compression-bc=.. texture-compression-etc2=..
 texture-compression-astc=..)` before it fetches (a warning when no entry fits); with one package there is no meta and nothing changes. A page on WebGL2 has no adapter
-features and takes the last entry. This is PKG-24's package code, extended.
+features and takes the last entry. Only the release (`pack_web`) writes the list, so an
+unpackaged `xtask web --content-etc2` build copies the ETC2 package but the page does not pick it. This is PKG-24's package code, extended.
 
 C9. Quality, on APIPE-14's six generated images (`etc2_quality_beside_bc7_balanced`, floors
 pinned just under the measure), ETC2 RGB against BC7 `balanced` RGB PSNR: gradient 45.01 / 47.36
@@ -3858,7 +3883,14 @@ decode, or wait for ASTC. Normal maps, EAC RG11 against BC5 by the angle to the 
 mean 0.444 and worst 1.255 degrees, against BC5's 1.150 and 8.216. Speed: `bench_etc2_4k`
 (ignored, under `bench::exclusive()`, `bench_bc7_4k`'s 4096 x 4096 texture with every mip)
 measured a median of 6.12 s on this container's 4 workers, where `bench_bc7_4k` (`balanced`)
-measured 3.66 s; scaled to the budget's 16 cores, about 1.5 s and 0.9 s. GPU match:
+measured 3.66 s; this container's runs vary (the PR #1022 review measured 7.66 s and 4.14 s).
+Dividing by four to "about 1.5 s on 16 cores" is a lower bound from linear scaling, not an
+estimate: only block encoding runs on the job pool (`encode_blocks`), while mip filtering, the
+sRGB stage and level assembly run on one thread, and a 4K `Uncompressed` cook alone takes 1.70 s
+on 4 workers. The review's runs pinned to 1, 2 and 4 CPUs (23.65, 12.60 and 7.66 s, medians of
+3) fit about 1.55 s serial plus 22 s that spreads, about 2.9 s on 16 cores: over the 1.5 s target,
+under the 4 s hard limit. The ETC2 encode costs about twice BC7 `balanced`'s CPU time, against
+the ruling's expectation (section 3) that it would be cheaper. APIPE-52 is filed for the miss. GPU match:
 `etc2_every_mode_matches_the_gpu` (1,024 random ETC2 RGB8 blocks, in which all five modes
 occur, texel for texel) and `eac_matches_the_gpu` (ETC2 RGBA8's EAC alpha exactly, EAC RG11
 within one 8-bit step) upload the blocks and compare the GPU's sample with
@@ -3874,21 +3906,27 @@ that texture is 5,592,432 bytes as BC7, 2,796,216 as ETC2 RGB8 and 22,369,620 de
 its single-threaded native CPU decode took a median of 0.050 s here. Not measured: the same decode
 in wasm32 (no wasm runner for an ignored bench in this container); it is part of the phone check.
 
-Not in the spec's budgets table: the row below needs a baseline under `verify/baselines`, a
-protected path, so it is proposed rather than added.
+The module spec's budgets table gains "ETC2 compression, 4K texture with mips (CPU, 16 cores) |
+≤ 1.5 s | 4 s | `bench_etc2_4k`" (BC7 `balanced`'s limits), and `verify/baselines/reference/
+euc_asset_pipeline.json` its entry with no samples, as `bench_bc7_4k`'s, both approved in
+`reviews/p4w-pr1022-review.md` (ruling 2, qa-lead by delegation).
 
-Person check: add the budget row "ETC2 compression, 4K texture with mips (CPU, 16 cores) | ≤ 1.5
-s | 4 s | `bench_etc2_4k`" (BC7 `balanced`'s limits) and its baseline, after a run on the 16-core
-reference machine; this container's 4-worker run scales to about 1.5 s, so the target may need
-the reference run before it is set.
+Person check: APIPE-50b: `bench_etc2_4k` on a 16-core reference machine against the ETC2 4K cook
+row (1.5 s target, 4 s hard limit); 6.12 to 7.66 s median on 4 cores here, about 2.9 s projected
+on 16 from 1, 2 and 4 CPU runs.
 
-Person check: run `etc2_every_mode_matches_the_gpu` and `eac_matches_the_gpu` on a device with
+Person check: run `etc2_every_mode_matches_the_gpu`, `eac_matches_the_gpu` and
+`etc2_formats_upload_as_they_are_where_the_device_has_etc2` on a device with
 `texture-compression-etc2` (a phone browser's adapter, an Apple GPU or a Vulkan driver with ETC2)
-and confirm they compare rather than skip.
+and confirm they compare rather than skip. On lavapipe the last takes only its CPU branch, so the
+native upload of `Format::Etc2*` and `EacRg11Unorm`, and EAC RG11 sampling as two channels, have
+not run here.
 
 Person check (carried to VER-23): on a phone browser, load a 3D game's release with both
 packages, confirm the log names the ETC2 package, and measure the load time and memory against
-the same page with only the BC package.
+the same page with only the BC package. Until APIPE-50c, impostor atlases and virtual-texture
+pages in `web-client-etc2` stay RGBA8 (HDR pages RGBA16F), so the measured memory is not the
+variant's final figure; record whether the test game uses either.
 
 Tests: `etc2_quality_beside_bc7_balanced`; `bench_etc2_4k` and `measure_bc7_cpu_decode_2k`
 (ignored); the renderer's tests above; `the_page_picks_the_first_package_the_adapter_can_load`;
