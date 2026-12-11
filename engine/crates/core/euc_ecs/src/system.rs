@@ -28,9 +28,10 @@ use crate::query::{
     ReadOnlyQueryData,
 };
 use crate::storage::Column;
+use crate::schedule::{Anchor, OrderTarget, SystemSet};
 use crate::{
-    Anchor, CommandBuffer, Component, EcsError, Entity, EntityReserver, Event, EventQueues,
-    Location, QueryState, Resource, World, WorldOp,
+    CommandBuffer, Component, EcsError, Entity, EntityReserver, Event, EventQueues, Location,
+    QueryState, Resource, World, WorldOp,
 };
 
 /// One run's world, split into the parts systems claim (ECS-03), and shared by every job of
@@ -1268,7 +1269,8 @@ impl<Func: FnMut(&mut World) + Send> RunSystem for ExclusiveSystem<Func> {
 pub struct System {
     pub(crate) name: &'static str,
     pub(crate) access: Option<Access>,
-    pub(crate) anchor: Option<Anchor>,
+    pub(crate) anchors: Vec<Anchor>,
+    pub(crate) sets: Vec<SystemSet>,
     pub(crate) body: Box<dyn RunSystem>,
 }
 
@@ -1288,15 +1290,35 @@ impl System {
         self
     }
 
-    /// Runs before the system named `name`.
+    /// Runs before the system named `name`. Each call adds an anchor (ECS-12a).
     pub fn before(mut self, name: &'static str) -> Self {
-        self.anchor = Some(Anchor::Before(name));
+        self.anchors.push(Anchor::Before(OrderTarget::System(name)));
         self
     }
 
-    /// Runs after the system named `name`.
+    /// Runs after the system named `name`. Each call adds an anchor (ECS-12a).
     pub fn after(mut self, name: &'static str) -> Self {
-        self.anchor = Some(Anchor::After(name));
+        self.anchors.push(Anchor::After(OrderTarget::System(name)));
+        self
+    }
+
+    /// Puts the system in `set`; it may be in any number of sets.
+    pub fn in_set(mut self, set: SystemSet) -> Self {
+        if !self.sets.contains(&set) {
+            self.sets.push(set);
+        }
+        self
+    }
+
+    /// Runs before every member of `set`.
+    pub fn before_set(mut self, set: SystemSet) -> Self {
+        self.anchors.push(Anchor::Before(OrderTarget::Set(set)));
+        self
+    }
+
+    /// Runs after every member of `set`.
+    pub fn after_set(mut self, set: SystemSet) -> Self {
+        self.anchors.push(Anchor::After(OrderTarget::Set(set)));
         self
     }
 
@@ -1336,7 +1358,8 @@ where
         System {
             name: short_name(std::any::type_name::<Func>()),
             access: None,
-            anchor: None,
+            anchors: Vec::new(),
+            sets: Vec::new(),
             body: Box::new(ExclusiveSystem { func: self }),
         }
     }
@@ -1450,7 +1473,8 @@ macro_rules! function_system {
                 System {
                     name,
                     access: Some(access),
-                    anchor: None,
+                    anchors: Vec::new(),
+                    sets: Vec::new(),
                     body: Box::new(FunctionSystem::<Func, ($($name,)*)> {
                         func: self,
                         name,

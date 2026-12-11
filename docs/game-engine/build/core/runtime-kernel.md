@@ -619,7 +619,7 @@ existing ones that pin them, unchanged:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | KERN-04 | todo |
+| P4 | M | KERN-04 | review |
 
 **Goal.** Two crate-private building blocks, tested on their own and used by nothing yet: a
 work-stealing deque of job tokens with LIFO pop for its owner and FIFO steal for everyone else,
@@ -708,6 +708,82 @@ impl Arena {
 **Review.** Human review required (module spec): every `unsafe` block and every memory ordering.
 Check each ordering against the paper, that no `SeqCst` stands in for a reason, and that each
 loom model fails when its ordering is weakened by one step (the PR lists the mutations it tried).
+
+**Built (review).**
+- **Deque** (`euc_kernel/src/deque.rs`). Lê et al.'s fixed-size deque over `AtomicU64` slots of
+  `Token`s (index low 32 bits, generation high 32), capacity rounded to a power of two (at least
+  2); `push` returns `Err(token)` when full; no `unsafe`. Every ordering names its line of the
+  paper's figure 1 (`push`, `take`, `steal`); the two `SeqCst` fences and the two `SeqCst` CASes
+  are the paper's, and the comments say why a fence is the only way to get the store-load order.
+- **Arena** (`src/arena.rs`). `Arena<T>` (the pool's `Job` from KERN-11b; generic so the models
+  and the allocation test use small records): a table of 4,096 chunk pointers (1,048,576 records
+  at most), chunks of 256 slots (4 under loom), each slot a state word (generation and
+  `RecordState`), a free-list link and an `UnsafeCell<MaybeUninit<T>>`. `reserve`, `alloc`,
+  `claim`, `release` as the API block, plus `alloc_local` and `release_local` over a worker's own
+  `LocalFree` list (an intrusive list through the slots' links, touched only by its owner), and
+  `state(token)` for tests. The shared free list is a Treiber stack whose head carries a tag
+  every push and pop bumps. The `unsafe` is the record's write in `fill` and its read in `claim`,
+  the chunk dereference in `try_slot`, the chunk frees and queued-record drops in `Drop`, and the
+  `Sync` impl (`T: Send`, as `Mutex<T>`); each has a `// SAFETY:` comment. The drop drops any
+  record still `Queued`, then asserts there was none (not while panicking).
+- **Orderings, weakest that the models and the argument allow.** `fill`'s `Queued` store is
+  release and `claim`'s CAS acquire (no release half: nothing reads the claimer's writes through
+  the `Claimed` word); `release`'s CAS is relaxed, since the free list's release and acquire
+  order the slot's reuse; `pop_free` loads the head with acquire and its CAS fails with acquire
+  (both so the link it reads is the one stored with that head) and succeeds relaxed (a success
+  reads the very value the acquire read); `push_free`'s CAS is release; chunk pointers are
+  published release and read acquire.
+- **Reach.** `#[doc(hidden)] pub mod pool_parts` re-exports both, documented as not API, so the
+  loom models and the allocation test in `tests/` can drive them. Nothing else in the crate uses
+  them yet; KERN-11b does.
+- **loom.** `loom = "0.7"` in `[workspace.dependencies]` (0.7.2, already in `Cargo.lock`); in
+  `euc_kernel` it is a `[target.'cfg(loom)'.dependencies]` entry rather than a dev-dependency,
+  because `src/sync.rs` swaps the library's own atomics for loom's, and integration tests link the
+  library built without `cfg(test)`. No build without `--cfg loom` sees it (`check-server` is
+  unchanged). `unexpected_cfgs` lists `cfg(loom)`.
+- **xtask.** `cargo run -p xtask -- loom [--base <ref>] [--always]` runs `cargo test -p euc_kernel
+  --release --test 'loom_*'` with `RUSTFLAGS="--cfg loom"` in `target/loom`, when the change since
+  the base (committed, uncommitted and new untracked files) touches `LOOM_PATHS` (`sync.rs`,
+  `deque.rs`, `arena.rs`, `park.rs`, `counter.rs` under `euc_kernel/src/`, and `tests/loom_*`) or
+  git cannot tell; otherwise it says it did not run. `ci/pre-merge.ron` runs it after `miri`
+  (the pipeline's pinned step list in `euc_build` gains `loom`); `xtask` test
+  `the_loom_step_runs_for_the_pools_sync_files`. The Miri step's `euc_kernel` filter gains
+  `deque::` and `arena::`.
+
+Tests:
+- Unit (`deque.rs`, `arena.rs`): `deque_pop_is_lifo_and_steal_is_fifo`, `deque_push_reports_full`,
+  `token_packs_index_and_generation`, `deque_stress_one_owner_seven_thieves` (800,000 tokens
+  through one owner and seven thieves; the multiset taken equals the multiset pushed),
+  `arena_reuses_slots_with_a_new_generation`, `a_stale_token_claims_nothing`,
+  `local_lists_reuse_their_own_slots`, `the_arena_grows_past_its_reserve`,
+  `releasing_an_unclaimed_token_panics`, `an_arena_dropped_with_a_queued_record_asserts`,
+  `a_queued_record_is_dropped_with_the_arena`, `threads_share_one_arena`.
+- `tests/arena_alloc.rs` (`reserved_arena_allocates_nothing`, own binary, counting allocator):
+  100 rounds of 1,024 allocs (shared and local lists), pushes, steals, pops, claims and releases
+  of 128-byte records on a reserved arena and deque allocate nothing, and the arena stays at its
+  reserve.
+- `tests/loom_deque.rs`: `owner_pushes_three_and_pops_while_two_thieves_steal` (preemption
+  bound 3), `a_pop_and_a_steal_race_for_the_last_item`, `a_full_deque_returns_the_pushed_token`.
+- `tests/loom_arena.rs`: `two_claims_of_one_token_one_wins`,
+  `a_claim_on_another_thread_sees_the_record` (token passed through a relaxed atomic, so only the
+  arena's orderings carry the record; loom's `UnsafeCell` checks the read), `a_release_racing_a_stale_claim`,
+  `a_cross_thread_free_racing_an_alloc` and `the_free_lists_tag_guards_the_aba_case` (bound 3).
+
+Mutations (each ordering weakened one step, loom run; logged in the PR):
+- **Caught:** deque push's release fence; pop's and steal's `SeqCst` fences (to `AcqRel`);
+  steal's acquire load of `bottom`; arena `claim`'s acquire; `fill`'s release; `pop_free`'s
+  acquire head load and acquire failure order; `push_free`'s release; the free list's tag
+  (removed from push and pop).
+- **Not caught, kept, with the reason:** push's acquire load of `top` (it orders a thief's read
+  of a slot before the owner's overwrite of it one lap later; that is a load-buffering outcome,
+  which loom does not model); steal's acquire load of `top` and the `SeqCst` order of both
+  CASes (the paper's; the `SeqCst` fences next to them already give loom's executions that
+  order); chunk publication's release and acquire (they publish plain memory built behind a
+  pointer, which loom does not track; the free list's and the token's own orderings also cover
+  every path the models take). Weakening `release`'s CAS and `pop_free`'s success order was not
+  caught either, and both are now relaxed, with the argument in their comments.
+
+Checks: `cargo run -p xtask -- miri` passes on the pinned nightly (the kernel filter ran 50 tests, the new `deque::` and `arena::` among them; the two thread stress tests are ignored under Miri, with the loom models covering their races); `cargo run -p xtask -- loom` passes; the full `xtask ci` is the reviewer's run.
 
 ### KERN-11b The `Normal` mode on per-worker deques, an injector and the priority sweep
 

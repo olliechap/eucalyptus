@@ -136,6 +136,11 @@ impl Access {
         self.res_writes.iter().map(|(_, name)| *name)
     }
 
+    /// Component type names a filter reads the ticks of.
+    pub(crate) fn filter_read_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.filter_reads.iter().map(|(_, name)| *name)
+    }
+
     pub(crate) fn writes_type(&self, ty: TypeId) -> bool {
         holds(&self.writes, ty)
     }
