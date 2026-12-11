@@ -792,6 +792,20 @@ item is either charged (a budget test) or written down.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (decoding, memory).
 
+**Built.** Provisional on: AUD-20 (merged, `review`).
+- `WebCodecs::reset` (`euc_audio_codec` `webcodecs.rs`) checks the stream, then builds the new
+  decoder before it touches the old one. On success the new one is swapped in and the old one
+  closed; on failure the old one is closed and the failure is kept, so `submit`, `collect` and
+  `reset` all report it from then on.
+- The threading rule (an Opus stream's refills stay on the thread that opened it) is in the
+  module spec's web section and in KERN-33 ("From AUD-22").
+- The uncharged JS-side chunk queue and inbox of a whole WebCodecs decode are written down in
+  the spec's memory section, with their bound (`MAX_WHOLE_DECODE_SAMPLES`).
+- Test: `web_tests::a_reset_whose_new_decoder_fails_reports_that_failure_after`, on a stand-in
+  `AudioDecoder` in node through `xtask wasm-test`. With AUD-20's `reset` put back it fails
+  ("used off the thread that made it").
+- Gate: `ci-logs/p4w-large/rend50-aud22-gate.log`.
+
 ### AUD-23 The runtime's whole decode: wasm callers and the budget first
 
 | Milestone | Size | Depends on | Status |

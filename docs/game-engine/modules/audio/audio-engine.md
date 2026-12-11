@@ -238,7 +238,9 @@ uses only pre-allocated pools.
 Web (AUD-22): during a whole-media WebCodecs decode (resident Opus decoded at load), the
 browser's queue of `EncodedAudioChunk`s and the decoder's inbox together briefly hold up to about
 twice the media's decoded size outside `snd.memory_budget_mb`: the chunks live in JS and the inbox
-fills faster than the stream drains it. Only the decoded media itself is charged. A streamed Opus
+fills faster than the stream drains it. The decoded size is bounded by
+`euc_audio_codec::MAX_WHOLE_DECODE_SAMPLES`, so the worst case is about twice that many samples.
+Only the decoded media itself is charged. A streamed Opus
 voice holds at most its ring's lead in flight, so it stays within its charged ring.
 
 ## Public API sketch

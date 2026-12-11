@@ -179,7 +179,7 @@ impl Drop for StandIn {
         for (name, own) in &self.own {
             let key = JsValue::from_str(name);
             if own.is_undefined() {
-                js_sys::Reflect::delete_property(&global.clone().into(), &key)
+                js_sys::Reflect::delete_property(&global, &key)
                     .expect("removes the global");
             } else {
                 js_sys::Reflect::set(&global, &key, own).expect("restores the global");
