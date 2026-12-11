@@ -1226,3 +1226,77 @@ fn glass_takes_the_fog_in_front_of_it() {
     );
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }
+
+/// Live textures and buffers once the GPU is idle and freed handles are gone.
+fn live(r: &Renderer) -> (u32, u32) {
+    let device = r.device();
+    device.wait_idle().expect("idle");
+    device.collect_garbage();
+    let m = device.memory_report();
+    (m.textures, m.buffers)
+}
+
+/// REND-50: a second view drawn every `VIEW_KEEP_FRAMES` frames keeps its sorted translucent
+/// list (the same live counts, nothing new made), and once it is no longer drawn its list is
+/// freed on the renderer's grace, back to the one-view counts.
+#[test]
+fn a_view_drawn_every_eighth_frame_keeps_its_translucent_list() {
+    use euc_renderer::{FrameInput, VIEW_KEEP_FRAMES};
+    let Some(mut rig) = Rig::new() else { return };
+    opaque_scene(&mut rig, true);
+    let a = pane_a(&mut rig, 1.6);
+    pane_b(&mut rig);
+    let first = glass_view();
+    let mut second = camera(at(-0.4, 1.2, 2.4), at(0.0, 0.6, -1.0));
+    second.id = ViewId(7);
+    let render = |r: &mut Renderer, views: &[View]| {
+        r.render(&FrameInput { views, time: 0.0 }).expect("frame");
+    };
+    // The view's grace, then the graph pool's for the textures it gave back.
+    let only_first = |r: &mut Renderer| {
+        for _ in 0..2 * VIEW_KEEP_FRAMES + 2 {
+            render(r, std::slice::from_ref(&first));
+        }
+        live(r)
+    };
+    let one_view = only_first(&mut rig.r);
+    let cycle = |r: &mut Renderer| {
+        for i in 0..VIEW_KEEP_FRAMES {
+            if i == 0 {
+                render(r, &[first.clone(), second.clone()]);
+            } else {
+                render(r, std::slice::from_ref(&first));
+            }
+        }
+    };
+    for _ in 0..2 {
+        cycle(&mut rig.r);
+    }
+    assert!(
+        rig.counter("translucent.instances") >= 1,
+        "pane A ({:?}) is drawn",
+        a.id
+    );
+    let settled = live(&rig.r);
+    let made = {
+        let m = rig.r.device().memory_report();
+        (m.textures_created, m.buffers_created)
+    };
+    for round in 0..3 {
+        cycle(&mut rig.r);
+        assert_eq!(live(&rig.r), settled, "round {round}: the same live counts");
+        let m = rig.r.device().memory_report();
+        assert_eq!(
+            (m.textures_created, m.buffers_created),
+            made,
+            "round {round}: nothing new was made"
+        );
+    }
+    // Buffers only: the test's capture feature keeps per-view textures of its own.
+    assert_eq!(
+        only_first(&mut rig.r).1,
+        one_view.1,
+        "the second view's list is freed"
+    );
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}

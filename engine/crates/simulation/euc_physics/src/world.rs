@@ -1,7 +1,11 @@
 //! [`PhysicsWorld`]: bodies, colliders, joints, the fixed-tick step, events and snapshots.
 //!
-//! v1 wraps `rapier3d` with its enhanced-determinism build. One region: every position is a
-//! [`WorldPos`] at the boundary and an `f32` offset from the world's fixed origin inside (D11).
+//! v1 wraps `rapier3d` with its enhanced-determinism build. Every position is a [`WorldPos`] at
+//! the boundary and an `f32` offset from a fixed origin inside (D11): the world's own origin, or,
+//! in a world built with a [`RegionGrid`], the origin of the region that holds the body
+//! (PHYS-06a, in `world/grid.rs`).
+
+mod grid;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -20,6 +24,7 @@ use crate::convert::{m3, mquat, pose, shared_shape, v3};
 use crate::cooked::CookedShapeRef;
 use crate::debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
 use crate::query::{BodyMove, QueryEntry, QueryTree, Ray, RayHit, SceneQuery};
+use crate::region::{RegionGrid, RegionId};
 use crate::rewind::{ColliderRecord, RewindBuffer};
 use crate::snapshot::{self, BodySelection, BodyState, BodyStates, PhysicsSnapshotFilter};
 use crate::types::{
@@ -33,7 +38,7 @@ use rapier3d::parry::shape::SharedShape;
 pub const MAX_REWIND_TICKS: u16 = 64;
 
 /// Settings keys this crate reads, from `physics.settings.ron`.
-pub const SETTING_KEYS: [&str; 11] = [
+pub const SETTING_KEYS: [&str; 12] = [
     "physics.gravity",
     "physics.sim_workers",
     "physics.deterministic",
@@ -45,6 +50,7 @@ pub const SETTING_KEYS: [&str; 11] = [
     "physics.max_active_bodies",
     "physics.rewind_ticks",
     "physics.rewind_max_colliders",
+    "physics.region_size_m",
 ];
 
 /// How a physics world is set up. [`PhysicsWorldDesc::from_settings`] reads the module settings.
@@ -82,6 +88,12 @@ pub struct PhysicsWorldDesc {
     /// none; 0 picks [`PhysicsWorldDesc::sim_job_workers`]' default. `physics.sim_workers`
     /// (PHYS-43).
     pub sim_workers: u32,
+    /// A grid of regions, each with its own origin and backend world (PHYS-06a). `None`: one
+    /// region at `origin`, the world every game built before regions.
+    pub regions: Option<RegionGrid>,
+    /// The region width [`PhysicsWorldDesc::grid_at`] uses, in whole metres.
+    /// `physics.region_size_m`; read only when a game asks for a grid.
+    pub region_size_m: f64,
 }
 
 impl Default for PhysicsWorldDesc {
@@ -103,6 +115,8 @@ impl Default for PhysicsWorldDesc {
             rewind_ticks: 48,
             rewind_max_colliders: 6000,
             sim_workers: 0,
+            regions: None,
+            region_size_m: 2048.0,
         }
     }
 }
@@ -157,6 +171,9 @@ impl PhysicsWorldDesc {
         if let Some(v) = num("physics.sim_workers") {
             self.sim_workers = v.clamp(0.0, 64.0) as u32;
         }
+        if let Some(v) = num("physics.region_size_m") {
+            self.region_size_m = v.round().clamp(256.0, 8064.0);
+        }
         if let Some(v) = num("physics.rewind_max_colliders") {
             self.rewind_max_colliders = v.clamp(256.0, 16384.0) as u32;
         }
@@ -174,8 +191,17 @@ impl PhysicsWorldDesc {
         }
     }
 
+    /// A region grid anchored at `anchor` with [`PhysicsWorldDesc::region_size_m`] regions, for
+    /// [`PhysicsWorldDesc::regions`].
+    pub fn grid_at(&self, anchor: WorldPos) -> Result<RegionGrid, PhysicsError> {
+        RegionGrid::new(anchor, self.region_size_m)
+    }
+
     pub fn validate(&self) -> Result<(), PhysicsError> {
         let bad = |msg: String| Err(PhysicsError::InvalidDesc(msg));
+        if let Some(grid) = &self.regions {
+            RegionGrid::new(grid.anchor, grid.size_m)?;
+        }
         if !(10..=240).contains(&self.tick_hz) {
             return bad(format!("tick_hz {} is outside 10..=240", self.tick_hz));
         }
@@ -295,6 +321,13 @@ pub struct PhysicsStats {
     pub colliders: usize,
     pub joints: usize,
     pub tick: u64,
+    /// Regions that hold something; 1 for a world without a grid.
+    pub regions: u32,
+    /// Regions the last step stepped (PHYS-06a).
+    pub regions_active: u32,
+    /// Bodies outside their region's core and seam margin. They stay in their region until
+    /// PHYS-06e moves them.
+    pub beyond_margin: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -371,6 +404,8 @@ pub struct PhysicsSnapshot {
 enum Content {
     Full(Box<State>),
     Bodies(BodyStates),
+    /// A full snapshot of a world with a region grid.
+    Grid(Box<grid::GridSnapshot>),
 }
 
 impl Default for PhysicsSnapshot {
@@ -392,7 +427,7 @@ impl PhysicsSnapshot {
 
     /// Whether this is a full in-memory snapshot (contact cache and all) rather than body states.
     pub fn is_full(&self) -> bool {
-        matches!(self.content, Content::Full(_))
+        matches!(self.content, Content::Full(_) | Content::Grid(_))
     }
 
     /// The body states this snapshot holds, in handle order. A full snapshot gives every body's.
@@ -410,12 +445,14 @@ impl PhysicsSnapshot {
                 let mut states = BodyStates {
                     bodies: std::mem::take(out),
                     joints: Vec::new(),
+                    regioned: false,
                 };
                 fill_body_states(state, &BodySelection::All, &mut states)
                     .expect("selecting every body cannot name an unknown one");
                 *out = states.bodies;
             }
             Content::Bodies(states) => out.extend_from_slice(&states.bodies),
+            Content::Grid(snap) => out.extend_from_slice(&snap.body_states().bodies),
         }
     }
 
@@ -439,6 +476,9 @@ impl PhysicsSnapshot {
                 snapshot::write_into(self.layout, self.tick, &states, out);
             }
             Content::Bodies(states) => snapshot::write_into(self.layout, self.tick, states, out),
+            Content::Grid(snap) => {
+                snapshot::write_into(self.layout, self.tick, &snap.body_states(), out);
+            }
         }
     }
 
@@ -456,7 +496,7 @@ impl PhysicsSnapshot {
     pub fn read_bytes(&mut self, data: &[u8]) -> Result<(), PhysicsError> {
         let mut states = match std::mem::take(&mut self.content) {
             Content::Bodies(states) => states,
-            Content::Full(_) => BodyStates::default(),
+            Content::Full(_) | Content::Grid(_) => BodyStates::default(),
         };
         self.tick = 0;
         self.layout = 0;
@@ -506,6 +546,7 @@ fn fill_body_states(
             next_translation: m3(next.translation),
             next_rotation: mquat(next.rotation),
             moved,
+            region: RegionId::ZERO,
         });
     };
     match selection {
@@ -612,6 +653,9 @@ pub struct PhysicsWorld {
     rested: BTreeSet<BodyHandle>,
     /// Whether [`PhysicsWorld::rebind_entity`] may be used ([`PhysicsWorld::set_allow_rebind`]).
     allow_rebind: bool,
+    /// The regions of a world built with a [`RegionGrid`] (PHYS-06a); `None` for a world
+    /// without one, whose own `state` holds everything.
+    grid: Option<Box<grid::Grid>>,
 }
 
 /// What one `step_subset` call swaps and puts back.
@@ -855,7 +899,76 @@ impl PhysicsWorld {
             events: Vec::new(),
             geometry_changes: Vec::new(),
             cooked_shapes: BTreeMap::new(),
+            grid: None,
+        }
+        .with_grid_of_desc())
+    }
+
+    /// Turns a world whose description asks for a grid into a grid world.
+    fn with_grid_of_desc(self) -> Self {
+        match self.desc.regions {
+            Some(grid) => self.with_grid(grid),
+            None => self,
+        }
+    }
+
+    /// The region grid, for a world built with one.
+    pub fn region_grid(&self) -> Option<&RegionGrid> {
+        self.grid.as_deref().map(grid::Grid::grid)
+    }
+
+    /// The region that holds `body`: `(0, 0)` for every body of a world without a grid.
+    pub fn body_region(&self, body: BodyHandle) -> Option<RegionId> {
+        match self.grid.as_deref() {
+            Some(g) => g.body_region(body),
+            None => self.contains_body(body).then_some(RegionId::ZERO),
+        }
+    }
+
+    /// The regions in use, in ascending order: `(0, 0)` alone for a world without a grid.
+    pub fn regions(&self) -> impl Iterator<Item = RegionId> + '_ {
+        let (grid, single) = match self.grid.as_deref() {
+            Some(g) => (Some(g.region_ids()), None),
+            None => (None, Some(RegionId::ZERO)),
+        };
+        grid.into_iter().flatten().chain(single)
+    }
+
+    /// One body's state, as a body-state snapshot holds it.
+    fn one_body_state(&self, handle: BodyHandle) -> Option<BodyState> {
+        let meta = self.state.body_meta.get(&handle)?;
+        let rb = self.state.bodies.get(raw_body(handle))?;
+        let next = rb.next_position();
+        Some(BodyState {
+            handle,
+            kind: meta.kind,
+            translation: m3(rb.translation()),
+            rotation: mquat(*rb.rotation()),
+            linvel: m3(rb.linvel()),
+            angvel: m3(rb.angvel()),
+            sleeping: rb.is_sleeping(),
+            time_since_can_sleep: rb.activation().time_since_can_sleep,
+            next_translation: m3(next.translation),
+            next_rotation: mquat(next.rotation),
+            moved: self.state.moves.get(&handle).copied(),
+            region: RegionId::ZERO,
         })
+    }
+
+    /// One body's part of [`PhysicsWorld::state_hash`], without its handle.
+    fn hash_body(&self, handle: BodyHandle, h: &mut Fnv) {
+        let Some(rb) = self.state.bodies.get(raw_body(handle)) else {
+            return;
+        };
+        h.vec(rb.translation());
+        let r = rb.rotation();
+        h.f32(r.x);
+        h.f32(r.y);
+        h.f32(r.z);
+        h.f32(r.w);
+        h.vec(rb.linvel());
+        h.vec(rb.angvel());
+        h.u64(u64::from(rb.is_sleeping()));
     }
 
     /// The rewind buffer: hit-relevant collider poses for the last `rewind_ticks` ticks, and the
@@ -1038,6 +1151,9 @@ impl PhysicsWorld {
     // ---------------------------------------------------------------- bodies
 
     pub fn create_body(&mut self, desc: &BodyDesc) -> Result<BodyHandle, PhysicsError> {
+        if self.grid.is_some() {
+            return self.grid_create_body(desc);
+        }
         let local = self.local("position", desc.position)?;
         let rotation = unit_quat("rotation", desc.rotation)?;
         finite_vec("linear_velocity", desc.linear_velocity)?;
@@ -1125,6 +1241,9 @@ impl PhysicsWorld {
 
     /// Removes a body with its colliders and joints.
     pub fn destroy_body(&mut self, body: BodyHandle) -> Result<(), PhysicsError> {
+        if self.grid.is_some() {
+            return self.grid_destroy_body(body);
+        }
         let meta = *self.meta(body)?;
         let cover = self.cover_entries(body, None);
         let st = &mut self.state;
@@ -1204,6 +1323,9 @@ impl PhysicsWorld {
 
     /// Awake dynamic bodies: what [`PhysicsWorldDesc::max_active_bodies`] limits.
     pub fn active_bodies(&self) -> usize {
+        if let Some(g) = self.grid.as_deref() {
+            return g.active_bodies();
+        }
         self.state
             .body_meta
             .iter()
@@ -1212,39 +1334,63 @@ impl PhysicsWorld {
     }
 
     pub fn body_kind(&self, body: BodyHandle) -> Option<BodyKind> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.body(body).and_then(|(w, b)| w.body_kind(b));
+        }
         self.state.body_meta.get(&body).map(|m| m.kind)
     }
 
     pub fn body_entity(&self, body: BodyHandle) -> Option<Entity> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.body(body).and_then(|(w, b)| w.body_entity(b));
+        }
         self.state.body_meta.get(&body).and_then(|m| m.entity)
     }
 
     /// The body created for `entity`, if any.
     pub fn body_of(&self, entity: Entity) -> Option<BodyHandle> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.body_of(entity);
+        }
         self.state.entity_bodies.get(&entity.to_bits()).copied()
     }
 
     pub fn contains_body(&self, body: BodyHandle) -> bool {
+        if let Some(g) = self.grid.as_deref() {
+            return g.body(body).is_some();
+        }
         self.state.body_meta.contains_key(&body)
     }
 
     /// Every body, in handle order.
     pub fn bodies(&self) -> Vec<BodyHandle> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.bodies();
+        }
         self.state.body_meta.keys().copied().collect()
     }
 
     pub fn body_pose(&self, body: BodyHandle) -> Option<(WorldPos, Quat)> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.body(body).and_then(|(w, b)| w.body_pose(b));
+        }
         let rb = self.state.bodies.get(raw_body(body))?;
         Some((self.world_pos(rb.translation()), mquat(*rb.rotation())))
     }
 
     /// Linear and angular velocity.
     pub fn body_velocity(&self, body: BodyHandle) -> Option<(Vec3, Vec3)> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.body(body).and_then(|(w, b)| w.body_velocity(b));
+        }
         let rb = self.state.bodies.get(raw_body(body))?;
         Some((m3(rb.linvel()), m3(rb.angvel())))
     }
 
     pub fn is_sleeping(&self, body: BodyHandle) -> Option<bool> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.body(body).and_then(|(w, b)| w.is_sleeping(b));
+        }
         self.state
             .bodies
             .get(raw_body(body))
@@ -1252,10 +1398,17 @@ impl PhysicsWorld {
     }
 
     pub fn mass(&self, body: BodyHandle) -> Option<f32> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.body(body).and_then(|(w, b)| w.mass(b));
+        }
         self.state.bodies.get(raw_body(body)).map(|rb| rb.mass())
     }
 
     pub fn wake_up(&mut self, body: BodyHandle) -> Result<(), PhysicsError> {
+        if let Some(g) = self.grid.as_deref_mut() {
+            let (w, b) = g.body_mut(body)?;
+            return w.wake_up(b);
+        }
         self.rb_mut(body)?.wake_up(true);
         Ok(())
     }
@@ -1266,6 +1419,10 @@ impl PhysicsWorld {
         impulse: Vec3,
         at: WorldPos,
     ) -> Result<(), PhysicsError> {
+        if let Some(g) = self.grid.as_deref_mut() {
+            let (w, b) = g.body_mut(body)?;
+            return w.apply_impulse(b, impulse, at);
+        }
         finite_vec("impulse", impulse)?;
         let at = self.local("at", at)?;
         self.rb_mut(body)?
@@ -1279,6 +1436,10 @@ impl PhysicsWorld {
         linear: Vec3,
         angular: Vec3,
     ) -> Result<(), PhysicsError> {
+        if let Some(g) = self.grid.as_deref_mut() {
+            let (w, b) = g.body_mut(body)?;
+            return w.set_velocity(b, linear, angular);
+        }
         finite_vec("linear", linear)?;
         finite_vec("angular", angular)?;
         let rb = self.rb_mut(body)?;
@@ -1294,6 +1455,10 @@ impl PhysicsWorld {
         target: WorldPos,
         rotation: Quat,
     ) -> Result<(), PhysicsError> {
+        if let Some(g) = self.grid.as_deref_mut() {
+            let (w, b) = g.body_mut(body)?;
+            return w.set_kinematic_target(b, target, rotation);
+        }
         if self.meta(body)?.kind != BodyKind::Kinematic {
             return Err(PhysicsError::InvalidValue(
                 "set_kinematic_target needs a kinematic body".into(),
@@ -1313,6 +1478,9 @@ impl PhysicsWorld {
         position: WorldPos,
         rotation: Quat,
     ) -> Result<(), PhysicsError> {
+        if self.grid.is_some() {
+            return self.grid_teleport_body(body, position, rotation);
+        }
         let kind = self.meta(body)?.kind;
         let local = self.local("position", position)?;
         let rotation = unit_quat("rotation", rotation)?;
@@ -1342,6 +1510,9 @@ impl PhysicsWorld {
         body: BodyHandle,
         desc: &ColliderDesc,
     ) -> Result<ColliderHandle, PhysicsError> {
+        if self.grid.is_some() {
+            return self.grid_attach_collider(body, desc);
+        }
         let meta = *self.meta(body)?;
         desc.validate_triangle_materials()?;
         let shape = match &desc.shape {
@@ -1469,6 +1640,9 @@ impl PhysicsWorld {
     /// origin on any axis, where contacts are not measured: each drew a load-time warning when it
     /// was attached (PHYS-24's S8, PHYS-29's D8). Bodies that moved there since are counted too.
     pub fn beyond_world_extent(&self) -> usize {
+        if let Some(g) = self.grid.as_deref() {
+            return g.beyond_world_extent();
+        }
         self.state
             .colliders
             .iter()
@@ -1478,6 +1652,9 @@ impl PhysicsWorld {
 
     /// How many distinct cooked backend shapes the world's colliders hold.
     pub fn cooked_shape_count(&self) -> usize {
+        if let Some(g) = self.grid.as_deref() {
+            return g.cooked_shape_count();
+        }
         self.cooked_shapes
             .values()
             .filter(|w| w.strong_count() > 0)
@@ -1485,6 +1662,9 @@ impl PhysicsWorld {
     }
 
     pub fn detach_collider(&mut self, collider: ColliderHandle) -> Result<(), PhysicsError> {
+        if self.grid.is_some() {
+            return self.grid_detach_collider(collider);
+        }
         let meta = self
             .state
             .collider_meta
@@ -1510,10 +1690,16 @@ impl PhysicsWorld {
     }
 
     pub fn collider_body(&self, collider: ColliderHandle) -> Option<BodyHandle> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.collider_body(collider);
+        }
         self.state.collider_meta.get(&collider).map(|m| m.body)
     }
 
     pub fn colliders_of(&self, body: BodyHandle) -> Vec<ColliderHandle> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.colliders_of(body);
+        }
         self.state
             .collider_meta
             .iter()
@@ -1524,6 +1710,9 @@ impl PhysicsWorld {
 
     /// Whether the collider is recorded for rewound hit checks.
     pub fn is_hit_relevant(&self, collider: ColliderHandle) -> bool {
+        if let Some(g) = self.grid.as_deref() {
+            return g.is_hit_relevant(collider);
+        }
         self.state
             .collider_meta
             .get(&collider)
@@ -1543,6 +1732,9 @@ impl PhysicsWorld {
     // ---------------------------------------------------------------- joints
 
     pub fn create_joint(&mut self, desc: &JointDesc) -> Result<JointHandle, PhysicsError> {
+        if self.grid.is_some() {
+            return self.grid_create_joint(desc);
+        }
         self.meta(desc.body_a)?;
         let body_b = match desc.body_b {
             Some(b) => {
@@ -1675,6 +1867,9 @@ impl PhysicsWorld {
     }
 
     pub fn destroy_joint(&mut self, joint: JointHandle) -> Result<(), PhysicsError> {
+        if self.grid.is_some() {
+            return self.grid_destroy_joint(joint);
+        }
         self.state
             .joint_meta
             .remove(&joint)
@@ -1684,6 +1879,9 @@ impl PhysicsWorld {
     }
 
     pub fn contains_joint(&self, joint: JointHandle) -> bool {
+        if let Some(g) = self.grid.as_deref() {
+            return g.contains_joint(joint);
+        }
         self.state.joint_meta.contains_key(&joint)
     }
 
@@ -1694,6 +1892,10 @@ impl PhysicsWorld {
     /// The v1 backend steps on the calling thread; `jobs` is accepted for the API and used by
     /// batched queries. Results never depend on the worker count.
     pub fn step(&mut self, jobs: &JobSystem, dt: f64) {
+        if self.grid.is_some() {
+            self.grid_step(jobs, dt);
+            return;
+        }
         let _ = jobs;
         let dt = self.tick_dt(dt);
         self.rested.clear();
@@ -1749,6 +1951,11 @@ impl PhysicsWorld {
         dt: f64,
         bodies: &[BodyHandle],
     ) -> Result<(), PhysicsError> {
+        if self.grid.is_some() {
+            return Err(PhysicsError::InvalidValue(
+                "step_subset on a world with a region grid comes with PHYS-06e".into(),
+            ));
+        }
         let _ = jobs;
         let mut scratch = std::mem::take(&mut self.subset);
         let checked = self.check_subset(bodies, &mut scratch.listed);
@@ -1773,6 +1980,10 @@ impl PhysicsWorld {
     /// The bookkeeping of [`PhysicsWorld::rebind_entity`]: `body` and its colliders name `to`
     /// where they named `from`.
     pub(crate) fn rebind_body(&mut self, body: BodyHandle, from: Entity, to: Entity) {
+        if self.grid.is_some() {
+            self.grid_rebind_body(body, from, to);
+            return;
+        }
         let st = &mut self.state;
         if let Some(meta) = st.body_meta.get_mut(&body) {
             meta.entity = Some(to);
@@ -1835,6 +2046,10 @@ impl PhysicsWorld {
     /// makes, and when a re-simulation spawns again an entity whose body is still here
     /// (NETC-22).
     pub fn hold_body(&mut self, body: BodyHandle) {
+        if let Some(g) = self.grid.as_deref_mut() {
+            g.hold_body(body);
+            return;
+        }
         if let Some(rb) = self.state.bodies.get_mut(raw_body(body))
             && rb.is_dynamic()
         {
@@ -1846,6 +2061,12 @@ impl PhysicsWorld {
 
     /// Called by the ECS sync for a body it created: holds it when its entity asked.
     pub(crate) fn hold_if_asked(&mut self, entity: Entity, body: BodyHandle) {
+        if let Some(g) = self.grid.as_deref_mut() {
+            if self.hold_requests.remove(&entity.to_bits()) {
+                g.hold_body(body);
+            }
+            return;
+        }
         if !self.hold_requests.remove(&entity.to_bits()) {
             return;
         }
@@ -1874,6 +2095,9 @@ impl PhysicsWorld {
     /// Whether `body` is held out of the step that follows, or was held out of the last one
     /// and no step has started since.
     pub fn is_held(&self, body: BodyHandle) -> bool {
+        if let Some(g) = self.grid.as_deref() {
+            return g.is_held(body);
+        }
         self.held.contains(&body) || self.rested.contains(&body)
     }
 
@@ -2114,6 +2338,7 @@ impl PhysicsWorld {
                 next_translation: m3(next.translation),
                 next_rotation: mquat(next.rotation),
                 moved: None,
+                region: RegionId::ZERO,
             });
         }
     }
@@ -2478,6 +2703,9 @@ impl PhysicsWorld {
 
     /// Static geometry changes since the last call.
     pub fn take_geometry_changes(&mut self) -> Vec<GeometryChanged> {
+        if self.grid.is_some() {
+            return self.grid_take_geometry_changes();
+        }
         std::mem::take(&mut self.geometry_changes)
     }
 
@@ -2555,12 +2783,24 @@ impl PhysicsWorld {
         h.u64(1); // snapshot layout version
         h.u64(u64::from(self.desc.tick_hz));
         h.u64(u64::from(self.desc.substeps));
+        // A grid world's snapshots fit only a world with the same grid; a world without one
+        // keeps its layout.
+        if let Some(g) = &self.desc.regions {
+            h.u64(2);
+            h.u64(g.size_m.to_bits());
+            h.u64(g.anchor.0.x.to_bits());
+            h.u64(g.anchor.0.y.to_bits());
+            h.u64(g.anchor.0.z.to_bits());
+        }
         h.finish()
     }
 
     /// Everything, contact cache included: restoring it resimulates bit for bit, in contact too.
     /// This is the snapshot for rollback that peers must agree on bit for bit.
     pub fn snapshot(&self) -> PhysicsSnapshot {
+        if self.grid.is_some() {
+            return self.grid_snapshot();
+        }
         PhysicsSnapshot {
             tick: self.state.tick,
             layout: self.layout(),
@@ -2594,9 +2834,14 @@ impl PhysicsWorld {
     ) -> Result<(), PhysicsError> {
         let mut states = match std::mem::take(&mut out.content) {
             Content::Bodies(states) => states,
-            Content::Full(_) => BodyStates::default(),
+            Content::Full(_) | Content::Grid(_) => BodyStates::default(),
         };
-        let filled = fill_body_states(&self.state, &filter.bodies, &mut states);
+        let filled = if self.grid.is_some() {
+            self.grid_fill(&filter.bodies, &mut states)
+        } else {
+            states.regioned = false;
+            fill_body_states(&self.state, &filter.bodies, &mut states)
+        };
         if filled.is_err() {
             states.bodies.clear();
             states.joints.clear();
@@ -2622,12 +2867,18 @@ impl PhysicsWorld {
         if snapshot.layout != self.layout() {
             return Err(PhysicsError::SnapshotMismatch);
         }
-        match &snapshot.content {
-            Content::Full(state) => {
+        match (&snapshot.content, self.grid.is_some()) {
+            (Content::Full(state), false) => {
                 self.state = (**state).clone();
                 self.pipeline = rp::PhysicsPipeline::new();
             }
-            Content::Bodies(states) => self.restore_bodies(states)?,
+            (Content::Bodies(states), false) => self.restore_bodies(states)?,
+            (Content::Grid(snap), true) => self.grid_restore_full(snap)?,
+            (Content::Bodies(states), true) => self.grid_restore_bodies(states, snapshot.tick)?,
+            // The layouts of a world with a grid and one without always differ.
+            (Content::Grid(_), false) | (Content::Full(_), true) => {
+                return Err(PhysicsError::SnapshotMismatch);
+            }
         }
         self.state.tick = snapshot.tick;
         self.events.clear();
@@ -2636,7 +2887,7 @@ impl PhysicsWorld {
             // A removal the restore undid: every one for a full restore; for a body-state
             // restore, those of restored bodies whose collider exists again.
             let restored: Option<BTreeSet<BodyHandle>> = match &snapshot.content {
-                Content::Full(_) => None,
+                Content::Full(_) | Content::Grid(_) => None,
                 Content::Bodies(states) => Some(states.bodies.iter().map(|b| b.handle).collect()),
             };
             buf.restore(
@@ -2653,7 +2904,7 @@ impl PhysicsWorld {
                 },
             );
             match &snapshot.content {
-                Content::Full(_) => self.rewind_jump_all = true,
+                Content::Full(_) | Content::Grid(_) => self.rewind_jump_all = true,
                 Content::Bodies(states) => self
                     .rewind_jumps
                     .extend(states.bodies.iter().map(|b| b.handle)),
@@ -2661,7 +2912,7 @@ impl PhysicsWorld {
         }
         // The static query tree is rebuilt only when a restore moves a static body.
         let statics = match &snapshot.content {
-            Content::Full(_) => true,
+            Content::Full(_) | Content::Grid(_) => true,
             Content::Bodies(states) => states.bodies.iter().any(|b| b.kind == BodyKind::Static),
         };
         self.invalidate(statics);
@@ -2687,10 +2938,19 @@ impl PhysicsWorld {
         };
         let mut kept = match std::mem::take(&mut present.content) {
             Content::Bodies(kept) => kept,
-            Content::Full(_) => BodyStates::default(),
+            Content::Full(_) | Content::Grid(_) => BodyStates::default(),
         };
         kept.bodies.clear();
         kept.joints.clear();
+        if self.grid.is_some() {
+            let gone = self.grid_present(states, &mut kept);
+            present.tick = snapshot.tick;
+            present.layout = snapshot.layout;
+            present.content = Content::Bodies(kept);
+            self.restore(present)?;
+            return Ok(gone);
+        }
+        kept.regioned = states.regioned;
         let mut gone = 0u32;
         for body in &states.bodies {
             let same = self
@@ -2809,6 +3069,9 @@ impl PhysicsWorld {
 
     /// A hash of every body's pose, velocity and sleep state, bit for bit.
     pub fn state_hash(&self) -> u64 {
+        if let Some(g) = self.grid.as_deref() {
+            return g.state_hash(self.state.tick);
+        }
         let mut h = Fnv::new();
         h.u64(self.state.tick);
         for handle in self.state.body_meta.keys() {
@@ -2895,10 +3158,15 @@ impl PhysicsWorld {
     }
 
     pub fn stats(&self) -> PhysicsStats {
+        if let Some(g) = self.grid.as_deref() {
+            return g.stats(self.state.tick);
+        }
         let mut s = PhysicsStats {
             colliders: self.state.collider_meta.len(),
             joints: self.state.joint_meta.len(),
             tick: self.state.tick,
+            regions: 1,
+            regions_active: 1,
             ..PhysicsStats::default()
         };
         for (h, m) in &self.state.body_meta {
@@ -2937,7 +3205,9 @@ mod tests {
         world.snapshot_filtered_into(&filter, &mut out).unwrap();
         let buffer = |s: &PhysicsSnapshot| match &s.content {
             Content::Bodies(states) => (states.bodies.as_ptr(), states.bodies.capacity()),
-            Content::Full(_) => unreachable!("a filtered snapshot holds body states"),
+            Content::Full(_) | Content::Grid(_) => {
+                unreachable!("a filtered snapshot holds body states")
+            }
         };
         let first = buffer(&out);
         for _ in 0..3 {

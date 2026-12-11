@@ -29,7 +29,7 @@ pub use budget::{
 };
 pub use cells::{
     cell_arena_reserve, ArenaSlice, ArenaView, CellArena, CellArenaConfig, CellArenas, CellMemory,
-    CELL_ARENA_COMMIT_SETTING, CELL_ARENA_RESERVE_SETTING, WEB_CELL_ARENA_RESERVE,
+    CELL_ARENA_COMMIT_SETTING, CELL_ARENA_RESERVE_SETTING, WEB_CELL_ARENAS, WEB_CELL_ARENA_RESERVE,
     WEB_CELL_ARENA_RESERVE_SETTING,
 };
 pub use global::{

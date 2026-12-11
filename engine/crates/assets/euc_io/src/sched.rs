@@ -351,6 +351,10 @@ pub struct IoStats {
     pub fetch_bytes_in_flight: u64,
     /// Bytes of the range chunks held, over every ranged mount.
     pub fetched_bytes: u64,
+    /// The budget for those bytes, summed over ranged mounts with one (IO-21); 0 for none.
+    pub fetch_budget: u64,
+    /// Chunks dropped to stay within the budget.
+    pub fetch_evictions: u64,
 }
 
 #[derive(Default)]
@@ -693,6 +697,7 @@ impl Io {
     /// those whose bytes are in now complete; the rest wait again. A browser build calls this
     /// once a frame. Returns how many reads were queued again.
     pub fn pump(&self) -> usize {
+        self.shared.vfs.end_fetch_frame();
         let now = Instant::now();
         let mut state = self.shared.lock();
         let parked = std::mem::take(&mut state.parked);
@@ -745,6 +750,8 @@ impl Io {
             parked: state.parked.len(),
             fetch_bytes_in_flight: fetches.bytes_in_flight,
             fetched_bytes: fetches.bytes_fetched,
+            fetch_budget: fetches.bytes_budget,
+            fetch_evictions: fetches.evictions,
         }
     }
 }

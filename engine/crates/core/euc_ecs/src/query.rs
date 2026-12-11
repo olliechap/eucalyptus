@@ -136,6 +136,11 @@ impl Access {
         self.res_writes.iter().map(|(_, name)| *name)
     }
 
+    /// Component type names a filter reads the ticks of.
+    pub(crate) fn filter_read_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.filter_reads.iter().map(|(_, name)| *name)
+    }
+
     pub(crate) fn writes_type(&self, ty: TypeId) -> bool {
         holds(&self.writes, ty)
     }
@@ -225,7 +230,7 @@ impl ArchInfo<'_> {
     }
 }
 
-enum ColRef<'w> {
+pub(crate) enum ColRef<'w> {
     Shared(&'w dyn Column),
     Unique(&'w mut dyn Column),
 }
@@ -246,35 +251,6 @@ pub struct Offer<'w> {
 }
 
 impl<'w> Offer<'w> {
-    pub(crate) fn table(
-        ty: TypeId,
-        column: &'w mut dyn Column,
-        changed: &'w [AtomicU32],
-        added: &'w [u32],
-    ) -> Self {
-        Self {
-            ty,
-            index: None,
-            column: Some(ColRef::Unique(column)),
-            changed,
-            added,
-            slots: None,
-        }
-    }
-
-    pub(crate) fn sparse(
-        ty: TypeId,
-        index: &'w [u32],
-        column: &'w mut dyn Column,
-        changed: &'w [AtomicU32],
-        added: &'w [u32],
-    ) -> Self {
-        Self {
-            index: Some(index),
-            ..Self::table(ty, column, changed, added)
-        }
-    }
-
     /// The same column and ticks for a shorter time, read-only.
     fn share(&self) -> Offer<'_> {
         Offer {
@@ -307,44 +283,24 @@ impl<'w> Offer<'w> {
         }
     }
 
-    /// What a system with `access` takes from this pooled column: the column itself when it
-    /// writes the type, a shared view when it reads it, the ticks alone for a filter (and a
-    /// sparse set's index, which `With` and `Without` read). `None` when it needs nothing.
-    /// Panics when the column was already given away, which the planner rules out.
-    pub(crate) fn claim(&mut self, access: &Access, system: &str) -> Option<Offer<'w>> {
-        let ty = self.ty;
-        let column = if access.writes_type(ty) {
-            match self.column.take() {
-                Some(ColRef::Unique(column)) => Some(ColRef::Unique(column)),
-                _ => panic!(
-                    "system {system} writes {} while another system holds it",
-                    access.name_of(ty)
-                ),
-            }
-        } else if access.reads_data(ty) {
-            let column: &'w dyn Column = match self.column.take() {
-                Some(ColRef::Unique(column)) => column,
-                Some(ColRef::Shared(column)) => column,
-                None => panic!(
-                    "system {system} reads {} while another system writes it",
-                    access.name_of(ty)
-                ),
-            };
-            self.column = Some(ColRef::Shared(column));
-            Some(ColRef::Shared(column))
-        } else if access.reads_ticks(ty) || self.index.is_some() {
-            None
-        } else {
-            return None;
-        };
-        Some(Offer {
+    /// A view of a pooled column for one run of a system (ECS-12c): the column a lease on the
+    /// pool lends (`None` when the query reads only the ticks or a sparse set's index), with its
+    /// ticks and, for a sparse set, its index.
+    pub(crate) fn view(
+        ty: TypeId,
+        index: Option<&'w [u32]>,
+        column: Option<ColRef<'w>>,
+        changed: &'w [AtomicU32],
+        added: &'w [u32],
+    ) -> Self {
+        Self {
             ty,
-            index: self.index,
+            index,
             column,
-            changed: self.changed,
-            added: self.added,
+            changed,
+            added,
             slots: None,
-        })
+        }
     }
 
     fn is<T: 'static>(&self, sparse: bool) -> bool {

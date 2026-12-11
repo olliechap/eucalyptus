@@ -1,0 +1,829 @@
+//! A world with a region grid (PHYS-06a): one backend world per region.
+//!
+//! The outer [`PhysicsWorld`] keeps the engine's handles, the ECS links, the tick and the merged
+//! events; each region is a [`PhysicsWorld`] without a grid whose origin is the region's centre,
+//! so everything inside a region is today's single-region code, measured in that region's
+//! `f32` frame. Engine handles come from one world-wide allocator per kind ([`Slots`]) and map
+//! to a region and the region's own handle.
+//!
+//! Regions are made when a body first lands in them and dropped at the end of the step that
+//! finds them empty. Each region with an awake dynamic body or a kinematic body steps as one job
+//! on the caller's pool, and the results merge in [`RegionId`] order, then in the order the
+//! world already sorts events in, so nothing depends on the worker count or on job timing.
+//!
+//! Not yet across regions (each named for the package that brings it): scene queries and the
+//! rewind buffer (PHYS-06d; a grid world's [`PhysicsWorld::query`] holds no colliders and its
+//! [`PhysicsWorld::rewind`] is `None`), bodies crossing a region's margin and joints between
+//! regions (PHYS-06e; such a body stays and is counted in [`PhysicsStats::beyond_margin`]), and
+//! [`PhysicsWorld::step_subset`] (PHYS-06e).
+
+use super::*;
+use crate::region::Slots;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BodyRoute {
+    region: RegionId,
+    inner: BodyHandle,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ColliderRoute {
+    region: RegionId,
+    inner: ColliderHandle,
+    body: BodyHandle,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct JointRoute {
+    region: RegionId,
+    inner: JointHandle,
+    a: BodyHandle,
+    b: Option<BodyHandle>,
+}
+
+/// The engine-side maps: what a snapshot of a grid world copies beside its regions.
+#[derive(Clone, Default)]
+pub(super) struct GridMaps {
+    bodies: Slots<BodyRoute>,
+    colliders: Slots<ColliderRoute>,
+    joints: Slots<JointRoute>,
+    /// A region's own body handle back to the engine's.
+    inner_bodies: BTreeMap<(RegionId, BodyHandle), BodyHandle>,
+    entity_bodies: BTreeMap<u64, BodyHandle>,
+    /// What each body and collider was made from, so a teleport can move it to another region.
+    body_descs: BTreeMap<BodyHandle, BodyDesc>,
+    collider_descs: BTreeMap<ColliderHandle, ColliderDesc>,
+}
+
+pub(super) struct Grid {
+    grid: RegionGrid,
+    maps: GridMaps,
+    regions: BTreeMap<RegionId, PhysicsWorld>,
+    /// Regions the last step stepped.
+    active: u32,
+}
+
+/// A full snapshot of a grid world: the outer state, the maps and a full snapshot per region.
+#[derive(Clone)]
+pub(super) struct GridSnapshot {
+    state: State,
+    maps: GridMaps,
+    regions: Vec<(RegionId, PhysicsSnapshot)>,
+    active: u32,
+}
+
+impl GridSnapshot {
+    /// Every body's state in engine handle order, and the joints between two of them.
+    pub(super) fn body_states(&self) -> BodyStates {
+        let mut out = BodyStates {
+            regioned: true,
+            ..BodyStates::default()
+        };
+        let mut states = BodyStates::default();
+        for (id, snap) in &self.regions {
+            let Content::Full(state) = &snap.content else {
+                continue;
+            };
+            fill_body_states(state, &BodySelection::All, &mut states)
+                .expect("selecting every body cannot name an unknown one");
+            for s in &states.bodies {
+                if let Some(h) = self.maps.inner_bodies.get(&(*id, s.handle)) {
+                    out.bodies.push(BodyState {
+                        handle: *h,
+                        region: *id,
+                        ..*s
+                    });
+                }
+            }
+        }
+        out.bodies.sort_by_key(|b| b.handle);
+        push_joints(&self.maps, &mut out);
+        out
+    }
+}
+
+/// The joints whose two bodies `out` keeps (a joint to the world is never kept, as without a
+/// grid), in handle order.
+fn push_joints(maps: &GridMaps, out: &mut BodyStates) {
+    let kept = |h: BodyHandle| out.bodies.binary_search_by(|b| b.handle.cmp(&h)).is_ok();
+    let joints: Vec<JointHandle> = maps
+        .joints
+        .iter()
+        .filter(|(_, _, j)| kept(j.a) && j.b.is_some_and(kept))
+        .map(|(i, g, _)| JointHandle::new(i, g))
+        .collect();
+    out.joints = joints;
+}
+
+fn route_of(maps: &GridMaps, body: BodyHandle) -> Result<BodyRoute, PhysicsError> {
+    maps.bodies
+        .get(body.index(), body.generation())
+        .ok_or(PhysicsError::StaleHandle(body.to_bits()))
+}
+
+/// A new region's world: the outer description with the region's origin, no grid and no rewind
+/// buffer, at the outer world's tick.
+fn region_world(
+    desc: &PhysicsWorldDesc,
+    grid: &RegionGrid,
+    id: RegionId,
+    tick: u64,
+) -> PhysicsWorld {
+    let mut d = desc.clone();
+    d.regions = None;
+    d.origin = grid.origin(id);
+    d.rewind_ticks = 0;
+    let mut world =
+        PhysicsWorld::new(d).expect("a region's description is the world's, which was valid");
+    world.state.tick = tick;
+    world
+}
+
+impl Grid {
+    pub(super) fn new(grid: RegionGrid) -> Self {
+        Self {
+            grid,
+            maps: GridMaps::default(),
+            regions: BTreeMap::new(),
+            active: 0,
+        }
+    }
+
+    pub(super) fn grid(&self) -> &RegionGrid {
+        &self.grid
+    }
+
+    fn region(&self, id: RegionId) -> &PhysicsWorld {
+        self.regions
+            .get(&id)
+            .expect("a routed handle's region exists")
+    }
+
+    fn region_mut(&mut self, id: RegionId) -> &mut PhysicsWorld {
+        self.regions
+            .get_mut(&id)
+            .expect("a routed handle's region exists")
+    }
+
+    /// The region world and its own handle for an engine body.
+    pub(super) fn body(&self, body: BodyHandle) -> Option<(&PhysicsWorld, BodyHandle)> {
+        let r = self.maps.bodies.get(body.index(), body.generation())?;
+        Some((self.region(r.region), r.inner))
+    }
+
+    pub(super) fn body_mut(
+        &mut self,
+        body: BodyHandle,
+    ) -> Result<(&mut PhysicsWorld, BodyHandle), PhysicsError> {
+        let r = route_of(&self.maps, body)?;
+        Ok((self.region_mut(r.region), r.inner))
+    }
+
+    pub(super) fn body_region(&self, body: BodyHandle) -> Option<RegionId> {
+        self.maps
+            .bodies
+            .get(body.index(), body.generation())
+            .map(|r| r.region)
+    }
+
+    pub(super) fn region_ids(&self) -> impl Iterator<Item = RegionId> + '_ {
+        self.regions.keys().copied()
+    }
+
+    pub(super) fn bodies(&self) -> Vec<BodyHandle> {
+        self.maps
+            .bodies
+            .iter()
+            .map(|(i, g, _)| BodyHandle::new(i, g))
+            .collect()
+    }
+
+    pub(super) fn body_of(&self, entity: Entity) -> Option<BodyHandle> {
+        self.maps.entity_bodies.get(&entity.to_bits()).copied()
+    }
+
+    pub(super) fn active_bodies(&self) -> usize {
+        self.regions.values().map(PhysicsWorld::active_bodies).sum()
+    }
+
+    pub(super) fn collider_body(&self, collider: ColliderHandle) -> Option<BodyHandle> {
+        self.maps
+            .colliders
+            .get(collider.index(), collider.generation())
+            .map(|c| c.body)
+    }
+
+    pub(super) fn colliders_of(&self, body: BodyHandle) -> Vec<ColliderHandle> {
+        self.maps
+            .colliders
+            .iter()
+            .filter(|(_, _, c)| c.body == body)
+            .map(|(i, g, _)| ColliderHandle::new(i, g))
+            .collect()
+    }
+
+    pub(super) fn is_hit_relevant(&self, collider: ColliderHandle) -> bool {
+        self.maps
+            .colliders
+            .get(collider.index(), collider.generation())
+            .is_some_and(|c| self.region(c.region).is_hit_relevant(c.inner))
+    }
+
+    pub(super) fn contains_joint(&self, joint: JointHandle) -> bool {
+        self.maps
+            .joints
+            .get(joint.index(), joint.generation())
+            .is_some()
+    }
+
+    pub(super) fn beyond_world_extent(&self) -> usize {
+        self.regions
+            .values()
+            .map(PhysicsWorld::beyond_world_extent)
+            .sum()
+    }
+
+    pub(super) fn cooked_shape_count(&self) -> usize {
+        self.regions
+            .values()
+            .map(PhysicsWorld::cooked_shape_count)
+            .sum()
+    }
+
+    pub(super) fn is_held(&self, body: BodyHandle) -> bool {
+        self.body(body).is_some_and(|(w, b)| w.is_held(b))
+    }
+
+    pub(super) fn hold_body(&mut self, body: BodyHandle) {
+        if let Ok((w, b)) = self.body_mut(body) {
+            w.hold_body(b);
+        }
+    }
+
+    pub(super) fn stats(&self, tick: u64) -> PhysicsStats {
+        let mut s = PhysicsStats {
+            tick,
+            regions: self.regions.len() as u32,
+            regions_active: self.active,
+            ..PhysicsStats::default()
+        };
+        for w in self.regions.values() {
+            let r = w.stats();
+            s.dynamic += r.dynamic;
+            s.kinematic += r.kinematic;
+            s.statics += r.statics;
+            s.sleeping += r.sleeping;
+            s.colliders += r.colliders;
+            s.joints += r.joints;
+        }
+        for (_, _, route) in self.maps.bodies.iter() {
+            let pose = self.region(route.region).body_pose(route.inner);
+            if pose.is_some_and(|(p, _)| !self.grid.within_margin(route.region, p)) {
+                s.beyond_margin += 1;
+            }
+        }
+        s
+    }
+
+    /// The bits of every body's pose, velocity and sleep state, with its handle and region, in
+    /// engine handle order: independent of which job stepped which region.
+    pub(super) fn state_hash(&self, tick: u64) -> u64 {
+        let mut h = Fnv::new();
+        h.u64(tick);
+        for (i, g, route) in self.maps.bodies.iter() {
+            h.u64(BodyHandle::new(i, g).to_bits());
+            h.u64(u64::from(route.region.x as u32));
+            h.u64(u64::from(route.region.z as u32));
+            self.region(route.region).hash_body(route.inner, &mut h);
+        }
+        h.u64(self.maps.joints.len() as u64);
+        h.finish()
+    }
+
+    /// Drains every region's static geometry changes into `out`, in region order.
+    fn drain_geometry(&mut self, out: &mut Vec<GeometryChanged>) {
+        for w in self.regions.values_mut() {
+            out.append(&mut w.geometry_changes);
+        }
+    }
+}
+
+impl PhysicsWorld {
+    fn g(&self) -> &Grid {
+        self.grid.as_deref().expect("only called on a grid world")
+    }
+
+    /// A grid world: no backend state of its own, one region world per region in use.
+    pub(super) fn with_grid(mut self, grid: RegionGrid) -> Self {
+        self.rewind = None;
+        self.grid = Some(Box::new(Grid::new(grid)));
+        self
+    }
+
+    pub(super) fn grid_create_body(&mut self, desc: &BodyDesc) -> Result<BodyHandle, PhysicsError> {
+        finite_pos("position", desc.position)?;
+        if desc.kind == BodyKind::Dynamic {
+            let limit = self.desc.max_active_bodies;
+            if self.g().active_bodies() >= limit as usize {
+                return Err(PhysicsError::TooManyBodies { limit });
+            }
+        }
+        let tick = self.state.tick;
+        let desc_world = &self.desc;
+        let g = self.grid.as_deref_mut().expect("grid world");
+        let id = g.grid.region_of(desc.position);
+        let grid = g.grid;
+        let world = g
+            .regions
+            .entry(id)
+            .or_insert_with(|| region_world(desc_world, &grid, id, tick));
+        let inner = world.create_body(desc)?;
+        let (i, gn) = g.maps.bodies.insert(BodyRoute { region: id, inner });
+        let handle = BodyHandle::new(i, gn);
+        g.maps.inner_bodies.insert((id, inner), handle);
+        if let Some(e) = desc.entity {
+            g.maps.entity_bodies.insert(e.to_bits(), handle);
+        }
+        g.maps.body_descs.insert(handle, desc.clone());
+        Ok(handle)
+    }
+
+    pub(super) fn grid_destroy_body(&mut self, body: BodyHandle) -> Result<(), PhysicsError> {
+        let g = self.grid.as_deref_mut().expect("grid world");
+        let route = route_of(&g.maps, body)?;
+        g.region_mut(route.region).destroy_body(route.inner)?;
+        g.maps.bodies.remove(body.index(), body.generation());
+        g.maps.inner_bodies.remove(&(route.region, route.inner));
+        g.maps.body_descs.remove(&body);
+        g.maps.entity_bodies.retain(|_, h| *h != body);
+        let colliders: Vec<(u32, u32)> = g
+            .maps
+            .colliders
+            .iter()
+            .filter(|(_, _, c)| c.body == body)
+            .map(|(i, gn, _)| (i, gn))
+            .collect();
+        for (i, gn) in colliders {
+            g.maps.colliders.remove(i, gn);
+            g.maps.collider_descs.remove(&ColliderHandle::new(i, gn));
+        }
+        let joints: Vec<(u32, u32)> = g
+            .maps
+            .joints
+            .iter()
+            .filter(|(_, _, j)| j.a == body || j.b == Some(body))
+            .map(|(i, gn, _)| (i, gn))
+            .collect();
+        for (i, gn) in joints {
+            g.maps.joints.remove(i, gn);
+        }
+        Ok(())
+    }
+
+    pub(super) fn grid_attach_collider(
+        &mut self,
+        body: BodyHandle,
+        desc: &ColliderDesc,
+    ) -> Result<ColliderHandle, PhysicsError> {
+        let g = self.grid.as_deref_mut().expect("grid world");
+        let route = route_of(&g.maps, body)?;
+        let inner = g
+            .region_mut(route.region)
+            .attach_collider(route.inner, desc)?;
+        let (i, gn) = g.maps.colliders.insert(ColliderRoute {
+            region: route.region,
+            inner,
+            body,
+        });
+        let handle = ColliderHandle::new(i, gn);
+        g.maps.collider_descs.insert(handle, desc.clone());
+        Ok(handle)
+    }
+
+    pub(super) fn grid_detach_collider(
+        &mut self,
+        collider: ColliderHandle,
+    ) -> Result<(), PhysicsError> {
+        let g = self.grid.as_deref_mut().expect("grid world");
+        let route = g
+            .maps
+            .colliders
+            .get(collider.index(), collider.generation())
+            .ok_or(PhysicsError::StaleHandle(collider.to_bits()))?;
+        g.region_mut(route.region).detach_collider(route.inner)?;
+        g.maps
+            .colliders
+            .remove(collider.index(), collider.generation());
+        g.maps.collider_descs.remove(&collider);
+        Ok(())
+    }
+
+    pub(super) fn grid_create_joint(
+        &mut self,
+        desc: &JointDesc,
+    ) -> Result<JointHandle, PhysicsError> {
+        let origin = self.desc.origin;
+        let g = self.grid.as_deref_mut().expect("grid world");
+        let a = route_of(&g.maps, desc.body_a)?;
+        let b = desc.body_b.map(|b| route_of(&g.maps, b)).transpose()?;
+        if let Some(b) = b
+            && b.region != a.region
+        {
+            return Err(PhysicsError::InvalidValue(format!(
+                "a joint's bodies are in regions {:?} and {:?}; joints across regions come with \
+                 PHYS-06e",
+                a.region, b.region
+            )));
+        }
+        let mut inner = desc.clone();
+        inner.body_a = a.inner;
+        inner.body_b = b.map(|b| b.inner);
+        if b.is_none() {
+            // A joint to the world gives its world frame from the world's origin; the region's
+            // anchor sits at the region's origin.
+            finite_vec("frame_b", desc.frame_b.translation)?;
+            inner.frame_b.translation = origin
+                .offset(desc.frame_b.translation)
+                .relative_to(g.grid.origin(a.region));
+        }
+        let joint = g.region_mut(a.region).create_joint(&inner)?;
+        let (i, gn) = g.maps.joints.insert(JointRoute {
+            region: a.region,
+            inner: joint,
+            a: desc.body_a,
+            b: desc.body_b,
+        });
+        Ok(JointHandle::new(i, gn))
+    }
+
+    pub(super) fn grid_destroy_joint(&mut self, joint: JointHandle) -> Result<(), PhysicsError> {
+        let g = self.grid.as_deref_mut().expect("grid world");
+        let route = g
+            .maps
+            .joints
+            .get(joint.index(), joint.generation())
+            .ok_or(PhysicsError::StaleHandle(joint.to_bits()))?;
+        g.region_mut(route.region).destroy_joint(route.inner)?;
+        g.maps.joints.remove(joint.index(), joint.generation());
+        Ok(())
+    }
+
+    /// Teleports within the body's region while the target is inside its core and margin;
+    /// otherwise moves the body, with its colliders, velocity and handles, to the region that
+    /// holds the target. A jointed body cannot leave its region until PHYS-06e.
+    pub(super) fn grid_teleport_body(
+        &mut self,
+        body: BodyHandle,
+        position: WorldPos,
+        rotation: Quat,
+    ) -> Result<(), PhysicsError> {
+        finite_pos("position", position)?;
+        let rotation = unit_quat("rotation", rotation)?;
+        let tick = self.state.tick;
+        let desc_world = &self.desc;
+        let g = self.grid.as_deref_mut().expect("grid world");
+        let route = route_of(&g.maps, body)?;
+        if g.grid.within_margin(route.region, position) {
+            return g
+                .region_mut(route.region)
+                .teleport_body(route.inner, position, rotation);
+        }
+        if g.maps
+            .joints
+            .iter()
+            .any(|(_, _, j)| j.a == body || j.b == Some(body))
+        {
+            return Err(PhysicsError::InvalidValue(
+                "a jointed body cannot be teleported to another region until PHYS-06e".into(),
+            ));
+        }
+        let to = g.grid.region_of(position);
+        let old = g.region(route.region);
+        let (linvel, angvel) = old.body_velocity(route.inner).unwrap_or_default();
+        let mut desc = g
+            .maps
+            .body_descs
+            .get(&body)
+            .cloned()
+            .ok_or(PhysicsError::StaleHandle(body.to_bits()))?;
+        desc.position = position;
+        desc.rotation = rotation;
+        desc.linear_velocity = linvel;
+        desc.angular_velocity = angvel;
+        let colliders: Vec<(ColliderHandle, ColliderDesc)> = g
+            .maps
+            .colliders
+            .iter()
+            .filter(|(_, _, c)| c.body == body)
+            .map(|(i, gn, _)| {
+                let h = ColliderHandle::new(i, gn);
+                (h, g.maps.collider_descs[&h].clone())
+            })
+            .collect();
+        let grid = g.grid;
+        let world = g
+            .regions
+            .entry(to)
+            .or_insert_with(|| region_world(desc_world, &grid, to, tick));
+        let inner = world.create_body(&desc)?;
+        let mut made = Vec::with_capacity(colliders.len());
+        for (h, cdesc) in &colliders {
+            match world.attach_collider(inner, cdesc) {
+                Ok(c) => made.push((*h, c)),
+                Err(e) => {
+                    let _ = world.destroy_body(inner);
+                    return Err(e);
+                }
+            }
+        }
+        g.region_mut(route.region).destroy_body(route.inner)?;
+        g.maps.inner_bodies.remove(&(route.region, route.inner));
+        g.maps.inner_bodies.insert((to, inner), body);
+        if let Some(r) = g.maps.bodies.get_mut(body.index(), body.generation()) {
+            *r = BodyRoute { region: to, inner };
+        }
+        for (h, c) in made {
+            if let Some(r) = g.maps.colliders.get_mut(h.index(), h.generation()) {
+                r.region = to;
+                r.inner = c;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn grid_rebind_body(&mut self, body: BodyHandle, from: Entity, to: Entity) {
+        let g = self.grid.as_deref_mut().expect("grid world");
+        if let Ok((w, inner)) = g.body_mut(body) {
+            w.rebind_body(inner, from, to);
+        }
+        if g.maps.entity_bodies.get(&from.to_bits()) == Some(&body) {
+            g.maps.entity_bodies.remove(&from.to_bits());
+        }
+        g.maps.entity_bodies.insert(to.to_bits(), body);
+        if let Some(d) = g.maps.body_descs.get_mut(&body) {
+            d.entity = Some(to);
+        }
+        if self.hold_requests.remove(&from.to_bits()) {
+            self.hold_requests.insert(to.to_bits());
+        }
+    }
+
+    /// Steps every region with an awake dynamic body or a kinematic body as one job, skips the
+    /// rest (their tick still advances), merges events in region order and then in the world's
+    /// event order, and drops regions left empty.
+    pub(super) fn grid_step(&mut self, jobs: &JobSystem, dt: f64) {
+        let g = self.grid.as_deref_mut().expect("grid world");
+        let mut stepping: Vec<&mut PhysicsWorld> = Vec::with_capacity(g.regions.len());
+        for w in g.regions.values_mut() {
+            if w.wants_step() {
+                stepping.push(w);
+            } else {
+                w.skip_step();
+            }
+        }
+        g.active = stepping.len() as u32;
+        // One job per region; each region's step reads only its own world.
+        jobs.parallel_chunks_mut(&mut stepping, 1, |_, part| {
+            for w in part.iter_mut() {
+                w.step(jobs, dt);
+            }
+        });
+        drop(stepping);
+        self.state.tick += 1;
+        self.hold_requests.clear();
+        self.events.clear();
+        for w in g.regions.values() {
+            self.events.extend_from_slice(w.events());
+        }
+        // Stable: events with one key keep their region order.
+        self.events.sort_by_key(CollisionEvent::sort_key);
+        let empty: Vec<RegionId> = g
+            .regions
+            .iter()
+            .filter(|(_, w)| w.state.body_meta.is_empty())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in empty {
+            if let Some(mut w) = g.regions.remove(&id) {
+                self.geometry_changes.append(&mut w.geometry_changes);
+            }
+        }
+        self.invalidate(false);
+    }
+
+    pub(super) fn grid_take_geometry_changes(&mut self) -> Vec<GeometryChanged> {
+        let g = self.grid.as_deref_mut().expect("grid world");
+        g.drain_geometry(&mut self.geometry_changes);
+        std::mem::take(&mut self.geometry_changes)
+    }
+
+    pub(super) fn grid_snapshot(&self) -> PhysicsSnapshot {
+        let g = self.g();
+        PhysicsSnapshot {
+            tick: self.state.tick,
+            layout: self.layout(),
+            content: Content::Grid(Box::new(GridSnapshot {
+                state: self.state.clone(),
+                maps: g.maps.clone(),
+                regions: g
+                    .regions
+                    .iter()
+                    .map(|(id, w)| (*id, w.snapshot()))
+                    .collect(),
+                active: g.active,
+            })),
+        }
+    }
+
+    /// The selected bodies' states in engine handle order, each in its region's frame.
+    pub(super) fn grid_fill(
+        &self,
+        selection: &BodySelection,
+        out: &mut BodyStates,
+    ) -> Result<(), PhysicsError> {
+        let g = self.g();
+        out.bodies.clear();
+        out.joints.clear();
+        out.regioned = true;
+        let push = |h: BodyHandle, route: BodyRoute, out: &mut BodyStates| {
+            if let Some(s) = g.region(route.region).one_body_state(route.inner) {
+                out.bodies.push(BodyState {
+                    handle: h,
+                    region: route.region,
+                    ..s
+                });
+            }
+        };
+        match selection {
+            BodySelection::All | BodySelection::Moving => {
+                let moving = matches!(selection, BodySelection::Moving);
+                for (i, gn, route) in g.maps.bodies.iter() {
+                    if moving
+                        && g.region(route.region).body_kind(route.inner) == Some(BodyKind::Static)
+                    {
+                        continue;
+                    }
+                    push(BodyHandle::new(i, gn), route, out);
+                }
+            }
+            BodySelection::Only(list) => {
+                let mut list = list.clone();
+                list.sort();
+                list.dedup();
+                let routes = list
+                    .iter()
+                    .map(|h| route_of(&g.maps, *h).map(|r| (*h, r)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                for (h, route) in routes {
+                    push(h, route, out);
+                }
+            }
+        }
+        push_joints(&g.maps, out);
+        Ok(())
+    }
+
+    /// Checks every body and joint first (each must exist, in the same region, with the same
+    /// kind, and in range of its region's origin), so a refused snapshot changes nothing; then
+    /// restores each region's bodies through the region's own restore.
+    pub(super) fn grid_restore_bodies(
+        &mut self,
+        states: &BodyStates,
+        tick: u64,
+    ) -> Result<(), PhysicsError> {
+        let g = self.grid.as_deref_mut().expect("grid world");
+        let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
+        let mut per_region: BTreeMap<RegionId, BodyStates> = BTreeMap::new();
+        for s in &states.bodies {
+            let route = g
+                .maps
+                .bodies
+                .get(s.handle.index(), s.handle.generation())
+                .ok_or(PhysicsError::SnapshotMismatch)?;
+            if route.region != s.region
+                || g.region(route.region).body_kind(route.inner) != Some(s.kind)
+            {
+                return Err(PhysicsError::SnapshotMismatch);
+            }
+            let target = (s.kind == BodyKind::Kinematic).then_some(s.next_translation);
+            for t in std::iter::once(s.translation).chain(target) {
+                let distance = f64::from(t.length());
+                if distance > limit {
+                    return Err(PhysicsError::OutOfRegion { distance, limit });
+                }
+            }
+            per_region
+                .entry(route.region)
+                .or_default()
+                .bodies
+                .push(BodyState {
+                    handle: route.inner,
+                    region: RegionId::ZERO,
+                    ..*s
+                });
+        }
+        for j in &states.joints {
+            let route = g
+                .maps
+                .joints
+                .get(j.index(), j.generation())
+                .ok_or(PhysicsError::SnapshotMismatch)?;
+            per_region
+                .entry(route.region)
+                .or_default()
+                .joints
+                .push(route.inner);
+        }
+        for (id, w) in g.regions.iter_mut() {
+            match per_region.get_mut(id) {
+                Some(mine) => {
+                    mine.bodies.sort_by_key(|b| b.handle);
+                    mine.joints.sort();
+                    let snap = PhysicsSnapshot {
+                        tick,
+                        layout: w.layout(),
+                        content: Content::Bodies(std::mem::take(mine)),
+                    };
+                    w.restore(&snap)?;
+                }
+                None => {
+                    w.state.tick = tick;
+                    w.events.clear();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Replaces the whole grid: maps, outer state and every region.
+    pub(super) fn grid_restore_full(&mut self, snap: &GridSnapshot) -> Result<(), PhysicsError> {
+        let desc_world = &self.desc;
+        let g = self.grid.as_deref_mut().expect("grid world");
+        let grid = g.grid;
+        let mut regions = BTreeMap::new();
+        for (id, s) in &snap.regions {
+            let mut w = match g.regions.remove(id) {
+                Some(w) => w,
+                None => region_world(desc_world, &grid, *id, s.tick),
+            };
+            w.restore(s)?;
+            regions.insert(*id, w);
+        }
+        g.regions = regions;
+        g.maps = snap.maps.clone();
+        g.active = snap.active;
+        self.state = snap.state.clone();
+        Ok(())
+    }
+
+    /// [`PhysicsWorld::restore_present`]'s filter on a grid world: the bodies that still exist
+    /// in the same region with the same kind, and the joints that still exist.
+    pub(super) fn grid_present(&self, states: &BodyStates, kept: &mut BodyStates) -> u32 {
+        let g = self.g();
+        let mut gone = 0;
+        for s in &states.bodies {
+            let same = g
+                .maps
+                .bodies
+                .get(s.handle.index(), s.handle.generation())
+                .is_some_and(|r| {
+                    r.region == s.region && g.region(r.region).body_kind(r.inner) == Some(s.kind)
+                });
+            if same {
+                kept.bodies.push(*s);
+            } else {
+                gone += 1;
+            }
+        }
+        kept.joints.extend(
+            states
+                .joints
+                .iter()
+                .copied()
+                .filter(|j| g.contains_joint(*j)),
+        );
+        kept.regioned = true;
+        gone
+    }
+
+    /// Whether this region world has anything the step would move: an awake dynamic body or a
+    /// kinematic body.
+    fn wants_step(&self) -> bool {
+        self.state.body_meta.iter().any(|(h, m)| match m.kind {
+            BodyKind::Kinematic => true,
+            BodyKind::Dynamic => self.is_sleeping(*h) != Some(true),
+            BodyKind::Static => false,
+        })
+    }
+
+    /// A tick for a region with nothing to move: the tick advances and held bodies are
+    /// released, as a step would, without running the backend.
+    fn skip_step(&mut self) {
+        self.rested.clear();
+        self.release_held();
+        self.events.clear();
+        self.state.tick += 1;
+        self.state.moves.clear();
+        self.finish_step(None);
+    }
+}

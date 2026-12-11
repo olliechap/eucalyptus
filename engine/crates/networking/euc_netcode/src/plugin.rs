@@ -74,9 +74,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::{Entity, SystemDesc, World};
 use euc_input::{InputFrame, InputSchema};
-use euc_kernel::{App, EnginePlugin, FramePhase, JobSystem};
+use euc_kernel::{App, EnginePlugin, FramePhase, JobMode, JobSystem};
 use euc_physics::{
-    PhysicsWorld, StepMode, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_OUT, TRANSFORM_ACCESS,
+    PhysicsWorld, SimJobs, StepMode, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_OUT,
+    TRANSFORM_ACCESS,
 };
 use euc_replication::{
     ReplicationClient, ReplicationHost, ReplicationPlugin, ReplicationServer, REPLICATION_PLUGIN,
@@ -326,6 +327,29 @@ fn check_physics(world: &World, hz: u32, mode: Option<StepMode>) -> Result<(), N
     Ok(())
 }
 
+/// Refuses a world whose physics runs on a pool outside the app's job mode (PHYS-47): a
+/// Deterministic app's physics installed with `PhysicsPlugin::install(world)` gets the process's
+/// shared Normal pool, which `PhysicsPlugin::install_in` would have refused (PHYS-46). A world
+/// with no `SimJobs` steps on a Normal pool of its own (`euc_physics`' `step`), so it counts as
+/// Normal. Reads only, so a refusal leaves the app as it was.
+fn check_physics_jobs(app: &App, world: &Mutex<World>) -> Result<(), NetcodeError> {
+    let app_mode = app.shared_jobs().mode();
+    let world = world.lock().map_err(|_| poisoned_error("world"))?;
+    let pool = world
+        .resource::<SimJobs>()
+        .map_or(JobMode::Normal, |jobs| jobs.0.mode());
+    if pool != app_mode {
+        return Err(NetcodeError::Plugin(format!(
+            "the physics runs on a JobMode::{pool:?} pool in a JobMode::{app_mode:?} app; rebuild \
+             the world with physics on a pool in the app's job mode: \
+             PhysicsPlugin::install_in(app, world) gives it the app's pool, and where a host \
+             builds the app (DedicatedServerHost, NetClientLoop) PhysicsPlugin::with_jobs gives it \
+             a pool in that mode"
+        )));
+    }
+    Ok(())
+}
+
 fn check_kernel(app: &App, hz: u32) -> Result<(), NetcodeError> {
     let kernel = app.clock().tick_rate();
     if kernel != hz {
@@ -543,9 +567,10 @@ impl NetcodeClientPlugin {
         })
     }
 
-    /// Checks the kernel's tick rate, then adds the plugin.
+    /// Checks the kernel's tick rate and the physics pool's job mode, then adds the plugin.
     pub fn install(&self, app: &mut App) -> Result<(), NetcodeError> {
         check_kernel(app, self.hz)?;
+        check_physics_jobs(app, self.host.world())?;
         app.add_plugin(self)
             .map_err(|e| NetcodeError::Plugin(e.to_string()))
     }
@@ -1258,9 +1283,10 @@ impl NetcodeServerPlugin {
         self
     }
 
-    /// Checks the kernel's tick rate, then adds the plugin.
+    /// Checks the kernel's tick rate and the physics pool's job mode, then adds the plugin.
     pub fn install(&self, app: &mut App) -> Result<(), NetcodeError> {
         check_kernel(app, self.hz)?;
+        check_physics_jobs(app, self.host.world())?;
         app.add_plugin(self)
             .map_err(|e| NetcodeError::Plugin(e.to_string()))
     }
@@ -1654,8 +1680,12 @@ impl EnginePlugin for NetcodeServerPlugin {
                         .or_default()
                         .push(confirm, o.tick);
                 }
+                // Ticks the server's kernel dropped after a stall (NETC-54): each puts its tick one
+                // further behind its clients' estimate, so they take it out of their lead.
+                let dropped = ctx.clock.dropped_ticks() as u16;
                 for (conn, buffer) in &mut st.buffers {
                     let mut report = buffer.timing_report(now);
+                    report.server_ticks_dropped = dropped;
                     if let Some(ring) = st.confirms.get_mut(conn) {
                         ring.fill(&mut report.confirms, now);
                     }
