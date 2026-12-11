@@ -3632,7 +3632,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | — | todo |
+| P4w | S | — | review |
 
 **Goal.** Filed by the Decision Maker's ruling on AUD-20's gate (2026-12-09). A full `xtask ci`
 takes about two hours in a cloud container, and on 2026-12-09 container restarts killed five runs
@@ -3651,6 +3651,24 @@ or a dirty tree is refused.
 porcelain refuses, and the stage order is the one `ci` runs.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
+
+**Built (review).**
+- `euc_build::resume`: `CiStamp` (HEAD, tree, and none for a non-empty `git status
+  --porcelain`), `StageRecord` (pipeline, stamp, options, the steps passed with their logs) and
+  `resume_plan`, which refuses another pipeline, HEAD, tree or options and, from a named step, a
+  step before it that has not passed. `StepStatus::Resumed` and `CiReport::resumed` carry the
+  last line's note.
+- `xtask ci` writes the record after each step that passes, so a killed run keeps what passed,
+  and tees each step's output to `target/ci/logs/<run>/<n>-<step>.log`. `--resume` and
+  `--resume-from-stage <name>` read it.
+- Tests (in `euc_build`, where the record lives, rather than xtask): same stamp resumes from the
+  first step not passed and from a named one; a record passed out of order skips only the
+  leading passed steps in the pipeline's order; another HEAD, tree, dirty tree, pipeline or
+  options refuses; a step passed again keeps one entry; log names; the resumed `ci ok` line.
+- Checked by hand on a three-step pipeline: a run killed in its second step left the first
+  recorded; `--resume` ran the second and third only, and `--resume-from-stage` with an earlier
+  step missing, a dirty tree, and other options were each refused.
+- The step output now goes through a pipe, so cargo prints without colour in a `ci` run.
 
 ### VER-48 Nightly gates get wall clocks of their own
 

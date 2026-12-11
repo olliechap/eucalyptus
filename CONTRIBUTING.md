@@ -171,7 +171,10 @@ part way; run `git fetch origin main` first, because the Miri step compares agai
 `git fetch --unshallow origin main` instead: the provenance check reads main's history back to
 the base in `reviews/direct-commits.ron`); and stage `engine/Cargo.lock`
 first when a manifest changed, because the lockfile check fails when the lock differs from the
-staged one. A full run takes about an hour on four cores. GitHub Actions does not run on pull requests here, so say in
+staged one. A full run takes about an hour on four cores. A run on a clean tree records the
+steps that pass; if the container restarts part way, `cargo run -p xtask -- ci --resume` at the
+same commit runs only the steps that had not passed (`--resume-from-stage <name>` names where to
+start), and its last line says it was resumed. Say so in the pull request. GitHub Actions does not run on pull requests here, so say in
 the pull request that `xtask ci` passed and on which system.
 
 ## Pull requests
