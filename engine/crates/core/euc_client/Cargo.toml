@@ -115,10 +115,19 @@ wasm-bindgen-futures = { workspace = true }
 web-sys = { workspace = true, features = ["CanvasRenderingContext2d", "console", "Document", "Element", "Headers", "HtmlCanvasElement", "HtmlElement", "ImageData", "Node", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "Response", "Window"] }
 
 [dev-dependencies]
+# content_plays_cooked_opus writes a sound's .meta and cooks it; the overlay's unit tests name an
+# asset by id, on every target.
+euc_asset_db = { workspace = true }
+
+# The browser tests (KERN-45), on a stand-in WebTransport in node (`xtask wasm-test`, which builds
+# this crate lean: no default features, `net`).
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = { workspace = true }
+
+# The native tests: none of these builds for wasm32, and the browser tests need none of them.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # gi_scene.rs cooks a scene's fields and cards with the lighting baker's mesh processor (LGT-50).
 euc_lighting_bake = { workspace = true }
-# content_plays_cooked_opus writes a sound's .meta and cooks it.
-euc_asset_db = { workspace = true }
 # client_2d.rs builds Opus media by hand to check a build without Opus refuses it (AUD-12).
 euc_audio_codec = { workspace = true }
 # roaming.rs builds an online client on the in-process fake (SET-05).

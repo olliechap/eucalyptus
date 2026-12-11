@@ -21,8 +21,13 @@ pub const CRATES: &[&str] = &[
     "euc_platform",
 ];
 
+/// Crates whose library tests run on wasm32 lean, each in a run of its own with these features
+/// and no default ones: euc_client's defaults link TLS, which a browser build does not
+/// (KERN-19), and its browser connector is in `net` (KERN-45).
+pub const LEAN_CRATES: &[(&str, &str)] = &[("euc_client", "net")];
+
 /// Tests that must run and pass on wasm32: KERN-32's, MEM-18's, RHI-34's, AUD-20's (and
-/// AUD-22's), TRAN-34's, ONLN-26's and PLAT-36's. Others may
+/// AUD-22's), TRAN-34's, ONLN-26's, KERN-45's and PLAT-36's. Others may
 /// run beside them. Node has no WebCodecs, so AUD-20's checks the refusal there; its decode test
 /// runs here too and checks the decode only in a browser that has WebCodecs.
 pub const REQUIRED: &[&str] = &[
@@ -44,6 +49,7 @@ pub const REQUIRED: &[&str] = &[
     "web_tests::a_page_without_web_transport_refuses_the_session",
     "web_tests::datagrams_travel_through_the_session",
     "web_tests::a_refused_or_ended_session_is_closed",
+    "web_tests::the_wall_clock_reads_the_pages_time",
     "fetch::tests::a_page_without_fetch_refuses_the_transport",
     "fetch::tests::a_call_posts_grpc_web_and_reads_its_reply",
     "fetch::tests::statuses_come_from_the_head_the_http_status_or_the_trailers",
@@ -52,6 +58,12 @@ pub const REQUIRED: &[&str] = &[
     "fetch::tests::cancel_and_drop_abort_the_fetches",
     "fetch::tests::late_calls_are_reaped_and_the_queue_is_capped",
     "fetch::tests::a_client_signs_in_and_reads_its_profile_over_fetch",
+    "net_web::tests::the_gateway_parser_takes_https_and_hex_and_refuses_the_rest",
+    "net_web::tests::a_release_build_drops_the_hashes_and_warns",
+    "net_web::tests::the_connector_is_ready_once_the_session_opens",
+    "net_web::tests::a_session_that_closes_first_fails_naming_the_gateway",
+    "net_web::tests::a_session_that_never_opens_fails_at_the_deadline",
+    "net_web::tests::no_failure_text_holds_a_token",
     "entropy::tests::try_entropy_seed_works_on_this_platform",
     "entropy::tests::two_seeds_differ",
 ];
@@ -148,27 +160,47 @@ pub fn run(engine: &Path) -> Result<usize, String> {
         return Err(why);
     }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut command = Command::new(cargo);
-    command.args(["test", "--no-fail-fast", "--target", TARGET, "--lib"]);
+    let test = |args: &[&str]| {
+        Command::new(&cargo)
+            .args(["test", "--no-fail-fast", "--target", TARGET, "--lib"])
+            .args(args)
+            .env(
+                "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER",
+                "wasm-bindgen-test-runner",
+            )
+            .current_dir(engine)
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(|err| format!("could not start cargo: {err}"))
+    };
+    let mut args = Vec::new();
     for name in CRATES {
-        command.args(["-p", name]);
+        args.extend(["-p", name]);
     }
-    let output = command
-        .env(
-            "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER",
-            "wasm-bindgen-test-runner",
-        )
-        .current_dir(engine)
-        .stderr(Stdio::inherit())
-        .output()
-        .map_err(|err| format!("could not start cargo: {err}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut runs = vec![test(&args)?];
+    for (name, features) in LEAN_CRATES {
+        runs.push(test(&[
+            "-p",
+            name,
+            "--no-default-features",
+            "--features",
+            features,
+        ])?);
+    }
+    let mut stdout = String::new();
+    let mut failed = None;
+    for output in &runs {
+        stdout.push_str(&String::from_utf8_lossy(&output.stdout));
+        if !output.status.success() && failed.is_none() {
+            failed = Some(output.status);
+        }
+    }
     print!("{stdout}");
     let checked = check_output(&stdout, REQUIRED);
-    if !output.status.success() {
+    if let Some(status) = failed {
         return Err(match checked {
             Err(why) => why,
-            Ok(_) => format!("cargo test exited with {}", output.status),
+            Ok(_) => format!("cargo test exited with {status}"),
         });
     }
     checked

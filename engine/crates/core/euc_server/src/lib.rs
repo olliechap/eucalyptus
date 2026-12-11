@@ -21,6 +21,7 @@
 //! replication registry, its prediction and its input schema. It adds its own callbacks through
 //! [`DedicatedServerHost::app_mut`] before it runs the loop.
 
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use euc_ecs::World;
@@ -36,7 +37,9 @@ use euc_replication::{
     NetRole, ReplicationConfig, ReplicationError, ReplicationHost, ReplicationPlugin,
     ReplicationRegistry, ReplicationServer,
 };
-use euc_transport::{Endpoint, NetClock, TransportEvents, TransportPlugin};
+use euc_transport::{
+    Endpoint, EndpointDesc, NetClock, TransportError, TransportEvents, TransportPlugin,
+};
 
 use euc_telemetry::{
     seconds_since, BuildId, EventRegistry, ServerNetTelemetry, SessionId, TelemetryClient,
@@ -88,6 +91,20 @@ pub struct DedicatedServerDesc {
     pub telemetry: ServerTelemetryDesc,
 }
 
+/// Binds a dedicated server's endpoint: the running session's values applied to `desc`
+/// ([`EndpointDesc::apply_session`]: `net.trusted_gateways`, and `net.allow_insecure` in a `tools`
+/// build), then [`Endpoint::bind_udp`] on `addr` (TRAN-41). A gateway listed in the session is
+/// trusted without code of the game's; a list that does not parse, or names an address that is not
+/// loopback, refuses to start and names the setting.
+pub fn bind_server_endpoint(
+    mut desc: EndpointDesc,
+    addr: SocketAddr,
+    session: &euc_reflect::settings::SessionValues,
+) -> Result<Endpoint, TransportError> {
+    desc.apply_session(session)?;
+    Endpoint::bind_udp(desc, addr)
+}
+
 /// Why a [`DedicatedServerHost`] could not be made.
 #[derive(Debug, thiserror::Error)]
 pub enum ServerHostError {
@@ -111,7 +128,9 @@ pub enum ServerHostError {
 /// stepped once a tick right after the endpoint's poll. The game brings its bound endpoint (with
 /// its key; the host makes no key and reads no token), its world with physics in
 /// `StepMode::Full`, its registry, prediction and input schema, and adds its own callbacks
-/// through [`DedicatedServerHost::app_mut`] before it runs [`DedicatedServerHost::run`].
+/// through [`DedicatedServerHost::app_mut`] before it runs [`DedicatedServerHost::run`]. A game's
+/// server binds that endpoint through [`bind_server_endpoint`], so the session's values (such as
+/// `net.trusted_gateways`) reach it.
 pub struct DedicatedServerHost {
     app: App,
     endpoint: Arc<Mutex<Endpoint>>,

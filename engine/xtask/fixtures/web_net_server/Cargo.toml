@@ -1,0 +1,36 @@
+[package]
+name = "web_net_server"
+description = "The browser net smoke's dedicated server (KERN-45): an empty world behind the WebTransport gateway, with a key drawn for each run and one connect token for the page."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "server"
+ships = false
+
+[dependencies]
+euc_ecs = { workspace = true }
+euc_input = { workspace = true }
+euc_kernel = { workspace = true }
+euc_netcode = { workspace = true }
+euc_physics = { workspace = true }
+euc_reflect = { workspace = true }
+euc_replication = { workspace = true }
+euc_server = { workspace = true }
+euc_telemetry = { workspace = true, default-features = false }
+euc_transport = { workspace = true }
+
+[[bin]]
+name = "web-net-server"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+# A fixture's own wall clock and key draw are allowed where it says so.
+disallowed_methods = "deny"
+disallowed_types = "deny"

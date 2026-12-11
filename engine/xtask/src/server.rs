@@ -241,6 +241,8 @@ const IMPORTERS: &[&str] = &[
 pub const WEB_LEAN: &[(&str, &[&str], &[&str])] = &[
     ("euc_client", &[], IMPORTERS),
     ("euc_client", &["world"], IMPORTERS),
+    // The browser net client (KERN-45): WebTransport through js-sys, no TLS, no runtime.
+    ("euc_client", &["net"], IMPORTERS),
 ];
 
 /// Server builds of a shared crate with features a dedicated server turns on, which

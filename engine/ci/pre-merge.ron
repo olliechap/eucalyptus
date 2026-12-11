@@ -16,6 +16,9 @@
         // The same client in a browser build (wasm32-unknown-unknown), which rust-toolchain.toml
         // installs: no threads, no files, WebGL2 and Web Audio (PLAT-24).
         (name: "clippy 2d client wasm32", step: Cargo(["clippy", "-p", "euc_client", "--no-default-features", "--target", "wasm32-unknown-unknown", "--", "-D", "warnings"])),
+        // A lean browser client with the `net` feature: euc_client's WebTransport connector, through
+        // the browser net smoke's page (KERN-45).
+        (name: "clippy browser net client wasm32", step: Cargo(["clippy", "-p", "web_net", "--target", "wasm32-unknown-unknown", "--", "-D", "warnings"])),
         // The 3D client with online and net in a browser build: the transport over WebTransport
         // datagrams and ring's packet AEAD, whose C needs clang with the wasm32 target (TRAN-34).
         (name: "clippy 3d net client wasm32", step: Cargo(["clippy", "-p", "euc_client", "--no-default-features", "--features", "world,online,net", "--target", "wasm32-unknown-unknown", "--", "-D", "warnings"])),
@@ -141,6 +144,13 @@
         // Chromium, wasm32 target, clang or wasm-bindgen-cli fails it unless
         // `--allow-missing chromium`, and the last line then names the skip.
         (name: "browser smoke", step: Xtask(["web", "--smoke"])),
+        // A browser client joins a dedicated server through the WebTransport gateway, all on
+        // loopback in headless Chromium: it connects, syncs its clock, holds 10 s and quits; the
+        // server sees one relayed connection and no relay faults, and the gateway drops nothing
+        // (KERN-45). About 15 s warm, so pre-merge (reviews/ver34-scope-ruling.md (b)). It needs
+        // what "browser smoke" needs, and `--allow-missing chromium` skips it the same way. Its
+        // 15-minute limit covers cold builds of the page, the server and the gateway (#1041 C2).
+        (name: "browser net smoke", step: Xtask(["web-net"]), timeout_min: Some(15)),
         // The crates a browser build links, with their tests, examples and benches, built for
         // wasm32, so test code behind `cfg(target_family = "wasm")` compiles (BUILD-33). Left
         // out: euc_client, euc_audio, euc_audio_codec, euc_asset_pipeline and euc_telemetry,

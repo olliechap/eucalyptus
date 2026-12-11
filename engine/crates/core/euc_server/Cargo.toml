@@ -25,6 +25,8 @@ euc_input = { workspace = true }
 euc_kernel = { workspace = true }
 euc_netcode = { workspace = true }
 euc_replication = { workspace = true }
+# The session's values a server binds its endpoint with (`bind_server_endpoint`, TRAN-41).
+euc_reflect = { workspace = true }
 # The server's TelemetryClient and ServerNetTelemetry (a peer edge at L5, KERN-35, KERN-38).
 euc_telemetry = { workspace = true, default-features = false, features = ["net"] }
 euc_transport = { workspace = true }

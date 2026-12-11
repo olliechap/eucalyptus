@@ -118,8 +118,30 @@ async fn run(config: GatewayConfig, tls: Tls) -> Result<(), GatewayError> {
         config.server,
         config.relay_source
     );
-    gateway.run().await;
+    let stats = gateway.stats();
+    tokio::select! {
+        () = gateway.run() => {}
+        () = shutdown() => {}
+    }
+    // The counters, once, when the gateway stops (KERN-45): `xtask web-net` reads them.
+    println!("{}", stats.snapshot().line());
     Ok(())
+}
+
+/// SIGINT, or SIGTERM on unix.
+async fn shutdown() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn main() -> ExitCode {

@@ -57,6 +57,8 @@ fn step_counting(s: &mut Session) -> (u64, u64) {
 fn main() {
     steady_send_allocates_nothing();
     println!("steady_send_allocates_nothing ... ok");
+    a_steady_send_with_snapshot_digests_allocates_nothing();
+    println!("a_steady_send_with_snapshot_digests_allocates_nothing ... ok");
     a_steady_client_receive_allocates_nothing();
     println!("a_steady_client_receive_allocates_nothing ... ok");
     a_routed_component_allocates_no_more();
@@ -688,6 +690,16 @@ fn schedule_run_cost() -> u64 {
 }
 
 fn steady_send_allocates_nothing() {
+    steady_send(false);
+}
+
+/// REPL-47: with the snapshot digest sampler on, server and clients, a steady send still
+/// allocates nothing; the rings are allocated when the sampler is set.
+fn a_steady_send_with_snapshot_digests_allocates_nothing() {
+    steady_send(true);
+}
+
+fn steady_send(digests: bool) {
     // Three clients there from the start, and a fourth that joins the populated world through
     // `SpawnBatch`es (REPL-10) before anything is counted.
     let mut s = Session::new(3);
@@ -717,6 +729,13 @@ fn steady_send_allocates_nothing() {
         }
     }
     s.check_complete().unwrap();
+    if digests {
+        let sampler = Some(euc_replication::DigestSampler { every_ticks: 2 });
+        s.server.core.set_digest_sampler(sampler);
+        for c in &mut s.clients {
+            c.core.set_digest_sampler(sampler);
+        }
+    }
     // Owned entities take the resend path; every client's owner slot is set every tick.
     for (k, e) in entities.iter().take(12).enumerate() {
         s.own(*e, k % 4);
@@ -766,6 +785,11 @@ fn steady_send_allocates_nothing() {
     }
     assert!(sent > 1000, "{sent}");
     assert_eq!(total, 0, "allocations in 200 steady sends");
+    if digests {
+        let conn = s.server_conn(0).unwrap();
+        assert!(s.server.core.snapshot_digests(conn).count() > 50);
+        assert!(s.clients[0].core.snapshot_digests().count() > 50);
+    }
     // Reported here; `a_steady_client_receive_allocates_nothing` gates the client.
     let receives = 200 * s.clients.len() as u64;
     println!(

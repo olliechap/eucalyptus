@@ -224,6 +224,18 @@ game page's origin in `net.gateway.origins`; and online services from a page go 
 A release build passes no certificate hashes to `WebTransportIo::open` and relies on the web PKI;
 hashes are for development gateways only.
 
+A game's browser client connects through the gateway with `euc_client::WebNetConnect` (KERN-45):
+`WebGateway::from_page()` reads the page's `<meta name="euc-gateway" content="https://...">` and,
+for a development gateway, `<meta name="euc-gateway-cert-hashes" content="<sha-256 hex>,...">`,
+which `xtask web --gateway URL --gateway-cert-hash HEX` writes. Only a debug build honours the
+hashes; a release build ignores them, warns once and relies on the web PKI. `WebNetConnect::open`
+takes the gateway, the server address the connect token names first and the client endpoint's
+description; poll it once a frame, and on `Ready(endpoint)` build `NetClientDesc` from that
+endpoint with `NetClock::Wall` and the token online services gave the player. No engine API reads a
+token from the page's URL. The loop steps from the page's frame or timer, so a page hidden for
+longer than the connection timeout disconnects with `Timeout`. `xtask web-net` checks the whole path
+in headless Chromium.
+
 Cargo merges every entry for one dependency that applies to the target being built, so a
 wasm32-only entry with `default-features = false` beside a normal entry with defaults still gets
 them. Keep `default-features = false` on the workspace's `euc_client` line, as `games_create`

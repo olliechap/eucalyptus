@@ -139,3 +139,19 @@ pub(crate) fn add_gather_ns(part: usize, ns: u64) {
         c.set(parts);
     });
 }
+
+thread_local! {
+    static DIGEST_FLIP_TICK: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// REPL-47: on this thread, a client digesting a `SnapshotMsg` of `tick` reads its first hashed
+/// component's value with the low bit of its first byte flipped, as if that one decoded value
+/// were wrong. `None` turns it off. Only for the test that shows a digest names the tick of a
+/// single wrong value and no other.
+pub fn set_digest_flip_tick(tick: Option<u64>) {
+    DIGEST_FLIP_TICK.with(|c| c.set(tick));
+}
+
+pub(crate) fn digest_flip_tick() -> Option<u64> {
+    DIGEST_FLIP_TICK.with(|c| c.get())
+}

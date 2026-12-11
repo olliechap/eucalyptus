@@ -19,6 +19,8 @@ struct RelayedIo {
     port: LoopbackIo,
     player: SocketAddr,
     claim: std::sync::Arc<std::sync::Mutex<SocketAddr>>,
+    /// The largest datagram the server sent this player.
+    largest_down: std::sync::Arc<std::sync::Mutex<usize>>,
 }
 
 impl DatagramIo for RelayedIo {
@@ -36,7 +38,12 @@ impl DatagramIo for RelayedIo {
         now: NetInstant,
         buf: &mut [u8],
     ) -> Result<Option<(usize, SocketAddr)>, TransportError> {
-        self.port.recv(now, buf)
+        let got = self.port.recv(now, buf)?;
+        if let Some((n, _)) = got {
+            let mut largest = self.largest_down.lock().unwrap();
+            *largest = (*largest).max(n);
+        }
+        Ok(got)
     }
 
     fn local_addr(&self) -> SocketAddr {
@@ -47,6 +54,7 @@ impl DatagramIo for RelayedIo {
 struct Relayed {
     world: World,
     claims: Vec<std::sync::Arc<std::sync::Mutex<SocketAddr>>>,
+    largest_down: Vec<std::sync::Arc<std::sync::Mutex<usize>>>,
 }
 
 fn player(i: u8) -> SocketAddr {
@@ -59,13 +67,17 @@ fn relayed(players: &[SocketAddr], trusted: &[IpAddr]) -> Relayed {
     let trusted = trusted.to_vec();
     let mut world = World::with(0, |_| None, move |d| d.trusted_gateways = trusted);
     let mut claims = Vec::new();
+    let mut largest_down = Vec::new();
     for (i, p) in players.iter().enumerate() {
         let claim = std::sync::Arc::new(std::sync::Mutex::new(*p));
+        let largest = std::sync::Arc::new(std::sync::Mutex::new(0));
         let io = RelayedIo {
             port: world.net.socket(addr(42_000 + i as u16)).unwrap(),
             player: *p,
             claim: claim.clone(),
+            largest_down: largest.clone(),
         };
+        largest_down.push(largest);
         let mut client =
             Endpoint::new(EndpointDesc::client(PROTOCOL, layout()), Box::new(io)).unwrap();
         let id = client
@@ -79,7 +91,11 @@ fn relayed(players: &[SocketAddr], trusted: &[IpAddr]) -> Relayed {
         world.client_events.push(Vec::new());
         claims.push(claim);
     }
-    Relayed { world, claims }
+    Relayed {
+        world,
+        claims,
+        largest_down,
+    }
 }
 
 const LOCALHOST: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
@@ -123,6 +139,26 @@ fn relayed_players_connect_and_the_server_sees_their_addresses() {
             c.malformed_packets
         ),
         (0, 0, 0, 0)
+    );
+}
+
+/// A relayed player is a browser whose WebTransport session carries datagrams up to its
+/// `maxDatagramSize` (about 1,200 bytes), and the gateway drops a larger one: the server never
+/// probes path MTU past `net.mtu_floor` for it, where a direct client on the same clean path
+/// reaches `net.mtu_max` (KERN-45, found by `xtask web-net`).
+#[test]
+fn the_server_never_probes_past_the_floor_for_a_relayed_player() {
+    let mut r = relayed(&[player(7)], &[LOCALHOST]);
+    r.world.run(3_000, 10);
+    assert!(r.world.all_connected());
+    let floor = TransportConfig::default().mtu;
+    let conn = r.world.server_conn_of(1);
+    assert_eq!(conn.mtu(), floor);
+    assert_eq!(conn.stats().pmtu_probes_sent, 0, "{:?}", conn.stats());
+    let largest = *r.largest_down[0].lock().unwrap();
+    assert!(
+        largest > 0 && largest <= usize::from(floor),
+        "the server sent a {largest}-byte datagram to a relayed player"
     );
 }
 
@@ -198,6 +234,7 @@ fn a_mapped_loopback_source_matches_a_plain_entry() {
         port: w.net.socket(mapped).unwrap(),
         player: player(7),
         claim: std::sync::Arc::new(std::sync::Mutex::new(player(7))),
+        largest_down: Default::default(),
     };
     let mut client = Endpoint::new(EndpointDesc::client(PROTOCOL, layout()), Box::new(io)).unwrap();
     let id = client
@@ -278,6 +315,7 @@ fn a_token_used_by_one_player_is_refused_to_another() {
         port: r.world.net.socket(addr(42_100)).unwrap(),
         player: player(8),
         claim: std::sync::Arc::new(std::sync::Mutex::new(player(8))),
+        largest_down: Default::default(),
     };
     let mut thief = Endpoint::new(EndpointDesc::client(PROTOCOL, layout()), Box::new(io)).unwrap();
     let id = thief

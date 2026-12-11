@@ -2927,13 +2927,155 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | TRAN-35, ONLN-26, VER-32 | todo |
+| P4w | L | KERN-45, REPL-47, TRAN-41, ONLN-26 | todo |
 
-**Scope.** The net smoke runs a dedicated server, the gateway, two native clients and one headless
-Chromium client on `euc_gameplay_net`'s harness scene, checks they see the same state, and reports the
-browser client's round-trip and loss against the native ones. The browser client also signs in and reads its profile through ONLN-26's `FetchTransport` against the running services, with the page's origin in `online.web_origins`; a failure there is filed against ONLN-26 (sweep-all-c-ruling Q2).
+**Goal.** P4w's exit: a browser client joins a dedicated-server session beside native clients. The
+UDP net soak (MCP-23, `gate.net_soak_udp`) already runs a server and native bot clients as separate
+processes on loopback and judges them on VER-05's budgets. This WP adds a browser client to that run,
+reached through the WebTransport gateway. It judges the browser client by the same rows, plus exact
+state agreement and its round trip and loss against the native clients in the same run. It is the
+first real-browser run of TRAN-34, TRAN-35 and ONLN-26. Scope set by `reviews/ver34-scope-ruling.md`,
+which replaces the earlier two-line Scope and sweep-all-c edit E3.
 
-**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak).
+**The run.** `cargo run --release -p xtask -- soak net --transport udp --clients 3 --web-clients 1
+--minutes 3 --seed 1`:
+- **The server.** The `soak` scene's server child as today. It takes `net.trusted_gateways=127.0.0.13`
+  through TRAN-41's `apply_session`, never by setting the field, and runs REPL-47's sampler every 60
+  ticks.
+- **The gateway.** `euc-webtransport-gw` with a development certificate made for this run
+  (`--dev-cert localhost --dev-cert 127.0.0.1`). The certificate is ECDSA P-256 from `euc_tls`'s
+  `webtransport_dev_certificate`, held in memory and never written to disk. It runs with
+  `--relay-source 127.0.0.13`, `--server` set to the server's port and `--origin` set to the page's
+  origin. xtask reads the SHA-256 that the gateway prints.
+- **Two native clients.** Children, as today.
+- **One browser client** (client index 2). A wasm32 release build of the soak's client role
+  (`xtask/fixtures/web_soak`), served on loopback, connected through KERN-45's `WebNetConnect` with
+  the gateway URL and hash taken from the page, and run in headless Chromium through `xtask/src/cdp.rs`.
+  It speaks the UDP child protocol:
+  - its stdin is one exported function, called with `Runtime.evaluate`;
+  - its stdout is console lines with a fixed prefix, chunked, under the same `RecordLimits` as a UDP
+    child.
+- **Keys and tokens.** The host mints the browser client's connect token from the session key and
+  passes it only the token. The session key never reaches the page, its URL, the served files, the
+  DevTools calls, the console or a log.
+- **The link.** All three clients sit behind the gate's link (50 ms each way, 2 ms jitter, 1% loss),
+  each with its own seed. The browser's conditioner is on its WebTransport endpoint. Every client's
+  transport therefore sees the same link model, and only the path differs.
+- **Online services.** `online-accounts --dev-auth` (`tools`) on loopback, with `online.web_origins`
+  set to the page's origin.
+
+**Same state.** All three of these must hold.
+1. **Exact.** Compare REPL-47 digests for every (tick, connection) that the server sampled and the
+   client also holds:
+   - there are 0 mismatches over the window, for every client, browser and native;
+   - each client holds at least 90% of the ticks the server sampled for it;
+   - a mismatch names the client, the tick and the entity count.
+
+   "Exact" means the decoded snapshots agree, by REPL-47's comparison rule (the replication
+   spec's REPL-47 status): digests compare by (tick, piece, connection); a client digest with
+   fewer `entities` than the server's is incomplete (its baseline was gone), never a mismatch,
+   and counts against coverage; empty pieces are left out. A world that diverges after apply is
+   the convergence row's to catch (#1041 review C4).
+2. **Convergence.** After the stand-still, every client's copies are within `END_STATE_M` of the
+   server's, as the UDP soak judges native clients (240 ticks, extended to 300).
+3. **Every native row.** The browser client is judged on every row a native client is judged on:
+   - connected, synced and owning its pawn;
+   - moved, turned and pushed;
+   - the prediction row (NETC-28);
+   - shots and verdicts, and bandwidth;
+   - no detector firing, and no anti-cheat `Review` or `Restrict` finding about it.
+   Rows marked `known_red` for native clients apply to it equally.
+
+**Round trip and loss**, against the two native clients in the same run:
+- **Loss.** A client's added loss is the packets its transport declared lost divided by the packets it
+  sent, less the conditioner's own drops divided by the packets sent, both ways.
+  - The browser's added loss is at most the native clients' largest plus 0.5 percentage points.
+  - The browser socket's `inbox_dropped` is 0.
+  - The gateway's dropped datagrams are 0 in both directions (F5 in the ruling).
+  - The server's `relay_malformed`, `relay_peer_changed` and `relay_untrusted` are 0.
+- **Round trip.** Each client's transport round-trip estimate is sampled once per measured second.
+  - The browser's median is at most the native clients' largest median plus 17 ms (one 60 Hz frame).
+  - The browser's p95 is at most the native clients' largest p95 plus 34 ms.
+  - Both bounds are provisional: after five nightly runs, recorded in `ci-logs/`, qa-lead confirms or
+    moves them. Until then they are judged as written.
+- **Reported, not judged:**
+  - the page's `maxDatagramSize` beside the server's `net.mtu_floor`;
+  - bytes up and down per client, and the gateway's per-session counts;
+  - the page's frame interval (median and p95 of `requestAnimationFrame`);
+  - the CPU used by Chromium's renderer.
+- **An overloaded host.** The existing host probe, with Chromium's renderer and the gateway counted in
+  the session's CPU share, makes the run inconclusive (exit 2), never green and never red.
+
+**The ONLN-26 sign-in.** Before the session opens, the browser page signs in through `FetchTransport`
+against `online-accounts`, with a dev token the host mints for it, and reads its profile. The per-user
+dev key never reaches the page. A failure is filed against ONLN-26 (sweep-all-c ruling Q2). A second
+page, served from a port not listed in `online.web_origins`, makes the same call, and the call must
+fail as a CORS refusal. Both are judged. If `euc_online`'s `tools` client half does not build for
+wasm32, make it build there or stop and ask.
+
+**Browser constraints.**
+- **No drawing.** The fixture draws nothing and asks for no GPU context (neither WebGPU nor WebGL2).
+  On SwiftShader the 3D slice takes about 3 s a frame (VER-32), so a client that drew it could not keep
+  a 60 Hz tick. That is why VER-32 is not a dependency.
+- **One thread.** The build is single-threaded wasm on stable 1.99 (`reviews/kern33-threads-ruling.md`).
+  The client's tick, prediction and transport poll run on the page's thread, stepped from
+  `requestAnimationFrame`. The build is a release build.
+- **Chromium's flags.** `--headless=new`, `--disable-background-timer-throttling`,
+  `--disable-renderer-backgrounding` and `--disable-backgrounding-occluded-windows`. Never a
+  certificate-bypass or QUIC-forcing flag, as in KERN-45.
+
+**Nightly, not pre-merge.** The run takes minutes of wall clock, starts processes and a browser, and is
+not deterministic, like MCP-23's soak.
+- It gets its own `ci/nightly.ron` step, "net soak web", in the shape VER-48 sets: an `Xtask([...])`
+  step with `timeout_min: Some(30)`.
+- That limit covers:
+  - cold builds of at most 12 min (the wasm fixture, `net-soak`, the session, the gateway and
+    `online-accounts`);
+  - opening the session in at most 120 s (`OPEN_BUDGET_S`);
+  - 180 measured seconds;
+  - a settle of at most 5 s;
+  - collecting the records.
+- An xtask test keeps those parts inside the limit, as VER-32's test does.
+- A missing Chromium, wasm32 target, clang or `wasm-bindgen-cli` fails the step unless
+  `--allow-missing chromium`. It runs on Linux only, like the UDP soak (exit 2 elsewhere).
+- The report is written to `engine/target/soak/net_soak_web.json` (at most 1 MB).
+- `ci/nightly.ron` is protected: qa-lead signs the step.
+
+**Change.**
+- `euc_verify_scenes`: the soak's client role builds for wasm32; `process` and `udp` stay native.
+- `euc_gameplay_net` (the `tools` harness): a client part on an endpoint it is given (`Net::Endpoint`).
+- `euc_verify_bots` (`net_soak_udp`): the web client and its rows.
+- `xtask`: the fixture, the driver, the DevTools calls, the nightly step and the timing test.
+- `euc_webtransport_gw`: prints its counters when it shuts down, if KERN-45 has not added this.
+- Nothing else changes in transport, replication, netcode, online or the client. A defect the run
+  finds goes to a WP of its own.
+- It may land in two PRs: (1) the browser client in the soak with the state rows; (2) the round-trip
+  and loss rows, the sign-in and the nightly step.
+
+**Tests.**
+- **The judge, on recorded rows:**
+  - a digest mismatch fails and names the client and the tick;
+  - coverage below 90% fails;
+  - the round-trip and loss rules each fail when broken;
+  - a non-zero relay counter fails;
+  - an overloaded host gives exit 2.
+- **The key.** A test on the driver's outputs shows that the session key appears nowhere the page or a
+  log can see.
+- **The time limit.** The step's parts fit inside its limit.
+- **A fault run.** A run with REPL-47's test fault on the browser client fails on the digest row. It is
+  kept as PR evidence.
+
+**Done when.**
+- Two runs in a row pass in the container, and the fault run fails as expected; logs are in
+  `ci-logs/p4w/ver34/`.
+- qa-lead has signed the nightly step.
+- `cargo run -p xtask -- ci` passes.
+
+**Docs.** The verification spec's Implementation status and its network soak section; `web-play.md`
+"Checking it"; `docs/games.md`, which says how to run a mixed session locally; `progress.md`.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak);
+[web-play.md](../../web-play.md) ("Online").
 
 ### VER-35 Tests never share a scratch folder
 

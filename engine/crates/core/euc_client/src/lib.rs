@@ -75,6 +75,8 @@ mod input;
 mod lobby;
 #[cfg(feature = "net")]
 mod net;
+#[cfg(all(feature = "net", target_arch = "wasm32"))]
+mod net_web;
 #[cfg(feature = "online")]
 mod online_events;
 mod overlay;
@@ -116,6 +118,8 @@ pub use input::{Input, InputDesc, PLAYER};
 pub use lobby::{lobby_members, session_id, session_key, session_row};
 #[cfg(feature = "net")]
 pub use net::{NetClientDesc, NetClientError, NetClientLoop, CLIENT_SCHEDULE};
+#[cfg(all(feature = "net", target_arch = "wasm32"))]
+pub use net_web::{WebConnect, WebGateway, WebNetConnect, GATEWAY_CERT_HASHES_META, GATEWAY_META};
 #[cfg(feature = "online")]
 pub use online_events::{online_call, online_failure, report_online_error};
 pub use overlay::OVERLAY_NODE_ID;
