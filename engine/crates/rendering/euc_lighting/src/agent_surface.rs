@@ -37,7 +37,7 @@ use serde_json::{json, Value};
 pub const MAX_TIMING_FRAMES: u64 = 30;
 
 /// Bakes a cooked world's cells for `light_bake` (LGT-35). `args` passed the tool's input
-/// schema ([`LIGHT_BAKE_INPUT`]); the value returned is the tool's output.
+/// schema ([`light_bake_input`]); the value returned is the tool's output.
 pub trait LightBaker: Send + Sync {
     fn bake(&self, args: Args<'_>) -> Result<Value, ToolError>;
 }
