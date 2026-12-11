@@ -34,7 +34,7 @@
         "euc_online_svc": "the online services, which load no game plugin",
         "euc_verify_bots": "playtest and soak bots, run as their own processes by the gate",
     },
-    pending_max: 185,
+    pending_max: 189,
     rows: [
 
         (file: "crates/ai-tooling/euc_agent_surface/src/audit.rs", item: "AuditLog.clock", class: "host-only", reason: "engine-mcp's own audit log, set up by engine-mcp"),
@@ -689,6 +689,10 @@
         (file: "crates/rendering/euc_renderer_vt/src/feature.rs", item: "VirtualTextures::with_format", class: "host-only", reason: "renderer setup by the host"),
         (file: "crates/rendering/euc_renderer_vt/src/feature.rs", item: "VirtualTextures::with_system", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/rendering/euc_renderer_vt/src/feature.rs", item: "VtPages::Custom.0", class: "pending: SCRIPT-32b", reason: "render features and render-world slots the renderer keeps"),
+        (file: "crates/rendering/euc_renderer_vt/src/feature.rs", item: "VirtualTextures::add_runtime", class: "pending: SCRIPT-32b", reason: "keeps the runtime texture's producer in the feature's system (REND-44); to pin"),
+        (file: "crates/rendering/euc_renderer_vt/src/system.rs", item: "Runtime.producer", class: "pending: SCRIPT-32b", reason: "a runtime texture's producer, kept until the texture is removed (REND-44); to pin"),
+        (file: "crates/rendering/euc_renderer_vt/src/system.rs", item: "VirtualTextureSystem::create_runtime", class: "pending: SCRIPT-32b", reason: "keeps the producer it is given (REND-44); to pin"),
+        (file: "crates/rendering/euc_renderer_vt/src/system.rs", item: "VirtualTextureSystem::create_runtime_as", class: "pending: SCRIPT-32b", reason: "keeps the producer it is given (REND-44); to pin"),
         (file: "crates/rendering/euc_renderer_vt/src/twin.rs", item: "fn bilinear_with", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/rendering/euc_renderer_vt/src/twin.rs", item: "fn for_each_tap", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/rendering/euc_rhi/src/command.rs", item: "CommandEncoder::with_wgpu_render_pass", class: "call-only", reason: "called during the call; nothing kept"),

@@ -21,13 +21,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use euc_io::IoPriority;
 use euc_memory::PressureLevel;
 use euc_reflect::settings::SettingValue;
+use euc_renderer::RenderGraph;
 
 use crate::budget::VtBudget;
 use crate::cache::{Moved, PageCache};
 use crate::feedback::analyse_feedback;
 use crate::format::{VtHeader, VtPageFormat};
 use crate::layout::{PageKey, VirtualTextureId, VtLayout, VT_BORDER};
-use crate::prefetch::{PrefetchId, PrefetchStatus, VtPrefetch};
+use crate::prefetch::{PrefetchId, PrefetchStatus, VtPrefetch, VtRegion};
+use crate::runtime::{
+    VirtualTextureDesc, VtCompose, VtComposeContext, VtPageProducer, VtPageRequest, VtStamp,
+    VtWorldArea, DEFAULT_MAX_COMPOSED_PER_FRAME,
+};
 use crate::table::{DirtyRect, PageTable};
 use crate::VtError;
 
@@ -44,6 +49,7 @@ pub const PRESSURE_HARD_PCT: &str = "r.vt.pressure_hard_pct";
 pub const PRESSURE_CRITICAL_PCT: &str = "r.vt.pressure_critical_pct";
 pub const PRESSURE_RECOVER_FRAMES: &str = "r.vt.pressure_recover_frames";
 pub const ANISOTROPY: &str = "r.vt.anisotropy";
+pub const MAX_COMPOSED_PER_FRAME: &str = "r.vt.max_composed_per_frame";
 
 /// Mips 0 and 1 are "near": their requests are `Visible` and due in 2 frames, and the page
 /// latency budget row is measured on them.
@@ -98,6 +104,9 @@ pub struct VtSettings {
     /// `r.vt.anisotropy`: the most taps a sample takes along its footprint's major axis
     /// (REND-41); 1 is trilinear.
     pub anisotropy: u32,
+    /// `r.vt.max_composed_per_frame`: the most pages one runtime texture's producer is asked
+    /// to compose in a frame (REND-44).
+    pub max_composed_per_frame: u32,
 }
 
 impl Default for VtSettings {
@@ -116,6 +125,7 @@ impl Default for VtSettings {
             pressure_critical_pct: 25,
             pressure_recover_frames: 120,
             anisotropy: 8,
+            max_composed_per_frame: DEFAULT_MAX_COMPOSED_PER_FRAME,
         }
     }
 }
@@ -170,6 +180,9 @@ impl VtSettings {
         }
         if let Some(v) = int(ANISOTROPY, 1.0, 16.0) {
             s.anisotropy = v;
+        }
+        if let Some(v) = int(MAX_COMPOSED_PER_FRAME, 1.0, 256.0) {
+            s.max_composed_per_frame = v;
         }
         s
     }
@@ -268,6 +281,9 @@ pub struct VtFrame {
     /// Pages asked of the source this frame, in the order asked.
     pub requested: Vec<PageKey>,
     pub cancelled: Vec<PageKey>,
+    /// Runtime textures' pages handed to their producers this frame, each texture's in the
+    /// order its producer gets them (REND-44). Their table rows are in `tables`.
+    pub composed: Vec<VtPageRequest>,
 }
 
 /// Counters. Totals run from the system's creation; the rest describe the last update.
@@ -319,6 +335,24 @@ pub struct VtStats {
     pub resizes_total: u64,
     /// Pages evicted to shrink the atlas.
     pub shrink_evicted_total: u64,
+    /// Runtime textures (REND-44).
+    pub runtime_textures: usize,
+    /// Missing runtime pages composed.
+    pub composed_total: u64,
+    /// Stale runtime pages composed again in their slots.
+    pub recomposed_total: u64,
+    /// Resident runtime pages waiting to be composed again.
+    pub stale: usize,
+    /// Runtime pages wanted in the last update that the per-producer cap left for later.
+    pub compose_deferred: usize,
+    /// Pages a frame was not drawn for after the system handed them out: missing ones left the
+    /// atlas again and stale ones stayed stale.
+    pub compose_dropped_total: u64,
+    /// Stamps queued.
+    pub stamps_total: u64,
+    /// Hand-overs of a stamp to a texture whose producer took it: a stamp over two textures
+    /// counts twice, and one that no texture took not at all.
+    pub stamps_taken_total: u64,
 }
 
 impl VtStats {
@@ -362,6 +396,15 @@ impl VtStats {
         self.atlas_bytes += o.atlas_bytes;
         self.resizes_total += o.resizes_total;
         self.shrink_evicted_total += o.shrink_evicted_total;
+        self.runtime_textures += o.runtime_textures;
+        self.composed_total += o.composed_total;
+        self.recomposed_total += o.recomposed_total;
+        self.stale += o.stale;
+        self.compose_deferred += o.compose_deferred;
+        self.compose_dropped_total += o.compose_dropped_total;
+        // Every system is handed every stamp.
+        self.stamps_total = self.stamps_total.max(o.stamps_total);
+        self.stamps_taken_total += o.stamps_taken_total;
     }
 
     /// The `p`th percentile (0 to 1) of a latency histogram, in frames.
@@ -449,6 +492,16 @@ impl Texture {
     }
 }
 
+/// A runtime texture's producer and what is queued for it (REND-44).
+struct Runtime {
+    producer: Box<dyn VtPageProducer>,
+    area: Option<VtWorldArea>,
+    /// Resident pages to compose again.
+    stale: BTreeSet<PageKey>,
+    /// Handed out by the last update and not yet given to the producer.
+    pending: Vec<VtPageRequest>,
+}
+
 /// Every virtual texture's page table, the shared page cache and the request queue.
 pub struct VirtualTextureSystem {
     settings: VtSettings,
@@ -473,6 +526,8 @@ pub struct VirtualTextureSystem {
     scratch_words: Vec<u64>,
     scratch_asked: Vec<(PageKey, u32)>,
     arrivals: Vec<PageArrival>,
+    runtime: BTreeMap<VirtualTextureId, Runtime>,
+    stamps: Vec<VtStamp>,
 }
 
 impl VirtualTextureSystem {
@@ -499,6 +554,8 @@ impl VirtualTextureSystem {
             scratch_words: Vec::new(),
             scratch_asked: Vec::new(),
             arrivals: Vec::new(),
+            runtime: BTreeMap::new(),
+            stamps: Vec::new(),
         }
     }
 
@@ -593,6 +650,266 @@ impl VirtualTextureSystem {
         self.waiting.retain(|rank, _| rank.key.vt != id);
         self.retry_after.retain(|k, _| k.vt != id);
         self.hints.retain(|_, h| h.hint.vt != id);
+        self.runtime.remove(&id);
+    }
+
+    /// Adds a runtime texture (REND-44): its pages are composed on the GPU by `producer`
+    /// instead of read from a page source. Its top mip is composed in the first update and
+    /// stays resident; any other page is composed in the frame it is first wanted, at most
+    /// `r.vt.max_composed_per_frame` a frame. Refused when the format is a block format or
+    /// not this atlas's, or the layout does not fit the atlas.
+    pub fn create_runtime(
+        &mut self,
+        desc: &VirtualTextureDesc,
+        producer: Box<dyn VtPageProducer>,
+    ) -> Result<VirtualTextureId, VtError> {
+        let id = VirtualTextureId(self.next_id);
+        self.create_runtime_as(id, desc, producer)?;
+        Ok(id)
+    }
+
+    /// [`Self::create_runtime`] under an id the caller chose, as [`Self::add_as`].
+    pub fn create_runtime_as(
+        &mut self,
+        id: VirtualTextureId,
+        desc: &VirtualTextureDesc,
+        producer: Box<dyn VtPageProducer>,
+    ) -> Result<(), VtError> {
+        let header = desc.header(self.settings.page_size)?;
+        self.add_as(id, &header)?;
+        self.runtime.insert(
+            id,
+            Runtime {
+                producer,
+                area: desc.area,
+                stale: BTreeSet::new(),
+                pending: Vec::new(),
+            },
+        );
+        Ok(())
+    }
+
+    /// True for a texture made by [`Self::create_runtime`].
+    pub fn is_runtime(&self, id: VirtualTextureId) -> bool {
+        self.runtime.contains_key(&id)
+    }
+
+    /// Marks a runtime texture's region stale: every resident page of every mip that touches
+    /// it is composed again in its own slot, from the next update, after the texture's missing
+    /// pages. What is shown meanwhile is the old content, never a gap. Does nothing for a
+    /// cooked texture or an empty region.
+    pub fn invalidate(&mut self, id: VirtualTextureId, region: VtRegion) {
+        let (Some(t), Some(rt)) = (self.textures.get(&id), self.runtime.get_mut(&id)) else {
+            return;
+        };
+        let layout = t.header.layout;
+        for mip in 0..layout.mips() {
+            let Some((x0, y0, x1, y1)) = region.pages(&layout, mip) else {
+                return;
+            };
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let key = PageKey::new(id, mip, x, y);
+                    if self.cache.slot(key).is_some() {
+                        rt.stale.insert(key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Queues a persistent mark. The next update hands it to every runtime texture whose area
+    /// its footprint touches and whose producer takes it ([`VtPageProducer::accept_stamps`]),
+    /// in texture order, with the other stamps of the frame in the order they were queued;
+    /// the pages under the footprint of every stamp a producer took go stale.
+    pub fn stamp(&mut self, stamp: VtStamp) {
+        self.stamps.push(stamp);
+        self.stats.stamps_total += 1;
+    }
+
+    /// Hands each runtime texture's pages of the last update to its producer, which adds the
+    /// passes that draw them to `graph`. Call it once a frame, after [`Self::update`], in the
+    /// graph whose passes run before any material samples the atlas. Returns the pages handed
+    /// over. Pages not handed over by the next update are taken back: a missing page leaves
+    /// its slot and a stale one stays stale.
+    pub fn compose(&mut self, graph: &mut RenderGraph, ctx: &VtComposeContext<'_>) -> usize {
+        let mut n = 0;
+        for rt in self.runtime.values_mut() {
+            if rt.pending.is_empty() {
+                continue;
+            }
+            rt.producer.compose_pages(&rt.pending, graph, ctx);
+            n += rt.pending.len();
+            rt.pending.clear();
+        }
+        n
+    }
+
+    /// Counts the pages the last update handed out as drawn, without a graph: for tools and
+    /// tests that run the system with no device. A renderer calls [`Self::compose`].
+    pub fn mark_composed(&mut self) {
+        for rt in self.runtime.values_mut() {
+            rt.pending.clear();
+        }
+    }
+
+    /// Pages the last update handed out that [`Self::compose`] has not passed on yet.
+    pub fn pending_compose(&self) -> usize {
+        self.runtime.values().map(|rt| rt.pending.len()).sum()
+    }
+
+    /// Takes back what the last update handed out and no producer was given.
+    fn take_back_pending(&mut self) {
+        for rt in self.runtime.values_mut() {
+            for request in rt.pending.drain(..) {
+                let key = request.key;
+                self.stats.compose_dropped_total += 1;
+                match request.why {
+                    VtCompose::Stale => {
+                        rt.stale.insert(key);
+                    }
+                    VtCompose::Missing => {
+                        if self.cache.remove(key).is_some()
+                            && let Some(t) = self.textures.get_mut(&key.vt)
+                        {
+                            t.table.set(key.mip, key.x.into(), key.y.into(), None);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Hands the queued stamps to the runtime textures they land on, and invalidates the pages
+    /// under each stamp a producer took.
+    fn route_stamps(&mut self) {
+        if self.stamps.is_empty() {
+            return;
+        }
+        let stamps = std::mem::take(&mut self.stamps);
+        let ids: Vec<VirtualTextureId> = self.runtime.keys().copied().collect();
+        for id in ids {
+            let rt = self.runtime.get_mut(&id).expect("listed");
+            let Some(area) = rt.area else {
+                continue;
+            };
+            let mut landed = Vec::new();
+            let mut regions = Vec::new();
+            for stamp in &stamps {
+                if let Some(region) = area.stamp_region(stamp) {
+                    landed.push(*stamp);
+                    regions.push(region);
+                }
+            }
+            if landed.is_empty() || !rt.producer.accept_stamps(&landed) {
+                continue;
+            }
+            self.stats.stamps_taken_total += landed.len() as u64;
+            for region in regions {
+                self.invalidate(id, region);
+            }
+        }
+    }
+
+    /// Composes runtime textures' pages: the missing ones `wanted` names (by rank) get a slot,
+    /// then stale ones are drawn again in theirs, at most `r.vt.max_composed_per_frame` a
+    /// texture.
+    fn compose_runtime(
+        &mut self,
+        frame: u64,
+        wanted: BTreeMap<VirtualTextureId, Vec<Rank>>,
+        seen: &BTreeSet<PageKey>,
+    ) {
+        let cap = self.settings.max_composed_per_frame as usize;
+        let mut deferred = 0;
+        let ids: Vec<VirtualTextureId> = self.runtime.keys().copied().collect();
+        for id in ids {
+            let Some(layout) = self.textures.get(&id).map(|t| t.header.layout) else {
+                continue;
+            };
+            let mut missing = wanted.get(&id).cloned().unwrap_or_default();
+            missing.sort_unstable();
+            let mut out = Vec::new();
+            let mut full = false;
+            for rank in &missing {
+                if out.len() == cap || full {
+                    deferred += 1;
+                    continue;
+                }
+                let key = rank.key;
+                let evict_before = if rank.prefetch() {
+                    frame.saturating_sub(PREFETCH_PROTECT_FRAMES)
+                } else {
+                    frame
+                };
+                let Some(spot) =
+                    self.cache
+                        .insert_with(key, frame, rank.top.0, rank.coarse.0, evict_before)
+                else {
+                    if !rank.prefetch() {
+                        self.stats.atlas_full_total += 1;
+                    }
+                    full = true;
+                    deferred += 1;
+                    continue;
+                };
+                if let Some(victim) = spot.evicted {
+                    if let Some(t) = self.textures.get_mut(&victim.vt) {
+                        t.table
+                            .set(victim.mip, victim.x.into(), victim.y.into(), None);
+                    }
+                    self.frame.evicted.push(victim);
+                    self.stats.evicted_total += 1;
+                    if let Some(rt) = self.runtime.get_mut(&victim.vt) {
+                        rt.stale.remove(&victim);
+                    }
+                }
+                let t = self.textures.get_mut(&id).expect("listed");
+                t.table
+                    .set(key.mip, key.x.into(), key.y.into(), Some(spot.slot));
+                out.push(VtPageRequest::new(
+                    key,
+                    VtCompose::Missing,
+                    spot.slot,
+                    &layout,
+                    self.slots_per_side,
+                ));
+                self.stats.composed_total += 1;
+                if rank.prefetch() {
+                    self.stats.prefetch_uploaded_total += 1;
+                }
+            }
+            let rt = self.runtime.get_mut(&id).expect("listed");
+            rt.stale.retain(|k| self.cache.slot(*k).is_some());
+            // Stale pages: those a view samples now first, then coarse first, then key.
+            let mut stale: Vec<(bool, Reverse<u8>, PageKey)> = rt
+                .stale
+                .iter()
+                .map(|k| (!seen.contains(k), Reverse(k.mip), *k))
+                .collect();
+            stale.sort_unstable();
+            for (_, _, key) in stale {
+                if out.len() == cap {
+                    deferred += 1;
+                    continue;
+                }
+                let Some(slot) = self.cache.slot(key) else {
+                    continue;
+                };
+                rt.stale.remove(&key);
+                out.push(VtPageRequest::new(
+                    key,
+                    VtCompose::Stale,
+                    slot,
+                    &layout,
+                    self.slots_per_side,
+                ));
+                self.stats.recomposed_total += 1;
+            }
+            self.frame.composed.extend_from_slice(&out);
+            rt.pending = out;
+        }
+        self.stats.compose_deferred = deferred;
     }
 
     /// Sets a texture's priority weight (1 by default): its pages rank as if `log2(weight)`
@@ -889,8 +1206,11 @@ impl VirtualTextureSystem {
             self.stats.cancelled_total += 1;
         }
 
-        // 0. The atlas's size under the budget and memory pressure.
+        // 0. The atlas's size under the budget and memory pressure. Runtime pages handed out
+        // last frame that no producer drew are taken back first, and stamps land.
+        self.take_back_pending();
         self.follow_budget(frame);
+        self.route_stamps();
 
         // 1. Feedback: every page asked for, with its pixel count.
         let mut asked: BTreeMap<PageKey, u32> = BTreeMap::new();
@@ -912,12 +1232,19 @@ impl VirtualTextureSystem {
 
         // 2. Touch what is resident along each chain; rank what is missing.
         let mut candidates: BTreeMap<PageKey, (u8, u32)> = BTreeMap::new();
+        // Resident runtime pages a view samples now: their stale pages go first.
+        let mut seen: BTreeSet<PageKey> = BTreeSet::new();
         for (&key, &count) in &asked {
             let table = &self.textures[&key.vt].table;
             let top = table.layout().top_mip();
+            let runtime = self.runtime.contains_key(&key.vt);
             let mut k = key;
             loop {
-                if !self.cache.touch(k, frame) {
+                if self.cache.touch(k, frame) {
+                    if runtime {
+                        seen.insert(k);
+                    }
+                } else {
                     let resolved = table.resolved_mip(k.mip, k.x.into(), k.y.into());
                     let error = resolved - k.mip;
                     let c = candidates.entry(k).or_insert((error, 0));
@@ -940,7 +1267,11 @@ impl VirtualTextureSystem {
             for y in 0..py {
                 for x in 0..px {
                     let k = PageKey::new(vt, top, x, y);
-                    if !self.cache.touch(k, frame) {
+                    if self.cache.touch(k, frame) {
+                        if self.runtime.contains_key(&vt) {
+                            seen.insert(k);
+                        }
+                    } else {
                         candidates.entry(k).or_insert((layout.mips() - top, 0));
                         if let Some(f) = self.in_flight.get_mut(&k) {
                             f.wanted = frame;
@@ -992,6 +1323,43 @@ impl VirtualTextureSystem {
                 }
             }
         }
+        // Runtime textures' pages are composed, not read: they leave the queue here.
+        let mut composing: BTreeMap<VirtualTextureId, Vec<Rank>> = BTreeMap::new();
+        if !self.runtime.is_empty() {
+            let runtime = &self.runtime;
+            let textures = &self.textures;
+            candidates.retain(|k, &mut (_, count)| {
+                if !runtime.contains_key(&k.vt) {
+                    return true;
+                }
+                let t = &textures[&k.vt];
+                composing.entry(k.vt).or_default().push(Rank {
+                    top: Reverse(k.mip == t.header.layout.top_mip()),
+                    tier: 0,
+                    due: 0,
+                    coarse: Reverse(t.coarse(k.mip)),
+                    count: Reverse(count),
+                    key: *k,
+                });
+                false
+            });
+            hinted.retain(|k, &mut due| {
+                if !runtime.contains_key(&k.vt) {
+                    return true;
+                }
+                let t = &textures[&k.vt];
+                composing.entry(k.vt).or_default().push(Rank {
+                    top: Reverse(false),
+                    tier: 1,
+                    due,
+                    coarse: Reverse(t.coarse(k.mip)),
+                    count: Reverse(0),
+                    key: *k,
+                });
+                false
+            });
+        }
+
         // A page in flight for a hint that feedback now asks for is placed as feedback's.
         for (key, &(_, count)) in &candidates {
             let Some(f) = self.in_flight.get_mut(key) else {
@@ -1228,6 +1596,11 @@ impl VirtualTextureSystem {
             placed += 1;
         }
 
+        // 6b. Runtime textures' pages, composed this frame.
+        if !self.runtime.is_empty() {
+            self.compose_runtime(frame, composing, &seen);
+        }
+
         // 7. Table rows that changed.
         for (&vt, texture) in &mut self.textures {
             for rect in texture.table.take_dirty() {
@@ -1261,6 +1634,8 @@ impl VirtualTextureSystem {
         self.stats.atlas_bytes = self.atlas_bytes();
         self.stats.in_flight = self.in_flight.len();
         self.stats.waiting = self.waiting.len();
+        self.stats.runtime_textures = self.runtime.len();
+        self.stats.stale = self.runtime.values().map(|rt| rt.stale.len()).sum();
         &self.frame
     }
 

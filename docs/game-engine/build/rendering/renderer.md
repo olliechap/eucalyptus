@@ -55,6 +55,10 @@
 - Anisotropic filtering of virtual textures (REND-41, review): `vt_footprint` and
   `vt_sample_footprint` take up to `r.vt.anisotropy` taps along the major axis, each through
   the page table, at the minor axis's level; feedback asks for that level.
+- Runtime virtual textures and the stamp queue (REND-44, review): `create_runtime` with a
+  `VtPageProducer` that draws missing pages into the slots the system assigns, in the frame's
+  graph at `PreDepth`; `invalidate` redraws a region in place; `stamp` hands persistent marks
+  to the producers whose area they land on.
 - Compressed virtual texture pages (REND-40, review): pages cook to BC7, BC5, BC6H or RGBA16F
   (`MVTX` version 2) and stream into an atlas of that format, one per format in one feature; a
   device without BC transcodes each page as it lands.
@@ -1555,7 +1559,7 @@ Person check: the run on the reference hardware.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-39 | todo |
+| P4 | L | REND-39 | review |
 
 **Scope.** Filed by REND-04. `VirtualTextureSystem::create_runtime` with a `VtPageProducer`
 that composes missing pages on the GPU into the slots the system assigns (at most 64 a frame
@@ -1564,6 +1568,165 @@ per producer), `invalidate` for edited regions, and the stamp queue (`stamp`,
 producer.
 
 **Spec.** "Virtual texturing" (runtime-produced VTs, persistent marks); API sketch.
+
+**Goal.** A crate that owns a texture's content (terrain first, decals later) can have it
+streamed like a cooked virtual texture without cooking it: the system decides which pages are
+wanted exactly as for a cooked texture, and the owner draws each one on the GPU into the atlas
+slot the system gives it, in the frame it is wanted, with no gap on screen. An edit (paint, a
+road, a decal) marks a region stale and the region is drawn again in place; a persistent mark
+from vfx reaches the textures it lands on, and only a producer that stores marks has its pages
+redrawn. For a fixed feedback, hint, invalidate and stamp stream, the decisions replay.
+
+**Read first.** Module spec: "Virtual texturing" (runtime-produced VTs, persistent marks), the
+API sketch (`create_runtime`, `invalidate`, `stamp`, `VtPageProducer`, `VtStamp`), the
+terrain-foliage row of Integration points and the interface request it answers. REND-04's,
+REND-39's and REND-42's Built paragraphs. `euc_renderer_vt`: `src/system.rs` (the update's
+steps, ranks, `PageCache` placement), `src/cache.rs`, `src/feature.rs` (`prepare`, `build`),
+`src/gpu.rs` (`make_atlas`), `src/prefetch.rs` (`VtRegion`). `euc_renderer/src/graph.rs`
+(insertion-point order, `import_texture`, `export_texture`, `PassBuilder::texture`).
+
+**Change.** `euc_renderer_vt` only. New `src/runtime.rs`, `tests/runtime.rs`,
+`tests/runtime_gpu.rs`; changed `src/system.rs`, `src/feature.rs`, `src/gpu.rs` (an
+uncompressed atlas is also a colour target), `src/lib.rs`, `Cargo.toml` (`euc_math`, L0, for
+`WorldPos` and the stamp's vectors: no new `layers.ron` edge). `renderer.settings.ron`: one
+`r.vt.*` key.
+
+**API.**
+
+```rust
+pub struct VirtualTextureDesc { pub width: u32, pub height: u32, pub format: VtPageFormat,
+    pub address: VtAddress, pub fallback: [u8; 8], pub area: Option<VtWorldArea> }
+pub struct VtWorldArea { pub min: WorldPos, pub size_m: [f64; 2] }   // ground plane: u along +x, v along +z
+pub struct VtStamp { pub decal: AssetId, pub pos: WorldPos, pub normal: Vec3, pub rotation: f32,
+    pub size_m: Vec2, pub seed: u32 }                                  // Reflect
+pub enum VtCompose { Missing, Stale }
+pub struct VtPageRequest { pub key: PageKey, pub why: VtCompose, pub slot: u16,
+    pub atlas_origin: [u32; 2], pub slot_texels: u32, pub texel_origin: [i64; 2], pub mip_size: [u32; 2] }
+impl VtPageRequest { pub fn texel_uv(&self, i: u32, j: u32, address: VtAddress) -> [f32; 2];
+    pub fn uv_rect(&self) -> ([f32; 2], [f32; 2]); }
+pub struct VtComposeContext<'a> { pub device: &'a Device, pub shaders: &'a ShaderLibrary, pub frame: u64,
+    pub atlas: &'static str, pub atlas_format: Format, pub atlas_side: u32 }
+pub trait VtPageProducer: Send + 'static {
+    fn compose_pages(&mut self, pages: &[VtPageRequest], graph: &mut RenderGraph, ctx: &VtComposeContext<'_>);
+    fn accept_stamps(&mut self, _stamps: &[VtStamp]) -> bool { false }
+}
+impl VirtualTextureSystem {
+    pub fn create_runtime(&mut self, desc: &VirtualTextureDesc, producer: Box<dyn VtPageProducer>) -> Result<VirtualTextureId, VtError>;
+    pub fn create_runtime_as(&mut self, id: VirtualTextureId, ..) -> Result<(), VtError>;
+    pub fn is_runtime(&self, id: VirtualTextureId) -> bool;
+    pub fn invalidate(&mut self, id: VirtualTextureId, region: VtRegion);
+    pub fn stamp(&mut self, stamp: VtStamp);
+    pub fn compose(&mut self, graph: &mut RenderGraph, ctx: &VtComposeContext<'_>) -> usize;
+    pub fn pending_compose(&self) -> usize; pub fn mark_composed(&mut self);
+}
+// VtFrame gains `composed: Vec<VtPageRequest>`; VtStats gains runtime_textures, composed_total,
+// recomposed_total, stale, compose_deferred, compose_dropped_total, stamps_total, stamps_taken_total.
+impl VirtualTextures {   // the feature's handle, by name
+    pub fn add_runtime(&self, name: &str, desc: &VirtualTextureDesc, producer: Box<dyn VtPageProducer>) -> Result<VirtualTextureId, VtError>;
+    pub fn invalidate(&self, name: &str, region: VtRegion);
+    pub fn stamp(&self, stamp: VtStamp);
+}
+pub const VT_ATLAS_NAMES: [&str; 7];   // "vt.atlas0".. in format order
+```
+
+**Steps.**
+1. Runtime textures. `create_runtime` builds a header from the desc (no file, the layout at
+   `r.vt.page_size`) and adds it like a cooked texture, so the page table, hints, weights and
+   the atlas's budget all apply unchanged; the producer and the area are kept beside it.
+   Block formats are refused: producers draw, and a block atlas is not a render target.
+2. Placement. The update ranks a runtime texture's wanted pages (the top mip, feedback's chains,
+   hints' pages) with the same `Rank` as a read, but takes them out of the read queue: no page
+   source sees them. After the frame's arrivals are placed, each runtime texture's missing pages
+   get a slot by rank (`insert_with`, the same eviction rules, hints never taking a slot
+   feedback used in the last 8 frames), the table entry is set in the same update, and the
+   page goes on the producer's list, at most `r.vt.max_composed_per_frame` (64) a texture.
+3. Stale pages. `invalidate` marks every resident page of every mip the region touches; a
+   stale page is drawn again in its own slot, after the texture's missing pages and under the
+   same cap, those a view samples now first, then coarse first, then key. An evicted page
+   stops being stale.
+4. Stamps. `stamp` queues; the next update hands the frame's stamps, in order, to each runtime
+   texture with an area that a stamp's footprint touches (the square that holds the footprint
+   at any rotation), in texture order. A producer that takes them has the footprints'
+   regions invalidated; one that refuses changes nothing.
+5. The graph. In the frame's first non-shadow view, the feature imports each format's atlas
+   that has pages to compose (`vt.atlas<i>`, `ShaderRead`), hands the pages to the producers
+   (`VirtualTextureSystem::compose`), and exports it back to `ShaderRead`, so the producers'
+   passes are never culled. Producers add passes at `PreDepth`; the graph orders insertion
+   points before views, so they run before any material samples the atlas. Uploads written in
+   `prepare` land before them.
+6. Take-back. Pages a frame handed out but no graph drew (no view built) are taken back at the
+   next update: a missing page leaves its slot and the table, a stale page stays stale.
+7. The GPU. An uncompressed atlas is made with `COLOR_TARGET` as well. Counters: `vt.runtime_textures`,
+   `vt.composed`, `vt.recomposed`, `vt.stale`, `vt.compose_deferred`, `vt.compose_dropped`,
+   `vt.stamps`, `vt.stamps_taken`.
+
+**Tests.**
+- Units (`src/runtime.rs`): block formats and empty areas refused, a request's slot, texel
+  origin, address and texture-coordinate rectangle, a stamp's region.
+- `tests/runtime.rs`: `the_top_mip_is_composed_at_once_and_stays`,
+  `block_formats_and_foreign_formats_are_refused`,
+  `missing_pages_compose_coarse_first_up_to_the_cap`,
+  `invalidate_composes_a_region_again_in_its_own_slots`,
+  `stale_pages_wait_behind_missing_ones_and_the_cap`,
+  `hints_compose_runtime_pages_ahead_of_feedback`,
+  `stamps_reach_the_textures_they_land_on_and_stale_their_pages`,
+  `pages_no_frame_drew_are_taken_back`, `runtime_and_cooked_textures_share_the_atlas`,
+  `runtime_decisions_replay`.
+- `tests/runtime_gpu.rs` (lavapipe): `a_producer_composes_every_page_where_the_table_says`: a
+  renderer with the feature and a producer that draws each page's texture coordinates; every
+  texel of every page's slot, border included, is what a cook of the same picture holds
+  (within one code), the table names the slot, an invalidated half is drawn again in the same
+  slots and the other half is untouched, and a stamp's pages are drawn again.
+
+**Settings.** `r.vt.max_composed_per_frame` (64, 1 to 256), read when the feature is made, like
+the other caps.
+
+**Done when.** `cargo test -p euc_renderer_vt -p euc_materials`; `cargo run -p xtask --
+check-settings`, `check-deps`, `check-server`, `check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.**
+- No page source ever sees a runtime page; cooked textures behave as before (REND-04, REND-39,
+  REND-42 tests unchanged).
+- A page's table entry and its composing pass are in the same frame, and the pass runs before
+  any material samples the atlas; a frame that drew nothing hands nothing out for good.
+- The cap holds per producer, and stale pages never delay missing ones.
+- A refused stamp invalidates nothing; decisions replay.
+
+**Built.** As the steps above. Provisional on: REND-39 (done).
+Choices made here:
+- **Compose in the frame it is wanted.** A missing runtime page gets its slot and its table
+  entry in the update and is drawn by the frame's own graph at `PreDepth`, before any
+  material samples, so it is shown in the frame it is placed, where a read takes at least a
+  frame. The cost is the take-back rule (step 6) for a frame no view built.
+- **Stale pages are drawn in place.** Recomposing into the slot the page already has means no
+  spare slot and no table change; the old content shows until the new is drawn, and the
+  passes run before any sample in the frame, so a frame never mixes the two.
+- **Stale after missing.** A missing page shows a coarser mip; a stale one shows the right mip
+  with old content, so missing pages go first under the cap.
+- **Producers find the atlas by name.** The context carries the graph name (`vt.atlas<i>`), not
+  a handle, so the passes of several producers sharing a format's atlas chain in the order
+  they were added.
+- **Uncompressed only.** Runtime textures must be RGBA8 (linear or sRGB) or RGBA16F; they share
+  that format's atlas with cooked textures. Composing to BC on the GPU is not built.
+- **Departures from the sketch.** `create_runtime` returns `VtError` like the rest of the
+  system (the sketch's `RenderError`); the producer is `Send + 'static`, not `Sync` (the
+  feature keeps it behind its lock); the compose context is `VtComposeContext` (device,
+  shaders, frame, the atlas's graph name, format and side), not the renderer's
+  `FrameContext`, which a feature never has at build time; the stamp's seed is a `u32`,
+  because reflection has no 64-bit integers; and `VirtualTextureDesc` names the world
+  rectangle a texture covers (`VtWorldArea`), which the sketch leaves unsaid and stamps need.
+- **Measured** on lavapipe: 85 pages composed over two frames (64 then 21), every texel of every
+  slot within one code of the cook's texture coordinates; the invalidated half redrawn in
+  place in one frame.
+
+Still open:
+- Terrain's composer (TERR-06) is the first real producer; until then only the tests'.
+- A stamp's footprint is taken as the square that holds it at any rotation, so a long thin
+  stamp invalidates more pages than it covers.
+- The atlas is imported into the graph only in frames with pages to compose; a producer whose
+  passes need other graph resources (a height map, say) looks them up by name itself.
+- No GPU-side BC compression of composed pages.
+- Person check: none.
 
 ### REND-09 Async compute scheduling
 

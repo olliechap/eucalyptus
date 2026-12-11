@@ -2162,6 +2162,7 @@ dependencies = [
  "euc_compress",
  "euc_io",
  "euc_kernel",
+ "euc_math",
  "euc_memory",
  "euc_reflect",
  "euc_renderer",
