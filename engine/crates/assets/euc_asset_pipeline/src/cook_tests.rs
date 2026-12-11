@@ -4200,7 +4200,7 @@ fn the_web_range_chunk_setting_is_whole_4_kib_units_in_range() {
 fn a_web_client_start_set_is_its_paths_with_everything_they_need() {
     use crate::content::{Content, ContentSource, DependencyIndex, DEPENDENCY_INDEX};
     use euc_io::package::{PackageHeader, PackageReader, HEADER_SIZE};
-    use euc_io::ranged::{RangeFetcher, RangedBytes};
+    use euc_io::ranged::{RangeFetcher, RangedBytes, RangedLimits};
     use std::ops::Range;
     use std::sync::{Arc, Mutex};
 
@@ -4212,6 +4212,9 @@ fn a_web_client_start_set_is_its_paths_with_everything_they_need() {
         }
     }
     fn open(file: &[u8]) -> (Content, Arc<RangedBytes>, Arc<Later>) {
+        open_within(file, RangedLimits::default())
+    }
+    fn open_within(file: &[u8], limits: RangedLimits) -> (Content, Arc<RangedBytes>, Arc<Later>) {
         let later = Arc::new(Later::default());
         let header = PackageHeader::read(&file[..HEADER_SIZE as usize]).unwrap();
         let bytes = Arc::new(
@@ -4221,7 +4224,8 @@ fn a_web_client_start_set_is_its_paths_with_everything_they_need() {
                 file[..header.table_len() as usize].into(),
                 Box::new(Arc::clone(&later)),
             )
-            .unwrap(),
+            .unwrap()
+            .with_limits(limits),
         );
         let content = Content::open(ContentSource::Ranged(Arc::clone(&bytes))).unwrap();
         (content, bytes, later)
@@ -4359,4 +4363,54 @@ fn a_web_client_start_set_is_its_paths_with_everything_they_need() {
     let progress = content.fetch_start(&[]).unwrap();
     assert!(progress.done && progress.bytes_in == whole, "{progress:?}");
     content.cooked_texture("textures/far.png").unwrap();
+
+    // IO-21 review F1: with a budget smaller than the package, no start content brings in only
+    // what fits the budget, from the start of the data, and what is held never passes it.
+    let chunk = u64::from(header.range_chunks().unwrap());
+    assert!(whole > 3 * chunk, "the package spans more than the budget");
+    let budget = 2 * chunk;
+    let limits = RangedLimits {
+        budget_bytes: budget,
+        max_fetches: 1,
+    };
+    let (content, bytes, later) = open_within(&file, limits);
+    let mut frames = 0;
+    let progress = loop {
+        let progress = content.fetch_start(&[]).unwrap();
+        assert!(bytes.stats().bytes_fetched <= budget, "{:?}", bytes.stats());
+        if progress.done {
+            break progress;
+        }
+        frame(&bytes, &later, &file);
+        frames += 1;
+        assert!(frames < 8, "{progress:?}");
+    };
+    assert!(
+        progress.bytes_total <= budget && progress.bytes_total > 0,
+        "{progress:?}"
+    );
+    assert!(bytes.has(header.data_off, 1), "from the start of the data");
+    assert_eq!(
+        bytes.stats().evictions,
+        0,
+        "nothing fetched only to be dropped"
+    );
+
+    // A named start set larger than the budget is refused, naming the setting and the sizes.
+    let (content, bytes, later) = open_within(
+        &file,
+        RangedLimits {
+            budget_bytes: chunk,
+            max_fetches: 8,
+        },
+    );
+    let refused = loop {
+        match content.fetch_start(&start) {
+            Ok(progress) => assert!(!progress.done),
+            Err(e) => break e.to_string(),
+        }
+        assert_ne!(frame(&bytes, &later, &file), 0, "{:?}", bytes.stats());
+    };
+    assert!(refused.contains("io.web_chunk_budget_mb"), "{refused}");
+    assert!(refused.contains("MB"), "{refused}");
 }

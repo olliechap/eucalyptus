@@ -125,7 +125,9 @@ pub struct ClientDesc {
     /// The content paths a browser build fetches before the game starts, when its package is in
     /// range chunks (the `web-client` cook, IO-17): each path comes with everything it needs, as
     /// the cook's dependency index records it, and the rest is fetched as it is read. Empty
-    /// fetches the whole package first. A path the package lacks stops the start with its name.
+    /// fetches the whole package first, or as much of it, from the start of its data, as the
+    /// game's `io.web_chunk_budget_mb` holds; a named start set larger than that budget stops the
+    /// start, naming the setting (IO-21). A path the package lacks stops the start with its name.
     /// Native builds read their package from disk and ignore it.
     pub start_content: Vec<String>,
     /// The render pipeline (`r.pipeline`): `Deferred` for a 3D world with the world features,
