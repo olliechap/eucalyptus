@@ -10,7 +10,8 @@
 //!   runtime (KERNEL-D8). Each call returns a [`Call`] handle at once; whoever owns the client
 //!   (an IO job or a kernel phase, never the sim tick) polls it until it is ready or its
 //!   deadline passes. The bytes travel through an [`OnlineTransport`]: gRPC-Web over HTTPS on
-//!   `euc_tls` ([`grpc_web`](mod@grpc_web), ONLN-11), or [`FakeOnline`] in tests.
+//!   `euc_tls` ([`grpc_web`](mod@grpc_web), ONLN-11), the page's `fetch` in a browser build
+//!   (`FetchTransport` to a [`FetchEndpoint`], ONLN-26), or [`FakeOnline`] in tests.
 //! - **Driving a transport.** [`grpc_web()`](fn@grpc_web) returns three handles over one call table: the
 //!   front [`GrpcWebTransport`], which the owner's `OnlineClient` holds and which never blocks;
 //!   [`GrpcWebDriver`], whose `drive(now)` does only non-blocking socket IO; and
@@ -40,6 +41,9 @@ pub mod contract;
 #[cfg(feature = "tools")]
 pub mod dev;
 mod fake;
+// The browser's `fetch` transport (ONLN-26).
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod fetch;
 pub mod grpc_web;
 mod grpc_web_transport;
 /// The services' and the fleet agent's internal HTTP/1.1 reader and request writer; not SDK
@@ -81,6 +85,9 @@ pub use client::{
     PRESENCE_REFRESH_INTERVAL, REPLY_LINGER,
 };
 pub use fake::{FakeConfig, FakeOnline};
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use fetch::{fetch_available, FetchTransport};
+pub use grpc_web::FetchEndpoint;
 #[cfg(not(target_family = "wasm"))]
 pub use grpc_web_transport::{
     grpc_web, GrpcWebConnector, GrpcWebDriver, GrpcWebEndpoint, Security,

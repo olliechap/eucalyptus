@@ -1,0 +1,197 @@
+//! The region grid (PHYS-06a): square regions on x–z, each with a fixed `f64` origin at its
+//! centre, so a world many kilometres across keeps every local `f32` position within
+//! [`WorldPos::MAX_LOCAL_RANGE`] of the origin it is measured from.
+//!
+//! A [`crate::PhysicsWorld`] built with [`crate::PhysicsWorldDesc::regions`] gives each region
+//! its own backend pipeline, bodies, colliders and joints (module spec, "World, regions and
+//! coordinates"). This file holds the grid's arithmetic and the engine-side handle slots;
+//! the world keeps the regions.
+
+use euc_math::{DVec3, WorldPos};
+
+use crate::types::{finite_pos, PhysicsError};
+
+/// How far past its core a region's frame still reaches: a body that leaves its region's core
+/// by less than this stays in that region. Half a region plus the margin fits
+/// [`WorldPos::MAX_LOCAL_RANGE`], which [`RegionGrid::new`] checks.
+pub const SEAM_MARGIN_M: f64 = 64.0;
+
+/// One region of a [`RegionGrid`]: its column on x and its row on z, counted from the grid's
+/// anchor. Ordered by `x`, then `z`, which is the order regions step and merge in.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+pub struct RegionId {
+    pub x: i32,
+    pub z: i32,
+}
+
+impl RegionId {
+    /// The region of a world built without a grid, and of every body a version 1 snapshot
+    /// holds.
+    pub const ZERO: RegionId = RegionId { x: 0, z: 0 };
+}
+
+/// A grid of square regions on x–z. `anchor` is the corner of region `(0, 0)` with the lowest
+/// x and z; `size_m` is each region's width, a whole number of metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegionGrid {
+    pub anchor: WorldPos,
+    pub size_m: f64,
+}
+
+impl RegionGrid {
+    /// Refuses a non-finite anchor, a size that is not a positive whole number of metres, and a
+    /// size whose half plus [`SEAM_MARGIN_M`] passes [`WorldPos::MAX_LOCAL_RANGE`] (so the
+    /// largest is 8,064 m).
+    pub fn new(anchor: WorldPos, size_m: f64) -> Result<RegionGrid, PhysicsError> {
+        finite_pos("region grid anchor", anchor)?;
+        if !(size_m.is_finite() && size_m >= 1.0 && size_m.fract() == 0.0) {
+            return Err(PhysicsError::InvalidDesc(format!(
+                "region size {size_m} m is not a positive whole number of metres"
+            )));
+        }
+        let reach = size_m / 2.0 + SEAM_MARGIN_M;
+        let limit = f64::from(WorldPos::MAX_LOCAL_RANGE);
+        if reach > limit {
+            return Err(PhysicsError::InvalidDesc(format!(
+                "region size {size_m} m: half of it plus the {SEAM_MARGIN_M} m seam margin is \
+                 {reach} m, past the {limit} m a local frame reaches"
+            )));
+        }
+        Ok(RegionGrid { anchor, size_m })
+    }
+
+    /// The lowest coordinate of column (or row) `i` on the axis whose anchor is `a`.
+    fn low(&self, a: f64, i: i32) -> f64 {
+        a + f64::from(i) * self.size_m
+    }
+
+    /// The column (or row) holding `p` on one axis: the floor of its offset from the anchor in
+    /// regions, corrected so the answer always agrees with [`RegionGrid::bounds`] (a point on an
+    /// edge belongs to the region on its +x or +z side).
+    fn index(&self, a: f64, p: f64) -> i32 {
+        let raw = ((p - a) / self.size_m).floor();
+        let mut i = raw.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+        while i > i32::MIN && p < self.low(a, i) {
+            i -= 1;
+        }
+        while i < i32::MAX && p >= self.low(a, i + 1) {
+            i += 1;
+        }
+        i
+    }
+
+    /// The region whose core holds `p` (its y is ignored).
+    pub fn region_of(&self, p: WorldPos) -> RegionId {
+        RegionId {
+            x: self.index(self.anchor.0.x, p.0.x),
+            z: self.index(self.anchor.0.z, p.0.z),
+        }
+    }
+
+    /// The region's origin: the centre of its core on x and z, the anchor's height on y. With a
+    /// whole-metre anchor and an even size it is a whole number of metres.
+    pub fn origin(&self, r: RegionId) -> WorldPos {
+        let half = self.size_m / 2.0;
+        WorldPos(DVec3::new(
+            self.low(self.anchor.0.x, r.x) + half,
+            self.anchor.0.y,
+            self.low(self.anchor.0.z, r.z) + half,
+        ))
+    }
+
+    /// The region's core, without the margin: `min` inclusive and `max` exclusive on x and z.
+    /// The core has no height limit, so y runs from minus to plus infinity.
+    pub fn bounds(&self, r: RegionId) -> (WorldPos, WorldPos) {
+        let (ax, az) = (self.anchor.0.x, self.anchor.0.z);
+        (
+            WorldPos(DVec3::new(
+                self.low(ax, r.x),
+                f64::NEG_INFINITY,
+                self.low(az, r.z),
+            )),
+            WorldPos(DVec3::new(
+                self.low(ax, r.x.saturating_add(1)),
+                f64::INFINITY,
+                self.low(az, r.z.saturating_add(1)),
+            )),
+        )
+    }
+
+    /// Whether `p` is inside the region's core widened by [`SEAM_MARGIN_M`] on x and z: where a
+    /// body may be and stay in that region.
+    pub(crate) fn within_margin(&self, r: RegionId, p: WorldPos) -> bool {
+        let (min, max) = self.bounds(r);
+        let m = SEAM_MARGIN_M;
+        p.0.x >= min.0.x - m && p.0.x < max.0.x + m && p.0.z >= min.0.z - m && p.0.z < max.0.z + m
+    }
+}
+
+/// Engine-side handle slots: an index and a generation per entry, as the backend's arenas hand
+/// out, with freed indices reused last in, first out. Bumping the generation on removal keeps a
+/// stale handle from naming the next entry in its slot.
+#[derive(Clone, Debug)]
+pub(crate) struct Slots<T> {
+    slots: Vec<(u32, Option<T>)>,
+    free: Vec<u32>,
+}
+
+impl<T> Default for Slots<T> {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            free: Vec::new(),
+        }
+    }
+}
+
+impl<T: Copy> Slots<T> {
+    /// Stores `v` and returns its index and generation.
+    pub(crate) fn insert(&mut self, v: T) -> (u32, u32) {
+        if let Some(i) = self.free.pop() {
+            let slot = &mut self.slots[i as usize];
+            slot.1 = Some(v);
+            (i, slot.0)
+        } else {
+            let i = u32::try_from(self.slots.len()).expect("more than u32::MAX handles");
+            self.slots.push((0, Some(v)));
+            (i, 0)
+        }
+    }
+
+    pub(crate) fn get(&self, index: u32, generation: u32) -> Option<T> {
+        match self.slots.get(index as usize) {
+            Some((g, Some(v))) if *g == generation => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn get_mut(&mut self, index: u32, generation: u32) -> Option<&mut T> {
+        match self.slots.get_mut(index as usize) {
+            Some((g, Some(v))) if *g == generation => Some(v),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn remove(&mut self, index: u32, generation: u32) -> Option<T> {
+        let slot = self.slots.get_mut(index as usize)?;
+        if slot.0 != generation || slot.1.is_none() {
+            return None;
+        }
+        let v = slot.1.take();
+        slot.0 = slot.0.wrapping_add(1);
+        self.free.push(index);
+        v
+    }
+
+    /// Live entries in index order, which is handle order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (u32, u32, T)> + '_ {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (g, v))| v.map(|v| (i as u32, *g, v)))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len() - self.free.len()
+    }
+}

@@ -44,6 +44,18 @@ thiserror = { workspace = true }
 serde_json = { workspace = true, optional = true }
 tracing = { workspace = true }
 
+# In a browser (TRAN-34): connect nonces and keys from the page's crypto.getRandomValues, and
+# the socket as a WebTransport session's datagrams, reached by name through js-sys.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }
+
+# The browser tests (TRAN-34), on a stand-in WebTransport in node.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-futures = { workspace = true }
+wasm-bindgen-test = { workspace = true }
+
 [dev-dependencies]
 # The pin proofs and late-ack tests use the fault switch.
 euc_transport = { path = ".", features = ["test-faults"] }

@@ -134,7 +134,8 @@ A person re-reads these; the plan does not edit them.
 - **`transport.md`'s Open question on browser clients** and **`online-services.md`'s on region
   ping from a web build**: answered by the online step, which Ollie accepted on 2026-12-01.
 - **Threads**: KERN-33 waits for a decision after VER-33. Ollie confirmed that order on 2026-12-01.
-- **New crates** for the gateway (`quinn`, `h3`, a WebTransport extension): decided when added.
+- **New crates** for the gateway: decided (delegated review, 2026-12-11): `wtransport` 0.7 with
+  ring, in the `euc_webtransport_gw` service crate only (`reviews/tran35-crate-ruling.md`; TRAN-35).
 
 ## Order of work
 

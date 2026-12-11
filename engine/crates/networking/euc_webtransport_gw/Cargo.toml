@@ -1,0 +1,38 @@
+[package]
+name = "euc_webtransport_gw"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The WebTransport gateway (TRAN-35; reviews/tran35-crate-ruling.md): its own process beside a
+# dedicated server. It terminates browsers' WebTransport sessions and relays their datagrams to
+# the server's game port over loopback UDP, one port per session, framed with the player's
+# address (`euc_transport::relay`). It never holds a key and never reads an MNP packet. Side
+# "service": no shared, server, client or tool crate may depend on it (`xtask check-deps`), so
+# tokio and quinn stay out of the game client and the dedicated server.
+[package.metadata.euc]
+side = "service"
+ships = false
+
+[[bin]]
+name = "euc-webtransport-gw"
+path = "src/main.rs"
+
+[dependencies]
+# Relay framing only (TRAN-35, C1).
+euc_transport = { workspace = true }
+# TLS only from euc_tls (C3): the QUIC server config and the development certificate.
+euc_tls = { workspace = true, default-features = false, features = ["quic"] }
+wtransport = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, default-features = false, features = ["fmt", "std", "registry"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints.rust]
+unsafe_code = "forbid"

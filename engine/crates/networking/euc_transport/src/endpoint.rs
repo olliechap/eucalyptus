@@ -21,7 +21,7 @@ use euc_reflect::settings::SessionValues;
 use euc_reflect::settings::SettingValue;
 
 use crate::channel::ChannelLayout;
-use crate::config::{IoBackend, TransportConfig};
+use crate::config::TransportConfig;
 use crate::connection::{
     response_ack_off, Connection, ConnectionId, ConnectionInit, ConnectionState, DisconnectReason,
     Keys, MessageId, ReceivedMessage, MAX_PACKETS_PER_FLUSH,
@@ -29,10 +29,13 @@ use crate::connection::{
 use crate::crypto::{xopen, xseal, Direction, Key, PacketKey, TAG_BYTES};
 use crate::limiter::SourceLimiter;
 // The TRAN-14 tests below name these, as they did before the limiter moved (ONLN-15).
-use crate::io::{ConditionedIo, DatagramIo, LoopbackNet, SocketInfo, UdpIo};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::io::UdpIo;
+use crate::io::{ConditionedIo, DatagramIo, LoopbackNet, SocketInfo};
 use crate::metrics::{self, TRANSPORT_METRICS};
 use crate::packet_log::{PacketLogDump, CLOSED_LOGS_KEPT, PACKET_LOG_WINDOW_US};
 use crate::pool::FreeList;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::server_io::ServerUdpIo;
 use crate::sim::NetConditioner;
 use crate::token::{
@@ -89,6 +92,13 @@ pub struct EndpointDesc {
     pub server_info: u64,
     /// Server: the addresses tokens must name. Empty means the bound address.
     pub public_addrs: Vec<SocketAddr>,
+    /// Server: the WebTransport gateways whose relay frames this server reads (TRAN-35,
+    /// `net.trusted_gateways`), by source IP. Loopback addresses only: any other entry refuses
+    /// to start the endpoint ([`crate::relay::trusted_gateway_list`]). Empty, the default, reads
+    /// none, and a frame is then a foreign datagram. From a listed address every datagram must
+    /// be a frame, so a direct client on a listed address cannot connect; on Linux, give the
+    /// gateway an address of its own, such as `127.0.0.13`.
+    pub trusted_gateways: Vec<IpAddr>,
 }
 
 impl EndpointDesc {
@@ -102,6 +112,7 @@ impl EndpointDesc {
             conditioner: None,
             server_info: 0,
             public_addrs: Vec::new(),
+            trusted_gateways: Vec::new(),
         }
     }
 
@@ -188,6 +199,20 @@ pub struct EndpointCounters {
     /// schemas differs (INPUT-09). Also counted in `handshakes_denied`.
     pub layout_mismatch: u64,
     pub connections_opened: u64,
+    /// Relay frames from a trusted gateway passed on to the handshake or a connection
+    /// (TRAN-35). Like `foreign_datagrams`, the `relay_*` counts never reach a connection's
+    /// counters, a ban or anti-cheat.
+    pub relay_frames: u64,
+    /// Datagrams starting with the relay tag from a source not in `trusted_gateways`, counted
+    /// only while the list is not empty. Also counted in `foreign_datagrams`.
+    pub relay_untrusted: u64,
+    /// Datagrams from a trusted gateway that were not a well-formed frame around an MNP
+    /// datagram: another version or family, too few bytes, a peer no player can have, an
+    /// unframed or empty datagram, or a frame inside a frame. Dropped.
+    pub relay_malformed: u64,
+    /// Relayed datagrams for a connection whose player address differs from the one it opened
+    /// with, dropped before any decryption (TRAN-35). A gateway fault, never the player's.
+    pub relay_peer_changed: u64,
 }
 
 const COOKIE_PLAIN: usize = 8 * 4 + 2 + 32 + 32 + USER_DATA_BYTES;
@@ -244,6 +269,7 @@ pub struct Endpoint {
     limiter_key: Key,
     server_info: u64,
     public_addrs: Vec<SocketAddr>,
+    trusted_gateways: Vec<IpAddr>,
     io: Box<dyn DatagramIo>,
     slots: Vec<Option<Connection>>,
     generations: Vec<u16>,
@@ -271,7 +297,7 @@ pub struct Endpoint {
     payloads: FreeList,
     /// Scratch for connections closed in `flush` and timed out in `poll`.
     closed: Vec<(ConnectionId, DisconnectReason)>,
-    published: [u64; 12],
+    published: [u64; 16],
     closed_logs: VecDeque<PacketLogDump>,
     /// The confirmed set last given to the IO (TRAN-18), as a count and a sum of mixed
     /// connection ids: a connection's address never changes, so its id stands for it.
@@ -317,6 +343,11 @@ impl Endpoint {
         let limiter_key = random()?;
         let mut cookie_prefix = [0u8; 16];
         cookie_prefix.copy_from_slice(&random()?.0[..16]);
+        let trusted_gateways = if desc.role == EndpointRole::Server {
+            crate::relay::trusted_gateway_list(&desc.trusted_gateways)?
+        } else {
+            Vec::new()
+        };
         let public_addrs = if desc.public_addrs.is_empty() {
             vec![io.local_addr()]
         } else {
@@ -342,6 +373,7 @@ impl Endpoint {
             limiter_key,
             server_info: desc.server_info,
             public_addrs,
+            trusted_gateways,
             io,
             slots: (0..slots).map(|_| None).collect(),
             generations: vec![0; slots],
@@ -362,7 +394,7 @@ impl Endpoint {
             spare_datagrams: FreeList::filled(SPARE_DATAGRAMS, MAX_DATAGRAM),
             payloads: FreeList::new(SPARE_PAYLOADS, MAX_DATAGRAM),
             closed: Vec::new(),
-            published: [0; 12],
+            published: [0; 16],
             closed_logs: VecDeque::new(),
             confirmed_print: (0, 0),
         })
@@ -372,9 +404,14 @@ impl Endpoint {
     /// its IO: [`ServerUdpIo`] for batched (the default), with `net.io_threads`,
     /// `net.socket_buffer_kb` and `net.dscp`, or one [`UdpIo`] for portable. A client always
     /// binds one [`UdpIo`] with the OS's defaults.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn bind_udp(desc: EndpointDesc, addr: SocketAddr) -> Result<Self, TransportError> {
         let io: Box<dyn DatagramIo> = match desc.config.io_backend.resolve(desc.role)? {
-            IoBackend::Batched => Box::new(ServerUdpIo::bind(addr, &desc.config)?),
+            crate::config::IoBackend::Batched => Box::new(ServerUdpIo::bind_with_gateways(
+                addr,
+                &desc.config,
+                &desc.trusted_gateways,
+            )?),
             _ => Box::new(UdpIo::bind(addr)?),
         };
         Self::new(desc, io)
@@ -646,13 +683,17 @@ impl Endpoint {
         }
     }
 
-    /// Bans `ip` until `until`: its datagrams are dropped and its connections closed.
+    /// Bans `ip` until `until`: its datagrams are dropped and its connections closed. Pass a
+    /// connection's [`Connection::peer_addr`]`.ip()`: for a player relayed by a WebTransport
+    /// gateway that is the player's address, and a ban on the gateway's own address reaches no
+    /// relayed player (TRAN-35).
     pub fn ban(&mut self, ip: IpAddr, until: NetInstant) {
+        let ip = crate::relay::canonical_ip(ip);
         self.bans.retain(|(b, _)| *b != ip);
         self.bans.push((ip, until));
         let ids: Vec<ConnectionId> = self
             .connections()
-            .filter(|c| c.remote.ip() == ip)
+            .filter(|c| crate::relay::canonical_ip(c.peer.ip()) == ip)
             .map(|c| c.id)
             .collect();
         for id in ids {
@@ -772,6 +813,35 @@ impl Endpoint {
         data: &mut [u8],
         out: &mut TransportEvents,
     ) {
+        // A trusted gateway's datagram must be a relay frame around an MNP datagram: the frame
+        // names the player, whose address the per-address defences key on (TRAN-35;
+        // reviews/tran35-relay-framing-ruling.md C2). `from`, the session's own port, is where
+        // replies go. From any other source the datagram takes the path it always took.
+        let mut relay = None;
+        let mut data = data;
+        if !self.trusted_gateways.is_empty() {
+            if self
+                .trusted_gateways
+                .contains(&crate::relay::canonical_ip(from.ip()))
+            {
+                let Ok((player, len)) = crate::relay::read_relay_frame(data) else {
+                    self.counters.relay_malformed += 1;
+                    return;
+                };
+                let inner = &mut data[len..];
+                // Never a frame again: the inner datagram must be MNP.
+                if !inner.first().is_some_and(|b| is_mnp_first_byte(*b)) {
+                    self.counters.relay_malformed += 1;
+                    return;
+                }
+                self.counters.relay_frames += 1;
+                relay = Some(player);
+                data = inner;
+            } else if data.first() == Some(&crate::relay::RELAY_TAG) {
+                self.counters.relay_untrusted += 1;
+            }
+        }
+        let peer = relay.unwrap_or(from);
         // First, before bans, rate limits or parsing: is it MNP at all? Foreign datagrams are
         // dropped, so skipping the ban check costs nothing. TRAN-05 hooks QUIC in here, and that
         // branch must still drop banned addresses itself.
@@ -779,7 +849,7 @@ impl Endpoint {
             self.counters.foreign_datagrams += 1;
             return;
         }
-        if self.banned(from.ip(), now) {
+        if self.banned(crate::relay::canonical_ip(peer.ip()), now) {
             self.counters.banned_drops += 1;
             return;
         }
@@ -789,18 +859,18 @@ impl Endpoint {
         };
         let ok = match (self.role, header.kind) {
             (EndpointRole::Server, PacketType::ConnectionRequest) => {
-                if !self.rate_ok(from.ip(), now) {
+                if !self.rate_ok(peer.ip(), now) {
                     self.counters.rate_limited_drops += 1;
                     return;
                 }
-                self.on_request(now, from, data)
+                self.on_request(now, from, relay, data)
             }
             (EndpointRole::Server, PacketType::ChallengeResponse) => {
-                if !self.rate_ok(from.ip(), now) {
+                if !self.rate_ok(peer.ip(), now) {
                     self.counters.rate_limited_drops += 1;
                     return;
                 }
-                self.on_response(now, at, from, &header, data)
+                self.on_response(now, at, from, relay, &header, data)
             }
             (EndpointRole::Client, PacketType::Challenge) => self.on_challenge(from, &header, data),
             (EndpointRole::Client, PacketType::Connected) => {
@@ -808,7 +878,7 @@ impl Endpoint {
             }
             (EndpointRole::Client, PacketType::Denied) => self.on_denied(from, &header, data),
             (_, PacketType::Payload | PacketType::KeepAlive | PacketType::Disconnect) => {
-                self.on_connection_packet(now, at, from, &header, data, out)
+                self.on_connection_packet(now, at, (from, peer), &header, data, out)
             }
             _ => false,
         };
@@ -850,7 +920,15 @@ impl Endpoint {
 
     /// Server: a connection request. Returns false for malformed datagrams; a well-formed
     /// request with a bad token is dropped silently (counted as refused).
-    fn on_request(&mut self, now: NetInstant, from: SocketAddr, data: &[u8]) -> bool {
+    /// `relay` is the player a trusted gateway's frame named, for a relayed request (TRAN-35).
+    fn on_request(
+        &mut self,
+        now: NetInstant,
+        from: SocketAddr,
+        relay: Option<SocketAddr>,
+        data: &[u8],
+    ) -> bool {
+        let peer = relay.unwrap_or(from);
         if data.len() < REQUEST_BYTES {
             return false;
         }
@@ -892,15 +970,37 @@ impl Endpoint {
         if self
             .used_tokens
             .used_from(id)
-            .is_some_and(|addr| addr != from)
+            .is_some_and(|addr| addr != peer)
         {
             return refuse(self);
         }
-        self.send_challenge(now, from, id, &token);
+        self.send_challenge(now, from, relay, id, &token);
         true
     }
 
-    fn send_challenge(&mut self, now: NetInstant, to: SocketAddr, id: u64, token: &PrivateToken) {
+    /// The cookie's associated data: the address the challenge goes to and, for a relayed
+    /// handshake, the player the frame named (TRAN-35, ruling C3), so a response whose frame
+    /// names another player fails the cookie. A direct client's is unchanged.
+    fn cookie_aad(&self, to: SocketAddr, relay: Option<SocketAddr>) -> Vec<u8> {
+        let mut aad = addr_aad(to, self.protocol_id, self.wire_revision);
+        if let Some(peer) = relay {
+            aad.extend_from_slice(&addr_aad(
+                crate::relay::canonical_addr(peer),
+                self.protocol_id,
+                self.wire_revision,
+            ));
+        }
+        aad
+    }
+
+    fn send_challenge(
+        &mut self,
+        now: NetInstant,
+        to: SocketAddr,
+        relay: Option<SocketAddr>,
+        id: u64,
+        token: &PrivateToken,
+    ) {
         let mut plain = [0u8; COOKIE_PLAIN];
         let mut at = 0;
         let mut put = |b: &[u8]| {
@@ -919,7 +1019,7 @@ impl Endpoint {
         nonce[..16].copy_from_slice(&self.cookie_prefix);
         nonce[16..].copy_from_slice(&self.cookie_counter.to_le_bytes());
         self.cookie_counter += 1;
-        let aad = addr_aad(to, self.protocol_id, self.wire_revision);
+        let aad = self.cookie_aad(to, relay);
         let Some(tag) = xseal(&self.cookie_key, &nonce, &aad, &mut plain) else {
             return;
         };
@@ -992,9 +1092,11 @@ impl Endpoint {
         now: NetInstant,
         at: NetInstant,
         from: SocketAddr,
+        relay: Option<SocketAddr>,
         header: &Header,
         data: &mut [u8],
     ) -> bool {
+        let peer = relay.unwrap_or(from);
         if data.len() != HEADER_BYTES + COOKIE_BYTES + 8 + TAG_BYTES {
             return false;
         }
@@ -1010,7 +1112,7 @@ impl Endpoint {
         if !xopen(
             &self.cookie_key,
             &nonce,
-            &addr_aad(from, self.protocol_id, self.wire_revision),
+            &self.cookie_aad(from, relay),
             &mut plain,
             &tag,
         ) {
@@ -1090,9 +1192,9 @@ impl Endpoint {
             .iter()
             .flatten()
             .find(|c| c.token_id == id)
-            .map(|c| (c.id, c.remote))
+            .map(|c| (c.id, c.remote, c.peer))
         {
-            if existing.1 == from {
+            if existing.1 == from && existing.2 == peer {
                 // TRAN-33 (ruling C2-C6): replay-checked and marked, and acked while no data
                 // has come; `Connected` is sent as before whatever the check says.
                 if let Some(conn) = self.connection_mut(existing.0) {
@@ -1138,7 +1240,7 @@ impl Endpoint {
             );
             return true;
         };
-        let inserted = self.used_tokens.insert(id, expires, from);
+        let inserted = self.used_tokens.insert(id, expires, peer);
         debug_assert!(inserted, "checked above: not remembered and not full");
         let mut conn = Connection::new(ConnectionInit {
             id: conn_id,
@@ -1162,6 +1264,7 @@ impl Endpoint {
             now,
             packet_log: self.config.packet_log.logs(true),
         });
+        conn.peer = peer;
         // The response's sequence is spent; the client's payloads continue after it.
         conn.replay.mark(seq);
         conn.track_response(at, seq);
@@ -1358,11 +1461,13 @@ impl Endpoint {
         true
     }
 
+    /// `(from, peer)`: the datagram's source and the player's address (TRAN-35), the same for a
+    /// direct client.
     fn on_connection_packet(
         &mut self,
         now: NetInstant,
         at: NetInstant,
-        from: SocketAddr,
+        (from, peer): (SocketAddr, SocketAddr),
         header: &Header,
         data: &mut [u8],
         out: &mut TransportEvents,
@@ -1376,6 +1481,13 @@ impl Endpoint {
         };
         if conn.wire_id != header.connection || conn.remote != from || conn.wire_id == 0 {
             return false;
+        }
+        // A session keeps the player it opened with (TRAN-35, ruling C5): dropped here, before
+        // the replay window, the budget and the AEAD, and never counted as the player's
+        // malformed packet, since the gateway, not the player, wrote the address.
+        if conn.peer != peer {
+            self.counters.relay_peer_changed += 1;
+            return true;
         }
         if !matches!(
             conn.state,
@@ -1679,6 +1791,10 @@ impl Endpoint {
             sockets.map_or(0, |s| s.io_dropped),
             c.token_cache_full,
             c.layout_mismatch,
+            c.relay_frames,
+            c.relay_untrusted,
+            c.relay_malformed,
+            c.relay_peer_changed,
         ];
         let names = [
             metrics::PACKETS_SENT,
@@ -1693,6 +1809,10 @@ impl Endpoint {
             metrics::IO_DROPPED,
             metrics::TOKEN_CACHE_FULL,
             metrics::LAYOUT_MISMATCH,
+            metrics::RELAY_FRAMES,
+            metrics::RELAY_UNTRUSTED,
+            metrics::RELAY_MALFORMED,
+            metrics::RELAY_PEER_CHANGED,
         ];
         for (i, (total, name)) in totals.iter().zip(names).enumerate() {
             // Lost packets and resends are per connection and vanish with it; never go back.

@@ -35,6 +35,7 @@ mod local_frame;
 pub mod planar;
 mod query;
 mod ragdoll;
+mod region;
 mod rewind;
 pub mod serde_math;
 pub mod snapshot;
@@ -66,6 +67,7 @@ pub use query::{
     RayHit, SceneQuery, SweepHit, SweepShape,
 };
 pub use ragdoll::{Ragdoll, RagdollBone, RagdollDesc, RagdollLimits, MAX_RAGDOLL_BONES};
+pub use region::{RegionGrid, RegionId, SEAM_MARGIN_M};
 pub use rewind::{RewindBuffer, RewindStats, RewoundView};
 pub use snapshot::{
     BodySelection, BodyState, PhysicsSnapshotFilter, MAX_SNAPSHOT_BODIES, SNAPSHOT_MAGIC,
@@ -73,8 +75,9 @@ pub use snapshot::{
 };
 pub use tick_interp::{
     drawn_snaps, publish_tick_alpha, record_previous, register_tick_interpolation,
-    reset_tick_alpha, NoTickInterpolation, PreviousTransform, TickAlpha, TickInterpolationPlugin,
-    TickRecorder, PUBLISH_ALPHA_ORDER, RECORD_PREVIOUS_ORDER, RESET_ALPHA_ORDER,
+    reset_tick_alpha, DrawnCuts, NoTickInterpolation, PreviousTransform, TickAlpha,
+    TickInterpolationPlugin, TickRecorder, PUBLISH_ALPHA_ORDER, RECORD_PREVIOUS_ORDER,
+    RESET_ALPHA_ORDER,
 };
 pub use types::{
     BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc, ColliderHandle, CollisionLayer,

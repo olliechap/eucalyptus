@@ -944,6 +944,48 @@ impl PackageReader {
         )
     }
 
+    /// Reads only the tables of a package `len` bytes long: `tables` is its first bytes, at
+    /// least up to [`PackageHeader::table_len`]. Lookups and spans work ([`Self::level_span`]);
+    /// any read of an asset's data fails, since its blocks are not here. A patcher uses it to
+    /// find where a new package keeps the assets it wants first before the rest has arrived
+    /// (PKG-06).
+    pub fn from_tables(name: &str, len: u64, tables: Vec<u8>) -> Result<Self, IoError> {
+        if (tables.len() as u64) < HEADER_SIZE {
+            return Err(IoError::Package(format!("{name}: shorter than its header")));
+        }
+        let header = PackageHeader::parse(&tables[..HEADER_SIZE as usize])?;
+        let extents = Extents::check(&header, len, name)?;
+        if (tables.len() as u64) < header.table_len() {
+            return Err(IoError::Package(format!(
+                "{name}: its tables end at {}, and {} bytes are given",
+                header.table_len(),
+                tables.len()
+            )));
+        }
+        let mut tables = tables;
+        tables.truncate(header.table_len() as usize);
+        let table_bytes = tables
+            [header.toc_off as usize..(header.toc_off + extents.tables_len) as usize]
+            .to_vec();
+        let names = tables
+            [header.names_off as usize..(header.names_off + header.names_len) as usize]
+            .to_vec();
+        let dicts = match extents.dicts_len {
+            0 => Vec::new(),
+            n => tables[header.dict_off as usize..(header.dict_off + n) as usize].to_vec(),
+        };
+        Self::build(
+            name.to_string(),
+            Source::Memory(tables.into()),
+            len,
+            header,
+            &table_bytes,
+            &names,
+            &dicts,
+            VerifyMode::Never,
+        )
+    }
+
     /// Reads a package over HTTP range requests (IO-17): `bytes` holds its tables, and its
     /// blocks arrive a range chunk at a time. Every block's hash is checked on every read, so a
     /// refetched chunk is checked again whatever `io.verify_blocks` says. The hash is a 32-bit
@@ -2007,6 +2049,32 @@ mod tests {
             writer.add(asset).unwrap();
         }
         writer.finish().unwrap()
+    }
+
+    #[test]
+    fn a_reader_over_only_the_tables_finds_spans_and_reads_no_data() {
+        let bytes = pack(sample());
+        let whole = PackageReader::from_bytes("t.mpak", bytes.clone(), VerifyMode::Always).unwrap();
+        let table_len = whole.header().table_len() as usize;
+        let len = bytes.len() as u64;
+        let tables =
+            PackageReader::from_tables("t.mpak", len, bytes[..table_len].to_vec()).unwrap();
+        assert_eq!(tables.len_bytes(), len);
+        assert_eq!(tables.asset_count(), 3);
+        assert_eq!(tables.lookup_path("c.bin"), Some(AssetId(3)));
+        for level in 0..2 {
+            assert_eq!(
+                tables.level_span(AssetId(3), level).unwrap(),
+                whole.level_span(AssetId(3), level).unwrap()
+            );
+        }
+        assert!(tables.read_level(AssetId(3), 1).is_err(), "no data is here");
+        // Extra bytes past the tables are dropped; too few are refused.
+        assert!(PackageReader::from_tables("t.mpak", len, bytes.clone()).is_ok());
+        assert!(
+            PackageReader::from_tables("t.mpak", len, bytes[..table_len - 1].to_vec()).is_err()
+        );
+        assert!(PackageReader::from_tables("t.mpak", 10, bytes[..table_len].to_vec()).is_err());
     }
 
     #[test]
