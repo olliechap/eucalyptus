@@ -216,12 +216,23 @@ cook that would write Opus fails with one that names the feature and the setting
 A browser build turns off the client's `https` and `opus` features: the page does TLS, and
 libopus has no wasm32 build. Until the WebTransport client and gateway land (TRAN-34, TRAN-35), it
 also turns off `online` and `net`. Both link the UDP transport, which does not compile for
-wasm32 (KERN-39). So a browser client keeps at most `world`:
+wasm32 (KERN-39). So a browser client keeps at most `world`.
+
+Cargo merges every entry for one dependency into one, whatever target it is under, so a
+wasm32-only entry with `default-features = false` beside a normal entry with defaults still gets
+them. Turn the defaults off in the one normal entry, and add the native-only features in a
+non-wasm32 entry:
 
 ```toml
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+[dependencies]
 euc_client = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine commit>", default-features = false, features = ["world"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+euc_client = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine commit>", default-features = false, features = ["world", "opus", "https", "online", "net"] }
 ```
+
+With Cargo's version 2 resolver (edition 2021 and later), the second entry's features are on
+only in a native build.
 
 A 2D game's browser build keeps none of them. `xtask check-server` resolves the browser client
 with `world`, `online` and `net` on, and checks it links no TLS and no async runtime. That check
