@@ -2022,6 +2022,10 @@ and the page needs `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Polic
 some hosts cannot set. Decide after the single-threaded 3D slice is measured in Chrome (VER-33).
 Ollie confirmed that order on 2026-12-01 (project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S, item 2 "whatever is best", taking option (c)): the decision waits for VER-33's numbers.
 
+**From AUD-22.** A browser Opus stream's WebCodecs decoder lives in the opening thread's JS table,
+so its refills (`euc.audio.stream_decode`) must stay on that thread when workers exist: run them
+on the page's main thread, or pin each stream's refills to the thread that opened it.
+
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs); [web-play.md](../../web-play.md) ("Threads").
 
 ### KERN-34 Scoped spawns and row bands without a box
