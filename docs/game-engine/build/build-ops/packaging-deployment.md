@@ -31,7 +31,7 @@
   pipeline cache before it records done; every later launch starts a background boot walk
   (`BootWarmup`) that builds the payload's pipelines from that cache without blocking the first
   frame, with progress for a menu. `launch_install` picks the walk; `warm_pipelines` calls it.
-- PKG-06 (review): patches. `PatchPlan` downloads in three phases (`Boot` with each `.mpak`'s
+- PKG-06 (done): patches. `PatchPlan` downloads in three phases (`Boot` with each `.mpak`'s
   tables, `CurrentCell` from a `PatchFocus` of new-image spans, `Rest`), and `apply::Patcher`
   downloads a phase, reads the new tables from what has arrived, rebuilds the new build beside
   the install, verifies it and swaps it in, resuming or rolling back after an interruption.
@@ -227,7 +227,7 @@ the milestone that prepares a release, beside the certification reports (PKG-07)
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PKG-01 | review |
+| P4 | L | PKG-01 | done |
 
 **Goal.** A client goes from its installed build to a new one by downloading only the chunks it
 lacks, phase by phase (boot set, then its current cell, then the rest), and the delta applicator
@@ -278,7 +278,7 @@ apply or swap resumes or rolls back, and the old build stays playable until the 
 checked (chunk hashes, file hashes, then `verify_install`); no network code (a downloader is a
 `ChunkSource` a launcher supplies).
 
-**Built (review).** As in Change. Within the engine's rules: no new crate dependency
+**Built.** As in Change. Within the engine's rules: no new crate dependency
 (`euc_asset_db` was already a dev-dependency and is now an optional one under `tools`), and the
 applicator sits under `tools` like the depot install it extends.
 
@@ -300,6 +300,9 @@ Still open:
   boundary with a mount swap.
 - The agent surface's "explain a patch plan" and the golden `PatchPlan` JSON for a fixture
   corpus are not written.
+- Filed as PKG-32 (sweep-all-a1-ruling row 12, as PKG-31 there): `recover` reports a swap whose first rename failed as finished.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 12: MARK WITH FILING (PKG-32; PKG-31 in the ruling, renumbered); built in #995 (`867d0c765`); retro read against its Review list in the ruling; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 **Spec.** Task slicing step 4; module spec Patching.
 
@@ -409,7 +412,7 @@ Review fixes on #706 (`reviews/p4m-b6a-pr706-review-pkg.md`):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PKG-01 | review |
+| P4 | M | PKG-01 | done |
 
 **Scope.** Three ids name a build today: packaging's `BuildId(u128)`, the compile-time
 `EUC_BUILD_ID` stamp and telemetry's `BuildId(u64)`. Bring the run-time id to the release id
@@ -437,6 +440,10 @@ the dedicated server host still takes its `BuildId` from its caller, and remote 
 `build_min` stays a `u64` compared against the wider id, though a content-derived release id has
 no order (both noted for the telemetry owner); `EUC_BUILD_IDENTITY`, the soak's source-tree
 identity, is a different thing and stays.
+
+Still open, filed as TELE-26 (sweep-all-a1-ruling row 11): remote config's `build_min` against an id with no order, and the dedicated server's id from its manifest.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 11: MARK WITH FILING (TELE-26); built in #988 (`c048aecb2`); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 
 ### PKG-15 Shipped binaries carry no build-machine paths
@@ -489,7 +496,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PKG-03, ONLN-05 | review |
+| P4 | S | PKG-03, ONLN-05 | done |
 
 Filed from reviews/onln05-pr432-review.md (ruling 1). ONLN-05's local cluster copies the
 connect-token key from its Secret into a 0600 file owned by 65532 with an `alpine/kubectl` init
@@ -504,7 +511,7 @@ passes PKG-03's proof; the cluster test runs with it.
 
 **Done when.** `cargo test -p euc_package`; the ONLN-05 cluster script runs; `cargo run -p xtask -- ci`.
 
-**Built (review).** A new crate, `engine/crates/build-ops/euc_keycopy` (side `server`, ships,
+**Built.** A new crate, `engine/crates/build-ops/euc_keycopy` (side `server`, ships,
 std and libc only; layer 5 beside `euc_package` in `engine/layers.ron`, a protected file whose
 one new line needs the architect's approval), with the binary `euc-keycopy SRC DST [SRC DST ...]`.
 "Refuse a symlink" is read as: never create, replace or write through a link at the target
@@ -530,10 +537,11 @@ are clean. A static build packed as above gave a FROM scratch image (user 65532,
 no capabilities as 65532, it copied a Secret-style key to a 0600 file owned by 65532, refused
 the same target a second time (exit 1) and printed its usage on one argument (exit 2).
 
-Not run: the cluster script. `up.sh` stopped at the helm download, which this container's network
-policy refuses (HTTP 403 from `get.helm.sh`); kind and kubectl had downloaded and checked. The
-"cluster script runs" check is a person's step on a machine that can reach the pinned downloads:
-`cluster/run.sh 2>&1 | tee pkg16-cluster.log` from `engine/`.
+The cluster script ran at #947's `b5b0c7c40` (`ci-logs/pkg16-cluster-run-b5b0c7c.log`): the key
+copier packed FROM scratch and imported by digest as the init steps' image, the cluster tests
+passed and `run.sh: ok`, with no key, join key or token in the log.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 10: MARK; built in #947 (`d82d9b5fe`); reviewed in `reviews/pr947-keycopy-layers-review.md` (C1, C2 met); cluster run `ci-logs/pkg16-cluster-run-b5b0c7c.log`; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### PKG-17 A `services-ship` profile for the online services' image
 
@@ -1076,7 +1084,7 @@ The release gate (batch27-ruling-B C1) is met.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-17 | review |
+| P4 | S | PLAT-17 | done |
 
 **Scope.** Since PLAT-17 a Linux crash report lists every loaded shared library with its GNU
 build-id, so a frame in a game's plugin or an engine `.so` is rebased to that library. The packer
@@ -1116,6 +1124,8 @@ offset is named `fixture_lib_work+0x4`; declined, it ships stripped; a library l
 not a live crash: a crash inside a loaded library is PLAT-17's `euc_platform` test, and loading
 one here would need `unsafe`, which this crate forbids.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 9: MARK; built in #962 (`64c7ba2b7`); retro read in the ruling; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
 ### PKG-27 A minimum wasm-opt version
 
 | Milestone | Size | Depends on | Status |
@@ -1153,7 +1163,7 @@ the wasm, the report names 108 and 110, and the release packs). CONTRIBUTING.md 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | BUILD-24 | review |
+| P4 | S | BUILD-24 | done |
 
 **Goal.** Filed by the BUILD-24 done ruling (`reviews/done-sweep/batch36-ruling-a.md`, § BUILD-24). `euc-package`'s `build_release` (`src/bin/euc-package.rs`) calls `euc_build::check_shipped_features` on the build it is about to make, so `euc-package package` run directly (not through `xtask package`) is checked too. `server_image` reads `euc_build::is_test_only_feature` instead of its own copy, and the copy and its pin test go. The `euc_package` → `euc_build` peers entry in `engine/layers.ron` gets its architect approval at this WP.
 
@@ -1184,9 +1194,9 @@ change to `euc_build` now reaches `euc_package` and, through the dev edges that 
 avoided by keeping its `euc_package` edge a dev-dependency; `affected::tests` asserts the new
 reach.
 
-Still open:
-- Person check: architect approval of the `("euc_package", "euc_build")` peers entry in
-  `engine/layers.ron` (the WP's Goal asks for it at this WP).
+Person check, met: the architect (delegated) approved the `("euc_package", "euc_build")` peers entry in `reviews/p4-batch957-965-architect.md` §2; its C1 (`euc_build` leaves `no_plugin_process`) is met.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 8: MARK; built in #962 (`64c7ba2b7`); the peer edge approved (architect, delegated) in `reviews/p4-batch957-965-architect.md` §2, its C1 met; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### PKG-30 The packer reads line tables
 
@@ -1212,6 +1222,78 @@ and `build_release`; `euc_build::BuildProfile::plan`.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md),
 [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (crash symbolication).
+
+### PKG-31 A web release with a threaded variant, its headers and its loader
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PKG-24, BUILD-43, KERN-33 | blocked: VER-33 rule (reviews/kern33-threads-ruling.md) |
+
+**Goal.** With `package.web_threads` on, `euc-package package --target web` ships both variants and
+a loader that picks one. With it off (the default), the release is byte-for-byte what it is today.
+The ruling is `reviews/kern33-threads-ruling.md` (Q2, Q3).
+
+- **Loader.**
+  - The page lists its modules in `<meta name="euc-wasm-variants">`, threaded first.
+  - Its loader takes the threaded one only if all three hold:
+    - `self.crossOriginIsolated === true`;
+    - `typeof SharedArrayBuffer === "function"`;
+    - a shared `WebAssembly.Memory` can be made.
+  - `?euc-threads=0` forces the single-threaded module.
+- **Headers.** `_headers` gains isolation headers by `package.web_isolation`:
+  - `coop-credentialless` (default): `Cross-Origin-Opener-Policy: same-origin` and
+    `Cross-Origin-Embedder-Policy: credentialless`;
+  - `coop-require-corp`: the same with `Cross-Origin-Embedder-Policy: require-corp`;
+  - `document-isolation`: `Document-Isolation-Policy: isolate-and-credentialless`, for pages that
+    must stay embeddable or open popups.
+  Each hashed file is precompressed and cached as PKG-24 does.
+- **Settings.** Declare in `packaging-deployment.settings.ron` (section "Web", scope Project,
+  phase 5, not live until read):
+  - `package.web_threads`: Bool, default false;
+  - `package.web_isolation`: Enum (`coop-credentialless`, `coop-require-corp`,
+    `document-isolation`), default `coop-credentialless`.
+- **Docs.** `docs/games.md` "Browser builds" gains a hosting table:
+  - Netlify and Cloudflare Pages read `_headers`;
+  - GitHub Pages gets the single-threaded build only;
+  - itch.io's opt-in "SharedArrayBuffer support" embed option;
+  - portals that frame the game, and Document-Isolation-Policy for them;
+  - the popup and third-party iframe costs from the ruling's Q2 table.
+
+**Tests.**
+
+- A release with `web_threads` off is identical to today's: an existing golden or a byte compare.
+- With it on: both modules are present, the meta lists them in order, `_headers` holds the right
+  lines for each mode, and the hashed files are cached for a year.
+- The loader's choice is a pure function, tested under each combination of the three checks.
+
+**Done when.** The settings are read (`live: true`), and the release and the docs are as above.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (web release);
+[web-play.md](../../web-play.md) ("Packaging and hosting").
+
+### PKG-32 A swap whose first rename failed is not reported as finished
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | PKG-06 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 12 (PKG-06), as PKG-31 there;
+renumbered at marking, since `reviews/kern33-threads-ruling.md` took PKG-31. `apply` writes
+the journal as `Swapping` before it renames the install to `old/`. If that rename fails (on
+Windows, a file held open), the install is untouched, but the next `recover` or `Patcher::open`
+sees the install present, reports `Recovery::Finished`, and deletes the verified staging and the
+downloads, so a launcher believes the new build is installed.
+
+**Scope.** `recover` reports `Finished` only when the install's manifest hash is the journal's
+`to` (or `old/` holds the previous build); a swap that never moved the install resumes from
+staging or reports that nothing changed, keeping the downloads. On a resumed apply, a staged
+file that is a hard link into the install is not `chmod`ed (its mode is the old file's).
+
+**Done when.** A test where the first rename fails: the install is the old build, `recover`
+does not report `Finished`, and the next `apply` swaps without downloading again; the
+hard-link mode test; `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
+
+**Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (patching).
 
 ## Module rules for implementers
 

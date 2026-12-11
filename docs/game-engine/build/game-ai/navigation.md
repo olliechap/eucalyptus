@@ -1284,7 +1284,7 @@ the full gate is green.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-18, TERR-33 | review |
+| P4 | S | NAV-18, TERR-33 | done |
 
 **Goal.** Filed by the NAV-18 done ruling (`reviews/done-sweep/batch39-ruling-b.md` R7, F1). The
 navigation spec's memory table ("Loaded cells only (tag `MemTag::Nav`)") and its budget row
@@ -1335,8 +1335,9 @@ Still open:
 - Not charged: tiles the tile cache rebuilds at run time (they replace a cell's tile in the mesh
   until the cell goes), a `NavMesh` a game builds or loads outside a partition, and the
   `"lane"` kind's `StreamedLaneGraph`. Each would need its own charge; none is in this WP.
-- Person check: the tag (a new fixed tag, `World.Nav`, rather than an alternative of the memory
-  owner's), approved at review as the WP asks.
+- Person check, met: the tag (a new fixed tag, `World.Nav`, rather than an alternative of the memory owner's) was approved (delegated) in `reviews/done-sweep/sweep-all-b-ruling.md` row 13, following TERR-33's `World.Terrain`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 13: MARK; built in #994 (`a9407c3c9`); its person check, the `World.Nav` tag, approved (delegated) in the ruling; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ## Module rules for implementers
 

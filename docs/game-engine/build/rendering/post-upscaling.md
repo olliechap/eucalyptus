@@ -2143,7 +2143,7 @@ Standing rule:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POST-18 | review |
+| P4 | S | POST-18 | done |
 
 **Goal.** Filed by the POST-18 done ruling (`reviews/done-sweep/batch42-ruling-a.md` R2, F2),
 from POST-18's named follow-up. Since POST-18, render-size targets are allocated at the largest
@@ -2205,15 +2205,17 @@ Choices made:
   forward volume are unchanged: the WP names the fog, cluster and cloud passes.
 
 Still open:
-- Person check: VER-20's POST-18 line is re-timed on the reference GPU (4K, DRS held at 0.5):
+- Person check: (Delegated, Decision Maker, 2026-12-11: carried to VER-20, sweep-all-d-ruling row 10.) VER-20's POST-18 line is re-timed on the reference GPU (4K, DRS held at 0.5):
   the fog, cluster and cloud passes against the same passes at a native 0.5 render size. Nothing
   here was timed; the dispatch counts are what changed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 10: MARK WITH CARRY (VER-20); built in #958 (`81064cd0`); retro read in this ruling; the re-timing carried to VER-20; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
 
 ### POST-28 Colour-vision filters: hue-preserving range, a simulation severity, tritan checked
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POST-02 | review |
+| P4 | S | POST-02 | done |
 
 **Goal.** Filed by delegated review (Decision Maker, 2026-12-08, `reviews/done-sweep/post02-q7-post16-ruling.md` part 1, question 7). The
 colour-vision correction keeps the hue it creates, authors can simulate anomalous vision as well as
@@ -2276,9 +2278,11 @@ Brettel's tritan at severity 0.5 with one pixel on each plane
 section, clip 4 and how-to-reproduce notes are updated.
 
 Still open:
-- The renderer owner's review, including Brettel's tritan in place of Machado's, and severity below
+- (Delegated, Decision Maker, 2026-12-11, as renderer owner: approved, Brettel's tritan and the mix below 1 included; sweep-all-d-ruling P2.) The renderer owner's review, including Brettel's tritan in place of Machado's, and severity below
   1 for tritan as a mix with the image rather than a published anomalous-tritan model.
 - `post_get_stack` does not report the severity yet; its output schema is unchanged here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 11: MARK; built in #998 (`775df508`); retro read and the renderer owner's review in this ruling (P2); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
 
 ### POST-29 Colour-vision correction: a test with people who have each kind
 

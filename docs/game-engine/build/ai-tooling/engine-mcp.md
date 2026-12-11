@@ -415,7 +415,7 @@ oversubscribe one adapter.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MCP-07 | review |
+| P4 | M | MCP-07 | done |
 
 **Scope.** Resource subscriptions for long runs, spec, symbol and decision search over
 `euc_knowledge`'s index, tool profiles.
@@ -456,12 +456,15 @@ subscribed_tasks_send_updates` and `a_profile_in_initialize_narrows_the_tool_lis
 -p euc_engine_mcp_client`; `cargo test -p euc_verify --test doc_freshness --test
 surface_contract`; `cargo run -p xtask -- ci`.
 
-**Built (review).** As expanded above. `catalogue.json` regenerated (three `engine_*_search`
+**Built.** As expanded above. `catalogue.json` regenerated (three `engine_*_search`
 tools and `surface_profiles`). Still open:
 - A profile carried in a capability token, so the orchestrator attaches one per task (the
   module spec's "for that token"); `profiles` in the catalogue export; the
   `bench_list_profile` budget row (no bench added, so no baseline change).
 - Session state subscriptions (component change feeds) and server-sent events over HTTP.
+- Filed as MCP-42 (sweep-all-a1-ruling row 4): live task resources skip the connection's grants and the audit.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 4: MARK WITH FILING (MCP-42); built in #989 (`bebf71f32`); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### MCP-13 Fleet-scale sessions
 
@@ -1752,7 +1755,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | VER-27 | review |
+| P4 | M | VER-27 | done |
 
 **Goal.** Filed by the VER-27 done ruling (`reviews/done-sweep/batch43-ruling-a.md` A7, F2), from
 VER-27's Still open. `gate.surface_contract` runs every tool example and checks each output
@@ -1832,11 +1835,13 @@ Still open:
   meets that state; the surface gate will name it.
 - `mcp.validate_output` (results checked at call time) is still not read.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 1: MARK; built in #965 (`1d8cc9d70`); retro read in the ruling (no PR review); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
 ### MCP-39 The MCP server's threads guard their signal stacks
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PLAT-20 | review |
+| P4 | XS | PLAT-20 | done |
 
 **Goal.** Filed by the PLAT-20 done ruling (`reviews/done-sweep/batch47-ruling-a.md` A1). The
 threads `euc_engine_mcp` starts (`http.rs`, `mcp.rs`, `net_udp.rs`, `studio.rs`, `sync_lane.rs`)
@@ -1847,11 +1852,13 @@ crash report. Start them through `euc_platform::spawn_guarded`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md); platform.md crash handling.
 
-**Built (review).** Every thread `euc_engine_mcp` starts outside its tests goes through
+**Built.** Every thread `euc_engine_mcp` starts outside its tests goes through
 `euc_platform::spawn_guarded`: `mcp-watch` (`mcp.rs`), `studio-link` (`studio.rs`), the
 UDP session child's stdin watcher and `net_udp.step` (`net_udp.rs`), and `mcp-http-refuse`,
 `mcp-http-accept` and each connection's `mcp-http-read` (`http.rs`). `sync_lane.rs` starts no
 thread outside its tests, so it is unchanged. Thread names and error handling are as before.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 2: MARK; built in #960 (`69f82922b`); retro read in the ruling; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### MCP-40 A plugin replay's child runs logged calls in the replay context
 
@@ -1906,7 +1913,7 @@ the same hash on every side. Unit tests: `process::tests::only_a_replay_line_run
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | MCP-35 | review |
+| P4 | XS | MCP-35 | done |
 
 **Goal.** Filed by the MCP-35 done ruling (`reviews/done-sweep/batch49-ruling-b.md` B2), from
 the PR #937 review (`reviews/p4-pr937-review.md`, L5 and F3). Add a test that the largest
@@ -1926,6 +1933,31 @@ naming the section, offset and size, when the largest is over
 the largest pages are 8,773 bytes (`functions`, 12 entries), 2,364 (`script_types`, 6) and 4,311
 (`types`, 7), so `MAX_LIMIT` stays 200 and no tool schema changed. The test fails once the
 registry grows past the cap, and lowering `MAX_LIMIT` then is a schema change under invariant 5.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 3: MARK; built in #962 (`64c7ba2b7`); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
+### MCP-42 Live task resources answer to the connection's grants
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | MCP-12 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 4 (MCP-12). `resources/read`
+and `resources/subscribe` of `euc://tasks/<id>` read the board directly (`McpServer::
+resources_read`, `Subscriptions::read`), so a stdio connection whose grants lack `catalogue.read`
+(the permission `tasks_get` needs) reads every task and hears of every change, and nothing is
+audited. The permission model is the module's "Human review required".
+
+**Scope.** Live task reads, subscriptions and the updates they send require the permission
+`tasks_get` requires, checked against the connection's grants and token as a tool call is; a
+refusal is a JSON-RPC error naming the permission; each read and subscribe is written to the
+audit log like a call. `resources/templates/list` lists the task template only when it is granted.
+
+**Done when.** A test where a connection granted only `capture` is refused a task read and a
+subscription, and one granted `catalogue.read` gets both, with audit lines;
+`cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (permissions, resources).
 
 ## Module rules for implementers
 

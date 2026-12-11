@@ -927,8 +927,7 @@ Still open:
   `command.rs`, `caps.rs`), each with its `SAFETY` comment; the crate's allowance is unchanged.
 - Person check: that freed memory is never reused before its serial completes
   (`destroyed_memory_is_reused_only_after_its_serial_completes`, `a_collect_frees_only_serials_that_completed`).
-- Person check: `Barrier::Aliasing` now takes `Placed`, a public API change (`euc_renderer`'s
-  graph adapted); and `ValidationKind::Aliasing` is a new stable code (10).
+- Person check, met (architect, delegated, sweep-all-e-ruling.md): `Barrier::Aliasing` takes `Placed`, and `ValidationKind::Aliasing` is stable code 10; the `euc_rhi` side of #900 is signed off there. The `euc_rhi_vulkan` code waits on its own retro review.
 - Person check: the memory types, block sizes and dedicated rules on a discrete GPU with a BAR
   window and with ReBAR (lavapipe has one host-visible device-local type).
 
@@ -1067,8 +1066,7 @@ Still open:
   and image layouts beyond `GENERAL` (RHI-11).
 - The in-place read guards of RHI-27 (`writable`): they concern readback buffers (RHI-10d).
 - Debug names on staging chunks (RHI-10a's open item).
-- Person check: the public `euc_rhi::staging_core` module and `StagingStats::direct_writes`
-  (public API; one CTS literal and one unit-test literal changed with it).
+- Person check, met (architect, delegated, sweep-all-e-ruling.md): the public `euc_rhi::staging_core` module (moved unchanged in logic) and `StagingStats::direct_writes`.
 - Person check: every new `unsafe` block in `euc_rhi_vulkan` (`memory.rs` mapping and
   `MappedPtr`'s `Send`/`Sync`, `staging.rs`, `uploads.rs`, `copy.rs`, `command.rs`), each with
   its `SAFETY` comment; the crate's allowance is unchanged.
@@ -1455,8 +1453,7 @@ impl std::future::Future for TimestampReadback {
   public API only gains the `Future` impls.
 
 Still open:
-- Person check: run `tests/cts/readback.rs`, `tests/cts/timestamps.rs` and `tests/lost.rs` on one
-  real GPU backend (Vulkan, D3D12 or Metal) before `done`.
+- Person check: run `tests/cts/readback.rs`, `tests/cts/timestamps.rs` and `tests/lost.rs` on one real GPU backend (Vulkan, D3D12 or Metal); to be carried to VER-23 at marking, not held (sweep-all-e-ruling.md). RHI-22 itself waits on RHI-06.
 
 **Built.** `src/readback.rs`: `ReadbackCore` keeps the bookkeeping without `wgpu`:
 - pooled 256 KiB chunks, and a dedicated chunk (64 KiB rounded) for a larger read;
@@ -1690,12 +1687,8 @@ Still open:
   idle chunks still go after `READBACK_TRIM_FRAMES`.
 - Charging from tools or the studio, which hold devices without a client.
 - An overlay page for the gauges; they are registered and readable, not shown on a page.
-- Person check: `euc_rhi` gains `euc_memory` as a normal dependency (it was a dev-dependency). It
-  is a downward edge and `layers.ron` is unchanged, but the memory spec's interface table names
-  a `StagingLedger` in `euc_memory` with per-fence charges; this charges by diff from the RHI
-  instead and leaves `euc_memory` untouched. Confirm that reading of "GPU staging accounting".
-- Person check: the trim level is fixed at Soft and the trim also runs on every refused charge;
-  confirm no setting is wanted for either.
+- Person check, met (architect, delegated, sweep-all-e-ruling.md): `euc_memory` as a normal dependency, and the per-frame charge from the RHI as the reading of the memory spec's "GPU staging accounting" (no `StagingLedger`); the `euc_rhi` sign-off for #733 given there.
+- Person check, met (architect, delegated, sweep-all-e-ruling.md): the trim fixed at Soft and run on a refused charge; no setting wanted.
 
 ### RHI-24 Consistent double-destroy reports
 
@@ -2187,12 +2180,9 @@ Still open:
   `euc_materials`, `euc_vfx`, `euc_geometry`, `euc_ui`) still use `Device::read_timestamps`; each
   can move to the encoder read in its own WP. Not changed here (out of scope, and other agents'
   crates).
-- Person check: run `tests/cts/readback.rs` and `tests/cts/timestamps.rs` on one real GPU backend
-  (Vulkan, D3D12 or Metal) before `done`, as RHI-22 asks.
-- Person check: `euc_renderer::PassTimer::resolve` now takes `&mut self` (a public signature
-  change in the renderer; no caller outside it in this repository).
-- Person check: no shader, pipeline or material changed. The `eucalyptus` MCP board was not
-  reachable from the container; this paragraph is the record.
+- Person check: run `tests/cts/readback.rs` and `tests/cts/timestamps.rs` on one real GPU backend (Vulkan, D3D12 or Metal); to be carried to VER-23 with RHI-22's at marking (sweep-all-e-ruling.md).
+- Person check, met (architect, delegated, sweep-all-e-ruling.md): `euc_renderer::PassTimer::resolve` takes `&mut self`; approved, with the `euc_rhi` sign-off for #736.
+- Person check, met (architect, delegated, sweep-all-e-ruling.md): no shader, pipeline or material changed (#736's files).
 
 **Spec.** What to build item 11; Upload staging ring (in-stream slices).
 
@@ -2930,6 +2920,48 @@ The audit also moves the 3D blocking readbacks that return `WouldBlock` on a pag
 
 Still open:
 - WebGPU compatibility mode: Open for a person (renderer spec Risks); not part of this WP.
+
+### RHI-39 The RHI and renderer in a threaded web build
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | BUILD-43, RHI-34 | blocked: VER-33 rule (reviews/kern33-threads-ruling.md) |
+
+**Goal.** Under `atomics`, wgpu's web types are not `Send` or `Sync`, because
+`fragile-send-sync-non-atomic-wasm` does nothing there. WebGPU objects also cannot cross workers.
+Keep every GPU object on the page's thread and make the RHI compile and stay sound there. The
+ruling is `reviews/kern33-threads-ruling.md` (Q1).
+
+- **Page-thread handles.** Under `cfg(all(target_family = "wasm", target_feature = "atomics"))`,
+  `euc_rhi` wraps its wgpu handles in a page-thread type.
+  - The type has `unsafe impl Send` and `unsafe impl Sync`, with `// SAFETY:` comments.
+  - Every access checks it is on the thread that made the device, and panics with a message naming
+    KERN-33 if not.
+  - `_assert_send_sync` holds in this build.
+- **Recording on the page's thread.** In this build, `euc_renderer`'s graph records every pass
+  there: `max_lists` is 1, and nothing is recorded on `jobs.scope`.
+  - CPU preparation that touches no GPU object (culling lists, sorting, instance data) may still
+    run on jobs.
+  - Audit every other renderer and feature path that calls the RHI from a job. List them in the
+    Built paragraph, and move each one or mark it page-thread.
+- **No change** on native or in the single-threaded web build.
+
+**Tests.**
+
+- The threaded clippy step compiles `euc_rhi` and `euc_renderer`.
+- A `wasm-test` in the threaded build: an RHI call from a worker panics with the message.
+- A frame recorded with workers present matches the single-threaded frame. Compare the image hash
+  in VER-54's smoke.
+
+**Done when.**
+
+- The threaded 3D fixture draws in VER-54.
+- The RHI and renderer specs' Implementation status are updated.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (web); [renderer.md](../../modules/rendering/renderer.md)
+(render graph).
+
+**Human review required.** The `unsafe impl Send` and `unsafe impl Sync`, and the thread check.
 
 ## Module rules for implementers
 

@@ -2062,7 +2062,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | VOX-10 | review |
+| P4 | XS | VOX-10 | done |
 
 **Goal.** Filed by the #941 re-review (`reviews/p4-pr941-review.md`, addendum; not blocking).
 VOX-10's `read_regular` in `euc_voxel_bake/src/agent_surface.rs` checks the file type with
@@ -2080,7 +2080,7 @@ non-regular file where the platform allows it.
 
 **Done when.** `cargo test -p euc_voxel_bake`; `cargo run -p xtask -- ci`.
 
-**Built (review).** `read_regular` checks the opened handle's own metadata instead of the path's.
+**Built.** `read_regular` checks the opened handle's own metadata instead of the path's.
 It must be a regular file of at most `MAX_VOXEL_FILE_BYTES`, and the read stays bounded in case
 the file grows. On unix it opens with `O_NOFOLLOW | O_NONBLOCK` (`libc`, unix only, behind
 `tools`):
@@ -2094,6 +2094,8 @@ Tests: the existing link and FIFO tests pass. The new unit test
 regular file, a FIFO, a folder and a link.
 
 **Spec.** [voxel.md](../../modules/rendering/voxel.md); VOX-10 above.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-e-ruling.md` row 1: MARK; built in #947 (`d82d9b5fe`); security retro read in the ruling; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### VOX-16 The voxel keyframe sink's memory bound
 

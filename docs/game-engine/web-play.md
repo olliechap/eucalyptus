@@ -63,12 +63,13 @@ on 2026-11-27: WebGPU for 3D, WebGL2 kept for 2D.
 
 ### Threads
 
-A browser build runs on the page's one thread. The job pool runs jobs inline there (KERN-32),
-which is fine for 2D games. Wasm threads need `SharedArrayBuffer`, which needs the page to be
-cross-origin isolated (two HTTP headers some hosts cannot set) and, for Rust's
-`wasm32-unknown-unknown`, a nightly toolchain with `-Zbuild-std`, where the engine pins stable
-Rust 1.99. **Plan:** single-threaded first; measure the 3D slice in Chrome (VER-33); decide on
-threads then (KERN-33 is `blocked: decision`).
+A browser build runs on the page's one thread, and the job pool runs its jobs inline there
+(KERN-32). That is the web build: it ships on stable Rust, needs no headers and works on every
+host. Threads are an opt-in second build of a game's release for pages that are cross-origin
+isolated. It needs a pinned nightly for `-Zbuild-std`. The loader picks it only when
+`crossOriginIsolated` is true. GPU, audio and other JS objects stay on the page's thread, and
+workers run CPU-only jobs. Whether it is built next follows VER-33's numbers by the rule in
+`reviews/kern33-threads-ruling.md` (KERN-33, P5).
 
 ### Content
 
@@ -77,9 +78,9 @@ game starts and mount from memory (IO-16). A 3D game's is not: its reads go to a
 issues HTTP range requests and completes on later frames (IO-17), with the package laid out for
 that (APIPE-38). The package's signature check runs either way. Not yet met over HTTP: a
 package read in range chunks can be checked block by block against its signature (IO-22,
-review), but `Content` has no trusted key yet, so it mounts unverified,
-and its fetched chunks stay in memory until IO-21, which must land before a 3D web game whose
-package is over about 1 GiB ships.
+done), but `Content` has no trusted key yet, so it mounts unverified. Its fetched chunks are
+kept within `io.web_chunk_budget_mb`, least recently used dropped first (IO-21, done), which a
+3D web game whose package is over about 1 GiB needs before it ships.
 
 A 3D game can ship two packages: `web-client` (BC) and `web-client-etc2` (ETC2, EAC and RGB9E5)
 for adapters without BC, which would otherwise decode every BC texture on the CPU at four to eight
@@ -139,7 +140,10 @@ A person re-reads these; the plan does not edit them.
   as an async runtime, since it only drives the page's own microtask queue (Ollie, 2026-12-01, project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S, taking the recommendation).
 - **`transport.md`'s Open question on browser clients** and **`online-services.md`'s on region
   ping from a web build**: answered by the online step, which Ollie accepted on 2026-12-01.
-- **Threads**: KERN-33 waits for a decision after VER-33. Ollie confirmed that order on 2026-12-01.
+- **Threads**: decided (delegated review, 2026-12-11, `reviews/kern33-threads-ruling.md`).
+  Single-threaded is the web build and the fallback. Threads, if built, are an opt-in isolated
+  variant on a pinned nightly. Whether they come next follows VER-33's numbers by that ruling's
+  rule, which keeps Ollie's 2026-12-01 order.
 - **New crates** for the gateway: decided (delegated review, 2026-12-11): `wtransport` 0.7 with
   ring, in the `euc_webtransport_gw` service crate only (`reviews/tran35-crate-ruling.md`; TRAN-35).
 
@@ -150,14 +154,15 @@ A person re-reads these; the plan does not edit them.
    a browser from its first commit. All of it rests on PLAT-24, which is in review with its
    person check open, so it starts with `plan --ready --allow-review` until that check is done.
 2. **3D in Chrome**: RHI-33, RHI-34, the RHI-35 audit and the per-feature fixes it files,
-   MEM-18, AUD-20, APIPE-38, IO-17, VER-32, then the person's frame-budget run (VER-33) and the
-   threads decision (KERN-33).
+   MEM-18, AUD-20, APIPE-38, IO-17, VER-32, then the person's frame-budget run (VER-33).
 3. **Online** (accepted 2026-12-01): TRAN-34, TRAN-35, ONLN-26, VER-34.
 
-Estimate: about 18 agent-days for step 1, 27 for step 2 (with threads, before the fixes the RHI-35 audit files) and 12 for step 3, before review.
+Estimate: about 18 agent-days for step 1, 27 for step 2 (before the fixes the RHI-35 audit files) and 12 for step 3, before review. Threads, if VER-33's rule calls for them, are about 10 agent-days in P5 (KERN-33, BUILD-43, RHI-39, ECS-37, PKG-31, VER-54).
 
 ## Targets
 
 For the P3a phase game on the reference machine in desktop Chrome: first frame within 10 s on a
 50 Mbit/s link, 60 fps at 1080p on its default quality, under 2 GiB of tab memory. For a 2D
-starter game: under 5 MB of compressed download and a first frame within 3 s.
+starter game: under 5 MB of compressed download and a first frame within 3 s. These figures are the defaults of the
+`verify.web.*` settings in `verification.settings.ron`, which `xtask web-budget` (VER-52) reads;
+the two change together, by a person.

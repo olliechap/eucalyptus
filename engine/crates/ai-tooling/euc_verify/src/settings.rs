@@ -18,6 +18,16 @@ pub const IMAGE_P99_MAX: &str = "verify.golden.image_p99_max";
 pub const HARDWARE_IMAGE_MEAN_MAX: &str = "verify.golden.hardware_image_mean_max";
 pub const HARDWARE_IMAGE_P99_MAX: &str = "verify.golden.hardware_image_p99_max";
 pub const DETERMINISM_SMOKE_TICKS: &str = "verify.determinism_smoke_ticks";
+/// The web budget's link and web-play.md's targets (VER-52). `xtask web-budget` reads them from
+/// the project's settings and judges each figure against them; it never gates.
+pub const WEB_LINK_MBIT: &str = "verify.web.link_mbit";
+pub const WEB_LINK_RTT_MS: &str = "verify.web.link_rtt_ms";
+pub const WEB_FIRST_FRAME_3D_S: &str = "verify.web.first_frame_3d_s";
+pub const WEB_FPS_3D: &str = "verify.web.fps_3d";
+pub const WEB_CANVAS_HEIGHT_3D_PX: &str = "verify.web.canvas_height_3d_px";
+pub const WEB_TAB_MEMORY_3D_MIB: &str = "verify.web.tab_memory_3d_mib";
+pub const WEB_DOWNLOAD_2D_MB: &str = "verify.web.download_2d_mb";
+pub const WEB_FIRST_FRAME_2D_S: &str = "verify.web.first_frame_2d_s";
 /// Ticks each trace covers in the determinism step's comparison across builds (VER-14). `xtask`
 /// reads it from the project's settings for the trace tests it runs.
 pub const CROSS_BUILD_TICKS: &str = "verify.cross_build_ticks";

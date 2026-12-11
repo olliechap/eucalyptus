@@ -2206,7 +2206,7 @@ and closes in time with 0, at the first round trip and at the end.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | PLAT-24 | review |
+| P4w | L | PLAT-24 | done |
 
 **Scope.** In a browser the transport's socket is a WebTransport session (`web-sys`): unreliable
 datagrams carry the same packets UDP does today, so channels, reliability, encryption and
@@ -2243,11 +2243,13 @@ where the development gateway makes its certificate. See the spec's Implementati
 
 **Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 5: MARK; built in #1013 (`2fdd035b9`), #1019 (`6c1fccb0a`); module rule person review given in the ruling; qa-lead sign-off of `ci/pre-merge.ron`'s 'clippy 3d net client wasm32' given in the ruling (Q3); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
+
 ### TRAN-35 A WebTransport gateway in front of the dedicated server
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | TRAN-34 | review |
+| P4w | L | TRAN-34 | done |
 
 **Scope.** Browsers cannot send raw UDP, and no crate a dedicated server links may link an async
 runtime. A separate `service` process terminates WebTransport over HTTP/3 and relays each browser
@@ -2310,6 +2312,8 @@ binaries). Networking, crypto and
 handshake code get a person's review (module rules 3 and 4).
 
 **Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 6: MARK (after TRAN-34); built in #1013 (`2fdd035b9`), #1016 (`e438def69`); module rule person review given in the ruling; reviewed in `reviews/p4w-pr1013-review.md`, R1 closed in its recheck; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
 
 ### TRAN-36 The link conditioner calls `euc_math::det`
 
@@ -2403,7 +2407,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PLAT-20 | review |
+| P4 | XS | PLAT-20 | done |
 
 **Goal.** Filed by the PLAT-20 done ruling (`reviews/done-sweep/batch47-ruling-a.md` A1).
 `euc_transport/src/server_io.rs` starts its IO thread without `euc_platform::guard_current_thread`,
@@ -2415,9 +2419,11 @@ person's review (module rule 4).
 
 **Spec.** [transport.md](../../modules/networking/transport.md); platform.md crash handling.
 
-**Built (review).** `ServerUdpIo` starts each `euc-net-io-N` thread through
-`euc_platform::spawn_guarded`; nothing else changes (name, error path, join on drop). Needs a
-person's review (module rule 4).
+**Built.** `ServerUdpIo` starts each `euc-net-io-N` thread through
+`euc_platform::spawn_guarded`; nothing else changes (name, error path, join on drop). Reviewed
+(module rule 4): `reviews/p4-batch957-965-security.md` §3.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 8: MARK; built in #960 (`69f82922b`); module rule person review given in the ruling; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
 
 ### TRAN-40 Moving rustls past 0.23.47
 
