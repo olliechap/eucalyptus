@@ -154,6 +154,94 @@ impl WebFiles {
     }
 }
 
+/// A local-storage entry: the file's text after `t`, or, for bytes that are not UTF-8, base64
+/// after `b`.
+pub(super) fn encode(data: &[u8]) -> String {
+    match std::str::from_utf8(data) {
+        Ok(text) => format!("t{text}"),
+        Err(_) => format!("b{}", base64(data)),
+    }
+}
+
+pub(super) fn decode(entry: &str) -> Option<Vec<u8>> {
+    if let Some(text) = entry.strip_prefix('t') {
+        return Some(text.as_bytes().to_vec());
+    }
+    unbase64(entry.strip_prefix('b')?)
+}
+
+const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim_end_matches('=');
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let mut acc = 0u32;
+    let mut bits = 0;
+    for c in text.bytes() {
+        let v = ALPHABET.iter().position(|&a| a == c)? as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// The names of local storage's engine entries (`(name, entry)`, the prefix already taken off)
+/// that do not decode, so the start can name them once (PLAT-34). They are left in place.
+pub(super) fn undecodable(entries: impl IntoIterator<Item = (String, String)>) -> Vec<String> {
+    entries
+        .into_iter()
+        .filter(|(_, entry)| decode(entry).is_none())
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// How long the start waits for IndexedDB to open and load before it goes on with local storage
+/// (PLAT-34): a timer, not a loop. A late `success` closes the database and changes nothing.
+pub(super) const OPEN_TIMEOUT_MS: i32 = 10_000;
+
+/// The open's outcome is decided once: by the first of `success`, `error`, `blocked` and the
+/// timer. A later one finds it decided and, for a database it holds, closes it.
+#[derive(Debug, Default)]
+pub(super) struct OpenRace {
+    decided: bool,
+}
+
+impl OpenRace {
+    /// True for the first outcome, which the start acts on; false for every later one.
+    pub fn decide(&mut self) -> bool {
+        !std::mem::replace(&mut self.decided, true)
+    }
+
+    pub fn decided(&self) -> bool {
+        self.decided
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +450,62 @@ mod tests {
         assert!(page.local.is_empty());
         assert_eq!(page.idb.get(SAVE), None);
         assert_eq!(page.idb.get(&bad), Some(&b"torn".to_vec()));
+    }
+    /// PLAT-34: local-storage entries that do not decode are named, not dropped or read.
+    #[test]
+    fn undecodable_entries_are_named() {
+        let bin = [0xff_u8, 0, 7, 200];
+        for bytes in [&b"settings"[..], &bin[..], &[][..]] {
+            assert_eq!(decode(&encode(bytes)).unwrap(), bytes);
+        }
+        let bad = undecodable([
+            ("/g/config/settings.ron".to_string(), encode(b"x = 1")),
+            ("/g/saves/a".to_string(), "b!!not base64".to_string()),
+            ("/g/saves/b".to_string(), "zsomething".to_string()),
+            ("/g/saves/c".to_string(), encode(&bin)),
+        ]);
+        assert_eq!(bad, ["/g/saves/a", "/g/saves/b"]);
+    }
+
+    /// PLAT-34: the open is decided once, by the first of success, error, blocked and the timer.
+    #[test]
+    fn the_open_is_decided_once() {
+        let mut race = OpenRace::default();
+        assert!(!race.decided());
+        assert!(race.decide(), "the timer, say");
+        assert!(race.decided());
+        assert!(!race.decide(), "a late success changes nothing");
+        const { assert!(OPEN_TIMEOUT_MS > 0) };
+    }
+
+    /// PLAT-34: after the database closes, each write fails at once and stays pending, so the
+    /// journal carries every one of them to local storage and the next start moves them in.
+    #[test]
+    fn writes_after_the_database_closes_all_reach_the_journal() {
+        let (mut files, _) = WebFiles::load([("/s/old".to_string(), b"1".to_vec())], []);
+        let a = files.write("/s/a", b"a");
+        files.fail(a.seq);
+        let journal: Vec<_> = files
+            .page_hide()
+            .into_iter()
+            .map(|j| format!("{j:?}"))
+            .collect();
+        assert_eq!(journal.len(), 1);
+        let b = files.write("/s/b", b"b");
+        files.fail(b.seq);
+        let journal = files.page_hide();
+        assert_eq!(
+            journal,
+            [Journal::Set("/s/a", b"a"), Journal::Set("/s/b", b"b")]
+        );
+        let (reloaded, moved) = WebFiles::load(
+            [("/s/old".to_string(), b"1".to_vec())],
+            [
+                ("/s/a".to_string(), b"a".to_vec()),
+                ("/s/b".to_string(), b"b".to_vec()),
+            ],
+        );
+        assert_eq!(moved.unwrap().keys, ["/s/a", "/s/b"]);
+        assert_eq!(reloaded.read("/s/b"), Some(&b"b"[..]));
     }
 }

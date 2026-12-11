@@ -674,7 +674,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | SET-14 | todo |
+| P4w | S | SET-14 | done |
 
 **Goal.** Filed by the #933 post-merge review (`reviews/p4-pr933-postmerge-review.md`, M1, M2,
 L1 to L3). Player settings, with the client.
@@ -702,6 +702,27 @@ fails the SET-14 tests under `EUC_REQUIRE_GPU=1`; a probe that never lands gives
 unranked; the batch-span timing ranks a GPU whose passes each read under 100 µs.
 
 **Spec.** [player-settings.md](../../modules/gameplay/player-settings.md), [rhi.md](../../modules/rendering/rhi.md).
+
+**Built.**
+- M1: `TimedPassProbe` submits the warm-up and then the timed passes in batches of
+  `PROBE_PASSES_PER_SUBMIT` (2), one submit a poll; `most_passes_in_a_submit` reports the most.
+- M2: `SettingsStore::quality_edits` counts preset and tiered-row sets and resets this session;
+  the client reads it when the ranking starts, and `first_launch_since` applies the preset only
+  when it has not moved, recording `recommended` either way (`PlayerSettings::recommended`).
+- L1: the SET-14 tests in `euc_rhi`, `euc_settings` and `euc_client` fail under
+  `EUC_REQUIRE_GPU=1` when the adapter has no timestamps.
+- L2: `PendingFacts` gives up after `PROBE_GIVE_UP_POLLS` (600) polls, or `give_up_after(n)`,
+  and answers unranked.
+- L3: `batch_pass_ms` times each batch from its first begin to its last end over its passes.
+- Tests: `a_page_times_the_canned_pass_without_waiting` (at most 2 passes a submit),
+  `a_preset_set_before_the_ranking_lands_survives_it` and
+  `a_preset_chosen_while_the_page_ranks_its_gpu_stays` (store and client; a reset of a tiered
+  row counts too), `a_probe_that_never_lands_gives_up_unranked`, and the unit tests
+  `the_probe_submits_its_passes_two_at_a_time` and
+  `a_batch_span_times_passes_shorter_than_the_quantum`. Run on lavapipe with
+  `EUC_REQUIRE_GPU=1`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 3: MARK; built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); the protected `euc_rhi` change approved as architect there; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). Every dependency is `done`.
 
 ## Module rules for implementers
 

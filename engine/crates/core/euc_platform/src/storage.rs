@@ -13,6 +13,18 @@
 //! the files still in flight go into local storage synchronously, as far as it has room, and the
 //! next start moves them into IndexedDB. A tab or browser that crashes before the transaction
 //! completes keeps the previous save.
+//!
+//! One window is left open (PLAT-34): a journal entry is removed when a transaction as new as
+//! it completes, which the page learns in that transaction's `complete` event. If a page that
+//! was hidden (its in-flight saves journaled) is shown again, saves the same file again, and the
+//! browser crashes after that newer transaction commits but before its `complete` event runs,
+//! the next start reads the older journal entry over the newer value. The save that comes back
+//! is the one before the last. A generation stored with each value would close it; that is not
+//! built.
+//!
+//! IndexedDB that does not open within a bound, is blocked by another tab, or closes under the
+//! game (another tab's upgrade, or the browser) never stops the game: it starts, or goes on,
+//! with local storage, and the next start moves those entries in.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;

@@ -605,7 +605,7 @@ which this rule redacts in a capture; no other message text formats an address.
   formatted into a message prints. Whether to scan messages too is for a person to decide.
 - The email pass keeps a quoted local part (`"jo doe"@example.com`) and an address written
   with "at" and "dot" (`jo at example dot com`).
-- (Filed as DIAG-15, batch45-ruling-a F1; built by DIAG-15, review.) URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
+- (Filed as DIAG-15, batch45-ruling-a F1; built by DIAG-15, done.) URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
   `pw@host` only when the host has a dot and a letter label.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A7, #928 (`01d3b665`): merged tree 33ad5e41 = the final head 31e2b4e3, full ci `ci-logs/p4m/batch4-31e2b4e3-ci.log`; security review's M1 to M4 and M3b met; DIAG-15 filed; record `reviews/done-sweep/DIAG-13.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
@@ -651,7 +651,7 @@ A stop reports its files' bytes. `euc_engine_mcp` registers the surface with
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | DIAG-13 | review |
+| P4m | XS | DIAG-13 | done |
 
 **Goal.** Filed by the DIAG-13 done ruling (`reviews/done-sweep/batch45-ruling-a.md` A7, F1), from
 DIAG-13's Still open. The capture log redacts IP and email addresses in field values by their
@@ -678,7 +678,7 @@ redaction tests pass unchanged; the cost per field stays linear (no backtracking
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture log, redaction).
 
-**Built (review).** `euc_diagnostics/src/session.rs`: `redact_url_userinfo` runs first in
+**Built.** `euc_diagnostics/src/session.rs`: `redact_url_userinfo` runs first in
 `redact_shapes`, before the IPv6, IPv4 and email passes, so every field value the capture log
 writes, and every `redact_text` (a crash upload's message, PLAT-30), has the userinfo of each
 `scheme://userinfo@host` replaced by `<redacted>`. The rule is MCP-25's, implemented here
@@ -712,6 +712,8 @@ pass does not help, these are still written as they are:
 - R3: Unicode whitespace inside a password (U+00A0, U+3000).
 - R4: scheme-less `user:secret@host` shapes (`app:pw@tcp(127.0.0.1:3306)/db`, `user:pw@db`),
   outside the URL rule.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 8: MARK; record `reviews/done-sweep/DIAG-15.md`; built in #966 (ce5f302d); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### DIAG-16 One userinfo redaction for the capture log, crash messages and the MCP audit
 

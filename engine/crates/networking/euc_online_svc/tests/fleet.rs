@@ -530,7 +530,7 @@ mod agones {
     fn the_allocation_body_is_one_buffer_that_never_grew() {
         let api = FakeApi::start(vec![]);
         let fleet = agones(&api, Duration::from_millis(800));
-        let body = fleet.allocation_body(&request(0x0123_4567));
+        let body = fleet.allocation_body(&request(0x0123_4567)).unwrap();
         assert_eq!(body.capacity(), 4096);
         assert!(body.len() < 1024, "{}", body.len());
         let key = host()

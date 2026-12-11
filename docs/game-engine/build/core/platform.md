@@ -1527,7 +1527,7 @@ security person check under the delegation); the raw keyboard reader moved to PL
 - *Found: the game's ring can drop a key edge.* When the ring is full and holds no motion to
   merge or drop, PLAT-D9 drops its oldest event, which can be a key or button press or release;
   a lost release leaves a key held down. `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it`
-  pinned that rule, and PLAT-32 (review) now keeps every edge.
+  pinned that rule, and PLAT-32 (done) now keeps every edge.
 - *Windows (ruling Q2).* No raw keyboard on Windows: `RIDEV_INPUTSINK` (and
   `RIDEV_EXINPUTSINK`) delivers keys typed into other apps, and a message-only window has no
   foreground-only registration. The module spec's design item 5 now says so.
@@ -1588,7 +1588,7 @@ No Windows raw keyboard in any case (PLAT-19's ruling).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PLAT-19 | review |
+| P4m | S | PLAT-19 | done |
 
 **Goal.** Found while building PLAT-19. When `RawInput`'s ring is full, `make_room_in` merges or
 drops motion first, but once only edges are left PLAT-D9 drops the oldest event, which can be a
@@ -1612,7 +1612,7 @@ The raw thread's own ring and backlog already keep every press (PLAT-05, PLAT-10
 - `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it` is replaced by that test, and
   `a_full_ring_merges_motion_and_keeps_key_order` still passes.
 
-**Built (review).** Growth, not taps: a tap would still lose the time between press and
+**Built.** Growth, not taps: a tap would still lose the time between press and
 release, and growth loses nothing.
 - `make_room_in` takes `Edges`: the pad thread's backlog passes `Drop` (unchanged, PLAT-10); the
   game's ring passes `Keep`, and step 4 then removes nothing and returns `Room::OnlyEdges`.
@@ -1643,9 +1643,9 @@ release, and growth loses nothing.
     where they asserted a drop;
   - `a_full_ring_merges_motion_and_keeps_key_order` passes unchanged.
 
-Provisional on: PLAT-19 (review).
-
 **Spec.** [platform.md](../../modules/core/platform.md) (input, PLAT-D9).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 10: MARK (retro read done here); record `reviews/done-sweep/PLAT-32.md`; built in #949 (4fba11d0); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`. Retro read in the ruling (no PR review named #949).
 
 ### PLAT-33 `plat.crash_handler`'s default is an option the engine has
 
@@ -1678,7 +1678,7 @@ the engine's settings files pass.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-27 | todo |
+| P4w | S | PLAT-27 | done |
 
 **Goal.** Filed by `reviews/done-sweep/opencode-ruling.md` F1, from PLAT-27's retro-review
 (`reviews/retro-opencode-PLAT-27.md` N1, N2, N3 and N5). A browser build always starts its
@@ -1703,6 +1703,28 @@ the logic can be pure Rust; for the glue, a wasm test if ci's `wasm tests` runne
 IndexedDB, otherwise a person check carried to VER-23.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
+
+**Built.**
+- `open_web_storage` sets a timer (`OPEN_TIMEOUT_MS`, 10 s, in `storage_web_files.rs`); the
+  first of `success`, `error`, `blocked` and the timer decides the open (`OpenRace`). When the
+  timer wins, `done` gets `LocalStorage { reason }`; a later `success`, or a load that finishes
+  after it, closes the database and starts nothing.
+- `blocked` is an error naming another tab. On `versionchange` the database is closed; after
+  that or its `close` event, `Indexed::close` warns once, journals what is in flight, and each
+  later write goes straight to local storage (`closed`), for the next start to move in.
+- At start, one warning names the `euc:` entries that do not decode (`undecodable`); they are
+  left in place.
+- The journal-generation question, decided here: the window is stated in `storage.rs`'s promise
+  (a crash after a newer transaction commits but before its `complete` event runs brings back the
+  older journal value), not closed. Closing it needs a generation stored with each value and
+  journal entry, and a format change for saves already in browsers.
+- The local-storage codec moved to `storage_web_files.rs`, so it is tested natively.
+- Tests, native: undecodable entries are named; the open is decided once; writes after a close
+  all reach the journal and the next start moves them in. The browser glue has no wasm test
+  (ci's runner is node, with no IndexedDB): a person check carried to VER-23 (a slow, blocked
+  and upgraded open in Chrome), in VER-23's list (verification.md; batch-p4w-1020-ruling row 2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 2: MARK WITH CARRY (VER-23: the slow, blocked and upgraded open in Chrome); built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). Every dependency is `done`.
 
 ### PLAT-35 One home-folder rule for platform and diagnostics, with both Windows forms
 

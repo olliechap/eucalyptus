@@ -3666,7 +3666,7 @@ Networking review made (delegated, 2026-12-08, `reviews/done-sweep/batch42-rulin
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | REPL-41 | review |
+| P4m | S | REPL-41 | done |
 
 **Scope.** Filed by the review of REPL-41's draft (`reviews/p4m-repl41-draft-review.md` F1).
 REPL-41 checks that a recording with keyframe hooks is the same bytes twice in one test process
@@ -3677,7 +3677,7 @@ session with a keyframe source (the voxel source, or a test source) in each of t
 compare the digests, so the v2 bytes are compared across processes, and across platforms where
 the double run's results are compared.
 
-**Built (review).**
+**Built.**
 - `euc_replication` `tests/keyframe_hooks.rs`: `hooked_replay_trace`, ignored, run by the
   determinism step with `EUC_DETERMINISM_TRACE` and `EUC_DETERMINISM_TRACE_TICKS`. It records
   the hooked session (the test source `test::Counter`, two moving entities, one multicast at
@@ -3711,11 +3711,13 @@ builds over 600 ticks`. `xtask`'s `traces_of_different_lengths_fail` and
 
 **Review.** Networking code, a person's review (module rule 4).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 16: MARK (module rule 4 review given here); record `reviews/done-sweep/REPL-45.md`; built in #970 (4537e9be); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`. Module rule 4 review given in the ruling.
+
 ### REPL-46 The RPC burst harness counts its tail
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | REPL-42 | review |
+| P4m | XS | REPL-42 | done |
 
 **Goal.** Filed by `reviews/done-sweep/batch54-ruling.md` B2 (Q3). `rpc_burst_measurement`
 runs 256 seeds and asserts that nothing is refused at `SERVER_BURST_SECONDS`, but the tail
@@ -3742,7 +3744,7 @@ rpc_burst_measurement` passes and prints the rates; `cargo test -p euc_replicati
 **Spec.** [replication.md](../../modules/networking/replication.md) (Burst headroom against
 loss stalls); `reviews/p4m-repl42-burst-ruling.md`.
 
-**Built (review).** Test code only; the limiter and `SERVER_BURST_SECONDS` do not change.
+**Built.** Test code only; the limiter and `SERVER_BURST_SECONDS` do not change.
 - `rpc_burst_measurement` (ignored, run by hand in release) runs 4,096 seeds a case, about
   2.5 minutes on 10 threads here. Each case prints the bucket its runs needed, its refused runs
   with their seeds, and its sessions that did not connect. Refusals and sessions that did not
@@ -3768,4 +3770,6 @@ loss stalls); `reviews/p4m-repl42-burst-ruling.md`.
 **Tests.** `the_rate_bound_is_clopper_pearson`: `1 − 0.05^(1/n)` at k = 0 for 64, 256 and
 4,096, 0.1158% for 1 in 4,096, and 1 at k = n. The guard
 `an_honest_client_at_its_full_rate_is_never_rate_limited_on_the_supported_links` passes as before.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 17: MARK (module rule 4 review given here); record `reviews/done-sweep/REPL-46.md`; built in #982 (6b7a10c8); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`. Module rule 4 review given in the ruling.
 

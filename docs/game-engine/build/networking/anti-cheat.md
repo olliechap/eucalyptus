@@ -1021,7 +1021,7 @@ Still open: mass static destruction denies lag compensation to lagging clients f
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | INPUT-17, ACHT-04 | review |
+| P4m | S | INPUT-17, ACHT-04 | done |
 
 **Goal.** Filed by the #937 review (`reviews/p4-pr937-review.md`, F1). Since INPUT-17 a client
 computes aim assist and sends it as the frame's `AimAssistDelta`, but nothing on a server calls
@@ -1049,7 +1049,7 @@ signal; the sampled check fits the server tick's budget.
 **Done when.** The tests above, `cargo test -p euc_anticheat`, and `cargo run -p xtask -- ci`.
 Detection changes get a person's review.
 
-**Built (review).**
+**Built.**
 - **`AimAssistAuditor`** (`src/assist.rs`), a `ServerValidator` a game registers with its
   `ServerAimTargets`, the server's own targets for a connection's player over its rewound state.
   It reads netcode's `ServerInputs` each tick, and takes the mode's assist tuning and `max_tier`
@@ -1138,7 +1138,7 @@ Detection changes get a person's review.
   measured 0.141 ms before a failed choice stopped being run twice). 105,584 frames in each
   case; all agree in the first and all differ in the second.
 
-**Still open.**
+**Still open, filed as ACHT-22 (batch55-ruling).**
 - Registering the auditor from `AntiCheatServerPlugin`, with the game's targets and a
   `SampleKey::random` per match, and making its two settings live.
 - A game's `ServerAimTargets` over its rewound state; the game supplies it.
@@ -1151,11 +1151,13 @@ Detection changes get a person's review.
   5% `ClockSync` nudge moves the rotation term by up to 3 codec steps. `assemble_frames` has
   no production caller yet.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 14: MARK WITH FILING (ACHT-22, the audit's wiring); record `reviews/done-sweep/ACHT-18.md`; built in #983 (d5755be3); code-pin rows #1014, #993; on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
+
 ### ACHT-21 The player's assist tier reported, and targets named by net id
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ACHT-18 | review |
+| P4m | S | ACHT-18 | done |
 
 **Goal.** Filed by the #983 review (`reviews/p4m-pr983-review.md`, ruling 1 and condition 5).
 ACHT-18's auditor cannot see the player's tier, gyro toggle or held target, so it accepts any
@@ -1279,7 +1281,7 @@ review.
   its header's input schema hash moved, 0xeceac69b1278bb1b to 0x75e08daa1929b558;
   `worst_case_message_fits_the_mtu_floor` sends the widest net id.
 
-**Still open.**
+**Still open, filed as ACHT-22 (batch55-ruling).**
 - A client plugin that runs `AssistDeclarer` before the runner and sends the RPC, and the
   auditor's registration (ACHT-18's Still open), with the two settings made live.
 - A declaration that arrives after its first frame was checked (a reliable resend behind loss
@@ -1297,6 +1299,8 @@ review.
   replication's `NetEntity` id, the same on both ends, and the game's `ServerAimTargets` lists
   only targets replicated to that connection, or an honest client is recomputed against one it
   could not see.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 15: MARK WITH FILING (ACHT-22, shared with ACHT-18); record `reviews/done-sweep/ACHT-21.md`; built in #1010 (3efb8c25); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### ACHT-19 The flood cap against honest clients
 
@@ -1333,6 +1337,46 @@ already sweep from the eye, and pin it with a test. If it does not, make it so.
 on the server.
 
 **Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md).
+
+### ACHT-22 The aim-assist audit wired into the server and the client
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | ACHT-21 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/batch55-ruling.md` (ACHT-18 and ACHT-21), which mark the
+auditor and the declaration done with their Still open pointing at "the wiring WP". Today no
+engine plugin registers `AimAssistAuditor`, no client plugin runs `AssistDeclarer`, and the four
+`anticheat.assist_*` settings are not live. Before any competitive mode ships with assist, wire
+both ends and measure the honest bar the input spec sets.
+
+**Scope.**
+- Server: `AntiCheatServerPlugin` registers the auditor with the game's `ServerAimTargets` and a
+  `SampleKey::random` per match; `assist_sample_n`, `assist_max_per_tick`,
+  `assist_declare_interval_s` and `assist_undeclared_grace_s` read from resolved settings and
+  made `live: true`.
+- Client: a plugin that runs `AssistDeclarer` before the aim-assist runner and sends the
+  declaration RPC; `assemble_frames` given the clock-dilated tick length, not the nominal one.
+- The net-id contract (ACHT-21 Still open): `AimTarget::net_id` is replication's `NetEntity` id,
+  and a game's `ServerAimTargets` lists only targets replicated to that connection; a test that
+  breaks either fails.
+- Per-frame device-kind changes (a `Mouse` or gyro-off mark on a flick frame) counted per
+  connection.
+- A soak of honest assisted clients against a real `ServerAimTargets` over rewound state, which
+  measures the input spec's ≥ 99.9% agreement, sets the tolerance (one codec step today) and
+  reports whether `differs_review` can be turned on.
+- The undeclared-connection policy (refuse assist, or check at the mode's `max_tier` after the
+  grace): propose one with the soak's numbers; a person decides.
+
+**Tests.** A server built through the plugin audits a connection end to end (a mouse-frame
+delta is `MOUSE_ASSIST`, a hopped tier differs once declared); the honest soak's agreement and
+tolerance printed and asserted at the bar; the settings read live; the net-id contract test.
+
+**Done when.** The tests above, `cargo test -p euc_anticheat -p euc_input`, and
+`cargo run -p xtask -- ci`. Detection changes get a person's review (security).
+
+**Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md); [input.md](../../modules/gameplay/input.md)
+(aim assist); ACHT-18, ACHT-21.
 
 ## Module rules for implementers
 

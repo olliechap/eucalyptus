@@ -130,6 +130,9 @@ pub struct SettingsStore {
     game: Values,
     /// A document was committed since [`SettingsStore::take_committed`].
     committed: AtomicBool,
+    /// Changes to the quality preset or a tiered row this session (SET-15), so a first launch
+    /// that ranks its GPU late can tell whether the player chose in the meantime.
+    quality_edits: u64,
 }
 
 impl SettingsStore {
@@ -147,6 +150,7 @@ impl SettingsStore {
             now: None,
             game: Values::new(),
             committed: AtomicBool::new(false),
+            quality_edits: 0,
         }
     }
 
@@ -578,7 +582,14 @@ impl SettingsStore {
         }
         let value = SettingValue::Text(tier.as_str().to_string());
         self.store_row(QUALITY_PRESET_KEY, PlayerScope::Machine, value);
+        self.quality_edits += 1;
         self.save()
+    }
+
+    /// How many times this session the quality preset or a tiered row was set or reset
+    /// (SET-15). Compare two readings to tell whether the player chose between them.
+    pub fn quality_edits(&self) -> u64 {
+        self.quality_edits
     }
 
     /// Changes one row and saves. Editing a tiered row stores every tiered row at the current
@@ -637,6 +648,7 @@ impl SettingsStore {
                 }
             }
             self.machine.values.set(key, value);
+            self.quality_edits += 1;
         } else {
             if scope == PlayerScope::Profile {
                 self.stamp(Page::of(key).id());
@@ -663,6 +675,14 @@ impl SettingsStore {
 
     /// Restores one row to the game's value, else its default (or its preset value).
     pub fn reset(&mut self, key: &str) -> Result<(), SettingsError> {
+        if key == QUALITY_PRESET_KEY
+            || self
+                .catalogue
+                .setting(key)
+                .is_some_and(|s| s.tiers.is_some() && s.player.is_some())
+        {
+            self.quality_edits += 1;
+        }
         self.machine.values.remove(key);
         if self.profile.values.remove(key).is_some() {
             self.stamp(Page::of(key).id());
@@ -863,6 +883,23 @@ impl SettingsStore {
         let tier = self.probe(facts)?;
         self.apply_preset(tier)?;
         Ok(tier)
+    }
+
+    /// A first launch whose GPU was ranked late (SET-15): the recommendation is recorded
+    /// either way, but the preset is applied only when no quality row or preset changed since
+    /// [`SettingsStore::quality_edits`] read `since` (a startup option, the first-launch card, a
+    /// URL parameter). Returns the recommended tier and whether it was applied.
+    pub fn first_launch_since(
+        &mut self,
+        facts: &AdapterFacts,
+        since: u64,
+    ) -> Result<(Tier, bool), SettingsError> {
+        let tier = self.probe(facts)?;
+        if self.quality_edits != since {
+            return Ok((tier, false));
+        }
+        self.apply_preset(tier)?;
+        Ok((tier, true))
     }
 
     // ----- phase 1 import -----

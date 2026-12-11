@@ -198,15 +198,21 @@ pub fn run_timed_pass(device: &Device, desc: &TimedPassDesc) -> Result<TimedPass
     })
 }
 
+/// The most canned passes one submit of a [`TimedPassProbe`] carries (SET-15): the probe's GPU
+/// work is spread over frames, so a weak GPU never stalls one frame for the whole probe.
+pub const PROBE_PASSES_PER_SUBMIT: u32 = 2;
+
 /// The canned pass started without waiting (SET-14): what a page runs, where
 /// [`run_timed_pass`] cannot wait. [`TimedPassProbe::poll`] it once a frame until it answers.
 ///
-/// Its pipeline is made at once and the passes are submitted on the first poll that finds it
-/// ready, all in one submit: the warm-up passes, then `desc.passes` timed ones, each between its
-/// own pair of timestamps, resolved and read in the same encoder. `desc.budget` does not apply,
-/// since nothing waits. It needs GPU timestamps: a device without them gets
-/// [`RhiError::Unsupported`] from [`start_timed_pass`], since a page cannot time the pass by
-/// the wall clock without waiting for it.
+/// Its pipeline is made at once. Once it is ready, each poll submits at most
+/// [`PROBE_PASSES_PER_SUBMIT`] passes, one submit a poll (SET-15): the warm-up passes first,
+/// then, from the next poll on, the timed ones in batches. A batch is timed from its first pass's
+/// begin to its last pass's end and divided by its passes, since a browser quantises timestamps
+/// (Chrome to 100 µs) and drops a zero-length pass. The last batch's submit resolves and reads
+/// every timestamp. `desc.budget` does not apply, since nothing waits. It needs GPU timestamps:
+/// a device without them gets [`RhiError::Unsupported`] from [`start_timed_pass`], since a page
+/// cannot time the pass by the wall clock without waiting for it.
 pub struct TimedPassProbe {
     device: Device,
     width: u32,
@@ -217,6 +223,12 @@ pub struct TimedPassProbe {
     target: Option<crate::Texture>,
     pool: Option<crate::TimestampPool>,
     readback: Option<crate::TimestampReadback>,
+    /// Warm-up passes submitted so far.
+    warmed: u32,
+    /// Timed passes submitted so far, in batches of these sizes.
+    batches: Vec<u32>,
+    /// The most passes one submit carried.
+    most_in_a_submit: u32,
     started: Instant,
     answered: bool,
 }
@@ -249,22 +261,48 @@ pub fn start_timed_pass(device: &Device, desc: &TimedPassDesc) -> Result<TimedPa
         target: None,
         pool: None,
         readback: None,
+        warmed: 0,
+        batches: Vec::new(),
+        most_in_a_submit: 0,
         started: Instant::now(),
         answered: false,
     })
 }
 
+/// The timed batches' sizes for `passes` timed passes: [`PROBE_PASSES_PER_SUBMIT`] each, the
+/// last one what is left.
+pub fn probe_batches(passes: u32) -> Vec<u32> {
+    let passes = passes.max(1);
+    (0..passes.div_ceil(PROBE_PASSES_PER_SUBMIT))
+        .map(|i| (passes - i * PROBE_PASSES_PER_SUBMIT).min(PROBE_PASSES_PER_SUBMIT))
+        .collect()
+}
+
+/// Milliseconds a pass from each batch's span: `ns` holds a begin and an end a batch, in
+/// nanoseconds, and `batches` the passes in each. A span that reads 0 or less (quantised away)
+/// is dropped.
+pub fn batch_pass_ms(ns: &[f64], batches: &[u32]) -> Vec<f64> {
+    ns.as_chunks::<2>()
+        .0
+        .iter()
+        .zip(batches)
+        .map(|([begin, end], &n)| (end - begin) / 1.0e6 / f64::from(n.max(1)))
+        .filter(|ms| *ms > 0.0 && ms.is_finite())
+        .collect()
+}
+
 impl TimedPassProbe {
     /// The timing once the GPU has run the passes, `None` before. Never blocks: it polls the
-    /// device without waiting, and submits the passes once their pipeline is ready (on a page a
-    /// pipeline settles on a later poll). Answers once; later calls return `None`.
+    /// device without waiting, and submits the next passes once their pipeline is ready (on a
+    /// page a pipeline settles on a later poll), at most one submit a poll. Answers once; later
+    /// calls return `None`.
     pub fn poll(&mut self) -> Option<Result<TimedPass, RhiError>> {
         if self.answered {
             return None;
         }
         self.device.poll();
         let answer = match self.readback.as_mut() {
-            None => self.submit().err().map(Err),
+            None => self.submit_next().err().map(Err),
             Some(readback) => readback
                 .try_take()
                 .map(|read| read.and_then(|ns| self.timing(&ns))),
@@ -276,8 +314,14 @@ impl TimedPassProbe {
         answer
     }
 
-    /// Submits the passes once the pipeline is ready; `Ok` while it is still pending.
-    fn submit(&mut self) -> Result<(), RhiError> {
+    /// The most passes one of its submits carried so far: at most
+    /// [`PROBE_PASSES_PER_SUBMIT`].
+    pub fn most_passes_in_a_submit(&self) -> u32 {
+        self.most_in_a_submit
+    }
+
+    /// Submits the next passes once the pipeline is ready; `Ok` while it is still pending.
+    fn submit_next(&mut self) -> Result<(), RhiError> {
         let cache = self.device.pipeline_cache();
         match cache.status(self.pipeline) {
             PipelineStatus::Pending => return Ok(()),
@@ -291,51 +335,62 @@ impl TimedPassProbe {
             PipelineStatus::Ready => {}
         }
         let device = &self.device;
-        let target = device.create_texture(&TextureDesc::d2(
-            "euc_rhi.timed_pass.target",
-            self.width,
-            self.height,
-            Format::Rgba8Unorm,
-            TextureUsage::COLOR_TARGET,
-        ))?;
-        self.target = Some(target);
-        let slots = self.passes * 2;
-        let pool = device.create_timestamp_pool(slots)?;
-        self.pool = Some(pool);
-        let (pipeline, warmup, passes) = (self.pipeline, self.warmup_passes, self.passes);
+        let all = probe_batches(self.passes);
+        let slots = all.len() as u32 * 2;
+        if self.target.is_none() {
+            self.target = Some(device.create_texture(&TextureDesc::d2(
+                "euc_rhi.timed_pass.target",
+                self.width,
+                self.height,
+                Format::Rgba8Unorm,
+                TextureUsage::COLOR_TARGET,
+            ))?);
+            self.pool = Some(device.create_timestamp_pool(slots)?);
+        }
+        let (Some(target), Some(pool)) = (self.target, self.pool) else {
+            return Ok(());
+        };
+        let pipeline = self.pipeline;
+        // The warm-up first, a submit of its own, so the timed passes start a frame later.
+        if self.warmed < self.warmup_passes {
+            let n = (self.warmup_passes - self.warmed).min(PROBE_PASSES_PER_SUBMIT);
+            device.submit_with("euc_rhi.timed_pass", |encoder| {
+                for _ in 0..n {
+                    draw_pass(encoder, target, pipeline, None);
+                }
+            });
+            self.warmed += n;
+            self.most_in_a_submit = self.most_in_a_submit.max(n);
+            return Ok(());
+        }
+        let batch = self.batches.len() as u32;
+        let n = all[batch as usize];
+        let last = batch as usize + 1 == all.len();
         let mut readback = None;
         device.submit_with("euc_rhi.timed_pass", |encoder| {
-            for pass in 0..warmup + passes {
-                let timestamps = pass.checked_sub(warmup).map(|timed| PassTimestamps {
-                    begin: Some(pool.at(timed * 2)),
-                    end: Some(pool.at(timed * 2 + 1)),
-                });
-                encoder.begin_render_pass(&RenderPassDesc {
-                    label: "euc_rhi.timed_pass".into(),
-                    color: vec![ColorAttachment::clear(target, [0.0; 4])],
-                    depth: None,
-                    timestamps,
-                });
-                encoder.set_pipeline(pipeline);
-                encoder.draw(3, 1, 0, 0);
-                encoder.end_render_pass();
+            for pass in 0..n {
+                let timestamps = PassTimestamps {
+                    begin: (pass == 0).then(|| pool.at(batch * 2)),
+                    end: (pass + 1 == n).then(|| pool.at(batch * 2 + 1)),
+                };
+                draw_pass(encoder, target, pipeline, Some(timestamps));
             }
-            encoder.resolve_timestamps(pool, 0, slots);
-            readback = Some(encoder.read_timestamps(pool, 0, slots));
+            if last {
+                encoder.resolve_timestamps(pool, 0, slots);
+                readback = Some(encoder.read_timestamps(pool, 0, slots));
+            }
         });
-        self.readback = Some(readback.expect("recorded above")?);
+        self.batches.push(n);
+        self.most_in_a_submit = self.most_in_a_submit.max(n);
+        if let Some(readback) = readback {
+            self.readback = Some(readback?);
+        }
         Ok(())
     }
 
-    /// The timing from the timed passes' timestamps, in nanoseconds.
+    /// The timing from the batches' timestamps, in nanoseconds.
     fn timing(&self, ns: &[f64]) -> Result<TimedPass, RhiError> {
-        let mut times: Vec<f64> = ns
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|[begin, end]| (end - begin) / 1.0e6)
-            .filter(|ms| *ms > 0.0 && ms.is_finite())
-            .collect();
+        let mut times = batch_pass_ms(ns, &self.batches);
         if times.is_empty() {
             return Err(RhiError::Readback(
                 "the timed pass read no time: its timestamps were empty".into(),
@@ -346,7 +401,7 @@ impl TimedPassProbe {
             adapter: self.device.info().name.clone(),
             width: self.width,
             height: self.height,
-            passes: times.len() as u32,
+            passes: self.batches.iter().sum(),
             median_ms: times[times.len() / 2],
             fastest_ms: times[0],
             clock: PassClock::GpuTimestamps,
@@ -363,6 +418,24 @@ impl TimedPassProbe {
         }
         self.readback = None;
     }
+}
+
+/// One canned pass into `target`, between `timestamps` when it is timed.
+fn draw_pass(
+    encoder: &mut crate::CommandEncoder,
+    target: crate::Texture,
+    pipeline: crate::PipelineHandle,
+    timestamps: Option<PassTimestamps>,
+) {
+    encoder.begin_render_pass(&RenderPassDesc {
+        label: "euc_rhi.timed_pass".into(),
+        color: vec![ColorAttachment::clear(target, [0.0; 4])],
+        depth: None,
+        timestamps,
+    });
+    encoder.set_pipeline(pipeline);
+    encoder.draw(3, 1, 0, 0);
+    encoder.end_render_pass();
 }
 
 impl Drop for TimedPassProbe {
@@ -403,3 +476,41 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(acc, 1.0);
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_probe_submits_its_passes_two_at_a_time() {
+        assert_eq!(probe_batches(8), [2, 2, 2, 2]);
+        assert_eq!(probe_batches(5), [2, 2, 1]);
+        assert_eq!(probe_batches(0), [1]);
+        assert!(probe_batches(64)
+            .iter()
+            .all(|&n| n <= PROBE_PASSES_PER_SUBMIT));
+    }
+
+    /// SET-15 L3: passes of 60 µs each read as 0 or 100 µs at Chrome's 100 µs quantum, so
+    /// timed one by one a fast GPU reads 0 (dropped) or 100 µs. A batch's span over its passes
+    /// keeps a reading in the right range.
+    #[test]
+    fn a_batch_span_times_passes_shorter_than_the_quantum() {
+        let quantum = 100_000.0;
+        let quantise = |ns: f64| (ns / quantum).floor() * quantum;
+        // Two batches of two 60 µs passes, starting at 1.03 ms and 2.07 ms.
+        let mut ns = Vec::new();
+        for start in [1_030_000.0, 2_070_000.0] {
+            ns.push(quantise(start));
+            ns.push(quantise(start + 2.0 * 60_000.0));
+        }
+        let ms = batch_pass_ms(&ns, &[2, 2]);
+        assert_eq!(ms.len(), 2, "no batch was dropped");
+        for pass in ms {
+            assert!((0.04..=0.1).contains(&pass), "{pass} ms");
+        }
+        // Timed one by one, the same passes read nothing: both spans fall in one quantum.
+        let single = [quantise(1_030_000.0), quantise(1_090_000.0)];
+        assert!(batch_pass_ms(&single, &[1]).is_empty());
+    }
+}

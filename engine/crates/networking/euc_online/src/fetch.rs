@@ -389,8 +389,10 @@ impl FetchTransport {
         let controller_class: Function = get(&global, "AbortController")?.dyn_into()?;
         let controller = Reflect::construct(&controller_class, &Array::new())?;
         let headers = Object::new();
-        for (name, value) in grpc_web::request_headers(auth, timeout) {
+        for (name, mut value) in grpc_web::request_headers(auth, timeout) {
             set(&headers, name, &JsValue::from_str(&value));
+            // The page's copy is the browser's; ours is wiped once handed over (ONLN-28).
+            zeroize::Zeroize::zeroize(&mut value);
         }
         let body = grpc_web::request_body(request);
         let init = Object::new();

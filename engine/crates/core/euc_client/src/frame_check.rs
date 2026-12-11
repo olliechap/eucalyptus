@@ -1,6 +1,7 @@
 //! The frame check (VER-40): a game asks for the next frame drawn to the window to be read
-//! back, and the colours at points it names are logged. Headless Chromium does not composite a
-//! WebGPU canvas, so a screenshot of one is blank; the browser smoke judges these lines instead.
+//! back, and the colours at points it names are logged. A screenshot of a WebGPU canvas in
+//! headless Chromium may be blank (VER-40 saw blank ones; VER-32's 3D fixture's was drawn), so
+//! the browser smoke judges these lines, and a screenshot only when it is drawn.
 //!
 //! Where the swapchain's images can be copied from (a page's WebGPU canvas, which the client
 //! configures for it), the image is copied in its own frame, after the frame's draw is

@@ -16,5 +16,13 @@
         // Each starter template built and tested against this engine commit (MCP-21). It fetches
         // the starter, so with no network or credential it is skipped with a message.
         (name: "starter check 2d_top_down", step: Xtask(["starter-check", "2d_top_down", "--skip-offline"]), timeout_min: Some(60)),
+        // The engine's 3D fixture built for the browser and played on WebGPU in headless
+        // Chromium on SwiftShader (VER-32). The limit covers the wasm build, a 420 s settle limit
+        // and 30 timed frames at about 4 s; frame times are reported, not gated. Points on the
+        // smoke's known-bad list are named on the last line, and one that comes out right fails
+        // the step. A missing Chromium fails it unless `--allow-missing chromium`.
+        // reviews/ver32-webgpu-bug-ruling.md Q5.
+        // Approved: reviews/ver32-protected-signoff.md, qa-lead (delegated, 2026-12-11)
+        (name: "web smoke 3d", step: Xtask(["web-3d"]), timeout_min: Some(20)),
     ],
 )

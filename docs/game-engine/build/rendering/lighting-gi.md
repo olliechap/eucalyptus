@@ -7616,7 +7616,7 @@ the UVs and it misses; with verification on, the step is re-run and agrees.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | LGT-30 | review |
+| P4m | M | LGT-30 | done |
 
 **Goal.** Filed by the LGT-30 done ruling (`reviews/done-sweep/batch39-ruling-a.md` F1, P3).
 `bench_mesh_gi_size` measures 4.9% of cooked mesh bytes against the spec's 2% on LGT-30's corpus.
@@ -7729,10 +7729,13 @@ Person check:
 - The budget row's sample: run `cargo test --release -p euc_lighting_bake --test mesh_gi_cook --
   --ignored --exact bench_mesh_gi_size --nocapture` and write its sample (1.55%, both sides as a
   package stores them) into `verify/baselines/reference/euc_lighting.json` in a commit of its
-  own (qa-lead); carried to VER-20 with LGT-30's.
+  own (qa-lead); carried to VER-20 with LGT-30's
+  (verification.md VER-20; batch55-ruling row 18).
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Data formats and schemas,
 Performance budgets), LGT-30.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 18: MARK WITH CARRY (VER-20, its line already in place; VER-23's pins line names it); record `reviews/done-sweep/LGT-49.md`; built in #984 (27d55963); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### LGT-50 Cooked GI meshes name their renderer mesh and materials
 
