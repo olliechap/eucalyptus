@@ -605,7 +605,7 @@ which this rule redacts in a capture; no other message text formats an address.
   formatted into a message prints. Whether to scan messages too is for a person to decide.
 - The email pass keeps a quoted local part (`"jo doe"@example.com`) and an address written
   with "at" and "dot" (`jo at example dot com`).
-- (Filed as DIAG-15, batch45-ruling-a F1; built by DIAG-15, review.) URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
+- (Filed as DIAG-15, batch45-ruling-a F1; built by DIAG-15, done.) URL userinfo (`https://user:pw@host`) is not a shape this WP names; its email pass hides
   `pw@host` only when the host has a dot and a letter label.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A7, #928 (`01d3b665`): merged tree 33ad5e41 = the final head 31e2b4e3, full ci `ci-logs/p4m/batch4-31e2b4e3-ci.log`; security review's M1 to M4 and M3b met; DIAG-15 filed; record `reviews/done-sweep/DIAG-13.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
