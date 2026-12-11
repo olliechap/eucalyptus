@@ -3182,8 +3182,7 @@ mod tests {
         assert_eq!(source.furthest, 2000, "read past the range");
     }
 
-    /// VER-52's warm runs: a static host's caching, hashed files for a year and the page
-    /// revalidated; the smokes keep `no-store`.
+    /// VER-52: the smoke wants the first-frame mark `xtask web-budget` reads, exactly once.
     #[test]
     fn the_smoke_wants_exactly_one_first_frame_mark() {
         assert!(check_first_frame_mark(&serde_json::json!(1)).is_ok());
@@ -3200,6 +3199,8 @@ mod tests {
         }
     }
 
+    /// VER-52's warm runs: a static host's caching, hashed files for a year and the page
+    /// revalidated; the smokes keep `no-store`.
     #[test]
     fn budget_mode_sends_hashed_files_immutable_and_the_page_no_cache() {
         use super::{cache_control, Caching};

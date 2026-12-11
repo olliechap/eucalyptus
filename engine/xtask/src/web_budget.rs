@@ -28,7 +28,15 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::cdp::{Browser, Found, Launch, Page};
-use crate::web::{console_lines, evaluate, listen_with, page_errors, Caching};
+use crate::web::{console_lines, evaluate, listen_with, Caching};
+
+/// The page's errors, less a missing `/favicon.ico`, which says nothing about the build.
+fn page_errors(events: &[Value]) -> Vec<String> {
+    crate::web::page_errors(events)
+        .into_iter()
+        .filter(|e| !(e.starts_with("log: ") && e.trim_end().ends_with("/favicon.ico")))
+        .collect()
+}
 
 pub const USAGE: &str = "cargo run -p xtask -- web-budget (<site dir> | --url <https URL>) [--targets 3d|2d] [--runs N] [--warm N] [--settle S] [--window S] [--headless] [--allow-chromium] [--native-size] [--played] [--out dir]   (VER-52)";
 
@@ -281,10 +289,13 @@ pub fn frame_stats(intervals: &[f64], target_ms: Option<f64>) -> Option<FrameSta
 }
 
 /// Which limit binds the frame rate, from the rAF intervals, the time in each rAF callback, the
-/// display's refresh interval and the target's frame time (all ms).
+/// main thread's task time per frame (`TaskDuration`, which counts work outside rAF too: event
+/// handling, fetch and IO completions, wasm called from other tasks), the display's refresh
+/// interval and the target's frame time (all ms).
 pub fn binding_limit(
     intervals: &FrameStats,
     callback_p95: f64,
+    task_ms_per_frame: Option<f64>,
     refresh_ms: f64,
     target_ms: f64,
 ) -> &'static str {
@@ -296,6 +307,9 @@ pub fn binding_limit(
     }
     if callback_p95 >= 0.8 * intervals.median {
         return "the main thread (CPU): the frame's own work fills its interval";
+    }
+    if task_ms_per_frame.is_some_and(|t| t >= 0.8 * intervals.median) {
+        return "the main thread (CPU): work outside the frame's callbacks fills its interval";
     }
     "the GPU or present: the main thread is idle for much of each frame"
 }
@@ -491,6 +505,53 @@ pub struct Judged {
     pub frame_median_ms: Option<f64>,
     pub memory_bytes: Option<u64>,
     pub download_bytes: Option<u64>,
+    /// Across runs: the cold first frames', the warm first frames' and the runs' p95s'.
+    pub first_frame_range: Option<Range>,
+    pub warm_first_frame_range: Option<Range>,
+    pub frame_p95_range: Option<Range>,
+    /// The main thread's TaskDuration and ScriptDuration per frame, the median over the cold and
+    /// over the warm runs that drew frames: `(cold, warm)`.
+    pub task_ms_per_frame: (Option<f64>, Option<f64>),
+    pub script_ms_per_frame: (Option<f64>, Option<f64>),
+}
+
+/// The minimum, maximum and spread (maximum less minimum) of a figure across runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Range {
+    pub min: f64,
+    pub max: f64,
+}
+
+impl Range {
+    pub fn of(values: &[f64]) -> Option<Self> {
+        let min = values.iter().copied().reduce(f64::min)?;
+        let max = values.iter().copied().reduce(f64::max)?;
+        Some(Self { min, max })
+    }
+
+    pub fn spread(&self) -> f64 {
+        self.max - self.min
+    }
+
+    /// ` (min .., max .., spread ..)` in `unit`, scaled by `scale`, or nothing for one value.
+    fn text(range: Option<Self>, scale: f64, unit: &str) -> String {
+        match range {
+            Some(r) if r.spread() > 0.0 => format!(
+                " (min {:.2}{unit}, max {:.2}{unit}, spread {:.2}{unit})",
+                r.min * scale,
+                r.max * scale,
+                r.spread() * scale
+            ),
+            _ => String::new(),
+        }
+    }
+
+    fn json(range: Option<Self>) -> Value {
+        range.map_or(
+            Value::Null,
+            |r| json!({ "min": r.min, "max": r.max, "spread": r.spread() }),
+        )
+    }
 }
 
 /// The judged figures over the valid `runs`.
@@ -520,13 +581,58 @@ pub fn judge_runs(runs: &[Run], targets: &Targets) -> Judged {
         .filter(|r| r.cold)
         .map(|r| r.bytes.total() as f64)
         .collect();
+    let per_frame = |cold_runs: bool, f: fn(&Run) -> Option<f64>| {
+        let mut v: Vec<f64> = valid
+            .iter()
+            .filter(|r| r.cold == cold_runs)
+            .filter_map(|r| f(r))
+            .collect();
+        median(&mut v)
+    };
     Judged {
+        first_frame_range: Range::of(&cold),
+        warm_first_frame_range: Range::of(&warm),
+        frame_p95_range: Range::of(&p95),
+        task_ms_per_frame: (
+            per_frame(true, |r| r.task_ms_per_frame),
+            per_frame(false, |r| r.task_ms_per_frame),
+        ),
+        script_ms_per_frame: (
+            per_frame(true, |r| r.script_ms_per_frame),
+            per_frame(false, |r| r.script_ms_per_frame),
+        ),
         first_frame_ms: median(&mut cold),
         warm_first_frame_ms: median(&mut warm),
         frame_p95_ms: median(&mut p95),
         frame_median_ms: median(&mut med),
         memory_bytes: valid.iter().filter_map(|r| r.memory.peak.renderer).max(),
         download_bytes: median(&mut cold_bytes).map(|b| b as u64),
+    }
+}
+
+/// "not at 1080p" (the target's height) for a 3D run whose canvas backing store is not the
+/// target's size, `--native-size` runs included.
+pub fn off_size(run: &Run, targets: &Targets) -> Option<String> {
+    let want = targets.canvas()?;
+    (run.canvas != Some(want)).then(|| format!("not at {}p", want.1))
+}
+
+/// What the judged frame times were measured at: each valid run's quality and render scale, and
+/// "not at 1080p" when any run's canvas was off the target's size.
+fn measured_at(runs: &[Run], targets: &Targets) -> String {
+    let valid: Vec<&Run> = runs
+        .iter()
+        .filter(|r| run_invalid(r, targets.kind).is_none())
+        .collect();
+    let mut at: Vec<String> = valid.iter().filter_map(|r| r.quality.clone()).collect();
+    at.dedup();
+    if let Some(off) = valid.iter().find_map(|r| off_size(r, targets)) {
+        at.insert(0, off);
+    }
+    if at.is_empty() {
+        String::new()
+    } else {
+        format!(", at {}", at.join("; "))
     }
 }
 
@@ -560,7 +666,8 @@ pub fn summary(runs: &[Run], targets: &Targets, refresh_ms: Option<f64>) -> Vec<
             match run_invalid(run, targets.kind) {
                 Some(why) => format!("invalid: {why}"),
                 None => format!(
-                    "first frame {:.2} s, {}, callback median {}, renderer peak {}, {:.2} MB",
+                    "{}first frame {:.2} s, {}, callback median {}, renderer peak {}, {:.2} MB",
+                    off_size(run, targets).map_or(String::new(), |l| format!("{l}: ")),
                     run.first_frame_ms.unwrap_or_default() / 1000.0,
                     stats.map_or("no frame in the window".to_string(), |s| format!(
                         "frames median {:.2} ms p95 {:.2} ms",
@@ -578,14 +685,16 @@ pub fn summary(runs: &[Run], targets: &Targets, refresh_ms: Option<f64>) -> Vec<
     }
     match judged.first_frame_ms {
         Some(ms) => lines.push(format!(
-            "{} first frame {:.2} s, cold median{}{}",
+            "{} first frame {:.2} s, cold median{}{}{}",
             verdict(ms / 1000.0 <= targets.first_frame_s),
             ms / 1000.0,
+            Range::text(judged.first_frame_range, 0.001, " s"),
             judged
                 .warm_first_frame_ms
                 .map_or(String::new(), |w| format!(
-                    " (warm median {:.2} s)",
-                    w / 1000.0
+                    "; warm median {:.2} s{}",
+                    w / 1000.0,
+                    Range::text(judged.warm_first_frame_range, 0.001, " s")
                 )),
             target(format!(" (target {} s)", targets.first_frame_s))
         )),
@@ -619,8 +728,10 @@ pub fn summary(runs: &[Run], targets: &Targets, refresh_ms: Option<f64>) -> Vec<
                 let stats = frame_stats(&all, Some(target_ms));
                 let cb = frame_stats(&callbacks, None);
                 lines.push(format!(
-                    "{} frame time p95 {p95:.2} ms, median {median:.2} ms{}{}",
+                    "{} frame time p95 {p95:.2} ms{}, median {median:.2} ms{}{}{}",
                     verdict(p95 <= target_ms + 0.5),
+                    Range::text(judged.frame_p95_range, 1.0, " ms"),
+                    measured_at(runs, targets),
                     stats.map_or(String::new(), |s| format!(
                         ", p99 {:.2} ms, worst {:.2} ms, {:.1}% over {:.2} ms",
                         s.p99,
@@ -631,11 +742,28 @@ pub fn summary(runs: &[Run], targets: &Targets, refresh_ms: Option<f64>) -> Vec<
                     target(format!(" (target {} fps)", targets.fps.unwrap_or_default()))
                 ));
                 if let (Some(stats), Some(cb)) = (stats, cb) {
+                    let both = |(c, w): (Option<f64>, Option<f64>)| {
+                        let ms =
+                            |v: Option<f64>| v.map_or("none".to_string(), |v| format!("{v:.2} ms"));
+                        format!("cold {}, warm {}", ms(c), ms(w))
+                    };
+                    let (task_cold, task_warm) = judged.task_ms_per_frame;
                     lines.push(format!(
-                        "main thread per frame: rAF callback median {:.2} ms, p95 {:.2} ms; binding limit: {}",
+                        "main thread per frame: rAF callback median {:.2} ms, p95 {:.2} ms; TaskDuration {}; ScriptDuration {}; binding limit: {}",
                         cb.median,
                         cb.p95,
-                        binding_limit(&stats, cb.p95, refresh_ms.unwrap_or(target_ms), target_ms)
+                        both(judged.task_ms_per_frame),
+                        both(judged.script_ms_per_frame),
+                        binding_limit(
+                            &stats,
+                            cb.p95,
+                            match (task_cold, task_warm) {
+                                (Some(c), Some(w)) => Some(c.max(w)),
+                                (c, w) => c.or(w),
+                            },
+                            refresh_ms.unwrap_or(target_ms),
+                            target_ms
+                        )
                     ));
                 }
             }
@@ -667,7 +795,7 @@ pub fn summary(runs: &[Run], targets: &Targets, refresh_ms: Option<f64>) -> Vec<
     let show =
         |b: Option<u64>| b.map_or("unavailable".to_string(), |b| format!("{:.0} MiB", mib(b)));
     lines.push(format!(
-        "beside it: GPU process peak {}, wasm memory peak {}, JS heap peak {} (a person decides whether the GPU process counts toward the target)",
+        "beside it: GPU process peak {}, main-realm WebAssembly memories peak {}, JS heap peak {} (a person decides whether the GPU process counts toward the target)",
         show(gpu),
         show(wasm),
         show(js)
@@ -716,13 +844,17 @@ const FRAME_PROBE: &str = r#"(() => {
   window.addEventListener("blur", () => { window.__eucBudget.unfocused = true; });
 })();"#;
 
+/// The display's size in CSS pixels and its device scale, on the blank page.
+const DISPLAY_PROBE: &str =
+    "({ width: screen.width, height: screen.height, device_scale: devicePixelRatio })";
+
 /// The display's refresh interval, from rAF on a blank page, in ms.
 const REFRESH_PROBE: &str = "new Promise((ok) => { const t = []; let last = null; const f = (now) => { if (last !== null) t.push(now - last); last = now; if (t.length < 120) requestAnimationFrame(f); else { t.sort((a, b) => a - b); ok(t[60]); } }; requestAnimationFrame(f); })";
 
-/// The page's first-frame mark, if set: its `startTime`, ms from navigation.
 /// Whether the page still shows euc_client's loading line (`#euc-status`).
 const LOADING_PROBE: &str = "document.getElementById('euc-status') !== null";
 
+/// The page's first-frame mark, if set: its `startTime`, ms from navigation.
 const MARK_PROBE: &str = "(() => { const m = performance.getEntriesByName('euc:first-frame'); return m.length ? m[0].startTime : null; })()";
 
 /// The canvas's backing size.
@@ -929,7 +1061,6 @@ fn measure(
         evaluate(page, &wait(SAMPLE.as_millis()))?;
     }
     let after = page.call("Performance.getMetrics", json!({}))?;
-    let wasm = wasm_memory(page);
     let probe = evaluate(
         page,
         "({ intervals: window.__eucBudget.intervals.slice(), callbacks: window.__eucBudget.callbacks.slice(), hidden: window.__eucBudget.hidden || document.visibilityState !== 'visible', unfocused: window.__eucBudget.unfocused || !document.hasFocus() })",
@@ -946,10 +1077,15 @@ fn measure(
     run.hidden = probe["hidden"].as_bool().unwrap_or(false);
     // Headless has no focus to lose.
     run.unfocused = !args.headless && probe["unfocused"].as_bool().unwrap_or(false);
-    let frames = run.intervals_ms.len().max(1) as f64;
+    // After the probe is read: `queryObjects` forces a garbage collection, whose stall must never
+    // be a measured frame.
+    let wasm = wasm_memory(page);
+    // Per frame, so nothing when the window drew none.
+    let frames = run.intervals_ms.len() as f64;
     let delta = |name: &str| {
         metric(&after, name)
             .zip(metric(&before, name))
+            .filter(|_| frames > 0.0)
             .map(|(a, b)| (a - b) * 1000.0 / frames)
     };
     run.task_ms_per_frame = delta("TaskDuration");
@@ -979,7 +1115,9 @@ fn measure(
     Ok(run)
 }
 
-/// The machine's fingerprint, for the report's header.
+/// The machine's fingerprint, for the report's header. `command_line` is Chrome's own answer, which it gives only when
+/// started with `--enable-automation`; the caller adds `launch_args`, what xtask passed, and
+/// `display`.
 fn fingerprint(browser: &mut Page, exe: &Path, found: Found, args: &Args) -> Value {
     let info = browser
         .call("SystemInfo.getInfo", json!({}))
@@ -1183,6 +1321,11 @@ pub fn report(
             "frame_median_ms": judged.frame_median_ms,
             "memory_bytes": judged.memory_bytes,
             "download_bytes": judged.download_bytes,
+            "first_frame_range_ms": Range::json(judged.first_frame_range),
+            "warm_first_frame_range_ms": Range::json(judged.warm_first_frame_range),
+            "frame_p95_range_ms": Range::json(judged.frame_p95_range),
+            "task_ms_per_frame": { "cold": judged.task_ms_per_frame.0, "warm": judged.task_ms_per_frame.1 },
+            "script_ms_per_frame": { "cold": judged.script_ms_per_frame.0, "warm": judged.script_ms_per_frame.1 },
         },
         "summary": summary(runs, targets, refresh_ms),
     })
@@ -1257,6 +1400,7 @@ pub fn run(project: &Path, args: &Args, target: &Path) -> Result<Outcome, String
     let mut fingerprint_json = Value::Null;
     let mut refresh_ms = None;
     let mut console = Vec::new();
+    let mut no_shot = false;
     for cold in 0..args.runs {
         let browser = Browser::launch_with(&exe, size, extra, launch)?;
         let mut page = browser.page()?;
@@ -1274,7 +1418,10 @@ pub fn run(project: &Path, args: &Args, target: &Path) -> Result<Outcome, String
             refresh_ms = evaluate(&mut page, REFRESH_PROBE)
                 .ok()
                 .and_then(|v| v.as_f64());
+            let display = evaluate(&mut page, DISPLAY_PROBE).unwrap_or(Value::Null);
             fingerprint_json = fingerprint(&mut target_page, &exe, found, args);
+            fingerprint_json["display"] = display;
+            fingerprint_json["browser"]["launch_args"] = json!(browser.args());
         }
         let bytes_per_s = targets.link_mbit * 1e6 / 8.0;
         page.call(
@@ -1315,15 +1462,18 @@ pub fn run(project: &Path, args: &Args, target: &Path) -> Result<Outcome, String
                 runs.push(measured);
             }
             // One screenshot at the end of the window (VER-32 ruling Q2: sunlit surfaces).
-            if let Ok(png) = page.call("Page.captureScreenshot", json!({ "format": "png" }))
-                && let Some(bytes) = crate::web::base64_decode(png["data"].as_str().unwrap_or(""))
-            {
-                let _ = fs::write(dir.join("shot.png"), bytes);
+            let shot = page
+                .call("Page.captureScreenshot", json!({ "format": "png" }))
+                .ok()
+                .and_then(|png| crate::web::base64_decode(png["data"].as_str().unwrap_or("")))
+                .is_some_and(|bytes| fs::write(dir.join("shot.png"), bytes).is_ok());
+            if !shot {
+                no_shot = true;
             }
         }
     }
     let site = args.site.as_deref().map(site_files);
-    let report = report(
+    let mut report = report(
         fingerprint_json,
         args,
         &targets,
@@ -1332,12 +1482,19 @@ pub fn run(project: &Path, args: &Args, target: &Path) -> Result<Outcome, String
         site,
         &runs,
     );
-    let summary: Vec<String> = report["summary"]
+    let mut summary: Vec<String> = report["summary"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|l| l.as_str().map(str::to_string))
         .collect();
+    if no_shot {
+        let line = "no screenshot: Chrome gave none at the window's end".to_string();
+        if let Some(lines) = report["summary"].as_array_mut() {
+            lines.push(Value::String(line.clone()));
+        }
+        summary.push(line);
+    }
     let pretty = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
     fs::write(dir.join("report.json"), pretty).map_err(|e| format!("{}: {e}", dir.display()))?;
     fs::write(dir.join("summary.txt"), summary.join("\n") + "\n")
@@ -1359,7 +1516,8 @@ fn run_line(run: &Run, targets: &Targets) -> String {
     match run_invalid(run, targets.kind) {
         Some(why) => format!("invalid: {why}"),
         None => format!(
-            "first frame {:.2} s, {} frames, {:.2} MB",
+            "{}first frame {:.2} s, {} frames, {:.2} MB",
+            off_size(run, targets).map_or(String::new(), |l| format!("{l}: ")),
             run.first_frame_ms.unwrap_or_default() / 1000.0,
             run.intervals_ms.len(),
             run.bytes.total() as f64 / 1e6
@@ -1406,6 +1564,7 @@ mod tests {
             },
             backend: Some("webgpu".into()),
             adapter: Some("nvidia ada (discrete)".into()),
+            canvas: Some((1920, 1080)),
             ..Run::default()
         }
     }
@@ -1514,9 +1673,86 @@ mod tests {
     #[test]
     fn the_binding_limit_names_the_main_thread_or_the_gpu() {
         let slow = frame_stats(&[33.3; 100], Some(16.67)).unwrap();
-        assert!(binding_limit(&slow, 30.0, 16.67, 16.67).starts_with("the main thread"));
-        assert!(binding_limit(&slow, 5.0, 16.67, 16.67).starts_with("the GPU or present"));
-        assert!(binding_limit(&slow, 5.0, 33.3, 16.67).starts_with("the display's refresh"));
+        assert!(binding_limit(&slow, 30.0, None, 16.67, 16.67).starts_with("the main thread"));
+        assert!(binding_limit(&slow, 5.0, None, 16.67, 16.67).starts_with("the GPU or present"));
+        assert!(binding_limit(&slow, 5.0, None, 33.3, 16.67).starts_with("the display's refresh"));
+        // A small callback but large task time: work outside rAF binds, not the GPU.
+        assert!(binding_limit(&slow, 5.0, Some(30.0), 16.67, 16.67)
+            .starts_with("the main thread (CPU): work outside"));
+        assert!(
+            binding_limit(&slow, 5.0, Some(6.0), 16.67, 16.67).starts_with("the GPU or present")
+        );
+    }
+
+    #[test]
+    fn a_run_off_the_target_canvas_is_labelled_not_at_1080p() {
+        let mut run = good_run(true, 7_000.0);
+        run.canvas = Some((1920, 1080));
+        run.quality = Some("High, render scale 1.00".into());
+        assert_eq!(off_size(&run, &three_d()), None);
+        let lines = summary(std::slice::from_ref(&run), &three_d(), None);
+        let frame = lines.iter().find(|l| l.contains("frame time p95")).unwrap();
+        assert!(frame.contains("at High, render scale 1.00"), "{frame}");
+        assert!(!frame.contains("not at 1080p"), "{frame}");
+        run.canvas = Some((1280, 720));
+        assert_eq!(off_size(&run, &three_d()).as_deref(), Some("not at 1080p"));
+        let lines = summary(&[run.clone()], &three_d(), None);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("run 1 (cold): not at 1080p: ")),
+            "{lines:?}"
+        );
+        let frame = lines.iter().find(|l| l.contains("frame time p95")).unwrap();
+        assert!(frame.contains("at not at 1080p; High"), "{frame}");
+        assert!(run_line(&run, &three_d()).starts_with("not at 1080p: "));
+    }
+
+    #[test]
+    fn the_summary_gives_the_spread_across_runs() {
+        let mut runs = vec![
+            good_run(true, 6_000.0),
+            good_run(true, 8_000.0),
+            good_run(true, 7_000.0),
+        ];
+        runs.push(good_run(false, 2_000.0));
+        runs.push(good_run(false, 3_000.0));
+        runs.push(good_run(false, 2_500.0));
+        for (i, run) in runs.iter_mut().enumerate() {
+            run.intervals_ms = vec![16.0 + i as f64; 50];
+            run.task_ms_per_frame = Some(4.0 + i as f64);
+        }
+        let judged = judge_runs(&runs, &three_d());
+        let r = judged.first_frame_range.unwrap();
+        assert_eq!((r.min, r.max, r.spread()), (6_000.0, 8_000.0, 2_000.0));
+        assert_eq!(judged.warm_first_frame_range.unwrap().spread(), 1_000.0);
+        assert_eq!(judged.frame_p95_range.unwrap().spread(), 5.0);
+        assert_eq!(judged.task_ms_per_frame, (Some(5.0), Some(8.0)));
+        let lines = summary(&runs, &three_d(), None);
+        let first = lines
+            .iter()
+            .find(|l| l.contains("first frame 7.00 s, cold median"))
+            .unwrap();
+        assert!(
+            first.contains("(min 6.00 s, max 8.00 s, spread 2.00 s)"),
+            "{first}"
+        );
+        assert!(
+            first.contains("warm median 2.50 s (min 2.00 s, max 3.00 s, spread 1.00 s)"),
+            "{first}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("p95 19.00 ms (min 16.00 ms, max 21.00 ms, spread 5.00 ms)")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("TaskDuration cold 5.00 ms, warm 8.00 ms")),
+            "{lines:?}"
+        );
     }
 
     #[test]

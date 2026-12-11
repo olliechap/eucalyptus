@@ -126,9 +126,16 @@ pub struct Browser {
     child: Child,
     profile: PathBuf,
     port: u16,
+    /// The arguments this launch gave Chrome, for a report to show which flags a run had.
+    args: Vec<String>,
 }
 
 impl Browser {
+    /// The arguments the launch gave Chrome.
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+
     /// Starts `exe` headless with SwiftShader for WebGL, so it needs no GPU, with a window of
     /// `size` CSS pixels and the `extra` switches (the ones that turn WebGPU on or off, and may
     /// pick another ANGLE backend with `--use-angle=`).
@@ -157,7 +164,7 @@ impl Browser {
             command.arg("--headless=new");
         }
         let software = !launch.real_gpu;
-        let mut child = command
+        command
             .arg("--remote-debugging-port=0")
             .arg("--remote-debugging-address=127.0.0.1")
             .arg(format!("--user-data-dir={}", profile.display()))
@@ -178,7 +185,12 @@ impl Browser {
                 "--disable-sync",
                 "--mute-audio",
                 "about:blank",
-            ])
+            ]);
+        let args = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -209,6 +221,7 @@ impl Browser {
             child,
             profile,
             port: 0,
+            args,
         };
         browser.port = match port.recv_timeout(CALL_TIMEOUT) {
             Ok(Ok(port)) => port,

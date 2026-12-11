@@ -1938,7 +1938,6 @@ fn plays_a_page(xtask_args: &[String]) -> bool {
     )
 }
 
-/// VER-32: builds the 3D fixture for the web and plays it on WebGPU in headless Chromium.
 /// `xtask web-budget` (VER-52): a web build's load, frame, memory and download figures in
 /// desktop Chrome against web-play.md's targets. It never gates: it exits 1 only when a run
 /// itself failed.
@@ -1973,6 +1972,7 @@ fn web_budget_cmd(args: Vec<String>) {
     }
 }
 
+/// VER-32: builds the 3D fixture for the web and plays it on WebGPU in headless Chromium.
 fn web_3d_cmd(args: Vec<String>) {
     let root = workspace_root();
     let (out, shot) = match web_3d::parse(&args, &target_guard::target_dir(&root)) {
