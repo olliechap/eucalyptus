@@ -1857,7 +1857,7 @@ thread outside its tests, so it is unchanged. Thread names and error handling ar
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | MCP-37 | review |
+| P4m | XS | MCP-37 | done |
 
 **Goal.** Filed by the MCP-37 done ruling (`reviews/done-sweep/batch49-ruling-a.md` A4).
 `eucalyptus-mcp replay --plugin` runs its networked session in a child, which serves every call
@@ -1872,7 +1872,7 @@ live call through the child keeps its budget; `cargo run -p xtask -- ci`.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (Sessions, `Networked`), MCP-37.
 
-**Built (review).** A call line to a session child (`euc_verify_scenes::process`) carries
+**Built.** A call line to a session child (`euc_verify_scenes::process`) carries
 `"replay": true` when the host replays the call (`Child::call_replayed`, `REPLAY_FIELD`). The
 host's process router forwards a call made in a replay context with it, and only such a call:
 `CallContext::replay` is made by `replay_calls` alone, and a client's arguments go under `args`,
@@ -1899,6 +1899,8 @@ the same hash on every side. Unit tests: `process::tests::only_a_replay_line_run
 (the field under `args`, or any value but `true`, is live) and
 `process::tests::a_replay_opens_with_the_logged_arguments` (a logged `wall_s`, `memory_mb`,
 `mode` or `id` never reaches the replay's open, with or without a plugin).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 1: MARK; record `reviews/done-sweep/MCP-40.md`; built in #977 (02b0e45c); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### MCP-41 The largest `schema_read` page fits the inline result cap
 

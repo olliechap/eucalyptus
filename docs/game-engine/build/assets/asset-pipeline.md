@@ -1896,7 +1896,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | APIPE-24 | review |
+| P4m | S | APIPE-24 | done |
 
 **Goal.** Filed by APIPE-24's done ruling (`reviews/done-sweep/batch-m1-ruling.md`, F2): the PR 710 review's N5, recorded under
 APIPE-24 as not covered. Charge every mip of an embedded KTX2 image against
@@ -1909,7 +1909,7 @@ at the limit; a writing worker past the cap is killed and the parent's memory st
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (importers, the FBX worker).
 
-**Built (review).**
+**Built.**
 - **KTX2 mips.** `ImageBudget::decode` takes `held`, what a decode holds besides the image it
   returns, and charges it before decoding. For an embedded KTX2 that is every level's bytes
   (`image_import::ktx2_level_bytes`, read from the level index without copying), in glTF and
@@ -1938,6 +1938,8 @@ at the limit; a writing worker past the cap is killed and the parent's memory st
 its stdout or stderr: the parent's reader threads would wait on it until it exits. The worker
 starts none today. If it ever runs sandboxed code that could, kill the worker's process group
 (Unix), or detach the readers so the parent returns at the deadline regardless (#979 review C2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 2: MARK; record `reviews/done-sweep/APIPE-45.md`; built in #979 (99950e5f), #1018 (550ff4d1); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### APIPE-25 Checked sizes in cooked texture decode
 
