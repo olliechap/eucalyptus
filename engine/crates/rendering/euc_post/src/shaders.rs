@@ -129,7 +129,7 @@ fn cs_histogram(
     // The render rectangle: the scene may be allocated larger (POST-18).
     let size = vec2<u32>(u_view.viewport.xy);
     if (gid.x < size.x && gid.y < size.y) {
-        let c = max(textureLoad(hdr_tex, vec2<i32>(gid.xy), 0).rgb, vec3<f32>(0.0));
+        let c = max(hdr_finite(textureLoad(hdr_tex, vec2<i32>(gid.xy), 0).rgb), vec3<f32>(0.0));
         let ev = log2(max(dot(c, LUMA), 1e-10) * 8.0);
         let t = clamp((ev - params.hist.x) * params.hist.y, 0.0, 0.99999);
         let w = metering_weight(gid.xy, size);
@@ -281,6 +281,37 @@ fn cs_exposure(@builtin(local_invocation_index) li: u32) {
     state.valid = 1.0;
     state.target_ev100 = target_ev;
     state.metered_ev100 = metered;
+}
+"#;
+
+/// POST-30: post's entry rule for every colour it reads, standalone so a test can run it beside
+/// its CPU twin [`crate::hdr_finite`]. Every post pipeline's source starts with it.
+pub const HDR_FINITE_WGSL: &str = r#"
+// POST-30: post's entry rule. A colour channel post reads that is not finite goes no further:
+// NaN becomes 0 and an infinity the largest finite half float (65504, with its sign), as does any
+// finite value beyond it, so history, bloom, the proxy and the grade see a defined, hue-keeping
+// value whatever the scene wrote (SwiftShader writes +Inf for a lit value past a half float's
+// range where lavapipe writes 65504). Tested from the bits, since a compiler may assume floats
+// are finite; `hdr_finite` in `color.rs` is its CPU twin.
+const HDR_LARGEST: f32 = 65504.0;
+
+fn hdr_finite_channel(v: f32) -> f32 {
+    let bits = bitcast<u32>(v);
+    if ((bits & 0x7f800000u) == 0x7f800000u) {
+        if ((bits & 0x007fffffu) != 0u) {
+            return 0.0;
+        }
+        return select(HDR_LARGEST, -HDR_LARGEST, (bits & 0x80000000u) != 0u);
+    }
+    return clamp(v, -HDR_LARGEST, HDR_LARGEST);
+}
+
+fn hdr_finite(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(hdr_finite_channel(c.r), hdr_finite_channel(c.g), hdr_finite_channel(c.b));
+}
+
+fn hdr_finite4(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(hdr_finite(c.rgb), hdr_finite_channel(c.a));
 }
 "#;
 
@@ -474,11 +505,11 @@ fn sample_history(uv: vec2<f32>, size: vec2<f32>, scale: vec2<f32>, inset: bool)
 // Whether the render pixel is brighter or darker than both its neighbours on an axis, by more
 // than a quarter of its own luminance: a feature about one render pixel wide or less.
 fn is_ridge(p: vec2<i32>, last: vec2<i32>) -> bool {
-    let c = dot(textureLoad(color_tex, p, 0).rgb, LUMA);
-    let l = dot(textureLoad(color_tex, clamp(p - vec2<i32>(1, 0), vec2<i32>(0), last), 0).rgb, LUMA);
-    let r = dot(textureLoad(color_tex, clamp(p + vec2<i32>(1, 0), vec2<i32>(0), last), 0).rgb, LUMA);
-    let u = dot(textureLoad(color_tex, clamp(p - vec2<i32>(0, 1), vec2<i32>(0), last), 0).rgb, LUMA);
-    let d = dot(textureLoad(color_tex, clamp(p + vec2<i32>(0, 1), vec2<i32>(0), last), 0).rgb, LUMA);
+    let c = dot(hdr_finite(textureLoad(color_tex, p, 0).rgb), LUMA);
+    let l = dot(hdr_finite(textureLoad(color_tex, clamp(p - vec2<i32>(1, 0), vec2<i32>(0), last), 0).rgb), LUMA);
+    let r = dot(hdr_finite(textureLoad(color_tex, clamp(p + vec2<i32>(1, 0), vec2<i32>(0), last), 0).rgb), LUMA);
+    let u = dot(hdr_finite(textureLoad(color_tex, clamp(p - vec2<i32>(0, 1), vec2<i32>(0), last), 0).rgb), LUMA);
+    let d = dot(hdr_finite(textureLoad(color_tex, clamp(p + vec2<i32>(0, 1), vec2<i32>(0), last), 0).rgb), LUMA);
     let t = 0.25 * max(c, 1e-6);
     return (sign(c - l) == sign(c - r) && abs(c - l) > t && abs(c - r) > t)
         || (sign(c - u) == sign(c - d) && abs(c - u) > t && abs(c - d) > t);
@@ -550,7 +581,7 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
     for (var dy = -1; dy <= 1; dy = dy + 1) {
         for (var dx = -1; dx <= 1; dx = dx + 1) {
             let q = clamp(p + vec2<i32>(dx, dy), vec2<i32>(0), last);
-            let raw = textureLoad(color_tex, q, 0).rgb;
+            let raw = hdr_finite(textureLoad(color_tex, q, 0).rgb);
             if (scaled) {
                 // Where the sample landed in the scene: the pixel centre less the jitter.
                 // How far, in output pixels, from this output pixel's centre.
@@ -578,7 +609,7 @@ fn resolve(pos: vec4<f32>, scaled: bool, keep_lock: bool) -> Resolved {
     let box_lo = max(lo, mean - gamma * sigma);
     let box_hi = min(hi, mean + gamma * sigma);
 
-    var current = textureLoad(color_tex, p, 0).rgb;
+    var current = hdr_finite(textureLoad(color_tex, p, 0).rgb);
     if (scaled) {
         current = filtered / max(filter_sum, 1e-6);
     }
@@ -739,7 +770,7 @@ pub const BLOOM_WGSL: &str = r#"
 @group(1) @binding(3) var<uniform> params: PostParams;
 
 fn src_at(uv: vec2<f32>) -> vec3<f32> {
-    return textureSampleLevel(src_tex, lin, uv, 0.0).rgb;
+    return hdr_finite(textureSampleLevel(src_tex, lin, uv, 0.0).rgb);
 }
 
 fn downsample13(uv: vec2<f32>) -> vec3<f32> {
@@ -821,12 +852,12 @@ pub const COMPOSITE_WGSL: &str = r#"
 @group(1) @binding(4) var<uniform> view_flags: ViewFlags;
 
 fn src_at(uv: vec2<f32>) -> vec3<f32> {
-    return textureSampleLevel(src_tex, lin, uv, 0.0).rgb;
+    return hdr_finite(textureSampleLevel(src_tex, lin, uv, 0.0).rgb);
 }
 
 @fragment
 fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let scene = textureLoad(scene_tex, vec2<i32>(pos.xy), 0);
+    let scene = hdr_finite4(textureLoad(scene_tex, vec2<i32>(pos.xy), 0));
     let uv = pos.xy / u_view.output.xy;
     let t = 1.0 / vec2<f32>(textureDimensions(src_tex));
     var b = src_at(uv) * 4.0;
@@ -865,7 +896,7 @@ fn srgb_encode(x: vec3<f32>) -> vec3<f32> {
 fn proxy_at(p: vec2<i32>, gain: f32) -> vec3<f32> {
     let size = vec2<i32>(textureDimensions(color_tex));
     let q = clamp(p, vec2<i32>(0), size - vec2<i32>(1));
-    let c = max(textureLoad(color_tex, q, 0).rgb * state.exposure * gain, vec3<f32>(0.0));
+    let c = max(hdr_finite(textureLoad(color_tex, q, 0).rgb) * state.exposure * gain, vec3<f32>(0.0));
     return c / (vec3<f32>(1.0) + c);
 }
 
@@ -915,7 +946,7 @@ fn fit_range(c: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(pos.xy);
-    let texel = textureLoad(color_tex, p, 0);
+    let texel = hdr_finite4(textureLoad(color_tex, p, 0));
     var gain = 1.0;
     if (params.access.y > 0.0 && state.flash_gain > 0.0) {
         gain = state.flash_gain;
@@ -1060,7 +1091,7 @@ fn fs_dof_prefilter(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32>
     var coc = 1e30;
     for (var i = 0; i < 4; i = i + 1) {
         let o = vec2<f32>(f32(i & 1) * 2.0 - 1.0, f32(i >> 1u) * 2.0 - 1.0) * t;
-        color = color + textureSampleLevel(color_tex, lin, uv + o, 0.0).rgb * 0.25;
+        color = color + hdr_finite(textureSampleLevel(color_tex, lin, uv + o, 0.0).rgb) * 0.25;
         coc = min(coc, coc_px(uv + o));
     }
     return vec4<f32>(color, coc);
@@ -1072,7 +1103,7 @@ fn fs_dof_blur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let size = vec2<f32>(textureDimensions(color_tex));
     let t = 1.0 / size;
     let uv = pos.xy / size;
-    let centre = textureSampleLevel(color_tex, lin, uv, 0.0);
+    let centre = hdr_finite4(textureSampleLevel(color_tex, lin, uv, 0.0));
     let coc_c = centre.a;
     let max_r = 0.5 * params.dof.z * u_view.output.y;
     // How far this pixel gathers: its own blur radius, or that of a nearer, blurrier neighbour
@@ -1081,7 +1112,7 @@ fn fs_dof_blur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     for (var i = 0; i < 16; i = i + 1) {
         let r = max_r * select(0.4, 0.8, i >= 8);
         let a = (f32(i) + select(0.0, 0.5, i >= 8)) * TAU / 8.0;
-        let s = textureSampleLevel(color_tex, lin, uv + vec2<f32>(cos(a), sin(a)) * r * 0.5 * t, 0.0);
+        let s = hdr_finite4(textureSampleLevel(color_tex, lin, uv + vec2<f32>(cos(a), sin(a)) * r * 0.5 * t, 0.0));
         let rs = abs(s.a) * 0.5;
         if (s.a < coc_c && rs >= r * 0.9) {
             reach = max(reach, rs);
@@ -1100,7 +1131,7 @@ fn fs_dof_blur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let n = 8 * ring;
         for (var k = 0; k < n; k = k + 1) {
             let a = (f32(k) + 0.5 * f32(ring & 1)) * TAU / f32(n);
-            let s = textureSampleLevel(color_tex, lin, uv + vec2<f32>(cos(a), sin(a)) * r * 0.5 * t, 0.0);
+            let s = hdr_finite4(textureSampleLevel(color_tex, lin, uv + vec2<f32>(cos(a), sin(a)) * r * 0.5 * t, 0.0));
             var rs = abs(s.a) * 0.5;
             // A sample behind this pixel blurs no further than this pixel does, so a blurred
             // background never spreads over a sharp foreground. Behind a blurred foreground it
@@ -1125,9 +1156,9 @@ fn fs_dof_blur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 // where it is over two.
 @fragment
 fn fs_dof_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let sharp = textureLoad(color_tex, vec2<i32>(pos.xy), 0);
+    let sharp = hdr_finite4(textureLoad(color_tex, vec2<i32>(pos.xy), 0));
     let uv = pos.xy / u_view.output.xy;
-    let blur = textureSampleLevel(blur_tex, lin, uv, 0.0);
+    let blur = hdr_finite4(textureSampleLevel(blur_tex, lin, uv, 0.0));
     let radius = max(abs(coc_px(uv)), blur.a) * 0.5;
     return vec4<f32>(mix(sharp.rgb, blur.rgb, smoothstep(0.5, 2.0, radius)), sharp.a);
 }
@@ -1239,7 +1270,7 @@ fn tap_offset(p: vec2<f32>) -> f32 {
 @fragment
 fn fs_mblur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(pos.xy);
-    let centre = textureLoad(color_tex, p, 0);
+    let centre = hdr_finite4(textureLoad(color_tex, p, 0));
     let tiles = vec2<i32>(textureDimensions(tile_tex));
     let longest = textureLoad(tile_tex, clamp(p / TILE, vec2<i32>(0), tiles - vec2<i32>(1)), 0).xy;
     if (dot(longest, longest) < 0.25) {
@@ -1264,7 +1295,7 @@ fn fs_mblur(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         // this pixel's own blur; two that both reach count twice.
         let w = in_front(zs, z) * cone(d, theirs) + in_front(z, zs) * cone(d, own)
             + cylinder(d, theirs) * cylinder(d, own) * 2.0;
-        sum = sum + textureSampleLevel(color_tex, lin, q / size, 0.0).rgb * w;
+        sum = sum + hdr_finite(textureSampleLevel(color_tex, lin, q / size, 0.0).rgb) * w;
         weight = weight + w;
     }
     return vec4<f32>(sum / weight, centre.a);
@@ -1287,7 +1318,7 @@ pub const LENS_WGSL: &str = r#"
 fn bright_at(uv: vec2<f32>) -> vec3<f32> {
     // The chain's second level holds the sum of the levels below it.
     let levels = max(f32(view_flags.flags.w) - 1.0, 1.0);
-    let s = textureSampleLevel(bright_tex, lin, uv, 0.0).rgb / levels;
+    let s = hdr_finite(textureSampleLevel(bright_tex, lin, uv, 0.0).rgb) / levels;
     let l = dot(s, LUMA) * max(state.exposure, 1e-12);
     return s * (max(l - params.lens1.y, 0.0) / max(l, 1e-6));
 }
@@ -1295,13 +1326,13 @@ fn bright_at(uv: vec2<f32>) -> vec3<f32> {
 @fragment
 fn fs_lens(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = pos.xy / u_view.output.xy;
-    let centre = textureLoad(color_tex, vec2<i32>(pos.xy), 0);
+    let centre = hdr_finite4(textureLoad(color_tex, vec2<i32>(pos.xy), 0));
     var c = centre.rgb;
     let from_centre = uv - vec2<f32>(0.5);
     if (params.lens0.x > 0.0) {
         let o = from_centre * params.lens0.x * 2.0;
-        c.r = textureSampleLevel(color_tex, lin, uv - o, 0.0).r;
-        c.b = textureSampleLevel(color_tex, lin, uv + o, 0.0).b;
+        c.r = hdr_finite(textureSampleLevel(color_tex, lin, uv - o, 0.0).rgb).r;
+        c.b = hdr_finite(textureSampleLevel(color_tex, lin, uv + o, 0.0).rgb).b;
     }
     if (params.lens1.x > 0.0) {
         var scales = array<f32, 4>(1.0, 0.55, 1.6, 0.3);

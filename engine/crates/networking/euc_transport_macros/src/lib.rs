@@ -435,10 +435,18 @@ fn codec_tokens(codec: &FieldCodec) -> TokenStream {
     }
 }
 
-/// Statements writing the field bound to `v` (a reference).
-fn encode_field(field: &Field, v: &syn::Ident) -> TokenStream {
+/// Statements writing the field bound to `v` (a reference). `exact` writes the exact codec
+/// (REPL-25): a ranged `f32` as its 32 raw bits, and a field of a type with its own codec
+/// through that type's `encode_exact`.
+fn encode_field(field: &Field, v: &syn::Ident, exact: bool) -> TokenStream {
     let ty = &field.ty;
     match field.codec {
+        FieldCodec::Inner if exact => {
+            quote!(<#ty as ::euc_transport::NetCodec>::encode_exact(#v, w)?;)
+        }
+        FieldCodec::FloatRange { .. } if exact => {
+            quote!(w.write_bits(u64::from(::core::primitive::f32::to_bits(*#v)), 32)?;)
+        }
         FieldCodec::Inner => quote!(<#ty as ::euc_transport::NetCodec>::encode(#v, w)?;),
         FieldCodec::IntRange { min, max, bits } => {
             let (min, max) = (i128_tokens(min), i128_tokens(max));
@@ -473,13 +481,17 @@ fn encode_field(field: &Field, v: &syn::Ident) -> TokenStream {
     }
 }
 
-/// An expression reading the field.
-fn decode_field(field: &Field) -> TokenStream {
+/// An expression reading the field; `exact` as [`encode_field`].
+fn decode_field(field: &Field, exact: bool) -> TokenStream {
     let ty = &field.ty;
     if field.skip {
         return quote!(<#ty as ::core::default::Default>::default());
     }
     match field.codec {
+        FieldCodec::Inner if exact => quote!(<#ty as ::euc_transport::NetCodec>::decode_exact(r)?),
+        FieldCodec::FloatRange { .. } if exact => {
+            quote!(::core::primitive::f32::from_bits(r.read_bits(32)? as u32))
+        }
         FieldCodec::Inner => quote!(<#ty as ::euc_transport::NetCodec>::decode(r)?),
         FieldCodec::IntRange { min, max, bits } => {
             let span = proc_macro2::Literal::u128_suffixed((max - min) as u128);
@@ -500,9 +512,13 @@ fn decode_field(field: &Field) -> TokenStream {
     }
 }
 
-/// Whether the field bound to `a` differs from `b` on the wire.
-fn changed(field: &Field, a: &syn::Ident, b: &syn::Ident) -> TokenStream {
+/// Whether the field bound to `a` differs from `b` on the wire; `exact` as [`encode_field`],
+/// where a ranged `f32` differs by its bits.
+fn changed(field: &Field, a: &syn::Ident, b: &syn::Ident, exact: bool) -> TokenStream {
     match field.codec {
+        FieldCodec::FloatRange { .. } if exact => quote! {
+            ::core::primitive::f32::to_bits(*#a) != ::core::primitive::f32::to_bits(*#b)
+        },
         FieldCodec::FloatRange { min, max, bits } => {
             let (min, max) = (f32_tokens(min), f32_tokens(max));
             quote! {
@@ -571,8 +587,15 @@ fn write_field_bits(field: &Field, v: &syn::Ident) -> TokenStream {
     }
 }
 
-fn max_bits(field: &Field) -> TokenStream {
+fn max_bits(field: &Field, exact: bool) -> TokenStream {
     let ty = &field.ty;
+    match field.codec {
+        FieldCodec::Inner if exact => {
+            return quote!(<#ty as ::euc_transport::NetCodec>::MAX_EXACT_BITS);
+        }
+        FieldCodec::FloatRange { .. } if exact => return quote!(32u32),
+        _ => {}
+    }
     match field.codec.bits() {
         Some(bits) => quote!(#bits),
         None => quote!(<#ty as ::euc_transport::NetCodec>::MAX_BITS),
@@ -580,9 +603,12 @@ fn max_bits(field: &Field) -> TokenStream {
 }
 
 /// One shape (a struct, or one enum variant) and the code for it.
+#[derive(Clone, Copy)]
 struct Shape<'a> {
     fields: &'a [Field],
     kind: &'a Fields,
+    /// Writes the exact codec (REPL-25) rather than the quantised one.
+    exact: bool,
 }
 
 impl Shape<'_> {
@@ -642,12 +668,12 @@ impl Shape<'_> {
     fn encode(&self, prefix: &str) -> TokenStream {
         let items = self
             .sent()
-            .map(|f| encode_field(f, &format_ident!("{}{}", prefix, f.bind)));
+            .map(|f| encode_field(f, &format_ident!("{}{}", prefix, f.bind), self.exact));
         quote!(#(#items)*)
     }
 
     fn decode(&self) -> TokenStream {
-        self.build(decode_field)
+        self.build(|f| decode_field(f, self.exact))
     }
 
     /// `false || <F as EntityRefs>::ENTITY_REFS || ..` over the sent fields (REPL-38).
@@ -670,7 +696,7 @@ impl Shape<'_> {
     }
 
     fn max_bits(&self) -> TokenStream {
-        let items = self.sent().map(max_bits);
+        let items = self.sent().map(|f| max_bits(f, self.exact));
         quote!(0u32 #(+ #items)*)
     }
 
@@ -678,16 +704,21 @@ impl Shape<'_> {
         let sent: Vec<&Field> = self.sent().collect();
         match sent.as_slice() {
             [] => quote!(0u32),
-            [one] => match one.codec.bits() {
-                Some(bits) => quote!((1u32 + #bits)),
-                None => {
-                    let ty = &one.ty;
+            [one] if one.codec == FieldCodec::Inner => {
+                let ty = &one.ty;
+                if self.exact {
+                    quote!(<#ty as ::euc_transport::NetCodec>::MAX_EXACT_DELTA_BITS)
+                } else {
                     quote!(<#ty as ::euc_transport::NetCodec>::MAX_DELTA_BITS)
                 }
-            },
+            }
+            [one] => {
+                let bits = max_bits(one, self.exact);
+                quote!((1u32 + #bits))
+            }
             many => {
                 let n = many.len() as u32;
-                let items = many.iter().map(|f| max_bits(f));
+                let items = many.iter().map(|f| max_bits(f, self.exact));
                 quote!((#n #(+ #items)*))
             }
         }
@@ -702,7 +733,24 @@ impl Shape<'_> {
             [] => quote!(),
             [one] if one.codec == FieldCodec::Inner => {
                 let (ty, sv, bv) = (&one.ty, s(one), b(one));
-                quote!(<#ty as ::euc_transport::NetCodec>::encode_delta(#sv, #bv, w)?;)
+                if self.exact {
+                    quote!(<#ty as ::euc_transport::NetCodec>::encode_delta_exact(#sv, #bv, w)?;)
+                } else {
+                    quote!(<#ty as ::euc_transport::NetCodec>::encode_delta(#sv, #bv, w)?;)
+                }
+            }
+            many if self.exact => {
+                let flags: Vec<syn::Ident> =
+                    many.iter().map(|f| format_ident!("c_{}", f.bind)).collect();
+                let tests = many.iter().map(|f| changed(f, &s(f), &b(f), true));
+                let writes = many.iter().zip(&flags).map(|(f, c)| {
+                    let enc = encode_field(f, &s(f), true);
+                    quote!(if #c { #enc })
+                });
+                quote! {
+                    #(let #flags: bool = #tests; w.write_bool(#flags)?;)*
+                    #(#writes)*
+                }
             }
             many => {
                 let flags: Vec<syn::Ident> =
@@ -718,7 +766,7 @@ impl Shape<'_> {
                             #q != ::euc_transport::__derive::quantize_f32(*#bv, #min, #max, #bits)
                         }}
                     }
-                    _ => changed(f, &s(f), &b(f)),
+                    _ => changed(f, &s(f), &b(f), false),
                 });
                 let decls = many.iter().filter_map(|f| match f.codec {
                     FieldCodec::FloatRange { .. } => {
@@ -745,7 +793,7 @@ impl Shape<'_> {
                         }
                     }
                     _ => {
-                        let enc = encode_field(f, &s(f));
+                        let enc = encode_field(f, &s(f), false);
                         quote!(if #c { #enc })
                     }
                 });
@@ -832,18 +880,23 @@ impl Shape<'_> {
         let sent: Vec<&Field> = self.sent().collect();
         let b = |f: &Field| format_ident!("b_{}", f.bind);
         let c = |f: &Field| format_ident!("c_{}", f.bind);
+        let exact = self.exact;
         match sent.as_slice() {
             [] => {
-                let ctor = self.build(decode_field);
+                let ctor = self.build(|f| decode_field(f, exact));
                 quote!(#path #ctor)
             }
             [one] if one.codec == FieldCodec::Inner => {
                 let ctor = self.build(|f| {
                     if f.skip {
-                        decode_field(f)
+                        decode_field(f, exact)
                     } else {
                         let (ty, bv) = (&f.ty, b(f));
-                        quote!(<#ty as ::euc_transport::NetCodec>::decode_delta(#bv, r)?)
+                        if exact {
+                            quote!(<#ty as ::euc_transport::NetCodec>::decode_delta_exact(#bv, r)?)
+                        } else {
+                            quote!(<#ty as ::euc_transport::NetCodec>::decode_delta(#bv, r)?)
+                        }
                     }
                 });
                 quote!(#path #ctor)
@@ -852,15 +905,29 @@ impl Shape<'_> {
                 let flags: Vec<syn::Ident> = many.iter().map(|f| c(f)).collect();
                 let ctor = self.build(|f| {
                     if f.skip {
-                        decode_field(f)
+                        decode_field(f, exact)
                     } else {
-                        let (cv, bv, dec) = (c(f), b(f), decode_field(f));
+                        let (cv, bv, dec) = (c(f), b(f), decode_field(f, exact));
                         quote!(if #cv { #dec } else { ::core::clone::Clone::clone(#bv) })
                     }
                 });
                 quote!({ #(let #flags = r.read_bool()?;)* #path #ctor })
             }
         }
+    }
+
+    /// Whether the exact codec differs from the quantised one, as a constant expression: a sent
+    /// ranged `f32`, or a sent field whose type's own codec has an exact form.
+    fn has_exact(&self) -> TokenStream {
+        let items = self.sent().map(|f| match f.codec {
+            FieldCodec::FloatRange { .. } => quote!(true),
+            FieldCodec::Inner => {
+                let ty = &f.ty;
+                quote!(<#ty as ::euc_transport::NetCodec>::EXACT)
+            }
+            _ => quote!(false),
+        });
+        quote!((false #(|| #items)*))
     }
 
     fn plan(&self) -> TokenStream {
@@ -893,8 +960,20 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             let shape = Shape {
                 fields: &parsed,
                 kind: &data.fields,
+                exact: false,
+            };
+            let exact_shape = Shape {
+                exact: true,
+                ..shape
             };
             let (p_self, p_s, p_b) = (shape.pattern(""), shape.pattern("s_"), shape.pattern("b_"));
+            let has_exact = shape.has_exact();
+            let encode_exact = exact_shape.encode("");
+            let decode_exact = exact_shape.decode();
+            let max_exact_bits = exact_shape.max_bits();
+            let max_exact_delta = exact_shape.max_delta_bits();
+            let encode_delta_exact = exact_shape.encode_delta();
+            let decode_delta_exact = exact_shape.decode_delta(quote!(Self));
             let encode = shape.encode("");
             let decode = shape.decode();
             let max_bits = shape.max_bits();
@@ -961,6 +1040,44 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     let Self #p_b = base;
                     ::core::result::Result::Ok(#decode_delta)
                 }
+
+                const EXACT: bool = #has_exact;
+                const MAX_EXACT_BITS: u32 = #max_exact_bits;
+                const MAX_EXACT_DELTA_BITS: u32 = #max_exact_delta;
+
+                fn encode_exact(
+                    &self,
+                    w: &mut ::euc_transport::BitWriter<'_>,
+                ) -> ::core::result::Result<(), ::euc_transport::BitError> {
+                    let Self #p_self = self;
+                    #encode_exact
+                    ::core::result::Result::Ok(())
+                }
+
+                fn decode_exact(
+                    r: &mut ::euc_transport::BitReader<'_>,
+                ) -> ::core::result::Result<Self, ::euc_transport::BitError> {
+                    ::core::result::Result::Ok(Self #decode_exact)
+                }
+
+                fn encode_delta_exact(
+                    &self,
+                    base: &Self,
+                    w: &mut ::euc_transport::BitWriter<'_>,
+                ) -> ::core::result::Result<(), ::euc_transport::BitError> {
+                    let Self #p_s = self;
+                    let Self #p_b = base;
+                    #encode_delta_exact
+                    ::core::result::Result::Ok(())
+                }
+
+                fn decode_delta_exact(
+                    base: &Self,
+                    r: &mut ::euc_transport::BitReader<'_>,
+                ) -> ::core::result::Result<Self, ::euc_transport::BitError> {
+                    let Self #p_b = base;
+                    ::core::result::Result::Ok(#decode_delta_exact)
+                }
             }
         }
         Data::Enum(data) => {
@@ -984,8 +1101,11 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 .map(|(v, f)| Shape {
                     fields: f,
                     kind: &v.fields,
+                    exact: false,
                 })
                 .collect();
+            let exact_shapes: Vec<Shape> =
+                shapes.iter().map(|s| Shape { exact: true, ..*s }).collect();
             let names: Vec<&syn::Ident> = data.variants.iter().map(|v| &v.ident).collect();
             let indices: Vec<u64> = (0..n as u64).collect();
 
@@ -996,42 +1116,60 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     quote!(w.write_bits(#i, #index_bits)?;)
                 }
             };
-            let encode_arms = shapes
-                .iter()
-                .zip(&names)
-                .zip(&indices)
-                .map(|((s, name), i)| {
-                    let pattern = s.pattern("");
-                    let index = write_index(*i);
-                    let body = s.encode("");
-                    quote!(Self::#name #pattern => { #index #body })
-                });
-            let decode_arms = shapes
-                .iter()
-                .zip(&names)
-                .zip(&indices)
-                .map(|((s, name), i)| {
-                    let ctor = s.decode();
-                    quote!(#i => Self::#name #ctor)
-                });
+            let arms = |shapes: &[Shape]| {
+                let encode_arms: Vec<TokenStream> = shapes
+                    .iter()
+                    .zip(&names)
+                    .zip(&indices)
+                    .map(|((s, name), i)| {
+                        let pattern = s.pattern("");
+                        let index = write_index(*i);
+                        let body = s.encode("");
+                        quote!(Self::#name #pattern => { #index #body })
+                    })
+                    .collect();
+                let decode_arms: Vec<TokenStream> = shapes
+                    .iter()
+                    .zip(&names)
+                    .zip(&indices)
+                    .map(|((s, name), i)| {
+                        let ctor = s.decode();
+                        quote!(#i => Self::#name #ctor)
+                    })
+                    .collect();
+                let delta_arms: Vec<TokenStream> = shapes
+                    .iter()
+                    .zip(&names)
+                    .map(|(s, name)| {
+                        let (ps, pb) = (s.pattern("s_"), s.pattern("b_"));
+                        let body = s.encode_delta();
+                        quote!((Self::#name #ps, Self::#name #pb) => {
+                            w.write_bool(true)?;
+                            #body
+                        })
+                    })
+                    .collect();
+                let undelta_arms: Vec<TokenStream> = shapes
+                    .iter()
+                    .zip(&names)
+                    .map(|(s, name)| {
+                        let pb = s.pattern("b_");
+                        let value = s.decode_delta(quote!(Self::#name));
+                        quote!(Self::#name #pb => #value)
+                    })
+                    .collect();
+                (encode_arms, decode_arms, delta_arms, undelta_arms)
+            };
             let read_index = if index_bits == 0 {
                 quote!(0u64)
             } else {
                 quote!(r.read_bits(#index_bits)?)
             };
-            let delta_arms = shapes.iter().zip(&names).map(|(s, name)| {
-                let (ps, pb) = (s.pattern("s_"), s.pattern("b_"));
-                let body = s.encode_delta();
-                quote!((Self::#name #ps, Self::#name #pb) => {
-                    w.write_bool(true)?;
-                    #body
-                })
-            });
-            let undelta_arms = shapes.iter().zip(&names).map(|(s, name)| {
-                let pb = s.pattern("b_");
-                let value = s.decode_delta(quote!(Self::#name));
-                quote!(Self::#name #pb => #value)
-            });
+            let (encode_arms, decode_arms, delta_arms, undelta_arms) = arms(&shapes);
+            let (x_encode_arms, x_decode_arms, x_delta_arms, x_undelta_arms) = arms(&exact_shapes);
+            let has_exact = shapes.iter().map(|s| s.has_exact());
+            let variant_exact_bits = exact_shapes.iter().map(|s| s.max_bits());
+            let variant_exact_delta_bits = exact_shapes.iter().map(|s| s.max_delta_bits());
             let variant_bits = shapes.iter().map(|s| s.max_bits());
             let variant_delta_bits = shapes.iter().map(|s| s.max_delta_bits());
             let plans = shapes.iter().map(|s| s.plan());
@@ -1116,6 +1254,57 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     }
                     ::core::result::Result::Ok(match base { #(#undelta_arms,)* })
                 }
+
+                const EXACT: bool = false #(|| #has_exact)*;
+                const MAX_EXACT_BITS: u32 = #index_bits
+                    + { let m = 0u32; #(let m = ::euc_transport::__derive::max(m, #variant_exact_bits);)* m };
+                const MAX_EXACT_DELTA_BITS: u32 = 1u32 + ::euc_transport::__derive::max(
+                    Self::MAX_EXACT_BITS,
+                    { let m = 0u32; #(let m = ::euc_transport::__derive::max(m, #variant_exact_delta_bits);)* m },
+                );
+
+                fn encode_exact(
+                    &self,
+                    w: &mut ::euc_transport::BitWriter<'_>,
+                ) -> ::core::result::Result<(), ::euc_transport::BitError> {
+                    match self { #(#x_encode_arms)* }
+                    ::core::result::Result::Ok(())
+                }
+
+                fn decode_exact(
+                    r: &mut ::euc_transport::BitReader<'_>,
+                ) -> ::core::result::Result<Self, ::euc_transport::BitError> {
+                    ::core::result::Result::Ok(match #read_index {
+                        #(#x_decode_arms,)*
+                        _ => return ::core::result::Result::Err(::euc_transport::BitError::OutOfRange),
+                    })
+                }
+
+                #[allow(unreachable_patterns)]
+                fn encode_delta_exact(
+                    &self,
+                    base: &Self,
+                    w: &mut ::euc_transport::BitWriter<'_>,
+                ) -> ::core::result::Result<(), ::euc_transport::BitError> {
+                    match (self, base) {
+                        #(#x_delta_arms)*
+                        _ => {
+                            w.write_bool(false)?;
+                            ::euc_transport::NetCodec::encode_exact(self, w)?;
+                        }
+                    }
+                    ::core::result::Result::Ok(())
+                }
+
+                fn decode_delta_exact(
+                    base: &Self,
+                    r: &mut ::euc_transport::BitReader<'_>,
+                ) -> ::core::result::Result<Self, ::euc_transport::BitError> {
+                    if !r.read_bool()? {
+                        return <Self as ::euc_transport::NetCodec>::decode_exact(r);
+                    }
+                    ::core::result::Result::Ok(match base { #(#x_undelta_arms,)* })
+                }
             }
         }
         Data::Union(data) => {
@@ -1189,6 +1378,7 @@ fn entity_refs_impl(input: &DeriveInput) -> Result<TokenStream> {
             let shape = Shape {
                 fields: &parsed,
                 kind: &data.fields,
+                exact: false,
             };
             let any = shape.entity_refs();
             let pattern = shape.pattern("");
@@ -1209,6 +1399,7 @@ fn entity_refs_impl(input: &DeriveInput) -> Result<TokenStream> {
                 let shape = Shape {
                     fields: &parsed,
                     kind: &variant.fields,
+                    exact: false,
                 };
                 any.push(shape.entity_refs());
                 let pattern = shape.pattern("");

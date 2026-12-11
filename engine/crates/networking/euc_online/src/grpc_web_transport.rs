@@ -77,7 +77,8 @@ fn transport(what: &str) -> OnlineError {
 enum CallState {
     /// Waiting for a connection: the request is still here.
     Queued {
-        auth: Option<Vec<u8>>,
+        /// The caller's account token, copied for this call and wiped when dropped (ONLN-28).
+        auth: Option<zeroize::Zeroizing<Vec<u8>>>,
         request: Vec<u8>,
     },
     /// On a connection the driver holds.
@@ -212,7 +213,7 @@ impl OnlineTransport for GrpcWebTransport {
                 method,
                 deadline,
                 state: CallState::Queued {
-                    auth: auth.map(<[u8]>::to_vec),
+                    auth: auth.map(|token| zeroize::Zeroizing::new(token.to_vec())),
                     request,
                 },
             },
@@ -412,7 +413,7 @@ mod native {
         /// Sending a request: `bytes[at..]` not yet taken.
         Writing {
             call: CallId,
-            bytes: Vec<u8>,
+            bytes: grpc_web::RequestBytes,
             at: usize,
         },
         /// Reading the reply.
@@ -423,7 +424,13 @@ mod native {
     }
 
     /// A queued call given to a connection: its id, method, deadline, auth token and request.
-    type Assigned = (CallId, Method, Instant, Option<Vec<u8>>, Vec<u8>);
+    type Assigned = (
+        CallId,
+        Method,
+        Instant,
+        Option<zeroize::Zeroizing<Vec<u8>>>,
+        Vec<u8>,
+    );
 
     struct Connection {
         stream: Box<dyn Conn>,
@@ -660,10 +667,13 @@ mod native {
                 let bytes = grpc_web::encode_request(
                     method.path(),
                     &self.host_header,
-                    auth.as_deref(),
+                    auth.as_ref().map(|token| token.as_slice()),
                     left,
                     &request,
                 );
+                // The token's copy is wiped here; the request bytes, when the write is done
+                // and the phase moves on, or when the connection drops (ONLN-28).
+                drop(auth);
                 self.conns[i].phase = Phase::Writing { call, bytes, at: 0 };
             }
 
@@ -1190,12 +1200,52 @@ mod native {
                     break;
                 }
             }
-            assert_eq!(script.lock().unwrap().sent, expected);
+            assert_eq!(script.lock().unwrap().sent, &expected[..]);
             assert!(matches!(front.poll(call), CallPoll::Pending));
             script.lock().unwrap().inbox = grpc_web::encode_reply(&Ok(b"done".to_vec()));
             driver.drive(t0);
             assert_eq!(front.poll(call), CallPoll::Ready(Ok(b"done".to_vec())));
             assert!(!script.lock().unwrap().closed, "the connection is kept");
+        }
+
+        #[test]
+        fn the_token_s_buffers_are_wiped_once_the_request_is_written() {
+            let (mut front, mut driver, script, t0) = scripted(Script {
+                take: 7,
+                ..Script::default()
+            });
+            // An obviously fake token, not one the services issued.
+            let token = [0xfa, 0x4e, 0x70, 0x4e];
+            let expected = grpc_web::encode_request(
+                Method::Login.path(),
+                "127.0.0.1:9",
+                Some(&token),
+                Duration::from_secs(10),
+                b"x",
+            );
+            crate::join::wipe_hook::watch(b"Bearer fa4e704e");
+            let call = front
+                .start(
+                    Method::Login,
+                    Some(&token),
+                    b"x".to_vec(),
+                    t0 + Duration::from_secs(10),
+                )
+                .unwrap();
+            driver.drive(t0);
+            // The header is wiped once the request is written; the request is still sending.
+            assert_eq!(crate::join::wipe_hook::held(), ["header"]);
+            // Partial writes and a flush that would block: many drives.
+            for _ in 0..200 {
+                driver.drive(t0);
+                if script.lock().unwrap().flushes >= 2 {
+                    break;
+                }
+            }
+            assert_eq!(script.lock().unwrap().sent, &expected[..]);
+            // Taken and flushed: the request buffer is wiped as the connection moves on to the reply.
+            assert_eq!(crate::join::wipe_hook::held(), ["request"]);
+            assert!(matches!(front.poll(call), CallPoll::Pending));
         }
 
         #[test]

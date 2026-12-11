@@ -1357,6 +1357,134 @@ fn content_returns_cooked_bc7_blocks() {
     assert!(package.cooked_texture("missing.png").is_err());
 }
 
+/// IO-06: a release package splits a texture with mips above `cook.stream_tail_px` into
+/// levels, its mip tail first. `Content` still reads it whole, reads only its tail for
+/// streaming, and a level streamer brings the larger mips in by distance.
+#[cfg(mesh)]
+#[test]
+fn large_textures_cook_into_mip_levels_that_stream() {
+    use crate::content::{Content, ContentSource};
+    use euc_io::package::PackageReader;
+    use euc_io::{LevelEvent, LevelStreamer, StreamSettings, StreamSource, StreamView};
+    let project = Project::new("mip-levels");
+    let texels: Vec<u8> = (0..256 * 256)
+        .flat_map(|i| [(i * 4) as u8, 255 - (i / 3) as u8, (i * 7) as u8, 255])
+        .collect();
+    project.write("textures/big.png", &encode_png(256, 256, &texels).unwrap());
+    project.write(
+        "textures/small.png",
+        &encode_png(64, 64, &texels[..64 * 64 * 4]).unwrap(),
+    );
+    let cook = |tail_px: u32, name: &str| {
+        let settings = PipelineSettings {
+            local_parallelism: 2,
+            hot_reload_debounce_ms: 0,
+            ddc_local_max_gb: 1,
+            stream_tail_px: tail_px,
+            ..PipelineSettings::default()
+        };
+        let cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+        let out = project.0.join(name);
+        let report = cooker
+            .cook(
+                &mut project.db(),
+                &CookTarget::pc_client(),
+                CookMode::Playtest,
+                Some(&out),
+            )
+            .unwrap();
+        (report, out.join("pc-client"))
+    };
+    let (report, dir) = cook(128, "split");
+    let whole = crate::texture::CookedTexture::decode(&artifact(&report, "textures/big.png").bytes)
+        .unwrap();
+    assert_eq!(whole.mips.len(), 9, "256 down to 1");
+    let reader = PackageReader::open(&dir.join(crate::PACKAGE_FILE), VerifyMode::Always).unwrap();
+    let big = reader.lookup_path("textures/big.png").unwrap();
+    let small = reader.lookup_path("textures/small.png").unwrap();
+    // 128 and below in the tail, then 256 on its own.
+    assert_eq!(reader.levels(big).unwrap().len(), 2);
+    assert_eq!(reader.levels(small).unwrap().len(), 1);
+    assert_eq!(
+        reader.read_level(small, 0).unwrap(),
+        artifact(&report, "textures/small.png").bytes,
+        "a texture inside the tail keeps its bytes"
+    );
+
+    // Read whole, it is the texture the cook made.
+    let content = Content::open(ContentSource::at(&dir)).unwrap();
+    assert_eq!(content.cooked_texture("textures/big.png").unwrap(), whole);
+    content.texture("textures/big.png").unwrap();
+    // Read for streaming: the tail only, and what each level is.
+    let streamed = content.streamed_texture("textures/big.png").unwrap();
+    assert_eq!(streamed.id, Some(big));
+    assert_eq!((streamed.tail.width, streamed.tail.height), (128, 128));
+    assert_eq!(streamed.tail.mips, whole.mips[1..]);
+    assert_eq!(streamed.level_sides, [128, 256]);
+    let small_streamed = content.streamed_texture("textures/small.png").unwrap();
+    assert_eq!(small_streamed.levels(), 1);
+    assert!(small_streamed.asset([0.0; 3], 1.0, 4.0).is_none());
+
+    // A streamer brings the full-size mip in up close and drops it far away.
+    let mut streamer = LevelStreamer::new(StreamSettings::default());
+    streamer.set_view(StreamView::default());
+    let asset = streamed.asset([0.0; 3], 2.0, 4.0).unwrap();
+    streamer.add(content.io(), asset).unwrap();
+    let mut levels: Vec<Vec<u8>> = Vec::new();
+    let run = |streamer: &mut LevelStreamer, x: f64, levels: &mut Vec<Vec<u8>>| {
+        streamer.set_sources(&[StreamSource::at([x, 0.0, 0.0])]);
+        // The service reads on its own threads: tick until nothing is in flight.
+        for _ in 0..1000 {
+            streamer.tick(content.io());
+            for event in streamer.drain_events() {
+                match event {
+                    LevelEvent::Ready { level, bytes, .. } => {
+                        assert_eq!(usize::from(level), levels.len());
+                        levels.push(bytes);
+                    }
+                    LevelEvent::Dropped { level, .. } => levels.truncate(usize::from(level)),
+                    LevelEvent::Failed { error, .. } => panic!("{error}"),
+                }
+            }
+            if streamer.stats().in_flight == 0 {
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!("reads did not finish");
+    };
+    run(&mut streamer, 1000.0, &mut levels);
+    assert_eq!(levels.len(), 1);
+    assert_eq!(
+        crate::texture::CookedTexture::from_stream_levels(&levels).unwrap(),
+        streamed.tail
+    );
+    run(&mut streamer, 3.0, &mut levels);
+    assert_eq!(levels.len(), 2);
+    assert_eq!(
+        crate::texture::CookedTexture::from_stream_levels(&levels).unwrap(),
+        whole
+    );
+    run(&mut streamer, 1000.0, &mut levels);
+    assert_eq!(levels.len(), 1);
+
+    // A tail of 0 writes every texture as one level, under another build id.
+    let (_, one) = cook(0, "whole");
+    let reader_one =
+        PackageReader::open(&one.join(crate::PACKAGE_FILE), VerifyMode::Always).unwrap();
+    assert_eq!(reader_one.levels(big).unwrap().len(), 1);
+    assert_ne!(reader_one.header().build_id, reader.header().build_id);
+    let content = Content::open(ContentSource::at(&one)).unwrap();
+    assert_eq!(content.cooked_texture("textures/big.png").unwrap(), whole);
+    assert_eq!(
+        content
+            .streamed_texture("textures/big.png")
+            .unwrap()
+            .levels(),
+        1
+    );
+}
+
 /// A 16-bit WAV of a tone mix, `frames` long at `rate`, with the channels apart unless `same`.
 fn tone_wav(frames: usize, rate: u32, channels: u16, same: bool) -> Vec<u8> {
     let mut data = Vec::with_capacity(frames * usize::from(channels) * 2);
@@ -3070,10 +3198,10 @@ fn a_png_key_is_pinned_and_sheets_key_on_their_own_input() {
     let target = CookTarget::editor();
     let png = cooker.source_key_hex(&db, &target, "chars/hero.png");
     let sheet = cooker.source_key_hex(&db, &target, "chars/hero.sheet.json");
-    // Re-pinned with TEXTURE_PROCESSOR_VERSION 6 (APIPE-40): every source keys on it.
+    // Re-pinned with TEXTURE_PROCESSOR_VERSION 7 (APIPE-51): every source keys on it.
     assert_eq!(
         png,
-        "d5e45397269444aec30be098e76d4d496b06077b195632f03b25566e7ec785a8"
+        "9f5b945f48da961c152a11788fe3bfe0d3d19608fc2acd50c291a466892b573b"
     );
     assert_ne!(
         sheet,
@@ -3571,19 +3699,20 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
     assert_eq!(
         keys,
         [
-            "648d766c81751f9e3731b04cd58083686ccda9b550a85ad66aa3937daa9232ac",
+            "3f2292cf5bfa023e596e62618fb28aafe80e1c9721123ae94942fd1bb9a64e00",
             // The scene's key moved when it began keying on its own `anim-processor` input
             // (APIPE-48); the PNG's and the sound's did not.
-            "c153b8143d45475e3c08fa65fdb67662e75089c7f74978c8681f06c3091f2918",
+            "4cde4f13be201080d3795712a3d0280a33898be61d2dcaa3e235d41d5fee3afa",
             // The sound's key moved once with the codec fingerprint's PCM16 scale (APIPE-34).
             // All three moved with TEXTURE_PROCESSOR_VERSION 4 (LGT-33): every source keys on
             // every processor's version, and again with version 5 (APIPE-14, multi-mode BC7)
-            // and version 6 (APIPE-40, BC6H nudges more modes).
+            // and version 6 (APIPE-40, BC6H nudges more modes), and version 7 (APIPE-51, the
+            // sRGB tables), with or without `opus`.
             // A build without `opus` keys sounds on no Opus maths fingerprint (APIPE-41).
             if cfg!(opus_encode) {
-                "f982db619526ad6f6e2e43001636b1390d7ec63c87555109893737054bac1a39"
+                "90dd029fd2b8dad0a322b7ca284ef9f1b08568568246bebc735430a544e51b41"
             } else {
-                "69d70290e9f617cd242e304a4e2719bf12c85231babb456af5a186d246cc2910"
+                "9b8f5f06f64de4c31ab4248a96364e925fed750751e5f0fc8a8c7c45de9d6843"
             },
         ]
     );
@@ -4489,9 +4618,11 @@ fn a_web_client_start_set_is_its_paths_with_everything_they_need() {
     let header = bytes.header().clone();
     let whole = file.len() as u64 - header.data_off;
     assert!(progress.bytes_total < whole, "{progress:?} of {whole}");
-    let far = reader
-        .level_span(reader.lookup_path("textures/far.png").unwrap(), 0)
-        .unwrap();
+    // far.png's full-size mip, its finest level (IO-06): its small mip tail sits with the
+    // other assets' coarse levels and may share a chunk with them.
+    let far_id = reader.lookup_path("textures/far.png").unwrap();
+    let far_levels = reader.levels(far_id).unwrap().len() as u8;
+    let far = reader.level_span(far_id, far_levels - 1).unwrap();
     assert!(
         !bytes.has(far.start, far.end - far.start),
         "far.png stays out"

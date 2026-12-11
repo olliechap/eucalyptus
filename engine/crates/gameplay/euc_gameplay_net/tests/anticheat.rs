@@ -1261,7 +1261,8 @@ fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
     );
     // R86: it stops at or beyond skin − τ of the first pawn, with no push out of the wall on any
     // tick, on the server or in any client's prediction (the floor re-seats pawns whose height
-    // the 2⁻¹⁰ m wire grid puts under the skin, with or without the mover).
+    // is under the skin, which the 2⁻¹⁰ m wire grid did before REPL-25, with or without the
+    // mover).
     let shape = euc_physics::CharacterShape::default();
     let (x1, z1) = (first.feet.0.x, first.feet.0.z);
     let gap = (now.feet.0.x - x1).hypot(now.feet.0.z - z1) - 2.0 * f64::from(shape.radius);
@@ -1271,14 +1272,16 @@ fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
     );
     assert_eq!(counters.steep_static_pushes, 0, "{counters:?}");
     // The mover: pawn 0 stops at the first pawn, at the skin, with no overlap to push out of.
+    // REPL-25 took the mirrors off the wire grid, which moved every end here off it; before it
+    // (-11.7041015625, 0.0), and below (-3.4365234375, 0.0) and (-3.4248046875, 0.0).
     assert_eq!(
         (now.feet.0.x, now.feet.0.z),
-        (-11.7041015625, 0.0),
+        (-11.705670356750488, 1.0029103947317708e-7),
         "{now:?}"
     );
     // The controller before PR B, bit for bit (R86): ACHT-12 changed only what is reported;
     // PHYS-21 resolves the wall last, so the pawn ends each pinch outside the wall and squeezes
-    // past all three 1.2 cm less far than before PHYS-21 and PHYS-22.
+    // past all three 0.8 cm less far than before PHYS-21 and PHYS-22.
     let (watch, (before, _)) = end(false, false, true);
     assert_eq!(
         watch.count(ViolationKind::Movement, Severity::Review),
@@ -1288,13 +1291,13 @@ fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
     );
     assert_eq!(
         (before.feet.0.x, before.feet.0.z),
-        (-3.4365234375, 0.0),
+        (-3.3971102237701416, 2.1875163724871527e-7),
         "{before:?}"
     );
     let (_, (before, _)) = end(true, true, true);
     assert_eq!(
         (before.feet.0.x, before.feet.0.z),
-        (-3.4248046875, 0.0),
+        (-3.3886501789093018, 1.8253534506129654e-7),
         "{before:?}"
     );
 }
@@ -1324,7 +1327,8 @@ fn seam_script(_: usize, t: u64) -> &'static [&'static str] {
 /// no horizontal speed lost over 1% against the steady speed before the seam, no static push at
 /// the seam (none across it, none steep, and none over 2⁻¹⁰ m), and no movement `Review`. The
 /// floor's re-seat is expected and allowed: a static push straight up of about 0.00047 m every
-/// tick, on flat floor as much as at the seam, which the wire grid's 2⁻¹⁰ m rounding leaves.
+/// tick, on flat floor as much as at the seam, which the wire grid's 2⁻¹⁰ m rounding left before
+/// REPL-25 and which the test still allows.
 #[test]
 fn crossing_lane_ds_floor_seam_is_smooth_and_clean() {
     use std::f32::consts::{FRAC_PI_2, PI};
@@ -1398,7 +1402,7 @@ fn crossing_lane_ds_floor_seam_is_smooth_and_clean() {
             if along || near(a.z) || near(b.z) {
                 worst_dy = worst_dy.max((b.y - a.y).abs());
                 worst_loss = worst_loss.max(1.0 - speed(i) / steady);
-                // The floor re-seats a pose the 2⁻¹⁰ m wire grid put under the skin, straight up,
+                // The floor re-seats a pose under the skin (the 2⁻¹⁰ m wire grid's, before REPL-25)
                 // on every tick on or off the seam; anything across, steep or larger is the seam's.
                 let (st, steep) = (track[i].1, track[i].2);
                 pushes += u32::from(
@@ -1529,12 +1533,14 @@ fn a_pawn_overlapped_against_a_wall_walks_out_clean() {
             .collect();
         (watch, pushed, end, ends, opposed)
     };
-    // Pawn 0's end in each layout, and how many pawns overlap it.
+    // Pawn 0's end in each layout, and how many pawns overlap it. REPL-25 took the mirrors off
+    // the wire grid; before it the ends were -6.0576171875, -6.0576171875, -6.0166015625 and
+    // -6.033203125, each with z 0.
     let pins = [
-        ((-6.0576171875, 0.0), 2),
-        ((-6.0576171875, 0.0), 2),
-        ((-6.0166015625, 0.0), 4),
-        ((-6.033203125, 0.0), 2),
+        ((-6.02604866027832, 3.4855327157856664e-7), 2),
+        ((-6.02604866027832, 3.4855327157856664e-7), 2),
+        ((-5.984856605529785, 3.9325698253378505e-7), 4),
+        ((-6.002703666687012, 3.6418691706785467e-7), 2),
     ];
     for (layout, &(pin, overlapping)) in pins.iter().enumerate() {
         OVERLAP.store(layout, std::sync::atomic::Ordering::SeqCst);

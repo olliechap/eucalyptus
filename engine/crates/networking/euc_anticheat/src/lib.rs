@@ -14,7 +14,8 @@
 //! weapons' fire buckets and the [`UnmatchedClaimValidator`] over netcode's unmatched hit claims.
 //! A movement or fire finding on a pawn or a shot the server stepped is `Review`, never
 //! `Restrict`. The [`AimAssistAuditor`] (ACHT-18) checks clients' aim assist against the server's
-//! own targets; a game registers it with its [`ServerAimTargets`].
+//! own targets; a game registers it with its [`ServerAimTargets`], and the client declares its
+//! player's tier and gyro toggle to it in an [`AimAssistDeclaration`] (ACHT-21).
 //!
 //! [`install_visibility`] registers the [`VisibilityPolicy`] with replication (ACHT-03): a
 //! client is sent only the pawns and projectiles it could see or hear, with margins derived from
@@ -26,6 +27,7 @@
 
 mod assist;
 mod case;
+mod declare;
 mod event;
 mod fire;
 mod input;
@@ -47,6 +49,7 @@ pub use case::{
     CaseStatus, EnforcementAction, EnforcementRequest, MatchId, ReplaySpan, RequestOrigin,
     ReviewCase, CASE_FILE_VERSION, MAX_CASE_DECISIONS, MAX_CASE_EVENTS,
 };
+pub use declare::{register_assist_declaration, tier_code, AimAssistDeclaration, AssistDeclarer};
 pub use event::{ModelScore, Severity, SubjectId, ViolationDetail, ViolationEvent, ViolationKind};
 pub use fire::{
     fire_codes, FireRateValidator, UnmatchedClaimValidator, UnmatchedThresholds,

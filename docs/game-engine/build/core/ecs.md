@@ -2254,7 +2254,7 @@ here under the delegation to decide for the person; each is a **Decision** below
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-21 | todo |
+| P4 | M | ECS-21 | review |
 
 **Scope.** Outline. A registration flag (for example `register_reflected_cosmetic`) for a
 component that is presentation state: it stays in `snapshot_ron`, so script hot reload and agent
@@ -2267,6 +2267,10 @@ worlds that differ only in cosmetic components hash the same; a non-cosmetic dif
 diverges.
 
 **Spec.** This module's spec (reflection and snapshots); verification "Determinism".
+
+**Built (review).** `euc_ecs`: `World::register_reflected_cosmetic` and `register_reflect_cosmetic` (a `cosmetic` flag on the snapshot codec), `is_cosmetic`, `cosmetic_names`, `state_view_ron` (the snapshot without cosmetic columns) and `state_hash` (FNV-1a 64 over the view). The one hash definition: engine-mcp's `sessions::state_hash` (every session hash, call log and replay check), `euc_verify_harness::state_hash` and `euc_verify`'s `EcsRun::state` (the determinism checker) all read the view. With no cosmetic component the view is the snapshot's text and the hash is the one sessions gave before, so stored hashes and call logs stay valid. `euc_gameplay` registers `CameraRig` and `CameraView` cosmetic. Tests: `euc_ecs/tests/cosmetic.rs` (round trip through a snapshot; worlds that differ only in cosmetic components hash the same, with the components or without them; a non-cosmetic difference diverges; no cosmetic component, view = snapshot and the old FNV); `euc_gameplay/tests/present.rs` `presentation_never_feeds_back_into_simulation` now also asserts the `Frame` world's snapshot differs from the `Tick` world's and their state hashes match; `euc_verify` `an_ecs_run_leaves_cosmetic_components_out`.
+
+Not changed here: GAME-29's determinism runs stay on `Tick` presentation (moving them to `Frame` is the gameplay owner's step now that the hash allows it), and the binary `MSNP` snapshot keeps every column.
 
 ### ECS-25 Allocation-free sparse writes in typed queries
 
@@ -2491,7 +2495,7 @@ Amended by the ECS-33 scope ruling (`reviews/p4m-ecs33-scope-ruling.md`): a trac
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | NETC-49 | review |
+| P4m | S | NETC-49 | done |
 
 **Goal.** Filed by NETC-49's done ruling (`reviews/done-sweep/batch-m2-ruling.md`, the #709 review's N4).
 `World::read_events::<ShotImpact>()` copies the tick's events into a new `Vec` once a tick for
@@ -2505,7 +2509,7 @@ in `euc_replication/tests/alloc.rs`); the gather's copy is gone too.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (events).
 
-**Built (review).** No new ECS API: the borrowing reader already exists, `World::events::<T>()`
+**Built.** No new ECS API: the borrowing reader already exists, `World::events::<T>()`
 (BEH-20). Its callers on the server's steady tick move to it:
 - **Melee** (`euc_gameplay_net`). `outcome::swing_hits_from_impacts` reads the tick's
   `ShotImpact`s in place and gathers the swing's targets into a buffer `PendingOutcomes` keeps
@@ -2532,6 +2536,8 @@ because they outlive the world lock it reads them under; tests and tools callers
 - `euc_gameplay_net` `outcome::tests::a_swing_counts_only_its_own_impacts` (review C1): two
   swings hit disjoint targets, then one hits nothing new; each counts exactly its own, which
   fails with the buffer's `clear` removed.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 9: MARK (security sign-off for `euc_anticheat` given here); record `reviews/done-sweep/ECS-34.md`; built in #978 (f8a34e36); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`. Security sign-off for `euc_anticheat` in the ruling.
 
 ### ECS-35 A warm schedule run allocates nothing
 
@@ -2565,7 +2571,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | — | review |
+| P4w | XS | — | done |
 
 **Goal.** Filed by the #932 review (`reviews/p4m-pr932-review-ecs.md`, C2). With
 `--all-features`, the test-only `determinism-fixture` feature is on. Its nondeterministic system
@@ -2583,11 +2589,13 @@ passes.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (determinism).
 
-**Built (review).** `headless::determinism::a_wave_order_dependence_fails_the_shuffled_run` is
+**Built.** `headless::determinism::a_wave_order_dependence_fails_the_shuffled_run` is
 gated with `#[cfg(not(feature = "determinism-fixture"))]`: with the fixture on, its own
 nondeterministic system diverges at tick 1, before the order mutation the test expects, so the
 test has nothing to show in that build. The fixture's run in `xtask determinism` is unchanged
 and still fails as it should. `cargo test -p euc_ecs --all-features` passes.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/batch56-ruling.md` B1: MARK; `cargo test -p euc_ecs --all-features` passes (`reviews/p4w-pr991-review.md`; `ci-logs/sweep2/extra-b56-ruler.log`); built in #991 (`abbbbfe24`), merged tree = #991's head (`e1953222`), on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check", with Miri) and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"), both holding #991 and accepted for batch 56 by `reviews/done-sweep/batch55-ruling.md` ("The same log releases batch 56's holds"). It has no dependency.
 
 ## Module rules for implementers
 

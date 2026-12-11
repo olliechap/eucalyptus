@@ -648,7 +648,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PKG-19 | review |
+| P4m | S | PKG-19 | done |
 
 **Goal.** Filed by PKG-19's done ruling (`reviews/done-sweep/batch-m1-ruling.md`, F3): the PR 710 review's N3, recorded under
 PKG-19 as not done. `WarmupBar` makes an atlas and a vertex buffer every frame while the boot walk
@@ -662,7 +662,7 @@ nothing is drawn and `warmup_progress` still reaches the total.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (PSO warm-up).
 
-**Built (review).**
+**Built.**
 - **Kept buffers.** `WarmupBar` makes its one-texel atlas and a 12-vertex buffer once, in
   `new`, and destroys them when dropped. Each draw writes the buffer only when the fill
   changes, into a byte vector it reuses, and records through `SpriteRenderer::record_kept`
@@ -691,6 +691,8 @@ nothing is drawn and `warmup_progress` still reaches the total.
 - `euc_rhi` CTS `sprites::a_kept_buffer_rewritten_between_submits_draws_each_frames_quad`: one
   kept atlas and buffer, rewritten between 8 submits with no wait, draw each frame's own quad
   in its own colour into its own target.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 6: MARK; record `reviews/done-sweep/PKG-28.md`; built in #980 (8c50f168); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### PKG-20 Agent package paths stay in the project on Windows
 

@@ -1039,7 +1039,7 @@ build spec REFL-17.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REFL-17 | todo |
+| P4 | S | REFL-17 | review |
 
 **Scope.** Filed by REFL-17. A `script_call` tool in `euc_script`'s agent surface (beside the
 `script_*` tools SCRIPT-12 moved there) calls a function registered in a headless session's
@@ -1051,6 +1051,12 @@ as JSON or the `CallError`. Write access (`world.write`); only functions marked 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) agent surface;
 [engine-mcp](../../modules/ai-tooling/engine-mcp.md) "Where module surfaces live"; reflection
 build spec REFL-17.
+
+**Built (review).** `euc_script` (`tools`): `src/agent_call.rs` (`script_call`'s lookup, the JSON to `Value` builder by `TypeInfo` and the call with the session's `World` in a `ContextSlot`) and `ScriptSurface::with_call_tool(sessions, registry)`; `euc_engine_mcp` builds its script surface with it over its sessions and `euc_script_engine_api::engine_registry()`. A session's own registry is an `Arc<TypeRegistry>` part, which wins over the surface's. A new `Session` setting, `script.call.allow_internal` (off, live), lets a session call `Internal` functions. Output: `{function, id, signature, ok, result}`, or `ok: false` with `error: {kind, message}` for a `CallError` (`Failed` for the function's own `Err`); argument problems are input errors naming the argument by JSON Pointer. Tests: `tests/script_call.rs` (by path, short name and id on each session's own world; structs, tuple structs, enums and options built by type and refusals naming the argument; a fallible function's error as the call error; not-`call` and `Internal` refused unless the session allows it; `world.write` needed and the tool offered only when asked; a session's registry wins). Catalogue, `docs/agents.md`, the spec's tool table (`script.call`) and the surface contract move with it.
+
+Choices made here (no Open section is marked Decided):
+- **Only the `World` is lent.** Every engine function takes the world as its one context (SCRIPT-22); lending a resource by `TypeId` needs a type-erased resource borrow the ECS does not have, so another context type gets `MissingContext`.
+- **A session setting gates `Internal`**, as the WP's "unless the session allows" reads; it is `Session`-scoped, so it is never saved.
 
 ### SCRIPT-20 Rotation and transform pins
 
@@ -2670,7 +2676,7 @@ modified copy of the engine.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | REPL-41 | review |
+| P4m | M | REPL-41 | done |
 
 **Scope.** Filed by the review of REPL-41's draft (`reviews/p4m-repl41-draft-review.md` F2).
 A replay keyframe source or sink (`ReplicationServer::add_keyframe_source`,
@@ -2689,7 +2695,7 @@ an unload until the server is dropped, and unloads after.
 **Plan and ruling.** `plans/p4m/script31-plan.md`, approved with conditions R1 to R8 in
 `reviews/p4m-script31-plan-ruling.md`, which set the size to M.
 
-**Built (review).**
+**Built.**
 - *Code pins (`euc_kernel::code_pin`).* `CodePin::new(name, addr)` records a code address a
   holder outside the `World` keeps, and dropping the pin removes it; `CodePin::of_type::<T>(name)`
   pins the address of an empty function instantiated for `T` in the calling crate (R6).
@@ -2761,12 +2767,15 @@ Still open:
 - Code that runs before the link, such as a library constructor (a `ctor` attribute), can still
   pin into the library's own registry, and the host never sees those pins. It is rare, and
   closing it needs unsafe code.
+- Carried to VER-23 (batch55-ruling SCRIPT-31): `plugin_reload` on Windows, where `DynLib::image_range`'s span is untested.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 12: MARK WITH CARRY (VER-23: Windows) (retro read of #956 done here); record `reviews/done-sweep/SCRIPT-31.md`; built in #956 (994469a1); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`. Retro read in the ruling (no PR review named #956).
 
 ### SCRIPT-32a Every registry that keeps plugin code outside the world pins it: the mechanism, replication and the inventory
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | SCRIPT-31 | review |
+| P4m | M | SCRIPT-31 | done |
 
 **Scope.** Filed by SCRIPT-31's plan ruling (`reviews/p4m-script31-plan-ruling.md` R6).
 SCRIPT-31 pins only the replay keyframe hooks, but plugin code reaches other holders outside the
@@ -2782,7 +2791,7 @@ Split by the plan ruling (`reviews/p4m-script32-plan-ruling.md` R7): this WP is 
 replication's sinks and policies, the end-to-end test, the lint and the full classified
 inventory; SCRIPT-32b pins the rest.
 
-**Built (review).** Provisional on: SCRIPT-31 (review), and through it REPL-41 (done).
+**Built.** SCRIPT-31 and REPL-41 are done.
 - `euc_kernel::code_pin`: `Pinned<T>` (a value and its pin; the value drops first; `new`, and
   `of` for a value pinned by its own type) and `code_pin_method!()`, the provided method
   `fn code_pin(&self, holder: &str) -> CodePin` a trait carries, with no `where Self: Sized`.
@@ -2843,6 +2852,8 @@ inventory; SCRIPT-32b pins the rest.
   checks each path pins a live address; the equal-address check runs on native builds.
 
 **Spec.** [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 13: MARK, in the same PR after SCRIPT-31; record `reviews/done-sweep/SCRIPT-32a.md`; built in #968 (619e370d); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### SCRIPT-32b Pin the remaining holders outside the world
 

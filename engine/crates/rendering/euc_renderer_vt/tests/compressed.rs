@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use common::{ask_mip, hdr, page, smooth, ScriptedSource};
 use euc_kernel::JobSystem;
-use euc_renderer_vt::twin::{decode, sample_mip, CpuAtlas};
+use euc_renderer_vt::twin::{decode, decode_fallback, sample_mip, CpuAtlas};
 use euc_renderer_vt::{
     cook_virtual_texture, cook_virtual_texture_hdr, decode_page, Bc7Quality, VirtualTextureSystem,
     VtCookDesc, VtHeader, VtIndex, VtPageFormat, VtSettings,
@@ -92,6 +92,9 @@ fn the_twin_samples_block_pages_as_decoded() {
         VtPageFormat::Bc7Srgb,
         VtPageFormat::Bc5Unorm,
         VtPageFormat::Bc6hUfloat,
+        VtPageFormat::Etc2Rgba8Srgb,
+        VtPageFormat::EacRg11Unorm,
+        VtPageFormat::Rgb9e5Ufloat,
     ] {
         let cooked = cook_as(format, 128, 64, Bc7Quality::Fast);
         let index = VtIndex::decode(&cooked).unwrap();
@@ -102,7 +105,7 @@ fn the_twin_samples_block_pages_as_decoded() {
         let mut atlas = CpuAtlas::new(&settings, format);
         // Nothing resident: the fallback.
         let empty = sample_mip(&system, &atlas, id, [0.3, 0.3], 0);
-        assert_eq!(empty, decode(format.uncompressed(), &header.fallback));
+        assert_eq!(empty, decode_fallback(&header));
         let mut source = ScriptedSource::new(0).with(0, cooked.clone());
         for frame in 0..6 {
             source.frame = frame;

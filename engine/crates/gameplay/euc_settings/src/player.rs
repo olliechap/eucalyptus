@@ -423,6 +423,29 @@ impl PlayerSettings {
         }
     }
 
+    /// [`crate::SettingsStore::first_launch_since`] through the player's settings (SET-15): the preset
+    /// only when the player chose none since `since`; the recommendation is recorded either way.
+    pub fn first_launch_since(
+        &mut self,
+        facts: Option<&AdapterFacts>,
+        since: u64,
+    ) -> Result<Option<(Tier, bool)>, SettingsError> {
+        match facts {
+            Some(facts) => self.store.first_launch_since(facts, since).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The GPU's recommended preset, once probed: a mark on the preset row, not a preset.
+    pub fn recommended(&self) -> Option<Tier> {
+        self.store.recommended()
+    }
+
+    /// [`crate::SettingsStore::quality_edits`]: changes to the preset or a tiered row this session.
+    pub fn quality_edits(&self) -> u64 {
+        self.store.quality_edits()
+    }
+
     /// The first-launch card while it is pending (SET-03), with the game's photosensitivity
     /// line.
     pub fn first_launch_card(

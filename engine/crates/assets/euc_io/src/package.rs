@@ -1263,6 +1263,20 @@ impl PackageReader {
             })
     }
 
+    /// The decoded size of each level of `id`, level 0 (the coarsest) first, when the package
+    /// has it and its levels run from 0 without a gap.
+    pub fn levels(&self, id: AssetId) -> Option<Vec<u64>> {
+        let entry = &self.toc[self.index_of(id)?];
+        let mut out = Vec::with_capacity(usize::from(entry.sub_count));
+        for sub in self.levels_of(entry) {
+            if usize::from(sub.level) != out.len() {
+                return None;
+            }
+            out.push(sub.size);
+        }
+        Some(out)
+    }
+
     fn levels_of<'a>(
         &'a self,
         entry: &TocEntry,
@@ -2474,6 +2488,31 @@ mod tests {
         let reader = PackageReader::from_bytes("t", empty, VerifyMode::Always).unwrap();
         assert_eq!(reader.header().block_count, 0);
         assert_eq!(reader.block_leaves().unwrap().len(), 0);
+    }
+
+    /// A reader over only the tables reads the block hash table too, checked against the root
+    /// as any other open checks it: a changed leaf is refused (IO-22 with PKG-06).
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_reader_over_only_the_tables_checks_its_leaves() {
+        let bytes = pack_leaves(sample());
+        let whole = PackageReader::from_bytes("t", bytes.clone(), VerifyMode::Always).unwrap();
+        let header = whole.header().clone();
+        let table_len = header.table_len() as usize;
+        let len = bytes.len() as u64;
+        let tables = PackageReader::from_tables("t", len, bytes[..table_len].to_vec()).unwrap();
+        assert!(tables
+            .block_leaves()
+            .is_some_and(|leaves| !leaves.is_empty()));
+        assert_eq!(tables.block_leaves(), whole.block_leaves());
+        let extents = Extents::check(&header, len, "t").unwrap();
+        assert!(extents.leaves_len > 0);
+        let mut bad = bytes[..table_len].to_vec();
+        bad[extents.leaves_off as usize] ^= 0x01;
+        let Err(err) = PackageReader::from_tables("t", len, bad) else {
+            panic!("a changed leaf opened");
+        };
+        assert!(err.to_string().contains("Merkle root"), "{err}");
     }
 
     /// C11: a block changed with its xxh3 rewritten to match passes the 32-bit check, so the

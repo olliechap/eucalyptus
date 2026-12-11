@@ -484,7 +484,8 @@ camera crate.
   movement differs from an offline pawn's by up to half a step per field each tick. A field
   outside its codec range keeps its exact value (the codec clamps it on the wire), so the range
   is not a wall in the world, but such a pawn mispredicts while it is out there. REPL-25 removes
-  the grid: once the owner receives exact values the mirrors store them unrounded.
+  the grid: once the owner receives exact values the mirrors store them unrounded. *(REPL-25,
+  review: removed; the mirrors are `owner_exact` and store exact values.)*
 - `GameplayNetPlugin { side, intent, params }`: `register_replication` registers the four mirrors;
   `register(&mut Prediction)` registers the three predicted ones and the `gameplay_net.pawn`
   system, the same on both sides (the server's `NetcodeServerPlugin` and each client's
@@ -630,7 +631,7 @@ effects to the server's confirmation or rejection, and a rejected shot rolls bac
     `NetWeaponSeed` (OwnerOnly), `NetWeapon` (OwnerOnly, predicted: reloading and ticks left, ammo,
     shot_seq, burst_left, the last actions, spray_index and `fired` exact; cooldown as its bits;
     recoil pitch and yaw at 14 bits, bloom 0..15° at 12 bits, tolerance 0.01°). Stored on the
-    codec grid like the pawn's (interim until REPL-25). Recoil uses `-64..=64 - 2^-7` rather than the
+    codec grid like the pawn's (interim until REPL-25; REPL-25, review, removed it). Recoil uses `-64..=64 - 2^-7` rather than the
     ruling's ±45°, so zero is on the grid: `RecoilState::recover` resets the spray only at exactly
     zero, and ±45 would never reach it. A recoil or bloom outside its range keeps its exact value.
     `Weapon.owner` is derived from the binding on a client and from `NetWeaponOf` on the server.

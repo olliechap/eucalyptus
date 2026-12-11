@@ -38,11 +38,11 @@ use euc_ecs::World;
 use euc_geometry::{
     BatchTransform, ImpostorId, Impostors, InstanceBatch, InstanceCullData, InstanceCulling,
 };
-use euc_math::{DVec3, Vec3, WorldPos};
+use euc_math::{CellFrame, DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
     BuildContext, GeometryId, GpuScene, MaterialId, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, RenderWorld, View, FLAG_CAST_SHADOW,
+    RenderGraph, RenderWorld, StaticCellId, View, FLAG_CAST_SHADOW,
 };
 use euc_terrain::{FoliageCellData, FoliageInstance, FoliageInstances, FoliageType, ShadowMode};
 use euc_world::{CellId, GridDesc};
@@ -137,6 +137,27 @@ fn cell_origin(cell: CellId, grid: &GridDesc) -> WorldPos {
     ))
 }
 
+/// The frame of `cell`'s GPU-scene static cell (TERR-34): the cell's ground square, and a
+/// vertical range around the middle of its instances' heights that holds them all.
+fn static_frame(cell: CellId, grid: &GridDesc, instances: &[FoliageInstance]) -> CellFrame {
+    let b = cell.bounds(grid);
+    let (lo, hi) = instances
+        .iter()
+        .map(|i| f64::from(i.position().y))
+        .fold((f64::MAX, f64::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+    let (mid, half) = if lo <= hi {
+        ((lo + hi) * 0.5, (hi - lo) * 0.5)
+    } else {
+        (0.0, 0.0)
+    };
+    let origin = WorldPos(DVec3::new(b.min.0.x, mid, b.min.0.z));
+    let size = (b.max.0.x - b.min.0.x).max(b.max.0.z - b.min.0.z);
+    // A metre over, so the highest and lowest instances sit inside the open range.
+    CellFrame::new(origin, size)
+        .and_then(|f| f.with_vertical_half_range(half + 1.0))
+        .expect("a grid cell has a finite origin and a positive size")
+}
+
 fn transform(origin: WorldPos, instance: &FoliageInstance) -> BatchTransform {
     let s = instance.scale();
     BatchTransform {
@@ -161,6 +182,9 @@ pub struct FoliageCounters {
     pub undrawn: u64,
     /// Batches the scene refused (full, or an unknown geometry or material), since the start.
     pub spawn_failures: u64,
+    /// Instances in the full scene layout rather than the compact static one, of a type or at
+    /// a place a compact record cannot hold (TERR-34). Foliage should keep it at 0.
+    pub full_layout: u64,
     /// Cells spawned since the start, a replaced list included.
     pub spawned_cells: u64,
 }
@@ -178,6 +202,11 @@ struct CellDraw {
     generation: u64,
     types: Vec<TypeDraw>,
     undrawn: u64,
+    /// The cell's GPU-scene static cell, which holds every type's instances (TERR-34). `None`
+    /// when the scene had no room for one, and the batches are ordinary instances.
+    static_cell: Option<StaticCellId>,
+    /// Of the cell's instances, those in the full scene layout.
+    full_layout: u64,
 }
 
 /// The persistent foliage render feature: see the module documentation. It adds no pass of
@@ -255,6 +284,7 @@ impl FoliageFeature {
         };
         for cell in self.cells.values() {
             c.undrawn += cell.undrawn;
+            c.full_layout += cell.full_layout;
             for t in &cell.types {
                 c.batches += 1;
                 c.instances += t.batch.len() as u64;
@@ -307,9 +337,25 @@ impl FoliageFeature {
         let Some(drawn) = self.cells.remove(&cell) else {
             return;
         };
-        for t in drawn.types {
-            t.batch.despawn(scene, Some(&self.culling));
+        match drawn.static_cell {
+            // The cell's instances go with it; only their cull data is dropped one by one.
+            Some(static_cell) => {
+                for t in &drawn.types {
+                    self.culling.remove(&t.batch.instances);
+                }
+                scene.remove_static_cell(static_cell);
+            }
+            None => {
+                for t in drawn.types {
+                    t.batch.despawn(scene, Some(&self.culling));
+                }
+            }
         }
+    }
+
+    /// The GPU-scene static cell `cell`'s foliage spawns into, if the scene has room for one.
+    pub fn static_cell(&self, cell: CellId) -> Option<StaticCellId> {
+        self.cells.get(&cell)?.static_cell
     }
 
     fn spawn(&mut self, scene: &mut GpuScene, generation: u64, data: Arc<FoliageCellData>) {
@@ -317,6 +363,12 @@ impl FoliageFeature {
         let origin = cell_origin(cell, &self.grid);
         let mut types = Vec::new();
         let mut undrawn = 0u64;
+        let mut full_layout = 0u64;
+        // One static cell for every type: the instances never move, and most fit the compact
+        // record. Without room for a cell they spawn as ordinary instances.
+        let static_cell = scene
+            .add_static_cell(static_frame(cell, &self.grid, &data.instances))
+            .ok();
         for run in data.instances.chunk_by(|a, b| a.type_index == b.type_index) {
             let type_index = run[0].type_index;
             let Some(draw) = self.draw.get(type_index).copied() else {
@@ -331,15 +383,35 @@ impl FoliageFeature {
                 0
             };
             let cull = foliage_cull(&draw, self.impostor_distance_m);
-            let batch = match InstanceBatch::spawn(
-                scene,
-                draw.geometry,
-                draw.material,
-                flags,
-                &transforms,
-                Some((&self.culling, cull)),
-            ) {
-                Ok(batch) => batch,
+            let culling = Some((&self.culling, cull));
+            let spawned = match static_cell {
+                Some(c) => InstanceBatch::spawn_static(
+                    scene,
+                    c,
+                    draw.geometry,
+                    draw.material,
+                    flags,
+                    &transforms,
+                    culling,
+                ),
+                None => InstanceBatch::spawn(
+                    scene,
+                    draw.geometry,
+                    draw.material,
+                    flags,
+                    &transforms,
+                    culling,
+                ),
+            };
+            let batch = match spawned {
+                Ok(batch) => {
+                    full_layout += batch
+                        .instances
+                        .iter()
+                        .filter(|id| scene.is_compact(**id) == Some(false))
+                        .count() as u64;
+                    batch
+                }
                 Err(_) => {
                     self.spawn_failures += 1;
                     undrawn += run.len() as u64;
@@ -358,6 +430,8 @@ impl FoliageFeature {
                 generation,
                 types,
                 undrawn,
+                static_cell,
+                full_layout,
             },
         );
         self.spawned_cells += 1;
@@ -443,6 +517,7 @@ impl RenderFeature for FoliageFeature {
             ("foliage.impostor_instances", c.impostor_instances),
             ("foliage.undrawn", c.undrawn),
             ("foliage.spawn_failures", c.spawn_failures),
+            ("foliage.full_layout", c.full_layout),
             ("foliage.spawned_cells", c.spawned_cells),
         ]
     }

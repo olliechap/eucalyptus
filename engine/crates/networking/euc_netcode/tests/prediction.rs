@@ -55,7 +55,7 @@ const SPEED: f32 = 4.0;
 /// precision, so a correct prediction is up to half a step off, and after a correction the
 /// client carries the server's quantisation error too.
 #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
-#[replicated(stream = snapshot, condition = All)]
+#[replicated(stream = snapshot, condition = All, owner_exact)]
 #[predicted(pose)]
 struct PawnState {
     #[net(range = -512.0..=512.0, precision = 0.001)]
@@ -161,7 +161,7 @@ fn script(c: usize, tick: u64, schema: &InputSchema) -> InputFrame {
 /// A predicted shot (NETC-14): spawned under a key every `FIRE_EVERY` ticks by each predicted
 /// pawn, flying along x, and despawned at `SHOT_LIFE` ticks old.
 #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
-#[replicated(stream = snapshot, condition = All)]
+#[replicated(stream = snapshot, condition = All, owner_exact)]
 #[predicted]
 struct Shot {
     #[net(range = -512.0..=512.0, precision = 0.001)]

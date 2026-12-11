@@ -1457,8 +1457,16 @@ fn a_page_times_the_canned_pass_without_waiting() {
     };
     let mut probe = match start_timed_pass(&device, &desc) {
         Ok(probe) => probe,
-        // The software driver has no timestamps: nothing to time without waiting.
-        Err(RhiError::Unsupported(_)) if !device.caps().timestamps => return,
+        // An adapter without timestamps has nothing to time without waiting. Under
+        // EUC_REQUIRE_GPU=1 that is a failure, not a skip (SET-15 L1).
+        Err(RhiError::Unsupported(_)) if !device.caps().timestamps => {
+            assert!(
+                !euc_rhi::gpu_required(),
+                "{}: no GPU timestamps, so SET-14's page probe cannot run, and EUC_REQUIRE_GPU=1",
+                device.info().name
+            );
+            return;
+        }
         Err(err) => panic!("{err}"),
     };
     let mut answer = None;
@@ -1480,5 +1488,11 @@ fn a_page_times_the_canned_pass_without_waiting() {
         "{pass:?}"
     );
     assert!(probe.poll().is_none(), "the probe answers once");
+    // SET-15 M1: spread over polls, never more than two passes a submit.
+    assert!(
+        probe.most_passes_in_a_submit() <= 2,
+        "{}",
+        probe.most_passes_in_a_submit()
+    );
     assert_eq!(device.validation_error_count(), 0);
 }

@@ -555,6 +555,12 @@ fn a_page_ranks_its_gpu_over_its_first_frames() {
     let mut client = Client::headless(desc()).unwrap();
     let device = client.renderer.device().clone();
     if !device.caps().timestamps {
+        // Under EUC_REQUIRE_GPU=1 an adapter that cannot time the pass fails (SET-15 L1).
+        assert!(
+            !euc_rhi::gpu_required(),
+            "{}: no GPU timestamps, and EUC_REQUIRE_GPU=1",
+            device.info().name
+        );
         return;
     }
     device.simulate_page(true);
@@ -585,6 +591,65 @@ fn a_page_ranks_its_gpu_over_its_first_frames() {
     // pass is slow enough for Low.
     assert!(client.settings.quality() <= euc_reflect::settings::Tier::Medium);
     assert_eq!(device.validation_error_count(), 0);
+}
+
+/// SET-15 M2: a preset the player sets while the page's GPU is being ranked (a startup option,
+/// the first-launch card, a URL parameter) survives the ranking, which still records its
+/// recommendation.
+#[test]
+fn a_preset_chosen_while_the_page_ranks_its_gpu_stays() {
+    let mut client = Client::headless(desc()).unwrap();
+    let device = client.renderer.device().clone();
+    if !device.caps().timestamps {
+        assert!(
+            !euc_rhi::gpu_required(),
+            "no GPU timestamps, and EUC_REQUIRE_GPU=1"
+        );
+        return;
+    }
+    device.simulate_page(true);
+    let page_gpu = euc_settings::AdapterFacts {
+        kind: euc_settings::AdapterKind::Unknown,
+        vram_mb: 0,
+        pass_us: None,
+        ..euc_settings::facts_from_info(device.info())
+    };
+    let quick = euc_settings::TimedPassDesc {
+        width: 160,
+        height: 90,
+        warmup_passes: 1,
+        passes: 3,
+        budget: std::time::Duration::ZERO,
+    };
+    client.rank_gpu_later(euc_settings::PendingFacts::start(&device, page_gpu, &quick));
+    let chosen = euc_reflect::settings::Tier::Ultra;
+    client
+        .settings
+        .apply(
+            "settings.preset",
+            euc_reflect::settings::SettingValue::Text(chosen.as_str().into()),
+        )
+        .unwrap();
+    for _ in 0..1_000 {
+        client.begin_frame();
+        if !client.ranking_gpu() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(!client.ranking_gpu(), "the ranking landed");
+    assert_eq!(
+        client.settings.quality(),
+        chosen,
+        "the player's preset stays"
+    );
+    assert!(
+        client
+            .settings
+            .recommended()
+            .is_some_and(|tier| tier <= euc_reflect::settings::Tier::Medium),
+        "the recommendation is recorded"
+    );
 }
 
 /// KERN-15: a windowed game's `App` runs on the client's pool, so the process has

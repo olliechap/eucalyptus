@@ -86,11 +86,23 @@ impl RenderFeature for HdrSource {
 /// Where [`AuxReadback`] keeps its copy.
 type AuxCopy = Arc<Mutex<Option<Texture>>>;
 
-/// Copies TAA's aux history out after post (`TAA_AUX`: the view distance, then the history
-/// length and the thin-feature lock packed as `taa_history_alpha`; POST-23), into a texture
-/// it makes at the history's size, for a test to read.
+/// Copies a graph texture out after post, into a texture it makes at that texture's size, for a
+/// test to read: by default TAA's aux history (`TAA_AUX`: the view distance, then the history
+/// length and the thin-feature lock packed as `taa_history_alpha`; POST-23).
 struct AuxReadback {
-    texture: AuxCopy,
+    copies: Vec<(String, AuxCopy)>,
+}
+
+impl AuxReadback {
+    /// TAA's aux history.
+    fn aux(texture: AuxCopy) -> Self {
+        Self::of(vec![(format!("{}.current", euc_post::TAA_AUX), texture)])
+    }
+
+    /// Each named graph texture, into its copy.
+    fn of(copies: Vec<(String, AuxCopy)>) -> Self {
+        Self { copies }
+    }
 }
 
 impl RenderFeature for AuxReadback {
@@ -99,53 +111,54 @@ impl RenderFeature for AuxReadback {
     }
 
     fn build(&mut self, _view: &View, graph: &mut RenderGraph, _ctx: &BuildContext<'_>) {
-        let name = format!("{}.current", euc_post::TAA_AUX);
-        let out = self.texture.clone();
-        graph.add_pass(
-            "test.aux_readback",
-            InsertionPoint::Post,
-            PassKind::Copy,
-            move |pass| {
-                // It writes outside the graph only.
-                pass.side_effect();
-                let aux = pass
-                    .texture(&name)
-                    .map(|t| pass.read_texture(t, TextureRead::Copy));
-                Box::new(move |ctx| {
-                    let Some(src) = aux.and_then(|t| ctx.texture(t)) else {
-                        return;
-                    };
-                    let Some(desc) = ctx.device.texture_desc(src) else {
-                        return;
-                    };
-                    let mut slot = out.lock().unwrap();
-                    let fits = slot.is_some_and(|t| {
-                        ctx.device
-                            .texture_desc(t)
-                            .is_some_and(|d| d.extent == desc.extent && d.format == desc.format)
-                    });
-                    if !fits {
-                        if let Some(old) = slot.take() {
-                            ctx.device.destroy_texture(old);
-                        }
-                        let Ok(t) = ctx.device.create_texture(&TextureDesc::d2(
-                            "test.aux_readback",
-                            desc.extent[0],
-                            desc.extent[1],
-                            desc.format,
-                            TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
-                        )) else {
+        for (name, out) in &self.copies {
+            let (name, out) = (name.clone(), out.clone());
+            graph.add_pass(
+                &format!("test.readback.{name}"),
+                InsertionPoint::Post,
+                PassKind::Copy,
+                move |pass| {
+                    // It writes outside the graph only.
+                    pass.side_effect();
+                    let aux = pass
+                        .texture(&name)
+                        .map(|t| pass.read_texture(t, TextureRead::Copy));
+                    Box::new(move |ctx| {
+                        let Some(src) = aux.and_then(|t| ctx.texture(t)) else {
                             return;
                         };
-                        *slot = Some(t);
-                    }
-                    if let Some(dst) = *slot {
-                        let region = TextureRegion::full(desc.extent[0], desc.extent[1]);
-                        ctx.encoder.copy_texture(src, &region, dst, &region);
-                    }
-                })
-            },
-        );
+                        let Some(desc) = ctx.device.texture_desc(src) else {
+                            return;
+                        };
+                        let mut slot = out.lock().unwrap();
+                        let fits = slot.is_some_and(|t| {
+                            ctx.device
+                                .texture_desc(t)
+                                .is_some_and(|d| d.extent == desc.extent && d.format == desc.format)
+                        });
+                        if !fits {
+                            if let Some(old) = slot.take() {
+                                ctx.device.destroy_texture(old);
+                            }
+                            let Ok(t) = ctx.device.create_texture(&TextureDesc::d2(
+                                "test.aux_readback",
+                                desc.extent[0],
+                                desc.extent[1],
+                                desc.format,
+                                TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
+                            )) else {
+                                return;
+                            };
+                            *slot = Some(t);
+                        }
+                        if let Some(dst) = *slot {
+                            let region = TextureRegion::full(desc.extent[0], desc.extent[1]);
+                            ctx.encoder.copy_texture(src, &region, dst, &region);
+                        }
+                    })
+                },
+            );
+        }
     }
 }
 
@@ -199,7 +212,25 @@ impl Rig {
         after: Vec<Box<dyn RenderFeature>>,
         desc: RendererDesc,
     ) -> Option<Self> {
-        let device = Device::headless_for_test()?;
+        Self::build_on(
+            Device::headless_for_test()?,
+            source,
+            stack,
+            before,
+            after,
+            desc,
+        )
+    }
+
+    /// As [`Rig::build`], on `device`.
+    fn build_on(
+        device: Device,
+        source: bool,
+        stack: PostStack,
+        before: Vec<Box<dyn RenderFeature>>,
+        after: Vec<Box<dyn RenderFeature>>,
+        desc: RendererDesc,
+    ) -> Option<Self> {
         let mut r = Renderer::new(&device, desc).expect("renderer");
         let image: Image = Arc::default();
         if source {
@@ -538,12 +569,7 @@ fn taa_rig(stack: PostStack) -> Option<(Rig, f32)> {
 /// As [`taa_rig`], with TAA's aux history copied out for [`Rig::history_len`].
 fn taa_rig_aux(stack: PostStack) -> Option<(Rig, f32)> {
     let aux = AuxCopy::default();
-    let (mut rig, coverage) = taa_rig_with(
-        stack,
-        vec![Box::new(AuxReadback {
-            texture: aux.clone(),
-        })],
-    )?;
+    let (mut rig, coverage) = taa_rig_with(stack, vec![Box::new(AuxReadback::aux(aux.clone()))])?;
     rig.aux = Some(aux);
     Some((rig, coverage))
 }
@@ -679,9 +705,7 @@ fn seam_variance(full_history: bool) -> Option<(f32, f32)> {
     let mut stack = manual(ev100_from_luminance(brightest * 2.0));
     stack.taa.enabled = true;
     let aux = AuxCopy::default();
-    let readback: Vec<Box<dyn RenderFeature>> = vec![Box::new(AuxReadback {
-        texture: aux.clone(),
-    })];
+    let readback: Vec<Box<dyn RenderFeature>> = vec![Box::new(AuxReadback::aux(aux.clone()))];
     let mut rig = Rig::with_features(false, stack, Vec::new(), readback)?;
     rig.aux = Some(aux);
     rig.post.force_full_taa_history(full_history);
@@ -2016,9 +2040,7 @@ fn the_reactive_mask_ends_thin_feature_locks() {
             texture: None,
             written: None,
         })],
-        vec![Box::new(AuxReadback {
-            texture: lock_out.clone(),
-        })],
+        vec![Box::new(AuxReadback::aux(lock_out.clone()))],
     ) else {
         return;
     };
@@ -3638,25 +3660,36 @@ fn a_drs_frame_is_the_same_reached_by_a_sweep_or_set() {
 /// Runs `COMPACT_ROUND_WGSL`'s `compact_round` on the GPU over `values` (each as red, green and
 /// blue), in place in a storage buffer.
 fn gpu_compact_round(device: &Device, values: &[f32]) -> Vec<f32> {
+    gpu_map(
+        device,
+        "compact round",
+        euc_post::shaders::COMPACT_ROUND_WGSL,
+        "compact_round",
+        values,
+    )
+}
+
+/// Runs the WGSL function `call` (vec3 to vec3, defined in `wgsl`) on each of `values` as a grey
+/// colour in a compute pipeline labelled `label`, returning four floats a value (the result,
+/// then 0).
+fn gpu_map(device: &Device, label: &str, wgsl: &str, call: &str, values: &[f32]) -> Vec<f32> {
     use euc_rhi::{
         BindGroupDesc, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
         BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, PipelineDesc, ShaderLibrary,
         ShaderStages,
     };
     let source = format!(
-        "{}{}",
-        euc_post::shaders::COMPACT_ROUND_WGSL,
-        r#"
+        "{wgsl}
 @group(0) @binding(0) var<storage, read_write> data: array<vec4<f32>>;
 @compute @workgroup_size(1)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    data[id.x] = vec4<f32>(compact_round(data[id.x].xyz), 0.0);
-}
-"#
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
+    data[id.x] = vec4<f32>({call}(data[id.x].xyz), 0.0);
+}}
+"
     );
     let layout = device
         .create_bind_group_layout(&BindGroupLayoutDesc::new(
-            "compact round",
+            label,
             vec![BindGroupLayoutEntry::new(
                 0,
                 ShaderStages::COMPUTE,
@@ -3667,7 +3700,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let library = ShaderLibrary::new();
     let pipeline = device.pipeline_cache().get_or_create_blocking(
         &PipelineDesc::Compute(ComputePipelineDesc {
-            label: "compact round".into(),
+            label: label.into(),
             shader: library.stage(&source, "main"),
             layouts: vec![layout],
             push_constant_bytes: 0,
@@ -3683,7 +3716,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let data = device
         .create_buffer_init(
             &BufferDesc::new(
-                "compact round data",
+                format!("{label} data"),
                 size,
                 BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
             ),
@@ -3692,13 +3725,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         .unwrap();
     let group = device
         .create_bind_group(&BindGroupDesc::sequential(
-            "compact round",
+            label,
             layout,
             vec![BindingResource::buffer(data)],
         ))
         .unwrap();
-    device.submit_with("compact round", |encoder| {
-        encoder.begin_compute_pass(&ComputePassDesc::new("compact round"));
+    device.submit_with(label, |encoder| {
+        encoder.begin_compute_pass(&ComputePassDesc::new(label));
         encoder.set_pipeline(pipeline);
         encoder.set_bind_group(0, group);
         encoder.dispatch(values.len() as u32, 1, 1);
@@ -3859,4 +3892,391 @@ fn an_undrawn_view_frees_posts_state() {
     }
     assert!(rig.post.view_stack(ViewId(0)).is_some());
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// POST-25: a nearer, light box sliding right over a dark wall, 1 render pixel a frame for
+/// [`SLIDE_FRAMES`] frames and then 2. POST-24's `nearer_beside` keeps the history beside a
+/// nearer edge, which is the case of the wall this edge reveals. Renders the slide at `scale`
+/// with TAA, and a 4x supersampled reference of each pose without it, and returns the largest
+/// and the mean error over the revealed band, as a share of the box's contrast with the wall, and
+/// the largest error behind it, where the wall was revealed one or two frames before. A pixel is
+/// in the band when the reference's box share fell by more than half this frame.
+fn revealed_band_error(scale: f32) -> Option<(f32, f32, f32)> {
+    const WALL: f32 = 0.05;
+    const LIGHT: f32 = 0.8;
+    let size = Vec3::new(1.0, 2.0, 0.2);
+    let build = |rig: &mut Rig| {
+        rig.add_box(Vec3::new(0.0, 0.0, -10.5), Vec3::new(60.0, 60.0, 1.0), WALL);
+        rig.add_box(Vec3::new(-2.5, 0.0, -8.0), size, LIGHT)
+    };
+    let pose = |rig: &mut Rig, cube: InstanceId, frame: u32, pixels: u32| -> View {
+        // One render pixel at the box's depth.
+        let p = view().projection_matrix();
+        let step = 2.0 * 8.0 / (p.at(0, 0) * SIZE as f32 * scale);
+        let moved = if frame <= SLIDE_FRAMES {
+            frame as f32
+        } else {
+            SLIDE_FRAMES as f32 + 2.0 * (frame - SLIDE_FRAMES) as f32
+        };
+        let x = -2.5 + f64::from(moved * step);
+        rig.r
+            .scene_mut()
+            .set_transform(cube, at(x, 0.0, -8.0), Quat::IDENTITY, size)
+            .expect("box");
+        View::perspective(ViewId(0), at(0.0, 0.0, 0.0), 1.0, pixels, pixels)
+            .looking_at(at(0.0, 0.0, -1.0))
+    };
+    let frames = SLIDE_FRAMES * 2 + 1;
+
+    // The exposure that keeps the box well under white.
+    let mut rig = Rig::new(false, quiet())?;
+    let cube = build(&mut rig);
+    let v = pose(&mut rig, cube, 0, SIZE);
+    rig.render_view(&v, 1, 1.0 / 60.0);
+    let brightest = rig
+        .read(Stage::PreUpscale)
+        .iter()
+        .map(|p| p[1])
+        .fold(0.0f32, f32::max);
+    let ev = ev100_from_luminance(brightest * 2.0);
+
+    // The references: each pose alone, supersampled and box-filtered to `SIZE`.
+    let ss = 4;
+    let mut references = Vec::new();
+    for frame in 0..frames {
+        let mut rig = Rig::new(false, manual(ev))?;
+        let cube = build(&mut rig);
+        let v = pose(&mut rig, cube, frame, SIZE * ss);
+        rig.render_view(&v, 1, 1.0 / 60.0);
+        let big = rig
+            .post
+            .read_capture(rig.r.device(), ViewId(0), Stage::Final)
+            .expect("capture")
+            .to_f32()
+            .expect("texels");
+        let mut small = vec![0.0f32; (SIZE * SIZE) as usize];
+        for (i, p) in big.iter().enumerate() {
+            let (x, y) = (i as u32 % (SIZE * ss) / ss, i as u32 / (SIZE * ss) / ss);
+            small[(y * SIZE + x) as usize] += decode(*p)[1] / (ss * ss) as f32;
+        }
+        references.push(small);
+    }
+    let (wall, light) = {
+        let r = &references[0];
+        let wall = r[(32 * SIZE + 60) as usize];
+        let light = r.iter().copied().fold(0.0f32, f32::max);
+        (wall, light)
+    };
+    assert!(light - wall > 0.05, "wall {wall} box {light}");
+    let share = |g: f32| (g - wall) / (light - wall);
+
+    let mut stack = manual(ev);
+    stack.taa.enabled = true;
+    stack.upscale.scale = scale;
+    let mut rig = Rig::new(false, stack)?;
+    let cube = build(&mut rig);
+    let (mut most, mut sum, mut count, mut trail) = (0.0f32, 0.0f32, 0u32, 0.0f32);
+    for frame in 0..frames {
+        let v = pose(&mut rig, cube, frame, SIZE);
+        rig.render_view(&v, 1, 1.0 / 60.0);
+        if frame < 4 {
+            continue;
+        }
+        let out = rig.read(Stage::Final);
+        let now = &references[frame as usize];
+        let (before, earlier) = (
+            &references[frame as usize - 1],
+            &references[frame as usize - 3],
+        );
+        // The box's middle rows, clear of its top and bottom edges.
+        for y in 26..38 {
+            for x in 0..SIZE {
+                let i = (y * SIZE + x) as usize;
+                let error = (share(decode(out[i])[1]) - share(now[i])).abs();
+                if share(before[i]) - share(now[i]) > 0.5 {
+                    most = most.max(error);
+                    sum += error;
+                    count += 1;
+                } else if share(earlier[i]) - share(now[i]) > 0.5 {
+                    trail = trail.max(error);
+                }
+            }
+        }
+    }
+    assert!(count >= SLIDE_FRAMES, "the band was found: {count} pixels");
+    Some((most, sum / count as f32, trail))
+}
+
+#[test]
+fn taa_does_not_trail_a_slowly_moving_solid_edge() {
+    for (scale, bound) in [(1.0, SLIDE_BAND_TAA), (0.67, SLIDE_BAND_TAAU)] {
+        let Some((most, mean, trail)) = revealed_band_error(scale) else {
+            return;
+        };
+        eprintln!(
+            "slide at {scale}: revealed band error largest {most}, mean {mean}; behind it {trail}"
+        );
+        assert!(most <= bound, "scale {scale}: {most}");
+        // Nothing trails: a frame or two later the wall is settled.
+        assert!(trail <= SLIDE_TRAIL, "scale {scale}: {trail}");
+    }
+}
+
+/// Frames the box moves 1 render pixel a frame before it moves 2.
+const SLIDE_FRAMES: u32 = 8;
+// Measured on lavapipe (POST-25), as errors of a pixel against the supersampled reference, as a
+// share of the box's contrast with the wall. The band the edge revealed this frame: largest 0.175
+// at TAA 1 and 0.269 at TAAU 0.67 (means 0.048 and 0.053), the jitter and reconstruction of an
+// edge one pixel away, not history. Behind it, revealed one or two frames before: 0.013 and
+// 0.010, so nothing trails. Each bound is the measurement plus about 30%, for a person to approve.
+const SLIDE_BAND_TAA: f32 = 0.23;
+const SLIDE_BAND_TAAU: f32 = 0.35;
+const SLIDE_TRAIL: f32 = 0.02;
+
+/// POST-30: post's entry rule runs the same on the GPU as its CPU twin: NaN to 0, an infinity or
+/// anything past the largest finite half float to 65504 with its sign, the rest unchanged. The
+/// rule reads the float's bits, so a compiler that assumes finite floats cannot drop it.
+#[test]
+fn the_hdr_entry_rule_matches_its_cpu_twin() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let mut values = vec![
+        0.0,
+        -0.0,
+        -1.0,
+        f32::NAN,
+        -f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        65504.0,
+        65504.5,
+        65520.0,
+        -65520.0,
+        1.0e6,
+        f32::MAX,
+        f32::MIN,
+        f32::MIN_POSITIVE,
+        f32::MIN_POSITIVE / 2.0,
+        1.0,
+    ];
+    values.extend((0..400).map(|i| 10f32.powf(-7.0 + i as f32 / 30.0)));
+    let gpu = gpu_map(
+        &device,
+        "hdr finite",
+        euc_post::shaders::HDR_FINITE_WGSL,
+        "hdr_finite",
+        &values,
+    );
+    for (i, v) in values.iter().enumerate() {
+        let cpu = euc_post::hdr_finite([*v; 3]);
+        let got = [gpu[i * 4], gpu[i * 4 + 1], gpu[i * 4 + 2]];
+        // A denormal may flush to zero on the GPU (WGSL allows it).
+        let flushed = v.is_finite() && v.abs() < f32::MIN_POSITIVE && got == [0.0; 3];
+        assert!(
+            flushed || got.map(f32::to_bits) == cpu.map(f32::to_bits) || (*v == 0.0 && got == cpu),
+            "{v}: gpu {got:?} cpu {cpu:?}"
+        );
+        assert!(got.iter().all(|c| c.is_finite()), "{v}: {got:?}");
+    }
+    let rule = euc_post::hdr_finite;
+    assert_eq!(
+        rule([f32::INFINITY, f32::NAN, f32::NEG_INFINITY]),
+        [65504.0, 0.0, -65504.0]
+    );
+    assert_eq!(rule([1.0e6, 65504.0, 3.0]), [65504.0, 65504.0, 3.0]);
+}
+
+/// The sunlit red the 3D web smoke drew teal (VER-32, POST-30): red past a half float's range,
+/// which SwiftShader stores as +Inf, green and blue well inside it.
+const PAST_RED: [f32; 3] = [f32::INFINITY, 9000.0, 8000.0];
+/// The same red at the largest finite half float, as lavapipe stores it.
+const TOP_RED: [f32; 3] = [65504.0, 9000.0, 8000.0];
+
+/// POST-30, pinned to the cause: a channel post receives as +Inf keeps its hue to the output,
+/// and draws as the same channel at the largest finite half float does, with TAA and bloom on
+/// or off. Without the entry rule the quiet stack drew it teal (red 3 of 255) and TAA black.
+#[test]
+fn a_channel_past_a_half_float_keeps_its_hue() {
+    for (name, stack) in [
+        ("default", PostStack::default()),
+        ("quiet", quiet()),
+        ("manual", manual(14.0)),
+    ] {
+        let mut outs = Vec::new();
+        for red in [PAST_RED, TOP_RED] {
+            let Some(mut rig) = Rig::new(true, stack.clone()) else {
+                return;
+            };
+            rig.show(|x, _| if x < 32 { red } else { [3000.0; 3] });
+            rig.render(40, 1.0 / 60.0);
+            outs.push(rig.read(Stage::Final));
+        }
+        let (past, top) = (px(&outs[0], 16, 32), px(&outs[1], 16, 32));
+        assert!(
+            past[0] > past[1] && past[0] > past[2],
+            "{name}: +Inf red drew {past:?}, not red"
+        );
+        assert_close(
+            &outs[0],
+            &outs[1],
+            &[],
+            &format!("{name}: +Inf red against 65504"),
+        );
+        let _ = top;
+    }
+}
+
+/// Every texel of `a` within 2 of 255 of `b`'s, except at `skip` (x, y).
+fn assert_close(a: &[[f32; 4]], b: &[[f32; 4]], skip: &[(u32, u32)], what: &str) {
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            if skip.contains(&(x, y)) {
+                continue;
+            }
+            let (p, q) = (px(a, x, y), px(b, x, y));
+            assert!(
+                (0..3).all(|c| (p[c] - q[c]).abs() <= 2.0 / 255.0),
+                "{what}: ({x}, {y}) drew {p:?}, against {q:?}"
+            );
+        }
+    }
+}
+
+/// POST-30 (`reviews/ver32-webgpu-bug-ruling.md`): HDR values up to and beyond the largest finite
+/// half float, and non-finite ones, go through the default stack (TAA past its history length,
+/// bloom, auto exposure, AgX by the LUT) to a defined, hue-keeping output, on both TAA history
+/// formats, on a device with a browser's WebGPU profile.
+#[test]
+fn bright_and_non_finite_hdr_keeps_its_hue_through_post() {
+    // Three bands of log ramps from 0.5 to 65504 across x (red-dominant, blue-dominant, white),
+    // then a band of faults in a grey surround: +Inf red at x 8..12 and a NaN green at (24, 56).
+    // The reference is the same image with the +Inf at 65504 and the NaN at 0.
+    const HUES: [[f32; 3]; 3] = [[1.0, 0.15, 0.12], [0.12, 0.2, 1.0], [1.0, 1.0, 1.0]];
+    const NAN_AT: (u32, u32) = (24, 56);
+    let ramp = |x: u32| 0.5 * (65504.0f32 / 0.5).powf(x as f32 / (SIZE - 1) as f32);
+    let image = |faults: bool| {
+        move |x: u32, y: u32| -> [f32; 3] {
+            let band = (y / 16) as usize;
+            if band < 3 {
+                return HUES[band].map(|h| h * ramp(x));
+            }
+            match (x, y) {
+                (8..12, 52..60) if faults => PAST_RED,
+                (8..12, 52..60) => TOP_RED,
+                p if p == NAN_AT => [2000.0, if faults { f32::NAN } else { 0.0 }, 2000.0],
+                _ => [2000.0; 3],
+            }
+        }
+    };
+    let frames = euc_post::TAA_MAX_HISTORY as u32 + 8;
+    for compact in [true, false] {
+        let mut outs = Vec::new();
+        for faults in [true, false] {
+            let desc = euc_rhi::DeviceDesc {
+                web_profile: true,
+                rg11b10_renderable: compact,
+                ..euc_rhi::DeviceDesc::for_test()
+            };
+            let Some(device) = Device::for_test(Device::headless_with(&desc)) else {
+                return;
+            };
+            let format = taa_history_format(device.caps(), false);
+            if compact != (format == TAA_COMPACT_FORMAT) {
+                // The adapter cannot render the compact format; the other pass covers it.
+                break;
+            }
+            let mut names = vec![
+                format!("{TAA_HISTORY}.current"),
+                format!("{TAA_AUX}.current"),
+                euc_post::POST_COLOR.to_string(),
+            ];
+            names.extend((0..8).map(|i| format!("post.bloom.{i}")));
+            let copies: Vec<(String, AuxCopy)> = names
+                .iter()
+                .map(|n| (n.clone(), AuxCopy::default()))
+                .collect();
+            let readback: Vec<Box<dyn RenderFeature>> =
+                vec![Box::new(AuxReadback::of(copies.clone()))];
+            let Some(mut rig) = Rig::build_on(
+                device,
+                true,
+                PostStack::default(),
+                Vec::new(),
+                readback,
+                RendererDesc::default(),
+            ) else {
+                return;
+            };
+            rig.show(image(faults));
+            rig.render(frames, 1.0 / 60.0);
+            let tag = format!("{format:?} history, faults {faults}");
+            // Nothing post keeps or hands on holds a non-finite value: the history, aux, bloom
+            // mips and composite, and each stage it captures after its input.
+            let mut read = Vec::new();
+            for (name, copy) in &copies {
+                let Some(texture) = *copy.lock().unwrap() else {
+                    continue;
+                };
+                read.push(name.as_str());
+                let texels = rig.r.device().read_texture_f32(texture).expect(name);
+                let bad = texels.iter().flatten().find(|v| !v.is_finite());
+                assert!(bad.is_none(), "{tag}: {name} holds {bad:?}");
+            }
+            assert!(
+                read.len() >= 5 && read.iter().any(|n| n.starts_with("post.bloom.")),
+                "{tag}: read only {read:?}"
+            );
+            for stage in [Stage::PostUpscale, Stage::PreGrade, Stage::Final] {
+                let texels = rig.read(stage);
+                let bad = texels.iter().flatten().find(|v| !v.is_finite());
+                assert!(bad.is_none(), "{tag}: {stage:?} holds {bad:?}");
+            }
+            outs.push(rig.read(Stage::Final));
+        }
+        let [faulty, reference] = outs.as_slice() else {
+            continue;
+        };
+        let tag = if compact {
+            "compact history"
+        } else {
+            "Rgba16Float history"
+        };
+        // Along each ramp the dominant channel stays dominant and the output does not darken.
+        let luma = |c: [f32; 4]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for (band, hue) in HUES.iter().enumerate() {
+            let y = band as u32 * 16 + 8;
+            let dominant = (0..3).max_by(|a, b| hue[*a].total_cmp(&hue[*b])).unwrap();
+            let mut brightest = 0.0f32;
+            for x in 0..SIZE {
+                let c = px(faulty, x, y);
+                if hue[0] != hue[1] {
+                    for other in (0..3).filter(|o| *o != dominant) {
+                        assert!(
+                            c[dominant] + 1.0 / 255.0 >= c[other],
+                            "{tag}: band {band} at {x} drew {c:?}"
+                        );
+                    }
+                }
+                let l = luma(c);
+                assert!(
+                    l + 2.0 / 255.0 >= brightest,
+                    "{tag}: band {band} darkened at {x}: {l} after {brightest}"
+                );
+                brightest = brightest.max(l);
+            }
+        }
+        let past = px(faulty, 10, 56);
+        assert!(
+            past[0] > past[1] && past[0] > past[2],
+            "{tag}: +Inf red drew {past:?}"
+        );
+        // +Inf draws as 65504 does, and the NaN as 0 does, everywhere outside TAA's 3x3
+        // neighbourhood of the NaN.
+        let (nx, ny) = NAN_AT;
+        let near: Vec<(u32, u32)> = (ny - 1..=ny + 1)
+            .flat_map(|y| (nx - 1..=nx + 1).map(move |x| (x, y)))
+            .collect();
+        assert_close(faulty, reference, &near, tag);
+    }
 }

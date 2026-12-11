@@ -374,6 +374,8 @@ impl OpenWindow {
         let parts = WindowParts { window, swapchain };
         let mut client = Client::finish(desc, settings, &device, output_format, Some(parts))?;
         client.gpu_facts = gpu_facts;
+        // A preset the player picks from here on outranks the late recommendation (SET-15).
+        client.gpu_since = client.settings.quality_edits();
         #[cfg(feature = "world")]
         {
             client.warmup = warmup;
@@ -424,6 +426,9 @@ pub struct Client {
     /// A page's GPU ranking on its way (SET-14): the canned pass without waiting, started on the
     /// first launch when the adapter info alone cannot rank the GPU, and polled each frame.
     gpu_facts: Option<PendingFacts>,
+    /// [`PlayerSettings::quality_edits`] when the ranking started: a change since then is the
+    /// player's choice, which the late recommendation does not override (SET-15).
+    gpu_since: u64,
     offscreen: bool,
     captured: bool,
     /// In a browser, the fullscreen and pointer lock the game wants, which the page grants only
@@ -819,6 +824,7 @@ impl Client {
             monitors: Vec::new(),
             quality: None,
             gpu_facts: None,
+            gpu_since: 0,
             offscreen: desc.offscreen,
             captured: false,
             #[cfg(target_arch = "wasm32")]
@@ -1316,13 +1322,15 @@ impl Client {
             );
             return;
         }
-        match self.settings.first_launch(facts) {
-            Ok(tier) => {
-                if let Some(tier) = tier {
-                    report!("{program}: settings: the GPU on this page recommends {tier:?}");
-                }
+        match self.settings.first_launch_since(facts, self.gpu_since) {
+            Ok(Some((tier, true))) => {
+                report!("{program}: settings: the GPU on this page recommends {tier:?}");
                 self.apply_settings();
             }
+            Ok(Some((tier, false))) => report!(
+                "{program}: settings: the GPU on this page recommends {tier:?}; the quality chosen since the window opened stays"
+            ),
+            Ok(None) => {}
             Err(e) => report!("{program}: settings: {e}"),
         }
     }
@@ -1338,6 +1346,7 @@ impl Client {
     /// (SET-14). A tool or test may start one on a client it opened another way.
     pub fn rank_gpu_later(&mut self, facts: PendingFacts) {
         self.gpu_facts = Some(facts);
+        self.gpu_since = self.settings.quality_edits();
     }
 
     /// Calls `listener` with the player's settings now and at the end of every

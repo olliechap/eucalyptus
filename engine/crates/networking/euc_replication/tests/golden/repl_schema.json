@@ -1,5 +1,5 @@
 {
-  "class_table_hash": "0x9616756635c07350",
+  "class_table_hash": "0x52dfc90e9dd3c74d",
   "classes": [
     {
       "always_relevant_to_owner": true,
@@ -43,9 +43,12 @@
       ],
       "max_bits": 13,
       "max_delta_bits": 15,
+      "max_exact_bits": null,
+      "max_exact_delta_bits": null,
       "max_hz": null,
       "name": "registry::Ammo",
       "net_id": 0,
+      "owner_exact": false,
       "priority": 1.0,
       "profile": "inventory",
       "stream": "snapshot",
@@ -55,9 +58,12 @@
       "condition": "TeamOnly",
       "max_bits": 19,
       "max_delta_bits": 20,
+      "max_exact_bits": null,
+      "max_exact_delta_bits": null,
       "max_hz": 128,
       "name": "registry::Stance",
       "net_id": 1,
+      "owner_exact": false,
       "priority": 0.25,
       "profile": "a_b2",
       "stream": "event",
@@ -119,9 +125,12 @@
       ],
       "max_bits": 96,
       "max_delta_bits": 98,
+      "max_exact_bits": null,
+      "max_exact_delta_bits": null,
       "max_hz": null,
       "name": "registry::Wide",
       "net_id": 2,
+      "owner_exact": false,
       "priority": 2.0,
       "profile": null,
       "stream": "snapshot",
@@ -141,9 +150,12 @@
       ],
       "max_bits": 8,
       "max_delta_bits": 9,
+      "max_exact_bits": null,
+      "max_exact_delta_bits": null,
       "max_hz": 60,
       "name": "registry::a::Health",
       "net_id": 3,
+      "owner_exact": false,
       "priority": 1.0,
       "profile": "pawn",
       "stream": "snapshot",
@@ -160,16 +172,19 @@
       ],
       "max_bits": 8,
       "max_delta_bits": 9,
+      "max_exact_bits": null,
+      "max_exact_delta_bits": null,
       "max_hz": null,
       "name": "registry::loop",
       "net_id": 4,
+      "owner_exact": false,
       "priority": 1.0,
       "profile": null,
       "stream": "snapshot",
       "type": "r#loop"
     }
   ],
-  "encoding": 2,
+  "encoding": 3,
   "rpcs": [
     {
       "direction": "to_server",
@@ -251,5 +266,5 @@
       "reliable": true
     }
   ],
-  "schema_hash": "0x5f4d464654a5c365"
+  "schema_hash": "0x3bda25d93992b33c"
 }

@@ -244,6 +244,40 @@ fn each_usage_cooks_its_page_format() {
     // The fallback of an HDR texture is HDR too.
     let sky = CookedTexture::decode(&outputs(&block, "a/sky.exr").0.bytes).unwrap();
     assert_eq!((sky.width, sky.format), (128, crate::TextureFormat::Bc6h));
+    // `web-client-etc2` (APIPE-50c): ETC2 RGBA8, EAC RG11, and RGB9E5 where BC6H would hold
+    // the image; each decodes within a few steps of the BC cook's source.
+    let etc2 = project.cook(&cooker, &CookTarget::web_client_etc2());
+    for (path, want) in [
+        ("a/colour.png", VtPageFormat::Etc2Rgba8Srgb),
+        ("a/rough.png", VtPageFormat::Etc2Rgba8Unorm),
+        ("a/ground_n.png", VtPageFormat::EacRg11Unorm),
+        ("a/sky.exr", VtPageFormat::Rgb9e5Ufloat),
+        ("a/glass.exr", VtPageFormat::Rgba16Float),
+    ] {
+        let bytes = &outputs(&etc2, path).1.unwrap().bytes;
+        let h = header(bytes);
+        assert_eq!(h.format, want, "{path}");
+        assert_eq!(bytes.len() as u64, h.total_bytes);
+    }
+    // A colour page reads back near the RGBA8 cook's page.
+    let index = |r: &CookReport| {
+        euc_asset_format::vt::VtIndex::decode(&outputs(r, "a/colour.png").1.unwrap().bytes).unwrap()
+    };
+    let (etc2_index, plain_index) = (index(&etc2), index(&plain));
+    let page = |r: &CookReport, i: &euc_asset_format::vt::VtIndex| {
+        let bytes = outputs(r, "a/colour.png").1.unwrap().bytes.clone();
+        let (offset, length) = i.page_range(0, 0, 0).unwrap();
+        bytes[offset as usize..offset as usize + length as usize].to_vec()
+    };
+    let slot = etc2_index.header.layout.slot_texels();
+    let decoded = euc_asset_format::vt::decode_page(
+        VtPageFormat::Etc2Rgba8Srgb,
+        slot,
+        &page(&etc2, &etc2_index),
+    )
+    .unwrap();
+    let db = crate::psnr(&decoded, &page(&plain, &plain_index));
+    assert!(db > 35.0, "ETC2 colour page {db:.1} dB");
 }
 
 #[test]

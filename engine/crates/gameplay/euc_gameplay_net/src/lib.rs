@@ -93,18 +93,15 @@ pub use anim::{
 pub use anim_lod::{ANIM_LOD_FOCUS, ANIM_LOD_PIN};
 pub use interest::{NetViewKind, PUBLISH_INTEREST};
 pub use mirror::{
-    load_movement, on_grid, NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion,
-    NetPawnRig, NetShoulder, NetSprint, NetSprintParams,
+    load_movement, NetAimStance, NetMode, NetMovementParams, NetPawn, NetPawnMotion, NetPawnRig,
+    NetShoulder, NetSprint, NetSprintParams,
 };
 pub use outcome::{PendingOutcomes, MAX_PENDING_PER_CLIENT};
 pub use plugin::{
     make_networked, GameplayNetPlugin, NetIntent, NetPawnParams, NetSide, DROP_SPRINT_REQUESTS,
     FOLLOW_PAWNS, HAND_OVER, NO_ROOT_MOTION, PAWN_STEP, PROJECTILE_STEP, PUBLISH_RIGS, WEAPON_STEP,
 };
-pub use projectile::{
-    NetProjectile, NetProjectileClass, NetProjectileSpec, PROJECTILE_POSITION_RANGE,
-    PROJECTILE_VELOCITY_RANGE,
-};
+pub use projectile::{NetProjectile, NetProjectileClass, NetProjectileSpec};
 pub use record::{
     mark_discontinuity, mark_teleport, MotionDiscontinuity, MotionTeleport, RECORD_BEFORE_RESPAWN,
     RECORD_MOTION, RESPAWN_MIRRORS,
@@ -121,6 +118,6 @@ pub use validation::{
 pub use weapon::{
     make_networked_weapon, HitClaim, HitClaims, KeyState, LedgerRecord, NetLoadout, NetWeapon,
     NetWeaponBinding, NetWeaponError, NetWeaponOf, NetWeaponSeed, PredictedEffects,
-    PredictedFireCancelled, PredictedShot, PredictionKey, ResimFirstShot, BLOOM_RANGE,
-    FIRED_HISTORY_TICKS, LEDGER_TICKS, MAX_PELLET, MAX_WEAPON_SLOT, RECOIL_RANGE,
+    PredictedFireCancelled, PredictedShot, PredictionKey, ResimFirstShot, FIRED_HISTORY_TICKS,
+    LEDGER_TICKS, MAX_PELLET, MAX_WEAPON_SLOT,
 };

@@ -34,9 +34,12 @@ commands:
           GPU class (exit 1 when one differs, has no golden or was not taken)
   golden propose-shots --gate G --dir DIR --task T [--by NAME]
           propose every screenshot in DIR that has no golden or differs from it, on task T
-  flip A B   compare two PNGs, or two folders of PNGs by name, with the image compare goldens
+  flip A B [--hardware]
+          compare two PNGs, or two folders of PNGs by name, with the image compare goldens
           use; exit 1 when one is past verify.golden's limits. For checking that a runner
-          class renders the same twice before goldens are pinned to it
+          class renders the same twice before goldens are pinned to it. --hardware uses the
+          hardware adapter limits (verify.golden.hardware_image_*), for the web smoke's golden
+          on a GPU (VER-43)
   budgets-sync [--check | --write] [--runner-class C]
           compare verify/baselines/C (default reference) with every landed module's
           Performance budgets table; --write brings the files in line, keeping samples
@@ -69,6 +72,8 @@ struct Args {
     hints: Vec<String>,
     all: bool,
     only: Vec<String>,
+    /// `flip --hardware`: the hardware adapter limits (VER-43).
+    hardware: bool,
     rest: Vec<String>,
 }
 
@@ -91,6 +96,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--hint" => args.hints.push(value("--hint")?),
             "--all" => args.all = true,
             "--only" => args.only.push(value("--only")?),
+            "--hardware" => args.hardware = true,
             _ => args.rest.push(arg),
         }
     }
@@ -564,6 +570,14 @@ fn flip_command(args: &Args, root: &Path) -> Result<ExitCode, VerifyError> {
         return Ok(ExitCode::FAILURE);
     }
     let settings = VerifySettings::load(root);
+    let (mean_max, p99_max) = if args.hardware {
+        (
+            settings.hardware_image_mean_max,
+            settings.hardware_image_p99_max,
+        )
+    } else {
+        (settings.image_mean_max, settings.image_p99_max)
+    };
     let mut failed = 0;
     for (name, a, b) in &pairs {
         let result = euc_verify::flip(
@@ -572,8 +586,7 @@ fn flip_command(args: &Args, root: &Path) -> Result<ExitCode, VerifyError> {
             euc_verify::image::DEFAULT_PPD,
             &[],
         )?;
-        let passed = f64::from(result.mean) <= settings.image_mean_max
-            && f64::from(result.p99) <= settings.image_p99_max;
+        let passed = f64::from(result.mean) <= mean_max && f64::from(result.p99) <= p99_max;
         if !passed {
             failed += 1;
         }
@@ -589,8 +602,8 @@ fn flip_command(args: &Args, root: &Path) -> Result<ExitCode, VerifyError> {
         "{} of {} within mean {} and p99 {}",
         pairs.len() - failed,
         pairs.len(),
-        settings.image_mean_max,
-        settings.image_p99_max
+        mean_max,
+        p99_max
     );
     Ok(if failed == 0 {
         ExitCode::SUCCESS
