@@ -1233,7 +1233,7 @@ wasm32 has at most 4 GiB of address space and Chrome caps a tab below that.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-17 | todo |
+| P5 | M | IO-17 | review |
 
 **Goal.** Filed by the IO-17 review as a security ship-blocker (`reviews/p4w-pr969-review.md`
 R1). A signed package's signature covers its tables and Merkle root, but the root is a hash over
@@ -1253,7 +1253,87 @@ either way" is claimed as met.
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-17;
 `reviews/p4w-pr969-review.md` section 3.
 
-**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-17.
+**Built (review).** Under the security plan `reviews/io22-plan.md` and its ruling
+`reviews/io22-plan-ruling.md` (C1 to C14).
+- **Format.** The informational header flag bit 3, `FLAG_BLOCK_LEAVES`, says a block hash table
+  follows the block table: `block_count` 32-byte leaves, each the blake3 of a block's stored
+  bytes, at the fixed place `block_off + 24 × block_count`, with the path table right after it.
+  No header field is added, so a build before IO-22 reads such a package, and checks its
+  signature, as before. The Merkle root does not change: it is
+  `blake3(field("euc.mpak merkle v1") || leaf 0 || ... || leaf n-1)`.
+- **Parse.** The flag on v1, a table that runs into the path table, and counts that overflow
+  are refused before anything is read (`Extents::check`). `PackageReader::build` hashes the
+  leaves and refuses a table that does not make the header's root, for every package with the
+  flag, signed or not.
+- **Reads.** A reader with leaves checks each block's blake3 against its leaf on every read,
+  after the xxh3 and before anything decodes the same bytes, whatever `io.verify_blocks` and the
+  first-read bit say. A ranged block that fails drops its chunks, so the next read fetches it
+  again. `verify_all` compares each block with its leaf too.
+- **Mount.** `Vfs::mount_package_ranged_verified` refuses a package that is not signed or has no
+  leaves ("re-cook it for web-client"). Otherwise it checks the signature from the tables the
+  `RangedBytes` already holds and mounts; nothing is fetched first.
+- **Cook.** Only the `web-client` cook writes leaves (`PackageWriter::set_block_leaves`), and
+  only its build id gains a `block leaves` field. Every other package keeps its bytes (a fixed
+  hash in `a_package_without_leaves_keeps_its_bytes`, the same on main) and its build id.
+- **Tests.**
+  - `package.rs`: the table's place and root, hostile tables (C2), a block whose xxh3 was
+    rewritten failing its leaf before decode in every verify mode, and a reader that ignores
+    bit 3 reading every asset and passing its signature check.
+  - `tests/ranged.rs`: a signed package with leaves mounting verified and reading over HTTP
+    with nothing fetched to mount; refusals for unsigned, no leaves, a changed leaf, a changed
+    leaf and root, bit 3 cleared, and another key; a forged block with a matching xxh3 refused
+    and fetched again on every read.
+  - Mutants of the per-read check, the open check, the leaf refusal, the signature check, the
+    `verify_all` leaf comparison and a first-read-only leaf check each fail a test. Removing
+    the mount's own unsigned refusal changes nothing, since the signature check refuses an
+    unsigned package too.
+- **Not in this WP.** `Content` still mounts without a trusted key, so web-play.md's "the
+  signature check runs either way" is not met yet. The WPs the ruling's C13 asks for are below.
+
+### IO-23 The signed message covers every header byte
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | IO-03 | todo |
+
+**Scope.** Filed by the IO-22 ruling (`reviews/io22-plan-ruling.md` C13 i). The signed message
+hashes the header as `to_bytes` re-serialises it, so header bytes past the last field this build
+knows (198 to 4096) are not signed: harmless while nothing reads them, a trap for the next header
+field. Either hash the raw `0..4096` with the signature zeroed and `FLAG_SIGNED` set (the same
+message for every honest package, so existing signatures stay valid), or have `parse` refuse
+non-zero bytes past the last known field. Land it before any header field is added. The milestone is provisional (the
+plan needs one): a person sets it.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
+
+### IO-24 Pin the expected build and serve content at versioned URLs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | IO-22 | todo |
+
+**Scope.** Filed by the IO-22 ruling (C13 ii). A signature proves who made a package, not that it
+is the one this client expects: an older, validly signed package can be served in its place
+(rollback), and a CDN mid-deploy can mix chunks from two builds. The client pins the expected
+`build_id` or Merkle root baked into its wasm, and a web release serves content at versioned URLs.
+The milestone is provisional (the plan needs one): a person sets it.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model.
+
+### IO-25 Block leaves in every signed cook, lazy verified file mounts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | IO-22 | todo |
+
+**Scope.** Filed by the IO-22 ruling (C13 iii). Every signed package carries the block hash
+table, not only `web-client` cooks, so a desktop or console verified mount checks blocks as it
+reads them instead of hashing the whole file at mount (`verify_all`); patch deltas and a
+DirectStorage path can use the leaves too. Decide the time-of-check to time-of-use gap of a local
+file read under `FirstRead`, which a local writer could swap after the first read. The milestone is provisional (the
+plan needs one): a person sets it.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
 
 ### IO-19 The io_uring ring keeps count of what a partial submit left
 
