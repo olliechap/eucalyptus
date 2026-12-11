@@ -27,7 +27,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use euc_asset_db::{meta_path_for, types, AssetId, MetaFile, RegistryEntry, RuntimeRegistry};
+use euc_asset_db::{
+    meta_path_for, types, AssetId, MetaFile, RegistryEntry, RuntimeRegistry, SubAssetIdPolicy,
+};
 use euc_io::package::type_code;
 use euc_io::ranged::RangedBytes;
 use euc_io::{
@@ -567,6 +569,59 @@ impl Content {
         }
         let scope = LoadingScope::begin(format!("content {id}"));
         self.fetch_asset(entry.id, StreamCategory::Misc, &scope)
+    }
+
+    /// Each mesh's sub-asset `<kind>/<mesh name>` of the cooked scene at `path`, in the scene's
+    /// mesh order, as a mesh processor wrote it beside the mesh (LGT-30): `None` for a mesh
+    /// without one. `mesh_names` are the scene's meshes' names, as [`Content::scene`] gives
+    /// them. The sub-asset id policy the cook used is the one under which the scene's own mesh
+    /// ids derive. A content folder is not cooked, so it has none (every entry `None`), and so
+    /// has a scene whose meshes match no policy (LGT-50).
+    pub fn mesh_sub_assets(
+        &self,
+        path: &str,
+        mesh_names: &[&str],
+        kind: &str,
+    ) -> Result<Vec<Option<Vec<u8>>>, AssetError> {
+        let none = vec![None; mesh_names.len()];
+        if self.registry.is_none() {
+            return Ok(none);
+        }
+        let scope = LoadingScope::begin(format!("scene {path} {kind}"));
+        let Found::Asset(scene) = self.locate(path, &[types::SCENE], "scene")? else {
+            return Ok(none);
+        };
+        let bytes = self.fetch_asset(scene, StreamCategory::World, &scope)?;
+        let cooked = CookedScene::decode(&bytes).map_err(|e| context(path, e))?;
+        if cooked.meshes.len() != mesh_names.len() {
+            return Ok(none);
+        }
+        let sub_path = |policy: SubAssetIdPolicy, kind: &str, i: usize| {
+            let name = mesh_names[i];
+            let unique = mesh_names.iter().filter(|n| **n == name).count() == 1;
+            policy.sub_path(kind, i, name, unique)
+        };
+        let policy = [SubAssetIdPolicy::NodeName, SubAssetIdPolicy::StableIndex]
+            .into_iter()
+            .find(|policy| {
+                cooked
+                    .meshes
+                    .iter()
+                    .enumerate()
+                    .all(|(i, id)| *id == AssetId::derive(scene, &sub_path(*policy, "mesh", i)))
+            });
+        let Some(policy) = policy else {
+            return Ok(none);
+        };
+        (0..mesh_names.len())
+            .map(|i| {
+                let id = AssetId::derive(scene, &sub_path(policy, kind, i));
+                if self.resolve(id).is_none() {
+                    return Ok(None);
+                }
+                self.read_id(id).map(Some)
+            })
+            .collect()
     }
 
     /// A cooked collider's `.mphys` bytes, by id, for `euc_physics::CookedShapeRef::decode`
