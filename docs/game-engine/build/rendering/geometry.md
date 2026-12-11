@@ -1048,13 +1048,23 @@ buffers and 5 of its own:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | GEOM-28 | todo |
+| P4w | S | GEOM-28 | review |
 
 **Goal.** Filed by the GEOM-28 done ruling (`reviews/done-sweep/batch36-ruling-a.md`, § GEOM-28; `reviews/p4w-pr919-review.md` S1). `view_buffers` (`culling.rs`) destroys the old stats buffer before it creates the new one, so if the create fails the stats map keeps the destroyed handle: the next build destroys it a second time, and `CullStatsReader` can hand out a dead handle. Create the new stats buffer, then swap the map entries, then destroy the old one (REND-48 C1's order), so a failed create leaves the old buffer live and no handle is destroyed twice.
 
 **Done when.** A test with a device that fails the create keeps the view's old buffer readable; `cargo test -p euc_geometry` passes.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md), GEOM-28.
+
+**Built (review).**
+- `CullingFeature::view_buffers` now creates the new stats buffer before it touches the old one. It then swaps the map entry, and destroys the old buffer only if one was swapped out. That is REND-48 C1's order.
+- When the create fails, the view's params and stats buffers stay live and stay in `CullStatsReader`'s map. No handle is destroyed twice.
+- Test `culling::tests::a_failed_stats_create_keeps_the_views_old_buffer` (lib):
+  - It asks for a room past the device's largest buffer, so the create fails.
+  - The old buffer stays live, keeps its size and can still be read.
+  - A real growth then destroys the old buffer once and leaves the new one readable.
+- With the old order restored, the test fails at "the old buffer is kept".
+- `cargo test -p euc_geometry --lib --test culling` passes on lavapipe with `EUC_REQUIRE_GPU=1`.
 
 ## Module rules for implementers
 

@@ -2400,7 +2400,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | — | todo |
+| P4w | XS | — | review |
 
 **Goal.** Filed by the #932 review (`reviews/p4m-pr932-review-ecs.md`, C2). With
 `--all-features`, the test-only `determinism-fixture` feature is on. Its nondeterministic system
@@ -2417,6 +2417,12 @@ should.
 passes.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (determinism).
+
+**Built (review).** `headless::determinism::a_wave_order_dependence_fails_the_shuffled_run` is
+gated with `#[cfg(not(feature = "determinism-fixture"))]`: with the fixture on, its own
+nondeterministic system diverges at tick 1, before the order mutation the test expects, so the
+test has nothing to show in that build. The fixture's run in `xtask determinism` is unchanged
+and still fails as it should. `cargo test -p euc_ecs --all-features` passes.
 
 ## Module rules for implementers
 
