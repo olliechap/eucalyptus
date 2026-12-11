@@ -16,22 +16,10 @@ default = ["https"]
 # loopback HttpTransport and links no TLS.
 https = ["dep:euc_tls"]
 # Adapters from transport's and netcode's stats to the network reporters' inputs (TELE-04) and
-# the host drivers (TELE-23). Off by default; only euc_client's own `net` feature turns it on:
-# without it telemetry links no networking crate (`xtask check-server`). The kernel, ECS, input and replication edges add no
-# package: netcode links them all.
-net = [
-    "dep:euc_transport",
-    "dep:euc_netcode",
-    "dep:euc_kernel",
-    "dep:euc_ecs",
-    "dep:euc_input",
-    "dep:euc_replication",
-]
-# The engine's dedicated-server host (`DedicatedServerHost`, KERN-35), here for now by the #932
-# ruling, behind its own feature so a client's `net` does not build it; KERN-36 moves it into a
-# server-host crate of its own. Turned on only by a dedicated server's build and by euc_client's
-# `net_hosts` test (a dev-dependency). Checked by `xtask check-server`'s telemetry rows.
-server_host = ["net"]
+# the host drivers (TELE-23). Off by default; turned on by euc_client's own `net` feature and by
+# the dedicated-server host (`euc_server`, KERN-38): without it telemetry links no networking
+# crate (`xtask check-server`).
+net = ["dep:euc_transport", "dep:euc_netcode"]
 # File and line in symbolicated crashes (TELE-20): `SymbolIndex` reads a module's stored
 # debuginfo file beside its table. For ingest; off by default and turned on by no workspace
 # crate, so no client links the DWARF reader (`xtask check-server`). Tested by the `test telemetry
@@ -47,13 +35,8 @@ euc_tls = { workspace = true, features = ["client"], optional = true }
 ed25519-dalek = { workspace = true }
 # Diagnostics owns the crash report format and its reader (TELE-01).
 euc_diagnostics = { workspace = true }
-# The dedicated-server host's app, world, input schema and replication server (KERN-35, `net`).
-euc_ecs = { workspace = true, optional = true }
-euc_input = { workspace = true, optional = true }
-euc_kernel = { workspace = true, optional = true }
 euc_netcode = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
-euc_replication = { workspace = true, optional = true }
 euc_transport = { workspace = true, optional = true }
 ron = { workspace = true }
 serde = { workspace = true }

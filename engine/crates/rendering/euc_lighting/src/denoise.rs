@@ -9,8 +9,8 @@ use euc_renderer::{
     BuildContext, PrepareContext, RenderError, View, ViewId, GBUFFER_MOTION, GBUFFER_NORMAL,
 };
 use euc_rhi::{
-    BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, Format, LoadOp,
-    PipelineHandle, ShaderStages, StoreOp, TextureRegion,
+    BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, Device, Format,
+    LoadOp, PipelineHandle, ShaderStages, StoreOp, TextureRegion,
 };
 
 use crate::gpu::{draw_fullscreen, f32_bytes, fullscreen_pipeline, layout, resolve, sampled};
@@ -90,16 +90,17 @@ impl TemporalAtrous {
         Self::default()
     }
 
-    /// Drops per-view buffers of views not built since `frame`.
-    pub fn retain_since(&mut self, ctx: &PrepareContext<'_>, frame: u64) {
-        self.params.retain(|_, (buffer, last)| {
-            let keep = *last >= frame;
-            if !keep {
-                ctx.device.destroy_buffer(*buffer);
-            }
-            keep
-        });
+    /// Starts a frame: no view has taken a parameter slot yet.
+    pub fn begin_frame(&mut self) {
         self.used.clear();
+    }
+
+    /// Frees a gone view's parameter buffer (REND-50: on the renderer's grace).
+    pub fn forget_view(&mut self, device: &Device, view: ViewId) {
+        if let Some((buffer, _)) = self.params.remove(&view) {
+            device.destroy_buffer(buffer);
+        }
+        self.used.remove(&view);
     }
 
     fn slot(&mut self, ctx: &BuildContext<'_>, view: ViewId) -> Option<(Buffer, u64)> {

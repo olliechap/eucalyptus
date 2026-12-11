@@ -33,7 +33,7 @@
   over contacts and joints) as kinematic proxies whose MPSN state is written back; a proxy that was
   asleep wakes on the next step. Events only for listed pairs, no joint breaks. 32 calls among 300
   sleeping bodies take about 0.75 ms; rapier steps every awake body (PHYS-18, done).
-- **Missing:** regions and seams, moving a live world's origin,
+- **Missing:** regions and seams (PHYS-06a to PHYS-06e),
   cooking, the contact cache in body-state snapshots, D6 joints, island and BVH debug draw, allocation-free
   queries, Morton-ordered batch rays, cloth, vehicle and destruction hooks, most of the agent
   surface. `physics.backend` defaults to `rapier`, the only backend built. Settings: 23 keys, 17 live.
@@ -589,28 +589,515 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch10-ruling-b.md` B13, with the rollback budget miss accepted by the owner and the reference-machine run carried to VER-20; record `reviews/done-sweep/PHYS-17.md`, on `main` adc5c164 (`ci-logs/done-sweep/main-ci-adc5c164.log`, "ci ok", the commit the records read; later engine changes to its crates are listed in the record). Every dependency is `done`.
 
-### PHYS-06 Regions, seams and origin moves
+### Regions, seams and origin moves, split (was PHYS-06)
+
+PHYS-06 (P4, XL, depends on PHYS-04 and WPART-01) was split on 2026-12-10, when it was expanded
+against `main`, into six packages, in order: PHYS-06a (the region grid and one backend world per
+region), PHYS-06b (static collider batches inserted as prebuilt subtrees, which terrain's
+height-field tiles use), PHYS-06c (the `static_colliders` cell payload, cooked and streamed),
+PHYS-06d (queries and rewind across regions) and PHYS-06e (bodies crossing a region edge, seams,
+and the seam property test). A sixth, PHYS-06f (moving a live world's origin), was dropped by
+Ollie's ruling below; its id is not reused. PHYS-09 now depends on PHYS-06e and TERR-03 on
+PHYS-06b. The outline's sizing was low: the five come to about 18 agent-days.
+
+What the code is today, which the split is written against: one `rapier3d` pipeline and one set
+of bodies and colliders per `PhysicsWorld`, every local `f32` position measured from the fixed
+`PhysicsWorldDesc::origin` (`world.rs`, `local`, which refuses a point past
+`WorldPos::MAX_LOCAL_RANGE`, 4,096 m, with `OutOfRegion`). `BodyState` (and so `MPSN` version 1)
+holds local `f32` poses. `SceneQuery` holds one static and one dynamic `QueryTree` (parry `Bvh`),
+and the static tree is rebuilt from every static collider whenever any static changes
+(`PhysicsWorld::query`), so inserting a cell's statics costs time in proportion to every static
+in the world. The `RewindBuffer` keeps poses relative to the world origin and asserts views use
+it. No `insert_static_batch`, no `StaticColliderBatch` and no cell payload kind for colliders
+exist. World partition already moves the client's render origin (WPART-07) and, by the spec's
+integration row, does not touch physics: regions keep fixed `f64` origins.
+
+Choices these packages are written on, ruled by Ollie on 2026-12-10 (PR #985, each on the
+recommended option):
+- **One backend world per region.** "In-house region islands" means the region manager, seams
+  and per-cell static subtrees are engine code, while each region's bodies are still stepped by
+  a `rapier3d` pipeline of its own in that region's `f32` frame. PHYS-09 and PHYS-10 replace the
+  backend inside a region, not the region manager.
+- **Seams by contact-group migration.** A group of bodies in contact or joined across a region
+  edge is owned whole by the region of its lowest `BodyHandle` while every member is inside that
+  region's 64 m margin; neighbours' bodies in the margin are kinematic ghosts used for detection
+  only. No pair is solved twice and no pair is solved one-sided for more than its first tick.
+  A group that cannot fit in one margin splits at the seam and is counted.
+- **No live origin move.** PHYS-D1 rejected "single origin with rebasing", and the
+  world-partition row says regions keep fixed origins, so PHYS-06f is dropped: with PHYS-06a to
+  PHYS-06e a large world needs no physics origin move.
+
+### PHYS-06a Region grid: one backend world per region
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | PHYS-04, WPART-01 | todo |
+| P4 | L | PHYS-04, WPART-01 | review |
 
-**Scope.** In-house region islands on a 2 km grid, streamed static BVH subtrees, seams, moving a live
-world's origin; terrain's height-field colliders stream per tile. Gate: seam property test; cell
-insert budget.
+**Goal.** A `PhysicsWorld` built with a region grid divides space into square regions on x–z,
+each with a fixed `f64` origin at its centre and its own backend pipeline, bodies, colliders and
+joints in local `f32`. A body or collider goes to the region that holds its position; regions
+are made when something first lands in them and dropped when empty; awake regions step in a
+fixed order, one job each, with every result merged in `RegionId` order. A world built without a
+grid is today's world, byte for byte.
 
-**Spec.** Task slicing step 10.
+**Read first.** Module spec: "World, regions and coordinates", "Step pipeline", "Determinism",
+"Memory", invariants 2 and 4, PHYS-D1. This build spec's "Where the code stands" and the split
+paragraph above. `src/world.rs` (`PhysicsWorldDesc`, `PhysicsWorld`, `State`, `local`,
+`world_pos`, `create_body`, `attach_collider`, `create_joint`, `step`, `snapshot`, `restore`,
+`state_hash`, `stats`), `src/types.rs` (the handle macro), `src/snapshot.rs` (`BodyState`, MPSN
+v1), `src/ecs.rs` (the sync systems). `euc_math`'s `WorldPos::MAX_LOCAL_RANGE`. PHYS-44 and
+PHYS-46 (the pool a world steps on).
+
+**Change.** `src/region.rs` (new: `RegionId`, `RegionGrid`, the per-region backend sets);
+`src/world.rs` (the world holds a `BTreeMap<RegionId, Region>`; handles become engine slots that
+map to a region and a backend handle); `src/snapshot.rs` (MPSN version 2: a region id per body,
+version 1 still read); `src/ecs.rs` only where it reads the origin; `tests/regions.rs` (new);
+`physics.settings.ron` (`physics.region_size_m` live, range); the module spec's Implementation
+status, its API sketch (`PhysicsWorldDesc::regions`) and `progress.md`.
+
+**API.**
+
+```rust
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct RegionId { pub x: i32, pub z: i32 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegionGrid { pub anchor: WorldPos, pub size_m: f64 }   // anchor: a region corner
+impl RegionGrid {
+    pub fn new(anchor: WorldPos, size_m: f64) -> Result<RegionGrid, PhysicsError>;
+    pub fn region_of(&self, p: WorldPos) -> RegionId;           // floor, ties to the +x/+z side
+    pub fn origin(&self, r: RegionId) -> WorldPos;              // centre; y = anchor.y
+    pub fn bounds(&self, r: RegionId) -> (WorldPos, WorldPos);  // core, without the margin
+}
+pub const SEAM_MARGIN_M: f64 = 64.0;
+
+pub struct PhysicsWorldDesc { /* … */ pub regions: Option<RegionGrid>, }  // None: one region at `origin`
+impl PhysicsWorld {
+    pub fn region_grid(&self) -> Option<&RegionGrid>;
+    pub fn body_region(&self, body: BodyHandle) -> Option<RegionId>;
+    pub fn regions(&self) -> impl Iterator<Item = RegionId> + '_;    // ascending
+}
+pub struct PhysicsStats { /* … */ pub regions: u32, pub regions_active: u32, pub beyond_margin: u32 }
+pub struct BodyState { /* … */ pub region: RegionId }  // translation stays region-local f32
+```
+
+**Steps.**
+1. `RegionGrid::new` refuses a non-finite anchor, a size that is not a whole number of metres,
+   and a size whose half plus `SEAM_MARGIN_M` passes `MAX_LOCAL_RANGE`. Region origins are whole
+   metres when the anchor is, so origins and their differences are exact in `f32` and `f64`.
+2. Move today's single backend state into a `Region` and hold regions in a `BTreeMap`. With
+   `regions: None` the world has exactly one region at `desc.origin` with id `(0, 0)`, and
+   every existing test, golden and state hash is unchanged (this is the WP's main regression
+   check).
+3. `BodyHandle`, `ColliderHandle` and `JointHandle` stay engine handles (index and generation
+   from one world-wide allocator, as today), mapped to `(RegionId, backend handle)`. A joint's
+   two bodies must share a region; `create_joint` across regions is `PhysicsError::InvalidValue`
+   until PHYS-06e moves joined bodies together.
+4. `create_body`, `teleport_body` and `attach_collider` place by position: a body goes to
+   `region_of(pos)`, converted with that region's origin. A body that later leaves its region's
+   core plus margin stays where it is and is counted in `beyond_margin` (PHYS-06e moves it).
+5. `step` steps each region with an awake dynamic or moving kinematic body as one job on the
+   world's pool (PHYS-44), in ascending `RegionId` order of results. Events, `GeometryChanged`,
+   rewind entries and stats are gathered per region and merged in the order the world already
+   sorts them (body handles), so nothing depends on worker count or region job timing.
+6. A region holding no body, collider, joint or static is dropped at the end of the step that
+   empties it; the next thing that lands there makes it again. `snapshot()` (full, bit-exact)
+   clones every region; `restore` replaces the region set.
+7. MPSN version 2 writes a region id per body; reading version 1 assumes region `(0, 0)`, which
+   is right for every world a version 1 file was written from.
+8. `physics.region_size_m` becomes live through `from_settings` (as an `f64` whole number of
+   metres) and is used only when a game asks for a grid. Its `max` drops from 8,192 to 8,064, the
+   largest multiple of the 128 m cell whose half plus the margin fits `MAX_LOCAL_RANGE`.
+
+**Tests** (`tests/regions.rs` unless named).
+- `no_grid_world_is_unchanged`: the determinism scenes' state hashes and MPSN bytes (with the
+  version byte read as 1) equal the values pinned before the change.
+- `region_of_and_origin_round_trip`: 10,000 seeded points within 200 km, at region edges and
+  corners included; `region_of(origin(r)) == r` and every point is inside its region's core.
+- `grid_refuses_bad_sizes`: fractional, non-finite, too large.
+- `bodies_go_to_the_region_holding_them`: bodies at 150 km in nine regions report the right
+  `body_region` and their `WorldPos` pose to the last `f64` bit the `f32` frame allows.
+- `regions_step_the_same_on_any_worker_count`: 1,000 bodies in 16 regions at 150 km, 600 ticks,
+  identical `state_hash` on 0, 1, 2 and 4 workers and against a one-job-at-a-time run.
+- `empty_regions_are_dropped` and `full_snapshot_restores_the_region_set`.
+- `snapshot.rs`: `mpsn_v1_reads_as_region_zero`, `mpsn_v2_round_trips_region_ids`.
+
+**Settings.** `physics.region_size_m`: `live: true`, `max` 8,064. No new keys.
+
+**Done when.** `cargo test -p euc_physics -p euc_gameplay -p euc_gameplay_net`;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** No `f32` world position anywhere in the new code (invariant 4). No `HashMap` over
+regions. A world without a grid makes no extra allocation per step and its goldens did not move.
+MPSN version 1 files still read.
+
+**Built (review).** `src/region.rs` (`RegionId`, `RegionGrid`, `SEAM_MARGIN_M`, the engine
+handle `Slots`) and `src/world/grid.rs` (the grid world). A grid world is an outer
+`PhysicsWorld` that keeps the engine handles, ECS links, tick and merged events, and holds a
+`BTreeMap<RegionId, PhysicsWorld>` of region worlds without a grid, each built from the world's
+description with the region's origin and no rewind buffer, so every region runs the existing
+single-region code unchanged. Every public method that touches a body, collider or joint routes
+through the handle maps; a world without a grid takes none of the new branches.
+- **Unchanged without a grid.** `no_grid_world_is_unchanged` pins the determinism pile's 200
+  folded state hashes, its last hash, and the bytes of a full and a moving-bodies snapshot,
+  taken on `34833eb` before the change; they still write `MPSN` version 1. The whole
+  `euc_physics` suite passes unchanged apart from one line: `hostile_bytes_never_panic` now uses
+  version 3 as the unknown version, since 2 is read.
+- **Placement.** `create_body` places by position; `attach_collider` follows its body.
+  `teleport_body` inside the body's core plus margin stays in its region, and past it moves the
+  body (colliders re-attached from their stored descriptions, velocity kept, engine handles
+  unchanged) to the region that holds the target; a jointed body cannot leave (until PHYS-06e).
+  A joint to the world gives `frame_b` from the world's origin, converted to the region's in
+  `f64`. `create_joint` across regions is `InvalidValue`. `set_kinematic_target` past the
+  region's 4,096 m is the region world's `OutOfRegion`.
+- **Step.** Regions with an awake dynamic body or any kinematic body step one job each through
+  `JobSystem::parallel_chunks_mut` (chunks of 1); the rest advance their tick and release held
+  bodies without running the backend. Events from each region are appended in `RegionId` order
+  and stably sorted by the world's event key; geometry changes are drained in region order.
+  Regions whose world holds no body are dropped at the end of the step (their pending geometry
+  changes kept).
+- **Snapshots.** `snapshot()` is a `GridSnapshot` (outer state, handle maps, one full snapshot
+  per region); `restore` replaces the region set. Body-state snapshots hold engine handles,
+  region-local poses and each body's region, check every body's region and kind before any
+  change, and restore through each region's own restore. `restore_present` filters the same
+  way. The layout hash adds the grid, so a grid snapshot never restores into a world without one.
+- **Hash and stats.** `state_hash` walks bodies in engine handle order with their region;
+  `stats` sums the regions and adds `regions`, `regions_active` (last step) and `beyond_margin`.
+
+Differences from the WP:
+- **`region_size_m` field.** The setting goes live as `PhysicsWorldDesc::region_size_m` (rounded,
+  clamped to 256..=8,064) and `PhysicsWorldDesc::grid_at(anchor)`, since `regions` holds a whole
+  grid with its anchor, which no setting gives.
+- **Whole-metre origins.** Step 1's "origins are whole metres when the anchor is" holds for an
+  even size (half of an odd size is a half metre); `RegionGrid::new` refuses only fractional
+  sizes, as the WP says, and the doc says so.
+- **Region jobs.** One job per region through `parallel_chunks_mut`, not `Scope::spawn` with a
+  `JobDesc`, so `euc_physics` gains no `euc_memory` dependency; jobs are tagged as the pool's
+  chunks are.
+- **Full-size worker test in release.** `regions_step_the_same_on_any_worker_count` runs 16
+  regions of 9 bodies for 120 ticks in `cargo test`; the WP's size (1,000 bodies, 600 ticks,
+  five runs) is `regions_step_the_same_on_any_worker_count_at_full_size`, ignored, because it
+  took about nine minutes in debug on a loaded container. It passes in release in 9 s
+  (`cargo test --release -p euc_physics --test regions -- --ignored`).
+- **Added.** `teleport_moves_a_body_to_another_region` (the move, its handles and velocity, and
+  the old region dropped), and `snapshot.rs` checks that a version 2 file refuses every cut.
+
+Left for later packages, as their WPs say: a grid world's `query()` holds no colliders and
+`rewind()` is `None` (PHYS-06d); `step_subset` on a grid world is `InvalidValue` and a body past
+its margin stays and is counted (PHYS-06e); `debug_draw` draws nothing on a grid world.
+
+### PHYS-06b Static collider batches as prebuilt subtrees
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | PHYS-06a, PHYS-16 | todo |
+
+**Goal.** A cell's static colliders arrive as one `StaticColliderBatch` and go into the world in
+one call whose tick-thread cost does not grow with the statics already loaded or with the batch's
+part count: the batch's shapes, its backend compound and its query BVH are built beforehand on
+any thread, and inserting it adds one entry to its region's broadphase and to a small top-level
+query tree. Removing it is as cheap. A terrain tile's height field is a batch of one part.
+`bench_cell_insert` (5,000 colliders) meets its row.
+
+**Read first.** Module spec: "Collision detection" (broadphase), "Data formats and schemas"
+(`StaticColliderBatch`, the `.mphys` note on version-2 sections), "Memory", "Scene queries and
+hitscan", Performance budgets (`bench_cell_insert`, static colliders resident), PHYS-D8, PHYS-D11.
+`src/world.rs` (`query`, `query_entries`, `published.statics`, `attach_collider`, the cooked shape
+cache), `src/query.rs` (`QueryTree`, `QueryEntry`, `RayHit`, `SweepHit`), `src/cooked.rs`,
+`src/local_frame/composite.rs` (how compounds are queried far from their origin, PHYS-29),
+`euc_physics_format`.
+
+**Change.** `euc_physics_format/src/static_batch.rs` (new: the `MPSB` format);
+`euc_physics/src/static_batch.rs` (new: `StaticColliderBatch`, `PreparedStaticBatch`);
+`src/world.rs`, `src/query.rs` (a two-level static tree); `src/debug.rs` (batch bounds);
+`tests/static_batch.rs` (new); `tests/bench_cell_insert.rs` or a `bench_*` in an existing bench
+file; `verify/baselines/reference/euc_physics.json` (`budgets-sync --write`); the spec's
+Implementation status and `progress.md`.
+
+**API.**
+
+```rust
+// euc_physics_format
+pub struct StaticBatchPart {
+    pub shape: PartShape,              // a primitive, or an index into `shapes`
+    pub translation: [f32; 3],         // relative to the batch origin
+    pub rotation: [f32; 4],
+    pub material: u16, pub layer: u8, pub user_tag: u32,
+}
+pub enum PartShape { Ball(f32), Cuboid([f32; 3]), Capsule { half_height: f32, radius: f32 },
+                     Cylinder { half_height: f32, radius: f32 }, Cooked(u32) }
+pub struct StaticBatchData { pub origin: [f64; 3], pub shapes: Vec<Vec<u8>>, pub parts: Vec<StaticBatchPart> }
+pub fn encode_static_batch(b: &StaticBatchData) -> Vec<u8>;
+pub fn decode_static_batch(bytes: &[u8]) -> Result<StaticBatchData, FormatError>;
+
+// euc_physics
+pub struct StaticBatchId(/* index + generation */);
+pub struct PreparedStaticBatch;                   // Send + Sync; holds shared shapes and BVHs
+impl PreparedStaticBatch {
+    pub fn prepare(data: &StaticBatchData, grid: Option<&RegionGrid>) -> Result<Self, PhysicsError>;
+    pub fn bounds(&self) -> (WorldPos, WorldPos);
+    pub fn memory_bytes(&self) -> usize;
+}
+impl PhysicsWorld {
+    pub fn insert_static_batch(&mut self, batch: &PreparedStaticBatch) -> Result<StaticBatchId, PhysicsError>;
+    pub fn remove_static_batch(&mut self, id: StaticBatchId) -> Result<(), PhysicsError>;
+    pub fn static_batches(&self) -> usize;
+}
+pub const NO_PART: u32 = u32::MAX;
+pub struct RayHit { /* … */ pub part: u32 }       // and SweepHit, OverlapHit: NO_PART off a batch
+```
+
+**Steps.**
+1. `MPSB` version 1 in `euc_physics_format`: header in the `.mphys` style (magic, version,
+   lengths, blake3 of the payload), `f64` origin, a table of embedded `.mphys` shapes deduplicated
+   by content hash, then parts. Canonical form, so one batch gives one file; hostile bytes are an
+   error, never a panic; limits: 65,535 parts, 4,096 shapes.
+2. `PreparedStaticBatch::prepare` decodes, refuses non-finite or out-of-range values, and
+   builds: shared backend shapes (through the world-independent cooked loader, shared by content
+   hash as PHYS-16 does); for each distinct `layer` among primitive and convex parts, one
+   backend compound whose frame is the batch origin; for each trimesh or height-field part, one
+   backend shape of its own (parry compounds do not hold composite children); and one query BVH
+   over every part. It runs on any thread, does not touch a world, and is deterministic.
+3. A batch must lie in one region's core plus margin (cells are aligned to regions, so a cell's
+   loose bounds do). `insert_static_batch` checks the grid it was prepared for matches, then adds
+   one fixed backend body with the compound and composite colliders to the region, and one leaf
+   to the region's top-level static query tree (rebuilt over batch roots and loose statics only,
+   never over parts). A batch whose bounds reach into a neighbour's margin is also inserted there
+   as a ghost static (same shared shapes), so contacts and queries near the seam see it.
+4. Query results for a batch part carry its `material`, `user_tag`, the backend feature, and
+   `part`; `entity` is `None` and `body`/`collider` name the batch's body and collider.
+   `GeometryChanged` is sent for the batch bounds and layers on insert and remove.
+5. Loose statics (`attach_collider` on a fixed body) keep working; their part of the static
+   tree is rebuilt as today, but no longer together with every batch's parts.
+6. Rewind views read the current statics, so batches need no rewind work; hit-relevant cover
+   stays a loose collider, not a batch part.
+7. `bench_cell_insert`: prepare off the clock, then time `insert_static_batch` plus the next
+   `query()` for one batch of 5,000 parts (mixed cuboids, capsules and hulls, and one 64 × 64
+   height field) into a world already holding 200 batches.
+
+**Tests** (`tests/static_batch.rs`).
+- `batch_ray_hits_match_loose_colliders`: 2,000 seeded rays against a batch and against the same
+  parts attached one by one: same hit, distance within 1e-5 m, same material, tag and feature.
+- `insert_cost_does_not_grow_with_loaded_batches`: the count of BVH nodes built on insert is the
+  same with 1 and with 500 batches loaded (a counter, not a clock).
+- `remove_restores_the_world`: state hash and query results equal those before the insert.
+- `heightfield_tile_batch_matches_attached_heightfield` (TERR-03 uses this path).
+- `seam_batch_is_seen_from_the_neighbour`: a batch at a region edge stops a body and a ray on
+  either side of the seam.
+- `prepare_is_deterministic` (same bytes, same BVH hash on 1 and 4 threads) and
+  `hostile_batch_bytes_are_an_error` (truncated, wrong hash, huge counts).
+- `steady_state_allocates_nothing` extended: queries against batches in the allocation test.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_physics_format -p euc_physics`; `bench_cell_insert` logged in
+release within 0.5 ms; `cargo run -p xtask -- budgets-sync --check`; `cargo run -p xtask -- ci`.
+
+**Review.** `euc_physics_format` still has no parry or rapier dependency. No parry type in the
+public API. The tick thread does no work proportional to the batch's part count (read the insert
+path). `budgets-sync` committed with the row; `verify/baselines` is a protected path a person
+approves.
+
+### PHYS-06c Static colliders stream with their cells
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-06b, WPART-30, WPART-35 | todo |
+
+**Goal.** The world cook writes each cell's static colliders as a `static_colliders` payload,
+and a `CellPayloadKind` prepares the batch in the cell's staging step (off the tick thread) and
+inserts it into the session's `PhysicsWorld` when the cell activates, removing it when the cell
+deactivates. A world built with a partition gets a physics region grid aligned to its cells.
+
+**Read first.** World-partition spec: payload kinds, "Cell state machine", the physics row of
+Integration points; WPART-06, WPART-22, WPART-30 (staging in the cell arena) and WPART-35 (the
+cook's `static_meshes` writer, the pattern to follow). `euc_world/src/activate.rs`
+(`CellPayloadKind`); `euc_world_render/src/statics.rs` (a kind in a crate of its own above
+`euc_world`); `euc_world_cook`. Physics: PHYS-06b's API.
+
+**Change.** `crates/world/euc_world_physics` (new, L3, client and server): the
+`StaticCollidersKind`, `grid_for(&GridDesc, region_size_m)`, the plugin wiring, `tests/`;
+`engine/layers.ron` (protected: the crate at L3 and the peer edge
+`("euc_world_physics", "euc_world")`); `engine/Cargo.toml`; `euc_world_cook` (writes the payload
+from colliders the cook's input already lists); both module specs' integration rows naming the
+edge; `progress.md`.
+
+**API.**
+
+```rust
+pub const STATIC_COLLIDERS_KIND: &str = "static_colliders";
+pub struct StaticCollidersKind;                 // impl CellPayloadKind
+pub fn grid_for(grid: &GridDesc, region_size_m: f64) -> Result<RegionGrid, WorldPhysicsError>;
+```
+
+**Steps.**
+1. `grid_for` requires the region size to be a whole multiple of the cell size and anchors
+   the region grid on a cell corner, so every cell lies in exactly one region.
+2. Staging decodes and prepares the batch in the cell's arena step, so a cell that is
+   cancelled before activation costs the tick thread nothing.
+3. Activation inserts and keeps the `StaticBatchId` with the cell; deactivation removes it. A
+   data layer's static colliders arrive and leave the same way as the layer.
+4. The cook writes `static_colliders` from the cell's collider list in the cell's fixed order,
+   embedding each cooked shape once per cell.
+
+**Tests.** Activation and deactivation of a 3 × 3 cell block on fake IO insert and remove
+exactly their batches, in a world at 150 km; a cancelled cell inserts nothing; the cooked payload
+is byte-identical across two cooks; a ray cast before, during and after streaming a cell hits the
+cell's statics exactly while it is active; `grid_for` refuses a region size that is not a
+multiple of the cell size.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_world_physics -p euc_world_cook`; `cargo run -p xtask --
+check-deps` and `check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** The `layers.ron` row and edge have the architect's sign-off. `euc_world` gains no
+dependency on physics. No staging work on the tick thread.
+
+### PHYS-06d Queries and rewind across regions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | PHYS-06a | todo |
+
+**Goal.** Every scene query (ray, batch ray, sweep, projectile sweep, overlap, closest point,
+the character mover's queries) and every rewound view answers across regions as it does in one:
+a query is clipped against region bounds and run in each region's frame, and results are merged
+in a fixed order. The rewind buffer records each pose in its region's frame with its region id.
+
+**Read first.** Module spec: "Scene queries and hitscan", "Rewind for lag compensation",
+"The character mover", invariants 1, 3 and 5. `src/query.rs` (`SceneQuery`, `batch_raycast`,
+`sweep_projectiles`), `src/rewind.rs` (slots, `view_at`, the origin assert), `src/character/`
+(how the mover reads `SceneQuery` and its local frame), `src/local_frame/`. PHYS-19, PHYS-20,
+PHYS-36, PHYS-43 for the budgets these paths already meet.
+
+**Change.** `src/query.rs` (`SceneQuery` holds per-region trees and origins), `src/rewind.rs`,
+`src/character/mover.rs` only where it takes the query's origin, `tests/region_queries.rs`
+(new); the spec's Implementation status and `progress.md`.
+
+**API.** No new public names. `SceneQuery::origin()` (if public) becomes the origin of the
+region a query starts in; `RewoundView` answers in `WorldPos` as before.
+
+**Steps.**
+1. `SceneQuery` publishes, per region, its static and dynamic trees and origin. A world without
+   a grid publishes one region, so every query path is unchanged there.
+2. A ray or sweep is walked region by region along its path (the regions its swept box
+   touches, in order of entry), each segment in that region's frame; the first hit wins, ties to
+   the lower `RegionId`. An overlap or closest-point query runs in every region its box touches
+   and merges by distance, then body handle. Ghosts (PHYS-06e) and ghost statics are skipped so
+   nothing is reported twice.
+3. `batch_raycast` buckets rays by start region (then by input index until the Morton ordering
+   WP), writes in input order, and keeps the zero-allocation rule with caller buffers.
+4. The mover keeps its own query-centred `f64` frame (PHYS-29, PHYS-32); it reads parts from
+   every region its envelope touches.
+5. Rewind slots store `(ColliderKey, local pose, region id)`; a view converts with that region's
+   origin. Removed cover keeps its region.
+
+**Tests** (`tests/region_queries.rs`, scenes at 150 km on a 2,048 m grid).
+- `ray_across_three_regions_matches_one_region_world`: 5,000 seeded rays crossing seams against
+  the same scene built without a grid at a local origin: same hits, distance within 1e-4 m.
+- `sweep_and_overlap_at_a_corner` (four regions meet).
+- `batch_rays_are_in_input_order_on_any_worker_count`.
+- `mover_walks_across_a_seam`: a character walking over a seam on a floor of batches keeps the
+  mover's rows (PHYS-25) on both sides.
+- `rewound_ray_across_a_seam_hits_the_past_pose` (PHYS-08's analytic hits, hitboxes moving
+  across a seam).
+- The allocation tests for queries, the mover and rewind views run on a two-region world.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_physics -p euc_gameplay -p euc_gameplay_net -p euc_netcode`;
+the query and rewind `bench_*` rows logged in release against a one-region run (no row worse by
+more than 5%); `cargo run -p xtask -- ci`.
+
+**Review.** Merge order never depends on job timing. No query path converts a world position
+to `f32` outside a region frame. Rewind never mutates live state.
+
+### PHYS-06e Bodies across region edges, seams and the seam gate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | PHYS-06b, PHYS-06d | todo |
+
+**Goal.** Bodies move freely across region edges in a live world: a body leaving a region is
+moved to its neighbour in the same tick with its pose re-based through `f64`; bodies in contact or
+joined across an edge are simulated together in one region; ghosts make the neighbour's bodies in
+the 64 m margin visible to detection. `step_subset` works across regions. The module's gate holds:
+the seam property test with zero violations, and the region seam crossing at 200 km/h.
+
+**Read first.** Module spec: "World, regions and coordinates" (the seam bullets), "Testing and
+acceptance criteria" (the seam property row, the test scenes), "Risks" (region seams), invariants
+2 and 4. `src/world.rs` (`step`, `step_subset` and its proxy search, `teleport_body`, the rewind
+jump set), `src/ecs.rs`. The split paragraph's seam decision.
+
+**Change.** `src/region.rs` (membership, transfer, ghosts), `src/world.rs`, `tests/seams.rs`
+(new), the `region seam crossing` scene in `euc_verify_scenes` if the determinism checker lists
+physics scenes there; the spec's Implementation status (and a note under "World, regions and
+coordinates" naming the group rule, for a person to confirm) and `progress.md`.
+
+**API.**
+
+```rust
+pub struct PhysicsStats { /* … */ pub transfers: u64, pub seam_groups: u32, pub split_groups: u32, pub ghosts: u32 }
+```
+
+**Steps.**
+1. Membership, decided once per tick before the step, from the previous step's pairs and the
+   joints: build seam groups (union-find over contact pairs and joints whose bodies sit in
+   different regions, in body-handle order). A group's owner is the region of its lowest
+   `BodyHandle`. A body not in a seam group belongs to the region holding its centre.
+2. A group whose members are not all within the owner's core plus margin is split at the seam
+   and counted in `split_groups`; its cross-seam pairs fall back to ghosts for that tick.
+3. Transfers apply before the step in body-handle order: the body, its colliders and its
+   joints move to the new region's backend with the pose re-based once through `WorldPos`
+   (`f64`), velocities and sleep state unchanged, and the rewind buffer marks no jump (the
+   pose is continuous).
+4. Ghosts: each region's dynamic and kinematic bodies within `SEAM_MARGIN_M` of an edge appear
+   in the neighbour as kinematic bodies with their current pose and velocity, rebuilt in place
+   each tick from a pool. A ghost pair is detected but its contact force is not applied to the
+   real body; the next tick's membership merges the pair into one group.
+5. Joints: `create_joint` across regions moves the second body into the first's region (the
+   group rule then keeps them together); PHYS-06a's refusal goes.
+6. `step_subset`: listed bodies in several regions step region by region; the proxy search
+   follows ghosts and seam groups so a listed body's reachable set is the same as in a world
+   without a grid.
+7. Events and `CollisionEvent` order stay as without regions; a pair never reports twice.
+
+**Tests** (`tests/seams.rs`, scenes at 150 km).
+- `seam_property_ballistic`: 10,000 seeded bodies in free flight (gravity, no contact) crossing
+  region edges and corners at up to 100 m/s keep their pose within 1e-5 m of an `f64` reference
+  integration of the same tick rule, over 600 ticks (the spec's Property row; zero violations).
+- `seam_crossing_at_200_kmh`: a box sliding on a batch floor across a seam at 55.6 m/s: no
+  tunnelling, no impulse spike above the same run with no seam (rows of contact impulse per tick
+  within 1%), and the same trajectory within 1e-4 m as a one-region run at a local origin.
+- `stack_straddling_a_seam_settles`: a 10-box stack centred on a seam drifts under 1 cm in 10 s
+  and sleeps, as it does away from the seam.
+- `joint_across_a_seam_keeps_both_bodies_together`.
+- `group_too_large_for_a_margin_splits_and_is_counted`.
+- `seam_worlds_are_deterministic`: 2,000 bodies over a 4 × 4 region block, 1,000 ticks,
+  identical hashes on 0, 1, 2 and 4 workers; snapshot at tick 300, restore, re-simulate:
+  bit-identical (the Rollback row).
+- `step_subset_across_a_seam_matches_a_one_region_world`.
+
+**Settings.** None. (The margin stays the spec's constant; a person may ask for a setting.)
+
+**Done when.** `cargo test -p euc_physics -p euc_gameplay -p euc_gameplay_net -p euc_netcode`;
+the seam tests 20 times in a row; `cargo run -p xtask -- determinism`; `cargo run -p xtask -- ci`.
+
+**Review.** Membership and transfers never depend on job timing or map order. No pair solved in
+two regions in one tick (read the ghost filter). The `f64` re-base rounds once. Seam rules in the
+spec are proposed text, not marked Decided.
 
 ### PHYS-09 In-house narrowphase
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | PHYS-06 | todo |
+| P4 | XL | PHYS-06e | todo |
 
 **Scope.** GJK, EPA, SAT, specialised pairs and manifolds. Gate: shape-matrix tests against `parry3d`.
-Manifold warm-start state exportable into an optional `MPSN` section (format version 2), so a
-body-state restore is bit-exact in contact and independent of the world's state at restore; a
-version 2 reader still reads version 1.
+Manifold warm-start state exportable into an optional `MPSN` section (format version 3, since
+PHYS-06a takes version 2 for region ids), so a body-state restore is bit-exact in contact and
+independent of the world's state at restore; a version 3 reader still reads versions 1 and 2.
 
 **Spec.** Task slicing step 11.
 
@@ -2233,13 +2720,14 @@ ignored without a word.
 **Still open.** `install(world)` still gives a world with no `SimJobs` the shared Normal pool,
 whatever app the game runs, and does no mode check. The step ignores its jobs today, so nothing
 differs yet. A backstop refusal where netcode's plugins already check the world's physics, and
-a decision on requiring an app at the next API break, are filed as PHYS-47.
+a decision on requiring an app at the next API break, are filed as PHYS-47 (the backstop is at
+review there).
 
 ### PHYS-47 Netcode refuses physics on a pool outside the app's job mode
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-46 | todo |
+| P4m | S | PHYS-46 | review |
 
 **Goal.** Filed by the #981 review of PHYS-46 (`reviews/p4m-pr981-review.md`, C4).
 `PhysicsPlugin::install_in` refuses a pool in another job mode, but `install(world)` does no
@@ -2259,6 +2747,52 @@ shared Normal pool is refused by the netcode plugin's check, naming `install_in`
 with `install_in` passes.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md); PHYS-46; KERN-41.
+
+**Built.** `NetcodeServerPlugin::install` and `NetcodeClientPlugin::install`
+(`euc_netcode/src/plugin.rs`, `check_physics_jobs`) check, after the kernel's tick rate and
+before adding the plugin, that the world's `SimJobs` pool runs in the app's job mode
+(`app.shared_jobs().mode()`, the mode `install_in` checks). A world with no `SimJobs` counts as
+Normal, the pool its step falls back to. Any mismatch is refused, a Deterministic pool in a
+Normal app included, with an error that names both modes, says to rebuild the world with
+physics on a pool in the app's mode, and names both ways to get one:
+`PhysicsPlugin::install_in(app, world)`, and `PhysicsPlugin::with_jobs` where a host builds the
+app (`DedicatedServerHost`, `NetClientLoop`). The check is in `install(app)`, not beside
+`check_physics` in the plugins' constructors, because only `install` has the app; it only reads,
+so a refused app is as it was. Adding the plugin with `App::add_plugin` directly skips it, as it
+skips the tick-rate check: `install` is the documented path, and every engine caller uses it.
+
+Test: `euc_netcode/tests/plugins.rs`
+`netcode_refuses_physics_on_a_pool_outside_the_apps_job_mode`, on both the server and the
+client:
+- In a Deterministic app with two workers, a world installed with `install(world)` (the shared
+  Normal pool) is refused, naming `install_in`, `with_jobs` and the Normal pool, and so is a world
+  installed with `install_in` whose `SimJobs` was then removed. Neither app holds netcode's
+  plugin after the refusal.
+- The same with `install_in` passes, and so does `install(world)` in a Normal app.
+- A Normal app whose world was given a Deterministic pool with `with_jobs` is refused.
+
+Mutations, each failing the test: the check removed from either `install`; both checks moved
+after `add_plugin`; refusing only in a Deterministic app.
+
+**Still open.** Netcode's own prediction steps run on Normal pools it makes, not the world's
+(NETC-56). The headless hosts build their app after the world, so a Deterministic host needs a
+second pool to pass the check (KERN-43).
+
+**Decision for a person: should `PhysicsPlugin::install` require an app at the next API
+break?** Not decided here.
+- (a) Keep `install(world)` for worlds with no app (tests, cooks, tools) and rely on
+  `install_in` plus this netcode backstop. Nothing breaks; a single-player Deterministic game
+  that never installs netcode can still run physics on the shared Normal pool unnoticed.
+- (b) Make `install` take `&App` (today's `install_in`) and add `install_detached(world)` for
+  worlds with no app. Every game and test call site changes once; the unchecked path is then
+  named as such.
+- (c) Keep both names, but have `install(world)` log a warning when it falls back to the shared
+  pool. Nothing breaks, but a warning is easy to miss.
+
+Delegated ruling: (b) with the host and backstop amendments, `reviews/p4m-pr986-review.md`; a
+person records it as decided. The amendments: the hosts accept the pool (KERN-43) before or with
+the rename, the netcode backstop stays after it, and `install_detached` keeps the shared-pool
+fallback for app-less worlds only. Until then (a) holds.
 
 ## Module rules for implementers
 

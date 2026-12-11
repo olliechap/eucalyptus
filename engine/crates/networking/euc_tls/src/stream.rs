@@ -221,7 +221,7 @@ const LOCAL_BACKDATE: std::time::Duration = std::time::Duration::from_secs(5 * 6
 /// Sets `params`' validity from a few minutes ago to `valid` from now. Minting reads the wall
 /// clock, as any certificate issuer does; nothing else in this crate does.
 #[cfg(feature = "server")]
-fn bound_validity(params: &mut rcgen::CertificateParams, valid: std::time::Duration) {
+pub(crate) fn bound_validity(params: &mut rcgen::CertificateParams, valid: std::time::Duration) {
     #[allow(clippy::disallowed_methods)]
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

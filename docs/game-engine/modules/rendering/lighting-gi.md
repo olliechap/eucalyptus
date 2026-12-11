@@ -137,7 +137,7 @@ SVGF variance guide. Probe relighting at runtime, probe placement tools; spot li
 lights. Budgets are unmeasured on real GPUs: lavapipe timings are a software rasteriser's and
 say nothing about the frame budget.
 
-**Gone views (REND-46, done).** The lighting feature's `forget_view` frees a gone view's stage captures and its volume-grid entry once the renderer has not drawn it for `VIEW_KEEP_FRAMES` (8) frames. Its other per-view state is still freed two frames after the view's last build; moving it onto the 8-frame grace is REND-50, and `tests/gone_views.rs` (`a_view_no_longer_drawn_frees_its_lighting_state`, REND-51, done) holds it to two views then one, three times, on lavapipe.
+**Gone views (REND-46, done).** The lighting feature's `forget_view` frees a gone view's buffers and shadow maps, froxels, forward and volume records, stage captures and denoiser parameters once the renderer has not drawn it for `VIEW_KEEP_FRAMES` (8) frames. Since REND-50 (review) nothing in lighting keeps a shorter clock of its own, so a view drawn round-robin keeps its state (`a_view_drawn_every_eighth_frame_keeps_its_lighting_state`: no texture or buffer made per cycle), and `tests/gone_views.rs` (`a_view_no_longer_drawn_frees_its_lighting_state`, REND-51, done) holds it to two views then one, three times, on lavapipe.
 
 ## Purpose and scope
 

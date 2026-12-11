@@ -70,3 +70,8 @@ harness = false
 [[test]]
 name = "rollback_alloc"
 harness = false
+
+# ECS-23: a whole-world rollback ring allocates nothing in steady state.
+[[test]]
+name = "world_rollback_alloc"
+harness = false

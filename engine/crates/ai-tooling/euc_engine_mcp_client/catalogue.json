@@ -2359,7 +2359,41 @@
           "name": "ecs_schedule",
           "output": {
             "properties": {
+              "ambiguities": {
+                "items": {
+                  "properties": {
+                    "first": {
+                      "type": "string"
+                    },
+                    "on": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "second": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "first",
+                    "on",
+                    "second"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "conflicts": {
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "cycles": {
                 "items": {
                   "items": {
                     "type": "string"
@@ -2380,6 +2414,12 @@
                       },
                       "type": "array"
                     },
+                    "sets": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "writes": {
                       "items": {
                         "type": "string"
@@ -2387,6 +2427,26 @@
                       "type": "array"
                     }
                   },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "unresolved": {
+                "items": {
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    },
+                    "set": {
+                      "type": "string"
+                    },
+                    "system": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "from"
+                  ],
                   "type": "object"
                 },
                 "type": "array"
@@ -2402,14 +2462,17 @@
               }
             },
             "required": [
+              "ambiguities",
               "conflicts",
+              "cycles",
               "systems",
+              "unresolved",
               "waves"
             ],
             "type": "object"
           },
           "permission": "world.read",
-          "summary": "Returns the session's tick systems with what each reads and writes, the conflict-free waves they run in, and the pairs that conflict.",
+          "summary": "Returns the session's tick systems with what each reads and writes and the sets each is in, the conflict-free waves they run in, the pairs that conflict, the ambiguities (conflicting pairs that nothing orders, so plugin order decides; a system that takes the whole world is judged by its declared reads and writes), the ordering anchors that name nothing, and the order cycles.",
           "title": "Show the schedule",
           "version": 1
         },
