@@ -252,7 +252,7 @@ impl CookedTexture { pub fn from_stream_levels<B: AsRef<[u8]>>(levels: &[B]) -> 
 impl Content { pub fn streamed_texture(&self, path: &str) -> Result<StreamedTexture, AssetError>; }
 ```
 
-**Decisions made here** (Ollie delegated the calls for this batch, 2026-12-11).
+**Decisions made here** (the calls were delegated to the implementer, 2026-12-11).
 - **Level detail is one number a level.** A level's detail is the world size of one unit of it
   in metres: a texel's width for a texture, the geometric error for a mesh LOD. An asset needs
   the coarsest level whose detail covers at most `io.stream_detail_pct` of a pixel at its
