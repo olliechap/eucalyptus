@@ -76,6 +76,9 @@ pub fn trusted_gateway_list(list: &[IpAddr]) -> Result<Vec<IpAddr>, TransportErr
     Ok(out)
 }
 
+/// The session setting that lists the gateways a server trusts (TRAN-41).
+pub const TRUSTED_GATEWAYS_KEY: &str = "net.trusted_gateways";
+
 /// Reads `net.trusted_gateways`' text: addresses separated by commas, spaces allowed. An empty
 /// text is an empty list. An entry that does not parse, or is not loopback, is an error.
 pub fn parse_trusted_gateways(text: &str) -> Result<Vec<IpAddr>, TransportError> {

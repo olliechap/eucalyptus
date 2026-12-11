@@ -2452,3 +2452,105 @@ pass netcode's check and run one pool; `cargo test -p euc_telemetry --test net_h
 4. Simulation never reads wall-clock time; it uses `TickClock`.
 5. Ticks are `u64` and monotonic; ticks and frames are never conflated.
 6. Deterministic mode output does not depend on worker count.
+
+### KERN-45 A browser client joins a server through the WebTransport gateway
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | TRAN-34, TRAN-35, TRAN-41, KERN-39, VER-31 | todo |
+
+**Goal.** Filed by `reviews/ver34-scope-ruling.md`. TRAN-34 gave the transport a WebTransport socket
+(`WebTransportIo`, `Endpoint::web_transport`) and TRAN-35 the gateway, but no client opens one:
+`NetClientLoop` (KERN-35) takes an endpoint that only native code makes, no page names a gateway, and
+`NetInstant::now()` reads `std::time::SystemTime`, which panics on `wasm32-unknown-unknown`, so a
+`NetClock::Wall` loop in a browser fails at its first poll. This WP lets a game's browser client
+connect to a dedicated server through the gateway, and proves it in headless Chromium.
+
+**Read first.** `euc_client/src/net.rs` and `web.rs`; `euc_transport/src/web.rs`, `time.rs`,
+`plugin.rs`, `config.rs` (`web_transport_config`); `euc_server/src/lib.rs` and TRAN-41's
+`bind_server_endpoint`; `euc_webtransport_gw/src/main.rs`; `xtask/src/cdp.rs` and the `web --smoke`
+driver (VER-31); `docs/games.md` "Browser builds"; `reviews/kern33-threads-ruling.md` (page-thread
+rule); `reviews/ver34-scope-ruling.md` F2 and F5.
+
+**Change.**
+- `euc_transport`: `NetInstant::now()` on wasm32 reads `web_time::SystemTime` (`web-time` is already
+  a workspace dependency); native is unchanged.
+- `euc_client`, `net` feature, wasm32 only (new `src/net_web.rs`):
+  - `WebGateway { url: String, certificate_hashes: Vec<[u8; 32]> }` and `WebGateway::from_page()`,
+    which reads `<meta name="euc-gateway" content="https://...">` and
+    `<meta name="euc-gateway-cert-hashes" content="<hex>,<hex>">`. Only `https` URLs are accepted.
+    The hashes are honoured only in a build with `debug_assertions`; a release build ignores them and
+    logs one warning, since a release page relies on the web PKI (#1013 review N1).
+  - `WebNetConnect::open(gateway: &WebGateway, desc: EndpointDesc, deadline_ms: u32)` and
+    `WebNetConnect::poll(&mut self) -> WebConnect`, where `WebConnect` is `Opening`, `Ready(Endpoint)` or
+    `Failed(String)`. It opens `WebTransportIo`, is polled once a frame and never blocks, and builds the
+    endpoint with `Endpoint::web_transport` once the session is `Open`. A failure names the gateway URL
+    and the session's close reason, never a token. Its docs say it is page-thread only.
+  - `NetClientLoop` is unchanged: the game builds its `NetClientDesc` from the `Ready` endpoint, with
+    `NetClock::Wall`. The connect token comes from the game (online services, or for development the
+    page); no engine API reads a token from a URL.
+- `xtask`:
+  - `xtask web --gateway URL --gateway-cert-hash HEX` (the hash repeatable) writes the two metas;
+    `--release` refuses `--gateway-cert-hash`.
+  - The fixture `xtask/fixtures/web_net` (a workspace member, like `web_2d`): a lean client
+    (`--no-default-features --features net`, no `world`, no GPU context) that reads its gateway from the
+    page and its connect token from the URL fragment (`#token=<hex>`, which the static server never
+    receives), connects, and logs `euc: net open max_datagram=<n>`, `euc: net connected`, and
+    `euc: net synced rtt_ms=<n>` once clock sync is done. It holds the connection for 10 s, quits and
+    logs `euc: net closed`. Beside it, a native fixture server: a `DedicatedServerHost` with an empty
+    world, bound through `bind_server_endpoint` on 127.0.0.1 with `net.trusted_gateways=127.0.0.13`, with
+    a key drawn from the OS for each run.
+  - `xtask web-net [--out <dir>]`:
+    - It builds the fixture for wasm32 in release and starts the server.
+    - It starts the gateway with `--dev-cert localhost --dev-cert 127.0.0.1 --relay-source 127.0.0.13
+      --server <addr> --origin <page origin>`, and reads the SHA-256 the gateway prints.
+    - It mints one connect token. Only the token reaches the page, never the key, and the token never
+      goes on a command line or into the served files.
+    - It serves the page on loopback and plays it in headless Chromium through `cdp.rs`.
+    - Chromium gets no certificate-bypass or QUIC-forcing flag (`--ignore-certificate-errors*`,
+      `--origin-to-force-quic-on`, `--webtransport-developer-mode`): the page pins by hash, as a
+      developer's page does.
+    - Every child is killed on exit, on failure and on SIGINT.
+    - It passes when all of these hold:
+      - the page logs `connected` and `synced` within 30 s and then `closed`;
+      - the server saw exactly one connection, whose `peer_addr` is the page's loopback address and
+        whose `remote_addr` is on 127.0.0.13;
+      - the server's `relay_malformed`, `relay_peer_changed` and `relay_untrusted` are 0;
+      - the gateway dropped no datagram (it prints its counters when it shuts down; add that print if it
+        is missing);
+      - there is no console error.
+    - Its last line gives `max_datagram` beside the server's `net.mtu_floor`. If `max_datagram` is
+      lower, the PR files a transport WP: the server must size packets to a relayed browser below its
+      floor, or the gateway must refuse such a session (F5). VER-34 then depends on that WP.
+    - A missing Chromium, wasm32 target, clang or `wasm-bindgen-cli` fails it unless
+      `--allow-missing chromium`.
+  - The ci step, under the measured rule in `reviews/ver34-scope-ruling.md` (b): "browser net smoke".
+    It goes in `ci/pre-merge.ron` if the warm cost is 90 s or less, and in `ci/nightly.ron` otherwise.
+    Both files are protected: qa-lead signs.
+- Docs: `docs/games.md` "Browser builds" (the metas, the connector, hashes only for development, and
+  what happens when a page is hidden: the loop is stepped from the page's frame, so a page hidden for
+  longer than the connection timeout disconnects with `Timeout`); `web-play.md` "Checking it"; the
+  runtime-kernel and transport specs' Implementation status; `progress.md`.
+
+**Tests.**
+- `euc_transport` (wasm, in node): `NetInstant::now()` returns a time after 2020-01-01, and a second
+  read is not earlier than the first.
+- `euc_client` (wasm, in node, on a stand-in WebTransport like TRAN-34's), added to
+  `wasm_test::REQUIRED`:
+  - the gateway parser takes an https URL and lowercase or uppercase hex, and refuses http, bad hex and a
+    hash of the wrong length (tested through the parse function, with the debug switch as an argument);
+  - `WebNetConnect` is `Ready` once the stand-in opens, `Failed` naming the URL when it closes first,
+    and `Failed` at the deadline;
+  - no failure text holds the token's bytes.
+- `xtask`: the page writer (the metas, and the release refusal); the launch has no bypass flag; the key
+  and the token appear in no served file, command line or log.
+- `cargo run -p xtask -- web-net` passes twice in the container (logs in `ci-logs/p4w/kern45/`).
+
+**Done when.** The tests pass, `xtask web-net` passes, the ci step is signed, and
+`cargo run -p xtask -- ci` passes.
+
+**Review.** Networking code (the transport's clock edge and the connector) gets a person's review;
+delegated review is enough. qa-lead signs the `engine/ci` change.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md);
+[transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").

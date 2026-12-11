@@ -2308,6 +2308,7 @@ dependencies = [
  "euc_kernel",
  "euc_netcode",
  "euc_physics",
+ "euc_reflect",
  "euc_replication",
  "euc_telemetry",
  "euc_transport",

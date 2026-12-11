@@ -3773,3 +3773,45 @@ loss stalls); `reviews/p4m-repl42-burst-ruling.md`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 17: MARK (module rule 4 review given here); record `reviews/done-sweep/REPL-46.md`; built in #982 (6b7a10c8); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`. Module rule 4 review given in the ruling.
 
+### REPL-47 A snapshot digest for state checks across processes
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | — | todo |
+
+**Goal.** Filed by `reviews/ver34-scope-ruling.md`. VER-34 must show that a browser client holds the
+same server state as native clients over real sockets. The UDP soak compares only positions after a
+stand-still. A digest of each sampled snapshot compares the whole replicated state exactly. The
+server computes it as it builds snapshot T for a connection, and the client computes it once it has
+applied that snapshot. Both sides hash the same quantity, so the comparison does not depend on timing.
+
+**Scope.** `tools` feature only. No wire change. Off unless asked for.
+- `DigestSampler { every_ticks: u64 }`, set with `ReplicationServer::set_digest_sampler` and
+  `ReplicationClient::set_digest_sampler`.
+- **The server.** For each snapshot it builds at a tick divisible by `every_ticks`, it computes one
+  digest per connection over the entities that snapshot carries:
+  - entities in ascending network id, and within each, replicated components in ascending component
+    net id;
+  - each component's absolute encoded value at that tick: the bytes a delta decodes to, not the delta;
+  - a marker for a component removed in the snapshot.
+  The server keeps the last 256 as (tick, connection, digest, entity count).
+- **The client.** It computes the same digest over the same entities once the snapshot is applied, from
+  the values it now holds, and keeps the last 256.
+- **Reading them.** `ReplicationServer::snapshot_digests(conn)` and
+  `ReplicationClient::snapshot_digests()`.
+- **Split snapshots.** If the code applies a snapshot in more than one piece, the digest is per piece,
+  keyed by (tick, piece). Stop and ask if that does not fit the code.
+- **The hash and its cost.** FNV-1a 64, fixed by a golden. The rings are allocated when the sampler is
+  set, so nothing allocates per snapshot. With the sampler off, nothing is computed: the alloc test and
+  the bench are unchanged.
+
+**Tests.**
+- On loopback, one server and two clients behind a conditioner at 5% loss for 600 ticks: every client
+  digest equals the server's for the same (tick, connection).
+- A `test-faults` change to one decoded value makes exactly that tick's digest differ.
+- A golden digest of a fixed snapshot.
+- The alloc test with the sampler on.
+- `cargo test -p euc_replication --features tools`; `cargo run -p xtask -- ci`.
+
+**Spec.** [replication.md](../../modules/networking/replication.md); update its Implementation status
+and `progress.md`.
