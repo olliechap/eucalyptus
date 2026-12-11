@@ -166,7 +166,8 @@ pub struct Content {
     /// Placeholders handed out, in order.
     served: Mutex<Vec<(PlaceholderKind, String)>>,
     /// For a package over HTTP: the file ranges of the start set, once worked out.
-    start: Mutex<Option<Vec<std::ops::Range<u64>>>>,
+    /// The start set's chunks, by index, once the dependency index is in.
+    start: Mutex<Option<Vec<u64>>>,
 }
 
 /// How far the start set of a package over HTTP has come in ([`Content::fetch_start`]).
@@ -290,9 +291,13 @@ impl Content {
     /// For a package over HTTP, asks for the chunks of the start set and says how far it has
     /// come; call it each frame until [`StartProgress::done`]. The start set is `paths` with
     /// everything each needs, as the cook's dependency index records it, so an asset never
-    /// arrives without its sub-assets; with no `paths`, it is the whole package. A path the
-    /// package does not hold fails with its name, and so does a chunk whose fetch failed (the
-    /// next call asks for it again). Any other source is done at once.
+    /// arrives without its sub-assets; with no `paths`, it is the whole package, or as much of
+    /// it, from the start of its data, as fits the package's budget for fetched chunks
+    /// (`io.web_chunk_budget_mb`, IO-21). A named start set larger than that budget fails, naming
+    /// the setting and both sizes. A path the package does not hold fails with its name, and so
+    /// does a chunk whose fetch failed (the next call asks for it again). Any other source is
+    /// done at once. The start set's chunks are fetched with [`RangedBytes::prefetch`], so they
+    /// are held as any chunk is, within the budget.
     pub fn fetch_start(&self, paths: &[String]) -> Result<StartProgress, AssetError> {
         let Some(ContentSource::Ranged(bytes)) = &self.source else {
             return Ok(StartProgress {
@@ -302,11 +307,38 @@ impl Content {
         };
         let mut start = self.start.lock().unwrap_or_else(|p| p.into_inner());
         if start.is_none() {
-            *start = self.start_ranges(bytes, paths)?;
+            *start = match self.start_ranges(bytes, paths)? {
+                Some(ranges) => Some(Self::start_chunks(bytes, &ranges, paths.is_empty())?),
+                None => None,
+            };
         }
-        let Some(ranges) = start.as_ref() else {
+        let Some(chunks) = start.as_ref() else {
             return Ok(StartProgress::default());
         };
+        let header = bytes.header();
+        let mut progress = StartProgress::default();
+        for &index in chunks {
+            let Some(chunk) = header.chunk_range(index, bytes.len()) else {
+                continue;
+            };
+            let len = chunk.end - chunk.start;
+            progress.bytes_total += len;
+            if bytes.prefetch(chunk.start, len)? {
+                progress.bytes_in += len;
+            }
+        }
+        progress.done = progress.bytes_in == progress.bytes_total;
+        Ok(progress)
+    }
+
+    /// The chunks of the start set's `ranges`, in file order, within the package's budget for
+    /// fetched chunks: the whole package (`whole`) is cut to the first chunks that fit it, and
+    /// a named start set that does not fit is an error.
+    fn start_chunks(
+        bytes: &RangedBytes,
+        ranges: &[std::ops::Range<u64>],
+        whole: bool,
+    ) -> Result<Vec<u64>, AssetError> {
         let header = bytes.header();
         let mut chunks = BTreeSet::new();
         for range in ranges {
@@ -317,25 +349,34 @@ impl Content {
                     .flatten(),
             );
         }
-        let mut progress = StartProgress::default();
+        let size = |index: u64| {
+            header
+                .chunk_range(index, bytes.len())
+                .map_or(0, |chunk| chunk.end - chunk.start)
+        };
+        let budget = bytes.limits().budget_bytes;
+        let total: u64 = chunks.iter().map(|&index| size(index)).sum();
+        if budget == 0 || total <= budget {
+            return Ok(chunks.into_iter().collect());
+        }
+        if !whole {
+            let mb = |b: u64| b.div_ceil(1024 * 1024);
+            return Err(AssetError::Format(format!(
+                "{PACKAGE_FILE}: the start content needs {} MB fetched before the start, more than io.web_chunk_budget_mb ({} MB): name less start content or raise the setting",
+                mb(total),
+                mb(budget)
+            )));
+        }
+        let mut kept = Vec::new();
+        let mut held = 0;
         for index in chunks {
-            let Some(chunk) = header.chunk_range(index, bytes.len()) else {
-                continue;
-            };
-            let len = chunk.end - chunk.start;
-            progress.bytes_total += len;
-            if bytes.has(chunk.start, len) {
-                progress.bytes_in += len;
+            held += size(index);
+            if held > budget {
+                break;
             }
+            kept.push(index);
         }
-        for range in ranges {
-            match bytes.ready(range.start, range.end - range.start) {
-                Ok(()) | Err(euc_io::IoError::Pending { .. }) => {}
-                Err(e) => return Err(e.into()),
-            }
-        }
-        progress.done = progress.bytes_in == progress.bytes_total;
-        Ok(progress)
+        Ok(kept)
     }
 
     /// The file ranges of the start set, or `None` while the dependency index is still coming.

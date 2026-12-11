@@ -555,3 +555,210 @@ fn a_cancelled_reads_hold_runs_out() {
     read_through(&io, &bytes, &later, &file, SMALL);
     assert!(bytes.stats().bytes_fetched <= chunk, "{:?}", bytes.stats());
 }
+
+/// A fetcher that delivers inside `fetch`, as a fetch answered from a cache might.
+struct Now {
+    file: Vec<u8>,
+    bytes: std::sync::OnceLock<std::sync::Weak<RangedBytes>>,
+}
+
+impl RangeFetcher for Now {
+    fn fetch(&self, range: Range<u64>) {
+        if let Some(bytes) = self.bytes.get().and_then(std::sync::Weak::upgrade) {
+            bytes.deliver(
+                range.start,
+                Ok(self.file[range.start as usize..range.end as usize].to_vec()),
+            );
+        }
+    }
+}
+
+/// IO-21 review F2: a waiting read keeps its chunks from before its fetches start, so a fetch
+/// delivered at once cannot drop the read's other chunks, even with a one-chunk budget.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_read_keeps_its_chunks_from_before_its_fetches_start() {
+    let file = package();
+    let chunk = u64::from(MIN_RANGE_CHUNK);
+    let header = euc_io::package::PackageHeader::read(&file[..HEADER_SIZE as usize]).unwrap();
+    let now = Arc::new(Now {
+        file: file.clone(),
+        bytes: std::sync::OnceLock::new(),
+    });
+    let bytes = Arc::new(
+        RangedBytes::new(
+            "content.mpak",
+            file.len() as u64,
+            file[..header.table_len() as usize].into(),
+            Box::new(Arc::clone(&now)),
+        )
+        .unwrap()
+        .with_limits(RangedLimits {
+            budget_bytes: chunk,
+            max_fetches: 8,
+        }),
+    );
+    let _ = now.bytes.set(Arc::downgrade(&bytes));
+    let vfs = Arc::new(Vfs::new());
+    vfs.mount_package_ranged(Arc::clone(&bytes)).unwrap();
+    let io = inline_io(vfs);
+    let scope = LoadingScope::begin("test");
+    let read = io.request(IoRequest::asset(MULTI, 0, IoPriority::Visible));
+    // Every chunk arrived inside the first ask and was kept for the read: the retry completes.
+    io.pump();
+    assert_eq!(read.wait(&scope).unwrap(), content(300_000, 1));
+    assert_eq!(bytes.stats().evictions, 0, "{:?}", bytes.stats());
+    io.pump();
+    assert!(
+        bytes.stats().bytes_fetched <= chunk,
+        "back within the budget once read"
+    );
+}
+
+/// IO-21 review F3: a read that fails stops keeping its chunks at once, not after
+/// `WAIT_HOLD_FRAMES`.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_failed_read_stops_keeping_its_chunks() {
+    let file = package();
+    let chunk = u64::from(MIN_RANGE_CHUNK);
+    let (bytes, later) = limited(
+        &file,
+        RangedLimits {
+            budget_bytes: chunk,
+            max_fetches: 8,
+        },
+    );
+    let vfs = Arc::new(Vfs::new());
+    vfs.mount_package_ranged(Arc::clone(&bytes)).unwrap();
+    let io = inline_io(vfs);
+    let scope = LoadingScope::begin("test");
+    let read = io.request(IoRequest::asset(MULTI, 0, IoPriority::Visible));
+    let asked = later.take();
+    assert!(asked.len() > 2);
+    for (n, range) in asked.iter().enumerate() {
+        let answer = if n + 1 == asked.len() {
+            Err("HTTP 503".to_string())
+        } else {
+            Ok(file[range.start as usize..range.end as usize].to_vec())
+        };
+        bytes.deliver(range.start, answer);
+    }
+    assert!(
+        bytes.stats().bytes_fetched > chunk,
+        "held for the waiting read"
+    );
+    io.pump();
+    assert!(read
+        .wait(&scope)
+        .unwrap_err()
+        .to_string()
+        .contains("HTTP 503"));
+    // The next frame's end drops what the failed read held.
+    io.pump();
+    assert!(bytes.stats().bytes_fetched <= chunk, "{:?}", bytes.stats());
+
+    // A block that fails its hash releases the read the same way.
+    let (bytes, later) = limited(
+        &file,
+        RangedLimits {
+            budget_bytes: chunk,
+            max_fetches: 8,
+        },
+    );
+    let vfs = Arc::new(Vfs::new());
+    vfs.mount_package_ranged(Arc::clone(&bytes)).unwrap();
+    let io = inline_io(vfs);
+    let read = io.request(IoRequest::asset(MULTI, 0, IoPriority::Visible));
+    for range in later.take() {
+        let mut chunk_bytes = file[range.start as usize..range.end as usize].to_vec();
+        let last = chunk_bytes.len() - 1;
+        chunk_bytes[last / 2] ^= 0x40;
+        bytes.deliver(range.start, Ok(chunk_bytes));
+    }
+    io.pump();
+    assert!(matches!(read.wait(&scope), Err(IoError::Corrupt { .. })));
+    io.pump();
+    assert!(bytes.stats().bytes_fetched <= chunk, "{:?}", bytes.stats());
+}
+
+/// IO-21 review F4: an asset range of many blocks, larger than the budget, completes and the
+/// held bytes come back within the budget once it is read (the range read keeps its span and
+/// lets it go when it copies it).
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_range_read_larger_than_the_budget_completes_and_lets_its_chunks_go() {
+    let file = package();
+    let chunk = u64::from(MIN_RANGE_CHUNK);
+    let (bytes, later) = limited(
+        &file,
+        RangedLimits {
+            budget_bytes: chunk,
+            max_fetches: 2,
+        },
+    );
+    let vfs = Arc::new(Vfs::new());
+    vfs.mount_package_ranged(Arc::clone(&bytes)).unwrap();
+    let io = inline_io(vfs);
+    let range = IoRequest {
+        source: euc_io::IoSource::AssetRange {
+            id: MULTI,
+            offset: 1000,
+            len: 250_000,
+        },
+        ..IoRequest::asset(MULTI, 0, IoPriority::Visible)
+    };
+    let frames = request_through(&io, &bytes, &later, &file, range.clone());
+    assert!(frames >= 2, "fetched 2 at a time: {frames}");
+    let read = io.request(range);
+    let scope = LoadingScope::begin("test");
+    let got = read.wait(&scope);
+    let expected = content(300_000, 1)[1000..251_000].to_vec();
+    match got {
+        Ok(bytes) => assert_eq!(bytes, expected),
+        // Dropped since: fetched again on later frames.
+        Err(IoError::Pending { .. }) => {}
+        Err(e) => panic!("{e}"),
+    }
+    io.pump();
+    assert!(bytes.stats().bytes_fetched <= chunk, "{:?}", bytes.stats());
+}
+
+/// IO-21 review F4: asking for a chunk that is in marks it used, so it outlives a chunk used
+/// less recently.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn asking_for_a_chunk_that_is_in_marks_it_used() {
+    let file = package();
+    let chunk = u64::from(MIN_RANGE_CHUNK);
+    let (bytes, later) = limited(
+        &file,
+        RangedLimits {
+            budget_bytes: 2 * chunk,
+            max_fetches: 8,
+        },
+    );
+    let at = |index: u64| {
+        bytes
+            .header()
+            .chunk_range(index, file.len() as u64)
+            .unwrap()
+    };
+    let ask = |index: u64| {
+        let r = at(index);
+        bytes.want(r.start, r.end - r.start)
+    };
+    assert!(!ask(0));
+    deliver(&bytes, &later, &file);
+    assert!(!ask(1));
+    deliver(&bytes, &later, &file);
+    assert!(ask(0), "chunk 0 is in, and is now the most recently used");
+    assert!(!ask(2));
+    deliver(&bytes, &later, &file);
+    let has = |index: u64| {
+        let r = at(index);
+        bytes.has(r.start, r.end - r.start)
+    };
+    assert!(has(0) && has(2), "the used chunk and the newest are kept");
+    assert!(!has(1), "the least recently used went");
+}

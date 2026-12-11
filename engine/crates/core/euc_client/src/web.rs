@@ -237,7 +237,8 @@ pub(crate) fn set_status(text: &str) {
 /// Starts the game with `start` once its content is in memory (IO-16). A page has no files, so
 /// a [`ContentSource::Package`] names the package's URL, relative to the page. A package in
 /// range chunks (the `web-client` cook) served with range requests is read over HTTP (IO-17):
-/// its tables, then `desc.start_content` with what it needs (or all of it, when that is empty),
+/// its tables, then `desc.start_content` with what it needs (or, when that is empty, the package from the start of
+/// its data, as much as `io.web_chunk_budget_mb` holds),
 /// and the game starts on [`ContentSource::Ranged`], fetching the rest as it is read. Any other
 /// package is fetched whole, its download shown on the loading line, and the game starts on
 /// [`ContentSource::Memory`] of its bytes, which `Content` checks as it checks a file. Without
