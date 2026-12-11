@@ -1048,7 +1048,7 @@ buffers and 5 of its own:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | GEOM-28 | review |
+| P4w | S | GEOM-28 | done |
 
 **Goal.** Filed by the GEOM-28 done ruling (`reviews/done-sweep/batch36-ruling-a.md`, § GEOM-28; `reviews/p4w-pr919-review.md` S1). `view_buffers` (`culling.rs`) destroys the old stats buffer before it creates the new one, so if the create fails the stats map keeps the destroyed handle: the next build destroys it a second time, and `CullStatsReader` can hand out a dead handle. Create the new stats buffer, then swap the map entries, then destroy the old one (REND-48 C1's order), so a failed create leaves the old buffer live and no handle is destroyed twice.
 
@@ -1056,7 +1056,7 @@ buffers and 5 of its own:
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md), GEOM-28.
 
-**Built (review).**
+**Built.**
 - `CullingFeature::view_buffers` now creates the new stats buffer before it touches the old one. It then swaps the map entry, and destroys the old buffer only if one was swapped out. That is REND-48 C1's order.
 - When the create fails, the view's params and stats buffers stay live and stay in `CullStatsReader`'s map. No handle is destroyed twice.
 - Test `culling::tests::a_failed_stats_create_keeps_the_views_old_buffer` (lib):
@@ -1065,6 +1065,32 @@ buffers and 5 of its own:
   - A real growth then destroys the old buffer once and leaves the new one readable.
 - With the old order restored, the test fails at "the old buffer is kept".
 - `cargo test -p euc_geometry --lib --test culling` passes on lavapipe with `EUC_REQUIRE_GPU=1`.
+- `cargo test -p euc_geometry` (the whole crate) passes on lavapipe with `EUC_REQUIRE_GPU=1` at #991's tree (batch56-ruling B4).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/batch56-ruling.md` B4: MARK WITH FILING (GEOM-31, filed in the ruling as GEOM-30 and renumbered because TERR-34's scope ruling took GEOM-30: a new view's params buffer leaked when its stats create fails); the test and `cargo test -p euc_geometry` with `EUC_REQUIRE_GPU=1` on lavapipe at `abbbbfe24`'s tree (`ci-logs/sweep2/extra-b56-ruler.log`) and in `reviews/p4w-pr991-review.md`; built in #991 (`abbbbfe24`), merged tree = #991's head (`e1953222`). Every dependency is `done`.
+
+### GEOM-31 A failed stats create does not leak a new view's params buffer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | GEOM-29 | todo |
+
+**Goal.** Filed by `reviews/batch56-ruling.md` B4 (the #991 review's nit; the ruling's GEOM-30,
+renumbered because `reviews/terr34-scope-ruling.md`'s GEOM-30 was filed first). For a view with no
+buffers yet, `CullingFeature::view_buffers` creates its params buffer, then returns `None` when
+the stats create fails, and the params buffer is never destroyed or kept. The renderer asks
+again each frame, so a device that keeps refusing leaks a uniform buffer a frame, under the
+memory pressure that made the create fail.
+
+**Scope.** On a failed stats create for a new view, destroy the params buffer just created (or
+keep it in `views` with room 0 so the next call reuses it); a view that had buffers keeps them
+as GEOM-29 does. The same order for `batch_params_buffer` if it has the fault.
+
+**Done when.** A test with a device that refuses the stats create for a new view, run over
+several frames, leaves the device's live buffer count unchanged; GEOM-29's test passes
+unchanged; `cargo test -p euc_geometry` passes with `EUC_REQUIRE_GPU=1`.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md); GEOM-29.
 
 ### GEOM-30 The cull's per-view draw lists within the storage binding
 
