@@ -3829,10 +3829,13 @@ ETC2's half, each M).
 reference run shows it), every texture's bytes are unchanged on any worker count, and
 `cargo run -p xtask -- ci`.
 
-**Built (review).** (a) Level preparation runs on the cook's pool: `texture.rs`'s `par_map`
+**Built (review).** Provisional on: APIPE-51, APIPE-50b (both merged and at `review`).
+
+(a) Level preparation runs on the cook's pool: `texture.rs`'s `par_map`
 makes each texel of the linearised source, of each mip (`downsample`) and of each stored level
 (RGBA8, RGBA16F, RGB9E5, the 8-bit and 11-bit inputs of the block encoders) into its own slot,
-16 Ki texels a job, and `par_all` checks the BC6H and ETC2 alpha conditions the same way;
+16 Ki texels a job, into a buffer allocated zeroed (`vec![T::default(); count]`, so the calling
+thread does not write every slot first; the review of #1030, C3), and `par_all` checks the BC6H and ETC2 alpha conditions the same way;
 `encode_blocks` is `par_map` over blocks. Every value depends on its index alone, so the bytes do
 not depend on the worker count. (b) The ETC2 RGB search keeps its candidates and its bytes and
 spends less on each: a mode's search scores its block with the decoder's arithmetic, so the
@@ -3846,23 +3849,23 @@ the 4096, 2048 and 1024 `bench_etc2` images hash the same before and after, and 
 One core cooks the 2048 x 2048 ETC2 texture in 3.1 to 3.4 s, against 5.0 to 5.5 s before.
 
 (c) `measure_cook_scaling_4k` (`tests/bench_etc2.rs`) cooks the 4K texture over pools of 1, 2 and
-4 workers, fits `serial + parallel / workers` and projects 16. In the cloud container (4 vCPUs,
-of which a CPU probe found about 2 cores' worth free during the runs), before and after:
+4 workers, fits `serial + parallel / workers` and projects 16. In the cloud container (4 vCPUs;
+"before" was taken with a CPU probe finding about 2 cores' worth free, "after" with all 4 free and
+the zeroed allocation of C3):
 
 | Cook | 1 / 2 / 4 workers before | Projected on 16 before | 1 / 2 / 4 workers after | Projected on 16 after |
 |---|---|---|---|---|
-| Uncompressed | 0.97 / 0.85 / 0.94 s | 0.89 s | 0.54 / 0.43 / 0.38 s | 0.34 s |
-| BC7 `balanced` | 5.12 / 5.15 / 3.25 s | 3.39 s | 4.65 / 3.47 / 2.48 s | 2.06 s |
-| ETC2 | 10.99 / 7.03 / 5.91 s | 4.37 s | 6.72 / 4.82 / 3.35 s | 2.67 s |
+| Uncompressed | 0.97 / 0.85 / 0.94 s | 0.89 s | 0.54 / 0.33 / 0.24 s | 0.16 s |
+| BC7 `balanced` | 5.12 / 5.15 / 3.25 s | 3.39 s | 4.24 / 2.91 / 2.39 s | 1.88 s |
+| ETC2 | 10.99 / 7.03 / 5.91 s | 4.37 s | 6.43 / 4.59 / 3.49 s | 2.82 s |
 
-Both are within the 4 s hard limit and still project over the 1.5 s target here, but this fit
-counts the workers that got no core as serial time: level preparation alone (the uncompressed
-cook) leaves 0.32 s serial, yet the fit gives BC7 1.88 s and ETC2 2.40 s. Whether the target holds
-on 16 real cores is the reference run's (person check: `cargo test --release -p
-euc_asset_pipeline --test bench_etc2 measure_cook_scaling_4k -- --ignored --nocapture` and
-`bench_bc7_4k`/`bench_etc2_4k` on a 16-core machine); if it does not, the ETC2 search's breadth
-(three base candidates a half, eight distances a T or H seed, the refit) is what is left, and that
-would change bytes.
+Both are within the 4 s hard limit and still project over the 1.5 s target here. Level preparation
+alone (the uncompressed cook) leaves 0.14 s serial, yet the fit gives BC7 1.72 s and ETC2 2.57 s:
+on 4 shared vCPUs, 4 block-encoding workers run well below 4 times one (memory bandwidth, turbo and
+the host's other tenants all count as serial in this fit), so the projection is pessimistic but not
+proof. Whether the target holds
+on 16 real cores is the reference run's (below). This projection supersedes APIPE-39's "about
+1.03 s scaled" for `bench_bc7_4k`, which assumed linear scaling.
 
 Tests: `blocks_encode_alike_on_any_worker_count` now covers uncompressed, RGBA16F, ETC2 RGBA8,
 EAC RG11 and RGB9E5 cooks too, prepared over jobs; `a_bounded_mode_is_its_full_search_or_nothing`
@@ -3870,6 +3873,16 @@ EAC RG11 and RGB9E5 cooks too, prepared over jobs; `a_bounded_mode_is_its_full_s
 `offset_paints_fit_as_the_decoders_paints` (the closed form equals `t_paint` and `h_paint`'s fit,
 clamped paints included); `each_mode_round_trips_through_the_decoder` and a debug assertion in
 `etc2_rgb_encode_block` (a mode's error is its decoded block's).
+
+Still open:
+- Person check: on a 16-core reference machine, run `cargo test --release -p euc_asset_pipeline
+  --test bench_bc7 bench_bc7_4k -- --ignored --nocapture`, the same for `--test bench_etc2
+  bench_etc2_4k`, and `measure_cook_scaling_4k`, against the two 4K rows of the module spec's
+  budgets (BC7 and ETC2 compression, 4K texture with mips: 1.5 s target, 4 s hard limit). This
+  also closes APIPE-50b's `bench_etc2_4k` check, carried forward here. If either misses 1.5 s,
+  APIPE-52 is not reopened: a new WP narrows the ETC2 or BC7 search's breadth (three base
+  candidates a half, eight distances a T or H seed, the refit) with a version bump, re-blessed
+  goldens and a quality floor, and the 1.5 s target moves to it (`reviews/p4w-pr1030-review.md`).
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (performance budgets).
 

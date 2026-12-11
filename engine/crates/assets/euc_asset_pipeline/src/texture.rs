@@ -82,16 +82,26 @@ const TEXELS_PER_JOB: usize = 64;
 /// `count` values, value `i` from `make(i)`, made `per_job` at a time on `jobs` when there is
 /// one. Each result goes to its own index and depends on `i` alone, so the bytes are the same
 /// on the calling thread and on any number of workers.
-fn par_map<T: Copy + Send>(
+fn par_map<T: Copy + Default + Send>(
     count: usize,
     per_job: usize,
     jobs: Option<&JobSystem>,
     make: impl Fn(usize) -> T + Sync,
 ) -> Vec<T> {
-    let Some(first) = (count > 0).then(|| make(0)) else {
-        return Vec::new();
-    };
-    let mut out = vec![first; count];
+    par_fill(T::default(), count, per_job, jobs, make)
+}
+
+/// [`par_map`] over a buffer first filled with `zero`: an all-zero value lets the allocator
+/// hand over zeroed pages instead of writing every slot on the calling thread (the review of
+/// #1030, C3), so the serial part of a level stays an allocation.
+fn par_fill<T: Copy + Send>(
+    zero: T,
+    count: usize,
+    per_job: usize,
+    jobs: Option<&JobSystem>,
+    make: impl Fn(usize) -> T + Sync,
+) -> Vec<T> {
+    let mut out = vec![zero; count];
     match jobs {
         Some(jobs) if count > per_job => {
             jobs.parallel_chunks_mut(&mut out, per_job, |offset, part| {
@@ -128,7 +138,7 @@ fn encode_blocks<const N: usize>(
     jobs: Option<&JobSystem>,
     encode: impl Fn(usize) -> [u8; N] + Sync,
 ) -> Vec<u8> {
-    par_map(count, BLOCKS_PER_JOB, jobs, encode).into_flattened()
+    par_fill([0u8; N], count, BLOCKS_PER_JOB, jobs, encode).into_flattened()
 }
 
 /// [`cook_texture_with`] with the default options.
