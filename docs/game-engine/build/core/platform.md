@@ -1708,7 +1708,7 @@ IndexedDB, otherwise a person check carried to VER-23.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-30 | todo |
+| P4 | S | PLAT-30 | review |
 
 **Goal.** Filed by the batch 47 done-sweep ruling (`reviews/done-sweep/batch47-ruling-b.md` B5), from #937's review (F2 and L1). Platform and diagnostics each have a `home_to_tilde` and a `home_dir`. Make one of each the source for both. On Windows read both `USERPROFILE` and `HOME`, so an MSYS `HOME` of the `/c/Users/<name>` form does not miss `C:\Users\<name>`.
 

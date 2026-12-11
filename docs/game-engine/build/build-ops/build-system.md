@@ -1900,7 +1900,8 @@ qa-lead approves the step change at the WP's review.
   in the full ci log at 6f79fec0 (`ci-logs/p4m/a21-6f79fec0-ci.log`), except PKG-29's
   `ship_features`, which merged after that run.
 - `net_host` was in fact already run by the workspace "test" step. `euc_client`'s
-  dev-dependency on `euc_telemetry` with `server_host` (which turns on `net`) unifies the
+  dev-dependency on `euc_telemetry` with `server_host` (which turns on `net`; since KERN-38 the
+  host is `euc_server`, which turns on telemetry's `net`) unifies the
   feature on, and that log runs `tests/net_host.rs`. The step change makes the run explicit
   rather than an accident of another crate's dev-dependencies.
 
@@ -1965,7 +1966,7 @@ BUILD-36.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | todo |
+| P4 | XS | — | review |
 
 **Goal.** Filed by the batch 38 ruling (`reviews/done-sweep/batch38-ruling-a.md`, RHI-10a). The
 full ci at 356e91b5 printed "validation layer not installed" (L12200): the Vulkan backend's

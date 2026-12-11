@@ -11,6 +11,7 @@
 
 pub mod auth;
 pub mod codec;
+pub mod cors;
 pub mod fleet;
 pub mod logging;
 pub mod serve;
@@ -23,6 +24,7 @@ pub mod tls;
 pub mod wire;
 
 pub use auth::{AuthRefused, PlatformAuth, Platforms};
+pub use cors::{CorsLayer, WebOrigins, WEB_ORIGINS_KEY};
 pub use serve::{
     accounts, check_descriptors, check_dev_binds, is_loopback, parties, pending_handshakes,
     regions, serve_grpc, serve_grpc_tls, serve_grpc_with, serve_health, serve_health_with,

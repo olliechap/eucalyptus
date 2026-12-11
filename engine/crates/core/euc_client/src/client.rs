@@ -125,7 +125,9 @@ pub struct ClientDesc {
     /// The content paths a browser build fetches before the game starts, when its package is in
     /// range chunks (the `web-client` cook, IO-17): each path comes with everything it needs, as
     /// the cook's dependency index records it, and the rest is fetched as it is read. Empty
-    /// fetches the whole package first. A path the package lacks stops the start with its name.
+    /// fetches the whole package first, or as much of it, from the start of its data, as the
+    /// game's `io.web_chunk_budget_mb` holds; a named start set larger than that budget stops the
+    /// start, naming the setting (IO-21). A path the package lacks stops the start with its name.
     /// Native builds read their package from disk and ignore it.
     pub start_content: Vec<String>,
     /// The render pipeline (`r.pipeline`): `Deferred` for a 3D world with the world features,
@@ -520,7 +522,7 @@ fn configure_memory(
 /// Installs the platform's crash hook, its reports in `euc_diagnostics::crash_dir(base)`, and
 /// starts the hang watchdog at `plat.hang_timeout_s`, unless `plat.crash_handler` is off
 /// (PLAT-22). The hook is per process: when another client installed it first, this one starts
-/// no watchdog of its own. The build id is `EUC_BUILD_ID` at build time, as diagnostics' own.
+/// no watchdog of its own. Reports carry this run's release id ([`running_release`], PKG-14).
 #[cfg(not(target_arch = "wasm32"))]
 fn start_crash_handling(
     kernel: &AppDesc,
@@ -530,8 +532,8 @@ fn start_crash_handling(
     if kernel.crash_handler == euc_kernel::CrashHandler::Off {
         return None;
     }
-    let build_id = option_env!("EUC_BUILD_ID").unwrap_or("dev");
-    match euc_platform::CrashHook::install(euc_diagnostics::crash_dir(base), build_id) {
+    let release = euc_diagnostics::release_id();
+    match euc_platform::CrashHook::install(euc_diagnostics::crash_dir(base), &release) {
         Ok(_hook) => {
             euc_platform::mark_zone("client.start");
             Some(euc_platform::Watchdog::start(
@@ -543,6 +545,24 @@ fn start_crash_handling(
             None
         }
     }
+}
+
+/// This run's release id (PKG-14): the `build_id` of the installed manifest above the
+/// executable, read once. `None` for a run with no installed manifest (a development run from
+/// cargo, or a browser page), which reports `euc_diagnostics::DEV_RELEASE`; a manifest that
+/// does not read is reported once and treated the same way.
+pub fn running_release() -> Option<euc_package::BuildId> {
+    static RELEASE: std::sync::OnceLock<Option<euc_package::BuildId>> = std::sync::OnceLock::new();
+    *RELEASE.get_or_init(|| {
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
+        let exe = std::env::current_exe().ok()?;
+        euc_package::installed_release(&exe).unwrap_or_else(|e| {
+            report!("release id: {e}");
+            None
+        })
+    })
 }
 
 pub(crate) fn job_pool(kernel: &AppDesc) -> Arc<JobSystem> {
@@ -690,6 +710,11 @@ impl Client {
         window: Option<WindowParts>,
     ) -> Result<Self, String> {
         let program = desc.program;
+        // Before anything can report: crash reports, the hang watchdog and telemetry all name
+        // the installed manifest's release (PKG-14).
+        if let Some(release) = running_release() {
+            euc_diagnostics::set_release_id(release.to_hex());
+        }
         let crash_base = if desc.offscreen {
             None
         } else {

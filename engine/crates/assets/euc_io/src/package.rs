@@ -892,6 +892,48 @@ impl PackageReader {
         )
     }
 
+    /// Reads only the tables of a package `len` bytes long: `tables` is its first bytes, at
+    /// least up to [`PackageHeader::table_len`]. Lookups and spans work ([`Self::level_span`]);
+    /// any read of an asset's data fails, since its blocks are not here. A patcher uses it to
+    /// find where a new package keeps the assets it wants first before the rest has arrived
+    /// (PKG-06).
+    pub fn from_tables(name: &str, len: u64, tables: Vec<u8>) -> Result<Self, IoError> {
+        if (tables.len() as u64) < HEADER_SIZE {
+            return Err(IoError::Package(format!("{name}: shorter than its header")));
+        }
+        let header = PackageHeader::parse(&tables[..HEADER_SIZE as usize])?;
+        let extents = Extents::check(&header, len, name)?;
+        if (tables.len() as u64) < header.table_len() {
+            return Err(IoError::Package(format!(
+                "{name}: its tables end at {}, and {} bytes are given",
+                header.table_len(),
+                tables.len()
+            )));
+        }
+        let mut tables = tables;
+        tables.truncate(header.table_len() as usize);
+        let table_bytes = tables
+            [header.toc_off as usize..(header.toc_off + extents.tables_len) as usize]
+            .to_vec();
+        let names = tables
+            [header.names_off as usize..(header.names_off + header.names_len) as usize]
+            .to_vec();
+        let dicts = match extents.dicts_len {
+            0 => Vec::new(),
+            n => tables[header.dict_off as usize..(header.dict_off + n) as usize].to_vec(),
+        };
+        Self::build(
+            name.to_string(),
+            Source::Memory(tables.into()),
+            len,
+            header,
+            &table_bytes,
+            &names,
+            &dicts,
+            VerifyMode::Never,
+        )
+    }
+
     /// Reads a package over HTTP range requests (IO-17): `bytes` holds its tables, and its
     /// blocks arrive a range chunk at a time. Every block's hash is checked on every read, so a
     /// refetched chunk is checked again whatever `io.verify_blocks` says. The hash is a 32-bit
@@ -1218,17 +1260,29 @@ impl PackageReader {
             .checked_add(len)
             .filter(|end| *end <= sub.size)
             .ok_or_else(|| IoError::Package(format!("range past the end of {id}")))?;
-        let mut out = Vec::with_capacity(len as usize);
+        // The blocks holding the range, read together: over HTTP their chunks are asked for,
+        // kept and copied as one span (IO-21), so a range of many blocks is never dropped part
+        // way through.
+        let mut wanted = Vec::new();
         let mut at = 0u64;
         for index in sub.first_block..sub.first_block + sub.block_count {
             let size = u64::from(self.blocks[index as usize].usize);
             if at + size > offset && at < end {
-                let block = self.read_block(index)?;
-                let from = offset.saturating_sub(at) as usize;
-                let to = (end - at).min(size) as usize;
-                out.extend_from_slice(&block[from..to]);
+                wanted.push((index, at, size));
             }
             at += size;
+        }
+        let mut out = Vec::with_capacity(len as usize);
+        let Some(&(first, _, _)) = wanted.first() else {
+            return Ok(out);
+        };
+        let stored = self.stored_blocks(first, wanted.len() as u32)?;
+        for ((index, at, size), bytes) in wanted.into_iter().zip(&stored) {
+            let mut block = vec![0u8; size as usize];
+            self.decode_block(index, bytes, &mut block)?;
+            let from = offset.saturating_sub(at) as usize;
+            let to = (end - at).min(size) as usize;
+            out.extend_from_slice(&block[from..to]);
         }
         Ok(out)
     }
@@ -1278,20 +1332,6 @@ impl PackageReader {
         }
     }
 
-    /// A block's bytes, decompressed.
-    fn read_block(&self, index: u32) -> Result<Vec<u8>, IoError> {
-        let mut out = vec![0u8; self.blocks[index as usize].usize as usize];
-        self.read_block_into(index, &mut out)?;
-        Ok(out)
-    }
-
-    /// Reads block `index`, checks its stored bytes, and decompresses it into `out`, which is
-    /// exactly its decompressed size.
-    fn read_block_into(&self, index: u32, out: &mut [u8]) -> Result<(), IoError> {
-        let stored = self.stored_block(index)?;
-        self.decode_block(index, &stored, out)
-    }
-
     /// Decompresses block `index` from its checked stored bytes into `out`, which is exactly
     /// its decompressed size.
     fn decode_block(&self, index: u32, stored: &[u8], out: &mut [u8]) -> Result<(), IoError> {
@@ -1339,12 +1379,22 @@ impl PackageReader {
     fn stored_blocks(&self, first: u32, count: u32) -> Result<Vec<Cow<'_, [u8]>>, IoError> {
         let range = first..first + count;
         if let Source::Ranged(bytes) = &self.source {
-            // Ask for every chunk the blocks need at once, so one read fetches them together.
+            // Every chunk the blocks need is asked for at once, so one read fetches them
+            // together, and the span is copied under one lock once all are in (IO-21): no chunk
+            // of it is dropped between the check and the copy, whatever thread delivers.
             let start = self.blocks[first as usize].offset;
             let last = self.blocks[(first + count) as usize - 1];
-            bytes.ready(start, last.offset + u64::from(last.csize) - start)?;
+            let span = bytes.bytes_at(start, last.offset + u64::from(last.csize) - start)?;
+            return range
+                .map(|index| {
+                    let block = self.blocks[index as usize];
+                    let from = (block.offset - start) as usize;
+                    let stored = span[from..from + block.csize as usize].to_vec();
+                    self.check_block(index, Cow::Owned(stored))
+                })
+                .collect();
         }
-        if matches!(self.source, Source::Memory(_) | Source::Ranged(_)) || count < 2 {
+        if matches!(self.source, Source::Memory(_)) || count < 2 {
             return range.map(|index| self.stored_block(index)).collect();
         }
         let ranges: Vec<(u64, u64)> = range
@@ -1876,6 +1926,32 @@ mod tests {
             writer.add(asset).unwrap();
         }
         writer.finish().unwrap()
+    }
+
+    #[test]
+    fn a_reader_over_only_the_tables_finds_spans_and_reads_no_data() {
+        let bytes = pack(sample());
+        let whole = PackageReader::from_bytes("t.mpak", bytes.clone(), VerifyMode::Always).unwrap();
+        let table_len = whole.header().table_len() as usize;
+        let len = bytes.len() as u64;
+        let tables =
+            PackageReader::from_tables("t.mpak", len, bytes[..table_len].to_vec()).unwrap();
+        assert_eq!(tables.len_bytes(), len);
+        assert_eq!(tables.asset_count(), 3);
+        assert_eq!(tables.lookup_path("c.bin"), Some(AssetId(3)));
+        for level in 0..2 {
+            assert_eq!(
+                tables.level_span(AssetId(3), level).unwrap(),
+                whole.level_span(AssetId(3), level).unwrap()
+            );
+        }
+        assert!(tables.read_level(AssetId(3), 1).is_err(), "no data is here");
+        // Extra bytes past the tables are dropped; too few are refused.
+        assert!(PackageReader::from_tables("t.mpak", len, bytes.clone()).is_ok());
+        assert!(
+            PackageReader::from_tables("t.mpak", len, bytes[..table_len - 1].to_vec()).is_err()
+        );
+        assert!(PackageReader::from_tables("t.mpak", 10, bytes[..table_len].to_vec()).is_err());
     }
 
     #[test]

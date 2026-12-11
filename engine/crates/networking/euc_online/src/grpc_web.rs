@@ -1,7 +1,7 @@
 //! gRPC-Web over HTTP/1.1, sans IO (ONLN-11): one unary request as bytes, and a reader that
 //! takes the reply's bytes in any split and yields the message or the gRPC status. It holds no
-//! socket and builds for every target, so a later fetch-based transport for a web build reuses
-//! it. The HTTP/1.1 under it is `http1`'s.
+//! socket and builds for every target; the browser's `fetch` transport (ONLN-26) reuses its
+//! headers, its framing and its reply rules through [`read_fetch_reply`]. The HTTP/1.1 under it is `http1`'s.
 //!
 //! What it accepts, from the de-chunked body: gRPC-Web frames, a `0x00` data frame at most once,
 //! then one `0x80` trailer frame, last; the status from the trailer frame, or from the head for
@@ -113,31 +113,171 @@ pub fn encode_request(
     timeout: Duration,
     message: &[u8],
 ) -> Vec<u8> {
-    use std::fmt::Write;
-    let timeout = grpc_timeout(timeout);
-    let bearer = auth.map(|token| {
-        let mut value = String::from("Bearer ");
-        for b in token {
-            let _ = write!(value, "{b:02x}");
-        }
-        value
-    });
-    let mut headers = vec![
-        ("content-type", CONTENT_TYPE),
-        ("accept", CONTENT_TYPE),
-        ("x-grpc-web", "1"),
-        ("grpc-timeout", timeout.as_str()),
-    ];
-    if let Some(value) = &bearer {
-        headers.push(("authorization", value));
-    }
+    let owned = request_headers(auth, timeout);
+    let headers: Vec<(&str, &str)> = owned.iter().map(|(n, v)| (*n, v.as_str())).collect();
     debug_assert!(
         !path.bytes().any(|b| b == b' ' || b == b'\r' || b == b'\n'),
         "a request path holds no SP, CR or LF"
     );
     let mut out = http1::request_head("POST", path, host, &headers, message.len() + PREFIX);
-    out.extend_from_slice(&frame(DATA, message));
+    out.extend_from_slice(&request_body(message));
     out
+}
+
+/// Where a browser build's `fetch` transport sends its calls (ONLN-26): an `https` origin, or
+/// plain `http` to a loopback literal or `localhost` for a local cluster, as the socket
+/// transport's endpoints allow. The page's own origin is the caller's: the services answer it
+/// only when it is on their `online.web_origins` list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FetchEndpoint {
+    origin: String,
+}
+
+impl FetchEndpoint {
+    /// HTTPS to `host` (a DNS name or an IP literal, [`host_is_valid`]) on `port`.
+    pub fn https(host: &str, port: u16) -> Result<Self, OnlineError> {
+        if !host_is_valid(host) {
+            return Err(transport("bad host"));
+        }
+        Ok(Self {
+            origin: format!("https://{}", host_header(host, port)),
+        })
+    }
+
+    /// Plain HTTP to a loopback literal (IPv4-mapped included) or `localhost`, on `port`.
+    pub fn plain_loopback(host: &str, port: u16) -> Result<Self, OnlineError> {
+        let loopback = host.eq_ignore_ascii_case("localhost")
+            || match host.parse::<std::net::IpAddr>() {
+                Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback(),
+                Ok(std::net::IpAddr::V6(v6)) => {
+                    v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+                }
+                Err(_) => false,
+            };
+        if !loopback {
+            return Err(transport("plain HTTP only to loopback"));
+        }
+        // `host_header` leaves out 443, HTTPS's port; HTTP's is 80.
+        let host = host_header(host, 443);
+        let origin = if port == 80 {
+            format!("http://{host}")
+        } else {
+            format!("http://{host}:{port}")
+        };
+        Ok(Self { origin })
+    }
+
+    /// The services' origin: `https://host[:port]` or `http://host[:port]`.
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// The URL a call to `path` (from `Method::path()`) is posted to.
+    pub fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.origin)
+    }
+}
+
+/// One unary call's gRPC-Web headers, the same over a socket and through a browser's `fetch`
+/// (ONLN-26): `content-type`, `accept`, `x-grpc-web`, `grpc-timeout`, and
+/// `authorization: Bearer <lowercase hex>` when there is an auth token. A browser sends them
+/// only after the services' CORS preflight allows them.
+pub fn request_headers(auth: Option<&[u8]>, timeout: Duration) -> Vec<(&'static str, String)> {
+    use std::fmt::Write;
+    let mut headers = vec![
+        ("content-type", CONTENT_TYPE.to_string()),
+        ("accept", CONTENT_TYPE.to_string()),
+        ("x-grpc-web", "1".to_string()),
+        ("grpc-timeout", grpc_timeout(timeout)),
+    ];
+    if let Some(token) = auth {
+        let mut value = String::from("Bearer ");
+        for b in token {
+            let _ = write!(value, "{b:02x}");
+        }
+        headers.push(("authorization", value));
+    }
+    headers
+}
+
+/// One unary call's body: the message in one data frame. The caller checks the message cap.
+pub fn request_body(message: &[u8]) -> Vec<u8> {
+    frame(DATA, message)
+}
+
+/// A reply's head as a browser's `fetch` gives it (ONLN-26): the HTTP status and the headers
+/// the reader needs. `fetch` joins a repeated header's values with `", "`, so a repeated
+/// `grpc-status` is not digits and is refused.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FetchHead<'a> {
+    pub status: u16,
+    pub content_type: Option<&'a str>,
+    pub grpc_status: Option<&'a str>,
+    pub grpc_message: Option<&'a str>,
+}
+
+/// Reads a whole reply that a browser's `fetch` received (ONLN-26), by the same rules as
+/// [`ResponseReader`]: a trailers-only reply's status from the head (its body must be empty), a
+/// non-200 reply with no status by [`status_from_http`], otherwise the gRPC-Web frames of the
+/// body. A body over [`MAX_REPLY_BYTES`] is refused; the fetch driver stops reading there. Every
+/// fault is an [`OnlineError::Transport`] with a fixed text.
+pub fn read_fetch_reply(head: &FetchHead<'_>, body: &[u8]) -> Result<Vec<u8>, OnlineError> {
+    if body.len() > MAX_REPLY_BYTES {
+        return Err(transport("reply too large"));
+    }
+    if let Some(code) = head.grpc_status {
+        if !body.is_empty() {
+            return Err(transport("a trailers-only reply with a body"));
+        }
+        return status(grpc_status(code)?, head.grpc_message, None);
+    }
+    if head.status != 200 {
+        return Err(OnlineError::Status {
+            code: status_from_http(head.status),
+            message: format!("HTTP {}", head.status),
+        });
+    }
+    if !head.content_type.is_some_and(is_grpc_web_type) {
+        return Err(transport("the reply is not gRPC-Web"));
+    }
+    let mut frames = Frames::default();
+    frames.push(body)?;
+    frames_result(frames)?
+}
+
+fn is_grpc_web_type(value: &str) -> bool {
+    let t = value.split(';').next().unwrap_or_default().trim();
+    t.eq_ignore_ascii_case("application/grpc-web") || t.eq_ignore_ascii_case(CONTENT_TYPE)
+}
+
+/// A whole body's frames as the call's outcome: the outer `Err` a reader fault, the inner one
+/// a status.
+fn frames_result(frames: Frames) -> Result<Result<Vec<u8>, OnlineError>, OnlineError> {
+    let no_status = || OnlineError::Status {
+        code: StatusCode::Internal,
+        message: "no grpc-status".into(),
+    };
+    let (data, trailers) = frames.finish()?;
+    let Some(trailers) = trailers else {
+        return Ok(Err(no_status()));
+    };
+    let lines = trailer_lines(&trailers)?;
+    let get = |name: &str, repeated: &'static str| {
+        let mut values = lines
+            .iter()
+            .filter(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str());
+        match (values.next(), values.next()) {
+            (_, Some(_)) => Err(transport(repeated)),
+            (value, None) => Ok(value),
+        }
+    };
+    let code = get("grpc-status", "a repeated grpc-status")?;
+    let message = get("grpc-message", "a repeated grpc-message")?;
+    Ok(match code {
+        Some(code) => status(grpc_status(code)?, message, data),
+        None => Err(no_status()),
+    })
 }
 
 fn frame(flag: u8, payload: &[u8]) -> Vec<u8> {
@@ -372,12 +512,7 @@ impl ResponseReader {
         } else if head.status != 200 {
             Body::Skip
         } else {
-            let type_ok = head.get("content-type").is_some_and(|t| {
-                let t = t.split(';').next().unwrap_or_default().trim();
-                t.eq_ignore_ascii_case("application/grpc-web")
-                    || t.eq_ignore_ascii_case(CONTENT_TYPE)
-            });
-            if !type_ok {
+            if !head.get("content-type").is_some_and(is_grpc_web_type) {
                 return Err(transport("the reply is not gRPC-Web"));
             }
             Body::Frames(Frames::default())
@@ -391,34 +526,8 @@ impl ResponseReader {
         if let Some((code, message)) = self.head_status.take() {
             return Ok(status(grpc_status(&code)?, message.as_deref(), None));
         }
-        let no_status = || OnlineError::Status {
-            code: StatusCode::Internal,
-            message: "no grpc-status".into(),
-        };
         match self.body.take() {
-            Some(Body::Frames(frames)) => {
-                let (data, trailers) = frames.finish()?;
-                let Some(trailers) = trailers else {
-                    return Ok(Err(no_status()));
-                };
-                let lines = trailer_lines(&trailers)?;
-                let get = |name: &str, repeated: &'static str| {
-                    let mut values = lines
-                        .iter()
-                        .filter(|(n, _)| n == name)
-                        .map(|(_, v)| v.as_str());
-                    match (values.next(), values.next()) {
-                        (_, Some(_)) => Err(transport(repeated)),
-                        (value, None) => Ok(value),
-                    }
-                };
-                let code = get("grpc-status", "a repeated grpc-status")?;
-                let message = get("grpc-message", "a repeated grpc-message")?;
-                Ok(match code {
-                    Some(code) => status(grpc_status(code)?, message, data),
-                    None => Err(no_status()),
-                })
-            }
+            Some(Body::Frames(frames)) => frames_result(frames),
             _ => Ok(Err(OnlineError::Status {
                 code: status_from_http(head.status),
                 message: format!("HTTP {}", head.status),
@@ -691,6 +800,169 @@ mod tests {
             Err(OnlineError::Transport(text)) => text,
             other => panic!("{other:?}"),
         }
+    }
+
+    fn fetch_head(status: u16) -> FetchHead<'static> {
+        FetchHead {
+            status,
+            content_type: Some(CONTENT_TYPE),
+            grpc_status: None,
+            grpc_message: None,
+        }
+    }
+
+    #[test]
+    fn a_fetch_endpoint_is_https_or_plain_loopback() {
+        let e = FetchEndpoint::https("online.example.com", 443).unwrap();
+        assert_eq!(
+            e.url("/euc.online.v1.Accounts/Login"),
+            "https://online.example.com/euc.online.v1.Accounts/Login"
+        );
+        assert_eq!(
+            FetchEndpoint::https("::1", 8443).unwrap().origin(),
+            "https://[::1]:8443"
+        );
+        assert_eq!(
+            FetchEndpoint::plain_loopback("localhost", 80)
+                .unwrap()
+                .origin(),
+            "http://localhost"
+        );
+        assert_eq!(
+            FetchEndpoint::plain_loopback("127.0.0.1", 443)
+                .unwrap()
+                .origin(),
+            "http://127.0.0.1:443"
+        );
+        assert_eq!(
+            FetchEndpoint::plain_loopback("::ffff:127.0.0.1", 8080)
+                .unwrap()
+                .origin(),
+            "http://[::ffff:127.0.0.1]:8080"
+        );
+        assert!(FetchEndpoint::plain_loopback("10.0.0.1", 80).is_err());
+        assert!(FetchEndpoint::plain_loopback("online.example.com", 80).is_err());
+        assert!(FetchEndpoint::https("evil.com/x?", 443).is_err());
+        assert!(FetchEndpoint::https("a b", 443).is_err());
+    }
+
+    #[test]
+    fn fetch_sends_the_socket_requests_headers_and_frame() {
+        let headers = request_headers(Some(&[0xab, 0x01]), Duration::from_millis(1500));
+        let bytes = encode_request(
+            "/p",
+            "svc.local",
+            Some(&[0xab, 0x01]),
+            Duration::from_millis(1500),
+            b"hi",
+        );
+        let text = String::from_utf8_lossy(&bytes);
+        for (name, value) in &headers {
+            assert!(text.contains(&format!("{name}: {value}\r\n")), "{name}");
+        }
+        assert_eq!(headers.last().unwrap().1, "Bearer ab01");
+        assert!(bytes.ends_with(&request_body(b"hi")));
+        assert_eq!(request_body(b"hi"), [0, 0, 0, 0, 2, b'h', b'i']);
+        assert!(!request_headers(None, Duration::from_secs(1))
+            .iter()
+            .any(|(n, _)| *n == "authorization"));
+    }
+
+    #[test]
+    fn a_fetch_reply_reads_as_the_socket_reply_does() {
+        let mut body = frame(DATA, b"profile");
+        body.extend(frame(TRAILERS, b"grpc-status: 0\r\n"));
+        assert_eq!(
+            read_fetch_reply(&fetch_head(200), &body),
+            Ok(b"profile".to_vec())
+        );
+        assert_eq!(
+            read_whole(&ok_reply(&body)).unwrap().result,
+            Ok(b"profile".to_vec())
+        );
+
+        let failed = frame(TRAILERS, b"grpc-status:16\r\ngrpc-message:no%20session\r\n");
+        let expected = Err(OnlineError::Status {
+            code: StatusCode::Unauthenticated,
+            message: "no session".into(),
+        });
+        assert_eq!(read_fetch_reply(&fetch_head(200), &failed), expected);
+        assert_eq!(read_whole(&ok_reply(&failed)).unwrap().result, expected);
+    }
+
+    #[test]
+    fn a_trailers_only_fetch_reply_takes_its_status_from_the_head() {
+        let head = FetchHead {
+            grpc_status: Some("7"),
+            grpc_message: Some("blocked"),
+            ..fetch_head(200)
+        };
+        assert_eq!(
+            read_fetch_reply(&head, b""),
+            Err(OnlineError::Status {
+                code: StatusCode::PermissionDenied,
+                message: "blocked".into()
+            })
+        );
+        assert_eq!(
+            read_fetch_reply(&head, b"x"),
+            Err(transport("a trailers-only reply with a body"))
+        );
+        // fetch joins a repeated header with ", ": not digits, so refused.
+        let repeated = FetchHead {
+            grpc_status: Some("0, 0"),
+            ..fetch_head(200)
+        };
+        assert_eq!(
+            read_fetch_reply(&repeated, b""),
+            Err(transport("bad grpc-status"))
+        );
+    }
+
+    #[test]
+    fn a_bad_fetch_reply_is_a_transport_error_or_an_http_status() {
+        assert_eq!(
+            read_fetch_reply(&fetch_head(503), b"<html>busy</html>"),
+            Err(OnlineError::Status {
+                code: StatusCode::Unavailable,
+                message: "HTTP 503".into()
+            })
+        );
+        let html = FetchHead {
+            content_type: Some("text/html"),
+            ..fetch_head(200)
+        };
+        assert_eq!(
+            read_fetch_reply(&html, b""),
+            Err(transport("the reply is not gRPC-Web"))
+        );
+        let none = FetchHead {
+            content_type: None,
+            ..fetch_head(200)
+        };
+        assert_eq!(
+            read_fetch_reply(&none, b""),
+            Err(transport("the reply is not gRPC-Web"))
+        );
+        assert_eq!(
+            read_fetch_reply(&fetch_head(200), &[0, 0, 0, 0, 9, 1]),
+            Err(transport("the reply ends mid-frame"))
+        );
+        assert_eq!(
+            read_fetch_reply(&fetch_head(200), &[1, 0, 0, 0, 0]),
+            Err(transport("compressed frames are refused"))
+        );
+        assert_eq!(
+            read_fetch_reply(&fetch_head(200), &vec![0; MAX_REPLY_BYTES + 1]),
+            Err(transport("reply too large"))
+        );
+        assert_eq!(
+            read_fetch_reply(&fetch_head(200), &frame(DATA, b"x")),
+            Err(OnlineError::Status {
+                code: StatusCode::Internal,
+                message: "no grpc-status".into()
+            })
+        );
     }
 
     #[test]

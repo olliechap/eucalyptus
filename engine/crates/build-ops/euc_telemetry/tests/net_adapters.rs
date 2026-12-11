@@ -9,9 +9,9 @@ use euc_netcode::{InterpolationClock, InterpolationConfig, LocalSeats, Predictio
 use euc_reflect::settings::SettingValue;
 use euc_telemetry::*;
 use euc_transport::{
-    Channel, ChannelId, ChannelLayout, ClientId, ConnectToken, DisconnectReason, Endpoint,
-    EndpointDesc, Key, LoopbackNet, NetInstant, TokenMinter, TokenParams, TransportEvents,
-    USER_DATA_BYTES,
+    Channel, ChannelId, ChannelLayout, ClientId, ConnectToken, DatagramIo, DisconnectReason,
+    Endpoint, EndpointDesc, Key, LoopbackIo, LoopbackNet, NetInstant, TokenMinter, TokenParams,
+    TransportError, TransportEvents, USER_DATA_BYTES,
 };
 
 const PROTOCOL: u64 = 0x4555_435f_5445_4c45;
@@ -125,8 +125,53 @@ fn a_prediction_sample_reads_netcodes_counters() {
     );
 }
 
+/// A browser player's IO as the WebTransport gateway relays it (TRAN-35): a relay frame naming
+/// the player in front of every datagram, so the server's connection carries the player's own
+/// address in `peer_addr`.
+struct Relayed {
+    inner: LoopbackIo,
+    player: SocketAddr,
+}
+
+impl DatagramIo for Relayed {
+    fn send(&mut self, now: NetInstant, to: SocketAddr, data: &[u8]) -> Result<(), TransportError> {
+        let mut framed = vec![0u8; euc_transport::relay::MAX_RELAY_FRAME + data.len()];
+        let n = euc_transport::relay::write_relay_frame(self.player, &mut framed).unwrap();
+        framed.truncate(n + data.len());
+        framed[n..].copy_from_slice(data);
+        self.inner.send(now, to, &framed)
+    }
+
+    fn recv(
+        &mut self,
+        now: NetInstant,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, SocketAddr)>, TransportError> {
+        self.inner.recv(now, buf)
+    }
+
+    fn local_addr(&self) -> SocketAddr {
+        self.player
+    }
+}
+
+fn player(i: usize) -> SocketAddr {
+    SocketAddr::from(([203, 0, 113, 40 + i as u8], 52_000 + i as u16))
+}
+
 #[test]
 fn a_real_link_is_reported_without_its_address_or_ids() {
+    real_link_without_address_or_ids(false);
+}
+
+/// The same with every client relayed by a trusted gateway (TRAN-35, ruling C3): the players'
+/// own addresses never reach an event either.
+#[test]
+fn a_relayed_link_is_reported_without_the_players_address() {
+    real_link_without_address_or_ids(true);
+}
+
+fn real_link_without_address_or_ids(relayed: bool) {
     let ingest = IngestServer::start(
         Arc::new(EventRegistry::engine().unwrap()),
         SymbolIndex::new(),
@@ -138,11 +183,22 @@ fn a_real_link_is_reported_without_its_address_or_ids() {
     let net = LoopbackNet::new();
     let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), key());
     sdesc.crypto.cookie_key = Some(Key::derive("cookie", b"telemetry"));
+    if relayed {
+        sdesc.trusted_gateways = vec![addr(SERVER_PORT).ip()];
+    }
     let mut server = Endpoint::loopback(sdesc, &net, addr(SERVER_PORT)).unwrap();
     let mut clients: Vec<Endpoint> = (0..CLIENTS)
         .map(|i| {
             let desc = EndpointDesc::client(PROTOCOL, layout());
-            Endpoint::loopback(desc, &net, addr(CLIENT_PORT + i as u16)).unwrap()
+            if relayed {
+                let io = Relayed {
+                    inner: net.socket(addr(CLIENT_PORT + i as u16)).unwrap(),
+                    player: player(i),
+                };
+                Endpoint::new(desc, Box::new(io)).unwrap()
+            } else {
+                Endpoint::loopback(desc, &net, addr(CLIENT_PORT + i as u16)).unwrap()
+            }
         })
         .collect();
     let mut seats = LocalSeats::default();
@@ -221,6 +277,12 @@ fn a_real_link_is_reported_without_its_address_or_ids() {
         }
     }
     assert_eq!(removed, Some(DisconnectReason::Kicked));
+    if relayed {
+        assert!(server
+            .connections()
+            .all(|c| c.peer_addr().ip() != c.remote_addr().ip()));
+        assert!(server.counters().relay_frames > 0);
+    }
     assert_eq!(server_links(&server).count(), CLIENTS - 1);
 
     for t in [&mut server_telemetry, &mut client_telemetry] {
@@ -310,6 +372,11 @@ fn a_real_link_is_reported_without_its_address_or_ids() {
         banned.push((CLIENT_ID + i).to_string());
         banned.push(format!("{:x}", CLIENT_ID + i));
     }
+    for i in 0..CLIENTS {
+        banned.push(player(i).ip().to_string());
+        banned.push(player(i).port().to_string());
+    }
+    banned.push("203.0.113".into());
     banned.extend(["kicked", "banned", "addr", "client_id", "connection_id"].map(String::from));
     for needle in banned {
         assert!(

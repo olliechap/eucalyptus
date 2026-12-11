@@ -21,6 +21,10 @@ pub const IO_DROPPED: &str = "euc.net.transport.io_dropped";
 pub const TOKEN_CACHE_FULL: &str = "euc.net.transport.token_cache_full";
 pub const LAYOUT_MISMATCH: &str = "euc.net.transport.layout_mismatch";
 pub const IO_THREADS_ALIVE: &str = "euc.net.transport.io_threads_alive";
+pub const RELAY_FRAMES: &str = "euc.net.transport.relay_frames";
+pub const RELAY_UNTRUSTED: &str = "euc.net.transport.relay_untrusted";
+pub const RELAY_MALFORMED: &str = "euc.net.transport.relay_malformed";
+pub const RELAY_PEER_CHANGED: &str = "euc.net.transport.relay_peer_changed";
 
 /// Every metric an endpoint publishes. Gauges average over connected connections, except the
 /// rates and the connection count, which sum.
@@ -74,6 +78,26 @@ pub const TRANSPORT_METRICS: &[MetricDesc] = &[
         LAYOUT_MISMATCH,
         "count",
         "Handshakes denied because the client's channel layout or a schema differs (INPUT-09).",
+    ),
+    MetricDesc::counter(
+        RELAY_FRAMES,
+        "count",
+        "Relay frames from a trusted WebTransport gateway passed on (TRAN-35).",
+    ),
+    MetricDesc::counter(
+        RELAY_UNTRUSTED,
+        "count",
+        "Relay-tagged datagrams from a source not in net.trusted_gateways, dropped as foreign.",
+    ),
+    MetricDesc::counter(
+        RELAY_MALFORMED,
+        "count",
+        "Datagrams from a trusted gateway that were not a well-formed frame, dropped.",
+    ),
+    MetricDesc::counter(
+        RELAY_PEER_CHANGED,
+        "count",
+        "Relayed datagrams naming another player than their connection's, dropped.",
     ),
     MetricDesc::gauge(
         IO_THREADS_ALIVE,

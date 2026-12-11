@@ -210,6 +210,38 @@ Long sounds then cook to IMA ADPCM instead of Opus. A game that names `euc_audio
 `device` feature. Opus media in such a build fails with an error that names the feature, and a
 cook that would write Opus fails with one that names the feature and the setting.
 
+## Browser builds
+
+`cargo run -p xtask -- web` builds a game for `wasm32-unknown-unknown` ([web play](game-engine/web-play.md)).
+A browser build turns off the client's `https` and `opus` features: the page does TLS, and
+libopus has no wasm32 build. `online` and `net` compile for wasm32 since TRAN-34: in a browser
+the transport's socket is a WebTransport session's datagrams (`WebTransportIo::open` to a gateway
+URL, then `Endpoint::web_transport` once its state is `Open`), and there is no UDP. Playing online
+from a page also needs the WebTransport gateway, `euc-webtransport-gw` (TRAN-35), running beside
+the dedicated server on a loopback address the server lists in `net.trusted_gateways`, with the
+game page's origin in `net.gateway.origins`; and online services from a page need their `fetch`
+driver (ONLN-26). Until ONLN-26 lands, keep `online` off in a browser build.
+
+Cargo merges every entry for one dependency into one, whatever target it is under, so a
+wasm32-only entry with `default-features = false` beside a normal entry with defaults still gets
+them. Turn the defaults off in the one normal entry, and add the native-only features in a
+non-wasm32 entry:
+
+```toml
+[dependencies]
+euc_client = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine commit>", default-features = false, features = ["world"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+euc_client = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine commit>", default-features = false, features = ["world", "opus", "https", "online", "net"] }
+```
+
+With Cargo's version 2 resolver (edition 2021 and later), the second entry's features are on
+only in a native build.
+
+A 2D game's browser build keeps none of them. `xtask check-server` resolves the browser client
+with `world`, `online` and `net` on, and checks it links no TLS and no async runtime, and the
+pre-merge pipeline compiles that build for wasm32 ("clippy 3d net client wasm32", TRAN-34).
+
 ## Screenshots after play
 
 `ClientArgs` gives every game's window these flags (`euc_client::CLIENT_USAGE`):
@@ -258,7 +290,7 @@ after the endpoint's poll, with what that poll produced:
   `telemetry.perf_hz` with netcode's `PredictionStats` and `InterpolationClock`, and the
   disconnect; the reporter checks consent itself. Call `NetReporter::session` on online session
   start and end.
-- **Dedicated server.** `euc_telemetry::DedicatedServerHost` (telemetry's `server_host` feature, which turns on `net`; KERN-38 moves it into a server-host crate of its own) runs the
+- **Dedicated server.** `euc_server::DedicatedServerHost` (the `euc_server` crate, side `server`; KERN-38: the old `euc_telemetry::DedicatedServerHost` path and telemetry's `server_host` feature are gone, so depend on `euc_server` at the same `rev` as your other engine crates) runs the
   server on the kernel's server tick loop with its endpoint, replication's and netcode's server
   plugins and its local seats. It opens the server's `TelemetryClient` under the operator's
   `telemetry.*` configuration with `SessionId::for_this_run()`, never the online session id, and

@@ -40,6 +40,8 @@ fn the_registered_components_and_their_delta_paths() {
         ("NetProjectile", true),
         ("NetProjectileSpec", false),
         ("SpawnKey", true),
+        // Two integers: 0 bits a tick while unchanged (NETC-41).
+        ("NetTeleport", true),
         // Raw `f32` and varint fields; sent once.
         ("NetSightBlocker", false),
     ];
@@ -183,8 +185,9 @@ fn anim_registry_hash(before_anim_26: bool) -> (u64, u64) {
 /// a build from before ANIM-26 and one after it refuse each other with `SchemaMismatch`.
 #[test]
 fn the_mount_and_warp_mirrors_move_the_anim_schema_hash() {
-    /// `schema_hash` of this registry at 50869615 (before ANIM-26).
-    const BEFORE_ANIM_26: u64 = 0x504d_5543_e78f_f7a5;
+    /// `schema_hash` of this registry without ANIM-26's types. NETC-41 adds `NetTeleport` to
+    /// gameplay's registry, which moves it: 0x504d_5543_e78f_f7a5 before NETC-41 (at 50869615).
+    const BEFORE_ANIM_26: u64 = 0xad25_6ae8_d2c6_3626;
     let (old, _) = anim_registry_hash(true);
     let (new, classes) = anim_registry_hash(false);
     println!("before {old:#018x}, after {new:#018x}");
@@ -192,8 +195,9 @@ fn the_mount_and_warp_mirrors_move_the_anim_schema_hash() {
     assert_ne!(new, old);
     // ANIM-26's registry (`NetMotionWarp` and `NetRiderSeat`): any later change to the animation
     // wire is a deliberate edit of this value.
+    // NETC-41's `NetTeleport` moved it from 0xfded_86c9_d4f1_7b2b.
     assert_eq!(
-        new, 0xfded_86c9_d4f1_7b2b,
+        new, 0x8769_c41b_95dd_b79f,
         "the registry after ANIM-26 moved"
     );
     let mut builder = ReplicationRegistryBuilder::default();

@@ -523,7 +523,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-02, PHYS-06 | todo |
+| P4 | S | TERR-02, PHYS-06b | todo |
 
 **Scope.** Height-field colliders per tile through physics' height-field shape. Gate: the sphere-drop
 integration test.

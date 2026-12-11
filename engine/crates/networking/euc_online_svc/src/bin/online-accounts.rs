@@ -47,7 +47,7 @@
 //!
 //! `--settings` names the game's saved `online.*` values (`config/online-services.ron` in the
 //! game's repository, ONLN-15): `online.party_cap`, `online.mint_per_account`,
-//! `online.mint_per_server_s`, `online.fleet_regions` and the connection limits
+//! `online.mint_per_server_s`, `online.fleet_regions`, `online.web_origins` and the connection limits
 //! (`online.max_connections`, `online.idle_timeout_s`, `online.call_timeout_s`,
 //! `online.connection_age_s`, ONLN-16) are read from it by key. A flag
 //! overrides the file, for dev runs: `--party-cap` feeds `online.party_cap` (1 to 16, default
@@ -383,7 +383,13 @@ fn main() {
         };
         session_config.check()?;
         // The connection limits are the operator's, from the saved values only.
-        let limits = ServeLimits::from_settings(|key| settings.int(key));
+        let mut limits = ServeLimits::from_settings(|key| settings.int(key));
+        // The pages that may call from a browser (ONLN-26); a bad origin stops the service.
+        limits.web_origins = euc_online_svc::WebOrigins::parse(
+            &settings
+                .text(euc_online_svc::WEB_ORIGINS_KEY)
+                .unwrap_or_default(),
+        )?;
         limits.check().map_err(|e| e.to_string())?;
         // A bad pair at start stops the service; later, a bad pair keeps the old one.
         let tls = match &tls_files {

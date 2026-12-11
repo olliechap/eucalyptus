@@ -39,6 +39,9 @@ pub struct IoOverlay {
     pub fetch_bytes_in_flight: u64,
     pub fetched_bytes: u64,
     pub parked: usize,
+    /// The budget for the fetched bytes (IO-21), 0 for none, and the chunks dropped to keep it.
+    pub fetch_budget: u64,
+    pub fetch_evictions: u64,
 }
 
 /// Misses the page lists.
@@ -82,6 +85,8 @@ impl IoOverlay {
             fetch_bytes_in_flight: stats.fetch_bytes_in_flight,
             fetched_bytes: stats.fetched_bytes,
             parked: stats.parked,
+            fetch_budget: stats.fetch_budget,
+            fetch_evictions: stats.fetch_evictions,
         }
     }
 
@@ -117,10 +122,23 @@ impl IoOverlay {
             self.prefetch_share_pct
         ));
         if self.fetch_bytes_in_flight > 0 || self.fetched_bytes > 0 || self.parked > 0 {
+            let held = match self.fetch_budget {
+                0 => format!("{:.1} MB in", mb(self.fetched_bytes)),
+                budget => format!(
+                    "{:.1} / {:.1} MB held{}, {} dropped",
+                    mb(self.fetched_bytes),
+                    mb(budget),
+                    if self.fetched_bytes > budget {
+                        " OVER"
+                    } else {
+                        ""
+                    },
+                    self.fetch_evictions
+                ),
+            };
             lines.push(format!(
-                "fetching {:.2} MB over HTTP, {:.1} MB in, {} reads waiting",
+                "fetching {:.2} MB over HTTP, {held}, {} reads waiting",
                 mb(self.fetch_bytes_in_flight),
-                mb(self.fetched_bytes),
                 self.parked
             ));
         }

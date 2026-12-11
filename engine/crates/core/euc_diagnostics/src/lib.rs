@@ -34,9 +34,11 @@ pub use adapters::{
 pub use agent_surface::{CaptureSurface, MemorySurface, MAX_LEAK_SITES};
 pub use capture::{log_capture, CapturedRecord, LogCapture};
 pub use crash::{
-    by_session, crash_dir, find_crash_reports, set_crash_identity, CrashAttachment, CrashKind,
-    CrashReport,
+    by_session, crash_dir, find_crash_reports, release_id, set_crash_identity, set_release_id,
+    CrashAttachment, CrashKind, CrashReport, DEV_RELEASE,
 };
+/// The home-folder rule redaction uses, platform's own (PLAT-35).
+pub use euc_platform::home_dirs;
 pub use kernel::{
     publish_jobs, publish_latency, publish_server_tick, GpuSpan, MetricsAggregatePlugin,
     ProfilerClock, TracyProfiler, AGGREGATE, DIAGNOSTICS_PLUGIN, GPU_TRACE_TID, JOB_METRICS,
@@ -53,12 +55,11 @@ pub use registry::{
     MAX_METRICS,
 };
 pub use session::{
-    capture_active, capture_root, home_dir, list_captures, prune_captures, redact_text,
-    CaptureBreach, CaptureError, CaptureFile, CaptureInfo, CaptureSession, CaptureSettings,
-    CAPTURE_BREACHES, CAPTURE_DIR_ENV, CAPTURE_KEEP_KEY, CAPTURE_LOG, CAPTURE_LOG_LINES_KEY,
-    CAPTURE_MANIFEST, CAPTURE_MAX_FRAMES_KEY, CAPTURE_MAX_MB_KEY, CAPTURE_METRICS, CAPTURE_SCHEMA,
-    CAPTURE_TRACE, MAX_CAPTURE_BREACHES, PRIVATE_FIELD_PARTS, PRIVATE_FIELD_PREFIXES,
-    PRIVATE_FIELD_WORDS,
+    capture_active, capture_root, list_captures, prune_captures, redact_text, CaptureBreach,
+    CaptureError, CaptureFile, CaptureInfo, CaptureSession, CaptureSettings, CAPTURE_BREACHES,
+    CAPTURE_DIR_ENV, CAPTURE_KEEP_KEY, CAPTURE_LOG, CAPTURE_LOG_LINES_KEY, CAPTURE_MANIFEST,
+    CAPTURE_MAX_FRAMES_KEY, CAPTURE_MAX_MB_KEY, CAPTURE_METRICS, CAPTURE_SCHEMA, CAPTURE_TRACE,
+    MAX_CAPTURE_BREACHES, PRIVATE_FIELD_PARTS, PRIVATE_FIELD_PREFIXES, PRIVATE_FIELD_WORDS,
 };
 pub use symbols::CrashModule;
 

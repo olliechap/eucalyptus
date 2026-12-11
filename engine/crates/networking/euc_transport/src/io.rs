@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+#[cfg(not(target_arch = "wasm32"))]
 use euc_platform::{open_udp, PlatformUdp, UdpOptions};
 
 use crate::sim::{LinkSim, LinkStats, NetConditioner};
@@ -185,7 +186,9 @@ impl<T: DatagramIo + ?Sized> DatagramIo for Box<T> {
     }
 }
 
-/// A non-blocking UDP socket (the portable backend). Clients always use it.
+/// A non-blocking UDP socket (the portable backend). Native clients always use it; a browser
+/// has no UDP (TRAN-34).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug)]
 pub struct UdpIo {
     socket: PlatformUdp,
@@ -196,6 +199,7 @@ pub struct UdpIo {
     granted: (usize, usize),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl UdpIo {
     /// A socket with the OS's defaults.
     pub fn bind(addr: SocketAddr) -> Result<Self, TransportError> {
@@ -218,6 +222,7 @@ impl UdpIo {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DatagramIo for UdpIo {
     fn send(
         &mut self,

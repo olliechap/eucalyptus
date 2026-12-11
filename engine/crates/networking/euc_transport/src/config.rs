@@ -108,6 +108,29 @@ pub fn resolve_io_threads(
     (max_connections.div_ceil(CONNECTIONS_PER_IO_THREAD) as usize).clamp(1, cap)
 }
 
+/// The transport's config for a WebTransport session whose datagrams hold at most
+/// `max_datagram` bytes: the MTU capped there (never raised), and path MTU discovery off
+/// (`mtu_max` at the MTU). `None` when the session's datagrams are too small for a packet the
+/// transport can build (below [`MIN_WEB_DATAGRAM`]). Used by the browser's WebTransport socket (TRAN-34).
+pub fn web_transport_config(
+    mut config: TransportConfig,
+    max_datagram: usize,
+) -> Option<TransportConfig> {
+    if max_datagram < MIN_WEB_DATAGRAM {
+        return None;
+    }
+    let cap = max_datagram
+        .min(crate::wire::MAX_DATAGRAM)
+        .min(usize::from(u16::MAX)) as u16;
+    config.mtu = config.mtu.min(cap);
+    config.mtu_max = config.mtu;
+    Some(config)
+}
+
+/// The smallest `maxDatagramSize` the transport accepts: a packet with its header, a block and
+/// an input frame fits well inside it. Chrome reports about 1,200 bytes less QUIC overhead.
+pub const MIN_WEB_DATAGRAM: usize = 1000;
+
 /// Every tunable the transport reads. Defaults are the settings file's defaults.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransportConfig {
@@ -293,6 +316,27 @@ impl TransportConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_web_transport_session_caps_the_mtu_and_turns_discovery_off() {
+        // TRAN-34: a 1,180-byte session lowers the 1,200 default and stops path MTU discovery.
+        let config = web_transport_config(TransportConfig::default(), 1180).unwrap();
+        assert_eq!((config.mtu, config.mtu_max), (1180, 1180));
+        // A bigger session never raises the floor, and discovery stays off.
+        let config = web_transport_config(TransportConfig::default(), 1400).unwrap();
+        assert_eq!((config.mtu, config.mtu_max), (1200, 1200));
+        // Past MAX_DATAGRAM the cap is MAX_DATAGRAM.
+        let wide = TransportConfig {
+            mtu: 1452,
+            ..TransportConfig::default()
+        };
+        let config = web_transport_config(wide, 65_535).unwrap();
+        assert_eq!((config.mtu, config.mtu_max), (1452, 1452));
+        // Too small for a packet: refused.
+        assert!(web_transport_config(TransportConfig::default(), MIN_WEB_DATAGRAM - 1).is_none());
+        let floor = web_transport_config(TransportConfig::default(), MIN_WEB_DATAGRAM).unwrap();
+        assert_eq!(floor.mtu, MIN_WEB_DATAGRAM as u16);
+    }
 
     #[test]
     fn settings_are_read_by_key_and_bad_values_ignored() {
