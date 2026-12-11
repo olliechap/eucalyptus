@@ -35,6 +35,7 @@ mod sched;
 mod settings;
 mod signing;
 mod sim;
+pub mod streaming;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{attach_session_io, IoSurface, SessionIo};
@@ -46,7 +47,8 @@ pub use package::{
     StoredRead, VerifyMode,
 };
 pub use residency::{
-    CategoryUsage, Eviction, ResidencyManager, ResidencyReport, ResidentInfo, StreamCategory,
+    distance_need, CategoryUsage, Eviction, ResidencyManager, ResidencyReport, ResidentInfo,
+    StreamCategory,
 };
 pub use sched::{
     Deadline, DeadlineMiss, Io, IoConfig, IoPriority, IoRequest, IoSource, IoStats, LoadingScope,
@@ -58,6 +60,9 @@ pub use signing::{
     SIGNATURE_DOMAIN,
 };
 pub use sim::{ReadBackend, SimClock, SimStats, SimulatedBackend, SimulatedDevice, VfsBackend};
+pub use streaming::{
+    LevelEvent, LevelStreamer, StreamSettings, StreamSource, StreamView, StreamedAsset,
+};
 
 /// Mount priorities from the spec's mount stack. Higher wins.
 pub mod priority {
@@ -165,6 +170,11 @@ pub trait MountSource: Send + Sync {
     fn stored_sizes(&self, _source: &IoSource) -> Option<(u64, u64)> {
         None
     }
+    /// The decoded size of each level of `id`, coarsest (level 0) first, when this mount has
+    /// the asset and knows its levels (IO-06). The default knows none.
+    fn asset_levels(&self, _id: AssetId) -> Option<Vec<u64>> {
+        None
+    }
     /// What a mount read over HTTP has fetched (IO-17); `None` for any other mount.
     fn fetch_stats(&self) -> Option<ranged::RangedStats> {
         None
@@ -199,6 +209,9 @@ impl<T: MountSource + ?Sized> MountSource for Arc<T> {
     }
     fn stored_sizes(&self, source: &IoSource) -> Option<(u64, u64)> {
         (**self).stored_sizes(source)
+    }
+    fn asset_levels(&self, id: AssetId) -> Option<Vec<u64>> {
+        (**self).asset_levels(id)
     }
     fn kind(&self) -> MountKind {
         (**self).kind()
@@ -373,6 +386,22 @@ impl MountSource for MemoryMount {
             .map(Ok)
     }
 
+    /// The levels inserted for `id`, when they run from 0 without a gap.
+    fn asset_levels(&self, id: AssetId) -> Option<Vec<u64>> {
+        let assets = self
+            .assets
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut out = Vec::new();
+        for ((_, level), bytes) in assets.range((id, 0)..=(id, u8::MAX)) {
+            if usize::from(*level) != out.len() {
+                return None;
+            }
+            out.push(bytes.len() as u64);
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
     fn kind(&self) -> MountKind {
         MountKind::Memory
     }
@@ -440,6 +469,10 @@ impl MountSource for PackageMount {
 
     fn contains_asset(&self, id: AssetId) -> bool {
         self.reader.contains(id)
+    }
+
+    fn asset_levels(&self, id: AssetId) -> Option<Vec<u64>> {
+        self.reader.levels(id)
     }
 
     fn read_asset(&self, id: AssetId, level: u8) -> Option<Result<Vec<u8>, IoError>> {
@@ -893,6 +926,14 @@ impl Vfs {
                 .iter()
                 .find_map(|mount| mount.source.stored_sizes(source)),
         }
+    }
+
+    /// The decoded size of each level of `id`, coarsest first, from the mount that answers for
+    /// it (IO-06). `None` when no mount has the asset or its mount does not know its levels.
+    pub fn asset_levels(&self, id: AssetId) -> Option<Vec<u64>> {
+        let mounts = self.read_mounts();
+        let index = self.resolve_index(&mounts, id)?;
+        mounts[index].source.asset_levels(id)
     }
 
     /// Drops cached resolutions for these assets (hot reload, a patch applied).

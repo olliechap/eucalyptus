@@ -6243,7 +6243,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-22 | todo |
+| P4 | S | LGT-22 | review |
 
 **Scope (outline).** The agent surface's `light.bake` (`{cells: [CellId], quality}` to a job
 id, `asset.write`): starts LGT-22's cell bake of the session's cooked world in the cook farm,
@@ -6256,6 +6256,13 @@ bytes `eucalyptus-cook light bake` gives.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Agent surface,
 `light.bake`).
+
+**Built (review).** `euc_lighting`: `LightBaker`, `light_bake_input` and `LightSurface::with_baker`, which offers `light_bake` (`asset.write`) beside the `light_*` tools (one namespace, so the bake comes from the crate above through a trait, as terrain's GPU capture does). `euc_lighting_bake` (`tools` feature): `ProjectBaker` over a project root, and `BakeQuality` with `cook_light_bake_at`, which `cook_light_bake` calls with `Project`, so the command's bytes are unchanged. `euc_engine_mcp` depends on `euc_lighting_bake` with `tools` (layer 3 below 6; no new edge in `layers.ron`) and registers the light surface with the baker. Input: `{world, bake, cells?, quality?, out?, payloads?}`, every path relative to the project and refused when it leaves it; output per cell its probe volumes, lightmaps, captures, steps, cache hits and double-cook mismatches, and the totals. Tests (`tests/light_command.rs`, `light_bake_tool`, with `--features tools`): `one_cell_gives_the_bytes_the_command_gives` (the gate: the command in one project and the tool in another, two caches, the same two files; a second tool run reads both steps from the cache), `a_quality_preset_sets_rays_and_samples`, `light_bake_needs_asset_write_and_stays_in_the_project`.
+
+Deviations from the outline, for the reviewer:
+- **No job id and no cook farm.** The engine server has no job queue and the asset pipeline no cook farm (asset-pipeline "Still to do"), so `light_bake` bakes to the end and returns the report. A bake of many cells at `high` can take minutes; the job form waits for job plumbing.
+- **The world is a cooked folder in the project, not "the session's cooked world":** a session holds no cooked world. The tool takes the same `world` and `bake` inputs the command takes.
+- **Presets** (rays a probe, samples a lightmap texel, samples a capture texel): `preview` 128/16/8, `standard` 1,024/256/64 (the bake's defaults), `high` 4,096/1,024/256, and `project` (the default) which changes nothing. Each preset is a different cache key, as any settings change is.
 
 ### LGT-36 Run-time blending between baked time keys
 
@@ -7731,7 +7738,7 @@ Performance budgets), LGT-30.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-43, LGT-30 | todo |
+| P4 | S | LGT-43, LGT-30 | review |
 
 **Goal.** Filed by LGT-43 (`reviews/done-sweep/batch53-ruling.md` B1). The surface cache
 captures a card through its materials' graphs only when `GiMeshDesc::gpu` names the renderer
@@ -7752,6 +7759,29 @@ pass.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Global illumination"
 item 3); LGT-43's Built paragraph ("Still open").
+
+**Built.** The loader is the client's scene spawn, where a cooked scene's meshes are uploaded
+with their materials. `Content::mesh_sub_assets` (`euc_asset_pipeline`) reads each mesh's
+`sdf/<mesh>` and `cards/<mesh>` sub-assets of a cooked scene, under the sub-asset id policy
+its mesh ids derive by; a content folder is not cooked and has none. `Client::spawn_scene`'s
+first load of a scene registers each static mesh that has both as a GI mesh
+(`LightingHandle::add_gi_mesh`): its CPU captures from the scene's material factors, and, when
+every index range has a material, `gpu` naming the mesh and each range's renderer material, so
+its cards are captured through those materials on the GPU. Each spawned node with a GI mesh
+gets a GI instance, which `SceneInstance::set_transform` moves and `despawn` removes; a node
+scaled unevenly has none, as the surface cache traces uniform scales only. A field or card set
+that does not decode is listed in `skipped` and the mesh keeps no GI. The cooked payloads, their
+versions and every golden are unchanged. The gate, `euc_client/tests/gi_scene.rs` on lavapipe:
+a box whose ±X faces are a flat red and whose other faces are a white material with a green
+texture, cooked by a playtest cook with `MeshGiProcessor` into a package and spawned twice from
+it, shares one GI mesh between two instances, captures every resident card on the GPU with
+none pending, and its card albedo is green over most texels (the CPU capture, from the factors,
+would be white) and red over the rest; moves, an uneven scale and despawns update the
+instances; the same scene from a content folder has no GI mesh. With `gpu` left empty the same
+test fails (no GPU captures). Deviations: the client uploads the whole mesh once more for the
+capture, since it draws a scene mesh's parts as separate meshes, so a GI mesh's geometry is on
+the GPU twice; GI meshes stay registered while the client keeps the scene loaded, as its
+meshes and materials do.
 
 ## Module rules for implementers
 

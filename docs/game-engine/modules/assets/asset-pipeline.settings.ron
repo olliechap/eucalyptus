@@ -113,6 +113,21 @@
             spec: "Cook graph and cache keys",
         ),
         (
+            // IO-06: a release package splits a texture with mips above this size into levels
+            // that stream by distance.
+            key: "cook.stream_tail_px",
+            name: "Texture stream tail",
+            help: "A release package keeps a texture's mips whose larger side is at most this many pixels together as the level that loads first, and puts each larger mip in a level of its own that streams in and out by distance. 0 writes every texture as one level, read whole.",
+            section: "Cooking",
+            kind: Int(min: 0, max: 4096),
+            default: 128,
+            unit: "px",
+            scope: Project,
+            phase: 4,
+            live: true,
+            spec: "Cook graph and cache keys",
+        ),
+        (
             key: "cook.hot_reload_debounce_ms",
             name: "Hot reload delay",
             help: "How long to wait after a source file changes before re-importing it, so a burst of saves cooks once.",

@@ -62,6 +62,12 @@ pub struct MoverCounters {
     pub reused_lines: u64,
     /// Stops at t = 0 taken by R168's pose-resolution gate.
     pub pose_gate_stops: u64,
+    /// PHYS-39: placements made on the t = 0 sample's two bounds, with no query
+    /// (`Ctx::place_by_bounds`).
+    pub bound_places: u64,
+    /// PHYS-39: parts the probe's start pass left unqueried because a capsule or ball neighbour
+    /// is surely too steep to walk on (`Ctx::surely_steep`).
+    pub steep_skips: u64,
     /// I1 screens and measurements.
     pub screened: u64,
     pub end_checks: u64,
@@ -117,8 +123,12 @@ thread_local! {
     /// part states (kept empty, their lifetimes renewed by [`recycle`]), and parts' lines and
     /// samples.
     static CANDS: Cell<Vec<(&'static QueryEntry, u32)>> = const { Cell::new(Vec::new()) };
+    /// PHYS-39: the call's candidate colliders ([`Near`]), reused.
+    static NEAR: Cell<Vec<&'static QueryEntry>> = const { Cell::new(Vec::new()) };
     /// An advance's detection order (PHYS-35): each candidate's reach bound and its index.
     static ORDER: Cell<Vec<(f64, u32)>> = const { Cell::new(Vec::new()) };
+    /// PHYS-39: each candidate's box, by its index, for the reach bound up to a stop.
+    static BOXES: Cell<Vec<Option<Aabb>>> = const { Cell::new(Vec::new()) };
     static PARTS: Cell<Vec<PartState<'static>>> = const { Cell::new(Vec::new()) };
     static LINES: RefCell<Vec<Vec<Line>>> = const { RefCell::new(Vec::new()) };
     static SAMPLES: RefCell<Vec<Vec<Sample>>> = const { RefCell::new(Vec::new()) };
@@ -136,6 +146,56 @@ thread_local! {
 fn recycle<T, U>(mut v: Vec<T>) -> Vec<U> {
     v.clear();
     v.into_iter().map(|_| unreachable!()).collect()
+}
+
+/// PHYS-39: how far past an advance's box the call's cache of candidate colliders reaches when
+/// it is gathered. A later advance whose box lies inside the cached box filters the cache; one
+/// that does not gathers it again around itself. Only a cost choice: either way the candidates
+/// are the BVH's.
+const NEAR_MARGIN: f32 = 0.5;
+
+/// PHYS-39: one `move_and_slide` call's candidate colliders: every collider the BVH gives for a
+/// box (after the call's filter), and the box. Its advances and start passes run in a small
+/// region, and the scene does not change within the call, so each one whose box lies inside
+/// the cached box takes, from the cache, the colliders whose own box meets its box under the
+/// BVH's own leaf test: exactly the set the BVH gives for it, since a collider whose box meets
+/// a box inside the cached one meets the cached one. Then the parts and their order follow as
+/// before. A rewound view is not cached.
+pub(super) struct Near<'a> {
+    at: Cell<Option<Aabb>>,
+    entries: RefCell<Vec<&'a QueryEntry>>,
+}
+
+impl Default for Near<'_> {
+    fn default() -> Self {
+        Near {
+            at: Cell::new(None),
+            entries: RefCell::new(recycle(NEAR.with(Cell::take))),
+        }
+    }
+}
+
+impl Drop for Near<'_> {
+    fn drop(&mut self) {
+        NEAR.with(|n| n.set(recycle(std::mem::take(self.entries.get_mut()))));
+    }
+}
+
+fn contains(outer: &Aabb, inner: &Aabb) -> bool {
+    (0..3).all(|k| outer.mins[k] <= inner.mins[k] && inner.maxs[k] <= outer.maxs[k])
+}
+
+/// Whether PHYS-39's mover changes are on (the call's candidate cache and placement on the start
+/// sample's bounds): always, but under the `test-faults` switch (`phys39`) that turns them off.
+fn near_on() -> bool {
+    #[cfg(feature = "test-faults")]
+    {
+        !crate::faults::phys39_off()
+    }
+    #[cfg(not(feature = "test-faults"))]
+    {
+        true
+    }
 }
 
 fn take_cands<'a>() -> Vec<(&'a QueryEntry, u32)> {
@@ -187,7 +247,10 @@ pub(super) fn count(f: impl FnOnce(&mut MoverCounters)) {
     });
 }
 
-// Mutations of the mover, for the tests that must catch them. Always 0 outside tests.
+// Mutations of the mover, for the tests that must catch them. Always 0 outside tests. PHYS-39:
+// 40 and 46 also turn off placement on the start sample's bounds (`place_by_bounds`), which
+// runs after R159's shortcut and R168's gate, so their arms keep comparing what they did; 47
+// places on the bounds without the upper bound's check (a false stop short of the skin).
 #[cfg(test)]
 thread_local! {
     pub(crate) static MUTANT: Cell<u8> = const { Cell::new(0) };
@@ -462,6 +525,24 @@ pub(crate) fn env_at(lines: &[Line], x: f64) -> f64 {
         .fold(f64::NEG_INFINITY, f64::max)
 }
 
+/// PHYS-39: the arithmetic allowance of [`one_clears`]. A line's value at x is computed to
+/// within 4·2⁻⁵³ of |c| + (|m| + es)·|x − t| (as for [`SCREEN_PAD`]): under 6e-14 for the call's
+/// sizes, under 64 m. 1e-9 holds both ends' and any interior point's rounding with room.
+const ONE_PAD: f64 = 1e-9;
+
+/// PHYS-39: whether one line alone keeps the envelope at or above `thr` on `[a, b]`, so that
+/// [`env_min`]'s minimum there is at least `thr` too, with no breakpoints. A line
+/// c + m·(x − t) − es·|x − t| with es ≥ 0 is concave, so its exact least value on `[a, b]` is at
+/// an end; computed at both ends at least `thr` + [`ONE_PAD`], its computed value at every
+/// point `env_min` evaluates is at least `thr`, and the envelope is at least the line. So a
+/// caller that asks `env_min(..).0 >= thr` gets the same answer, bit for bit, when this is true.
+pub(crate) fn one_clears(lines: &[Line], a: f64, b: f64, thr: f64) -> bool {
+    let bar = thr + ONE_PAD;
+    lines
+        .iter()
+        .any(|l| l.es >= 0.0 && l.at(a) >= bar && l.at(b) >= bar)
+}
+
 /// Every point of `[a, b]` where the envelope can change slope, with `a` and `b`, sorted, into
 /// the reused buffer, then `f` on it.
 fn with_breaks<R>(lines: &[Line], a: f64, b: f64, f: impl FnOnce(&[f64]) -> R) -> R {
@@ -709,12 +790,36 @@ pub(super) struct PartState<'a> {
     lines: Vec<Line>,
     /// This advance's own samples, with their `t`.
     samples: Vec<Sample>,
-    /// The face-plane lines and their normals, for I1's screen at P.
-    faces: [(Line, Vector); 3],
+    /// The face-plane lines' normals, for I1's screen at P. The lines themselves are the first
+    /// `nfaces` of `lines` (PHYS-39: kept once, so a part state moves 200 bytes less).
+    face_n: [Vector; 3],
     nfaces: usize,
 }
 
 impl PartState<'_> {
+    /// The face-plane lines with their normals, and how many.
+    fn faces(&self) -> ([(Line, Vector); 3], usize) {
+        let none = Line {
+            t: 0.0,
+            c: f64::NEG_INFINITY,
+            m: 0.0,
+            es: 0.0,
+            u: [0.0; 3],
+            cert: false,
+        };
+        let mut f = [(none, Vector::ZERO); 3];
+        for (k, (l, n)) in self
+            .lines
+            .iter()
+            .zip(&self.face_n)
+            .take(self.nfaces)
+            .enumerate()
+        {
+            f[k] = (*l, *n);
+        }
+        (f, self.nfaces)
+    }
+
     /// Adds a line to the part's envelope (and, in tests, to the grader's record).
     fn push_line(&mut self, start: Vector, dir: Vector, l: Line) {
         #[cfg(test)]
@@ -775,9 +880,12 @@ impl<'a> Ctx<'a> {
     /// rounding of the part's `f32` box (a few ulps of its corners) and the assigned pose's offset
     /// from the exact line (one ulp an axis). −∞ when the part has no box.
     fn reach_bound(&self, e: &QueryEntry, part: u32, start: Vector, dir: Vector, t: f32) -> f64 {
-        let Some(bx) = part_box(e, part) else {
-            return f64::NEG_INFINITY;
-        };
+        self.reach_of(part_box(e, part), &self.swept(start, dir, t))
+    }
+
+    /// PHYS-39: the box of the capsule's core segment swept over `[0, t]` along `start + dir·x`,
+    /// the first half of [`Self::reach_bound`], computed once for every candidate of an advance.
+    fn swept(&self, start: Vector, dir: Vector, t: f32) -> [[f64; 3]; 2] {
         let seg = &self.capsule.segment;
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for x in [0.0, t] {
@@ -790,6 +898,14 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
+        [lo, hi]
+    }
+
+    /// [`Self::reach_bound`] from the part's box and the swept box ([`Self::swept`]).
+    fn reach_of(&self, bx: Option<Aabb>, &[lo, hi]: &[[f64; 3]; 2]) -> f64 {
+        let Some(bx) = bx else {
+            return f64::NEG_INFINITY;
+        };
         let (mut d2, mut big) = (0.0f64, 0.0f64);
         for k in 0..3 {
             let (bl, bh) = (f64::from(bx.mins[k]), f64::from(bx.maxs[k]));
@@ -806,8 +922,16 @@ impl<'a> Ctx<'a> {
     }
 
     /// The parts whose bounds meet `aabb`, in collider-then-part order.
-    fn candidates(&self, aabb: &Aabb, out: &mut Vec<(&'a QueryEntry, u32)>) {
+    pub(super) fn candidates(&self, aabb: &Aabb, out: &mut Vec<(&'a QueryEntry, u32)>) {
         out.clear();
+        if !self.near_candidates(aabb, out) {
+            self.bvh_candidates(aabb, out);
+        }
+        out.sort_by(|a, b| a.0.collider.cmp(&b.0.collider).then(a.1.cmp(&b.1)));
+    }
+
+    /// [`Self::candidates`] from the BVH itself, unsorted.
+    pub(super) fn bvh_candidates(&self, aabb: &Aabb, out: &mut Vec<(&'a QueryEntry, u32)>) {
         let query: &'a crate::query::SceneQuery = self.query;
         for tree in query.trees() {
             for found in tree.by_aabb(aabb).filter(|e| self.filter.passes(e)) {
@@ -825,7 +949,48 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        out.sort_by(|a, b| a.0.collider.cmp(&b.0.collider).then(a.1.cmp(&b.1)));
+    }
+
+    /// The call cache's box, in tests.
+    #[cfg(test)]
+    pub(super) fn near_box(&self) -> Option<Aabb> {
+        self.near.at.get()
+    }
+
+    /// PHYS-39: [`Self::candidates`]' parts from the call's cache ([`Near`]), gathering it
+    /// around `aabb` first when `aabb` is not inside it; `false` when the view is rewound.
+    fn near_candidates(&self, aabb: &Aabb, out: &mut Vec<(&'a QueryEntry, u32)>) -> bool {
+        if !near_on() {
+            return false;
+        }
+        let mut near = self.near.entries.borrow_mut();
+        if !self.near.at.get().is_some_and(|at| contains(&at, aabb)) {
+            near.clear();
+            self.near.at.set(None);
+            let wide = aabb.loosened(NEAR_MARGIN);
+            let query: &'a crate::query::SceneQuery = self.query;
+            for tree in query.trees() {
+                if !tree.collect_by_aabb(&wide, &mut near) {
+                    near.clear();
+                    return false;
+                }
+            }
+            near.retain(|e| self.filter.passes(e));
+            self.near.at.set(Some(wide));
+        }
+        for &e in near.iter() {
+            if !crate::query::aabb_meets(&e.aabb, aabb) {
+                continue;
+            }
+            if is_composite(&*e.shape) {
+                let local = aabb.transform_by(&e.pose.inverse());
+                let mut push = |i: u32, _: crate::local_frame::composite::Part| out.push((e, i));
+                crate::local_frame::composite::for_each_part(&*e.shape, &local, &mut push);
+            } else {
+                out.push((e, 0));
+            }
+        }
+        true
     }
 
     /// One query of `part` with the capsule centred at `at64` (the `f32` pose `at32` for the
@@ -962,17 +1127,7 @@ impl<'a> Ctx<'a> {
             kind: Kind::Clear,
             lines: pooled(&LINES, 16),
             samples: pooled(&SAMPLES, 8),
-            faces: [(
-                Line {
-                    t: 0.0,
-                    c: f64::NEG_INFINITY,
-                    m: 0.0,
-                    es: 0.0,
-                    u: [0.0; 3],
-                    cert: false,
-                },
-                Vector::ZERO,
-            ); 3],
+            face_n: [Vector::ZERO; 3],
             nfaces: 0,
         };
         let part_of = is_composite(&*e.shape).then_some(part);
@@ -1019,14 +1174,12 @@ impl<'a> Ctx<'a> {
                 u: fl.normal,
                 cert: true,
             };
+            debug_assert_eq!(ps.lines.len(), ps.nfaces);
             ps.push_line(start, dir, l);
-            ps.faces[ps.nfaces] = (
-                l,
-                Vector::new(
-                    fl.normal[0] as f32,
-                    fl.normal[1] as f32,
-                    fl.normal[2] as f32,
-                ),
+            ps.face_n[ps.nfaces] = Vector::new(
+                fl.normal[0] as f32,
+                fl.normal[1] as f32,
+                fl.normal[2] as f32,
             );
             ps.nfaces += 1;
         }
@@ -1060,6 +1213,9 @@ impl<'a> Ctx<'a> {
     ) -> Outcome {
         let (a64, b64, thr64) = (f64::from(a), f64::from(b), f64::from(thr));
         loop {
+            if one_clears(&ps.lines, a64, b64, thr64) {
+                return Outcome::Clear;
+            }
             let (m, xmin) = env_min(&ps.lines, a64, b64);
             if m >= thr64 {
                 return Outcome::Clear;
@@ -1255,7 +1411,11 @@ impl<'a> Ctx<'a> {
         let prediction = skin + len + 1e-3;
         // Face-plane and reused lines alone keep the part at or above level + δ: clear.
         let bar = if mutant() == 31 { level } else { level + DELTA };
-        if !ps.lines.is_empty() && env_min(&ps.lines, 0.0, f64::from(len)).0 >= f64::from(bar) {
+        let (len64, bar64) = (f64::from(len), f64::from(bar));
+        if !ps.lines.is_empty()
+            && (one_clears(&ps.lines, 0.0, len64, bar64)
+                || env_min(&ps.lines, 0.0, len64).0 >= bar64)
+        {
             count(|c| c.face_clears += 1);
             ps.kind = Kind::Clear;
             return None;
@@ -1308,7 +1468,67 @@ impl<'a> Ctx<'a> {
                 return Some(s0);
             }
         }
+        // PHYS-39: approaching, and the upper bound proves the gap reaches the level within the
+        // step, so the part triggers: placed on the t = 0 sample's lower line and upper bound
+        // when they pin the skin crossing, with no query.
+        if approaching
+            && mutant() != 40
+            && mutant() != 46
+            && near_on()
+            && let Some(at) = self.place_by_bounds(start, dir, len, &s0)
+        {
+            ps.kind = Kind::Placed;
+            count(|c| c.bound_places += 1);
+            return Some(at);
+        }
         self.detect_bounded(ps, start, dir, len, s0)
+    }
+
+    /// PHYS-39: placement on the t = 0 sample's own bounds. Its lower line (the certificate's
+    /// support line, or the values-only line) is under the gap along the whole move, and
+    /// [`Self::upper`]'s convex bound (R168's form, from the sample's witness) is over it. When
+    /// the upper bound reaches the level within `[0, len]`, the part triggers there; t is where
+    /// the lower line falls to the skin, rounded down to `f32`. The line is decreasing, so the gap
+    /// is above the skin on all of `[0, t)` (no earlier stop); when the upper bound is at most
+    /// skin + `STOP_EPS` at t, the gap at t is within `STOP_EPS` of the skin, which is what
+    /// placement's queries look for. The stop's sample is the start sample moved along the
+    /// surface to t, as placement's chord returns one. `None` when the bounds do not pin it: the
+    /// bounded queries and placement follow as before.
+    pub(super) fn place_by_bounds(
+        &self,
+        start: Vector,
+        dir: Vector,
+        len: f32,
+        s0: &Sample,
+    ) -> Option<Sample> {
+        let skin = self.skin;
+        let level = skin - TAU;
+        let (up, xl) = self.upper(s0, start, dir, len, true);
+        // Every test is written to fail on a NaN: `le` and `lt` are false for one.
+        let le = |a: f64, b: f64| a <= b;
+        if !le(up(xl), f64::from(level)) {
+            return None;
+        }
+        let line = s0.line(start, dir);
+        let slope = line.m - line.es;
+        if !le(slope, f64::from(TANGENT)) || slope == f64::from(TANGENT) {
+            return None;
+        }
+        let skin64 = f64::from(skin);
+        let t = f32_down((line.at(0.0) - skin64) / -slope).clamp(0.0, len);
+        let t64 = f64::from(t);
+        if !le(skin64, line.at(t64))
+            || (mutant() != 47 && !le(up(t64), skin64 + f64::from(STOP_EPS)))
+        {
+            return None;
+        }
+        let along = dir - s0.n * dir.dot(s0.n);
+        Some(Sample {
+            t,
+            d: skin,
+            point: s0.point + along * t,
+            ..*s0
+        })
     }
 
     /// R168's difference list, in tests: the stop detection without the gate would have taken,
@@ -1454,14 +1674,21 @@ impl<'a> Ctx<'a> {
         let cull = reach_cull();
         let mut order = ORDER.with(Cell::take);
         order.clear();
+        let mut boxes = BOXES.with(Cell::take);
+        boxes.clear();
+        let whole = self.swept(start, dir, len);
         for (i, &(e, part)) in cands.iter().enumerate() {
             let lo = if cull {
-                self.reach_bound(e, part, start, dir, len)
+                let bx = part_box(e, part);
+                boxes.push(bx);
+                self.reach_of(bx, &whole)
             } else {
                 f64::NEG_INFINITY
             };
             order.push((lo, i as u32));
         }
+        // The swept box up to the current best stop, as it was last computed.
+        let mut upto: Option<(f32, [[f64; 3]; 2])> = None;
         if cull {
             order.sort_unstable_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
         }
@@ -1472,8 +1699,21 @@ impl<'a> Ctx<'a> {
             let (e, part) = cands[i as usize];
             let guarded = guard == Some((e.collider, part));
             if cull && !guarded {
+                // The bound over [0, b.t] is at least the one over [0, len] (a smaller swept
+                // box and pad, and every step of `reach_of` monotone), so a part culled on the
+                // whole move needs no second bound.
                 let lo = match best {
-                    Some(b) if b.t < len => self.reach_bound(e, part, start, dir, b.t),
+                    Some(b) if b.t < len && lo <= f64::from(self.skin) => {
+                        let sw = match upto {
+                            Some((t, sw)) if t == b.t => sw,
+                            _ => {
+                                let sw = self.swept(start, dir, b.t);
+                                upto = Some((b.t, sw));
+                                sw
+                            }
+                        };
+                        self.reach_of(boxes[i as usize], &sw)
+                    }
                     _ => lo,
                 };
                 if lo > f64::from(self.skin) {
@@ -1505,6 +1745,7 @@ impl<'a> Ctx<'a> {
             parts.sort_unstable_by_key(|p| p.idx);
         }
         ORDER.with(|o| o.set(order));
+        BOXES.with(|b| b.set(boxes));
         let t = best.map_or(len, |b| b.t);
         let adv = self.final_check(start, dir, len, t, best, &mut parts);
         give_parts(parts);
@@ -1593,7 +1834,8 @@ impl<'a> Ctx<'a> {
                         .samples
                         .last()
                         .map_or(Vector::new(1.0, 1.0, 1.0), |s| s.n);
-                    let faces = &ps.faces[..ps.nfaces];
+                    let (faces, nf) = ps.faces();
+                    let faces = &faces[..nf];
                     let screened = i1_screen(faces, &ps.lines, tt, pe, dev_p, n_p, pose, thr);
                     #[cfg(test)]
                     {
@@ -1821,9 +2063,9 @@ impl<'a> Ctx<'a> {
             let ps = self.part_state(e, part, center, -UP);
             let wrong = mutant() == 35;
             let lower = if wrong {
-                ps.faces[..ps.nfaces]
+                ps.lines[..ps.nfaces]
                     .iter()
-                    .map(|(l, _)| l.c + 1.0)
+                    .map(|l| l.c + 1.0)
                     .fold(f64::NEG_INFINITY, f64::max)
             } else {
                 env_at(&ps.lines, 0.0)
@@ -1833,6 +2075,12 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             screened = false;
+            // PHYS-39: only a walkable part's gap counts here, and a capsule or ball part
+            // whose nearest direction is surely steep would not be.
+            if near_on() && self.surely_steep(e, center) {
+                count(|c| c.steep_skips += 1);
+                continue;
+            }
             let s = self.query_part(e, part, d3(center), center, skin + len + 1e-3);
             if self.walkable(s.n) && least.is_none_or(|l| s.d < l.d) {
                 least = Some(s);
@@ -1843,6 +2091,75 @@ impl<'a> Ctx<'a> {
             count(|c| c.start_pass_screened += 1);
         }
         least
+    }
+
+    /// PHYS-39: whether a capsule or ball part (not a compound's child) is surely not walkable
+    /// with the capsule centred at `center`: the direction from its core to the capsule's core,
+    /// at their closest points in `f64` from the `f32` inputs, is under `cos_max_slope` by
+    /// `STEEP_MARGIN`, with the cores at least `STEEP_MIN` apart. The precise query's normal is
+    /// that direction for these parts, from the same inputs composed in `f64` (PHYS-32): the
+    /// `f32` transform of the part's two points moves each by at most an ulp of its coordinates
+    /// (6.1e-5 at 1,024 m) and the closest points by no more, so the direction by under
+    /// 2·√3·6.1e-5/`STEEP_MIN` = 2.1e-3, a tenth of the margin. Such a part cannot be the start
+    /// pass's least walkable part, so its query is skipped.
+    pub(super) fn surely_steep(&self, e: &QueryEntry, center: Vector) -> bool {
+        const STEEP_MARGIN: f64 = 0.02;
+        const STEEP_MIN: f64 = 0.1;
+        let (a, b) = if let Some(c) = e.shape.as_capsule() {
+            (c.segment.a, c.segment.b)
+        } else if e.shape.as_ball().is_some() {
+            (Vector::ZERO, Vector::ZERO)
+        } else {
+            return false;
+        };
+        let o = [0, 1, 2].map(|i| f64::from(e.pose.translation[i]) - f64::from(center[i]));
+        let world = |v: Vector| {
+            let w = e.pose.rotation * v;
+            [0, 1, 2].map(|i| o[i] + f64::from(w[i]))
+        };
+        let (p2, q2) = (world(a), world(b));
+        let p1 = d3(self.capsule.segment.a);
+        let q1 = d3(self.capsule.segment.b);
+        let d1 = [0, 1, 2].map(|i| q1[i] - p1[i]);
+        let d2 = [0, 1, 2].map(|i| q2[i] - p2[i]);
+        let r = [0, 1, 2].map(|i| p1[i] - p2[i]);
+        let (aa, ee, f) = (dot3(d1, d1), dot3(d2, d2), dot3(d2, r));
+        let clamp01 = |x: f64| {
+            if x.is_finite() {
+                x.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let (s, t) = if aa <= 0.0 && ee <= 0.0 {
+            (0.0, 0.0)
+        } else if aa <= 0.0 {
+            (0.0, clamp01(f / ee))
+        } else {
+            let c = dot3(d1, r);
+            if ee <= 0.0 {
+                (clamp01(-c / aa), 0.0)
+            } else {
+                let bb = dot3(d1, d2);
+                let denom = aa * ee - bb * bb;
+                let s = if denom > 0.0 {
+                    clamp01((bb * f - c * ee) / denom)
+                } else {
+                    0.0
+                };
+                let t = (bb * s + f) / ee;
+                if t < 0.0 {
+                    (clamp01(-c / aa), 0.0)
+                } else if t > 1.0 {
+                    (clamp01((bb - c) / aa), 1.0)
+                } else {
+                    (s, t)
+                }
+            }
+        };
+        let v = [0, 1, 2].map(|i| (p1[i] + d1[i] * s) - (p2[i] + d2[i] * t));
+        let len = dot3(v, v).sqrt();
+        len >= STEEP_MIN && v[1] / len < f64::from(self.cos_max_slope) - STEEP_MARGIN
     }
 
     /// The probe's descent: an advance down over `reach − skin`. The gap (`t + skin`, or the
