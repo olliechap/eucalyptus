@@ -1839,17 +1839,13 @@ fn web(args: Vec<String>) {
 }
 
 /// Compares the fixture's smoke screenshot with its golden by FLIP at the verify settings'
-/// thresholds (`euc-verify flip`), once a person has approved one (VER-31). Until then it says so
-/// and the smoke's own checks stand.
+/// thresholds (`euc-verify flip`). The golden is approved (VER-36), so a missing one fails and
+/// names its path.
 fn web_smoke_golden(root: &std::path::Path, shot: &std::path::Path, adapter: Option<&str>) {
     let golden = root.join(web::FIXTURE_GOLDEN);
-    if !golden.is_file() {
-        println!(
-            "web smoke: no golden at {} yet; a person approves one from {}",
-            web::FIXTURE_GOLDEN,
-            shot.display()
-        );
-        return;
+    if let Err(why) = web::golden_present(&golden, shot) {
+        eprintln!("web smoke: {why}");
+        std::process::exit(1);
     }
     // The sizes are read here, so a size mismatch is never reported as "the screenshot differs"
     // (the #907 review's R1).

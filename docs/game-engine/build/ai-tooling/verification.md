@@ -3082,7 +3082,7 @@ that the check stays fast (it reads the workspace in about 0.3 s in a debug buil
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | VER-31, RHI-34 | todo |
+| P4w | XS | VER-31, RHI-34 | review |
 
 **Goal.** Filed by the VER-31 done ruling (`reviews/done-sweep/batch30-ruling.md` Q2 and F1; `reviews/done-sweep/retro-VER-31.md`
 S1). Run the browser smoke on the gate host. The qa-lead approves `shot.png`. Store it under
@@ -3094,6 +3094,27 @@ versions. Carries VER-31's and IO-16's golden checks.
 and names the path.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, IO-16.
+
+**Built (review).**
+- The smoke ran on this ci host (a cloud container: SwiftShader's WebGL2 on ANGLE's Vulkan
+  backend, Google Chrome for Testing 158.0.8127.88, headless): its WebGL2 shot matches the
+  existing golden exactly (FLIP mean 0, p99 0, max 0, at 960 × 340), so the golden's pixels are
+  unchanged and only its place moves.
+- The golden moves from `engine/xtask/fixtures/web_2d/golden.png` to the protected
+  `goldens/web/web_2d.png` (qa-lead), and `FIXTURE_GOLDEN` points there (from the engine folder,
+  `../goldens/web/web_2d.png`); `engine/asset-allowlist.ron`'s entry follows it.
+- A missing golden now fails the step, naming its path and the shot a person would approve
+  (`web::golden_present`). Tests in `xtask` `web.rs`: `a_missing_golden_fails_and_names_its_path`
+  and `the_fixture_golden_is_in_the_protected_goldens`.
+- The FLIP threshold stays the verify settings' default (mean 0.01, p99 0.10). Across Chromium
+  versions on record: mean 0 here on Chrome 158; mean 0 at REND-48's ci
+  (`ci-logs/p4w/rend48-ci-f5962730.log`). Only one Chromium build is installed here, so no
+  second version was run.
+
+Still open:
+- qa-lead approval of `goldens/web/web_2d.png` (asked of the Decision Maker, delegated), with
+  this PR.
+
 
 ### VER-40 The page checks its own pixels on WebGPU
 
