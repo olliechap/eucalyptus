@@ -614,7 +614,7 @@ which this rule redacts in a capture; no other message text formats an address.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | DIAG-11 | review |
+| P4 | S | DIAG-11 | done |
 
 **Goal.** Filed by the #930 post-merge security read (`reviews/p4-pr930-postmerge-sec.md`, L1
 and L2). `diag_capture_start` and `diag_capture_stop` sit under `Permission::Capture`, which
@@ -646,6 +646,8 @@ A stop reports its files' bytes. `euc_engine_mcp` registers the surface with
 `a/../../b` stay inside the root), `a_capture_s_bytes_count_toward_the_capture_quota`
 (`euc_agent_surface` `tests/token.rs`), `the_capture_tools_take_the_project_s_capture_settings`
 (`euc_engine_mcp`). Docs: the permission tables in `docs/agents.md` and the engine MCP spec.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 5: MARK; built in #963 (`22d5082cb`); security review of the `diag.write` scope (engine-mcp Human review required) given in the ruling; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### DIAG-15 The capture log redacts URL credentials
 

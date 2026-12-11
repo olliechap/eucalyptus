@@ -55,7 +55,7 @@
 - Anisotropic filtering of virtual textures (REND-41, review): `vt_footprint` and
   `vt_sample_footprint` take up to `r.vt.anisotropy` taps along the major axis, each through
   the page table, at the minor axis's level; feedback asks for that level.
-- Runtime virtual textures and the stamp queue (REND-44, review): `create_runtime` with a
+- Runtime virtual textures and the stamp queue (REND-44, done): `create_runtime` with a
   `VtPageProducer` that draws missing pages into the slots the system assigns, in the frame's
   graph at `PreDepth`; `invalidate` redraws a region in place; `stamp` hands persistent marks
   to the producers whose area they land on.
@@ -1559,7 +1559,7 @@ Person check: the run on the reference hardware.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-39 | review |
+| P4 | L | REND-39 | done |
 
 **Scope.** Filed by REND-04. `VirtualTextureSystem::create_runtime` with a `VtPageProducer`
 that composes missing pages on the GPU into the slots the system assigns (at most 64 a frame
@@ -1727,6 +1727,8 @@ Still open:
   passes need other graph resources (a height map, say) looks them up by name itself.
 - No GPU-side BC compression of composed pages.
 - Person check: none.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 12: MARK; built in #1002 (`4a6d80cb`); retro read and its code-pin rows approved in this ruling; the web-storage cover it left stale regenerated in #1034; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
 
 ### REND-09 Async compute scheduling
 
@@ -4800,7 +4802,7 @@ growth. Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-08 | review |
+| P4 | S | REND-08 | done |
 
 **Goal.** Filed by the REND-08 done ruling (`reviews/done-sweep/batch35-ruling-rhi.md`, F1); the follow-up of `reviews/rend08-async-timestamps-review.md`'s recheck, which REND-08's entry calls "a follow-up for a later WP". On main, `Renderer`'s `Drop` (renderer.rs:274) frees only its two timestamp pools, so a tool, the studio or REND-48's re-layout that builds renderers on one shared device leaks GPU memory per renderer. Make `Renderer`, `GpuScene` and `ResourcePool` free every GPU resource they made when dropped. Once they do, the `render_*` agent tools can keep one device across calls. Carry the review's three small items:
 - `wait_pass_timings` can return a frame twice;
@@ -4851,17 +4853,20 @@ Choices made:
   possible and left for a later change.
 
 Still open:
-- Person check: the architect's sign-off on the `euc_rhi` change. Two additive pieces were
+- Person check: (Delegated, Decision Maker, 2026-12-09: signed off, `reviews/p4-batch957-965-architect.md` §1.) the architect's sign-off on the `euc_rhi` change. Two additive pieces were
   needed: `TimestampReadback::try_take_ticks`, `wait_ticks` and `period_ns` (the ticks were only
   available as `f64` nanoseconds, so the subtraction could not happen first), and
   `SpriteRenderer`'s sampler held in a shared owner that destroys it with the last clone (the
   sprite renderer is `Clone` and its sampler was never freed).
+- The feature-wide resources of the feature crates outside `euc_renderer`, and one device across the `render_*` agent tools' calls: REND-55.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 13: MARK WITH FILING (REND-55); built in #958 (`81064cd0`); `euc_rhi` signed off in `reviews/p4-batch957-965-architect.md` §1, retro read in this ruling; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
 
 ### REND-50 Every per-view grace on the renderer's eight frames
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | REND-46, ENV-29 | review |
+| P4w | M | REND-46, ENV-29 | done |
 
 **Goal.** Filed by the #929 review (`reviews/p4m-pr929-review.md` F1, REND-46). REND-46 frees a
 view's state once the renderer has not drawn it for `VIEW_KEEP_FRAMES` (8) frames, but some
@@ -4909,6 +4914,8 @@ Tests, on lavapipe:
 The lighting, smoke and both fog tests fail on the code before this WP; the particles test does
 not (that scene has no smoke). Gate: `ci-logs/p4w-large/rend50-aud22-gate.log`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 15: MARK; built in #1001 (`263d2f6c`); reviewed in `reviews/p4w-pr1001-review.md` (its conditions met); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
+
 ### REND-51 GPU tests for the impostor and lighting `forget_view`
 
 | Milestone | Size | Depends on | Status |
@@ -4944,7 +4951,7 @@ to the one-view counts of live textures and buffers after the grace, with no val
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-30, REND-11, RHI-32 | review |
+| P4 | L | REND-30, REND-11, RHI-32 | done |
 
 **Goal.** Filed by the REND-30 done ruling (`reviews/done-sweep/batch41-ruling-b.md` R1, F1).
 The renderer's invariant 8 and its Known-traps gate ("zero heap allocations in
@@ -5031,15 +5038,17 @@ Still open:
   names new strings each frame) and the frame's origin and executor lists; execute's resolved
   handle maps, per-pass barrier lists, `ExecutedGraph::recorded` names and exported map, and
   `wgpu`'s `CommandEncoder::finish` (about 60); prepare's and submit's RHI staging and
-  retiring. Each needs a public type or the RHI to change.
+  retiring. Each needs a public type or the RHI to change. Filed as REND-56.
 - In the features bench, record's 796 are mostly executors building descriptions each frame
   (`view_group(..)` helpers and setup-built `BindGroupDesc`s, now bound through `bind_desc`) and
   `ComputePassDesc`'s label `String` (`euc_rhi`); build's are the features' closures and their
-  captured lists.
+  captured lists. REND-56.
 - Not executors, so still transient: clouds' shadow map and noise bake, the GPU wind volume,
   the atmosphere's table rebake, ground cover's scatter and interaction field (prepare-time
   submits of their own), `gpu_bc6h_encode_nudging` (a tool), and `euc_iso`'s renderer, which
   records outside the render graph.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 14: MARK WITH FILING (REND-56); built in #1003 (`8f2b0a5e`); retro read in this ruling; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
 
 ### REND-54 A frame whose recording the backend refused fails
 
@@ -5072,6 +5081,76 @@ It blocks neither TERR-34 nor GEOM-30. `DirectDrawFeature` sizes its args the sa
 cull (by slot); the author may bound it while here.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md); `reviews/terr34-scope-ruling.md`.
+
+### REND-55 Every render feature frees its GPU resources when its renderer drops
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | REND-52 | todo |
+
+**Goal.** Filed by the REND-52 done ruling (`reviews/done-sweep/sweep-all-d-ruling.md` row 13).
+REND-52 made `Renderer`, `GpuScene`, `ResourcePool` and `euc_renderer`'s own features free what
+they made (`forget_view`, then `RenderFeature::destroy`, whose default does nothing). The
+feature crates outside `euc_renderer` (environment, lighting, post and its upscalers, VFX,
+geometry's culling and impostors, terrain and ground cover, materials, characters, world
+partition's HLOD proxies, virtual texturing) still take the default, so their feature-wide
+buffers, textures, samplers and tables leak with every renderer built on a shared device: the
+studio, the tools and REND-48's re-layout, which REND-52's Goal named. Afterwards every shipped
+feature frees what it made, and the `render_*` agent tools keep one device across calls
+(`agent_surface.rs` opens `Device::headless()` per call today), as REND-52's Goal foresaw.
+
+**Scope.** Each feature crate's `RenderFeature` answers `destroy` with every GPU resource it
+made that is not interned by the device (bind group layouts and pipelines stay interned, as
+REND-52 chose). The `render_*` agent tools keep one device across calls. No `euc_rhi` change is
+expected; if one is needed, it takes the architect's sign-off.
+
+**Tests.** A renderer with the shipped 3D features (the set `bench_frame_features` builds:
+materials, lighting with the sun's shadows, sky and fog, particles, post, terrain and ground
+cover), built, drawn and dropped three times on one device, returns `Device::labelled_bytes`
+and the counts of textures, buffers, views, samplers and bind groups to where they were.
+N `render_*` tool calls leave the device's labelled bytes where the first call left them.
+
+**Done when.** `cargo test` of the touched crates on lavapipe; `cargo run -p xtask -- check-plan`;
+`cargo run -p xtask -- ci`.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md); REND-52's Built paragraph (Choices).
+
+### REND-56 The steady frame's last allocations
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | REND-53 | todo |
+
+**Goal.** Filed by the REND-53 done ruling (`reviews/done-sweep/sweep-all-d-ruling.md` row 14),
+so the module spec's gate (Known traps: "zero heap allocations in `bench_frame_steady_state`")
+and invariant 8 keep an owner. REND-53 brought the base bench to 334..344 allocations a frame in
+debug (222..232 in release) and the features bench to 2,288..2,359, each zone limited at its
+measured figure, and named what is left, each needing a public type or `euc_rhi` to change:
+build's boxed setup and compile's boxed executor per pass (the graph's closure shape); compile's
+`FrameReport`, returned by value with new pass-name strings each frame; execute's resolved handle
+maps, per-pass barrier lists, `ExecutedGraph::recorded` names and exported map; the features'
+executors building `BindGroupDesc`s each frame (record 796 in the features bench) and
+`ComputePassDesc`'s label `String`; prepare's and submit's RHI staging and retiring. Afterwards
+each of these is gone, or shown to be `wgpu`'s own work with the figures, and both benches'
+limits are lowered to what is reached.
+
+**Scope.** The graph's passes kept across frames that hit REND-11's cache (no box per pass per
+frame); `FrameReport` reused or borrowed rather than returned by value; execute's maps and lists
+kept with the graph cache; executors' descriptions made at setup and kept; in `euc_rhi`, pass
+labels that need no allocation and reused staging and retiring lists (a protected path: the
+architect signs off). Public API changes are listed in the PR. No limit is loosened. If the
+literal zero is out of reach because of `wgpu`'s own work, say so with the figures for a person
+to rule; do not mark the module spec's gate met unless the bench shows it.
+
+**Tests.** `bench_frame_steady_state` and `bench_frame_features` with their limits lowered to the
+measured figures, debug and release.
+
+**Done when.** `cargo test -p euc_renderer --test bench_frame_steady_state` and
+`cargo test -p euc_terrain_render --test bench_frame_features` (debug and `--release`);
+`cargo run -p xtask -- ci`.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (Invariants item 8, Known traps);
+REND-53's Built paragraph and Still open.
 
 ## Module rules for implementers
 

@@ -605,7 +605,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TILE-02 | review |
+| P4 | M | TILE-02 | done |
 
 **Scope.** `tilemap_*` tools to read and paint layers with contract tests, and a tile paint tool in the
 world editor.
@@ -632,9 +632,41 @@ served tool.
 **Done when.** `cargo test -p euc_tilemap --features tools`; `cargo test -p euc_engine_mcp
 --test contract`; `cargo run -p xtask -- ci`.
 
-**Built (review).** As expanded above. Still open:
+**Built.** As expanded above. Still open:
 - The world editor's tile paint tool (studio).
 - Object editing on the agent surface (the tools read object layers' names and counts only).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-e-ruling.md` row 6: MARK WITH FILING (TILE-13, the map read and write through the opened handle); built in #989 (`bebf71f32`); security retro read in the ruling; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
+### TILE-13 The tilemap tools read and write through the opened file
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | TILE-04 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep-all-e-ruling.md` row 6 (TILE-04's security read).
+`read_map` in `euc_tilemap/src/agent_surface.rs` checks a map's size on its path and then opens
+it blocking, so a FIFO named `*.tilemap.ron` under the project root hangs `tilemap_info`, `read`,
+`paint` and `validate`, and the size check and the read need not be of the same file (VOX-15
+fixed the same defect in the voxel tools; PROC-12 applied that fix). `write_map` writes its temp
+file `.<name>.<pid>.tmp` with `fs::write`, which follows a link at that name and truncates its
+target, so a link planted there makes a paint write outside the root.
+
+**Scope.**
+- Read as VOX-15's `read_regular` does: on unix open with `O_NOFOLLOW | O_NONBLOCK`, refuse
+  `ELOOP` and anything whose opened handle is not a regular file, check the size on the handle,
+  and keep the read bounded at `MAX_MAP_BYTES + 1`.
+- Create the temp file with `OpenOptions::create_new(true)` (and `O_NOFOLLOW` on unix), so an
+  existing name, link or not, is refused, not followed; remove it if the write or the rename fails.
+
+**Tests.** In `src/agent_surface_tests.rs` (unix): a FIFO map is refused without blocking by
+each reading tool; a link at the temp name makes a paint fail and leaves the link's target byte
+for byte; the existing tests pass.
+
+**Done when.** `cargo test -p euc_tilemap --features tools`; `cargo run -p xtask -- ci`.
+
+**Spec.** [tilemap.md](../../modules/world/tilemap.md) (Agent surface); VOX-15 in
+[voxel.md](../rendering/voxel.md).
 
 ### TILE-05 Chunked streamed layers
 

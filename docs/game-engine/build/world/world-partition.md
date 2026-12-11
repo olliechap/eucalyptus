@@ -3955,7 +3955,7 @@ value, and a cell that needs more fails its allocation with `OutOfMemory`; `chec
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REND-31, WPART-28 | review |
+| P4 | M | REND-31, WPART-28 | done |
 
 **Goal.** Filed by the REND-31 done ruling (`reviews/done-sweep/batch41-ruling-b.md` R2, F2).
 REND-31 defined the `static_meshes` payload (`MSTM` version 1) and its client path, and LGT-22
@@ -3981,7 +3981,7 @@ header fails its cell with `PayloadDecode`.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (payload kinds).
 
-**Built (review).** `euc_world_cook::statics` (new): `StaticMeshObject`, `build_static_meshes`,
+**Built.** `euc_world_cook::statics` (new): `StaticMeshObject`, `build_static_meshes`,
 `StaticMeshBuild` (`payloads`, `payload`, `add_to_manifest`), `StaticMeshPayload`,
 `StaticMeshError` and `static_meshes_asset_id` (sub-assets of the world:
 `static_meshes/<cell>` and `static_meshes/<cell>/layer/<id>`). One payload per cell and layer
@@ -4014,11 +4014,13 @@ Still open:
   objects through `build_static_meshes` when it exists.
 - A static mesh draws with one material, the object's first: `MSTM` v1 holds one per mesh.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-e-ruling.md` row 8: MARK; built in #959 (`8a11a91f0`); retro read in the ruling; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
 ### WPART-36 Data-layer overrides add and remove components; saves record removed components
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ECS-28 | review |
+| P4 | S | ECS-28 | done |
 
 **Goal.** Filed by the ECS-28 done ruling (`reviews/done-sweep/batch42-ruling-b.md` ECS-28; the
 ruling named WPART-34, taken by then, so this is the next free id). ECS-28 built
@@ -4034,7 +4036,7 @@ this WP:
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (data layers, saves).
 
-**Built (review).**
+**Built.**
 - **Overrides add and remove.** The owner of a shared entity keeps an `absent` list: paths it
   is known not to have. An override with such a component adds it, and `Overridden::apply`
   removes it with `World::remove_value` when no source has it any more. When a source arrives
@@ -4078,9 +4080,11 @@ whose deltas are version 1, through `load_partition_cells` and saves version 2 w
 deltas. A delta from a newer build is still `SaveError::Corrupt` to a game: WPART-37.
 
 Still open:
-- Person check: the delta layout change (version 2, `removed_components`, the 1-to-2 step).
+- Person check, met: the delta layout change (version 2, `removed_components`, the 1-to-2 step).
   A save a build with this change writes holds version 2 deltas, which an older build refuses
   as from a newer build. Approved in the review above.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-e-ruling.md` row 9: MARK; built in #959 (`8a11a91f0`); reviewed in `reviews/p4-batch957-965-architect.md` §3 (C2 met); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### WPART-37 A save from a newer build is not a corrupt save
 

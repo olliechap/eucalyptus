@@ -619,7 +619,7 @@ existing ones that pin them, unchanged:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | KERN-04 | review |
+| P4 | M | KERN-04 | done |
 
 **Goal.** Two crate-private building blocks, tested on their own and used by nothing yet: a
 work-stealing deque of job tokens with LIFO pop for its owner and FIFO steal for everyone else,
@@ -709,7 +709,7 @@ impl Arena {
 Check each ordering against the paper, that no `SeqCst` stands in for a reason, and that each
 loom model fails when its ordering is weakened by one step (the PR lists the mutations it tried).
 
-**Built (review).**
+**Built.**
 - **Deque** (`euc_kernel/src/deque.rs`). Lê et al.'s fixed-size deque over `AtomicU64` slots of
   `Token`s (index low 32 bits, generation high 32), capacity rounded to a power of two (at least
   2); `push` returns `Err(token)` when full; no `unsafe`. Every ordering names its line of the
@@ -784,6 +784,8 @@ Mutations (each ordering weakened one step, loom run; logged in the PR):
   caught either, and both are now relaxed, with the argument in their comments.
 
 Checks: `cargo run -p xtask -- miri` passes on the pinned nightly (the kernel filter ran 50 tests, the new `deque::` and `arena::` among them; the two thread stress tests are ignored under Miri, with the loom models covering their races); `cargo run -p xtask -- loom` passes; the full `xtask ci` is the reviewer's run.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 9: MARK; built in #1007 (`e0be3a4d5`), #1014 (`218fd0e57`, a code-pin row); the human review of every `unsafe` block and memory ordering, and the qa-lead sign-off of the `loom` pre-merge step, given in the ruling; the loom models run at `d8f65f61f` in `ci-logs/dm/sweep-all-b-loom-d8f65f61.log`; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### KERN-11b The `Normal` mode on per-worker deques, an injector and the priority sweep
 
@@ -2010,23 +2012,77 @@ Provisional on: PLAT-24.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 9 and Q2: `reviews/done-sweep/retro-KERN-32.md` approve; `a_browser_pool_has_no_workers` passes on wasm32-wasip1 (`extra-b32-ruler.log` L71 to L76); filing: BUILD-33, ci runs the wasm-only tests (F1); record `reviews/done-sweep/KERN-32.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
-### KERN-33 Threads in a browser
+### KERN-33 Threads in a browser: the job pool on Web Workers
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | KERN-32, VER-33 | blocked: decision (nightly toolchain and cross-origin isolation for wasm threads) |
+| P5 | M | KERN-32, VER-33, BUILD-43, ECS-37 | blocked: VER-33 rule (reviews/kern33-threads-ruling.md) |
 
-**Scope.** Job workers as Web Workers sharing the module's memory (`SharedArrayBuffer`), so 3D
-games get more than one core. Rust builds wasm32 with atomics only on nightly with `-Zbuild-std`,
-and the page needs `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers, which
-some hosts cannot set. Decide after the single-threaded 3D slice is measured in Chrome (VER-33).
-Ollie confirmed that order on 2026-12-01 (project chat cmsg_01LTfZgig7JEGHXLqUk7Vi14SF8CxuE35X4QVLfzrPD36S, item 2 "whatever is best", taking option (c)): the decision waits for VER-33's numbers.
+**Goal.** In the threaded web variant (BUILD-43) on a cross-origin-isolated page, the job pool runs
+workers as Web Workers that share the module's memory, so 3D games get more than one core. The
+single-threaded build is unchanged and stays the default. The ruling is
+`reviews/kern33-threads-ruling.md` (Q1, Q3). Ollie's order of 2026-12-01 holds: the work starts
+only when VER-33's numbers meet that ruling's rule.
 
-**From AUD-22.** A browser Opus stream's WebCodecs decoder lives in the opening thread's JS table,
-so its refills (`euc.audio.stream_decode`) must stay on that thread when workers exist: run them
-on the page's main thread, or pin each stream's refills to the thread that opened it.
+- **Spawning.** `euc_kernel` defines a `WorkerSpawner` hook and takes no new dependency.
+  - Under `cfg(all(target_family = "wasm", target_feature = "atomics"))`, the client installs
+    `euc_platform`'s web spawner. That spawner is a small JS shim: a module worker that
+    instantiates the same module on the shared memory and calls an exported entry running the
+    pool's worker loop.
+  - The pool starts with no workers, runs jobs inline as KERN-32 does, and adds each worker when it
+    reports ready. Nothing waits for a worker to start, because a worker begins only after the
+    page's thread yields.
+  - Without the hook, or on a page that is not isolated, it has 0 workers, as today.
+- **Count.** `min(navigator.hardwareConcurrency - 2, kernel.web_workers_max)`, with at least 0.
+  - `kernel.workers` still caps it.
+  - Deterministic and shuffle modes keep their semantics.
+  - Declare `kernel.web_workers_max` in `runtime-kernel.settings.ron`: Int 0 to 16, default 4,
+    unit "workers", scope Game, restart, phase 5, not live until this WP reads it.
+- **The page's thread never waits.** No path on the page's thread may reach
+  `memory.atomic.wait`, which traps there in Chrome.
+  - `finish_scope`, `JobHandle::wait` and the pool's own locks help with queued jobs and spin with
+    backoff on the page's thread. Workers may park.
+  - Audit every `std::sync` lock that a job and the page's thread can both reach. At least these:
+    - `euc_memory`'s tag flush;
+    - the diagnostics metrics registry;
+    - asset and IO caches;
+    - ECS resources.
+  - Move each audited lock to a kernel `PageSafeMutex`, which spins and helps on the page's thread
+    and is plain `std::sync` elsewhere. List the audit in the Built paragraph.
+- **A page-thread lane.** Jobs marked `JobDesc::page_thread` are popped only by the page's thread.
+  These go there, each documented as page-thread only:
+  - stream refills that hold a WebCodecs decoder (`euc.audio.stream_decode`, AUD-22);
+  - the WebTransport socket's poll (`euc_transport::web`);
+  - `fetch` drivers (`euc_online::fetch`, IO-17's range fetcher);
+  - anything else the audit finds holding a JS object.
+  On native, and in the single-threaded web build, the flag changes nothing.
+- **Reporting.** The overlay and `kernel_*` report the live worker count. The client prints
+  `euc: threads <n> workers (cross-origin isolated)` or `euc: single thread (<reason>)` once, at
+  start.
 
-**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs); [web-play.md](../../web-play.md) ("Threads").
+**Tests.**
+
+- On native: the count clamp. Late-joining workers: a pool that gains workers mid-scope finishes
+  it, and the deterministic and shuffle goldens are unchanged.
+- A page-thread job never runs off the spawning thread.
+- `PageSafeMutex` under contention, with loom where the lock-free files change (`xtask loom`).
+- In `xtask wasm-test` under the threaded build:
+  - a scope on the page's thread with 4 workers completes, with no `atomic.wait` executed on the
+    page's thread (an instrumented build traps if it is);
+  - 0 workers when the spawner is absent.
+- Miri on the new pool paths.
+
+**Done when.**
+
+- The threaded fixture runs jobs on workers in VER-54's smoke, and the single-threaded build's
+  tests are unchanged.
+- The module spec's Implementation status, Thread topology and `progress.md` are updated.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (jobs, thread topology);
+[web-play.md](../../web-play.md) ("Threads").
+
+**Human review required.** The page-thread never-wait guarantee, and every `unsafe` on the worker
+entry.
 
 ### KERN-34 Scoped spawns and row bands without a box
 
@@ -2166,7 +2222,7 @@ a spawned job and a scoped job tagged `MemTag::Audio` that allocate show in
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | KERN-35 | review |
+| P4w | M | KERN-35 | done |
 
 **Goal.** Filed by the #932 ruling on M1 (`reviews/p4m-pr932-review-sec.md`). KERN-35 put the
 engine's dedicated-server host (`DedicatedServerHost`) in `euc_telemetry`, behind its
@@ -2189,7 +2245,7 @@ pass; `cargo run -p xtask -- ci` passes.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop), KERN-35.
 
-**Built (review).** Shape ruled before code: `reviews/kern38-euc-server-shape-ruling.md`
+**Built.** Shape ruled before code: `reviews/kern38-euc-server-shape-ruling.md`
 (architect, delegated; APPROVED WITH CHANGES, changes 1 to 10 followed).
 - `engine/crates/core/euc_server`: side `server`, `ships = true`, `unsafe_code = "forbid"`,
   `disallowed_methods`/`disallowed_types` denied; telemetry with `net` (no default features), an
@@ -2212,6 +2268,8 @@ pass; `cargo run -p xtask -- ci` passes.
   `progress.md`, build-system.md's `server_host` note, KERN-35's "layer 6" corrected.
 - Not done (protected, optional per the ruling): `ci/pre-merge.ron`'s "clippy telemetry net"
   comment and `ci/profiles.ron`'s `server-ship` packages.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 11: MARK; built in #1013 (`2fdd035b9`); reviewed in `reviews/p4w-pr1013-review.md` (architect and security, delegated; its conditions met), and its condition 1, the qa-lead sign-off of the two `engine/ci/` changes, given in the ruling; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### KERN-39 A browser-build check of the client's default `net`
 
@@ -2251,7 +2309,7 @@ async runtimes or compiling on wasm32.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | KERN-35 | review |
+| P4w | S | KERN-35 | done |
 
 **Goal.** Filed by the #932 review (`reviews/p4m-pr932-review-sec.md`, L3), restated by the
 KERN-40 ruling (`reviews/kern40-consent-ruling.md`, Decision Maker, delegated under Ollie's
@@ -2278,12 +2336,14 @@ the review, not committed): the client's Session gate or the server's Perf gate 
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) ("Network and
 session events"), KERN-35; TELE-24 and TELE-25 (filed by the same ruling).
 
-**Built (review).** `with_crash_consent_the_hosts_keep_only_crashes` as above. The sink refuses
+**Built.** `with_crash_consent_the_hosts_keep_only_crashes` as above. The sink refuses
 an event its consent does not cover, so a wrong host gate alone would still keep nothing; the
 test therefore also holds each side's `SinkStats::refused` at 0 (the hosts never build an event
 their consent does not cover). Mutations in `euc_telemetry`'s `net.rs`: every Session gate as
 `allows_crashes()` fails it with refused (2, 0); every Perf gate as `!allows_nothing()` fails it
 with (6, 5); the consent-off test passes under both.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 12: MARK; built in #1013 (`2fdd035b9`); reviewed in `reviews/p4w-pr1013-review.md` (the consent ruling's C1 to C9 met); on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### KERN-41 An app on a shared pool gets the pool it asked for
 
@@ -2328,7 +2388,7 @@ game's wiring of `Client::app`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PLAT-20 | review |
+| P4 | XS | PLAT-20 | done |
 
 **Goal.** Filed by the PLAT-20 done ruling (`reviews/done-sweep/batch47-ruling-a.md` A1). The job
 workers (`euc_kernel/src/lib.rs`, `euc-worker-N`) and play in editor's threads (`pie.rs`,
@@ -2341,7 +2401,7 @@ worker; `cargo run -p xtask -- ci`.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); platform.md crash handling.
 
-**Built (review).** The job workers (`euc-worker-N`), play in editor's stdin reader
+**Built.** The job workers (`euc-worker-N`), play in editor's stdin reader
 (`pie-stdin`) and its stop watcher (`pie-watch`) start through `euc_platform::spawn_guarded`.
 `euc_platform` moves from a dev-dependency of the kernel to a dependency (default features
 off, so no window or gamepad code), and `engine/layers.ron` records the peer L0 edge both specs
@@ -2355,6 +2415,8 @@ it dependable.
 `euc_platform::guard_current_thread` now does nothing under Miri, which delivers no signals and
 cannot map a signal stack: without that, the guarded workers stopped the kernel's scoped-job
 tests in the Miri step (`sigaltstack` is unsupported there). `xtask miri` passes.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 10: MARK; built in #960 (`69f82922b`); the `layers.ron` peer `(euc_kernel, euc_platform)` approved (architect, delegated) in the ruling; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### KERN-43 The headless hosts take the app's job pool
 

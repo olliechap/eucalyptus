@@ -884,7 +884,7 @@ today's does.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ECS-04, ECS-06 | review |
+| P4 | L | ECS-04, ECS-06 | done |
 
 **Goal.** Systems can belong to named sets, and sets can be ordered before or after systems and
 other sets and nested in each other. The planner builds one graph per schedule in time linear in
@@ -1009,7 +1009,7 @@ catalogue); `cargo run -p xtask -- ci`. `tests/wave_alloc.rs` still pins 0.
 re-derivation). No per-run cost added: everything here happens at plan time. The ambiguity rule
 for whole-world systems is the declared names, and the docs say so.
 
-**Built (review).**
+**Built.**
 - **Where.** `src/schedule.rs` (new) holds `SystemSet`, `OrderTarget`, `SetConfig`, `Ambiguity`, `ScheduleReport`, the graph and the report; `World::ordered` and `order_edges` are gone. `SystemEntry` keeps `anchors: Vec<Anchor>` and `sets`; `push_system` takes them as one `(anchors, sets)` argument (clippy's argument limit). `System::before` and `after` now add an anchor.
 - **Graph.** One node per system, a start and an end node per set (every set a schedule names gets an entry when it first appears, keyed by the system count then), and a start-to-end edge per set so an empty set still passes order on. Set lookups are by `BTreeMap`. Kahn's algorithm with a `BinaryHeap` keyed `(insertion index, system before set node, node)`.
 - **Waves.** `pack` walks the graph's placement order: a set node takes the latest floor of its predecessors, a system the latest of those and of ECS-32's conflict rule. A set-free graph gives the old waves.
@@ -1018,6 +1018,8 @@ for whole-world systems is the declared names, and the docs say so.
 - **Ruling applied.** The module spec's API sketch and the netcode spec's `PredictionSet` sketch now use a named `SystemSet` (`PREDICTION_SET`); netcode's code is not moved (ECS-12b).
 - **Tests.** `tests/sets.rs`: `no_sets_plan_matches_the_old_order` (the headless fixture's three function systems, four 500-system schedules with random `before`, `after` and `between` anchors, some naming nothing, and a cycle, each against a copy of the old `ordered`), `set_before_set_orders_every_member` (both executors and the waves), `nested_sets_inherit_order`, `a_system_in_two_sets`, `ambiguity_is_reported_once_per_pair`, `ordered_through_a_set_is_not_ambiguous`, `whole_world_systems_report_by_declared_names`, `unresolved_anchor_is_reported`, `cycle_is_reported_and_the_run_still_runs`, and the ignored `bench_plan_5000_systems` (release, best of three: 2,500 systems 14.2 ms and 11,250 pairs, 5,000 systems 24.8 ms and 22,500 pairs, in a container shared with other builds). `euc_gameplay/tests/schedule_order.rs`: the physics, gameplay and animation world, animation installed first and last, every schedule against the same copy. `src/tests.rs` `plan_cache_moves_on_set_changes`; `agent_surface.rs` `ecs_schedule_reports_ambiguities`. `catalogue.json` regenerated.
 - **Checks run.** `cargo fmt --all`; `cargo clippy -p euc_ecs --all-targets --all-features -- -D warnings` and `-p euc_gameplay --tests`; `cargo test -p euc_ecs --all-features` (18 targets, all pass, `wave_alloc` still pins 0); `cargo test -p euc_gameplay --test schedule_order`; `cargo test -p euc_engine_mcp --lib` (105) and `--test contract` (6). Not run here: the other `euc_engine_mcp` test targets and `euc_engine_mcp_client`'s `catalogue` test (the container ran out of disk with four builds at once; the catalogue was written by `eucalyptus-mcp catalogue` itself), and `cargo run -p xtask -- ci`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 1: MARK; built in #1005 (`8b937e526`), #1014 (`218fd0e57`, the bench lock); no PR review: retro read and the ECS human review (public API, scheduler rules) in the ruling; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### ECS-12b Run one system set
 
@@ -1065,7 +1067,7 @@ touch nothing); `run_set_allocates_nothing_warm` (in `tests/wave_alloc.rs`); bot
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-04, ECS-06 | review |
+| P4 | M | ECS-04, ECS-06 | done |
 
 **Goal.** A function system's parameters borrow from its `Prepared` claim instead of consuming it,
 so when its run ends the claim (its columns, sparse sets and resources) goes back to the pool it
@@ -1102,7 +1104,7 @@ give back, claim mutably again from the same pool); `a_shared_claim_blocks_a_wri
 **Review.** No `unsafe` and no lifetime transmute; the borrow checker, not a runtime flag, keeps a
 given-back claim from being used by the system that gave it back.
 
-**Built (review).**
+**Built.**
 - **Why a lock per part.** The WP's API (shared claims as `&'w` borrows moved out of the pool)
   cannot give a column back for a writer once readers have had it, in safe Rust: a `&'w`
   handed to a reader can never be turned back into the `&'w mut` the writer needs. So each
@@ -1144,6 +1146,8 @@ given-back claim from being used by the system that gave it back.
   line did not expect; it is uncontended and only serves the borrow, while the borrow checker
   still ends each parameter with its run. `fetch` takes a `Fetching` cursor rather than
   `&mut Prepared`, so a tuple's parameters can borrow disjoint parts of one run.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 2: MARK; built in #1006 (`b496d855f`), #1012 (`9a929a63e`), #1017 (`9a9be7f3f`); no PR review: retro read in the ruling, the lock-per-part departure accepted and the ECS human review given; Miri's chunk tests in the `b9124849d` run; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### ECS-12d The ready-queue executor
 
@@ -1428,7 +1432,7 @@ both forms fail with `E0080` ("this component is immutable") under the default p
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-16 | review |
+| P4 | M | ECS-16 | done |
 
 **Scope.** The sketch's public hooks (`on_add`, `on_insert`, `on_replace`, `on_remove` with a
 `HookContext`: entity, component id, a world view, a `Commands` for deferred structural changes),
@@ -1474,6 +1478,8 @@ replace and remove; a despawn cascade with game hooks before the engine's; name 
 types whatever the insert order; commands applied after the operation; restores; and the same
 snapshot under `Deterministic` and `Parallel` with 1, 2 and 8 workers. No new settings, crates
 or `unsafe`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 3: MARK; built in #988 (`c048aecb2`); the person review of the public API (decisions 1 to 6) given in the ruling, and its code-pin rows accepted (qa-lead, delegated); on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 
 ### ECS-18 Guid minting and derivation
@@ -2133,7 +2139,7 @@ any change in its own WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ECS-10, ECS-21 | review |
+| P4 | L | ECS-10, ECS-21 | done |
 
 **Scope.** NETC-09's full-world snapshot every frame, and its restore over at most 8 frames. It is
 for a world that holds only the deterministic simulation: no replication sink, and no netcode map
@@ -2250,11 +2256,13 @@ here under the delegation to decide for the person; each is a **Decision** below
   toggles, a despawn and a spawn, and a new archetype); the P1 fixture in
   `fixtures_run_in_smoke_mode`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 4: MARK; built in #996 (`d6eb9e0bb`); its five Decisions accepted, the `bench_world_rollback_8` and `bench_world_capture_p1` rows and their `verify/baselines` entries approved, and its code-pin rows accepted (delegated) in the ruling; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
 ### ECS-24 Cosmetic components: in snapshots, out of state hashes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-21 | review |
+| P4 | M | ECS-21 | done |
 
 **Scope.** Outline. A registration flag (for example `register_reflected_cosmetic`) for a
 component that is presentation state: it stays in `snapshot_ron`, so script hot reload and agent
@@ -2268,9 +2276,11 @@ diverges.
 
 **Spec.** This module's spec (reflection and snapshots); verification "Determinism".
 
-**Built (review).** `euc_ecs`: `World::register_reflected_cosmetic` and `register_reflect_cosmetic` (a `cosmetic` flag on the snapshot codec), `is_cosmetic`, `cosmetic_names`, `state_view_ron` (the snapshot without cosmetic columns) and `state_hash` (FNV-1a 64 over the view). The one hash definition: engine-mcp's `sessions::state_hash` (every session hash, call log and replay check), `euc_verify_harness::state_hash` and `euc_verify`'s `EcsRun::state` (the determinism checker) all read the view. With no cosmetic component the view is the snapshot's text and the hash is the one sessions gave before, so stored hashes and call logs stay valid. `euc_gameplay` registers `CameraRig` and `CameraView` cosmetic. Tests: `euc_ecs/tests/cosmetic.rs` (round trip through a snapshot; worlds that differ only in cosmetic components hash the same, with the components or without them; a non-cosmetic difference diverges; no cosmetic component, view = snapshot and the old FNV); `euc_gameplay/tests/present.rs` `presentation_never_feeds_back_into_simulation` now also asserts the `Frame` world's snapshot differs from the `Tick` world's and their state hashes match; `euc_verify` `an_ecs_run_leaves_cosmetic_components_out`.
+**Built.** `euc_ecs`: `World::register_reflected_cosmetic` and `register_reflect_cosmetic` (a `cosmetic` flag on the snapshot codec), `is_cosmetic`, `cosmetic_names`, `state_view_ron` (the snapshot without cosmetic columns) and `state_hash` (FNV-1a 64 over the view). The one hash definition: engine-mcp's `sessions::state_hash` (every session hash, call log and replay check), `euc_verify_harness::state_hash` and `euc_verify`'s `EcsRun::state` (the determinism checker) all read the view. With no cosmetic component the view is the snapshot's text and the hash is the one sessions gave before, so stored hashes and call logs stay valid. `euc_gameplay` registers `CameraRig` and `CameraView` cosmetic. Tests: `euc_ecs/tests/cosmetic.rs` (round trip through a snapshot; worlds that differ only in cosmetic components hash the same, with the components or without them; a non-cosmetic difference diverges; no cosmetic component, view = snapshot and the old FNV); `euc_gameplay/tests/present.rs` `presentation_never_feeds_back_into_simulation` now also asserts the `Frame` world's snapshot differs from the `Tick` world's and their state hashes match; `euc_verify` `an_ecs_run_leaves_cosmetic_components_out`.
 
 Not changed here: GAME-29's determinism runs stay on `Tick` presentation (moving them to `Frame` is the gameplay owner's step now that the hash allows it), and the binary `MSNP` snapshot keeps every column.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 5: MARK; built in #992 (`cbff1f764`); the ECS human review of the one state hash given in the ruling; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### ECS-25 Allocation-free sparse writes in typed queries
 
@@ -2596,6 +2606,39 @@ test has nothing to show in that build. The fixture's run in `xtask determinism`
 and still fails as it should. `cargo test -p euc_ecs --all-features` passes.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/batch56-ruling.md` B1: MARK; `cargo test -p euc_ecs --all-features` passes (`reviews/p4w-pr991-review.md`; `ci-logs/sweep2/extra-b56-ruler.log`); built in #991 (`abbbbfe24`), merged tree = #991's head (`e1953222`), on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check", with Miri) and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"), both holding #991 and accepted for batch 56 by `reviews/done-sweep/batch55-ruling.md` ("The same log releases batch 56's holds"). It has no dependency.
+
+### ECS-37 Page-thread systems and resources
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | BUILD-43 | blocked: VER-33 rule (reviews/kern33-threads-ruling.md) |
+
+**Goal.** In a threaded web build, a system that touches a JS-backed resource must not run on a
+worker. These include:
+
+- the RHI's handles (RHI-39);
+- audio streams that hold a WebCodecs decoder;
+- the WebTransport socket;
+- the `fetch` drivers.
+
+Add a way to mark a resource or system as page-thread. The executor then runs such systems on the
+page's thread, through KERN-33's page-thread lane or inline in the wave. On native and in the
+single-threaded build the mark changes nothing. The ruling is `reviews/kern33-threads-ruling.md`
+(Q3).
+
+**Tests.**
+
+- A wave with a page-thread system and parallel systems: the marked one always runs on the
+  spawning thread, and the others are unchanged.
+- The schedule's deterministic order is unchanged.
+- No allocation is added to a wave (`wave_alloc.rs`).
+
+**Done when.**
+
+- The engine's own JS-backed resources are marked.
+- The ECS spec's Implementation status is updated.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (executor).
 
 ## Module rules for implementers
 

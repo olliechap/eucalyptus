@@ -4190,7 +4190,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | TERR-22 | review |
+| P4 | XS | TERR-22 | done |
 
 **Goal.** Filed by the TERR-22 done ruling (`reviews/done-sweep/batch41-ruling-a.md` P4 and F2).
 TERR-22's budget check carries to VER-20, but `bench_ground_cover` has no mesh type, so the
@@ -4209,7 +4209,7 @@ reference run cannot measure what TERR-22 adds.
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (Performance budgets).
 
-**Built (review).** In `euc_terrain_render/tests/ground_cover.rs`:
+**Built.** In `euc_terrain_render/tests/ground_cover.rs`:
 - Two meadows (`Meadow::Tufts`, `Meadow::Meshes`) on the same 8 × 8 flat tiles. The mesh
   meadow's table is grass, a pebble and a flower, all ground cover. The pebble and the flower
   each take an eighth of the point tile (`per_m2 / 8`), ahead of the grass, which takes every
@@ -4232,11 +4232,13 @@ reference run cannot measure what TERR-22 adds.
 - On lavapipe the bench prints "not measured: llvmpipe … is a software rasteriser" and records
   nothing; the test passes there (13.8 s).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-e-ruling.md` row 3: MARK; built in #957 (`a29c65710`); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
 ### TERR-36 Erosion's output pinned, for runs on other machines
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | TERR-25 | review |
+| P4 | XS | TERR-25 | done |
 
 **Goal.** Filed by the TERR-25 done ruling (`reviews/done-sweep/batch43-ruling-b.md` F1).
 TERR-25's Goal is that an erosion "gives the same bits on every machine, so a replayed or
@@ -4262,7 +4264,7 @@ and TERR-36 (batch43-ruling-b.md P1) names the test.
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md) (What to build 16; Data
 formats, brush stroke log).
 
-**Built (review).**
+**Built.**
 - `erosion_bits_are_pinned` in `tests/erosion.rs`, on the file's fixed cone worlds:
   - a thermal region of 120 m across the corner of four standard tiles (4 tiles changed);
   - a hydraulic region of 100 m over the cone;
@@ -4277,11 +4279,13 @@ formats, brush stroke log).
 - VER-23 gains the cross-machine line naming the test (ARM and Windows).
 - `cargo test -p euc_terrain_cook` passes (debug, x86-64 Linux).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-e-ruling.md` row 4: MARK; built in #957 (`a29c65710`); the three pins accepted (qa-lead, delegated) there; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
 ### TERR-37 Brush stroke apply within its 8 ms row
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TERR-26 | review |
+| P4 | S | TERR-26 | done |
 
 **Goal.** Filed by the TERR-26 done ruling (`reviews/done-sweep/batch43-ruling-a.md` A1, F1), from
 TERR-26's Still open. `bench_brush_stroke` (a 32-dab raise of radius 50 m along 40 m on the 513²
@@ -4355,7 +4359,9 @@ Still open:
 - On one core the stroke is 11.2 ms, inside the hard limit and over the target: the band's
   `sqrt` and divide are most of it, and making them cheaper would change the tiles. A dab's
   fixed cost (the tile's copy, the compare and the undo patch) is about 1.4 ms of each.
-- Person check: the stroke and paint rows on reference hardware, with VER-20's benches.
+- Carried to VER-20 (sweep-all-e-ruling.md row 5): the stroke and paint benches on reference hardware.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-e-ruling.md` row 5: MARK WITH CARRY (VER-20: the stroke and paint benches on reference hardware); built in #994 (`a9407c3c9`); retro read in the ruling; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 
 ## Module rules for implementers

@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3) |
-| Level now | v1 CPU path in review (ISO-01 to ISO-06, ISO-08 to ISO-12 from the second round of feedback, ISO-14 to ISO-19 from the third, ISO-20 to ISO-22 from the fourth); GPU core done (ISO-07a to ISO-07e); GPU path in review (ISO-13 for the third round on one layer, ISO-23 for the layers, ISO-24 for the chunk cache's layers, ground and flutter, ISO-25 for its decals and baked shadows) |
+| Level now | v1 done: the CPU path (ISO-01 to ISO-06, ISO-08 to ISO-12, ISO-14 to ISO-22) and the GPU path (ISO-07a to ISO-07e, ISO-13, ISO-23 to ISO-25) |
 | Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
 | Checked against | `main` at `f19fc89` |
 
@@ -1488,7 +1488,7 @@ ISO-13 took those a frame of one layer can show; these take the rest.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ISO-13, ISO-08, ISO-11, ISO-19 | review |
+| P4 | L | ISO-13, ISO-08, ISO-11, ISO-19 | done |
 
 **Goal.** A game on the GPU path gets what the second and third rounds built on the CPU's layers:
 a house whose ground is unseen hides whole and the ground behind it shows, an unseen tree before
@@ -1612,7 +1612,7 @@ unchanged. PSOs: `iso.wgsl`'s text changes (the body becomes a function), so `is
 is rebuilt with the same result; new are `iso.gpu.prims.layered`, `iso.gpu.prims.under`,
 `iso.gpu.ground.layered`, `iso.gpu.ground.under` and the layer passes.
 
-**Built (review).** As above, in `euc_iso` only: new `gpu/layered.rs` and `gpu/layered.wgsl`
+**Built.** As above, in `euc_iso` only: new `gpu/layered.rs` and `gpu/layered.wgsl`
 (`IsoGpuLayers`, `IsoGpu::layered_frame`, `IsoGpu::read_layers`, `IsoGpuTexels`,
 `OBJECT_FORMAT`, the peeling draw), new `gpu/layers.rs` and `gpu/layers.wgsl`
 (`IsoGpuLayerPasses` with `reveal_anchors`, `cut_away`, `draw_explore_mask` and `xray`,
@@ -1699,11 +1699,13 @@ Person check:
 - The object id rides in `IsoInstance::side[3]`, documented as 0 before; it is 0 still for every
   plain frame.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 1: MARK; built in #699 (`c8d4c138`); cleared in `retro-b31-prs.md`, its checks decided in `batch31-ruling.md` P11; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
+
 ### ISO-24 Flutter, baked ground and layers in `GpuChunkCache`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ISO-23, ISO-09, ISO-10, ISO-19 | review |
+| P4 | L | ISO-23, ISO-09, ISO-10, ISO-19 | done |
 
 **Goal.** A game on the GPU path bakes the same chunks the CPU's `ChunkCache` bakes: anchored
 scenery with its under and ground layers, so `IsoGpuLayerPasses` reveals, cuts and fogs a
@@ -1818,7 +1820,7 @@ that a plain cache's compose is unchanged; the 28-byte budget of the layered com
 `iso.gpu.compose.layered`, `iso.gpu.compose.under` and `iso.gpu.compose.ground`, built the
 first time a layered frame is composed; `iso.gpu.compose` and `iso.gpu.mask` unchanged.
 
-**Built (review).** As above, in `euc_iso` only: `gpu/chunks.rs` (`GpuChunkCache::with_layers`,
+**Built.** As above, in `euc_iso` only: `gpu/chunks.rs` (`GpuChunkCache::with_layers`,
 `layers`, `with_ground_height`, `update_with_ground`, `repaint_animated`, `apply_setting`, the
 flutter step, the layered compose, `gpu_baked_texel_bytes`, `Drop`), `gpu/chunks.wgsl` (`part_vs`,
 `compose_layered_fs`, `compose_under_fs`, `compose_ground_fs`), `gpu/layered.rs` (`Objects`, the
@@ -1887,6 +1889,7 @@ Still open:
   which ISO-07d measured cheap.
 
 Person check:
+- Decided (delegated, Decision Maker, 2026-12-11), reviews/done-sweep/sweep-all-d-ruling.md P1: the PSOs as built, the 28 and 16 bytes a sample, the copies made on first reveal or cut.
 - **PSOs added.** `iso.gpu.compose.layered`, `iso.gpu.compose.under` and
   `iso.gpu.compose.ground`, built the first time a layered frame is composed. `chunks.wgsl`
   gained those entry points, so `iso.gpu.compose` and `iso.gpu.mask` are rebuilt from new text
@@ -1896,11 +1899,13 @@ Person check:
 - A layered frame's copies are now made on its first reveal or cut, so that call allocates
   where it did not before.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 2: MARK; built in #717 (`39c059e7`); retro read and its PSO checks decided in this ruling (P1); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
+
 ### ISO-25 Decals and baked shadows in `GpuChunkCache`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ISO-24, ISO-09, ISO-16 | review |
+| P4 | M | ISO-24, ISO-09, ISO-16 | done |
 
 **Goal.** A game on the GPU path gets the rest of the CPU cache's options: decals painted into
 the baked rasters after the bake (a stain on the ground, kept for chunks baked later), and
@@ -2011,7 +2016,7 @@ of the world point). PSOs: new `iso.gpu.marks.shadow`, `iso.gpu.marks.decal`,
 `iso.gpu.ground.repaint` (surface write mask), and the text of `ground.wgsl` and `layers.wgsl`,
 so the ground and layer-pass pipelines are rebuilt.
 
-**Built (review).** As above, in `euc_iso` only: new `gpu/marks.rs` and `gpu/marks.wgsl`
+**Built.** As above, in `euc_iso` only: new `gpu/marks.rs` and `gpu/marks.wgsl`
 (`MarkPipes`: the mark, decal and seed passes; `SunCasters`, `DecalUpload`), `gpu/chunks.rs`
 (`with_baked_shadows`, `baked_shadows`, `shadow_reach`, `invalidate`, `add_decal`, `decals`,
 `clear_decals`, `seed_light`; marks and kept decals at bake), `gpu/ground.rs` and
@@ -2080,6 +2085,7 @@ Still open:
 - The CPU's `shade_baked` (ISO-22) still has no GPU twin (ISO-24).
 
 Person check:
+- Decided (delegated, Decision Maker, 2026-12-11), reviews/done-sweep/sweep-all-d-ruling.md P1: the PSOs added and changed as built, the ground-layer repaint as a pass, `Texel::shadowed` filled from the mark.
 - **PSOs added.** `iso.gpu.marks.shadow`, `iso.gpu.marks.decal`, `iso.gpu.marks.decal_ground`
   and `iso.gpu.marks.seed` (built on first use by a cache), and `iso.gpu.ground.layer_repaint`
   (built with the layered pipelines).
@@ -2092,6 +2098,8 @@ Person check:
 - A layered frame's ground-layer repaint is now a render pass (was a texture upload).
 - `IsoGpu::read_texels` and `read_layers` now fill `Texel::shadowed` from the mark; it is false
   wherever no baked shadow was marked, as before.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 3: MARK; built in #725 (`53fb2502`); retro read and its PSO checks decided in this ruling (P1); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
 
 ## Module rules for implementers
 
