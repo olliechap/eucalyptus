@@ -134,7 +134,9 @@
 
 **Done (hull vertex floor, PHYS-38, done).** The collider cook refuses a hull vertex budget below 8, so a cooked hull never has more vertices than its budget.
 
-**Still to do.** Ragdoll drive targets (`set_ragdoll_drive_targets`) and blending out of a ragdoll. Region islands, seams and moving the origin of a live world. The contact cache in body-state snapshots, as an optional `MPSN` section from the in-house backend (PHYS-09), and the rollback budget on the reference machine; the full snapshot clones the whole backend state. D6 joints. Island and BVH debug draw, and wiring debug lines into a viewport. Allocation-free queries and Morton ordering of batch rays. The settings for later phases. Cloth, vehicles and destruction hooks. The rest of the agent surface: batch rays, overlaps, sweeps, rewound rays, impulses, body edits, debug draw toggling, step capture, the determinism check, materials, the collision matrix and invariants.
+**Built (region grid, PHYS-06a, review).** `PhysicsWorldDesc::regions: Option<RegionGrid>` divides space into square regions on x–z (`RegionGrid { anchor, size_m }`: `anchor` the corner of region `(0, 0)`, `size_m` a whole number of metres whose half plus `SEAM_MARGIN_M`, 64 m, fits `WorldPos::MAX_LOCAL_RANGE`, so at most 8,064 m). `region_of` puts a point on an edge in the region on its +x or +z side and always agrees with `bounds`; `origin` is the region's centre at the anchor's height. A grid world keeps one backend world per region, measured from that region's origin (`src/world/grid.rs`): engine `BodyHandle`, `ColliderHandle` and `JointHandle`s come from one world-wide allocator per kind and map to a region and its own handle. A body goes to the region that holds its position; `teleport_body` past its region's core and margin moves it, with its colliders, velocity and handles, to the region that holds the target. A region is made when a body first lands in it and dropped at the end of the step that finds it empty. Each region with an awake dynamic or a kinematic body steps as one job on the caller's pool (`parallel_chunks_mut`), the others only advance their tick, and events merge in region order and then in the world's event order, so state hashes are the same on any worker count (`tests/regions.rs`, and at 1,000 bodies and 600 ticks in release). `PhysicsWorld::region_grid`, `body_region` and `regions` (ascending; `(0, 0)` alone without a grid), and `PhysicsStats::regions`, `regions_active` and `beyond_margin`. Full snapshots clone every region and restore the region set; body-state snapshots of a grid world hold region-local poses with a `BodyState::region` each and write `MPSN` version 2 (each body's region after the kinds), which a world without a grid never writes: it writes version 1 byte for byte as before, and version 1 reads with every body in region `(0, 0)`. A world without a grid is unchanged: its state hashes and snapshot bytes are pinned against the code before (`no_grid_world_is_unchanged`). `physics.region_size_m` is live as `PhysicsWorldDesc::region_size_m`, which `grid_at(anchor)` uses. Not yet across regions: a joint between two regions is refused (`InvalidValue`), a body that drifts past its margin stays and is counted, `step_subset` on a grid world is refused, a grid world's scene query holds no colliders and it keeps no rewind buffer (PHYS-06b to PHYS-06e).
+
+**Still to do.** Ragdoll drive targets (`set_ragdoll_drive_targets`) and blending out of a ragdoll. Static batches, cell streaming, queries, rewind, joints and seams across regions (PHYS-06b to PHYS-06e). The contact cache in body-state snapshots, as an optional `MPSN` section from the in-house backend (PHYS-09), and the rollback budget on the reference machine; the full snapshot clones the whole backend state. D6 joints. Island and BVH debug draw, and wiring debug lines into a viewport. Allocation-free queries and Morton ordering of batch rays. The settings for later phases. Cloth, vehicles and destruction hooks. The rest of the agent surface: batch rays, overlaps, sweeps, rewound rays, impulses, body edits, debug draw toggling, step capture, the determinism check, materials, the collision matrix and invariants.
 
 ## Purpose and scope
 
@@ -227,7 +229,7 @@ that distance an `f32` position is rounded by up to about 6e-5 m, which is close
 τ (1e-4 m). PHYS-24's contact query is exact to 5.7e-7 m against the `f32` poses it is given, at
 offsets of 0, 100 m and 1 km (`ci-logs/phys24-distance-accuracy.md`). The rounding of the pose
 itself is not the query's error, and the mover has to allow for it. A larger
-`physics.region_size_m` (up to 8,192 m) puts a pawn up to about 4.2 km out, where the rounding
+`physics.region_size_m` (up to 8,064 m, PHYS-06a) puts a pawn up to about 4.2 km out, where the rounding
 is up to about 2.4e-4 m, which is more than τ. The mover's guarantees hold only within the
 default region size. A collider reaching past 1 km from the physics origin draws a load
 warning and is counted (`PhysicsWorld::beyond_world_extent`): contacts are not measured there.
@@ -493,7 +495,8 @@ pub struct PhysicsWorldDesc {
     pub gravity: Vec3,
     pub tick_hz: u32,                 // 60 or 128; must match TickClock
     pub substeps: u8,                 // default 4 @60 Hz, 2 @128 Hz
-    pub region_size_m: f32,           // default 2048.0
+    pub region_size_m: f64,           // default 2048.0; the size `grid_at` uses
+    pub regions: Option<RegionGrid>,  // None: one region at `origin` (PHYS-06a)
     pub deterministic: bool,
     pub rewind_ticks: u16,            // 0 disables RewindBuffer
     pub memory_budget_bytes: u64,

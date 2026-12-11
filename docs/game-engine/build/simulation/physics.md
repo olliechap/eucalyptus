@@ -731,6 +731,61 @@ pub struct BodyState { /* … */ pub region: RegionId }  // translation stays re
 regions. A world without a grid makes no extra allocation per step and its goldens did not move.
 MPSN version 1 files still read.
 
+**Built (review).** `src/region.rs` (`RegionId`, `RegionGrid`, `SEAM_MARGIN_M`, the engine
+handle `Slots`) and `src/world/grid.rs` (the grid world). A grid world is an outer
+`PhysicsWorld` that keeps the engine handles, ECS links, tick and merged events, and holds a
+`BTreeMap<RegionId, PhysicsWorld>` of region worlds without a grid, each built from the world's
+description with the region's origin and no rewind buffer, so every region runs the existing
+single-region code unchanged. Every public method that touches a body, collider or joint routes
+through the handle maps; a world without a grid takes none of the new branches.
+- **Unchanged without a grid.** `no_grid_world_is_unchanged` pins the determinism pile's 200
+  folded state hashes, its last hash, and the bytes of a full and a moving-bodies snapshot,
+  taken on `34833eb` before the change; they still write `MPSN` version 1. The whole
+  `euc_physics` suite passes unchanged apart from one line: `hostile_bytes_never_panic` now uses
+  version 3 as the unknown version, since 2 is read.
+- **Placement.** `create_body` places by position; `attach_collider` follows its body.
+  `teleport_body` inside the body's core plus margin stays in its region, and past it moves the
+  body (colliders re-attached from their stored descriptions, velocity kept, engine handles
+  unchanged) to the region that holds the target; a jointed body cannot leave (until PHYS-06e).
+  A joint to the world gives `frame_b` from the world's origin, converted to the region's in
+  `f64`. `create_joint` across regions is `InvalidValue`. `set_kinematic_target` past the
+  region's 4,096 m is the region world's `OutOfRegion`.
+- **Step.** Regions with an awake dynamic body or any kinematic body step one job each through
+  `JobSystem::parallel_chunks_mut` (chunks of 1); the rest advance their tick and release held
+  bodies without running the backend. Events from each region are appended in `RegionId` order
+  and stably sorted by the world's event key; geometry changes are drained in region order.
+  Regions whose world holds no body are dropped at the end of the step (their pending geometry
+  changes kept).
+- **Snapshots.** `snapshot()` is a `GridSnapshot` (outer state, handle maps, one full snapshot
+  per region); `restore` replaces the region set. Body-state snapshots hold engine handles,
+  region-local poses and each body's region, check every body's region and kind before any
+  change, and restore through each region's own restore. `restore_present` filters the same
+  way. The layout hash adds the grid, so a grid snapshot never restores into a world without one.
+- **Hash and stats.** `state_hash` walks bodies in engine handle order with their region;
+  `stats` sums the regions and adds `regions`, `regions_active` (last step) and `beyond_margin`.
+
+Differences from the WP:
+- **`region_size_m` field.** The setting goes live as `PhysicsWorldDesc::region_size_m` (rounded,
+  clamped to 256..=8,064) and `PhysicsWorldDesc::grid_at(anchor)`, since `regions` holds a whole
+  grid with its anchor, which no setting gives.
+- **Whole-metre origins.** Step 1's "origins are whole metres when the anchor is" holds for an
+  even size (half of an odd size is a half metre); `RegionGrid::new` refuses only fractional
+  sizes, as the WP says, and the doc says so.
+- **Region jobs.** One job per region through `parallel_chunks_mut`, not `Scope::spawn` with a
+  `JobDesc`, so `euc_physics` gains no `euc_memory` dependency; jobs are tagged as the pool's
+  chunks are.
+- **Full-size worker test in release.** `regions_step_the_same_on_any_worker_count` runs 16
+  regions of 9 bodies for 120 ticks in `cargo test`; the WP's size (1,000 bodies, 600 ticks,
+  five runs) is `regions_step_the_same_on_any_worker_count_at_full_size`, ignored, because it
+  took about nine minutes in debug on a loaded container. It passes in release in 9 s
+  (`cargo test --release -p euc_physics --test regions -- --ignored`).
+- **Added.** `teleport_moves_a_body_to_another_region` (the move, its handles and velocity, and
+  the old region dropped), and `snapshot.rs` checks that a version 2 file refuses every cut.
+
+Left for later packages, as their WPs say: a grid world's `query()` holds no colliders and
+`rewind()` is `None` (PHYS-06d); `step_subset` on a grid world is `InvalidValue` and a body past
+its margin stays and is counted (PHYS-06e); `debug_draw` draws nothing on a grid world.
+
 ### PHYS-06b Static collider batches as prebuilt subtrees
 
 | Milestone | Size | Depends on | Status |
