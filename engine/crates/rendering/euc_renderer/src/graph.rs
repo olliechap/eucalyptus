@@ -24,9 +24,9 @@ use std::sync::{Arc, OnceLock};
 use euc_kernel::{JobDesc, JobSystem, TaskPriority};
 use euc_memory::MemTag;
 use euc_rhi::{
-    AccessScope, Barrier, BindGroupEntry, BindGroupLayout, BindingResource, Buffer, BufferDesc,
-    BufferUsage, ColorAttachment, CommandEncoder, CommandList, DepthAttachment, Device, Format,
-    GpuTimestamp, LoadOp, QueueKind, RenderPassDesc, SplitPhase, StoreOp, SubresourceRange,
+    AccessScope, Barrier, BindGroupDesc, BindGroupEntry, BindGroupLayout, BindingResource, Buffer,
+    BufferDesc, BufferUsage, ColorAttachment, CommandEncoder, CommandList, DepthAttachment, Device,
+    Format, GpuTimestamp, LoadOp, QueueKind, RenderPassDesc, SplitPhase, StoreOp, SubresourceRange,
     Texture, TextureDesc, TextureState, TextureUsage,
 };
 
@@ -434,7 +434,16 @@ pub struct RenderGraph {
     views: Vec<ViewId>,
     current_view: Option<usize>,
     errors: Vec<String>,
+    /// Name strings to reuse: a graph made by [`Self::reusing`] starts with the last frame's,
+    /// so declaring the same names again allocates none (REND-53).
+    strings: Vec<String>,
+    /// The declaration order compile sorts, and the passes' infos, kept with the rest.
+    decl_order: Vec<usize>,
+    infos: Vec<PassInfo>,
 }
+
+/// The capacity a name string starts with, so one reused for a longer name rarely grows.
+const NAME_CAPACITY: usize = 64;
 
 impl Default for RenderGraph {
     fn default() -> Self {
@@ -451,7 +460,43 @@ impl RenderGraph {
             views: Vec::new(),
             current_view: None,
             errors: Vec::new(),
+            strings: Vec::new(),
+            decl_order: Vec::new(),
+            infos: Vec::new(),
         }
+    }
+
+    /// A graph that starts with the lists and name strings of the last graph `cache` compiled
+    /// (REND-53): a frame that declares what the last one did grows no list and allocates no
+    /// name. Declaring through it is the same as through [`Self::new`].
+    pub fn reusing(cache: &mut GraphCache) -> Self {
+        cache.spare.take().unwrap_or_default()
+    }
+
+    /// Empties the graph for [`Self::reusing`], keeping its lists' capacity and its strings.
+    fn into_spare(mut self) -> Self {
+        let mut strings = std::mem::take(&mut self.strings);
+        strings.extend(self.resources.drain(..).map(|r| r.name));
+        for names in &mut self.names {
+            strings.extend(names.drain().map(|(name, _)| name));
+        }
+        strings.extend(self.passes.drain(..).map(|p| p.name));
+        for string in &mut strings {
+            string.clear();
+        }
+        self.strings = strings;
+        self.views.clear();
+        self.current_view = None;
+        self.errors.clear();
+        self.decl_order.clear();
+        self
+    }
+
+    /// An empty string from the spares, or a new one.
+    fn string(&mut self) -> String {
+        self.strings
+            .pop()
+            .unwrap_or_else(|| String::with_capacity(NAME_CAPACITY))
     }
 
     /// Starts declaring for a view: names created or looked up until [`Self::end_view`] are
@@ -472,11 +517,16 @@ impl RenderGraph {
         self.current_view.map(|i| self.views[i])
     }
 
-    fn scoped_name(&self, view: Option<usize>, name: &str) -> String {
+    fn scoped_name(&mut self, view: Option<usize>, name: &str) -> String {
+        use std::fmt::Write as _;
+        let mut out = self.string();
         match view {
-            Some(index) => format!("view{}/{name}", self.views[index].0),
-            None => name.to_string(),
+            Some(index) => {
+                let _ = write!(out, "view{}/{name}", self.views[index].0);
+            }
+            None => out.push_str(name),
         }
+        out
     }
 
     fn add_resource(&mut self, name: &str, kind: ResourceKind, origin: Origin) -> u32 {
@@ -489,16 +539,18 @@ impl RenderGraph {
                     (Origin::Transient, Origin::Transient)
                 );
             if !same {
+                let scoped = self.scoped_name(view, name);
                 self.errors.push(format!(
-                    "{} is declared twice with different descriptions",
-                    self.scoped_name(view, name)
+                    "{scoped} is declared twice with different descriptions"
                 ));
+                self.strings.push(scoped);
             }
             return existing;
         }
         let id = self.resources.len() as u32;
+        let scoped = self.scoped_name(view, name);
         self.resources.push(Resource {
-            name: self.scoped_name(view, name),
+            name: scoped,
             view,
             kind,
             origin,
@@ -509,7 +561,9 @@ impl RenderGraph {
         if self.names.len() <= scope {
             self.names.resize_with(scope + 1, HashMap::new);
         }
-        self.names[scope].insert(name.to_string(), id);
+        let mut key = self.string();
+        key.push_str(name);
+        self.names[scope].insert(key, id);
         id
     }
 
@@ -591,22 +645,30 @@ impl RenderGraph {
         name: &str,
         desc: GraphTextureDesc,
     ) -> HistoryTexture {
+        let mut half = self.string();
+        half.push_str(name);
+        half.push_str(".previous");
         let previous = self.add_resource(
-            &format!("{name}.previous"),
+            &half,
             ResourceKind::Texture(desc),
             Origin::History {
                 view,
                 previous: true,
             },
         );
+        half.clear();
+        half.push_str(name);
+        half.push_str(".current");
         let current = self.add_resource(
-            &format!("{name}.current"),
+            &half,
             ResourceKind::Texture(desc),
             Origin::History {
                 view,
                 previous: false,
             },
         );
+        half.clear();
+        self.strings.push(half);
         HistoryTexture {
             previous: GraphTexture {
                 id: previous,
@@ -710,19 +772,59 @@ impl RenderGraph {
     fn compile_with(
         mut self,
         options: &CompileOptions,
-        cache: Option<&mut GraphCache>,
+        mut cache: Option<&mut GraphCache>,
     ) -> Result<CompiledGraph, RenderError> {
-        let mut decl_order: Vec<usize> = (0..self.passes.len()).collect();
+        let mut decl_order = std::mem::take(&mut self.decl_order);
+        let mut infos = std::mem::take(&mut self.infos);
+        let (schedule, hit) =
+            self.compile_parts(options, cache.as_deref_mut(), &mut decl_order, &mut infos)?;
+        let origins: Vec<Origin> = self.resources.iter().map(|r| r.origin).collect();
+        let compiled = CompiledGraph::assemble(schedule, origins, &mut infos, hit);
+        if let Some(cache) = cache {
+            // What is left of this frame's graph starts the next one (REND-53).
+            for info in &mut infos {
+                info.executor = None;
+            }
+            (self.decl_order, self.infos) = (decl_order, infos);
+            cache.spare = Some(self.into_spare());
+        }
+        Ok(compiled)
+    }
+
+    /// Runs the setups into `infos`, in `decl_order`, and works out or reuses the schedule.
+    /// True when the schedule came from `cache`.
+    fn compile_parts(
+        &mut self,
+        options: &CompileOptions,
+        cache: Option<&mut GraphCache>,
+        decl_order: &mut Vec<usize>,
+        infos: &mut Vec<PassInfo>,
+    ) -> Result<(Arc<Schedule>, bool), RenderError> {
+        decl_order.clear();
+        decl_order.extend(0..self.passes.len());
         // The index breaks ties, so the order is total and an unstable sort gives the stable
         // one's result without its buffer.
         decl_order.sort_unstable_by_key(|&i| {
             let pass = &self.passes[i];
             (pass.point, pass.view.map_or(0, |v| v + 1), pass.order, i)
         });
-        let mut infos: Vec<PassInfo> = (0..self.passes.len())
-            .map(|_| PassInfo::default())
-            .collect();
-        for &index in &decl_order {
+        // Last frame's infos, emptied, keep their access lists' capacity.
+        infos.truncate(self.passes.len());
+        for info in infos.iter_mut() {
+            let (mut accesses, mut color) = (
+                std::mem::take(&mut info.accesses),
+                std::mem::take(&mut info.color),
+            );
+            accesses.clear();
+            color.clear();
+            *info = PassInfo {
+                accesses,
+                color,
+                ..PassInfo::default()
+            };
+        }
+        infos.resize_with(self.passes.len(), PassInfo::default);
+        for &index in decl_order.iter() {
             let Some(setup) = self.passes[index].setup.take() else {
                 continue;
             };
@@ -731,18 +833,17 @@ impl RenderGraph {
             self.current_view = view;
             // The name is lent to the builder for the setup and put back after.
             let pass_name = std::mem::take(&mut self.passes[index].name);
-            let mut info = PassInfo::default();
+            let info = &mut infos[index];
             let executor = {
                 let mut builder = PassBuilder {
-                    graph: &mut self,
-                    info: &mut info,
+                    graph: self,
+                    info,
                     pass_name: &pass_name,
                 };
                 setup(&mut builder)
             };
             self.passes[index].name = pass_name;
-            info.executor = Some(executor);
-            infos[index] = info;
+            infos[index].executor = Some(executor);
             self.current_view = previous_view;
         }
 
@@ -752,21 +853,19 @@ impl RenderGraph {
         }
         // A graph with declaration errors is never cached.
         let cache = cache.filter(|_| errors.is_empty());
-        let origins: Vec<Origin> = self.resources.iter().map(|r| r.origin).collect();
         let Some(cache) = cache else {
-            let schedule = Arc::new(self.schedule(&decl_order, &infos, options)?);
-            return Ok(CompiledGraph::assemble(schedule, origins, infos, false));
+            let schedule = Arc::new(self.schedule(decl_order, infos, options)?);
+            return Ok((schedule, false));
         };
         cache.key.clear();
-        self.write_key(&infos, options, &mut cache.key);
+        self.write_key(infos, options, &mut cache.key);
         if let Some((key, schedule)) = &cache.kept
             && *key == cache.key
         {
             cache.stats.hits += 1;
-            let schedule = Arc::clone(schedule);
-            return Ok(CompiledGraph::assemble(schedule, origins, infos, true));
+            return Ok((Arc::clone(schedule), true));
         }
-        let schedule = Arc::new(self.schedule(&decl_order, &infos, options)?);
+        let schedule = Arc::new(self.schedule(decl_order, infos, options)?);
         cache.stats.misses += 1;
         let mut key = std::mem::take(&mut cache.key);
         if let Some((old, _)) = cache.kept.take() {
@@ -774,7 +873,7 @@ impl RenderGraph {
         }
         key.shrink_to_fit();
         cache.kept = Some((key, Arc::clone(&schedule)));
-        Ok(CompiledGraph::assemble(schedule, origins, infos, false))
+        Ok((schedule, false))
     }
 
     /// Everything [`Self::schedule`] reads, as exact bytes: two graphs with the same key compile
@@ -1200,11 +1299,11 @@ impl RenderGraph {
             barriers,
             final_barriers,
             edges: sorted_edges,
-            report: AliasReport {
+            report: Arc::new(AliasReport {
                 transient_bytes,
                 allocated_bytes,
                 slots: Vec::new(),
-            },
+            }),
             json: OnceLock::new(),
         }
         .with_report())
@@ -1550,14 +1649,15 @@ struct Schedule {
     barriers: Vec<Vec<GraphBarrier>>,
     final_barriers: Vec<GraphBarrier>,
     edges: Vec<(usize, usize)>,
-    report: AliasReport,
+    /// Shared, so a frame's report takes it without copying its names (REND-53).
+    report: Arc<AliasReport>,
     /// [`CompiledGraph::to_json`]'s body, after the frame number, made once.
     json: OnceLock<String>,
 }
 
 impl Schedule {
     fn with_report(mut self) -> Self {
-        self.report.slots = self
+        Arc::make_mut(&mut self.report).slots = self
             .slots
             .iter()
             .map(|slot| {
@@ -1577,6 +1677,8 @@ impl Schedule {
 #[derive(Default)]
 pub struct GraphCache {
     kept: Option<(Vec<u8>, Arc<Schedule>)>,
+    /// The last compiled graph, emptied, for [`RenderGraph::reusing`] (REND-53).
+    spare: Option<RenderGraph>,
     /// This compile's key, written in place.
     key: Vec<u8>,
     stats: GraphCacheStats,
@@ -1633,7 +1735,7 @@ impl CompiledGraph {
     fn assemble(
         schedule: Arc<Schedule>,
         origins: Vec<Origin>,
-        mut infos: Vec<PassInfo>,
+        infos: &mut [PassInfo],
         cache_hit: bool,
     ) -> Self {
         let mut executors = Vec::with_capacity(schedule.executed.len());
@@ -1697,6 +1799,12 @@ impl CompiledGraph {
         &self.schedule.report
     }
 
+    /// [`Self::alias_report`], shared with the schedule: what a frame's report holds, the same
+    /// on every frame that reuses the schedule (REND-53).
+    pub fn alias_report_shared(&self) -> Arc<AliasReport> {
+        Arc::clone(&self.schedule.report)
+    }
+
     pub fn physical_slots(&self) -> &[PhysicalSlot] {
         &self.schedule.slots
     }
@@ -1745,9 +1853,19 @@ impl CompiledGraph {
 
     /// The render graph dump: passes, resources and barriers as JSON.
     pub fn to_json(&self, frame: u64) -> String {
+        let mut out = String::new();
+        self.write_json(frame, &mut out);
+        out
+    }
+
+    /// [`Self::to_json`] into `out`, replacing what it held: a string kept from frame to frame
+    /// allocates nothing once it is long enough (REND-53).
+    pub fn write_json(&self, frame: u64, out: &mut String) {
+        use std::fmt::Write as _;
         // The body depends on the schedule alone, so a cached schedule makes it once.
         let body = self.schedule.json.get_or_init(|| self.json_body());
-        format!("{{\"frame\":{frame},{body}")
+        out.clear();
+        let _ = write!(out, "{{\"frame\":{frame},{body}");
     }
 
     /// The dump after its frame number.
@@ -2121,7 +2239,9 @@ impl CompiledGraph {
             .enumerate()
             .map(|(position, &pass)| {
                 let view_id = schedule.pass_views[pass].map(|v| schedule.views[v]);
-                let (color, depth) = self.attachments[position].clone();
+                // Each pass records once: its attachment list moves into its context (REND-53).
+                let color = std::mem::take(&mut self.attachments[position].0);
+                let depth = self.attachments[position].1;
                 let viewport = color
                     .iter()
                     .map(|c| c.texture.id)
@@ -2435,6 +2555,17 @@ impl PassContext<'_> {
     ) {
         self.bind_groups
             .bind(self.device, self.encoder, index, label, layout, entries);
+    }
+
+    /// [`Self::bind`] with a description made ahead, such as one a pass's setup built once for
+    /// all its draws (REND-53): its label, layout and entries, kept like any other.
+    pub fn bind_desc(&mut self, index: u32, desc: &BindGroupDesc) {
+        self.bind(
+            index,
+            &desc.label,
+            desc.layout,
+            desc.entries.iter().cloned(),
+        );
     }
 
     /// [`Self::bind`] with `resources` at bindings 0, 1, 2... in order.

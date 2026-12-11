@@ -1,4 +1,5 @@
-//! Spec excerpts, a symbol index, the module catalogue and the settings catalogue.
+//! Spec excerpts, a symbol index, the module catalogue and the settings catalogue, and the
+//! lexical spec, symbol and decision search the `engine_*_search` tools serve ([`search`]).
 //!
 //! Context packs are plain text, not a model call. [`load_modules`] reads the module specs
 //! so the studio and agents see the same engine map, [`settings`] reads the settings each
@@ -9,9 +10,11 @@
 pub mod loc_ids;
 mod modules;
 pub mod new_game;
+pub mod search;
 pub mod settings;
 
 pub use modules::{load_modules, ModuleSpec, MODULES_DIR};
+pub use search::{DecisionRow, Hit, PublicSymbol, SearchIndex, SpecSection};
 
 /// The engine repository this crate was built from: an engine clone, or cargo's checkout of the
 /// engine as a git dependency. Its `docs/` and `engine/content/` are the engine's specs and sample

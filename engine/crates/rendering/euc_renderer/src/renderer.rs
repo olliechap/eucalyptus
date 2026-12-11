@@ -111,7 +111,8 @@ pub struct FrameReport {
     /// Passes culled because nothing used their output.
     pub culled: Vec<String>,
     pub barriers: usize,
-    pub alias: AliasReport,
+    /// What aliasing saved: the compiled schedule's report, shared with it (REND-53).
+    pub alias: Arc<AliasReport>,
     pub scene: SceneStats,
     /// Submission serial of the frame's command lists.
     pub serial: u64,
@@ -138,6 +139,40 @@ pub struct FrameReport {
 }
 
 impl FrameReport {
+    /// Copies this report into `kept`, reusing its lists and their strings: what
+    /// [`Renderer::last_report`] keeps, without a fresh allocation for every pass name once the
+    /// frames repeat (REND-53).
+    fn keep_into(&self, kept: &mut FrameReport) {
+        let FrameReport {
+            frame,
+            passes,
+            culled,
+            barriers,
+            alias,
+            scene,
+            serial,
+            command_lists,
+            translucent_late,
+            staging,
+            counters,
+            pending_features,
+            rebuilding_features,
+        } = self;
+        kept.frame = *frame;
+        kept.passes.clone_from(passes);
+        kept.culled.clone_from(culled);
+        kept.barriers = *barriers;
+        kept.alias = Arc::clone(alias);
+        kept.scene.clone_from(scene);
+        kept.serial = *serial;
+        kept.command_lists = *command_lists;
+        kept.translucent_late = *translucent_late;
+        kept.staging.clone_from(staging);
+        kept.counters.clone_from(counters);
+        kept.pending_features.clone_from(pending_features);
+        kept.rebuilding_features.clone_from(rebuilding_features);
+    }
+
     /// The value of the counter row named `name` (`vt.fallback_frames`), when a feature reported it.
     pub fn counter(&self, name: &str) -> Option<u64> {
         self.counters.iter().find(|r| r.is(name)).map(|r| r.value)
@@ -1059,7 +1094,8 @@ impl Renderer {
         );
         created.sort_unstable();
         created.dedup();
-        let mut graph = RenderGraph::new();
+        // Last frame's lists and names, so declaring the same graph allocates none (REND-53).
+        let mut graph = RenderGraph::reusing(&mut self.graph_cache);
         let mut translucent_late = 0;
         for view in &views {
             graph.begin_view(view.id);
@@ -1125,7 +1161,7 @@ impl Renderer {
             transient_budget_bytes: self.settings.transient_heap_mb as u64 * 1024 * 1024,
         };
         let compiled = graph.compile_cached(&options, &mut self.graph_cache)?;
-        self.last_graph = Some(compiled.to_json(self.frame));
+        compiled.write_json(self.frame, self.last_graph.get_or_insert_with(String::new));
         let mut report = FrameReport {
             frame: self.frame,
             passes: compiled
@@ -1135,7 +1171,7 @@ impl Renderer {
                 .collect(),
             culled: compiled.culled().iter().map(|s| s.to_string()).collect(),
             barriers: compiled.barrier_count(),
-            alias: compiled.alias_report().clone(),
+            alias: compiled.alias_report_shared(),
             scene: scene_stats,
             serial: 0,
             command_lists: 0,
@@ -1194,10 +1230,11 @@ impl Renderer {
                 jobs.worker_count() + 1,
             )?,
             None => {
-                let mut encoder = device.encoder_labeled(
-                    QueueKind::Graphics,
-                    &format!("renderer.frame{}", self.frame),
-                );
+                // The label in a string kept from frame to frame (REND-53).
+                let label = &mut scratch.name;
+                label.clear();
+                let _ = write!(label, "renderer.frame{}", self.frame);
+                let mut encoder = device.encoder_labeled(QueueKind::Graphics, label);
                 let executed = compiled.execute(
                     &device,
                     &mut encoder,
@@ -1288,7 +1325,8 @@ impl Renderer {
         {
             self.unproven = false;
         }
-        self.last_report = report.clone();
+        // Into the kept report's lists, so its names reuse last frame's strings (REND-53).
+        report.keep_into(&mut self.last_report);
         Ok(report)
     }
 

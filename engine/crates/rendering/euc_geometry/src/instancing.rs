@@ -29,13 +29,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::impostor::{Handover, ImpostorId, Impostors};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
+use euc_renderer::PassContext;
 use euc_renderer::{
     GeometryId, GpuScene, InstanceDesc, InstanceId, MaterialId, PrepareContext, RenderError,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, CommandEncoder,
-    ComputePassDesc, Device, Format, PipelineHandle, Texture, TextureDesc, TextureRegion,
-    TextureUsage,
+    BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, ComputePassDesc, Device,
+    Format, PipelineHandle, Texture, TextureDesc, TextureRegion, TextureUsage,
 };
 
 /// How the culls read the cull table, a `texture_2d<u32>` bound as `cull_table`: entry `i` is
@@ -277,7 +277,7 @@ impl Batcher {
     /// is its own compute pass, so it sees everything the one before wrote.
     pub(crate) fn record(
         &self,
-        encoder: &mut CommandEncoder,
+        ctx: &mut PassContext<'_>,
         view_group: &BindGroupDesc,
         scene_group: euc_rhi::BindGroup,
         run: BatchRun,
@@ -286,8 +286,9 @@ impl Batcher {
         for word in [run.capacity, run.bins, run.keys, run.count_draws] {
             bytes.extend(word.to_le_bytes());
         }
-        encoder.update_buffer(run.params, 0, &bytes);
-        encoder.clear_buffer(run.table, 0, Some(table_size(run.bins, run.keys)));
+        ctx.encoder.update_buffer(run.params, 0, &bytes);
+        ctx.encoder
+            .clear_buffer(run.table, 0, Some(table_size(run.bins, run.keys)));
         let group = BindGroupDesc::sequential(
             "geometry.batch",
             self.layout,
@@ -312,13 +313,13 @@ impl Batcher {
             ),
         ];
         for (pipeline, label, [x, y]) in steps {
-            encoder.begin_compute_pass(&ComputePassDesc::new(label));
-            encoder.set_pipeline(pipeline);
-            encoder.bind_transient(0, view_group);
-            encoder.set_bind_group(1, scene_group);
-            encoder.bind_transient(2, &group);
-            encoder.dispatch(x, y, 1);
-            encoder.end_compute_pass();
+            ctx.encoder.begin_compute_pass(&ComputePassDesc::new(label));
+            ctx.encoder.set_pipeline(pipeline);
+            ctx.bind_desc(0, view_group);
+            ctx.encoder.set_bind_group(1, scene_group);
+            ctx.bind_desc(2, &group);
+            ctx.encoder.dispatch(x, y, 1);
+            ctx.encoder.end_compute_pass();
         }
     }
 }

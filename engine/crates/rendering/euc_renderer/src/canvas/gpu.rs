@@ -323,7 +323,7 @@ pub(super) fn pipeline(
 /// coverage masks by slot and `input` the texture a [`Source::Input`] batch samples.
 pub(super) fn record(
     gpu: &Gpu,
-    encoder: &mut euc_rhi::CommandEncoder,
+    ctx: &mut crate::PassContext<'_>,
     overlay: bool,
     vertices: &[f32],
     batches: &[Batch],
@@ -341,7 +341,7 @@ pub(super) fn record(
     ) else {
         return;
     };
-    encoder.set_vertex_buffer(0, buffer, 0);
+    ctx.encoder.set_vertex_buffer(0, buffer, 0);
     let mut bound = None;
     for batch in batches {
         let bindings = match batch.source {
@@ -384,14 +384,11 @@ pub(super) fn record(
             continue;
         };
         if bound != Some(pipeline) {
-            encoder.set_pipeline(pipeline);
+            ctx.encoder.set_pipeline(pipeline);
             bound = Some(pipeline);
         }
-        encoder.bind_transient(
-            0,
-            &BindGroupDesc::sequential("renderer.canvas2d", layout, resources),
-        );
-        encoder.draw(batch.count, 1, batch.first, 0);
+        ctx.bind_sequential(0, "renderer.canvas2d", layout, resources);
+        ctx.encoder.draw(batch.count, 1, batch.first, 0);
     }
     gpu.device.destroy_buffer(buffer);
 }

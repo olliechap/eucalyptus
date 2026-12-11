@@ -38,7 +38,9 @@
 
 **Built (Tiled and LDtk import, TILE-03, done).** `euc_tilemap_cook` (L3, the module's cook side; peer edge to `euc_tilemap`) imports a Tiled map (`.tmx` or `.tmj`, with `.tsx` or `.tsj` tile sets) or one level of an LDtk project (`.ldtk`, with its `.ldtkl` file) into a `TileMapAsset`, the cooked map `euc_tilemap` reads alone: its grid, `TileSet`s, `TileMap`, `ValueLayer`s (LDtk IntGrid, with `to_cell_grid`) and properties, as versioned RON. `MapCooker` runs the import as the cook step `euc.tilemap.import` through `euc_ddc`, keyed on the map, its other files, the level and the options, so it is cached and double-cooked like terrain's steps; the asset pipeline (L1) cannot see these types. To hold what the formats carry, `euc_tilemap` gained an empty cell (`EMPTY_TILE`), per-cell flips (`FLIP_X`, `FLIP_Y`, `FLIP_DIAGONAL`, reported on `TileDraw::flip`), a tile set's margin and spacing, several tile sets per map (`MapLayer::tileset`, `TileMap::visible_sets`, `TileDraw::set`), layer offsets, hidden layers, layer properties, and ellipse, polyline and tile objects; each has a serde default, so maps and tile sets saved before read back and draw the same. The engine names no class and reads no property: the game's `ImportOptions` say which marks (a class, an LDtk identifier, tag or enum tag, a layer name, or a bool property set true) give tile flags, make objects solid or see-through and put layers above sprites, and the tick rate animation durations become. A layer using several tile sets becomes one layer per set; LDtk cells stacking several tiles become one layer per depth; Tiled groups flatten (names joined by `/`, offsets added, parallax multiplied); endless Tiled maps keep their chunk bounds as layer offsets; tile data reads as CSV, XML, base64, zlib, gzip (inflate through `miniz_oxide`) or zstd (through `euc_compress`). Files are parsed by hand (a small XML reader; JSON through `serde_json`), sizes are checked before allocation, and seeded mutation runs check no input panics. A Tiled tile set of more tiles than a `TileId` names is refused before its flag table is reserved, as LDtk's already was (TERR-30, done).
 
-**Still to do.** Autotiling rules (LDtk's computed auto-layer tiles import; its rules and Tiled's Wang sets do not), Tiled object templates and image-collection tile sets, collision shapes per tile beyond cell classes and blockers, a chunked layer for drawing maps larger than memory (v2), an agent surface (`tilemap_*` tools to read and paint layers), and a tile painting tool in the world editor.
+**Built (agent surface, TILE-04, engine side).** `euc_tilemap`'s `tools` feature holds `TilemapSurface` (`agent_surface.rs`), which `euc_engine_mcp` registers: `tilemap_list`, `tilemap_info`, `tilemap_read`, `tilemap_paint` and `tilemap_validate` over the project's cooked maps, a `TileMapAsset` saved as RON in a `.tilemap.ron` file under the project root and named by its path from the root (the tools' convention; `tilemap_list` searches `content/`). Every call reads the file again. `tilemap_read` returns a rectangle of a tile layer (tile ids, `null` for empty, and flips when any is flipped) or of a value layer, at most 4,096 cells, clipped to the layer. `tilemap_paint` (`asset.write`) paints cells one by one or as a rectangle fill, at most 65,536 a call, on a tile layer (a tile id or `null`, with a flip) or a value layer (0 to 255), checks the whole map with `TileMapAsset::validate` and writes it through a temporary file only when it passes; it returns the changed cells as they were, so painting them back undoes it, and `dry_run` checks without writing. Paths stay under the root (no `..`, no absolute path, no link out), and a file over 64 MiB is not read. The contract test checks every tool's examples against its schema. The world editor's tile paint tool is the studio's.
+
+**Still to do.** Autotiling rules (LDtk's computed auto-layer tiles import; its rules and Tiled's Wang sets do not), Tiled object templates and image-collection tile sets, collision shapes per tile beyond cell classes and blockers, a chunked layer for drawing maps larger than memory (v2), object tools on the agent surface (the `tilemap_*` tools read object layers' names and counts but do not edit objects), and a tile painting tool in the world editor (the studio's).
 
 ## Purpose and scope
 
@@ -69,7 +71,7 @@ Tilemaps are the world format of 2D games: a grid of small images from one sheet
 4. Multi-layer maps with draw order and parallax; object layers, solid ones fed to the collision world as blockers. Built (TILE-01, done; TILE-02, done).
 5. Tiled and LDtk import into these types, as this module's cook step (`euc_tilemap_cook`). Built (TILE-03, done).
 6. A chunked layer for streamed maps (v2).
-7. The agent surface and a world-editor paint tool.
+7. The agent surface and a world-editor paint tool. Agent surface built (TILE-04); the paint tool is the studio's.
 8. Collision grids and kinematic queries: `CellClasses`, `CellGrid`, `CollisionWorld` with chunks and blockers, `move_circle`, `raycast`, `line_of_sight`, `class_at` and `path_cost`. Built (TILE-06, done).
 
 ## Public API sketch
@@ -145,6 +147,18 @@ impl MapCooker<'_> {
 impl CollisionWorld { pub fn add_convex(&mut self, blocker: ConvexBlocker) -> BlockerId; }
 pub fn convex_pieces(points: &[Vec2]) -> Result<Vec<Vec<Vec2>>, TilemapError>;
 ```
+
+## Agent surface
+
+Registered under `tilemap.` by `euc_tilemap`'s `tools` feature (TILE-04). A map is a `.tilemap.ron` file under the project root, named by its path. Reads need `asset.read`; `tilemap.paint` writes the map file and needs `asset.write`.
+
+| Command | Input | Output | Side effects |
+|---|---|---|---|
+| `tilemap.list` | — | `{dir, total, truncated, maps: [{map, width, height, tile_size, layers, value_layers, object_layers} or {map, error}]}` | None |
+| `tilemap.info` | `{map}` | `{map, version, width, height, tile_size, tilesets, layers, value_layers, object_layers, properties}` | None |
+| `tilemap.read` | `{map, layer, col?, row?, width?, height?}` | `{map, layer, kind, col, row, width, height, rows, flips?}` (at most 4,096 cells) | None |
+| `tilemap.paint` | `{map, layer, cells?: [{col, row, tile, flip?}], fill?: {col, row, width, height, tile, flip?}, dry_run?}` | `{map, layer, kind, painted, changed, written, previous, previous_truncated}` | Writes the map file when it validates |
+| `tilemap.validate` | `{map}` | `{map, ok, error?}` | None |
 
 ## Performance budgets
 
