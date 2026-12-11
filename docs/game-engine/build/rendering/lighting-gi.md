@@ -98,9 +98,12 @@
   (LGT-44, done); SDF GI's High golden, light-switch response and temporal row measured to
   their causes, with
   two designs tried and not shipped (each broke a gate): the creases' bent normal and the
-  probes' clamped history (LGT-45, done).
-- **Missing:** VSM and RT shadows, SDF GI's High golden, light-switch response and temporal
-  stability (LGT-46, LGT-47), HWRT GI, ReSTIR,
+  probes' clamped history (LGT-45, done).; the screen probes' history held by a per-tile change test,
+  back texels mirrored so thin walls do not leak, and the history rounded to halves without
+  bias (LGT-46, review); the gather at the pixel's normal and the reference traced at 65,536
+  samples (LGT-47, review).
+- **Missing:** VSM and RT shadows, SDF GI's High golden at the spec's 0.05, the lamp's
+  4-frame response and the temporal row pixel by pixel (after LGT-46 and LGT-47), HWRT GI, ReSTIR,
   the path-traced reference, captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, most of the agent surface,
@@ -2519,42 +2522,191 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-45 | todo |
+| P4 | M | LGT-45 | review |
 
-**Scope.** The temporal row and the lamp's 4 frames, by LGT-45's design: each probe tile's
+**Goal.** The temporal row and the lamp's 4 frames, by LGT-45's design: each probe tile's
 change statistics (mean, relative variance about a drift, frames since its last change) cap the
 gather's history in place of the clamp to its probes' range, which LGT-45 measured as what keeps
 the history from averaging (High 11.2% per pixel at any length clamped, 8.4% with the tiles).
-Before that can land, fix what the clamp was hiding: the probe that leaks at the sealed room's
-wall top (1.68% of the exterior in one block, gated at 1.3%), and the bounce loop's lag (the
-gathered light reaches the screen traces through the lit image, so a long history slows every
-bounce: High's furnace −2.2% at 64 frames against −1.7% without history), for example screen
-traces that read the lit image's GI with a short history, or a history that is not in the loop.
-Then the lamp's first frame (15%: screen hits read last frame's image; a light change could
-send them to the cards for a frame) and the cards' bounce (one bounce an update, blended at
-least half). LGT-45's commits 8fbce59 and f43a71f hold the GPU and twin code and its gates'
-numbers.
+First fix what the clamp was hiding: the probe that leaks at the sealed room's wall top (1.68%
+of the exterior in one block, gated at 1.3%) and the furnace's loss under a long history (High
+−2.2% at 64 frames against −1.7% without history). Then the lamp's first frame and the cards'
+bounce, as far as they reach the 4-frame target without breaking another gate.
 
-**Spec.** "Testing and acceptance criteria" (Temporal, Response, Energy, Leaking); "Performance
-budgets" ("GI lag"); LGT-45's Built paragraph. The temporal row is read as `reviews/done-sweep/batch52-ruling.md` Q3 sets it.
+**Read first.** Module spec: "Testing and acceptance criteria" (Temporal, Response, Energy,
+Leaking), "Performance budgets" ("GI lag"); LGT-45's Built paragraph and its commits 8fbce59 and
+f43a71f (the tiles' GPU and twin code); `tests/sdf_gi_gates.rs`. The temporal row is read as
+`reviews/done-sweep/batch52-ruling.md` Q3 sets it (σ²/μ² a pixel, lighting's output before TAA).
+
+**Change.** `euc_lighting`: `screen_probes.rs` and `screen_probes_gpu.rs` (the tiles' change
+test, the gather's history, the trace's back texels, the history's rounding);
+`tests/screen_probes.rs` (the tiles against the twin); `tests/sdf_gi_gates.rs` (the bounds);
+the goldens `sdf_gi_medium.png` and `sdf_gi_high.png` reblessed. **Lighting's own pipelines
+only: no material's source, hash or PSO changes; no PSO re-cook.** No new crate, dependency,
+layer edge or setting.
+
+**API.** `screen_probes::{tile_update, history_cap, round_half}` and the constants they read
+(`SCREEN_PROBE_MAX_HISTORY` now 16, `SP_CHANGE_SIGMAS`, `SP_CHANGE_FLOOR`, `SP_SETTLE`,
+`SP_DRIFT_BLEND`, `SP_DRIFT_SIGMAS`, `SP_DRIFT_HISTORY`); `CpuScreenProbes::tiles`;
+`ScreenProbesGpu::read_tiles`. The twin and the WGSL do the same arithmetic.
+
+**Tests.** `tests/sdf_gi_gates.rs`: all six, bounds tightened where reached. `tests/screen_probes.rs`:
+`the_gpu_matches_the_twin` also holds each tile's statistics (counts exactly, mean and variance
+within 1%). Unit tests: `a_still_tile_keeps_its_history_and_a_switch_drops_it`,
+`a_tile_whose_light_climbs_keeps_a_short_history`, `the_history_rounds_to_halves_without_bias`.
+
+**Settings.** None new or changed.
+
+**Done when.** `cargo test -p euc_lighting --test sdf_gi_gates`, `--test screen_probes`,
+`--test sdf_gi` and `--lib`, `cargo run -p xtask -- check-plan`, `check-settings` and
+`cargo run -p xtask -- ci` pass.
+
+**Review.** The fixes are the GI's, never a scale on the result (the furnace holds); the twin
+and the WGSL do the same arithmetic; no material hash changes; bounds at the spec's numbers
+where reached and by POST-03's rule where not, none loosened; GPU memory reported.
+
+**Built.** LGT-45's change test lands, with the two faults it exposed fixed. **Lighting's own
+pipelines only (the screen probes' trace, filter and gather shaders); no material, hash or PSO
+changes; no PSO re-cook.** No new crate, dependency, layer edge or setting. Provisional on:
+nothing (LGT-45 is `done`).
+- **The history follows a per-tile change test** (LGT-45's design, from its commits): the
+  filter pass keeps, for each uniform probe tile, its probe's exact irradiance as luminance
+  averaged over the frames since the tile's last change, a relative variance about a drift, the
+  count and the probe's depth, reprojected by motion (`tile_update`, `sp_tile_update`; two
+  buffers of 32 bytes a tile). A value off the mean by 3σ and by half the mean restarts the
+  count, and the pixels the tile serves keep no history for 4 frames; a steady drift holds the
+  count to 4 frames past that. The gather caps each pixel's history by its four tiles' counts
+  (`history_cap`, at most 16 frames) instead of clamping it to its probes' range.
+- **A probe's back texels mirror its front** (the leak). A texel facing more than 0.25 into the
+  probe's own surface gets no ray and took the radiance cache's light that way; at the sealed
+  room's wall top and under its roof the cache's probes there see the sunlit side through
+  40 cm of wall and roof within their visibility ramp, and the SH carried that light to the
+  gather's neighbouring normals (a block at 1.16% of the exterior clamped, 1.68% without the
+  clamp, as the screen traces fed it back). Such a texel now takes the texel of its mirror image
+  in the probe's plane, which is traced. Medium's brightest block went from 1.16% to 0.029%; the
+  goldens improved too (Medium 0.0950 to 0.0753 before the re-trace).
+- **The history rounds to halves without bias** (the furnace). It is Rgba16Float; a 16-frame
+  history moves by a sixteenth of each difference, which the store's rounding (toward zero on
+  lavapipe) dropped once under a half's step, so a history climbing to a steady light stopped
+  short of it: High's furnace was −2.22% and flat from frame 15 (it was never the bounce
+  loop's lag: frozen jitter gave the same, a 4-frame history −1.8%, an Rgba32Float one −1.67%).
+  The gather now rounds each channel to one of the two halves around it with a hashed dither
+  (`round_half`), which the store converts exactly: −1.67% at High, −1.17% at Medium, as
+  without a history. GPU memory unchanged but the tiles' 64 bytes a uniform probe (0.9 MB at
+  1440p with 16-pixel tiles).
+Measured on lavapipe (llvmpipe, LLVM 20.1), against the reference LGT-47 re-traced: goldens FLIP
+0.0739 (Medium) and 0.0697 (High), mean light within 2%; door 4 and 4 frames, lamp 5 and 6;
+per-pixel σ/μ 8.39% (Medium) and 7.75% (High), the view's mean σ/μ 1.17% and 1.10%, 58.2% and
+58.9% of pixels with σ²/μ² within 1%; white furnace −1.17% and −1.67%; sealed room means 0.006%
+(Medium) and at most 0.023% (High), brightest block 0.029% and 0.127%. The GPU matches the twin
+on every tile's count and within 1% on their means and variances.
+Choices made here (the owner delegated design decisions; no Open section is marked Decided):
+- **Mirror, not zero, for the back texels.** Zero would darken the SH's reading at a normal
+  tilted toward the surface; the mirror keeps the front hemisphere's lateral variation and holds
+  nothing from behind the plane.
+- **Rounding in the shader, not a 32-bit history.** Rgba32Float gives the same furnace for
+  59 MB more at 1440p; the dither costs a hash a pixel and adds noise of a quarter of a half's
+  step.
+- **The lamp stays at 6 frames.** With the change test the first frame after a switch reaches
+  about 20% (screen hits read last frame's image, and the cards are relit that frame but carry
+  a small share), then the light climbs a bounce a frame through the lit image (High 19%, 71%,
+  81%, 89%, 87%, 92%): one bounce a frame of a room of albedo one half reaches 90% on the fourth
+  frame after the first only without noise. Sending the first frame's screen hits to the cards
+  gave less (the cards' later bounces settle over about ten updates), and the cards' bounce blend
+  is LGT-44's, held for the radiance cache's noise.
+- **Gates tightened** by POST-03's rule: High's golden 0.105 to 0.091, the per-pixel σ/μ 0.251
+  and 0.146 to 0.110 and 0.101, the view's 0.025 to 0.016, the sealed room's brightest block
+  1.3% to 0.17%; the door at 4, the lamp at 6, the furnace at the spec's 2% and Medium's golden
+  at its 0.10 kept.
+Still open:
+- The lamp takes 6 frames at High (5 at Medium) against the 4-frame target: a bounce a frame
+  through the lit image, see Choices. LGT-51 owns it.
+- The temporal row: 58.9% (High) and 58.2% (Medium) of pixels have σ²/μ² within 1% before
+  TAA; the rest is the probes' placement and ray jitter that 16 frames of history leave.
+  LGT-51 owns it.
+- The `eucalyptus` MCP server was not connected, so the board was not updated.
+- Person check, answered by `reviews/pr1009-lgt47-ruling.md` (the qa-lead's approval): the
+  tightened bounds and the reblessed goldens `sdf_gi_medium.png` and `sdf_gi_high.png`.
 
 ### LGT-47 SDF GI's crease light for the High golden
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-45 | todo |
+| P4 | M | LGT-45 | review |
 
-**Scope.** High's golden at FLIP 0.05: the creases are 120% to 185% of the reference, because
-the gather reads the probes' SH at a bent normal that tilts a crease toward the open room and
-nothing darkens it since LGT-44. The SH at the pixel's normal took High from 0.0802 to 0.0716,
-and an energy-neutral short-range occlusion (the occluded share of the probes' light replaced by
-the occluders' last-frame light) to 0.0696; both raised the sealed room's brightest block from
-1.16% to 1.43% (gated at 1.3%), so the leak at the wall top (LGT-46) comes first. The rest is the
-probes' noise (LGT-46) and the reference's own noise (0.024 against itself blurred).
+**Goal.** High's golden at FLIP 0.05: the creases were 120% to 185% of the reference, because
+the gather read the probes' SH at a bent normal that tilts a crease toward the open room and
+nothing darkens it since LGT-44. Read the SH at the pixel's normal once the leak at the wall
+top (LGT-46) no longer breaks the sealed room's gate. Before judging 0.05, re-trace the window
+room's reference with more samples until its FLIP against itself blurred 3 × 3 is at most 0.01,
+update `sdf_gi_reference.hash`, and rebless `sdf_gi_reference.png` with the qa-lead's approval;
+the 0.05 does not change. If the re-trace's cost is out of reach for a test, say so with the
+figures for a person to rule (`reviews/done-sweep/batch53-ruling.md` Q2). The reference's noise
+is measured as FLIP between two traces with different seeds, at most 0.01, by
+`reviews/pr1009-lgt47-ruling.md`, in place of the "against itself blurred 3 × 3" measure, which
+has a floor of about 0.022 from the room's edges.
 
-Before judging 0.05, re-trace the window room's reference with more samples until its FLIP against itself blurred 3 × 3 is at most 0.01, update `sdf_gi_reference.hash`, and rebless `sdf_gi_reference.png` with the qa-lead's approval; the 0.05 does not change. If the re-trace's cost is out of reach for a test, say so with the figures for a person to rule (`reviews/done-sweep/batch53-ruling.md` Q2).
+**Read first.** Module spec: "Testing and acceptance criteria" (Golden, Leaking); LGT-45's
+Built paragraph; LGT-46.
 
-**Spec.** "Testing and acceptance criteria" (Golden, Leaking); LGT-45's Built paragraph.
+**Change.** `euc_lighting`: the gather in `screen_probes.rs` and `screen_probes_gpu.rs` (the
+bent normal removed); `tests/sdf_gi_gates.rs` (the reference's samples and High's bound);
+`tests/goldens/sdf_gi_reference.png` and `.hash` traced again. Lighting's own pipelines only;
+no material, hash or PSO changes. Docs: this build spec, the module spec's Implementation
+status, `progress.md`.
+
+**API.** None public (`SP_BENT_RADIUS_M`, crate-private, removed).
+
+**Tests.** `tests/sdf_gi_gates.rs`: `the_reference_is_the_scene_s` (the new hash),
+`medium_and_high_match_the_path_traced_reference`, `the_sealed_room_stays_dark`.
+
+**Settings.** None new or changed.
+
+**Done when.** As LGT-46, which lands with it.
+
+**Review.** The crease fix is the gather's, not a darkening of the result; the sealed room and
+the furnace hold; the reference is the scene's (its hash), traced by the test's own code.
+
+**Built.** With LGT-46 in one change. **Lighting's own pipeline only (the gather); no material,
+hash or PSO changes; no PSO re-cook.** No new crate, dependency, layer edge or setting.
+- **The gather reads the probes' SH at the pixel's normal** (LGT-45's change, in its commits):
+  the screen-space bent normal is gone from the twin and the WGSL. With LGT-46's mirrored back
+  texels the sealed room stays at 0.13% or less in any block, so the gate LGT-45 saw it break
+  holds tighter than before.
+- **The reference is traced at 65,536 samples a pixel** (`GI_REF_SPP`; 4,096 before), by the
+  test's own code with `EUC_LIGHTING_BLESS_REFERENCE=1`, 26 minutes on lavapipe on four cores;
+  `sdf_gi_reference.hash` follows.
+Measured on lavapipe: High's golden 0.0697 (0.0802 before both WPs; 0.0706 against the old
+reference), Medium's 0.0739, mean light 1.3% and 1.9% under the reference.
+Where the reference's own noise stands (window room, 128 × 128, two traces with different seeds
+at each count):
+
+| Samples a trace | FLIP between the two | FLIP against itself blurred 3 × 3 |
+|---|---|---|
+| 4,096 | 0.0229 | 0.0243 |
+| 8,192 | 0.0179 | 0.0232 |
+| 16,384 | 0.0144 | 0.0225 |
+| 32,768 | 0.0113 | 0.0222 |
+| 65,536 | 0.0093 (seeds 7 and 8, measured against the checked-in reference) | not measured |
+
+The blurred measure does not fall with samples: a 3 × 3 blur softens the room's edges as much as
+its noise, so it settles near 0.022 whatever the count, and the WP's "at most 0.01 against
+itself blurred" cannot be reached by tracing longer. Between two independent traces the noise
+falls about a fifth a doubling, to 0.0093 measured at 65,536 (seed 8 against the checked-in
+seed-7 reference, `ci-logs/lgt46-47-pr1009-two-seed-65536.log`), so that count was chosen:
+the reference's noise is now about a fifth of High's 0.05 where it was about half.
+Choices made here (the owner delegated design decisions; no Open section is marked Decided):
+- **65,536 samples, measured between two traces.** See the table; the 0.05 is unchanged.
+- **No short-range occlusion in the gather.** LGT-45's energy-neutral occlusion gained 0.002;
+  not worth a new term in the bounce loop.
+Still open:
+- High's golden is 0.0697 against the spec's 0.05 (gated at 0.091 by POST-03's rule). The
+  probes' noise (LGT-46's Still open) and the creases' residue remain: LGT-51 owns it.
+- Person check, answered by `reviews/pr1009-lgt47-ruling.md` (the qa-lead's approval): the
+  re-traced `sdf_gi_reference.png` (65,536 samples) and its hash, and the reference's noise
+  measured between two traces (0.0093) in place of the blurred one.
+- Person check, answered by the same ruling: High's golden bound (0.091) over the spec's 0.05,
+  until LGT-51.
 
 ### LGT-48 The cook's BC6H nudge for run-time captures at Ultra
 
@@ -6091,7 +6243,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-22 | todo |
+| P4 | S | LGT-22 | review |
 
 **Scope (outline).** The agent surface's `light.bake` (`{cells: [CellId], quality}` to a job
 id, `asset.write`): starts LGT-22's cell bake of the session's cooked world in the cook farm,
@@ -6104,6 +6256,13 @@ bytes `eucalyptus-cook light bake` gives.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Agent surface,
 `light.bake`).
+
+**Built (review).** `euc_lighting`: `LightBaker`, `light_bake_input` and `LightSurface::with_baker`, which offers `light_bake` (`asset.write`) beside the `light_*` tools (one namespace, so the bake comes from the crate above through a trait, as terrain's GPU capture does). `euc_lighting_bake` (`tools` feature): `ProjectBaker` over a project root, and `BakeQuality` with `cook_light_bake_at`, which `cook_light_bake` calls with `Project`, so the command's bytes are unchanged. `euc_engine_mcp` depends on `euc_lighting_bake` with `tools` (layer 3 below 6; no new edge in `layers.ron`) and registers the light surface with the baker. Input: `{world, bake, cells?, quality?, out?, payloads?}`, every path relative to the project and refused when it leaves it; output per cell its probe volumes, lightmaps, captures, steps, cache hits and double-cook mismatches, and the totals. Tests (`tests/light_command.rs`, `light_bake_tool`, with `--features tools`): `one_cell_gives_the_bytes_the_command_gives` (the gate: the command in one project and the tool in another, two caches, the same two files; a second tool run reads both steps from the cache), `a_quality_preset_sets_rays_and_samples`, `light_bake_needs_asset_write_and_stays_in_the_project`.
+
+Deviations from the outline, for the reviewer:
+- **No job id and no cook farm.** The engine server has no job queue and the asset pipeline no cook farm (asset-pipeline "Still to do"), so `light_bake` bakes to the end and returns the report. A bake of many cells at `high` can take minutes; the job form waits for job plumbing.
+- **The world is a cooked folder in the project, not "the session's cooked world":** a session holds no cooked world. The tool takes the same `world` and `bake` inputs the command takes.
+- **Presets** (rays a probe, samples a lightmap texel, samples a capture texel): `preview` 128/16/8, `standard` 1,024/256/64 (the bake's defaults), `high` 4,096/1,024/256, and `project` (the default) which changes nothing. Each preset is a different cache key, as any settings change is.
 
 ### LGT-36 Run-time blending between baked time keys
 
@@ -7579,7 +7738,7 @@ Performance budgets), LGT-30.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-43, LGT-30 | todo |
+| P4 | S | LGT-43, LGT-30 | review |
 
 **Goal.** Filed by LGT-43 (`reviews/done-sweep/batch53-ruling.md` B1). The surface cache
 captures a card through its materials' graphs only when `GiMeshDesc::gpu` names the renderer
@@ -7601,8 +7760,54 @@ pass.
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Global illumination"
 item 3); LGT-43's Built paragraph ("Still open").
 
+**Built.** The loader is the client's scene spawn, where a cooked scene's meshes are uploaded
+with their materials. `Content::mesh_sub_assets` (`euc_asset_pipeline`) reads each mesh's
+`sdf/<mesh>` and `cards/<mesh>` sub-assets of a cooked scene, under the sub-asset id policy
+its mesh ids derive by; a content folder is not cooked and has none. `Client::spawn_scene`'s
+first load of a scene registers each static mesh that has both as a GI mesh
+(`LightingHandle::add_gi_mesh`): its CPU captures from the scene's material factors, and, when
+every index range has a material, `gpu` naming the mesh and each range's renderer material, so
+its cards are captured through those materials on the GPU. Each spawned node with a GI mesh
+gets a GI instance, which `SceneInstance::set_transform` moves and `despawn` removes; a node
+scaled unevenly has none, as the surface cache traces uniform scales only. A field or card set
+that does not decode is listed in `skipped` and the mesh keeps no GI. The cooked payloads, their
+versions and every golden are unchanged. The gate, `euc_client/tests/gi_scene.rs` on lavapipe:
+a box whose ±X faces are a flat red and whose other faces are a white material with a green
+texture, cooked by a playtest cook with `MeshGiProcessor` into a package and spawned twice from
+it, shares one GI mesh between two instances, captures every resident card on the GPU with
+none pending, and its card albedo is green over most texels (the CPU capture, from the factors,
+would be white) and red over the rest; moves, an uneven scale and despawns update the
+instances; the same scene from a content folder has no GI mesh. With `gpu` left empty the same
+test fails (no GPU captures). Deviations: the client uploads the whole mesh once more for the
+capture, since it draws a scene mesh's parts as separate meshes, so a GI mesh's geometry is on
+the GPU twice; GI meshes stay registered while the client keeps the scene loaded, as its
+meshes and materials do.
+
 ## Module rules for implementers
 
 1. Every GPU lighting path has a CPU oracle or the path-traced reference to test against.
 2. Lights are in physical units (lumens, lux, nits) everywhere.
 3. Software-driver timings are not budgets.
+
+### LGT-51 SDF GI's High golden, the lamp's 4 frames and the temporal row
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-46, LGT-47 | todo |
+
+**Goal.** Filed by `reviews/pr1009-lgt47-ruling.md` (condition 3), so the spec targets that
+batch51, batch52 and batch53 held "until LGT-46 and LGT-47" keep an owner, and the interim
+bounds do not stand as permanent ones. Three targets, measured on lavapipe at LGT-46 and LGT-47:
+- High's golden at the spec's FLIP 0.05: now 0.0697 against the 65,536-sample reference, gated
+  at 0.091.
+- The lamp's 4-frame response: now 6 frames at High and 5 at Medium, gated at 6. LGT-46's Choices
+  give the cause: the light climbs a bounce a frame through the lit image, and the cards' bounce
+  blend settles over about ten updates.
+- The temporal row pixel by pixel: 58.9% (High) and 58.2% (Medium) of pixels have σ²/μ² within
+  1% before TAA, against batch52-ruling Q3's 99%.
+
+Each bound in `tests/sdf_gi_gates.rs` that stands in for one of these moves to the spec's figure
+when it is met; one that cannot be met is brought to a person with the figures.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md), "Testing and acceptance
+criteria"; LGT-46's and LGT-47's Built paragraphs.

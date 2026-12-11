@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::time::Instant;
+use web_time::Instant;
 
 use euc_transport::{ClientId, Key};
 use prost::Message;

@@ -506,7 +506,45 @@ fn decode_blocks(data: &[u8], px: usize, block: impl Fn(&[u8]) -> [[u8; 4]; 16])
 
 #[test]
 fn block_cooks_stay_close_to_plain_ones() {
-    let scratch = Scratch::new("blocks");
+    block_cook_stays_close(Compression::Block);
+}
+
+/// APIPE-50c: a `web-client-etc2` cook's planes are ETC2 RGBA8 and EAC RG11, a quarter of the
+/// bytes, and stay as close to the plain cook as BC7's (the bounds are the BC7 test's).
+#[test]
+fn etc2_cooks_stay_close_to_plain_ones() {
+    block_cook_stays_close(Compression::Etc2);
+}
+
+/// A block level's 16-byte block as texels, by plane format; normals as x, y, 0, 0.
+fn block_texels(format: PlaneFormat, b: &[u8]) -> [[u8; 4]; 16] {
+    use euc_asset_format::etc::{
+        eac11_decode_block, eac11_to_u8, eac_decode_block, etc2_rgb_decode_block,
+    };
+    let half = |at: usize| -> &[u8; 8] { b[at..at + 8].try_into().unwrap() };
+    match format {
+        PlaneFormat::Bc7 => bc7_decode_block(b.try_into().unwrap()).unwrap(),
+        PlaneFormat::Bc5 => {
+            let (x, y) = (bc4_decode_block(half(0)), bc4_decode_block(half(8)));
+            std::array::from_fn(|i| [x[i], y[i], 0, 0])
+        }
+        PlaneFormat::Etc2Rgba8 => {
+            let (alpha, mut colour) = (eac_decode_block(half(0)), etc2_rgb_decode_block(half(8)));
+            for (t, a) in colour.iter_mut().zip(alpha) {
+                t[3] = a;
+            }
+            colour
+        }
+        PlaneFormat::EacRg11 => {
+            let (x, y) = (eac11_decode_block(half(0)), eac11_decode_block(half(8)));
+            std::array::from_fn(|i| [eac11_to_u8(x[i]), eac11_to_u8(y[i]), 0, 0])
+        }
+        PlaneFormat::Rgba8 => unreachable!("not a block format"),
+    }
+}
+
+fn block_cook_stays_close(compression: Compression) {
+    let scratch = Scratch::new(&format!("blocks-{compression:?}"));
     let runner = scratch.runner();
     let library = library();
     // Flat colours in frames of 64 texels. (The texture cook's BC7 encoder fits one line of
@@ -522,7 +560,7 @@ fn block_cooks_stay_close_to_plain_ones() {
         &runner,
         &library,
         ImpostorCookSettings {
-            compression: Compression::Block,
+            compression,
             ..settings
         },
     )
@@ -531,9 +569,14 @@ fn block_cooks_stay_close_to_plain_ones() {
     assert_eq!(block.stats, plain.stats);
     let plain = Impostor::decode(&plain.bytes).unwrap();
     let packed = Impostor::decode(&block.bytes).unwrap();
-    assert_eq!(packed.albedo.format, PlaneFormat::Bc7);
-    assert_eq!(packed.normal.format, PlaneFormat::Bc5);
-    assert_eq!(packed.surface.format, PlaneFormat::Bc7);
+    let (colour, normal) = if compression == Compression::Etc2 {
+        (PlaneFormat::Etc2Rgba8, PlaneFormat::EacRg11)
+    } else {
+        (PlaneFormat::Bc7, PlaneFormat::Bc5)
+    };
+    assert_eq!(packed.albedo.format, colour);
+    assert_eq!(packed.normal.format, normal);
+    assert_eq!(packed.surface.format, colour);
     assert_eq!(packed.bounds, plain.bounds);
     assert_eq!(packed.level_count(), plain.level_count());
     // A quarter of the bytes, past the header.
@@ -551,7 +594,7 @@ fn block_cooks_stay_close_to_plain_ones() {
     };
     for level in 0..plain.level_count() {
         let px = plain.atlas_px(level) as usize;
-        let bc7 = |b: &[u8]| bc7_decode_block(b.try_into().unwrap()).unwrap();
+        let bc7 = |b: &[u8]| block_texels(colour, b);
         let reference = &plain.albedo.levels[level];
         // The first level is what is drawn up close; the last has frames of one block.
         let floor = |first: f64, rest: f64| if level == 0 { first } else { rest };
@@ -560,6 +603,7 @@ fn block_cooks_stay_close_to_plain_ones() {
             &shown(&albedo, reference, 0..3),
             &shown(reference, reference, 0..3),
         );
+        eprintln!("{compression:?} albedo level {level}: {quality:.2} dB");
         assert!(
             quality > floor(38.0, 24.0),
             "albedo level {level}: {quality} dB"
@@ -567,6 +611,7 @@ fn block_cooks_stay_close_to_plain_ones() {
         let alpha =
             |bytes: &[u8]| -> Vec<u8> { bytes.iter().skip(3).step_by(4).copied().collect() };
         let quality = psnr(&alpha(&albedo), &alpha(reference));
+        eprintln!("{compression:?} alpha level {level}: {quality:.2} dB");
         assert!(
             quality > floor(45.0, 22.0),
             "alpha level {level}: {quality} dB"
@@ -576,15 +621,14 @@ fn block_cooks_stay_close_to_plain_ones() {
             &shown(&surface, reference, 0..3),
             &shown(&plain.surface.levels[level], reference, 0..3),
         );
+        eprintln!("{compression:?} surface level {level}: {quality:.2} dB");
         assert!(
             quality > floor(45.0, 28.0),
             "surface level {level}: {quality} dB"
         );
         // The normal's x and y, each a BC4 block; z is rebuilt by the reader.
         let normal = decode_blocks(&packed.normal.levels[level], px, |b| {
-            let x = bc4_decode_block(b[..8].try_into().unwrap());
-            let y = bc4_decode_block(b[8..].try_into().unwrap());
-            std::array::from_fn(|i| [x[i], y[i], 0, 0])
+            block_texels(normal, b)
         });
         let worst = normal
             .as_chunks::<4>()
@@ -594,6 +638,7 @@ fn block_cooks_stay_close_to_plain_ones() {
             .map(|(a, b)| a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1])))
             .max()
             .unwrap();
+        eprintln!("{compression:?} normal level {level}: worst {worst}");
         assert!(worst <= 14, "normal level {level}: off by {worst}");
     }
 }

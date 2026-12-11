@@ -622,6 +622,9 @@ struct Codec {
     name: &'static str,
     pull: PullFn,
     decode: DecodeFn,
+    /// Presentation state (ECS-24): in snapshots, out of [`World::state_view_ron`] and
+    /// [`World::state_hash`].
+    cosmetic: bool,
 }
 
 type SystemFn = Box<dyn FnMut(&mut World) + Send>;
@@ -1849,6 +1852,7 @@ impl World {
             name,
             pull: Box::new(|world| world.rows_ron::<T>()),
             decode: Box::new(decode_rows::<T>),
+            cosmetic: false,
         });
     }
 
@@ -1902,7 +1906,48 @@ impl World {
             name,
             pull: Box::new(|world| world.rows_reflect::<T>()),
             decode: Box::new(decode_rows_reflect::<T>),
+            cosmetic: false,
         });
+    }
+
+    /// [`Self::register_reflected`] for a component that is presentation state (ECS-24), such
+    /// as a camera's lag or its frame's view: it stays in [`Self::snapshot_ron`], so hot reload
+    /// and agent sessions restore it and agents read it, and it is left out of
+    /// [`Self::state_view_ron`] and [`Self::state_hash`], so a hash cannot see frame times.
+    pub fn register_reflected_cosmetic<T>(&mut self, name: &'static str)
+    where
+        T: Component + Serialize + DeserializeOwned + Clone,
+    {
+        self.register_reflected::<T>(name);
+        self.mark_cosmetic(name);
+    }
+
+    /// [`Self::register_reflect`] for a component that is presentation state, as
+    /// [`Self::register_reflected_cosmetic`].
+    pub fn register_reflect_cosmetic<T: Component + euc_reflect::FromReflect>(&mut self) {
+        self.register_reflect::<T>();
+        self.mark_cosmetic(T::type_info().path);
+    }
+
+    fn mark_cosmetic(&mut self, name: &str) {
+        if let Some(codec) = self.codecs.iter_mut().find(|codec| codec.name == name) {
+            codec.cosmetic = true;
+        }
+    }
+
+    /// Whether the snapshot column `name` is a cosmetic component's (ECS-24).
+    pub fn is_cosmetic(&self, name: &str) -> bool {
+        self.codecs
+            .iter()
+            .any(|codec| codec.cosmetic && codec.name == name)
+    }
+
+    /// The snapshot names of the cosmetic components, in registration order.
+    pub fn cosmetic_names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.codecs
+            .iter()
+            .filter(|codec| codec.cosmetic)
+            .map(|codec| codec.name)
     }
 
     /// Starts at 0 and rises by one each time [`Self::register_reflect`] or
@@ -2081,6 +2126,27 @@ impl World {
     /// ids exactly (an `Entity` inside a component is stored as its id and never remapped) and
     /// the free list's order, so a restored world hands out the ids the live one would (ECS-21).
     pub fn snapshot_ron(&self) -> Result<String, EcsError> {
+        self.snapshot_ron_of(true)
+    }
+
+    /// The world's simulation state as text (ECS-24): [`Self::snapshot_ron`] without the
+    /// columns of cosmetic components. It is the one state view every state hash reads:
+    /// [`Self::state_hash`], agent sessions and `euc_verify`'s determinism checker. A world with
+    /// no cosmetic component gives its snapshot's text.
+    pub fn state_view_ron(&self) -> Result<String, EcsError> {
+        self.snapshot_ron_of(false)
+    }
+
+    /// FNV-1a 64 over [`Self::state_view_ron`]: equal hashes mean equal simulation state, and
+    /// two worlds that differ only in cosmetic components hash the same (ECS-24).
+    pub fn state_hash(&self) -> Result<u64, EcsError> {
+        let text = self.state_view_ron()?;
+        Ok(text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        }))
+    }
+
+    fn snapshot_ron_of(&self, cosmetic: bool) -> Result<String, EcsError> {
         // The built-in guid column comes first, and only while a live entity holds a guid, so
         // the bytes depend on the world's state and not on when its first guid arrived. The
         // `ChildOf` column follows by the same rule (ECS-16).
@@ -2088,10 +2154,15 @@ impl World {
             .guid_column()
             .into_iter()
             .chain(self.child_of_column())
-            .chain(self.codecs.iter().map(|codec| ColumnSnap {
-                type_name: codec.name.to_string(),
-                rows: (codec.pull)(self),
-            }))
+            .chain(
+                self.codecs
+                    .iter()
+                    .filter(|codec| cosmetic || !codec.cosmetic)
+                    .map(|codec| ColumnSnap {
+                        type_name: codec.name.to_string(),
+                        rows: (codec.pull)(self),
+                    }),
+            )
             .collect();
         ron::to_string(&WorldSnap {
             generations: self.generations.clone(),

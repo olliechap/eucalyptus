@@ -2192,7 +2192,7 @@ fault token and is not in this WP (R33).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-32 | todo |
+| P4 | S | PHYS-32 | review |
 
 **Goal.** Every caller whose correctness argument treats a core-query normal as the gradient of
 the gap, or the gap as a bound, either holds with the default normal's accuracy (θ ≤ √(2Δ/D))
@@ -2208,6 +2208,30 @@ list.
 
 **Done when.** The audit table is in the PR. Each moved caller has a test showing its bound
 holds with the certificate. `cargo run -p xtask -- ci`.
+
+**Built (the audit).** No caller needed moving: PHYS-25 PR B already put every swept query of
+the character on PHYS-32's precise mode, and no other caller in scope reads a core-query normal
+as a gradient or its gap as a bound. Read on `main` at this WP's base. θ below is the default
+normal's error, at most √(2Δ/D) (8.9e-4 rad measured on triangles, PHYS-32).
+
+| Caller | What it reads | Gradient or bound? | Verdict |
+|---|---|---|---|
+| Swept CCD: rapier's CCD solver (`world.rs`) | rapier's own time of impact | Neither: never calls the core query | No change |
+| Swept queries: `SceneQuery::sweep_local` (casts, projectiles, PHYS-27's exact ball cast) | parry's shape cast or `ball_cast`'s `f64` cast | Neither: never calls the core query | No change |
+| The mover's advance (`character/mover.rs`, PHYS-25 PR B): detection, placement, final check | Certified samples (`precise::contact_at`), face-plane lines (`precise::face_lines`), the call's earlier samples | Both: the slope of every line is u·dir from the certificate, offset by `dist_lo` | Already precise |
+| The mover's fallback where PHYS-32 gives no certificate (cylinder, cone, touching cores) | The default query's `d` and `n` | The line is values-only (`d − 1e-6 − |x − t|`, slope 0, `Line::at_pose` takes −|P − E|), so no bound reads `n` (mutant 44 guards it). `n` picks "approaching" (`n·dir < TANGENT`) and weighs ρ's pose rounding: a choice of branch and a term whose error from θ is θ·√3·ulp(1,088 m) ≤ 2e-7 m, inside ρ's 1e-6 | Holds with the default; precise mode has no answer to give |
+| Ground snap, step-up and the ground probe (`probe_place`, `descend`, `step_up_mover`) | The mover's stops | As the advance | Already precise |
+| Slope limit (`walkable`, `clip`, the crease) | The stop's normal: the certificate's u when certified | Neither: a classification by `cos_max_slope` and a slide direction; the next advance proves its own stop | No change |
+| Depenetration (`character.rs` `depenetrate`, through `contacts_local` and `contact_pair`, the PHYS-24, PHYS-29 and PHYS-30 paths and PHYS-31's band) | Default `dist` as depth, `n` as push direction | Neither as a proof: each push re-queries, and the loop stops within 1e-4 of the skin. A push p along n raises the gap by at least p·cos θ: under 2e-7 m short for p ≤ r + 2·skin | Holds with the default |
+| The push credit rule (`credit`, `kept_character_push`) | Depenetration's pushes | Excluded (Addendum 4 (d)) | No change |
+| Solver contacts (rapier's narrow phase) | rapier's manifolds | Excluded (Addendum 4 (d)) | No change |
+| Navigation bakes (`euc_nav_build` `PhysicsSource`) | `SceneQuery::triangles`: collider triangles, slopes from their own geometry | Neither: never calls the core query | No change |
+| `faults.rs`, the agent surface, tests | Measurement and the `physics_raycast` tool | Neither | No change |
+
+The default mode is unchanged, so no Class B token and no pin moves. Since no caller moved,
+there is no new test; the mover's existing mutants already catch a default normal read in a
+bound (41: slope from `n`; 44: a values-only line given `n` as its shift).
+
 
 ### PHYS-34 The precise query's cost: allocation-free, one tightness cap
 
@@ -2831,7 +2855,7 @@ caller of the API can. Off the P3b → P4 gate. Filed by the PHYS-04 done ruling
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-25 | todo |
+| P4 | L | PHYS-25 | review |
 
 **Goal.** PHYS-25 PR B's mover meets R84's cost bars in the crowd scenes and at far origin with
 no named exception. Filed by R171 of `reviews/phys25-prb-measurement-plan-review.md`. P4 is the
@@ -2844,10 +2868,84 @@ gate that runs 150 participants (P6) if its milestone moves.
 - The pose-resolution cost at far origin beyond R168's gate: stairs at 1,000 m, where the probe's
   descent starts off the skin by the riser axis's `f32` resolution.
 - A re-bench to R84's bars that removes every R170(2) exception PHYS-25 lists. The stairs exception's trace by step and phase is `ci-logs/phys25-prb/stairs-trace-e8b846aa.log` (R180, R182(3)).
-- Not PHYS-37 (R93's pair policy), though both touch capsule pairs; each names the other.
+- Not PHYS-37 (R93's pair policy), though both touch capsule pairs; each names the other. Live
+  origin moves (PHYS-06f) were dropped (PR 985) and PHYS-D1 rejects rebasing, so far origin is
+  met in place.
+
+**Read first.** The module spec's "The character mover" and PHYS-32, PHYS-34 and PHYS-35's
+Implementation status; `character/mover.rs`; `local_frame/precise.rs`; `tests/phys25_cost.rs`
+and `tests/support/phys25_scenes.rs`; `euc_verify_bots`'s `mover-cost` bin.
+
+**Change.** `local_frame/precise.rs` (closed forms, a capsule's free line), `character/mover.rs`
+(placement on bounds, the start pass's steep skip, the call's candidate cache, exact
+shortcuts), `query.rs` (a box gather over a query tree), `faults.rs` (the `phys39` token), new
+`character/phys39.rs` (tests), PHYS-32's golden tests, the module spec, `progress.md`.
+
+**API.** None public. `MoverCounters` gains `bound_places` and `steep_skips`.
+
+**Steps** (each decision made in the WP; none is left open).
+1. Closed forms in the precise query on the mover's paths (`contact_at`, `contact_tuned`): a
+   capsule or ball part, a compound's child included, by the core segments' closest points; a
+   cuboid the core segment faces from one face region, by the distance along that face's axis.
+   The witness is a convex combination of real points with positive weights, so PHYS-32's
+   certificate (L, U, the normal's bound) is taken unchanged. Not on PHYS-31's band (the default
+   query, `contact`), and not on the paths as G5's golden was cut.
+2. A capsule or ball part gives one free line along the closed form's u, as a cuboid's face lines.
+3. Placement on the t = 0 sample's bounds: an approached part above the level that R168's gate
+   does not stop is placed where its support line meets the skin, rounded down to `f32`, when
+   the sample's upper bound (`witness_rel`) reaches the level within the move and is at most
+   skin + `STOP_EPS` there; otherwise detection's bounded queries run as before. Off under
+   mutants 40 and 46 (the R168 pins compare them); mutant 47 drops the upper bound's test.
+4. The probe's start pass skips a capsule or ball part whose core-to-core direction is under
+   `cos_max_slope` by 0.02, the cores at least 0.1 m apart: its query would not be walkable.
+5. Shortcuts that move no output: one line clearing an interval clears the envelope; the swept
+   box made once per advance; a call's candidates gathered once for a box 0.5 m wider than the
+   first advance's and filtered per advance with the BVH's own box test, in the BVH's order; the
+   face lines kept in the part's line list.
+6. A `test-faults` token, `phys39`, puts the mover back as PHYS-35 left it, for the pins, the
+   goldens and the paired before-and-after bench.
+
+**Tests.**
+- `phys39_production_golden_quick` (in the suite) and `phys39_production_golden` (10⁵, ignored)
+  pin the moved classes (cuboids, capsule, ball, round cuboid, compound children) and assert
+  every other class's digest equals PHYS-41's. PHYS-34's and PHYS-41's goldens run with the
+  `phys39` token and are unchanged.
+- `character::phys39`: `one_line_clears_only_where_the_envelope_minimum_does` (50,000 random
+  envelopes), `the_call_cache_gives_the_bvh_candidates` (4,800 boxes over every part kind at 0
+  and 1,000 m), `placement_on_the_bounds_stops_at_the_skin` (R26's property paths; mutant 47
+  stops short), `a_surely_steep_neighbour_is_never_walkable` (36,000 queries, 0 to 1,088 m).
+- PHYS-32's bars, the support-line and face-line lower-bound tests and every mover row pass.
+
+**Settings.** None. The margins are proof constants.
 
 **Done when.** `phys25_cost` meets R84 at 0 m and at 1,000 m on x–z with no named exception, on
 a host whose three load figures are under 1 (R167), with the shipped `mover-cost` bin's absolute
 bars; the mover's rows pass; `cargo run -p xtask -- ci`. An absolute bar is judged only when today's controller's control row is within 15% of its reference (R181; `reviews/done-sweep/batch17-ruling-a.md` A1).
+
+**Review.** That every closed form's witness is real points with positive weights; that bound
+placement's gap is at or over the skin before its stop; that the steep skip's margin covers
+the `f32` inputs; that the `phys39` token gives main's moves.
+
+**Built (review).**
+- Measured on one 4-core cloud host at load under 1, release, five runs a scene, paired with
+  today's controller (`ci-logs/phys39/`). Before (the `phys39` token, same host and hour): six
+  bars fail: the crowd of 16 at 0 m (mean 2.06×), at 1,000 m (mean 2.26×, p99 2.10×), stairs at
+  1,000 m (mean 2.18×, p99 3.48×), and the replays of the crowd of 150 at 1,000 m (2.05×), the
+  all-axes crowd (2.06×) and the open field at 0 m (2.13×, a spike). After, three runs in three:
+  0 bars failed, no valve use, no named exception. Against today's, mean and p99: the crowd of
+  16 at 0 m 1.61 to 1.64× and 1.54 to 1.66×, at 1,000 m 1.77 to 1.86× and 1.83 to 1.87×; the
+  crowd of 150 at 0 m 1.29 to 1.32×, at 1,000 m 1.37 to 1.42×; stairs at 1,000 m 1.04 to 1.09×
+  and 1.16 to 1.56×. The shipped `mover-cost`: 0 warm allocations in every scene and its
+  absolute bars met.
+- Today's wall ran 9.0 to 9.5 µs on this host against a 6.1 to 6.5 µs reference, so the open
+  field's and wall's absolute bars (met: 4.6 and 9.0 to 9.6 µs) are not judged here (R181).
+- Part-queries a pawn-tick: the crowd of 16 at 0 m 9.51 → 7.12, at 1,000 m 11.39 → 9.43 (its
+  start pass 2.28 → 0.42), stairs at 1,000 m 8.01 → 6.12.
+- Outputs: with the token every scene's feet and query counts equal main's. With PHYS-39 every
+  non-crowd scene's feet are unchanged bit for bit; the crowds' feet move where bound placement
+  and the steep skip change the call's samples.
+- The crowd of 16 at 1,000 m is the closest bar, under 2× by 0.14 to 0.23. What is left there is
+  the mover's work per query, not the number of queries; a later cut, if a gate needs one, is the
+  part state and the frame built for each candidate.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover), PHYS-25.

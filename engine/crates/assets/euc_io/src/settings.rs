@@ -11,6 +11,7 @@ use euc_reflect::settings::{SettingValue, Values};
 use crate::package::VerifyMode;
 use crate::residency::StreamCategory;
 use crate::sched::IoConfig;
+use crate::streaming::StreamSettings;
 use crate::{FileReads, IoError};
 
 const MB: u64 = 1024 * 1024;
@@ -38,6 +39,8 @@ pub struct IoSettings {
     pub web_chunk_budget_mb: u64,
     /// `io.web_fetches_in_flight`: a browser's range fetches at once (IO-21).
     pub web_fetches_in_flight: u32,
+    /// `io.stream_*`: the level streamer's thresholds (IO-06).
+    pub stream: StreamSettings,
 }
 
 impl Default for IoSettings {
@@ -57,6 +60,7 @@ impl Default for IoSettings {
             backend: ReadBackendChoice::Auto,
             web_chunk_budget_mb: 768,
             web_fetches_in_flight: 8,
+            stream: StreamSettings::default(),
         }
     }
 }
@@ -125,6 +129,21 @@ impl IoSettings {
         }
         if let Some(value) = int("io.web_fetches_in_flight") {
             out.web_fetches_in_flight = value.clamp(1, 64) as u32;
+        }
+        if let Some(value) = int("io.stream_detail_pct") {
+            out.stream.detail_pct = value.clamp(25, 1600) as u32;
+        }
+        if let Some(value) = int("io.stream_hysteresis_pct") {
+            out.stream.hysteresis_pct = value.min(200) as u32;
+        }
+        if let Some(value) = int("io.stream_lookahead_ms") {
+            out.stream.lookahead_ms = value.min(10_000) as u32;
+        }
+        if let Some(value) = int("io.stream_feedback_frames") {
+            out.stream.feedback_frames = value.clamp(1, 600) as u32;
+        }
+        if let Some(value) = int("io.stream_max_requests") {
+            out.stream.max_requests = value.clamp(1, 4096) as u32;
         }
         if let Some(value) = int("io.zstd_level") {
             out.zstd_level = value.min(u64::from(crate::package::MAX_ZSTD_LEVEL)) as u8;
@@ -229,6 +248,11 @@ mod tests {
                 "io.backend": "portable",
                 "io.web_chunk_budget_mb": 10,
                 "io.web_fetches_in_flight": 3,
+                "io.stream_detail_pct": 5,
+                "io.stream_hysteresis_pct": 50,
+                "io.stream_lookahead_ms": 250,
+                "io.stream_feedback_frames": 0,
+                "io.stream_max_requests": 16,
             }"#,
         )
         .unwrap();
@@ -261,6 +285,18 @@ mod tests {
             IoSettings::default().ranged_limits(),
             crate::ranged::RangedLimits::default()
         );
+        assert_eq!(
+            settings.stream,
+            StreamSettings {
+                detail_pct: 25,
+                hysteresis_pct: 50,
+                lookahead_ms: 250,
+                feedback_frames: 1,
+                max_requests: 16,
+            },
+            "the detail and feedback floors"
+        );
+        assert_eq!(IoSettings::default().stream, StreamSettings::default());
         let shares: u64 = StreamCategory::ALL
             .iter()
             .map(|c| c.default_share_pct())

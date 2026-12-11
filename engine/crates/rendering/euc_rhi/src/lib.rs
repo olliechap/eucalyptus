@@ -138,8 +138,8 @@ pub use timed_pass::{
 pub use types::{
     f16_to_f32, f32_to_f16, ufloat_to_f32, AddressMode, BufferDesc, BufferUsage, CompareFunction,
     FilterMode, Format, FormatClass, IndexFormat, LoadOp, MemoryLocation, SamplerDesc,
-    ShaderStages, SharingMode, StoreOp, TextureAspect, TextureDesc, TextureDimension, TextureUsage,
-    TextureViewDesc, ViewDimension,
+    ShaderStages, SharingMode, StoreOp, TextureAspect, TextureCompression, TextureDesc,
+    TextureDimension, TextureUsage, TextureViewDesc, ViewDimension,
 };
 pub use validation::{RhiValidationError, ValidationKind, RECENT_ERRORS};
 /// The `wgpu` the interop calls take, for painters such as `egui-wgpu` that must match it.

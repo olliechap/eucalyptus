@@ -77,6 +77,78 @@ async fn browser_adapter() -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
+/// The page's ordered package list (`<meta name="euc-content-variants">`, APIPE-50 C8), which a
+/// web release with an ETC2 package writes; empty without one.
+fn page_content_variants() -> Vec<crate::content::ContentVariant> {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| {
+            d.query_selector("meta[name=\"euc-content-variants\"]")
+                .ok()?
+        })
+        .and_then(|meta| meta.get_attribute("content"))
+        .map(|text| crate::content::parse_content_variants(&text))
+        .unwrap_or_default()
+}
+
+/// The WebGPU features the adapter `navigator.gpu` gives has, among those the page checks
+/// (`crate::content::KNOWN_CONTENT_FEATURES`); none without WebGPU (WebGL2 has no compressed
+/// formats the cook writes).
+async fn adapter_features() -> Vec<&'static str> {
+    let adapter = async {
+        let navigator = web_sys::window()?.navigator();
+        let gpu = js_sys::Reflect::get(&navigator, &"gpu".into()).ok()?;
+        let request: js_sys::Function = js_sys::Reflect::get(&gpu, &"requestAdapter".into())
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        let promise: js_sys::Promise = request.call0(&gpu).ok()?.dyn_into().ok()?;
+        let adapter = JsFuture::from(promise).await.ok()?;
+        let features = js_sys::Reflect::get(&adapter, &"features".into()).ok()?;
+        let has: js_sys::Function = js_sys::Reflect::get(&features, &"has".into())
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        Some((features, has))
+    };
+    let Some((features, has)) = adapter.await else {
+        return Vec::new();
+    };
+    crate::content::KNOWN_CONTENT_FEATURES
+        .into_iter()
+        .filter(|name| {
+            has.call1(&features, &(*name).into())
+                .ok()
+                .is_some_and(|v| v.is_truthy())
+        })
+        .collect()
+}
+
+/// The package URL to fetch: with a package list on the page, the first entry the adapter can
+/// load, the choice and the adapter's three compression flags logged; else `url`.
+async fn chosen_package(url: String) -> String {
+    let variants = page_content_variants();
+    if variants.is_empty() {
+        return url;
+    }
+    let features = adapter_features().await;
+    let flags = crate::content::KNOWN_CONTENT_FEATURES
+        .map(|f| format!("{f}={}", features.contains(&f)))
+        .join(" ");
+    match crate::content::pick_content_variant(&variants, |f| features.contains(&f)) {
+        Some(choice) => {
+            info(&format!("euc: content package {} ({flags})", choice.url));
+            choice.url.clone()
+        }
+        None => {
+            warn(&format!(
+                "euc: no content package on the page fits this adapter ({flags}); fetching {url}"
+            ));
+            url
+        }
+    }
+}
+
 /// Waits `ms` milliseconds on the page's timer, without blocking its thread.
 pub(crate) async fn sleep_ms(ms: i32) {
     let wait = js_sys::Promise::new(&mut |resolve, _| {
@@ -260,6 +332,7 @@ where
         _ => return start(desc),
     };
     wasm_bindgen_futures::spawn_local(async move {
+        let url = chosen_package(url).await;
         let limits =
             euc_io::IoSettings::from_values(desc.settings.game_values.values()).ranged_limits();
         let source = match ranged_package(&url, &desc.start_content, limits).await {

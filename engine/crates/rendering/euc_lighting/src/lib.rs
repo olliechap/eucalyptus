@@ -55,7 +55,7 @@ pub mod units;
 pub mod volume;
 
 #[cfg(feature = "tools")]
-pub use agent_surface::LightSurface;
+pub use agent_surface::{light_bake_input, LightBaker, LightSurface};
 pub use baked_cells::{
     BakedAtlasLayout, BakedCellLighting, BakedChannelLight, BakedKeyLighting, BakedProbeGrid,
     BakedReceiver, BAKED_LIGHTING_KEY_NAME, BAKED_LIGHTING_NAME,

@@ -152,6 +152,28 @@ fn steady_tick_allocates_nothing() {
     let shed = w.server.counters().flood_drops - shed_before;
     assert!(shed > 100 * COUNTED as u64, "{shed} shed");
 
+    // TRAN-35: every client relayed by a trusted WebTransport gateway, each with its own player
+    // address in the frame. The frame is read in place: the relayed tick allocates nothing.
+    let mut relayed = MemWorld::relayed(CLIENTS);
+    let mut relayed_ev = TransportEvents::default();
+    let mut relayed_client_ev: Vec<TransportEvents> =
+        (0..CLIENTS).map(|_| TransportEvents::default()).collect();
+    for _ in 0..WARM_UP {
+        tick(&mut relayed, &mut relayed_ev, &mut relayed_client_ev);
+    }
+    let frames_before = relayed.server.counters().relay_frames;
+    let ((), allocations) = GLOBAL.measure(|| {
+        for _ in 0..COUNTED {
+            tick(&mut relayed, &mut relayed_ev, &mut relayed_client_ev);
+        }
+    });
+    assert_eq!(allocations, 0, "allocations in {COUNTED} relayed ticks");
+    assert!(relayed.server.counters().relay_frames - frames_before >= (CLIENTS * COUNTED) as u64);
+    for c in relayed.server.connections() {
+        assert_ne!(c.peer_addr(), c.remote_addr());
+    }
+    drop((relayed, relayed_ev, relayed_client_ev));
+
     // Buffers are returned: dropping both sides frees every pooled buffer.
     drop((w, server_ev, client_ev));
     let live_after = GLOBAL.report().live_bytes;

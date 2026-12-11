@@ -10,7 +10,13 @@ publish.workspace = true
 side = "shared"
 ships = true
 
+[features]
+# The `tilemap_*` agent surface (TILE-04): tools builds only. `euc_engine_mcp` registers it.
+tools = ["dep:euc_agent_surface", "dep:serde_json"]
+
 [dependencies]
+euc_agent_surface = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 ron = { workspace = true }
@@ -18,6 +24,9 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# The surface's tests call it through a registry, as a host does (TILE-04).
+euc_agent_surface = { workspace = true, features = ["host"] }
+serde_json = { workspace = true }
 euc_verify_harness = { workspace = true }
 # The fuzz targets (VER-07).
 euc_memory = { workspace = true }

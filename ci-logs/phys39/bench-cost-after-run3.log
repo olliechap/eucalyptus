@@ -1,0 +1,100 @@
+    Finished `release` profile [optimized] target(s) in 0.16s
+     Running tests/phys25_cost.rs (target/release/deps/phys25_cost-9e19b5319b0e634a)
+
+running 1 test
+test phys25_cost ... load average at the start: 0.62 0.52 0.75 2/169 15570
+| scene | offset (m) | controller | mean µs | p99 µs | worst µs | part-queries or casts per pawn-tick | worst 15-tick replay, pawn 0 (ms) | replay against today's | bar | verdict |
+|---|---|---|---|---|---|---|---|---|---|---|
+| open field | 0 | today | 5.07 | 8.33 | 35.19 | 4.00 | 0.109 |  |  |  |
+| open field | 0 | mover | 4.67 | 8.78 | 32.99 | 3.00 | 0.112 | 1.03× | mean ≤ 8 µs; queries ≤ today's 4.00; replay ≤ 1 ms and ≤ 2× today's | pass |
+ratio per run, open field at 0 m: mean 0.80–1.60×, p99 0.42–1.05×, replay 0.44–15.16×
+| wall | 0 | today | 9.02 | 19.63 | 33.95 | 6.99 | 0.169 |  |  |  |
+| wall | 0 | mover | 9.00 | 20.19 | 30.51 | 5.00 | 0.160 | 0.95× | mean ≤ 15 µs (8 µs target: not met); replay ≤ 1 ms and ≤ 2× today's | pass |
+ratio per run, wall at 0 m: mean 0.91–1.02×, p99 0.62–1.08×, replay 0.82–1.02×
+| 90° corner | 0 | today | 15.02 | 28.51 | 46.62 | 8.72 | 0.319 |  |  |  |
+| 90° corner | 0 | mover | 14.96 | 36.19 | 66.31 | 8.66 | 0.317 | 0.99× | mean 1.00× and p99 1.27× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs met | pass |
+ratio per run, 90° corner at 0 m: mean 0.94–1.05×, p99 0.99–1.37×, replay 0.88–1.67×
+| crease | 0 | today | 7.77 | 19.00 | 37.07 | 3.81 | 0.194 |  |  |  |
+| crease | 0 | mover | 6.11 | 18.13 | 39.73 | 4.02 | 0.161 | 0.83× | mean 0.79× and p99 0.95× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs met | pass |
+ratio per run, crease at 0 m: mean 0.69–0.86×, p99 0.46–1.62×, replay 0.47–1.21×
+| stairs | 0 | today | 8.72 | 28.30 | 43.78 | 5.88 | 0.256 |  |  |  |
+| stairs | 0 | mover | 8.73 | 25.89 | 50.85 | 6.12 | 0.306 | 1.20× | mean 1.00× and p99 0.91× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs met | pass |
+ratio per run, stairs at 0 m: mean 0.93–1.21×, p99 0.72–1.79×, replay 1.07–4.52×
+| 2 m trimesh | 0 | today | 16.69 | 40.90 | 94.83 | 4.00 | 0.393 |  |  |  |
+| 2 m trimesh | 0 | mover | 10.60 | 31.52 | 58.06 | 6.24 | 0.264 | 0.67× | mean 0.64× and p99 0.77× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs met | pass |
+ratio per run, 2 m trimesh at 0 m: mean 0.61–0.71×, p99 0.56–1.07×, replay 0.47–0.79×
+| dense 0.25 m mesh | 0 | today | 216.92 | 299.79 | 396.57 | 4.00 | 3.816 |  |  |  |
+| dense 0.25 m mesh | 0 | mover | 33.18 | 52.77 | 68.22 | 9.20 | 0.591 | 0.15× | mean 0.15× and p99 0.18× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs not met | pass |
+ratio per run, dense 0.25 m mesh at 0 m: mean 0.15–0.16×, p99 0.17–0.19×, replay 0.12–0.16×
+| dense 0.1 m mesh | 0 | today | 868.22 | 1121.00 | 1173.43 | 4.00 | 15.313 |  |  |  |
+| dense 0.1 m mesh | 0 | mover | 110.72 | 135.07 | 144.97 | 6.66 | 1.788 | 0.12× | mean 0.13× and p99 0.12× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs not met | pass |
+ratio per run, dense 0.1 m mesh at 0 m: mean 0.12–0.13×, p99 0.12–0.12×, replay 0.11–0.12×
+| height field 0.25 m | 0 | today | 229.87 | 286.79 | 357.13 | 4.00 | 3.713 |  |  |  |
+| height field 0.25 m | 0 | mover | 40.03 | 60.57 | 73.87 | 9.26 | 0.694 | 0.19× | mean 0.17× and p99 0.21× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs not met | pass |
+ratio per run, height field 0.25 m at 0 m: mean 0.17–0.21×, p99 0.15–0.22×, replay 0.18–0.32×
+| height field 0.1 m | 0 | today | 984.86 | 1331.96 | 2761.79 | 4.00 | 18.500 |  |  |  |
+| height field 0.1 m | 0 | mover | 138.22 | 164.24 | 290.37 | 6.65 | 2.201 | 0.12× | mean 0.14× and p99 0.12× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs not met | pass |
+ratio per run, height field 0.1 m at 0 m: mean 0.13–0.14×, p99 0.08–0.20×, replay 0.09–0.19×
+| crowd of 16 | 0 | today | 9.10 | 20.82 | 32.85 | 7.61 | 0.232 |  |  |  |
+| crowd of 16 | 0 | mover | 14.90 | 33.20 | 43.54 | 7.12 | 0.277 | 1.19× | mean 1.64× and p99 1.59× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs met | pass |
+ratio per run, crowd of 16 at 0 m: mean 1.59–1.78×, p99 1.49–1.73×, replay 1.18–1.25×
+| crowd of 150 | 0 | today | 8.11 | 19.72 | 259.35 | 5.95 | 0.263 |  |  |  |
+| crowd of 150 | 0 | mover | 10.65 | 30.88 | 266.41 | 5.09 | 0.348 | 1.32× | mean 1.31× and p99 1.57× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs met | pass |
+ratio per run, crowd of 150 at 0 m: mean 1.28–1.35×, p99 1.40–1.72×, replay 1.19–1.46×
+| open field | 1000 | today | 4.90 | 7.58 | 21.10 | 4.00 | 0.093 |  |  |  |
+| open field | 1000 | mover | 4.44 | 8.50 | 31.13 | 3.00 | 0.098 | 1.06× | mean ≤ 8 µs; queries ≤ today's 4.00; replay ≤ 1 ms and ≤ 2× today's | pass |
+ratio per run, open field at 1000 m: mean 0.75–0.96×, p99 0.69–1.22×, replay 0.14–1.86×
+| wall | 1000 | today | 9.41 | 21.47 | 27.82 | 6.99 | 0.161 |  |  |  |
+| wall | 1000 | mover | 9.31 | 21.70 | 29.54 | 5.99 | 0.169 | 1.05× | mean ≤ 15 µs (8 µs target: not met); replay ≤ 1 ms and ≤ 2× today's | pass |
+ratio per run, wall at 1000 m: mean 0.80–1.38×, p99 0.92–1.67×, replay 0.11–7.43×
+| 90° corner | 1000 | today | 14.87 | 36.06 | 126.53 | 8.72 | 0.335 |  |  |  |
+| 90° corner | 1000 | mover | 16.60 | 39.38 | 190.43 | 10.55 | 0.460 | 1.38× | mean 1.12× and p99 1.09× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs not met | pass |
+ratio per run, 90° corner at 1000 m: mean 1.03–1.19×, p99 0.77–1.39×, replay 0.39–1.80×
+| crease | 1000 | today | 8.28 | 22.36 | 191.32 | 3.81 | 0.330 |  |  |  |
+| crease | 1000 | mover | 6.77 | 17.92 | 78.83 | 3.92 | 0.178 | 0.54× | mean 0.82× and p99 0.80× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs met | pass |
+ratio per run, crease at 1000 m: mean 0.70–0.91×, p99 0.71–1.01×, replay 0.17–1.40×
+| stairs | 1000 | today | 8.02 | 18.05 | 32.67 | 5.88 | 0.223 |  |  |  |
+| stairs | 1000 | mover | 8.76 | 28.23 | 43.59 | 6.12 | 0.352 | 1.58× | mean 1.09× and p99 1.56× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs met | pass |
+ratio per run, stairs at 1000 m: mean 1.01–1.12×, p99 1.22–1.71×, replay 0.88–1.80×
+| 2 m trimesh | 1000 | today | 16.58 | 32.88 | 49.94 | 4.00 | 0.339 |  |  |  |
+| 2 m trimesh | 1000 | mover | 10.83 | 23.19 | 58.52 | 6.37 | 0.255 | 0.75× | mean 0.65× and p99 0.71× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs met | pass |
+ratio per run, 2 m trimesh at 1000 m: mean 0.64–0.68×, p99 0.65–0.85×, replay 0.59–0.94×
+| dense 0.25 m mesh | 1000 | today | 219.27 | 343.12 | 786.19 | 4.00 | 4.042 |  |  |  |
+| dense 0.25 m mesh | 1000 | mover | 38.74 | 63.65 | 98.34 | 13.38 | 0.741 | 0.18× | mean 0.18× and p99 0.19× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs not met | pass |
+ratio per run, dense 0.25 m mesh at 1000 m: mean 0.17–0.18×, p99 0.13–0.23×, replay 0.10–0.21×
+| dense 0.1 m mesh | 1000 | today | 899.72 | 1242.33 | 2161.07 | 4.00 | 16.853 |  |  |  |
+| dense 0.1 m mesh | 1000 | mover | 124.44 | 164.49 | 197.78 | 16.55 | 2.094 | 0.12× | mean 0.14× and p99 0.13× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs not met | pass |
+ratio per run, dense 0.1 m mesh at 1000 m: mean 0.14–0.14×, p99 0.09–0.15×, replay 0.09–0.15×
+| height field 0.25 m | 1000 | today | 222.24 | 277.56 | 396.03 | 4.00 | 3.760 |  |  |  |
+| height field 0.25 m | 1000 | mover | 43.38 | 69.53 | 95.56 | 13.38 | 0.809 | 0.22× | mean 0.20× and p99 0.25× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs not met | pass |
+ratio per run, height field 0.25 m at 1000 m: mean 0.19–0.20×, p99 0.23–0.26×, replay 0.21–0.24×
+| height field 0.1 m | 1000 | today | 982.81 | 1082.76 | 1312.56 | 4.00 | 15.627 |  |  |  |
+| height field 0.1 m | 1000 | mover | 149.58 | 238.61 | 298.39 | 16.55 | 2.682 | 0.17× | mean 0.15× and p99 0.22× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs not met | pass |
+ratio per run, height field 0.1 m at 1000 m: mean 0.15–0.16×, p99 0.13–0.24×, replay 0.15–0.24×
+| crowd of 16 | 1000 | today | 8.84 | 20.61 | 32.47 | 7.64 | 0.229 |  |  |  |
+| crowd of 16 | 1000 | mover | 16.46 | 38.23 | 45.72 | 7.58 | 0.352 | 1.54× | mean 1.86× and p99 1.85× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs not met | pass |
+ratio per run, crowd of 16 at 1000 m: mean 1.50–1.90×, p99 0.50–2.00×, replay 1.22–1.59×
+| crowd of 150 | 1000 | today | 8.30 | 21.58 | 370.48 | 5.96 | 0.278 |  |  |  |
+| crowd of 150 | 1000 | mover | 11.36 | 31.65 | 224.68 | 5.28 | 0.459 | 1.65× | mean 1.37× and p99 1.47× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs met | pass |
+ratio per run, crowd of 150 at 1000 m: mean 1.34–1.39×, p99 1.42–1.57×, replay 1.35–1.74×
+| open field | 1088 | today | 4.97 | 8.10 | 23.29 | 4.00 | 0.095 |  |  |  |
+| open field | 1088 | mover | 4.35 | 7.78 | 17.35 | 3.00 | 0.083 | 0.88× | reported (R84(7)); replay ≤ 2× today's | pass |
+ratio per run, open field at 1088 m: mean 0.84–0.94×, p99 0.84–0.99×, replay 0.77–1.04×
+| wall | 1088 | today | 9.17 | 17.33 | 26.85 | 6.99 | 0.158 |  |  |  |
+| wall | 1088 | mover | 9.55 | 22.04 | 30.64 | 5.99 | 0.166 | 1.05× | reported (R84(7)); replay ≤ 2× today's | pass |
+ratio per run, wall at 1088 m: mean 1.03–1.08×, p99 1.01–1.60×, replay 0.99–1.18×
+| crowd of 16, all axes | 1000 | today | 8.99 | 20.51 | 102.36 | 7.56 | 0.237 |  |  |  |
+| crowd of 16, all axes | 1000 | mover | 17.57 | 38.67 | 49.54 | 8.56 | 0.382 | 1.62× | reported (R84(7)); replay ≤ 2× today's | pass |
+ratio per run, crowd of 16, all axes at 1000 m: mean 1.91–2.04×, p99 1.63–2.03×, replay 1.54–1.67×
+| row M trimesh | 1088 | today | 30.41 | 73.63 | 92.29 | 4.00 | 0.838 |  |  |  |
+| row M trimesh | 1088 | mover | 14.83 | 30.89 | 48.39 | 6.41 | 0.315 | 0.38× | mean 0.49× and p99 0.42× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs met | pass |
+ratio per run, row M trimesh at 1088 m: mean 0.48–0.53×, p99 0.38–0.54×, replay 0.30–1.19×
+| row M height field | 1088 | today | 29.93 | 77.93 | 89.30 | 4.00 | 0.838 |  |  |  |
+| row M height field | 1088 | mover | 15.61 | 31.54 | 42.04 | 6.11 | 0.334 | 0.40× | mean 0.52× and p99 0.40× today's, each ≤ 2× (valve 3×, R84(8)); replay ≤ 2×; 15 µs not met | pass |
+ratio per run, row M height field at 1088 m: mean 0.51–0.56×, p99 0.39–0.88×, replay 0.36–0.72×
+
+R84 bars failed: 0
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 25.11s
+

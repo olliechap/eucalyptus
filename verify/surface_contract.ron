@@ -283,6 +283,12 @@
             reason: "refused (failed): no recording is running; input_record_start starts one",
         ),
         (
+            tool: "light_bake",
+            example: "Bake one cell for a quick look",
+            code: "not_found",
+            reason: "refused (not_found): cooked world `cooked/world` not found. Name a folder that holds manifest.mwm and its payloads, as a world cook writes it.",
+        ),
+        (
             tool: "mat_create_instance",
             example: "A red variant",
             code: "not_found",
@@ -803,6 +809,36 @@
             example: "Undo",
             code: "not_found",
             reason: "refused (not_found): a terrain in session `s1` not found. Call terrain_setup on the session first.",
+        ),
+        (
+            tool: "tilemap_info",
+            example: "A town map",
+            code: "not_found",
+            reason: "refused (not_found): map `content/maps/town.tilemap.ron` not found. Maps are `.tilemap.ron` files under the project root; tilemap_list lists them.",
+        ),
+        (
+            tool: "tilemap_paint",
+            example: "Clear a rectangle",
+            code: "not_found",
+            reason: "refused (not_found): map `content/maps/town.tilemap.ron` not found. Maps are `.tilemap.ron` files under the project root; tilemap_list lists them.",
+        ),
+        (
+            tool: "tilemap_paint",
+            example: "Paint a path of two tiles",
+            code: "not_found",
+            reason: "refused (not_found): map `content/maps/town.tilemap.ron` not found. Maps are `.tilemap.ron` files under the project root; tilemap_list lists them.",
+        ),
+        (
+            tool: "tilemap_read",
+            example: "The top-left 16 by 16 of the ground",
+            code: "not_found",
+            reason: "refused (not_found): map `content/maps/town.tilemap.ron` not found. Maps are `.tilemap.ron` files under the project root; tilemap_list lists them.",
+        ),
+        (
+            tool: "tilemap_validate",
+            example: "Check the town map",
+            code: "not_found",
+            reason: "refused (not_found): map `content/maps/town.tilemap.ron` not found. Maps are `.tilemap.ron` files under the project root; tilemap_list lists them.",
         ),
         (
             tool: "ui_focus",

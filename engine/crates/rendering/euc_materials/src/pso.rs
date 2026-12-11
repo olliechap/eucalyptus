@@ -555,6 +555,12 @@ named!(Format {
     Bc6hRgbUfloat,
     Bc7RgbaUnorm,
     Bc7RgbaUnormSrgb,
+    Etc2Rgb8Unorm,
+    Etc2Rgb8UnormSrgb,
+    Etc2Rgba8Unorm,
+    Etc2Rgba8UnormSrgb,
+    EacRg11Unorm,
+    Rgb9e5Ufloat,
 });
 named!(VertexFormat {
     Float32,

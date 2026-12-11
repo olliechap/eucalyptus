@@ -1521,4 +1521,103 @@ mod tests {
         assert_eq!(Bc7Quality::parse("best"), None);
         assert_eq!(Bc7Quality::default(), Bc7Quality::Balanced);
     }
+
+    /// APIPE-50's quality record against BC7 (C9): ETC2 RGB8 (with EAC alpha where the image
+    /// has alpha) beside BC7 `balanced` on each APIPE-14 image, and EAC RG11 beside BC5 on the
+    /// normal map. The ETC2 floors sit just under the measure; ETC2 is a smaller format (half
+    /// BC7's bytes when opaque), so it is expected below BC7 on most images.
+    #[test]
+    fn etc2_quality_beside_bc7_balanced() {
+        use crate::etc2::{eac11_encode_block, eac_encode_block, etc2_rgb_encode_block};
+        use euc_asset_format::bc::bc4_decode_block;
+        use euc_asset_format::etc::{eac11_decode_block, eac_decode_block, etc2_rgb_decode_block};
+        let db = |sum: f64, n: usize| 10.0 * (255.0f64 * 255.0 * n as f64 / sum).log10();
+        // (image, ETC2 RGB floor, ETC2 alpha floor). Measured beside BC7 balanced's RGB:
+        // gradient 45.01 / 47.36, independent 19.95 / 26.17, shapes 23.88 / 51.64 (ETC2 has
+        // at most two base colours a block, so hard multi-colour edges suffer), cutout 42.70 /
+        // 42.11, mask 28.02 / 30.92, normals 41.40 / 38.34; EAC alpha is exact on all but mask
+        // (32.87 against 29.08).
+        let floors: [(&str, f64, f64); 6] = [
+            ("gradient", 44.99, f64::INFINITY),
+            ("independent", 19.94, f64::INFINITY),
+            ("shapes", 23.87, f64::INFINITY),
+            ("cutout", 42.69, f64::INFINITY),
+            ("mask", 28.01, 32.86),
+            ("normals", 41.39, f64::INFINITY),
+        ];
+        for ((name, image), floor) in images().into_iter().zip(floors) {
+            assert_eq!(name, floor.0);
+            let (mut rgb, mut alpha) = (0f64, 0f64);
+            for block in blocks(&image) {
+                let colour = etc2_rgb_decode_block(&etc2_rgb_encode_block(&block));
+                let a = eac_decode_block(&eac_encode_block(&block.map(|t| t[3])));
+                for i in 0..16 {
+                    rgb += f64::from(texel_error(&block[i], &colour[i], 0..3));
+                    alpha += f64::from(block[i][3].abs_diff(a[i])).powi(2);
+                }
+            }
+            let (rgb, alpha) = (db(rgb, image.len() * 3), db(alpha, image.len()));
+            let bc7 = measure(&image, Bc7Quality::Balanced);
+            eprintln!(
+                "{name}: ETC2 RGB {rgb:.2} dB, EAC alpha {alpha:.2} dB; BC7 balanced RGB {:.2} dB, \
+                 alpha {:.2} dB",
+                bc7.rgb_db, bc7.alpha_db
+            );
+            let at_least = |got: f64, want: f64| got == want || got >= want;
+            assert!(
+                at_least(rgb, floor.1) && at_least(alpha, floor.2),
+                "{name}: {rgb:.2} {alpha:.2}"
+            );
+        }
+        // The normal map's two channels: EAC RG11 (eleven bits) against BC5, as the mean and
+        // largest angle between the source normal and the one rebuilt from the decoded pair.
+        let normals = images().into_iter().find(|i| i.0 == "normals").unwrap().1;
+        let unit = |x: f64, y: f64| {
+            let (x, y) = (x * 2.0 - 1.0, y * 2.0 - 1.0);
+            [x, y, (1.0 - (x * x + y * y).min(1.0)).sqrt()]
+        };
+        let angle = |a: [f64; 3], b: [f64; 3]| {
+            let len = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (len(a) * len(b));
+            dot.clamp(-1.0, 1.0).acos().to_degrees()
+        };
+        let (mut eac_sum, mut eac_max, mut bc5_sum, mut bc5_max) = (0f64, 0f64, 0f64, 0f64);
+        for block in blocks(&normals) {
+            let to11 = |c: usize| block.map(|t| ((u32::from(t[c]) * 2047 + 127) / 255) as u16);
+            let (r11, g11) = (
+                eac11_decode_block(&eac11_encode_block(&to11(0))),
+                eac11_decode_block(&eac11_encode_block(&to11(1))),
+            );
+            let (r5, g5) = (
+                bc4_decode_block(&crate::texture::bc4_encode_block(&block.map(|t| t[0]))),
+                bc4_decode_block(&crate::texture::bc4_encode_block(&block.map(|t| t[1]))),
+            );
+            for i in 0..16 {
+                let src = unit(
+                    f64::from(block[i][0]) / 255.0,
+                    f64::from(block[i][1]) / 255.0,
+                );
+                let eac = angle(
+                    src,
+                    unit(f64::from(r11[i]) / 2047.0, f64::from(g11[i]) / 2047.0),
+                );
+                let bc5 = angle(
+                    src,
+                    unit(f64::from(r5[i]) / 255.0, f64::from(g5[i]) / 255.0),
+                );
+                (eac_sum, eac_max) = (eac_sum + eac, eac_max.max(eac));
+                (bc5_sum, bc5_max) = (bc5_sum + bc5, bc5_max.max(bc5));
+            }
+        }
+        let n = normals.len() as f64;
+        eprintln!(
+            "normals: EAC RG11 mean {:.3} deg, worst {eac_max:.3} deg; BC5 mean {:.3} deg, \
+             worst {bc5_max:.3} deg",
+            eac_sum / n,
+            bc5_sum / n
+        );
+        // Measured 0.444 and 1.255 degrees for RG11, 1.150 and 8.216 for BC5.
+        assert!(eac_sum / n < 0.45 && eac_max < 1.26, "RG11 {eac_max:.3}");
+        assert!(eac_sum < bc5_sum && eac_max < bc5_max);
+    }
 }

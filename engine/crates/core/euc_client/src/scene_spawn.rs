@@ -1,12 +1,26 @@
 //! [`Client::spawn_scene`]: a scene file's static meshes spawned with their own materials, one
 //! instance per mesh part (KERN-30).
+//!
+//! A cooked scene's static mesh that the cook gave a distance field and surface cards
+//! (`sdf/<mesh>` and `cards/<mesh>`, LGT-30) is also a GI mesh of the lighting feature, placed
+//! with each node that draws it (LGT-50). Its `gpu` names the whole mesh, uploaded once more
+//! for the capture, and the material of each part, so its cards are captured through the
+//! materials' graphs on the GPU; a mesh with a part that has no material of its own keeps the
+//! CPU capture of its parts' flat colours. A content folder is not cooked, so its scenes have
+//! no GI meshes.
 
 use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use euc_asset_pipeline::ir::{
     AlphaMode, MaterialIr, MeshIr, Pixels, SceneIr, TextureIr, TextureRef, TextureSource,
     TextureUsage, Transform as IrTransform,
+};
+use euc_lighting::{
+    capture_cards_flat, CardMaterial, GiInstance, GiMeshDesc, GiMeshGpu, GiMeshId, LightingHandle,
+    MeshCards, MeshSdf,
 };
 use euc_materials::{PbrAlphaMode, PbrMaterialData, TextureOptions};
 use euc_math::{Quat, Vec3, WorldPos};
@@ -58,11 +72,23 @@ struct LoadedNode {
     local: Pose,
 }
 
+/// The sub-asset kinds a cooked static mesh's distance field and surface cards are written
+/// under, `<kind>/<mesh name>`: `euc_lighting_bake`'s `SDF_KIND` and `CARDS_KIND` (LGT-30), a
+/// tool crate a client does not link. A test checks they agree.
+pub const GI_SDF_KIND: &str = "sdf";
+pub const GI_CARDS_KIND: &str = "cards";
+
+/// GI instance keys `spawn_scene` takes, from the top of the key space so they stay clear of a
+/// game's own small keys.
+static NEXT_GI_KEY: AtomicU64 = AtomicU64::new(1 << 62);
+
 /// A scene's meshes and materials, uploaded once per path and shared by its instances.
 #[derive(Debug, Default)]
 pub(crate) struct LoadedScene {
     /// Per scene mesh, its parts; `None` for a skinned mesh, which is not spawned.
     meshes: Vec<Option<Vec<LoadedPart>>>,
+    /// Per scene mesh, its GI mesh when the cook gave it a field and cards (LGT-50).
+    gi: Vec<Option<GiMeshId>>,
     nodes: Vec<LoadedNode>,
     /// What was left out, and why.
     skipped: Vec<String>,
@@ -85,6 +111,18 @@ pub struct SceneInstance {
     /// `Characters::spawn_parts`), and why.
     pub skipped: Vec<String>,
     root: (WorldPos, Quat, Vec3),
+    /// The lighting feature its nodes' GI instances live in, when any node has one.
+    gi: Option<GiHandle>,
+}
+
+/// The lighting feature a scene's GI instances live in.
+#[derive(Clone)]
+struct GiHandle(LightingHandle);
+
+impl std::fmt::Debug for GiHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GiHandle")
+    }
 }
 
 /// A node of a spawned scene: its name and the instance of each of its mesh's parts.
@@ -92,6 +130,8 @@ pub struct SceneInstance {
 pub struct SceneNode {
     pub name: String,
     pub instances: Vec<InstanceId>,
+    /// Its GI instance's key and mesh, when its mesh is a GI mesh (LGT-50).
+    pub gi: Option<(u64, GiMeshId)>,
     local: Pose,
 }
 
@@ -143,6 +183,13 @@ impl SceneInstance {
             if let Some(&id) = node.instances.first() {
                 apply(scene, id, p, r, s)?;
             }
+            if let (Some(GiHandle(lighting)), Some((key, mesh))) = (&self.gi, node.gi) {
+                match gi_instance(mesh, p, r, s) {
+                    // A key the surface cache refuses (a scale it cannot trace) goes.
+                    Some(instance) if lighting.set_gi_instance(key, instance).is_ok() => {}
+                    _ => lighting.remove_gi_instance(key),
+                }
+            }
         }
         Ok(())
     }
@@ -152,7 +199,30 @@ impl SceneInstance {
         for id in self.instances() {
             scene.despawn(id);
         }
+        if let Some(GiHandle(lighting)) = &self.gi {
+            for (key, _) in self.nodes.iter().filter_map(|n| n.gi) {
+                lighting.remove_gi_instance(key);
+            }
+        }
     }
+}
+
+/// A GI instance of `mesh` at a node's place. The surface cache traces uniform scales only,
+/// so a node scaled unevenly has none.
+fn gi_instance(
+    mesh: GiMeshId,
+    position: WorldPos,
+    rotation: Quat,
+    scale: Vec3,
+) -> Option<GiInstance> {
+    let uniform = (scale.x - scale.y).abs() <= 1e-4 * scale.x.abs().max(1.0)
+        && (scale.x - scale.z).abs() <= 1e-4 * scale.x.abs().max(1.0);
+    (uniform && scale.x > 0.0).then_some(GiInstance {
+        mesh,
+        position,
+        rotation,
+        scale: scale.x,
+    })
 }
 
 /// A node's world place under the scene's root.
@@ -276,11 +346,18 @@ impl Client {
         } else {
             0
         };
+        let lighting = loaded
+            .gi
+            .iter()
+            .any(Option::is_some)
+            .then(|| self.features.world().map(|w| w.lighting.clone()))
+            .transpose()?;
         let mut out = SceneInstance {
             path: path.to_string(),
             nodes: Vec::new(),
             skipped: loaded.skipped.clone(),
             root,
+            gi: lighting.clone().map(GiHandle),
         };
         let scene = self.renderer.scene_mut();
         for node in &loaded.nodes {
@@ -306,11 +383,23 @@ impl Client {
             desc.scale = scale;
             desc.flags = flags;
             match scene.spawn_parts(desc, &parts) {
-                Ok(instances) => out.nodes.push(SceneNode {
-                    name: node.name.clone(),
-                    instances,
-                    local: node.local,
-                }),
+                Ok(instances) => {
+                    let gi = match (&lighting, loaded.gi.get(node.mesh).copied().flatten()) {
+                        (Some(lighting), Some(mesh)) => {
+                            let key = NEXT_GI_KEY.fetch_add(1, Ordering::Relaxed);
+                            gi_instance(mesh, position, rotation, scale)
+                                .filter(|i| lighting.set_gi_instance(key, *i).is_ok())
+                                .map(|_| (key, mesh))
+                        }
+                        _ => None,
+                    };
+                    out.nodes.push(SceneNode {
+                        name: node.name.clone(),
+                        instances,
+                        gi,
+                        local: node.local,
+                    })
+                }
                 Err(e) => {
                     out.despawn(scene);
                     return Err(format!("{path}: node {}: {e}", node.name));
@@ -450,6 +539,13 @@ impl Client {
             }
             return Err(e);
         }
+        loaded.gi = self.load_gi_meshes(
+            path,
+            &ir,
+            &loaded.meshes,
+            &world.lighting,
+            &mut loaded.skipped,
+        );
         for (i, node) in ir.nodes.iter().enumerate() {
             let Some(mesh) = node.mesh else {
                 continue;
@@ -467,6 +563,133 @@ impl Client {
             });
         }
         Ok(loaded)
+    }
+}
+
+impl Client {
+    /// The GI mesh of each of `ir`'s static meshes that the cook gave a field and cards
+    /// (LGT-50): `None` for the others, and for every mesh of a scene read from a folder. A
+    /// mesh whose field or cards do not load is listed in `skipped` and has none.
+    fn load_gi_meshes(
+        &mut self,
+        path: &str,
+        ir: &SceneIr,
+        meshes: &[Option<Vec<LoadedPart>>],
+        lighting: &LightingHandle,
+        skipped: &mut Vec<String>,
+    ) -> Vec<Option<GiMeshId>> {
+        let mut out = vec![None; ir.meshes.len()];
+        let names: Vec<&str> = ir.meshes.iter().map(|m| m.name.as_str()).collect();
+        let (Ok(fields), Ok(cards)) = (
+            self.content.mesh_sub_assets(path, &names, GI_SDF_KIND),
+            self.content.mesh_sub_assets(path, &names, GI_CARDS_KIND),
+        ) else {
+            return out;
+        };
+        let device = self.renderer.device().clone();
+        for (i, mesh) in ir.meshes.iter().enumerate() {
+            let (Some(Some(parts)), Some(Some(sdf)), Some(Some(cards))) =
+                (meshes.get(i), fields.get(i), cards.get(i))
+            else {
+                continue;
+            };
+            let decoded =
+                MeshSdf::from_bytes(sdf).and_then(|sdf| Ok((sdf, MeshCards::from_bytes(cards)?)));
+            let (sdf, cards) = match decoded {
+                Ok(both) => both,
+                Err(e) => {
+                    skipped.push(format!("GI mesh {}: {e}", mesh.name));
+                    continue;
+                }
+            };
+            // Each part's index range, with its scene material: the CPU capture's flat colours,
+            // and the renderer material the GPU capture draws it with.
+            let ranges: Vec<Range<u32>> = if mesh.submeshes.is_empty() {
+                std::iter::once(0..mesh.indices.len() as u32).collect()
+            } else {
+                mesh.submeshes
+                    .iter()
+                    .map(|s| s.first_index..s.first_index + s.index_count)
+                    .collect()
+            };
+            let scene_material = |k: usize| {
+                mesh.submeshes
+                    .get(k)
+                    .and_then(|s| s.material)
+                    .and_then(|m| ir.materials.get(m as usize))
+            };
+            let flat: Vec<(Range<u32>, CardMaterial)> = ranges
+                .iter()
+                .enumerate()
+                .map(|(k, range)| {
+                    let card = match scene_material(k) {
+                        Some(m) => CardMaterial {
+                            base_color: [m.base_color[0], m.base_color[1], m.base_color[2]],
+                            roughness: m.roughness,
+                            metallic: m.metallic,
+                            emissive: m.emissive,
+                        },
+                        None => CardMaterial {
+                            base_color: [0.5; 3],
+                            roughness: 0.5,
+                            metallic: 0.0,
+                            emissive: [0.0; 3],
+                        },
+                    };
+                    (range.clone(), card)
+                })
+                .collect();
+            let captures = match capture_cards_flat(&mesh.positions, &mesh.indices, &flat, &cards) {
+                Ok(captures) => captures,
+                Err(e) => {
+                    skipped.push(format!("GI mesh {}: {e}", mesh.name));
+                    continue;
+                }
+            };
+            // A mesh whose every part has a material of its own is captured through them on the
+            // GPU; the whole mesh is uploaded once more for it, as the capture draws one mesh.
+            let all_materials = ranges.len() == parts.len()
+                && (0..ranges.len()).all(|k| scene_material(k).is_some());
+            let gpu = if all_materials {
+                match self
+                    .renderer
+                    .scene_mut()
+                    .meshes_mut()
+                    .upload(&device, &mesh_data_from_ir(mesh))
+                {
+                    Ok(handle) => Some(GiMeshGpu {
+                        mesh: handle,
+                        parts: ranges
+                            .iter()
+                            .cloned()
+                            .zip(parts.iter().map(|p| p.material))
+                            .collect(),
+                    }),
+                    Err(e) => {
+                        skipped.push(format!("GI mesh {} (GPU capture): {e}", mesh.name));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let uploaded = gpu.as_ref().map(|g| g.mesh);
+            match lighting.add_gi_mesh(GiMeshDesc {
+                cards,
+                sdf,
+                captures,
+                gpu,
+            }) {
+                Ok(id) => out[i] = Some(id),
+                Err(e) => {
+                    if let Some(handle) = uploaded {
+                        self.renderer.scene_mut().meshes_mut().remove(handle);
+                    }
+                    skipped.push(format!("GI mesh {}: {e}", mesh.name));
+                }
+            }
+        }
+        out
     }
 }
 

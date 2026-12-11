@@ -715,14 +715,12 @@ pub(crate) fn lock(sessions: &SharedSessions) -> MutexGuard<'_, Sessions> {
     sessions.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// FNV-1a over the world's RON snapshot. Equal hashes mean equal component state.
+/// The world's state hash, `World::state_hash` (ECS-24): FNV-1a over its state view, which
+/// leaves out cosmetic components. Equal hashes mean equal simulation state.
 pub(crate) fn state_hash(world: &World) -> Result<String, ToolError> {
-    let text = world
-        .snapshot_ron()
+    let hash = world
+        .state_hash()
         .map_err(|err| ToolError::failed(err.to_string()))?;
-    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    });
     Ok(format!("{hash:016x}"))
 }
 

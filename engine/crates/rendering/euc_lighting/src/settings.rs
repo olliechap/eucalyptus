@@ -385,7 +385,7 @@ pub struct LightingSettings {
     /// Rays each screen probe traces a frame (`r.gi.rays_per_probe`).
     pub rays_per_probe: u32,
     /// GTAO also darkens SDF GI's diffuse light (`r.gi.screen_probe_gtao`, LGT-41). Off, the
-    /// screen probes' own bent-normal visibility is their only occlusion.
+    /// screen probes' own rays, which see the occluders lit, are their only occlusion.
     pub screen_probe_gtao: bool,
     /// The debug view the settings choose (`r.gi.debug_view`).
     pub debug_view: GiDebugView,

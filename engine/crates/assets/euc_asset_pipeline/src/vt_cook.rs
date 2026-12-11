@@ -22,9 +22,11 @@ use euc_kernel::JobSystem;
 use euc_reflect::settings::{SettingValue, Values};
 
 use crate::bc7::{bc7_encode_block_with, Bc7Quality};
+use crate::etc2::{eac11_encode_block, eac_encode_block, etc2_rgb_encode_block};
 use crate::ir::{Pixels, TextureIr};
 use crate::texture::{bc4_encode_block, bc6h_encode_block, Compression};
 use crate::{AssetError, TextureUsage};
+use euc_asset_format::etc::rgb9e5_encode;
 
 /// How to cook a virtual texture.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -227,8 +229,9 @@ fn assemble<T: Copy + Default + Send + Sync>(
 }
 
 /// Cooks `rgba` (`width` × `height` RGBA8 texels, rows in order) into an `MVTX` file of
-/// `desc.format`: RGBA8, BC7 (from the RGBA8 pages, at `desc.bc7_quality`) or BC5 (from their
-/// red and green). HDR formats take [`cook_virtual_texture_hdr`].
+/// `desc.format`: RGBA8, BC7 (from the RGBA8 pages, at `desc.bc7_quality`), BC5 (from their
+/// red and green), ETC2 RGBA8 or EAC RG11 (APIPE-50c). HDR formats take
+/// [`cook_virtual_texture_hdr`].
 pub fn cook_virtual_texture(
     width: u32,
     height: u32,
@@ -255,7 +258,10 @@ pub fn cook_virtual_texture(
     let (mips, mean) = mips(jobs, &layout, top, &|t| average(srgb, t));
     let mut fallback = [0u8; 8];
     fallback[..4].copy_from_slice(&mean);
-    if desc.format == VtPageFormat::Bc5Unorm {
+    if matches!(
+        desc.format,
+        VtPageFormat::Bc5Unorm | VtPageFormat::EacRg11Unorm
+    ) {
         fallback[2..4].copy_from_slice(&[0, 255]);
     }
     let side = layout.slot_texels() as usize;
@@ -280,6 +286,22 @@ pub fn cook_virtual_texture(
                     dst[8..].copy_from_slice(&bc4_encode_block(&t.map(|p| p[1])));
                 }
             }
+            VtPageFormat::Etc2Rgba8Unorm | VtPageFormat::Etc2Rgba8Srgb => {
+                for (b, dst) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                    let t = block(texels, side, b % (side / 4), b / (side / 4));
+                    dst[..8].copy_from_slice(&eac_encode_block(&t.map(|p| p[3])));
+                    dst[8..].copy_from_slice(&etc2_rgb_encode_block(&t));
+                }
+            }
+            VtPageFormat::EacRg11Unorm => {
+                // Eleven bits from eight, as the texture cook's 8-bit sources.
+                let to11 = |v: u8| ((u32::from(v) * 2047 + 127) / 255) as u16;
+                for (b, dst) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+                    let t = block(texels, side, b % (side / 4), b / (side / 4));
+                    dst[..8].copy_from_slice(&eac11_encode_block(&t.map(|p| to11(p[0]))));
+                    dst[8..].copy_from_slice(&eac11_encode_block(&t.map(|p| to11(p[1]))));
+                }
+            }
             _ => {
                 for (dst, t) in out.as_chunks_mut::<4>().0.iter_mut().zip(texels) {
                     *dst = *t;
@@ -290,7 +312,7 @@ pub fn cook_virtual_texture(
 }
 
 /// Cooks `rgba` (`width` × `height` RGBA16F texels as half-float bit patterns, rows in order)
-/// into an `MVTX` file of RGBA16F or BC6H (REND-40). BC6H holds no alpha and no negative
+/// into an `MVTX` file of RGBA16F, BC6H (REND-40) or RGB9E5 (APIPE-50c). BC6H holds no alpha and no negative
 /// values: alpha samples as 1, and negative and NaN values become 0, as in the texture cook.
 pub fn cook_virtual_texture_hdr(
     width: u32,
@@ -316,8 +338,12 @@ pub fn cook_virtual_texture_hdr(
     let top: Vec<[u16; 4]> = rgba.as_chunks::<4>().0.to_vec();
     let (mips, mut mean) = mips(jobs, &layout, top, &average_hdr);
     let format = desc.format;
-    if format == VtPageFormat::Bc6hUfloat {
-        // What BC6H can hold: no negative or NaN value (they encode as 0), and alpha 1.
+    if matches!(
+        format,
+        VtPageFormat::Bc6hUfloat | VtPageFormat::Rgb9e5Ufloat
+    ) {
+        // What BC6H and RGB9E5 can hold: no negative or NaN value (they encode as 0), and
+        // alpha 1.
         for c in &mut mean[..3] {
             let v = f16_to_f32(*c);
             if v.is_nan() || v < 0.0 {
@@ -342,6 +368,11 @@ pub fn cook_virtual_texture_hdr(
                 for (b, dst) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
                     let t = block(texels, side, b % (side / 4), b / (side / 4));
                     *dst = bc6h_encode_block(&t.map(|p| [0, 1, 2].map(|c| f16_to_f32(p[c]))));
+                }
+            } else if format == VtPageFormat::Rgb9e5Ufloat {
+                for (dst, t) in out.as_chunks_mut::<4>().0.iter_mut().zip(texels) {
+                    let rgb = [0, 1, 2].map(|c| f16_to_f32(t[c]));
+                    *dst = rgb9e5_encode(rgb).to_le_bytes();
                 }
             } else {
                 for (dst, t) in out.as_chunks_mut::<8>().0.iter_mut().zip(texels) {
@@ -410,8 +441,11 @@ pub fn virtual_address(importer: Option<&ImporterMeta>) -> Result<Option<VtAddre
 
 /// The page format a texture cooks to: colour to BC7 sRGB, linear to BC7, normal maps to BC5,
 /// HDR to BC6H when BC6H holds it (`bc6h_safe`: no alpha below 1, no negative value, not a
-/// normal map) and RGBA16F otherwise; a target that does not block-compress keeps RGBA8 or
-/// RGBA16F. `Data` and `Pixel` images are never virtual and map to RGBA8 here.
+/// normal map) and RGBA16F otherwise. An `Etc2` target (APIPE-50c) cooks colour to ETC2 RGBA8
+/// sRGB, linear to ETC2 RGBA8, normal maps to EAC RG11 and HDR that BC6H would hold to RGB9E5.
+/// ETC2 pages are RGBA8 with EAC alpha even when opaque, so every block page is 16 bytes a
+/// block. A target that does not block-compress keeps RGBA8 or RGBA16F. `Data` and `Pixel`
+/// images are never virtual and map to RGBA8 here.
 pub fn vt_page_format(
     usage: TextureUsage,
     hdr: bool,
@@ -419,13 +453,18 @@ pub fn vt_page_format(
     compression: Compression,
 ) -> VtPageFormat {
     let block = compression == Compression::Block;
+    let etc2 = compression == Compression::Etc2;
     match (hdr, usage) {
         (true, _) if block && bc6h_safe => VtPageFormat::Bc6hUfloat,
+        (true, _) if etc2 && bc6h_safe => VtPageFormat::Rgb9e5Ufloat,
         (true, _) => VtPageFormat::Rgba16Float,
         (false, TextureUsage::Color) if block => VtPageFormat::Bc7Srgb,
+        (false, TextureUsage::Color) if etc2 => VtPageFormat::Etc2Rgba8Srgb,
         (false, TextureUsage::Color | TextureUsage::Pixel) => VtPageFormat::Rgba8Srgb,
         (false, TextureUsage::Linear) if block => VtPageFormat::Bc7Unorm,
+        (false, TextureUsage::Linear) if etc2 => VtPageFormat::Etc2Rgba8Unorm,
         (false, TextureUsage::Normal) if block => VtPageFormat::Bc5Unorm,
+        (false, TextureUsage::Normal) if etc2 => VtPageFormat::EacRg11Unorm,
         (false, _) => VtPageFormat::Rgba8Unorm,
     }
 }

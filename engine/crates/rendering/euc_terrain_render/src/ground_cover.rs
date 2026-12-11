@@ -1886,12 +1886,9 @@ impl RenderFeature for GroundCoverFeature {
                         BindGroupDesc::sequential("ground_cover.inputs", inputs_layout, inputs);
                     if let Some(draw) = tufts {
                         ctx.encoder.set_pipeline(draw.pipeline);
-                        ctx.encoder.bind_transient(0, &view_group);
-                        ctx.encoder.bind_transient(
-                            1,
-                            &BindGroupDesc::sequential(GROUND_COVER_PASS, data_layout, data),
-                        );
-                        ctx.encoder.bind_transient(2, &inputs_group);
+                        ctx.bind_desc(0, &view_group);
+                        ctx.bind_sequential(1, GROUND_COVER_PASS, data_layout, data);
+                        ctx.bind_desc(2, &inputs_group);
                         ctx.encoder.set_bind_group(3, draw.bind_group);
                         for &slot in &slots {
                             ctx.encoder.draw_indirect(args, u64::from(slot) * 16);
@@ -1902,9 +1899,9 @@ impl RenderFeature for GroundCoverFeature {
                             BindGroupDesc::sequential("ground_cover.mesh", mesh_layout, mesh_data);
                         for (draw, class) in meshes {
                             ctx.encoder.set_pipeline(draw.pipeline);
-                            ctx.encoder.bind_transient(0, &view_group);
-                            ctx.encoder.bind_transient(1, &group);
-                            ctx.encoder.bind_transient(2, &inputs_group);
+                            ctx.bind_desc(0, &view_group);
+                            ctx.bind_desc(1, &group);
+                            ctx.bind_desc(2, &inputs_group);
                             ctx.encoder.set_bind_group(3, draw.bind_group);
                             for &slot in &slots {
                                 let at = u64::from(slot * MESH_CLASSES + class) * 16;
