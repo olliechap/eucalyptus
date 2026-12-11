@@ -115,6 +115,8 @@ wasm-bindgen-futures = { workspace = true }
 web-sys = { workspace = true, features = ["CanvasRenderingContext2d", "console", "Document", "Element", "Headers", "HtmlCanvasElement", "HtmlElement", "ImageData", "Node", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "Response", "Window"] }
 
 [dev-dependencies]
+# gi_scene.rs cooks a scene's fields and cards with the lighting baker's mesh processor (LGT-50).
+euc_lighting_bake = { workspace = true }
 # content_plays_cooked_opus writes a sound's .meta and cooks it.
 euc_asset_db = { workspace = true }
 # client_2d.rs builds Opus media by hand to check a build without Opus refuses it (AUD-12).
@@ -146,6 +148,10 @@ required-features = ["gameplay-vfx"]
 
 [[test]]
 name = "character_poses"
+required-features = ["world"]
+
+[[test]]
+name = "gi_scene"
 required-features = ["world"]
 
 [[test]]

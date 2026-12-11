@@ -7586,7 +7586,7 @@ Performance budgets), LGT-30.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-43, LGT-30 | todo |
+| P4 | S | LGT-43, LGT-30 | review |
 
 **Goal.** Filed by LGT-43 (`reviews/done-sweep/batch53-ruling.md` B1). The surface cache
 captures a card through its materials' graphs only when `GiMeshDesc::gpu` names the renderer
@@ -7607,6 +7607,29 @@ pass.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Global illumination"
 item 3); LGT-43's Built paragraph ("Still open").
+
+**Built.** The loader is the client's scene spawn, where a cooked scene's meshes are uploaded
+with their materials. `Content::mesh_sub_assets` (`euc_asset_pipeline`) reads each mesh's
+`sdf/<mesh>` and `cards/<mesh>` sub-assets of a cooked scene, under the sub-asset id policy
+its mesh ids derive by; a content folder is not cooked and has none. `Client::spawn_scene`'s
+first load of a scene registers each static mesh that has both as a GI mesh
+(`LightingHandle::add_gi_mesh`): its CPU captures from the scene's material factors, and, when
+every index range has a material, `gpu` naming the mesh and each range's renderer material, so
+its cards are captured through those materials on the GPU. Each spawned node with a GI mesh
+gets a GI instance, which `SceneInstance::set_transform` moves and `despawn` removes; a node
+scaled unevenly has none, as the surface cache traces uniform scales only. A field or card set
+that does not decode is listed in `skipped` and the mesh keeps no GI. The cooked payloads, their
+versions and every golden are unchanged. The gate, `euc_client/tests/gi_scene.rs` on lavapipe:
+a box whose ±X faces are a flat red and whose other faces are a white material with a green
+texture, cooked by a playtest cook with `MeshGiProcessor` into a package and spawned twice from
+it, shares one GI mesh between two instances, captures every resident card on the GPU with
+none pending, and its card albedo is green over most texels (the CPU capture, from the factors,
+would be white) and red over the rest; moves, an uneven scale and despawns update the
+instances; the same scene from a content folder has no GI mesh. With `gpu` left empty the same
+test fails (no GPU captures). Deviations: the client uploads the whole mesh once more for the
+capture, since it draws a scene mesh's parts as separate meshes, so a GI mesh's geometry is on
+the GPU twice; GI meshes stay registered while the client keeps the scene loaded, as its
+meshes and materials do.
 
 ## Module rules for implementers
 

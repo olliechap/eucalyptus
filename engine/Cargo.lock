@@ -1223,6 +1223,7 @@ dependencies = [
  "euc_io",
  "euc_kernel",
  "euc_lighting",
+ "euc_lighting_bake",
  "euc_materials",
  "euc_math",
  "euc_memory",
