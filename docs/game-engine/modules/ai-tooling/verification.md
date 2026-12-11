@@ -235,6 +235,15 @@ the content hash plus an approval record. Comparison rules:
 | World state (tolerant) | Reflected diff with per-field epsilon from `FieldAttr` units | positions ≤ 1 mm, rotations ≤ 0.1°, other floats rel. 1e-5 |
 | Text/JSON (schedules, schemas) | Structural diff | Exact |
 
+One stated exception to keying by `gpu_class` (VER-43): the browser smoke's fixture golden
+(`goldens/web/web_2d.png`) was taken on SwiftShader, and a named hardware adapter's shot at the
+golden's size is compared with it across GPU classes, within limits of its own,
+`verify.golden.hardware_image_mean_max` and `verify.golden.hardware_image_p99_max` (`euc-verify
+flip --hardware`). The fixture is flat axis-aligned quads, and its page's frame checks (within 8
+per channel) stay the sharp guard. The two values are provisional until a person sets them from
+the Windows and macOS hardware runs. This is the only cross-class compare; the Risks entry on
+GPU-dependent goldens holds for every other golden.
+
 A gate can compare screenshots. Its command writes PNGs into `{shots}` (the runner's
 `<run>/<gate>.shots/`), and its `shots` block names the golden test and build configuration:
 
@@ -771,7 +780,7 @@ The visual-bug ML classifier described above as "v2" lands with v2 (P4–P5), no
 ## Risks and open questions
 
 - **Header versus roadmap.** Resolved: the header matches the roadmap (v2 at P4, v3 at P7). P3 bots and soaks stay in "What to build" as the P3 increment, not the definition of v2.
-- **GPU-dependent goldens.** FLIP thresholds assume a recorded `gpu_class`. Mitigation: key already includes `gpu_class`; a missing class fails the compare rather than matching a different GPU's golden.
+- **GPU-dependent goldens.** FLIP thresholds assume a recorded `gpu_class`. Mitigation: key already includes `gpu_class`; a missing class fails the compare rather than matching a different GPU's golden. The web smoke's fixture golden is the one stated exception (Goldens, VER-43).
 - **Flake quarantine hides real bugs.** Mitigation: quarantine requires a follow-up task, and a quarantined test still runs nightly.
 - **Bots that learn the tests.** Mitigation: hidden variants, plus explorers scored on coverage rather than on a scripted route.
 - **Cost of 150-client soaks.** Mitigation: nightly, not pre-merge; pre-merge keeps the 16-client smoke once P3 exists.

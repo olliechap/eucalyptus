@@ -133,7 +133,7 @@
         (
             key: "verify.golden.hardware_image_mean_max",
             name: "Web golden mean difference on a GPU",
-            help: "Largest mean perceptual (FLIP) difference the web smoke's golden, taken on SwiftShader, accepts from a hardware adapter at the golden's size (VER-43). Provisional until a person's Windows and macOS runs; raising it needs human approval.",
+            help: "Largest mean perceptual (FLIP) difference, used when an image taken on a hardware adapter is compared with a golden taken on a software adapter (the web smoke's fixture, VER-43). Provisional until a person sets it from the Windows and macOS hardware runs. Raising it needs human approval.",
             section: "Goldens",
             kind: Float(min: 0.0, max: 1.0),
             default: 0.02,
@@ -145,7 +145,7 @@
         (
             key: "verify.golden.hardware_image_p99_max",
             name: "Web golden worst-pixel difference on a GPU",
-            help: "Largest 99th-percentile perceptual (FLIP) difference the web smoke's golden, taken on SwiftShader, accepts from a hardware adapter at the golden's size (VER-43). Provisional until a person's Windows and macOS runs; raising it needs human approval.",
+            help: "Largest 99th-percentile perceptual (FLIP) difference, used when an image taken on a hardware adapter is compared with a golden taken on a software adapter (the web smoke's fixture, VER-43). Provisional until a person sets it from the Windows and macOS hardware runs. Raising it needs human approval.",
             section: "Goldens",
             kind: Float(min: 0.0, max: 1.0),
             default: 0.2,

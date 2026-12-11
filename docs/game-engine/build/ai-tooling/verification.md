@@ -3508,6 +3508,9 @@ and `on_linux_only_the_override_lets_a_hardware_or_unnamed_adapter_skip`) cover 
 hardware adapter. The 936-wide canvas on Windows and the person's runs are left for a person; ci
 here has no hardware adapter. Status review on that basis.
 
+Still open:
+- Person check: VER-43: approve verify.golden.hardware_image_mean_max (0.02) and verify.golden.hardware_image_p99_max (0.2) from the FLIP mean and p99 of the Windows and macOS hardware runs at the pinned 960×540; set each from the worst run with margin, not as twice the software limits (reviews/ver33-tooling-scope-ruling.md).
+
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, VER-40.
 
 ### VER-44 The UDP soak's host rule reads CPU used outside the session
