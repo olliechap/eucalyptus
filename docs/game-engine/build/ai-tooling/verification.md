@@ -2882,7 +2882,7 @@ QA-lead sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cm
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-35, IO-17, VER-31, REND-47, REND-48, GEOM-28, MAT-24, CHAR-24, VER-42 | todo |
+| P4w | M | RHI-35, IO-17, VER-31, REND-47, REND-48, GEOM-28, MAT-24, CHAR-24, VER-42 | review |
 
 **Scope.** The browser smoke runs a 3D fixture scene (lit meshes, a skinned character, post) on
 WebGPU in headless Chromium, compares a screenshot with its golden and reports frame time;
@@ -2893,6 +2893,10 @@ kept apart from the native lavapipe goldens. The RHI-35 audit's fix WPs are its 
 and VER-42's allow-list must be empty when it starts. Before it runs, `xtask web-storage --full`
 passes at its head (`reviews/p4w-ver42-budget-ruling.md` §3), so the subset the pre-merge step runs
 still creates every pipeline.
+
+The golden moved to VER-49 (`reviews/ver32-webgpu-bug-ruling.md`); bright regions are known bad until POST-30.
+
+**Built.** `xtask/fixtures/web_3d` (`web_smoke_3d`): ground, a red box, a blue sphere with a highlight, a pale green box and a skinned two-joint bar bent at its middle joint under an 80 000 lux sun, on the `deferred` pipeline at 640×360 with a fixed camera. Once `Renderer::ready` it draws 40 settle frames, checks its own frame (VER-40) at seven named points, times 30 frames and logs its validation errors; it logs progress every 10 frames before the check. `xtask web-3d [--out <dir>] [shot.png]` builds it for wasm32 and plays it on WebGPU in headless Chromium: each point is judged against `NATIVE_COLOURS`, the same frame natively on lavapipe within 8 (`tests/scene.rs` keeps the table true), with the known-bad ratchet (`KNOWN_BAD`: a listed point is reported, a listed point that comes out right fails with "remove the ... known-bad entry", any other wrong point fails); frame times are reported with the adapter and not gated; the page must settle within 420 s ("pipelines did not settle", naming the frame reached and the last frame time) and finish within 300 s more; a drawn screenshot must match the page's readback within 2 at the points judged right; the last line says the golden comparison is skipped and names VER-49 and any known-bad point. The tables live in `src/table.rs`, which `xtask` includes. Its own `ci/nightly.ron` step, "web smoke 3d", has a 20-minute limit (qa-lead sign-off: `reviews/ver32-protected-signoff.md`; an xtask test keeps settle, frames, launch and a 5-minute build inside it); `xtask ci` fails it when the browser's tools are missing unless `--allow-missing chromium`. On SwiftShader it settled in 148 to 299 s, frame time 2.9 to 3.8 s median; a cold build plus a run took 382 s (153 s of build; `ci-logs/p4w-large/ver32/web3d-cold.log`). The prerequisite cover is PR 1034, and `web-storage --full` passes at this WP's head with VER-42's list empty. Q4: Playwright 1.63.0's default headless (`chrome-headless-shell`) drew the WebGPU canvas, and so does xtask's own launch (`--headless=new`, ANGLE on Vulkan, Chrome for Testing 158) for both fixtures, so the stale "a screenshot of one is blank" text is corrected and no VER-50 is filed.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
 
@@ -3722,3 +3726,61 @@ quietly.
 named gates out, and the check fails on a step whose limit is below its gates' sum.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
+
+### VER-49 The 3D web smoke's golden
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | VER-32, POST-30, VER-36 | todo |
+
+**Goal.** Filed by `reviews/ver32-webgpu-bug-ruling.md`. Take the 3D fixture's WebGPU golden on
+the gate host (SwiftShader on Linux, at the fixture's size). The frame is a fixed index after the
+pipelines settle, so TAA's jitter phase is the same each run. The qa-lead approves it. Store it
+under `goldens/web/` beside VER-36's, apart from the lavapipe goldens, and from then on a missing
+golden fails the step. Set the FLIP threshold from two runs on the gate host and one on another
+Chromium build, and record all three. The image is the screenshot, which xtask's own launch draws
+(VER-32), held to the page's readback within 2 as VER-40's check does. The smoke is
+`xtask web-3d`.
+
+**Tests.** The smoke compares with the stored golden. A missing golden fails and names the path.
+The WebGPU golden against the native lavapipe image is within the cross-backend threshold POST-30
+recorded.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-32, VER-36, POST-30.
+
+### VER-51 A new pipeline cannot land outside the web-storage cover
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | VER-42 | todo |
+
+**Goal.** Filed by `reviews/ver32-protected-signoff.md`. Twice a PR created a pipeline the
+committed `ci/web-storage-targets.ron` does not cover (SET-14 #933, `euc_rhi.timed_pass`; REND-44
+#1002, `test.paint`). The pre-merge step passed both times, and only a later `--full` found it,
+blocking a done-sweep or VER-32. Afterwards, a change that creates a (label, layout signature)
+pair the targets do not create fails pre-merge. The failure names the pair, the test that creates
+it, and the smallest edit to the targets. A regenerated cover changes only what it must.
+
+**Scope.**
+- A pre-merge check, within the web storage step's 10-minute budget, that finds pairs a change
+  adds in the 19 crates of `web_storage::CRATES` (and `euc_rhi`) and fails when the targets miss
+  one. Options to weigh, not chosen here:
+  - run `--full` over only the test binaries of the crates `--affected` reaches;
+  - log pairs during the existing `test` step and compare them with the pairs the targets file
+    records;
+  - a source scan for pipeline labels, as G2 scans `RenderFeature`s (dynamic labels limit it).
+  The design is reviewed before it is built.
+- `web-storage --full --update`: keep every current entry that still creates a needed pair, add
+  the cheapest tests for missing pairs, and drop only entries that no longer contribute. The diff
+  is then the change, not timing noise. The plain `--full` cover stays available.
+- The tool writes the header line naming the run's commit and log, instead of a person adding it.
+- Settle whether test-only pipelines (labels a test creates for itself, such as `test.paint`)
+  belong in the cover, and if not, how they are excluded without hiding an engine pipeline.
+- `ci/web-storage-targets.ron` and the step stay qa-lead paths. Changing the step in
+  `ci/pre-merge.ron` needs the qa-lead's sign-off.
+
+**Done when.** With a test pipeline planted in one renderer crate, the pre-merge step fails naming
+it and its test, and `--update` adds exactly that test; with the plant removed, it passes. The
+step stays under its budget. `cargo run -p xtask -- ci` passes.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the web storage step), VER-42, VER-46.

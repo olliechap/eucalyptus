@@ -1,0 +1,32 @@
+[package]
+name = "web_smoke_3d"
+description = "The browser smoke's 3D fixture game (VER-32): lit meshes, a skinned character and post on WebGPU, checked against its golden, with its frame time."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "client"
+ships = false
+
+# A 3D game's client: the world features, without Opus, TLS or online play.
+[dependencies]
+euc_char_render = { workspace = true }
+euc_client = { workspace = true, features = ["world"] }
+euc_lighting = { workspace = true }
+euc_materials = { workspace = true }
+euc_math = { workspace = true }
+euc_platform = { workspace = true }
+euc_renderer = { workspace = true, features = ["test-scene"] }
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "web-smoke-3d"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -37,6 +37,7 @@ mod starter;
 mod target_guard;
 mod wasm_test;
 mod web;
+mod web_3d;
 mod web_storage;
 
 fn main() {
@@ -85,6 +86,7 @@ fn main() {
         Some("web") => web(args.collect()),
         Some("wasm-test") => wasm_test_cmd(),
         Some("web-storage") => web_storage_cmd(args.collect()),
+        Some("web-3d") => web_3d_cmd(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
             eprintln!("       {}", cache::USAGE);
@@ -141,6 +143,7 @@ fn main() {
             );
             eprintln!("       {}", starter::USAGE);
             eprintln!("       {}", web::USAGE);
+            eprintln!("       {}", web_3d::USAGE);
             eprintln!("       cargo run -p xtask -- wasm-test");
             eprintln!(
                 "       cargo run -p xtask -- web-storage [--full] [--native] [--out <file>]"
@@ -1012,10 +1015,11 @@ fn ci(args: Vec<String>) {
             println!("({hint}; or pass --allow-missing {tool} to skip it and say so)");
             return StepOutcome::failed(format!("cargo-{tool}: {why}"), 0);
         }
-        // The browser smoke needs a Chromium, the wasm32 target, clang and the pinned
-        // wasm-bindgen-cli: missing ones fail it unless `--allow-missing chromium` (VER-31).
+        // The browser smokes (`web`, and `web-3d`, VER-32) need a Chromium, the wasm32 target,
+        // clang and the pinned wasm-bindgen-cli: missing ones fail it unless
+        // `--allow-missing chromium` (VER-31).
         if let CiStep::Xtask(xtask_args) = &step.step
-            && xtask_args.first().map(String::as_str) == Some("web")
+            && plays_a_page(xtask_args)
             && let Some(why) = web::smoke_missing(&root)
         {
             if allow_missing.iter().any(|t| t == "chromium") {
@@ -1913,6 +1917,59 @@ fn web_storage_cmd(args: Vec<String>) {
     }
 }
 
+/// Whether an `Xtask` ci step plays a page in headless Chromium, so needs the browser smoke's
+/// tools (VER-31, VER-32).
+fn plays_a_page(xtask_args: &[String]) -> bool {
+    matches!(
+        xtask_args.first().map(String::as_str),
+        Some("web" | "web-3d")
+    )
+}
+
+/// VER-32: builds the 3D fixture for the web and plays it on WebGPU in headless Chromium.
+fn web_3d_cmd(args: Vec<String>) {
+    let root = workspace_root();
+    let (out, shot) = match web_3d::parse(&args, &target_guard::target_dir(&root)) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
+        }
+    };
+    if let Some(missing) = web::smoke_missing(&root) {
+        eprintln!("web smoke 3d: {missing}");
+        std::process::exit(1);
+    }
+    let args = web::Args {
+        manifest_path: root.join(web_3d::FIXTURE_3D),
+        out,
+        ..web::Args::default()
+    };
+    let built = match web::run(&root, &args) {
+        Ok(built) => built,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    };
+    println!("web: built {}", built.dir.display());
+    match web_3d::smoke(&built.dir, &shot) {
+        Ok(smoke) => {
+            println!(
+                "web smoke 3d ok: {} ({}), console {}",
+                smoke.shot.display(),
+                if smoke.shot_drawn { "drawn" } else { "blank" },
+                smoke.console.display()
+            );
+            println!("{}", web_3d::last_line());
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn wasm_test_cmd() {
     match wasm_test::run(&workspace_root()) {
         Ok(passed) => println!(
@@ -1928,6 +1985,28 @@ fn wasm_test_cmd() {
 
 fn workspace_root() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+#[cfg(test)]
+mod browser_step_tests {
+    use super::plays_a_page;
+
+    /// VER-32 (reviews/ver32-protected-signoff.md C2): both browser smokes need the browser's
+    /// tools, so a missing Chromium fails either step unless `--allow-missing chromium`.
+    #[test]
+    fn both_browser_smokes_need_the_browser_tools() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(plays_a_page(&args(&["web", "--smoke"])));
+        assert!(plays_a_page(&args(&["web-3d"])));
+        for other in [
+            &["web-storage", "--full"][..],
+            &["wasm-test"],
+            &["determinism-net"],
+            &[],
+        ] {
+            assert!(!plays_a_page(&args(other)), "{other:?}");
+        }
+    }
 }
 
 #[cfg(test)]

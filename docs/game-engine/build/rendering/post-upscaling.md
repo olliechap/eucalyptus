@@ -2301,6 +2301,83 @@ cannot close it.
 **Spec.** The [accessibility review packet](../../modules/rendering/reviews/post-accessibility.md),
 question 7.
 
+### POST-30 Bright lit surfaces keep their colour on WebGPU
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | VER-32 | todo |
+
+**Goal.** Filed by `reviews/ver32-webgpu-bug-ruling.md`. On WebGPU in headless Chromium
+(SwiftShader), the brightest channel of the brightest pixels collapses: the 3D fixture's sunlit
+red face draws (12,101,88) instead of about (201,108,98), and the sphere's highlight draws
+(169,195,72) instead of (198,214,233). Validation reports 0 errors, and the native web profile does
+not reproduce it. Afterwards, HDR values up to and beyond the largest finite half float, and
+non-finite ones, go through the post chain to a defined, hue-keeping result on every history format
+a device can choose, and the 3D smoke draws those regions within 8 of native.
+
+**Read first.** The ruling above; `ci-logs/p4w-large/ver32/`; post-upscaling.md (TAA, bloom,
+exposure, tonemap and LUT sections) and POST-23; `euc_post/src/shaders.rs` (`proxy_at`,
+`grade_proxy`, `COMPACT_ROUND_WGSL`, `BLOOM_WGSL`, `COMPOSITE_WGSL`, the LUT bake, `agx`);
+`taa_history_format`; `euc_rhi/src/caps.rs`; RHI-35's "Limits of the audit".
+
+**Change.** `euc_post` (expected). If step 1 places the fault upstream of post, in the deferred
+resolve or clustered lighting (`euc_renderer`, `euc_lighting`) or in the RHI, the fix goes there
+under this id, and that module's spec and progress row move with it. If the fix is outside those
+crates or over M, stop and ask.
+
+**Steps.**
+1. Localise it, cheapest first:
+   - Log the page device's `Caps` flags once at start (the fixture only) and diff them against
+     the native web profile's.
+   - Run native with the page's caps: `rg11b10_renderable` off (history in `Rgba16Float`), and
+     any other flag the diff shows. If it reproduces natively, the rest of the work is browser-free.
+   - Otherwise bisect on the page with the post settings: `r.post.debug_view` history (forces
+     `Rgba16Float`), `r.post.bloom` off, `r.post.tonemapper` other than AgX, `r.post.upscaler`
+     off/TAA, exposure fixed, render scale 1.
+   - Read back the HDR target post receives on the page, at the red face's point, to settle
+     whether the value is already non-finite there.
+   - Record each run (settings, point colours) in the PR.
+2. Fix the cause. Also make post's entry robust whatever the cause: a non-finite HDR input
+   channel never reaches history, bloom or the proxy (NaN to 0, +Inf to the largest finite value
+   of the format it is written to). State this rule in post-upscaling.md. Every history format
+   applies it, not only the compact one.
+3. Native goldens stay as they are. If the fix moves one (a real engine bug that also showed
+   natively), the change is named in the PR and a person approves the new golden.
+4. Empty VER-32's `known_bad: POST-30` list.
+
+**Tests.**
+- `bright_and_non_finite_hdr_keeps_its_hue_through_post` (euc_post `tests/gpu.rs`). A generated
+  HDR image of per-channel ramps, log-spaced from 0.5 to 65504, for an R-dominant, a B-dominant and
+  a white hue, plus pixels holding +Inf and NaN in one channel. It runs through the default stack
+  (TAA for at least the history length in frames, bloom, auto exposure, AgX by the LUT), once per
+  history format (`Rg11b10Ufloat` and `Rgba16Float`), on a device from `DeviceDesc::for_test`
+  with the web profile. It asserts:
+  - no non-finite value in the history, aux, bloom mips or composite read back;
+  - along each ramp, the input's dominant channel stays the output's dominant channel, and
+    output luminance does not fall;
+  - a channel beyond the largest finite value gives what the largest finite gives;
+  - a NaN pixel gives a defined colour and does not spread past TAA's 3×3 neighbourhood.
+- A test pinned to the cause, failing at VER-32's head without the fix, browser-free where any
+  path reproduces it. If the cause is a WGSL function whose result differs between compilers,
+  give it a CPU twin and a test that runs the WGSL beside it at the boundary inputs, as
+  `COMPACT_ROUND_WGSL` and `taa_compact_round` do. If no browser-free path reproduces it (a
+  Tint or SwiftShader-only behaviour), the PR says so, with step 1's evidence, and the 3D smoke's
+  points are the regression guard.
+- The 3D smoke (`xtask web --smoke`, the 3D fixture on WebGPU): the red face and the sphere
+  highlight are within 8 of native; every point passes with the known-bad list empty; 0
+  validation errors. Record the FLIP mean of the settled WebGPU image against native lavapipe's in
+  the PR (VER-49 sets the threshold).
+
+**Settings.** none.
+
+**Done when.** The tests above pass. The smoke run is in `ci-logs/p4w/post30-*.log` with its
+image. `cargo run -p xtask -- ci` passes. post-upscaling.md's Implementation status and post's
+`progress.md` row name the non-finite rule.
+
+**Review.** The robustness rule is applied at post's entry and in every history format, not only
+where this fixture hit it. Nothing hides the symptom downstream (no clamp in tonemap alone that
+leaves Inf in history). The pinned test fails without the fix.
+
 ## Module rules for implementers
 
 1. Every GPU effect has a CPU reference and a GPU test against it.
