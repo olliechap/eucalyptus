@@ -34,7 +34,7 @@
         "euc_online_svc": "the online services, which load no game plugin",
         "euc_verify_bots": "playtest and soak bots, run as their own processes by the gate",
     },
-    pending_max: 185,
+    pending_max: 187,
     rows: [
 
         (file: "crates/ai-tooling/euc_agent_surface/src/audit.rs", item: "AuditLog.clock", class: "host-only", reason: "engine-mcp's own audit log, set up by engine-mcp"),
@@ -488,8 +488,8 @@
         (file: "crates/gameplay/euc_ui_core/src/tree.rs", item: "Node.widget", class: "pending: SCRIPT-32b", reason: "reactive values and widgets the UI tree keeps"),
         (file: "crates/gameplay/euc_ui_core/src/tree.rs", item: "UiTree::bind", class: "pending: SCRIPT-32b", reason: "UI bindings; whether the tree is the world's is to confirm"),
         (file: "crates/gameplay/euc_ui_core/src/tree.rs", item: "UiTree::insert_boxed", class: "pending: SCRIPT-32b", reason: "reactive values and widgets the UI tree keeps"),
-        (file: "crates/networking/euc_anticheat/src/assist.rs", item: "AimAssistAuditor.targets_of", class: "world-owned", reason: "the auditor is a validator kept in the AntiCheatServer resource, dropped with the world"),
-        (file: "crates/networking/euc_anticheat/src/assist.rs", item: "AimAssistAuditor::new", class: "world-owned", reason: "stores into the auditor, a validator kept in the AntiCheatServer resource"),
+        (file: "crates/networking/euc_anticheat/src/assist.rs", item: "AimAssistAuditor.targets_of", class: "pending: SCRIPT-32b", reason: "the auditor lives in AntiCheatServer, which the server loop keeps behind an Arc<Mutex> outside the world, and handles outlive the world; its class is to confirm"),
+        (file: "crates/networking/euc_anticheat/src/assist.rs", item: "AimAssistAuditor::new", class: "pending: SCRIPT-32b", reason: "stores the game's targets in the auditor, which AntiCheatServer keeps outside the world on the server loop; its class is to confirm"),
         (file: "crates/networking/euc_anticheat/src/plugin.rs", item: "AntiCheatHandle::server", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_anticheat/src/plugin.rs", item: "AntiCheatHandle::with_accepted", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_anticheat/src/plugin.rs", item: "AntiCheatHandle::with_cases", class: "call-only", reason: "called during the call; nothing kept"),
