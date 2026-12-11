@@ -3,7 +3,8 @@
 //! worker a core, as the cook does. The spec's proposed row is at or below BC7 `balanced`'s (a
 //! 1.5 s target and a 4 s hard limit on 16 cores). `measure_bc7_cpu_decode_2k` prints what a
 //! page without BC pays for `web-client`'s BC7 instead: the single-thread CPU decode of a
-//! 2048 x 2048 BC7 texture with every mip, and the memory of each path. Run them by hand
+//! 2048 x 2048 BC7 texture with every mip, and the memory of each path.
+//! `measure_cook_scaling_4k` is APIPE-52's scaling record for both. Run them by hand
 //! optimised:
 //! `cargo test --release -p euc_asset_pipeline --test bench_etc2 -- --ignored --nocapture`.
 
@@ -123,4 +124,65 @@ fn measure_bc7_cpu_decode_2k() {
         rgba8,
         decode[1]
     );
+}
+
+/// APIPE-52 (c): the scaling record. Cooks the 4096 x 4096 texture with every mip as
+/// `bench_bc7_4k` (BC7 `balanced`), `bench_etc2_4k` (ETC2) and an `Uncompressed` cook (level
+/// preparation alone) over pools of 1, 2 and 4 workers, fits `serial + parallel / workers` to
+/// the medians by least squares and prints the projection on 16 workers. Run it on a machine
+/// with at least 4 idle cores.
+#[test]
+#[ignore = "a measurement: run it with --release -- --ignored"]
+#[allow(clippy::disallowed_methods)] // Times the cook on the wall clock; not sim code.
+fn measure_cook_scaling_4k() {
+    let _alone = euc_verify_harness::bench::exclusive();
+    let texture = image(4096);
+    let cases = [
+        ("uncompressed", Compression::Uncompressed),
+        ("bc7 balanced", Compression::Block),
+        ("etc2", Compression::Etc2),
+    ];
+    for (name, compression) in cases {
+        let mut points = Vec::new();
+        for workers in [1usize, 2, 4] {
+            let options = TextureCookOptions {
+                bc7: euc_asset_pipeline::Bc7Quality::Balanced,
+                jobs: Some(Arc::new(JobSystem::new(workers))),
+            };
+            let cook = || {
+                cook_texture_with(&texture, TextureUsage::Color, compression, true, &options)
+                    .unwrap()
+            };
+            std::hint::black_box(cook());
+            let mut samples: Vec<f64> = (0..3)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    std::hint::black_box(cook());
+                    started.elapsed().as_secs_f64()
+                })
+                .collect();
+            samples.sort_by(f64::total_cmp);
+            points.push((workers as f64, samples[1]));
+        }
+        // Least squares of t = s + p * x, x = 1 / workers.
+        let n = points.len() as f64;
+        let (sx, sy) = points
+            .iter()
+            .fold((0.0, 0.0), |(a, b), (w, t)| (a + 1.0 / w, b + t));
+        let (sxx, sxy) = points
+            .iter()
+            .fold((0.0, 0.0), |(a, b), (w, t)| (a + 1.0 / (w * w), b + t / w));
+        let p = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+        let s = (sy - p * sx) / n;
+        let medians: Vec<String> = points
+            .iter()
+            .map(|(w, t)| format!("{w} workers {t:.3} s"))
+            .collect();
+        println!(
+            "measure_cook_scaling_4k {name}: {}; fit serial {s:.3} s + parallel {p:.3} s; \
+             projected on 16 workers {:.3} s",
+            medians.join(", "),
+            s + p / 16.0
+        );
+    }
 }
