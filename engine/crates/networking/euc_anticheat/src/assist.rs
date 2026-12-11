@@ -254,7 +254,8 @@ struct Conn {
     undeclared_reported: bool,
 }
 
-/// The aim-assist audit. Register it with [`crate::AntiCheatServer::register_validator`].
+/// The aim-assist audit. A server registers it with
+/// [`crate::AntiCheatServerPlugin::register_validator`].
 pub struct AimAssistAuditor {
     targets_of: Arc<dyn ServerAimTargets>,
     /// The mode's assist tuning, `max_tier` included, from the server.

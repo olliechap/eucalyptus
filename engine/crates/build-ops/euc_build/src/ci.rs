@@ -109,6 +109,8 @@ pub enum StepStatus {
     Skipped,
     /// Not run because an earlier step failed.
     NotRun,
+    /// Not run again: it passed in an earlier run at the same commit and tree (VER-47).
+    Resumed,
 }
 
 /// What a runner says about one step.
@@ -134,6 +136,15 @@ impl StepOutcome {
             status: StepStatus::Failed,
             message: Some(message.into()),
             duration_ms,
+        }
+    }
+
+    /// A step a resumed run does not run again; `log` is its earlier run's log (VER-47).
+    pub fn resumed(log: impl Into<String>) -> Self {
+        Self {
+            status: StepStatus::Resumed,
+            message: Some(log.into()),
+            duration_ms: 0,
         }
     }
 
@@ -171,6 +182,10 @@ pub struct CiReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_checks: Vec<String>,
     pub ok: bool,
+    /// For a resumed run, where it resumed and the logs of the steps it did not run again
+    /// ([`crate::resume::resumed_note`], VER-47).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<String>,
 }
 
 /// The crates whose behaviour depends on debug info or the binary's layout, which ci also tests
@@ -231,6 +246,9 @@ impl CiReport {
         let mut notes = Vec::new();
         if self.pipeline != PRE_MERGE_ID {
             notes.push(format!("pipeline {}", self.pipeline));
+        }
+        if let Some(resumed) = &self.resumed {
+            notes.push(resumed.clone());
         }
         if !skipped.is_empty() {
             notes.push(format!("skipped: {}", skipped.join("; ")));
@@ -330,6 +348,7 @@ pub fn run_pipeline(
         steps,
         skipped_checks: Vec::new(),
         ok,
+        resumed: None,
     }
 }
 
@@ -513,6 +532,15 @@ mod tests {
             report.ok_line(),
             "ci ok (skipped: Vulkan validation layer, not installed (--allow-missing vk-validation))"
         );
+        // VER-47: a resumed run says so; the steps it did not run again are not "skipped".
+        let mut report = run_pipeline(&pipeline, &mut |s| match s.name.as_str() {
+            "fmt" => StepOutcome::resumed("target/ci/logs/1/00-fmt.log"),
+            _ => StepOutcome::passed(1),
+        });
+        assert!(report.ok);
+        assert_eq!(report.steps[0].status, StepStatus::Resumed);
+        report.resumed = Some("resumed at abc: 1 steps".into());
+        assert_eq!(report.ok_line(), "ci ok (resumed at abc: 1 steps)");
     }
 
     #[test]
@@ -721,6 +749,7 @@ mod tests {
                 "clippy gameplay world saves",
                 "build the session child",
                 "test",
+                "foliage forest_dense gate",
                 "test with debug info",
                 "clippy memory without leak sampling",
                 "test transport without tools",

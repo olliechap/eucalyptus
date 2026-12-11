@@ -3251,21 +3251,23 @@ impl RenderFeature for FoliageFeature { /* extract, update_scene, prepare; no pa
    types (three LODs of boxes and pyramids), bakes small impostors for the two trees and the
    rock, and streams cooked cells into `FoliageInstances` as the payload kind does.
 
-**Tests.** `src/foliage.rs`: `ranges_hand_over_at_the_impostor_distance`,
-`a_type_without_an_impostor_is_drawn_to_its_cull_distance`, `group_keys_hold_cell_and_type`.
-`euc_geometry/src/impostor.rs`: `ranges_test_distance_like_the_instance_cull`,
-`scoped_groups_never_meet`. `euc_geometry/tests/impostor.rs`:
-`a_ranged_group_draws_only_its_placements_in_range` (the drawn and distance-culled counts
-against the CPU test). `euc_terrain_render/tests/foliage.rs` (any adapter):
+**Tests.** As on main since GEOM-24 replaced the CPU impostor groups (restated by TERR-34,
+batch41-ruling-a R3). `src/foliage.rs`: `the_cull_data_hands_over_at_the_impostor_distance`,
+`a_type_without_an_impostor_is_drawn_to_its_cull_distance`. `euc_geometry/src/impostor.rs`:
+`ranges_test_distance_like_the_instance_cull`, `scoped_groups_never_meet`.
+`euc_geometry/tests/impostor.rs`: `a_ranged_group_draws_only_its_placements_in_range`,
+`instances_switch_to_their_impostor_at_one_distance`, `a_far_instance_casts_its_impostors_shadow`.
+`euc_terrain_render/tests/foliage.rs` (any adapter):
 `each_cell_spawns_one_batch_a_type_and_despawns_when_it_leaves`,
-`a_replaced_list_is_drawn_afresh`, `draws_are_one_per_mesh_and_lod`,
-`every_instance_is_drawn_once_as_mesh_or_impostor` (instances the GPU cull keeps plus impostor
-placements drawn equal the CPU count of instances in the frustum and in range, and none is in
-both), `the_impostor_distance_setting_moves_the_switch`,
-`groups_wholly_inside_the_distance_are_skipped`, `forest_dense_block_draws` (4 × 4 cells, the
-worst view: counts printed), and the ignored `forest_dense_whole_world` (16 × 16 cells, at least
-2M instances spawned) and `bench_forest_dense` (GPU milliseconds of the cull, the G-buffer and
-the impostors on hardware; nothing recorded on a software rasteriser).
+`a_replaced_list_is_drawn_afresh`, `a_felled_tree_is_no_longer_drawn`,
+`every_instance_is_drawn_once_as_mesh_or_impostor` (the instances the GPU cull keeps as meshes
+plus those it hands to the impostors equal the CPU twin's count of instances in the frustum and
+in range, and none is both), `the_impostor_distance_setting_moves_the_switch`,
+`far_trees_cast_their_impostors_shadow`, `foliage_instances_are_compact` (TERR-34), and the
+ignored `forest_dense_whole_world` (16 × 16 cells, at least 2M instances spawned, all compact,
+and drawn; run in release by ci's "foliage forest_dense gate" since TERR-34) and
+`bench_forest_dense` (GPU milliseconds of the cull, the G-buffer and the impostors on hardware;
+nothing recorded on a software rasteriser).
 
 **Settings.** `foliage.impostor_distance_m` gets `live: true`.
 
@@ -3307,15 +3309,14 @@ for a person to confirm:
   it and its baseline is in `verify/baselines/reference/euc_terrain.json`.
 
 Still open:
-- Held (batch41-ruling-a.md row 5, Q4): the Done-when gate fails on main since REND-48 (#912) holds the scene to one storage binding; foliage spawns in the 176-byte full layout, so lavapipe's 128 MiB takes 762,039 of 2,138,724 instances. Fixed by TERR-34; mark once TERR-34 is done, on a ci that runs its gate step.
+- Held (batch41-ruling-a.md row 5, Q4; moved by reviews/terr34-scope-ruling.md C7): the Done-when gate failed on main since REND-48 (#912) held the scene to one storage binding and foliage spawned in the 176-byte full layout (762,039 of 2,138,724 instances on lavapipe). TERR-34 spawns it compact; mark once GEOM-30 is done and the ci gate prints `drawn` on lavapipe.
 - architect approval (delegated, Decision Maker, 2026-12-08) of the `layers.ron` peer edge `("euc_terrain_render", "euc_geometry")`: given, reviews/done-sweep/batch41-ruling-a.md Q3a. Person check: `engine/layers.ron` gains the peer edge `("euc_terrain_render", "euc_geometry")`
   (protected; both module specs name it).
 - qa-lead approval (delegated, Decision Maker, 2026-12-08) of the `bench_forest_dense` row in `verify/baselines/reference/euc_terrain.json`: given, batch41-ruling-a.md Q3b; the reference run carries to VER-20 when TERR-18 is marked. Person check: run `bench_forest_dense` on reference hardware and confirm the budget row
-  (≤ 1.5 ms, hard 2.5 ms) and its baseline; lavapipe records nothing.
-- The GPU scene cannot hold 2.1M instances on an adapter whose storage bindings stop at 128 MiB
-  (lavapipe): it grows in powers of two to 4M slots, 192 MiB in its 48-byte buffer. Rendering's
-  to decide (bindings split, or capacity not rounded to a power of two); reference GPUs allow
-  more.
+  (≤ 1.5 ms, hard 2.5 ms) and its baseline; lavapipe records nothing. Until GEOM-30 lands, this
+  run is also the only evidence that `forest_dense` draws at scale (reviews/terr34-scope-ruling.md
+  C11).
+- Resolved by TERR-34 (compact static); drawing at scale is GEOM-30's.
 - A change to the cull table rewrites every slot's 16 bytes (GEOM-15's `CullDataBuffer`): a
   cell streaming in costs a full rewrite of a 2M-slot table. (GEOM-24, review, replaced the CPU
   impostor groups with the per-instance GPU switch; the cross-fade is GEOM-25.)
@@ -4052,15 +4053,15 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | REND-34, REND-48, GEOM-15 | todo |
+| P4w | S | REND-34, REND-48, GEOM-15 | review |
 
 **Goal.** A defect, filed by the TERR-18 ruling (`reviews/done-sweep/batch41-ruling-a.md` Q4 and
 F1: the cause and the numbers are there). Since REND-48 (#912) the GPU scene is held to one
 storage binding, and foliage spawns in the 176-byte full layout, so lavapipe's 128 MiB takes
 762,039 of `forest_dense`'s 2,138,724 instances and TERR-18's Done-when gate fails on main.
-After this WP TERR-18's gate passes again on any adapter whose storage binding holds
-`forest_dense` in the compact layout (lavapipe and WebGPU's 128 MiB included), and it cannot
-regress silently. This WP does not depend on TERR-18: TERR-18 waits on it, and its code is on
+After this WP every instance spawns compact on any adapter whose binding holds the compact
+tables, lavapipe and WebGPU's 128 MiB included. Drawing at that scale is GEOM-30's
+(`reviews/terr34-scope-ruling.md` C5). This WP does not depend on TERR-18: TERR-18 waits on it, and its code is on
 main. The ruling's milestone was P4; it is P4w, REND-48's, because the plan does not let a
 P4 WP depend on a P4w one.
 
@@ -4091,9 +4092,7 @@ P4 WP depend on a P4w one.
 - `engine/ci/pre-merge.ron` (protected, qa-lead), after the "test" step:
 
   ```ron
-  // TERR-18's gate: forest_dense's 2.1M foliage instances spawn and draw on this
-  // adapter. Ignored in debug (about a minute of cook), so run here in release
-  // (TERR-34; approved by qa-lead, delegated, reviews/done-sweep/batch41-ruling-a.md F1).
+  // TERR-18's gate: forest_dense's 2.1M foliage instances spawn in the compact layout, and the frame draws them or fails naming the binding limit it passed (it draws on lavapipe once GEOM-30 is done). Ignored in debug (about a minute of cook), so run here in release (TERR-34; approved by qa-lead, delegated, reviews/terr34-scope-ruling.md C5).
   (name: "foliage forest_dense gate", step: Cargo(["test", "--release", "-p", "euc_terrain_render", "--test", "foliage", "--", "--ignored", "--exact", "forest_dense_whole_world", "--nocapture"]), timeout_min: Some(20)),
   ```
 
@@ -4115,17 +4114,75 @@ P4 WP depend on a P4w one.
 
 **Tests.**
 - `cargo test -p euc_geometry -p euc_terrain_render`.
-- The release gate passes on lavapipe in the new ci step. Paste its printed line (instances,
-  batches, compact count, first-frame time) into the Built paragraph.
+- The release gate passes on lavapipe through its refusal branch (C3 of
+  `reviews/terr34-scope-ruling.md`). Paste its printed line (instances, batches, compact count,
+  first-frame time) into the Built paragraph.
 - `bench_forest_dense` still runs. It is not run as a gate here (batch39-ruling-a R4).
 
 **Done when.**
 - The tests above pass.
-- `cargo run -p xtask -- ci` passes with the new step, its log showing the gate's line.
-- Then TERR-18 can be marked on `batch41-ruling-a.md` with no new read unless its other code
-  changed.
+- `cargo run -p xtask -- ci` passes with the step, and its log shows the `refused:` line with
+  2,138,724 instances, all compact, and `full_layout` 0.
+- TERR-18 is not marked on this WP (`reviews/terr34-scope-ruling.md` C6).
 
 **Spec.** [terrain-foliage.md](../../modules/world/terrain-foliage.md); [renderer.md](../../modules/rendering/renderer.md) (GPU scene, compact static layout).
+
+**Built (review).** To `reviews/terr34-scope-ruling.md` (option (a), amended; C1 to C11).
+- `InstanceBatch::spawn_static` spawns a batch into a static cell with `spawn`'s
+  all-or-nothing contract; both share one body. `despawn` is unchanged.
+- `FoliageFeature` adds one GPU-scene static cell per foliage cell: its frame is the cell's
+  ground square from its minimum corner, with a vertical range around the middle of its
+  instances' heights that holds them all (a metre over). Every type's batch spawns into it. A
+  cell that leaves or is replaced drops its batches' cull data and calls `remove_static_cell`,
+  which takes the instances with it. If the scene has no room for another static cell, the cell's
+  batches spawn as ordinary instances, as before. `FoliageCounters::full_layout` (counter
+  `foliage.full_layout`) counts instances in the full layout, read once at spawn.
+- C2, in `euc_geometry`: `CullingFeature::prepare` computes the most draw bins this frame's
+  views bind a slot (8; 10 for a shadow view that may hand over with a band; 16 for the debug
+  view's culled lists) and `check_draw_lists` refuses draw arguments (20 B a slot and bin) or
+  visible lists (4 B) past `max_storage_buffer_binding_size` or `max_buffer_size`, failing the
+  frame before anything is recorded with an error that names the list (`geometry.draw_args`),
+  its bytes, the limit and the limit's bytes. Tests: the lib test
+  `draw_lists_past_the_binding_are_refused_by_name` (the arithmetic, the largest capacity that
+  fits, the debug bins and the buffer limit), and `draw_lists_past_the_binding_fail_the_frame`
+  (`tests/instancing.rs`, any adapter, a bound lowered with `with_draw_list_bytes`): `render`
+  returns the error and the validation log stays empty. The check stays after GEOM-30 as a
+  backstop.
+- Tests: `forest_dense_whole_world` drops the 48-byte estimate and asserts, first, no spawn
+  failures, every instance spawned, `full_layout` 0, `compact_len` equal to the total and one
+  static cell a foliage cell. Then exactly two outcomes, from `need` = capacity × `DRAW_BINS` ×
+  `DRAW_ARGS_STRIDE` against the device's limit: past it, the frame is `Err` naming both numbers
+  and the limit, with an empty validation log (the branch GEOM-30 removes); within it, the frame
+  is `Ok`, draws (`visible > 0`, `draws <= 15`) with an empty validation log. An `Ok` frame past
+  the limit fails. The new
+  `foliage_instances_are_compact` (debug, any adapter) checks, on the 3 × 3 block, that each
+  cell's instances are compact, inside its static cell's frame and in one static cell of their
+  own, and that a cell that leaves takes its static cell and instances with it.
+- `engine/ci/pre-merge.ron` gains the "foliage forest_dense gate" step after "test", as written
+  above. `affected` is left unset, so it always runs. CONTRIBUTING lists it.
+- The release gate on lavapipe (about 25 s with the test built): `forest_dense(16): 2138724
+  instances in 256 cells, 1262 batches, 2138724 compact, full_layout 0, 27350 switching to
+  impostors; first frame 658.497222ms` then `refused: geometry.draw_args 342195840 B >
+  max_storage_buffer_binding_size 134217728 B`. The batch's full ci ("ci ok", not resumed, at
+  `b9124849d`, `ci-logs/p4w/batch-ci-b9124849-full.log`) printed in its step log
+  `ci-logs/p4w/batch-ci-b9124849-steps/15-foliage-forest-dense-gate.log`: `forest_dense(16):
+  2138724 instances in 256 cells, 1262 batches, 2138724 compact, full_layout 0, 27350 switching
+  to impostors; first frame 613.020985ms` then `refused: geometry.draw_args 342195840 B >
+  max_storage_buffer_binding_size 134217728 B`.
+- What the gate proves in ci: ci is lavapipe only, so its draw branch never runs there. It
+  proves that all 2,138,724 instances spawn compact, that the scene's tables fit one 128 MiB
+  binding, that the first frame gets through extract, spawn and upload in release, and that the
+  frame then fails at exactly one place, the cull's per-view draw lists, by a typed error. It
+  does not prove that `forest_dense` draws anywhere; drawing at that scale is GEOM-30's, and
+  the draw path is covered at block scale.
+- Before C2, wgpu refused the `geometry.cull` and `geometry.batch` bind groups past the binding,
+  the RHI logged and skipped them, and `render` returned `Ok` having drawn nothing: filed as
+  REND-54.
+
+Still open:
+- TERR-18's draw gate on lavapipe and WebGPU waits on GEOM-30; TERR-18 is marked once GEOM-30 is
+  done and the ci gate prints `drawn` on lavapipe.
+
 
 ### TERR-35 Mesh ground cover in `bench_ground_cover`
 

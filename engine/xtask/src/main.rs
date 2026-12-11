@@ -106,7 +106,7 @@ fn main() {
             eprintln!("       cargo run -p xtask -- check-code-pins [--list]");
             eprintln!("       cargo run -p xtask -- check-settings [module]");
             eprintln!(
-                "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>] [--allow-missing <tool>] [--shared-target]"
+                "       cargo run -p xtask -- ci [--affected [--base <ref>]] [--pipeline <file>] [--allow-missing <tool>] [--shared-target] [--resume | --resume-from-stage <name>]"
             );
             eprintln!("       cargo run -p xtask -- determinism");
             eprintln!("       cargo run -p xtask -- determinism-net");
@@ -785,8 +785,22 @@ fn loom(args: Vec<String>) {
 /// `origin/main`) reaches. The report is written to `target/ci/report.json`. A target directory
 /// that another checkout last ran `ci` in is refused, since cargo could link that checkout's
 /// crates (NETC-27, `target_guard`); `--shared-target` runs anyway and says so.
+///
+/// VER-47: on a clean tree, each step that passes is recorded in `target/ci/stages.json`,
+/// stamped with HEAD and the tree, and each step's output is also kept in
+/// `target/ci/logs/<run>/`. `--resume` skips the steps already passed at the same stamp and
+/// options and runs the rest from the first that has not; `--resume-from-stage <name>` runs
+/// from that step, when every step before it has passed. A resume at another HEAD or tree, on a
+/// dirty tree, or with other options is refused. The last line of a resumed run says so and
+/// names the logs of the steps it did not run again.
 fn ci(args: Vec<String>) {
-    use euc_build::{run_pipeline, CiPipeline, CiSettings, CiStep, StepOutcome, PRE_MERGE};
+    use euc_build::resume::{
+        log_name, resume_plan, resumed_note, CiStamp, ResumeFrom, StageRecord, LOGS_DIR,
+        STAGES_PATH,
+    };
+    use euc_build::{
+        run_pipeline, CiPipeline, CiSettings, CiStep, StepOutcome, StepStatus, PRE_MERGE,
+    };
 
     let root = workspace_root();
     let mut affected_flag = false;
@@ -796,6 +810,7 @@ fn ci(args: Vec<String>) {
     let mut allow_missing: Vec<String> = Vec::new();
     // NETC-27: a target directory another checkout built into is refused unless this is set.
     let mut shared_target = false;
+    let mut resume: Option<ResumeFrom> = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -810,6 +825,14 @@ fn ci(args: Vec<String>) {
             "--base" => base = args.next().unwrap_or(base),
             "--pipeline" => file = args.next().unwrap_or(file),
             "--shared-target" => shared_target = true,
+            "--resume" => resume = Some(ResumeFrom::FirstNotPassed),
+            "--resume-from-stage" => match args.next() {
+                Some(name) => resume = Some(ResumeFrom::Stage(name)),
+                None => {
+                    eprintln!("ci: --resume-from-stage needs a step name");
+                    std::process::exit(2);
+                }
+            },
             other => {
                 eprintln!("ci: unknown argument {other}");
                 std::process::exit(2);
@@ -832,6 +855,79 @@ fn ci(args: Vec<String>) {
         }
     };
     let settings = CiSettings::load(&root.join(".."));
+    // VER-47: what this run checks, and the steps an earlier run passed at the same stamp.
+    let mut allowed = allow_missing.clone();
+    allowed.sort();
+    allowed.dedup();
+    let options = if affected_flag {
+        format!(
+            "--affected --base {base}; allow missing: {}",
+            allowed.join(",")
+        )
+    } else {
+        format!("allow missing: {}", allowed.join(","))
+    };
+    let git_out = |args: &[&str]| -> String {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    let stamp = CiStamp::new(
+        &git_out(&["rev-parse", "HEAD"]),
+        &git_out(&["rev-parse", "HEAD^{tree}"]),
+        &git_out(&["status", "--porcelain"]),
+    );
+    let stages_path = root.join(STAGES_PATH);
+    let (mut record, plan) = match (&resume, &stamp) {
+        (Some(from), Ok(stamp)) => {
+            let record = std::fs::read_to_string(&stages_path)
+                .map_err(|_| format!("no step record at {STAGES_PATH}"))
+                .and_then(|text| StageRecord::from_json(&text));
+            match record.and_then(|record| {
+                resume_plan(&pipeline, &record, stamp, &options, from).map(|plan| (record, plan))
+            }) {
+                Ok((record, plan)) => (Some(record), plan),
+                Err(err) => {
+                    eprintln!("ci: cannot resume: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        (Some(_), Err(err)) => {
+            eprintln!("ci: cannot resume: {err}");
+            std::process::exit(1);
+        }
+        (None, Ok(stamp)) => (
+            Some(StageRecord::new(&pipeline.id, stamp.clone(), &options)),
+            vec![None; pipeline.steps.len()],
+        ),
+        (None, Err(err)) => {
+            println!("ci: {err}; nothing is recorded for --resume");
+            (None, vec![None; pipeline.steps.len()])
+        }
+    };
+    let write_record = |record: &StageRecord| {
+        if let Some(dir) = stages_path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(err) = std::fs::write(&stages_path, record.to_json()) {
+            eprintln!("ci: could not write {STAGES_PATH}: {err}");
+        }
+    };
+    if let Some(record) = &record {
+        write_record(record);
+    }
+    let run_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let logs = format!("{LOGS_DIR}/{run_id}");
+    let skipped_earlier: Vec<_> = plan.iter().flatten().cloned().collect();
     let affected = if affected_flag && settings.affected_tests {
         match affected::select(&root, &base) {
             Ok(Some(set)) => {
@@ -884,6 +980,18 @@ fn ci(args: Vec<String>) {
     );
     println!("ci: {debug}");
     let mut report = run_pipeline(&pipeline, &mut |step| {
+        let index = pipeline
+            .steps
+            .iter()
+            .position(|s| s.name == step.name)
+            .unwrap_or(0);
+        if let Some(Some(earlier)) = plan.get(index) {
+            println!(
+                "== {} (passed at this stamp, log {})",
+                step.name, earlier.log
+            );
+            return StepOutcome::resumed(earlier.log.clone());
+        }
         println!("== {}", step.name);
         // A missing tool fails the run unless this run allows it (BUILD-19); an old cargo-deny
         // counts as missing.
@@ -1005,11 +1113,19 @@ fn ci(args: Vec<String>) {
             command.env(gpu::REQUIRE_GPU_VAR, "1");
         }
         let elapsed = |started: std::time::Instant| started.elapsed().as_millis() as u64;
-        match run_with_limit(&mut command, limit) {
+        let log = format!("{logs}/{}", log_name(index, &step.name));
+        let outcome = match run_with_limit(&mut command, limit, Some(&root.join(&log))) {
             Ok(true) => StepOutcome::passed(elapsed(started)),
             Ok(false) => StepOutcome::failed("exited with an error", elapsed(started)),
             Err(err) => StepOutcome::failed(err, elapsed(started)),
+        };
+        if outcome.status == StepStatus::Passed
+            && let Some(record) = record.as_mut()
+        {
+            record.pass(&step.name, &log, outcome.duration_ms);
+            write_record(record);
         }
+        outcome
     });
     report.debug = debug;
     if validation == gpu::Validation::Allowed {
@@ -1017,6 +1133,9 @@ fn ci(args: Vec<String>) {
             "Vulkan validation layer, not installed (--allow-missing {})",
             gpu::ALLOW_NO_VALIDATION
         ));
+    }
+    if let (Some(_), Ok(stamp)) = (&resume, &stamp) {
+        report.resumed = Some(resumed_note(stamp, &skipped_earlier));
     }
     let path = root.join(euc_build::REPORT_PATH);
     if let Some(dir) = path.parent() {
@@ -1032,28 +1151,80 @@ fn ci(args: Vec<String>) {
     println!("{}", report.ok_line());
 }
 
-/// Runs `command` to the end, or stops it at `limit`. True when it succeeded.
+/// Runs `command` to the end, or stops it at `limit`. True when it succeeded. With `log`, its
+/// output also goes to that file as it is printed (VER-47).
 fn run_with_limit(
     command: &mut std::process::Command,
     limit: Option<std::time::Duration>,
+    log: Option<&std::path::Path>,
 ) -> Result<bool, String> {
+    use std::io::{Read, Write};
+    let file = log.and_then(|path| {
+        path.parent().map(std::fs::create_dir_all);
+        std::fs::File::create(path).ok()
+    });
+    let file = file.map(|file| std::sync::Arc::new(std::sync::Mutex::new(file)));
+    if file.is_some() {
+        command
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+    }
     let mut child = command
         .spawn()
         .map_err(|e| format!("could not start: {e}"))?;
+    // Each stream is copied to the terminal and the log as it comes.
+    let mut tees = Vec::new();
+    if let Some(file) = &file {
+        fn tee(
+            mut from: impl Read + Send + 'static,
+            to_err: bool,
+            file: std::sync::Arc<std::sync::Mutex<std::fs::File>>,
+        ) -> std::thread::JoinHandle<()> {
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                while let Ok(n) = from.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    if to_err {
+                        let _ = std::io::stderr().write_all(&buf[..n]);
+                    } else {
+                        let _ = std::io::stdout().write_all(&buf[..n]);
+                    }
+                    if let Ok(mut file) = file.lock() {
+                        let _ = file.write_all(&buf[..n]);
+                    }
+                }
+            })
+        }
+        if let Some(out) = child.stdout.take() {
+            tees.push(tee(out, false, std::sync::Arc::clone(file)));
+        }
+        if let Some(err) = child.stderr.take() {
+            tees.push(tee(err, true, std::sync::Arc::clone(file)));
+        }
+    }
+    let finish = |tees: Vec<std::thread::JoinHandle<()>>| {
+        for tee in tees {
+            let _ = tee.join();
+        }
+    };
     let Some(limit) = limit else {
-        return child
-            .wait()
-            .map(|status| status.success())
-            .map_err(|e| e.to_string());
+        let status = child.wait().map(|status| status.success());
+        finish(tees);
+        return status.map_err(|e| e.to_string());
     };
     let started = std::time::Instant::now();
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            finish(tees);
             return Ok(status.success());
         }
         if started.elapsed() > limit {
             let _ = child.kill();
             let _ = child.wait();
+            // Not joined: a process the step started may still hold the pipes.
+            drop(tees);
             return Err(format!("stopped after {} min", limit.as_secs() / 60));
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
@@ -1668,17 +1839,13 @@ fn web(args: Vec<String>) {
 }
 
 /// Compares the fixture's smoke screenshot with its golden by FLIP at the verify settings'
-/// thresholds (`euc-verify flip`), once a person has approved one (VER-31). Until then it says so
-/// and the smoke's own checks stand.
+/// thresholds (`euc-verify flip`). The golden is approved (VER-36), so a missing one fails and
+/// names its path.
 fn web_smoke_golden(root: &std::path::Path, shot: &std::path::Path, adapter: Option<&str>) {
     let golden = root.join(web::FIXTURE_GOLDEN);
-    if !golden.is_file() {
-        println!(
-            "web smoke: no golden at {} yet; a person approves one from {}",
-            web::FIXTURE_GOLDEN,
-            shot.display()
-        );
-        return;
+    if let Err(why) = web::golden_present(&golden, shot) {
+        eprintln!("web smoke: {why}");
+        std::process::exit(1);
     }
     // The sizes are read here, so a size mismatch is never reported as "the screenshot differs"
     // (the #907 review's R1).

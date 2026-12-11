@@ -2456,6 +2456,7 @@ Still open:
 - Person check: PLAT-10, PLAT-11: in one sitting, on Windows and on Linux, a DualSense or Switch Pro: gyro turns the view, buttons and rumble work, unplug and replug keep the device id, and unplugging while a button is held sends the release; and Steam Deck built-in controls report motion and `handheld` (record whether Steam Input was off or the game ran outside Steam); and the five `input.gyro.*` rows PLAT-11 made live change the view as their help says (batch49-ruling-b.md B4).
 - Person check: MATH-15: run `cargo test -p euc_math --lib euler_strict_bits_are_pinned` on ARM and on Windows, and see `0xbb409551cd9ecf35` and `0x907546743e75e286`. (batch47-ruling-b.md B2)
 - Person check: REND-45: on a display with a real GPU, the `vt_residency` debug view (code 16) over a virtual-textured scene: the Okabe–Ito classes read apart on screen and match `VT_RESIDENCY_LEGEND`. (batch50-ruling.md B2)
+- Person check: PLAT-34: in desktop Chrome, a game's web build with a slow IndexedDB open, a blocked open (another tab holding an older version) and an upgraded open (a newer version opened elsewhere): each starts the game on local storage with the one warning, and the next start with IndexedDB answering moves the entries in. (reviews/p4w-pr1020-review.md C3)
 - Person check: POST-02: a Harding-type analyser run on a calibrated display: the post accessibility packet's clips 1 to 8 (`docs/game-engine/modules/rendering/reviews/post-accessibility.md`) on the GPU path at 60 fps and at 144 fps or more, flash limiter on and off, with the result written in the packet's reviewer's record. Ollie accepted the limits as written on 2026-12-08 (cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd) and did not rule on whether this run is needed.
 - Person check: SCRIPT-31: on Windows, `cargo test -p euc_script --test plugin_reload` passes: the pinned plugin's unload and swap are refused naming its holders, and it unloads once the pin drops. The refusal rests on `DynLib::image_range`'s Windows span (`GetModuleHandleExW`, `K32GetModuleInformation`), which no gate runs. A failure there is a soundness bug in hot reload: file it against SCRIPT-31's code. (batch55-ruling.md SCRIPT-31)
 
@@ -3084,7 +3085,7 @@ that the check stays fast (it reads the workspace in about 0.3 s in a debug buil
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | VER-31, RHI-34 | todo |
+| P4w | XS | VER-31, RHI-34 | review |
 
 **Goal.** Filed by the VER-31 done ruling (`reviews/done-sweep/batch30-ruling.md` Q2 and F1; `reviews/done-sweep/retro-VER-31.md`
 S1). Run the browser smoke on the gate host. The qa-lead approves `shot.png`. Store it under
@@ -3096,6 +3097,27 @@ versions. Carries VER-31's and IO-16's golden checks.
 and names the path.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, IO-16.
+
+**Built (review).**
+- The smoke ran on this ci host (a cloud container: SwiftShader's WebGL2 on ANGLE's Vulkan
+  backend, Google Chrome for Testing 158.0.8127.88, headless): its WebGL2 shot matches the
+  existing golden exactly (FLIP mean 0, p99 0, max 0, at 960 × 340), so the golden's pixels are
+  unchanged and only its place moves.
+- The golden moves from `engine/xtask/fixtures/web_2d/golden.png` to the protected
+  `goldens/web/web_2d.png` (qa-lead), and `FIXTURE_GOLDEN` points there (from the engine folder,
+  `../goldens/web/web_2d.png`); `engine/asset-allowlist.ron`'s entry follows it.
+- A missing golden now fails the step, naming its path and the shot a person would approve
+  (`web::golden_present`). Tests in `xtask` `web.rs`: `a_missing_golden_fails_and_names_its_path`
+  and `the_fixture_golden_is_in_the_protected_goldens`.
+- The FLIP threshold stays the verify settings' default (mean 0.01, p99 0.10). Across Chromium
+  versions on record: mean 0 here on Chrome 158; mean 0 at REND-48's ci
+  (`ci-logs/p4w/rend48-ci-f5962730.log`). Only one Chromium build is installed here, so no
+  second version was run.
+
+Still open:
+- qa-lead approval of `goldens/web/web_2d.png` (asked of the Decision Maker, delegated), with
+  this PR.
+
 
 ### VER-40 The page checks its own pixels on WebGPU
 
@@ -3634,7 +3656,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | — | todo |
+| P4w | S | — | review |
 
 **Goal.** Filed by the Decision Maker's ruling on AUD-20's gate (2026-12-09). A full `xtask ci`
 takes about two hours in a cloud container, and on 2026-12-09 container restarts killed five runs
@@ -3653,6 +3675,24 @@ or a dirty tree is refused.
 porcelain refuses, and the stage order is the one `ci` runs.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
+
+**Built (review).**
+- `euc_build::resume`: `CiStamp` (HEAD, tree, and none for a non-empty `git status
+  --porcelain`), `StageRecord` (pipeline, stamp, options, the steps passed with their logs) and
+  `resume_plan`, which refuses another pipeline, HEAD, tree or options and, from a named step, a
+  step before it that has not passed. `StepStatus::Resumed` and `CiReport::resumed` carry the
+  last line's note.
+- `xtask ci` writes the record after each step that passes, so a killed run keeps what passed,
+  and tees each step's output to `target/ci/logs/<run>/<n>-<step>.log`. `--resume` and
+  `--resume-from-stage <name>` read it.
+- Tests (in `euc_build`, where the record lives, rather than xtask): same stamp resumes from the
+  first step not passed and from a named one; a record passed out of order skips only the
+  leading passed steps in the pipeline's order; another HEAD, tree, dirty tree, pipeline or
+  options refuses; a step passed again keeps one entry; log names; the resumed `ci ok` line.
+- Checked by hand on a three-step pipeline: a run killed in its second step left the first
+  recorded; `--resume` ran the second and third only, and `--resume-from-stage` with an earlier
+  step missing, a dirty tree, and other options were each refused.
+- The step output now goes through a pipe, so cargo prints without colour in a `ci` run.
 
 ### VER-48 Nightly gates get wall clocks of their own
 

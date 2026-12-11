@@ -5041,6 +5041,38 @@ Still open:
   submits of their own), `gpu_bc6h_encode_nudging` (a tool), and `euc_iso`'s renderer, which
   records outside the render graph.
 
+### REND-54 A frame whose recording the backend refused fails
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | — | todo |
+
+**Goal.** Filed by `reviews/terr34-scope-ruling.md` (C9). `CommandEncoder::bind_transient`
+(`euc_rhi/src/command.rs`) gets `Err` from `create_raw_bind_group`, logs it to the device's
+validation log as `InvalidHandle`, skips the dispatch and bumps `EncoderStats::validation_errors`;
+every bind-group path ends there. `Renderer::render` never reads the encoder stats or the log, and
+`FrameReport` has no field for either, so a frame whose passes were refused returns `Ok`. TERR-34
+found it with `forest_dense`'s cull bind groups past lavapipe's binding (now refused earlier, by
+the cull's `check_draw_lists`); any other pass can still fail the same way.
+
+**Scope.**
+- `Renderer::render` returns `Err`, with a typed variant naming the pass, the bind group label
+  and the backend's message, when any encoder in the frame skipped commands because the backend
+  refused a resource; at minimum a transient bind group that failed to be created.
+- `FrameReport` gains the frame's validation-record count, summed from the encoders'
+  `EncoderStats::validation_errors`.
+- `bind_transient` stops logging a backend refusal as `InvalidHandle`; that kind stays for
+  handles that really are invalid, and the stable codes are unchanged.
+- The device's log and its readers (`take_validation_errors`, agents) are not drained or changed.
+
+**Tests.** A feature that binds a buffer past the binding limit gets `Err` from `render()` naming
+its pass and label; a correct frame reports 0 records; the full `xtask ci` passes. Any production
+path that now fails a frame is fixed here or filed by number in Built, never quietly allow-listed.
+It blocks neither TERR-34 nor GEOM-30. `DirectDrawFeature` sizes its args the same way as the
+cull (by slot); the author may bound it while here.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md); `reviews/terr34-scope-ruling.md`.
+
 ## Module rules for implementers
 
 1. No feature names another; shared resources go through `uses`.

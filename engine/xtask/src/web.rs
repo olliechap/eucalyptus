@@ -134,8 +134,9 @@ impl Args {
 
 /// The engine's 2D fixture game, which `web --smoke` plays when no game is named.
 pub const FIXTURE: &str = "xtask/fixtures/web_2d/Cargo.toml";
-/// The fixture's approved screenshot, which a person adds; the smoke compares with it by FLIP.
-pub const FIXTURE_GOLDEN: &str = "xtask/fixtures/web_2d/golden.png";
+/// The fixture's approved screenshot, from the engine folder: in the repository's protected
+/// `goldens/` (qa-lead; VER-36). The smoke compares with it by FLIP, and fails without it.
+pub const FIXTURE_GOLDEN: &str = "../goldens/web/web_2d.png";
 /// The content package's name beside the page, which a browser client fetches (IO-16).
 const PACKAGE: &str = "content.mpak";
 /// Where `--content-etc2` puts the ETC2 package (`euc_package::web::CONTENT_ETC2_FILE`).
@@ -935,6 +936,19 @@ pub enum GoldenVerdict {
     Skip(String),
     /// SwiftShader on Linux at another size: the golden's own platform changed.
     Fail(String),
+}
+
+/// The fixture's golden must be there (VER-36): without it the smoke fails, naming the path and
+/// the shot a person would approve.
+pub fn golden_present(golden: &Path, shot: &Path) -> Result<(), String> {
+    if golden.is_file() {
+        return Ok(());
+    }
+    Err(format!(
+        "no golden at {}: the fixture's approved golden is missing; a person approves one from {}",
+        golden.display(),
+        shot.display()
+    ))
 }
 
 /// Whether an adapter line names a software adapter: SwiftShader, of type `cpu`.
@@ -2498,6 +2512,29 @@ mod tests {
     }
 
     /// RHI-34 C8: the fixture's loss must be recovered, with no validation errors either side.
+    /// VER-36: the golden is recorded, so a missing one fails and names its path.
+    #[test]
+    fn a_missing_golden_fails_and_names_its_path() {
+        let dir = std::env::temp_dir().join(format!("euc-ver36-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let golden = dir.join("web_2d.png");
+        let shot = dir.join("shot.png");
+        let err = super::golden_present(&golden, &shot).unwrap_err();
+        assert!(err.contains(&golden.display().to_string()), "{err}");
+        assert!(err.contains("shot.png"), "{err}");
+        std::fs::write(&golden, b"png").unwrap();
+        assert!(super::golden_present(&golden, &shot).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The recorded golden is in the protected `goldens/` and is there.
+    #[test]
+    fn the_fixture_golden_is_in_the_protected_goldens() {
+        assert!(super::FIXTURE_GOLDEN.starts_with("../goldens/"));
+        let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        assert!(engine.join(super::FIXTURE_GOLDEN).is_file());
+    }
+
     /// R1 of the #907 review: the golden compares only SwiftShader at its own size.
     #[test]
     fn the_golden_compares_only_swiftshader_at_its_size() {

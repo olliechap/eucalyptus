@@ -2002,10 +2002,12 @@ bound with either history format. Existing TAA FLIP, flicker and ghost bounds ho
   it went from 0 to 0.0069 (p99 0.114, max 0.234), within 0.01. With the Rgba16Float history it
   went from 0.0161 to 0.0180, so it does not fit. The edges are no longer what parts the formats
   (within 4 codes everywhere). The flat ground is: 7490 pixels differ by one code between the
-  formats, since the compact history's rounding lags auto exposure, which is still adapting on
-  frame 11. That is FLIP 0.0142 between the two settled images, more than one golden's bound.
+  formats, from rounding noise of the compact history (6 and 5 mantissa bits; any lag under 0.1
+  code, POST-26). That is FLIP 0.0142 between the two settled images, more than one golden's
+  bound.
   So the Rgba16Float history gets its own golden, the new `masked_card_rgba16f.png` (FLIP 0;
   blessed from that history after this change), and each format is within 0.01 of its own.
+  (POST-26 deleted it: `masked_card.png` is the one golden again.)
 - The existing TAA bounds hold. Measured on lavapipe, before and after:
   - Native thin wires: FLIP 0.0186 and 0.0179, flicker 0.0013 and 0.00063, luma spread 0.0040
     and 0.0020 (the flicker and the spread back to the Rgba16Float history's 0.00067 and
@@ -2032,8 +2034,8 @@ Still open:
   POST-26 (one masked-card golden again, F2).
 - Carried from POST-23 (review), which this WP builds on: a look at thin features on hardware
   at 4K, since lavapipe's numbers stand in for the goldens; with VER-23.
-- Not in this WP: the compact history's one-code lag on flat ground while exposure adapts,
-  which keeps the two formats from sharing one golden (POST-26).
+- Not in this WP: the compact history's rounding noise on flat ground (6 and 5 mantissa bits;
+  any lag under 0.1 code), which keeps the two formats from sharing one golden at 0.01 (POST-26).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B7; record `reviews/done-sweep/POST-24.md`. Carried to VER-23: POST-23's look at thin features on hardware at 4K, beside POST-23.
 
@@ -2041,7 +2043,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | POST-24 | todo |
+| P4w | S | POST-24 | review |
 
 **Goal.** Filed by the #932 review (`reviews/p4m-pr932-review.md`, F1). POST-24's
 `nearer_beside` keeps the history (with a forced clip) beside a nearer edge it finds in the ring
@@ -2056,11 +2058,26 @@ hold.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
 
+**Review.** `taa_does_not_trail_a_slowly_moving_solid_edge` (euc_post's GPU tests): a light box
+1 by 2 m at 8 m slides right over a dark wall at 10.5 m, 1 render pixel a frame for 8 frames and
+then 2, at TAA 1 and TAAU 0.67, from frame 4. Each pose is also drawn alone without TAA at 4x and
+box-filtered to the output as the reference. Errors are a share of the box's contrast with the
+wall, over the box's middle rows.
+- The band revealed this frame (the reference's box share fell by more than half): largest 0.175
+  at TAA 1 and 0.269 at TAAU 0.67, means 0.048 and 0.053. Bounds 0.23 and 0.35.
+- Behind it, revealed one or two frames before: 0.013 and 0.010, bound 0.02. Nothing trails:
+  `nearer_beside` keeps the history beside the moving edge for a frame, and the clip and the
+  depth test settle the wall after it.
+- No resolve code changed, so the existing TAA ghost, flicker and FLIP bounds hold as they were.
+
+Still open:
+- Person check: the three bounds (each the lavapipe measurement plus about 30%).
+
 ### POST-26 One masked-card golden for both history formats
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | POST-24 | todo |
+| P4w | S | POST-24 | review |
 
 **Goal.** Filed by the #932 review (`reviews/p4m-pr932-review.md`, F2). While auto-exposure
 adapts, the compact history (Rg11b10Ufloat) lags the Rgba16Float one by one code on flat ground.
@@ -2073,10 +2090,48 @@ it. Then `euc_client`'s `look.rs` compares both formats with one golden, and
 `masked_card_rgba16f.png` is deleted. Re-bless `masked_card.png` with the reason in the PR, and
 restore its headroom.
 
+**Note (2026-12-11).** The scope's premise was found false: the two formats differ by rounding
+noise of the compact history, not a lag (any lag is under 0.1 code), and no change to its
+rounding or to the exposure scaling removes it. The Decision Maker chose option (a) of three
+(`reviews/post26-golden-ruling.md`): one golden from the compact history, and the Rgba16Float
+run compared with it at a measured bound of its own. That is what was built.
+
 **Done when.** One golden, within its bound with either history format; the TAA FLIP, flicker
 and ghost bounds hold; `cargo run -p xtask -- ci` passes.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
+
+**Review.** Built to `reviews/post26-golden-ruling.md` (C1 to C9).
+- Measured on lavapipe at frames 8 to 11 of the masked-card scene: the formats differ by ±1 sRGB
+  code on 6,800 to 8,900 pixel channels a frame (frame 11: 4,168 channels at −1 and 5,472 at +1;
+  POST-24's 7,490 counted pixels), with a mean difference of 0.03 to 0.12 codes. Rg11b10Ufloat
+  rounds radiance by up to 0.78% in red and green and 1.56% in blue, about half a code and a
+  code at the ground's code 150. The sign follows the channel and the grey level, not time. A
+  dead-band change (a history within n half steps of the current value no longer stays put)
+  took FLIP from 0.0142 to 0.0146, and was reverted.
+- `masked_card.png` is re-blessed from the compact history in a commit of its own (it was last
+  blessed before POST-24's resolve change; nothing here moves pixels), and
+  `masked_card_rgba16f.png` is deleted.
+- `look.rs`: `against_golden` takes its bound (`GOLDEN_FLIP`, 0.01, for every existing call)
+  and prints it, and blesses only a run held to 0.01. Each masked-card run asserts the colour
+  history it used, by the `post.taa` pair's bytes (131,072 compact, 262,144 Rgba16Float at
+  128 × 128), and picks its bound from that: a forced Rgba16Float run that fell back to the
+  compact history fails, and so does a compact run on a driver that cannot draw to
+  Rg11b10Ufloat.
+- Against the one golden: the compact run FLIP mean 0, p99 0, max 0 (bound 0.01); the
+  Rgba16Float run 0.0142, p99 0.044, max 0.048 (bound `MASKED_CARD_FULL_HISTORY_FLIP`, 0.019,
+  the measurement times 1.3 rounded up at two significant figures).
+- `MASKED_EDGE_VARIANCE` (200; 153 and 153 measured) and `SEAM_VARIANCE` (3) are unchanged and
+  asserted for both formats (seam 2.19 and 2.19). The TAA bounds hold,
+  re-measured on lavapipe at this head (no TAA code changed): native thin wires FLIP 0.0179
+  (bound 0.020), flicker 0.00063 (0.0017), luma spread 0.0020 (0.0052); native moving wire
+  ghost 0.0054 (0.01), FLIP 0.0076 (0.0091); native pan FLIP 0.0226 (0.027); every TAAU score
+  beats bilinear at 0.67 and 0.5; and POST-25's slide.
+
+Still open:
+- Person check: the re-blessed golden and the 0.019 bound (approved in advance by the ruling).
+- C9: a change that moves either history path's pixels re-measures the cross bound beside its
+  re-bless.
 
 ### POST-27 Fog, cluster and cloud dispatches cover only the render rectangle
 

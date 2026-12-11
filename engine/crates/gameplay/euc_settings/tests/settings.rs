@@ -594,6 +594,12 @@ fn a_page_ranks_a_hardware_gpu_without_waiting() {
     let answer = answer.expect("the facts landed");
     if !device.caps().timestamps {
         // Nothing can time the pass without waiting: the page stays unranked, and says so.
+        // Under EUC_REQUIRE_GPU=1 that is a failure, not a skip (SET-15 L1).
+        assert!(
+            !euc_rhi::gpu_required(),
+            "{}: no GPU timestamps, so the page probe cannot rank it, and EUC_REQUIRE_GPU=1",
+            device.info().name
+        );
         assert_eq!(answer, None);
         return;
     }
@@ -607,4 +613,77 @@ fn a_page_ranks_a_hardware_gpu_without_waiting() {
     assert_eq!(store.recommended(), Some(tier));
     assert!(tier <= Tier::Medium, "{tier:?}");
     assert_eq!(device.validation_error_count(), 0);
+}
+
+/// SET-15 M2: a preset the player sets while the page's GPU is being ranked stays; the late
+/// recommendation is still recorded. With nothing set in between, the preset is applied.
+#[test]
+fn a_preset_set_before_the_ranking_lands_survives_it() {
+    let facts = AdapterFacts {
+        name: "Page GPU".into(),
+        vendor: 0x10de,
+        kind: AdapterKind::Discrete,
+        vram_mb: 12_288,
+        caps: Default::default(),
+        handheld: false,
+        pass_us: Some(2_000),
+    };
+    let mut store = SettingsStore::new(catalogue());
+    let since = store.quality_edits();
+    store.apply_preset(Tier::Low).unwrap();
+    let (tier, applied) = store.first_launch_since(&facts, since).unwrap();
+    assert!(!applied);
+    assert_ne!(
+        tier,
+        Tier::Low,
+        "the GPU recommends more than the player chose"
+    );
+    assert_eq!(store.recommended(), Some(tier), "recorded");
+    assert_eq!(store.preset(), QualityPreset::Tier(Tier::Low), "kept");
+    // Nothing chosen in between: the recommendation is applied.
+    let mut fresh = SettingsStore::new(catalogue());
+    let since = fresh.quality_edits();
+    let (tier, applied) = fresh.first_launch_since(&facts, since).unwrap();
+    assert!(applied);
+    assert_eq!(fresh.preset(), QualityPreset::Tier(tier));
+    // A reset of a tiered row counts as a choice too.
+    let tiered = catalogue()
+        .settings()
+        .find(|(_, s)| s.tiers.is_some() && s.player.is_some() && s.key != "settings.preset")
+        .map(|(_, s)| s.key.clone())
+        .expect("a tiered row");
+    let mut reset = SettingsStore::new(catalogue());
+    let since = reset.quality_edits();
+    reset.reset(&tiered).unwrap();
+    assert!(!reset.first_launch_since(&facts, since).unwrap().1);
+}
+
+/// SET-15 L2: a probe whose readback never lands gives up after a bounded number of polls and
+/// answers unranked (a page's GPU has no memory figure to fall back on), then stops.
+#[test]
+fn a_probe_that_never_lands_gives_up_unranked() {
+    let Some(device) = euc_rhi::Device::headless_for_test() else {
+        return;
+    };
+    device.simulate_page(true);
+    let page_gpu = AdapterFacts {
+        kind: AdapterKind::Unknown,
+        vram_mb: 0,
+        pass_us: None,
+        ..euc_settings::facts_from_info(device.info())
+    };
+    let quick = euc_settings::TimedPassDesc {
+        width: 16,
+        height: 16,
+        warmup_passes: 2,
+        passes: 4,
+        budget: std::time::Duration::ZERO,
+    };
+    // Three polls cannot finish a probe of two warm-up and two timed submits plus a readback.
+    let mut pending = euc_settings::PendingFacts::start(&device, page_gpu, &quick).give_up_after(3);
+    assert_eq!(pending.poll(), None);
+    assert_eq!(pending.poll(), None);
+    assert_eq!(pending.poll(), Some(None), "unranked");
+    assert_eq!(pending.poll(), None, "and it stops");
+    const { assert!(euc_settings::PROBE_GIVE_UP_POLLS >= 60) };
 }

@@ -102,7 +102,7 @@ pub use first_launch::{
 pub use game_values::GameValues;
 pub use gpu::{
     adapter_facts, adapter_facts_with, facts_from_info, start_device_facts,
-    start_device_facts_with, PendingFacts,
+    start_device_facts_with, PendingFacts, PROBE_GIVE_UP_POLLS,
 };
 pub use locks::{LockRule, SessionLock, SessionLocks};
 pub use look::{
