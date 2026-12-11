@@ -16,7 +16,7 @@ use euc_memory::PressureLevel;
 fn view() -> StreamView {
     StreamView {
         height_px: 1000.0,
-        fov_y: 2.0 * 0.5f32.atan(),
+        proj_y: 2.0,
     }
 }
 

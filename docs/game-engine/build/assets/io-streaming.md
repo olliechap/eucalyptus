@@ -229,7 +229,7 @@ pick by projected error.
 pub struct StreamedAsset { pub id: AssetId, pub category: StreamCategory, pub center: [f64; 3],
                            pub radius: f32, pub detail_m: Vec<f32> }   // one per level, coarse first
 pub struct StreamSource { pub position: [f64; 3], pub velocity: [f32; 3] }
-pub struct StreamView { pub height_px: f32, pub fov_y: f32 }
+pub struct StreamView { pub height_px: f32, pub proj_y: f32 }   // proj_y = 1 / tan(fov_y / 2)
 pub enum LevelEvent { Ready { id, level, bytes }, Dropped { id, level }, Failed { id, level, error } }
 impl LevelStreamer {
     pub fn new(settings: StreamSettings) -> Self;

@@ -7,7 +7,8 @@
 //!
 //! - **Distance and screen size.** Each level has a *detail*: the world-space size of one unit
 //!   of it (a texel's width, or a LOD's geometric error), in metres. At distance `d` from the
-//!   nearest streaming source, one metre covers `height_px / (2 tan(fov_y / 2) d)` pixels. An
+//!   nearest streaming source, one metre covers `height_px / (2 tan(fov_y / 2) d)` pixels
+//!   ([`StreamView`] takes `1 / tan(fov_y / 2)` from the renderer's projection). An
 //!   asset needs the coarsest level whose detail covers at most `io.stream_detail_pct` percent
 //!   of a pixel, and every level below it.
 //! - **Lookahead.** Each source also stands where its velocity takes it in
@@ -91,28 +92,35 @@ impl StreamSource {
 pub struct StreamView {
     /// The render target's height in pixels.
     pub height_px: f32,
-    /// The vertical field of view in radians.
-    pub fov_y: f32,
+    /// The projection's vertical scale, `1 / tan(fov_y / 2)`: element `[1][1]` of a
+    /// perspective matrix. Taken as the renderer has it, so nothing here calls a platform
+    /// transcendental.
+    pub proj_y: f32,
 }
 
 impl Default for StreamView {
+    /// 1080 pixels high with a 60 degree vertical field of view (`1 / tan(30°)` = √3).
     fn default() -> Self {
         Self {
             height_px: 1080.0,
-            fov_y: std::f32::consts::FRAC_PI_3,
+            proj_y: 1.732_050_8,
         }
     }
 }
 
 impl StreamView {
-    /// Pixels one metre covers `distance` metres away. A source inside an asset (distance 0)
-    /// sees it at every level.
+    /// Pixels one metre covers `distance` metres away: `height_px * proj_y / (2 distance)`.
+    /// A source inside an asset (distance 0) sees it at every level.
     pub fn pixels_per_metre(&self, distance: f32) -> f32 {
         if distance <= 0.0 {
             return f32::INFINITY;
         }
-        let half = (self.fov_y.clamp(1e-3, 3.1) * 0.5).tan();
-        self.height_px.max(1.0) / (2.0 * half * distance)
+        let scale = if self.proj_y.is_finite() {
+            self.proj_y.max(1e-3)
+        } else {
+            1.0
+        };
+        self.height_px.max(1.0) * scale / (2.0 * distance)
     }
 }
 
