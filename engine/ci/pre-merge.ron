@@ -43,6 +43,10 @@
         // may not test euc_engine_mcp, whose own tests are what build it (MCP-23).
         (name: "build the session child", step: Cargo(["build", "-p", "euc_engine_mcp", "--bin", "eucalyptus-session"])),
         (name: "test", step: Cargo(["test"]), affected: true),
+        // TERR-18's gate: forest_dense's 2.1M foliage instances spawn and draw on this
+        // adapter. Ignored in debug (about a minute of cook), so run here in release
+        // (TERR-34; approved by qa-lead, delegated, reviews/done-sweep/batch41-ruling-a.md F1).
+        (name: "foliage forest_dense gate", step: Cargo(["test", "--release", "-p", "euc_terrain_render", "--test", "foliage", "--", "--ignored", "--exact", "forest_dense_whole_world", "--nocapture"]), timeout_min: Some(20)),
         // The crates whose behaviour depends on debug info or the binary's layout, tested with
         // the profiles' own debug setting whatever this run's is, in a target directory the
         // step deletes afterwards (BUILD-20; approved by qa-lead, Ollie, 2026-11-24).

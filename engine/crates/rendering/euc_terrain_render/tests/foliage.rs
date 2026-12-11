@@ -23,8 +23,8 @@ use euc_geometry_format::impostor::{Impostor, ImpostorLayout};
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
-    FrameInput, GeometryId, Mat4Ext, MaterialId, MeshData, Renderer, RendererDesc,
-    RendererSettings, View, ViewId, ViewKind,
+    FrameInput, GeometryId, Mat4Ext, MaterialId, MeshData, RenderError, RenderFeature, RenderWorld,
+    Renderer, RendererDesc, RendererSettings, View, ViewId, ViewKind, DRAW_ARGS_STRIDE, DRAW_BINS,
 };
 use euc_rhi::Device;
 use euc_terrain::{FoliageCellData, FoliageInstanceId, FoliageInstances};
@@ -295,6 +295,7 @@ impl Rig {
             impostor_instances: get("foliage.impostor_instances"),
             undrawn: get("foliage.undrawn"),
             spawn_failures: get("foliage.spawn_failures"),
+            full_layout: get("foliage.full_layout"),
             spawned_cells: get("foliage.spawned_cells"),
         }
     }
@@ -701,11 +702,6 @@ fn forest_dense_whole_world() {
         rig.foliage().insert(data.clone());
     }
     let view = worst_view(&forest, SIZE, SIZE);
-    // The GPU scene grows in powers of two, 48 bytes a slot in its largest buffer: an adapter
-    // whose storage bindings are smaller (lavapipe's 128 MiB) spawns the world but cannot draw
-    // it (a renderer limit: Still open in TERR-18).
-    let binding = u64::from((total as u32).next_power_of_two()) * 48;
-    let limit = rig.r.device().caps().max_storage_buffer_binding_size;
     let started = std::time::Instant::now();
     rig.r.extract(&rig.world);
     let frame = rig.r.render(&FrameInput {
@@ -714,26 +710,115 @@ fn forest_dense_whole_world() {
     });
     let spawned = started.elapsed();
     let c = rig.counters();
+    let compact = rig.r.scene().compact_len();
     println!(
         "forest_dense({FOREST_DENSE_CELLS_PER_SIDE}): {total} instances in {} cells, {} batches, \
-         {} switching to impostors; first frame {spawned:?}",
+         {compact} compact, {} switching to impostors; first frame {spawned:?}",
         c.cells, c.batches, c.impostor_instances,
     );
     assert!(total >= 2_000_000, "{total}");
+    assert_eq!(c.spawn_failures, 0);
     assert_eq!(c.instances as usize, total);
     assert_eq!(rig.r.scene().len() as usize, total);
-    assert_eq!(c.spawn_failures, 0);
-    if binding > limit {
+    // TERR-34: every instance in the compact static layout, so the scene fits a 128 MiB
+    // storage binding (lavapipe's and WebGPU's).
+    assert_eq!(c.full_layout, 0);
+    assert_eq!(compact as usize, total);
+    assert_eq!(rig.r.scene().static_cell_count() as u64, c.cells);
+    let limit = rig.r.device().caps().max_storage_buffer_binding_size;
+    match frame {
+        Ok(_) => {}
+        // An adapter whose storage binding cannot hold even the compact scene: say which limit.
+        Err(RenderError::SceneTooLarge { tables, limit }) => {
+            panic!("the compact scene needs {tables:?}, over the adapter's {limit}-byte binding")
+        }
+        Err(e) => panic!("forest_dense did not draw (storage binding limit {limit}): {e}"),
+    }
+    // The cull's draw arguments, `DRAW_BINS` a slot of the scene's capacity, bound whole: past
+    // the adapter's binding (lavapipe's and WebGPU's 128 MiB) the cull's bind groups are
+    // refused and nothing is drawn. That limit is geometry's (GEOM-30), not the scene's.
+    let draw_args = u64::from(rig.r.scene().capacity()) * u64::from(DRAW_BINS) * DRAW_ARGS_STRIDE;
+    let errors = rig.r.device().take_validation_errors();
+    if draw_args > limit {
         println!(
-            "not drawn: the scene needs a {binding}-byte storage binding, the adapter allows {limit}"
+            "not drawn: the cull's draw arguments need a {draw_args}-byte binding, the adapter \
+             allows {limit} (GEOM-30)"
         );
-        assert!(frame.is_err());
+        assert!(
+            !errors.is_empty()
+                && errors
+                    .iter()
+                    .all(|e| e.message.contains(&draw_args.to_string())
+                        && e.message.contains("buffer_binding_size")),
+            "the refusal is the cull's draw-argument binding: {errors:?}"
+        );
         return;
     }
-    frame.expect("frame");
+    assert_eq!(errors, Vec::new());
     let s = rig.stats.read(rig.r.device(), view.id).expect("stats");
     println!("cull {s:?}");
     assert!(s.visible > 0 && s.draws <= 5 * 3, "{s:?}");
+}
+
+/// TERR-34, in debug on the 3 x 3 block: each cell's foliage spawns into a static cell of its
+/// own, every instance in the compact layout and inside that cell's frame.
+#[test]
+fn foliage_instances_are_compact() {
+    let (forest, cells) = block();
+    let Some(mut rig) = rig(forest, 1 << 20) else {
+        return;
+    };
+    // A feature of the test's own, so its batches and static cells can be read.
+    let draw = FoliageDraw::new(
+        rig.kinds
+            .iter()
+            .map(|k| k.as_ref().map(|k| k.draw))
+            .collect(),
+    );
+    let mut feature =
+        FoliageFeature::new(forest.grid, draw, &rig.impostors, InstanceCulling::new());
+    let mut instances = FoliageInstances::default();
+    for data in cells {
+        instances.insert(data.clone());
+    }
+    feature.sync(Some(&instances));
+    feature.update_scene(rig.r.scene_mut(), &RenderWorld::new());
+    let c = feature.counters();
+    let total: usize = cells.iter().map(|c| c.instances.len()).sum();
+    assert_eq!(c.instances as usize, total);
+    assert_eq!((c.spawn_failures, c.full_layout), (0, 0));
+    let scene = rig.r.scene();
+    assert_eq!(scene.compact_len() as usize, total);
+    assert_eq!(scene.static_cell_count() as usize, cells.len());
+    let mut indices = BTreeSet::new();
+    for data in cells {
+        let static_cell = feature.static_cell(data.cell).expect("a static cell");
+        let frame = scene.static_cell_frame(static_cell).unwrap();
+        assert_eq!(
+            scene.static_cell_len(static_cell),
+            Some(data.instances.len() as u32)
+        );
+        let mut index = None;
+        for t in types_in(data) {
+            for &id in &feature.batch(data.cell, t).unwrap().instances {
+                assert_eq!(scene.is_compact(id), Some(true));
+                let record = scene.static_instance(id).unwrap();
+                assert!(frame.contains(scene.pose(id).unwrap().0));
+                assert_eq!(*index.get_or_insert(record.cell()), record.cell());
+            }
+        }
+        assert!(
+            indices.insert(index.unwrap()),
+            "one static cell a foliage cell"
+        );
+    }
+    // A cell that leaves takes its static cell and its instances with it.
+    instances.remove(cells[0].cell);
+    feature.sync(Some(&instances));
+    feature.update_scene(rig.r.scene_mut(), &RenderWorld::new());
+    let scene = rig.r.scene();
+    assert_eq!(scene.static_cell_count() as usize, cells.len() - 1);
+    assert_eq!(scene.len() as usize, total - cells[0].instances.len());
 }
 
 /// GPU milliseconds of the cull, the G-buffer and the impostors per frame over the whole

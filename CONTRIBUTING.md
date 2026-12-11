@@ -154,8 +154,8 @@ cargo run -p xtask -- ci
 ```
 
 It stops at the first failure: the lockfile check (the lock is tracked and is the one Cargo
-resolves), format, clippy with warnings as errors, every test, the determinism
-double run, the layer, server, settings, build plan, provenance and budgets checks, and cargo-deny. A missing
+resolves), format, clippy with warnings as errors, every test, the `forest_dense` foliage gate
+in release (TERR-34: half a minute once built), the determinism double run, the layer, server, settings, build plan, provenance and budgets checks, and cargo-deny. A missing
 cargo-deny, or one older than 0.20, fails the run. On a machine that cannot have it, or cannot
 reach the advisory database, `cargo run -p xtask -- ci --allow-missing deny` skips that step; the
 report records it as skipped and the last line names it, as in

@@ -1066,6 +1066,35 @@ buffers and 5 of its own:
 - With the old order restored, the test fails at "the old buffer is kept".
 - `cargo test -p euc_geometry --lib --test culling` passes on lavapipe with `EUC_REQUIRE_GPU=1`.
 
+### GEOM-30 The cull's draw buffers fit a 128 MiB storage binding
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | TERR-34 | todo |
+
+**Goal.** Filed by TERR-34 (provisional until the Decision Maker's ruling on it). The cull binds
+its per-view draw arguments whole: `DRAW_BINS` (8) × `DRAW_ARGS_STRIDE` (20 B) a scene slot.
+At `forest_dense`'s 2,138,724 slots that is 342,195,840 bytes, and wgpu refuses the
+`geometry.cull` and `geometry.batch` bind groups past lavapipe's and WebGPU's 134,217,728-byte
+binding. `render` still returns `Ok` and nothing is drawn, so the failure is silent. After this
+WP every buffer the cull and the batcher bind fits the adapter's storage binding at any scene
+size the scene's own tables fit, and a frame that cannot draw says so.
+
+**Scope.** Size the draw-argument, visible-list and batch buffers to the binding: for example
+one binding a bin, or arguments a batch rather than a slot, with the CPU twin kept equal.
+Where a buffer still cannot fit, `render` returns an error that names the buffer and the limit
+rather than drawing nothing.
+
+**Tests.** The ignored `forest_dense_whole_world` draws on lavapipe in release
+(`s.visible > 0`), and its "not drawn" branch is removed; the cull's CPU-twin property tests
+hold; a debug test with a scene past the binding at a small `max_storage_buffer_binding_size`
+draws, or errors by name.
+
+**Done when.** The tests above pass; `cargo run -p xtask -- ci` passes, its "foliage
+forest_dense gate" step drawing on lavapipe.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md); TERR-34, TERR-18.
+
 ## Module rules for implementers
 
 1. Every GPU culling path has a CPU twin and a property test against it.
