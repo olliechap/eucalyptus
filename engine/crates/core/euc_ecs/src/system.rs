@@ -278,8 +278,8 @@ impl Drop for PoolParts<'_> {
     }
 }
 
-/// The scheduling thread's handle on one run's [`PoolParts`]: parameters claim from it, and a
-/// finished system's claim goes back to it ([`Pool::give_back`], ECS-12c), so a later system
+/// The scheduling thread's handle on one run's `PoolParts`: parameters claim from it, and a
+/// finished system's claim goes back to it (`Pool::give_back`, ECS-12c), so a later system
 /// that conflicts with it can claim the same parts in the same run.
 pub struct Pool<'p, 'w> {
     parts: &'p PoolParts<'w>,
@@ -400,7 +400,7 @@ struct QueryClaim {
 /// archetypes, columns and sparse sets and each resource, in parameter order, by their places
 /// in the pool, and how each is held. A parallel wave claims each system's on the scheduling
 /// thread; the system's job then locks those parts, builds its parameters from them and runs
-/// it. After the run the claims stay recorded here until [`Pool::give_back`] (ECS-12c).
+/// it. After the run the claims stay recorded here until `Pool::give_back` (ECS-12c).
 pub struct Prepared<'p, 'w> {
     pool: &'p PoolParts<'w>,
     queries: Vec<QueryClaim>,

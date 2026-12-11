@@ -14,6 +14,8 @@ ships = true
 [dependencies]
 euc_ecs = { workspace = true }
 euc_math = { workspace = true }
+# Navigation's heap data charged to `World.Nav` (NAV-20).
+euc_memory = { workspace = true }
 euc_nav = { workspace = true }
 euc_world = { workspace = true }
 
@@ -21,8 +23,6 @@ euc_world = { workspace = true }
 # The streaming tests cook cells with the bake and stream them through world partition's fake
 # IO. The crate itself never bakes.
 euc_asset_db = { workspace = true }
-# The arena test reads the world tag's charge and sets its budget (NAV-18).
-euc_memory = { workspace = true }
 euc_nav_build = { workspace = true, default-features = false }
 euc_world_cook = { workspace = true }
 # The fuzz targets (VER-07).

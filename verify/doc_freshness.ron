@@ -31,7 +31,6 @@
             "session_replay",
             "surface_get_tool",
             "surface_invariants",
-            "surface_profiles",
         ],
         "ai-tooling/verification.md": [
             "verify_approve_golden",

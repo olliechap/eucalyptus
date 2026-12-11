@@ -1,0 +1,6 @@
+// Where time and memory go.
+ToolProfile(
+    id: "perf",
+    summary: "Measure cost: kernel latency and jobs, memory, captures, streaming and pass timings.",
+    include: ["engine_*", "session_*", "kernel_*", "mem_*", "diag_*", "io_*", "render_pass_timings", "light_pass_timings", "post_pass_timings", "world_streaming_stats", "resource_*", "tasks_*"],
+)

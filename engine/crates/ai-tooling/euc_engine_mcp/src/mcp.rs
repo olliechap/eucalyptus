@@ -1,10 +1,16 @@
 //! The Model Context Protocol over stdio: JSON-RPC 2.0, one message per line.
 //!
 //! The server answers `initialize`, `ping`, `tools/list`, `tools/call`, `prompts/list`,
-//! `prompts/get`, `resources/list`, `resources/read` and `resources/templates/list`. It never
-//! sends requests of its own; its one notification is `notifications/tools/list_changed`, when
-//! a studio starts or stops serving its tools. Tool failures come back as results with
-//! `isError: true` and a message written for the model, so it can correct the call.
+//! `prompts/get`, `resources/list`, `resources/read`, `resources/templates/list`, and, on a
+//! server made [`McpServer::with_live_resources`], `resources/subscribe` and
+//! `resources/unsubscribe` (MCP-12, [`Subscriptions`]). It never sends requests of its own; its
+//! notifications are `notifications/tools/list_changed`, when a studio starts or stops serving
+//! its tools, and `notifications/resources/updated`, when a subscribed task changes. Tool
+//! failures come back as results with `isError: true` and a message written for the model, so
+//! it can correct the call.
+//!
+//! A client picks a tool profile (MCP-12) with `eucalyptus/profile` in `initialize` `_meta`;
+//! `tools/list` then lists that profile's tools and the discovery tools.
 //!
 //! A tool result carries at most `mcp.inline_result_max_bytes` inline: its JSON text and the
 //! base64 of the images it sends whole. A larger value goes to the resource store
@@ -21,6 +27,8 @@ use euc_agent_surface::{CallContext, Registry, ResourceInfo, Resources, ToolErro
 use euc_agents::{ContentAgent, CONTENT_AGENTS};
 use serde_json::{json, Value};
 
+use crate::subscriptions::Subscriptions;
+
 /// Protocol revisions this server speaks, newest first.
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -29,7 +37,9 @@ const INSTRUCTIONS: &str = "Tools for the Eucalyptus game engine in this project
 
 The task board is shared with the people using the Eucalyptus studio. When asked to work on a task: read it with tasks_get, set it to in_progress with tasks_update, add short notes at milestones, and when you finish, set it to review with a note that says what changed and how to check it, write_set with the files you changed, and checks with the gates and tests you ran. A person marks it done after review.
 
-When a person has the Eucalyptus studio open and lets agents drive it, its editor tools appear here too (editor_*): its commands, such as editor_cmd_world_editor_find and editor_invoke with world_editor.place, its history, selection and staged review. Call editor_status first. Your studio changes are staged for the person to accept or reject; name a `run` after your task so they form one group. The placement, dressing and lighting prompts are briefs for suggestions made that way.
+When a person has the Eucalyptus studio open and lets agents drive it, its editor tools appear here too (editor_*): its commands, such as editor_cmd_world_editor_find and editor_invoke with world_editor.place, its history, selection and staged review. Call editor_status first. Your studio changes are staged for the person to accept or reject; name a `run` after your task so they form one group. The placement, dressing, lighting, terrain, foliage and procgen prompts are briefs for suggestions made that way.
+
+engine_spec_search, engine_decision_search and engine_symbol_search find spec sections, design decisions and public symbols. surface_profiles lists tool profiles: sets of tools for one kind of task.
 
 Sessions live in memory and never change the project. Every call is recorded in .eucalyptus/audit.jsonl, which the studio shows.";
 
@@ -64,6 +74,9 @@ pub struct McpServer {
     single_initialize: bool,
     /// `initialize` presents the token in its `_meta`, when the registry needs one.
     meta_token: bool,
+    /// Live resources and this connection's subscriptions to them, when the transport can
+    /// send notifications.
+    subscriptions: Option<Subscriptions>,
 }
 
 impl McpServer {
@@ -80,7 +93,24 @@ impl McpServer {
             initialized: false,
             single_initialize: false,
             meta_token: true,
+            subscriptions: None,
         }
+    }
+
+    /// Serves the project's tasks at `root` as live resources a client may subscribe to
+    /// (MCP-12). Only a transport that can send messages of its own, as stdio can, offers it.
+    pub fn with_live_resources(mut self, root: &std::path::Path) -> Self {
+        self.subscriptions = Some(Subscriptions::new(root));
+        self
+    }
+
+    /// The `notifications/resources/updated` lines for subscribed resources that changed
+    /// since the last poll ([`Subscriptions::poll`]).
+    pub fn poll_updates(&self) -> Vec<String> {
+        self.subscriptions
+            .as_ref()
+            .map(|subs| subs.poll().iter().map(Value::to_string).collect())
+            .unwrap_or_default()
     }
 
     /// Refuses every `initialize` after the first. A transport that binds a connection to the
@@ -138,6 +168,7 @@ impl McpServer {
     ) -> io::Result<()> {
         let client: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let (stop, stopped) = channel::<()>();
+        let subscriptions = self.subscriptions.clone();
         let watcher = {
             let client = Arc::clone(&client);
             euc_platform::spawn_guarded(
@@ -152,6 +183,9 @@ impl McpServer {
                             && watch(&name)
                         {
                             let _ = write_line(TOOLS_CHANGED);
+                        }
+                        for update in subscriptions.iter().flat_map(Subscriptions::poll) {
+                            let _ = write_line(&update.to_string());
                         }
                     }
                 },
@@ -172,6 +206,9 @@ impl McpServer {
         for line in stdin.lock().lines() {
             if let Some(reply) = self.handle_line(&line?) {
                 write_line(&reply)?;
+            }
+            for update in self.poll_updates() {
+                write_line(&update)?;
             }
             after(self);
         }
@@ -235,7 +272,11 @@ impl McpServer {
             "prompts/get" => self.prompts_get(&params),
             "resources/list" => Ok(self.resources_list(&params)),
             "resources/read" => self.resources_read(&params),
-            "resources/templates/list" => Ok(json!({ "resourceTemplates": [] })),
+            "resources/templates/list" => Ok(json!({
+                "resourceTemplates": if self.subscriptions.is_some() { Subscriptions::templates() } else { json!([]) }
+            })),
+            "resources/subscribe" => self.resources_subscribe(&params, true),
+            "resources/unsubscribe" => self.resources_subscribe(&params, false),
             _ => Err((-32601, format!("method not found: {method}"))),
         };
         Some(match result {
@@ -257,6 +298,13 @@ impl McpServer {
         {
             eprintln!("eucalyptus-mcp: the client's token was refused: {error}");
         }
+        if let Some(profile) = params
+            .pointer("/_meta/eucalyptus~1profile")
+            .and_then(Value::as_str)
+            && let Err(error) = self.registry.use_profile(Some(profile))
+        {
+            eprintln!("eucalyptus-mcp: listing every tool: {error}");
+        }
         self.initialized = true;
         let asked = params.get("protocolVersion").and_then(Value::as_str);
         self.protocol = PROTOCOL_VERSIONS
@@ -268,7 +316,7 @@ impl McpServer {
             "capabilities": {
                 "tools": { "listChanged": true },
                 "prompts": { "listChanged": false },
-                "resources": { "subscribe": false, "listChanged": false }
+                "resources": { "subscribe": self.subscriptions.is_some(), "listChanged": false }
             },
             "serverInfo": {
                 "name": euc_agents::SERVER_NAME,
@@ -283,7 +331,7 @@ impl McpServer {
         self.registry.refresh();
         let tools: Vec<Value> = self
             .registry
-            .allowed_tools()
+            .listed_tools()
             .into_iter()
             .map(|tool| {
                 json!({
@@ -430,11 +478,41 @@ impl McpServer {
         reply
     }
 
+    fn resources_subscribe(&self, params: &Value, on: bool) -> Result<Value, (i64, String)> {
+        let uri = params
+            .get("uri")
+            .and_then(Value::as_str)
+            .ok_or((-32602, "resources/subscribe needs `uri`".to_string()))?;
+        let Some(subs) = self.subscriptions.as_ref() else {
+            return Err((
+                -32601,
+                "this connection sends no notifications, so it takes no subscriptions; use stdio"
+                    .into(),
+            ));
+        };
+        if on {
+            subs.subscribe(uri)?;
+        } else {
+            subs.unsubscribe(uri);
+        }
+        Ok(json!({}))
+    }
+
     fn resources_read(&self, params: &Value) -> Result<Value, (i64, String)> {
         let uri = params
             .get("uri")
             .and_then(Value::as_str)
             .ok_or((-32602, "resources/read needs `uri`".to_string()))?;
+        if let Some(subs) = self.subscriptions.as_ref()
+            && Subscriptions::is_live(uri)
+        {
+            let text = subs
+                .read(uri)
+                .ok_or_else(|| (-32002, format!("resource not found: {uri}")))?;
+            return Ok(
+                json!({ "contents": [{ "uri": uri, "mimeType": "application/json", "text": text }] }),
+            );
+        }
         let (Some(info), Some(bytes)) = (self.resources.info(uri), self.resources.read(uri)) else {
             return Err((-32002, format!("resource not found: {uri}")));
         };
@@ -1150,6 +1228,156 @@ mod tests {
         assert_eq!(client_name("!!"), "unknown");
     }
 
+    /// MCP-12: a server with live resources serves tasks as `euc://tasks/<id>`, takes
+    /// subscriptions to them, and sends one update per change after the next message.
+    #[test]
+    fn subscribed_tasks_send_updates() {
+        use euc_agents::{TaskChange, TaskState, TaskStore};
+        let root = std::env::temp_dir().join(format!("euc_mcp_live_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let store = TaskStore::for_project(&root);
+        let task = store
+            .create("Watch me", "", Default::default(), "Ollie")
+            .unwrap();
+        let uri = format!("euc://tasks/{}", task.id);
+
+        // Without live resources (HTTP), subscribing is refused and none are offered.
+        let mut plain = server();
+        let init = call(
+            &mut plain,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        );
+        assert_eq!(
+            init["result"]["capabilities"]["resources"]["subscribe"],
+            false
+        );
+        let refused = call(
+            &mut plain,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/subscribe", "params": { "uri": uri } }),
+        );
+        assert_eq!(refused["error"]["code"], -32601);
+
+        let mut live = server().with_live_resources(&root);
+        let init = call(
+            &mut live,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        );
+        assert_eq!(
+            init["result"]["capabilities"]["resources"]["subscribe"],
+            true
+        );
+        let templates = call(
+            &mut live,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/templates/list" }),
+        );
+        assert_eq!(
+            templates["result"]["resourceTemplates"][0]["uriTemplate"],
+            "euc://tasks/{id}"
+        );
+        let read = call(
+            &mut live,
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": { "uri": uri } }),
+        );
+        assert!(read["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Watch me"));
+        let stored = call(
+            &mut live,
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/subscribe", "params": { "uri": "euc://result/00" } }),
+        );
+        assert_eq!(stored["error"]["code"], -32602);
+        let ok = call(
+            &mut live,
+            json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/subscribe", "params": { "uri": uri } }),
+        );
+        assert_eq!(ok["result"], json!({}));
+        assert!(live.poll_updates().is_empty());
+        store
+            .apply(
+                task.id,
+                "Ollie",
+                TaskChange {
+                    note: Some("Look at the east edge".into()),
+                    ..TaskChange::default()
+                },
+            )
+            .unwrap();
+        let updates = live.poll_updates();
+        assert_eq!(updates.len(), 1);
+        let update: Value = serde_json::from_str(&updates[0]).unwrap();
+        assert_eq!(update["method"], "notifications/resources/updated");
+        assert_eq!(update["params"]["uri"], uri);
+        assert!(live.poll_updates().is_empty());
+        call(
+            &mut live,
+            json!({ "jsonrpc": "2.0", "id": 6, "method": "resources/unsubscribe", "params": { "uri": uri } }),
+        );
+        store
+            .apply(
+                task.id,
+                "Ollie",
+                TaskChange {
+                    state: Some(TaskState::Review),
+                    ..TaskChange::default()
+                },
+            )
+            .unwrap();
+        assert!(live.poll_updates().is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// MCP-12: `eucalyptus/profile` in `initialize` `_meta` narrows `tools/list`; an unknown
+    /// profile lists everything.
+    #[test]
+    fn a_profile_in_initialize_narrows_the_tool_list() {
+        let profile = euc_agent_surface::ToolProfile {
+            id: "images".into(),
+            summary: "Images".into(),
+            include: vec!["probe_image".into()],
+            exclude: Vec::new(),
+        };
+        let make = || {
+            let mut registry = Registry::new(Grants::read_only())
+                .with_profiles(vec![profile.clone()])
+                .unwrap();
+            registry.register(Probe).unwrap();
+            McpServer::new(registry)
+        };
+        let names = |server: &mut McpServer| -> Vec<String> {
+            let list = call(
+                server,
+                json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+            );
+            list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let mut picked = make();
+        call(
+            &mut picked,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "_meta": { "eucalyptus/profile": "images" } } }),
+        );
+        let listed = names(&mut picked);
+        assert!(listed.contains(&"probe_image".to_string()));
+        assert!(
+            listed
+                .iter()
+                .all(|n| n == "probe_image" || n.starts_with("surface_")),
+            "{listed:?}"
+        );
+        let mut unknown = make();
+        call(
+            &mut unknown,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "_meta": { "eucalyptus/profile": "nope" } } }),
+        );
+        assert!(names(&mut unknown).len() > listed.len());
+    }
+
     #[test]
     fn content_prompts_carry_the_brief_and_the_task() {
         let mut server = server();
@@ -1163,7 +1391,18 @@ mod tests {
             .iter()
             .map(|prompt| prompt["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["task", "placement", "dressing", "lighting"]);
+        assert_eq!(
+            names,
+            [
+                "task",
+                "placement",
+                "dressing",
+                "lighting",
+                "terrain",
+                "foliage",
+                "procgen"
+            ]
+        );
         let got = call(
             &mut server,
             json!({ "jsonrpc": "2.0", "id": 2, "method": "prompts/get", "params": {
