@@ -1,4 +1,5 @@
-//! The cooked runtime formats (APIPE-21): textures (`MTEX`), sprite sheets (`MSPR`) and the
+//! The cooked runtime formats (APIPE-21): textures (`MTEX`, and `MTXL` for the mip levels of a
+//! texture that streams by distance, IO-06), sprite sheets (`MSPR`) and the
 //! little-endian wire codec they and the asset pipeline's other records use.
 //!
 //! The asset pipeline writes these records and re-exports every type here at its old path; a
@@ -12,6 +13,7 @@ pub mod bc;
 mod half;
 mod sprite_sheet;
 mod texture;
+mod texture_stream;
 pub mod vt;
 pub mod wire;
 
@@ -22,6 +24,10 @@ pub use sprite_sheet::{
     SpriteSheetIr, MAX_SHEET_ANCHOR, MAX_SHEET_RUN_ENTRIES, MAX_SHEET_TABLE_FRAMES,
 };
 pub use texture::{CookedTexture, TextureFormat, TextureUsage, MAX_TEXTURE_PIXELS};
+pub use texture_stream::{
+    is_texture_mip_level, split_texture_levels, stream_level_sides, stream_tail_mip,
+    TextureMipLevel, DEFAULT_STREAM_TAIL_PX,
+};
 
 /// Why a record or a texture level cannot be read. The asset pipeline turns it into the
 /// `AssetError` variant of the same name, with the same text.

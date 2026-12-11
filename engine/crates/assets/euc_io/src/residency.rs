@@ -159,10 +159,30 @@ impl Resident {
     }
 }
 
+/// The highest need: an asset at a source, or one no streamer has placed.
+const NEED_MAX: u16 = u16::MAX;
+
+/// The need of an asset `metres` from its nearest streaming source: the spec's distance term,
+/// `1 / (1 + d / 64)`, on a 16-bit scale. Negative or non-finite distances count as 0 m.
+pub fn distance_need(metres: f32) -> u16 {
+    let d = if metres.is_finite() {
+        metres.max(0.0)
+    } else {
+        0.0
+    };
+    (f32::from(NEED_MAX) / (1.0 + d / 64.0)).round() as u16
+}
+
 #[derive(Default)]
 struct Inner {
     budgets: [u64; 7],
     items: BTreeMap<AssetId, Resident>,
+    /// How much a streamer needs each asset, from its distance (IO-06): 0 to `NEED_MAX`.
+    /// An asset with none counts as needed most.
+    needs: BTreeMap<AssetId, u16>,
+    /// Levels a streamer keeps resident whatever the budget: an asset never loses its level 0
+    /// (its mip tail or coarsest LOD) while its floor is 1 (IO-06).
+    floors: BTreeMap<AssetId, u8>,
     tick: u64,
     evictions: u64,
     evicted_bytes: u64,
@@ -174,8 +194,9 @@ struct Inner {
 /// An asset is evictable while nothing holds it ([`ResidencyManager::acquire`]) and it is not
 /// pinned. Eviction drops the lowest-scoring evictable asset first; an asset with several
 /// levels loses its finest level before it goes entirely. The score is the priority it was
-/// loaded at plus how recently it was used twice (LRU-2). Distance and screen coverage join
-/// the score when world-partition and the renderer report them.
+/// loaded at, then how far it is from the nearest streaming source when a streamer says
+/// ([`ResidencyManager::set_distance`], IO-06), then how recently it was used twice (LRU-2).
+/// A streamer's floor ([`ResidencyManager::set_floor`]) keeps an asset's coarsest levels.
 #[derive(Default)]
 pub struct ResidencyManager {
     inner: Mutex<Inner>,
@@ -272,6 +293,49 @@ impl ResidencyManager {
         }
     }
 
+    /// Sets how far `id` is from its nearest streaming source, for its eviction score: of two
+    /// assets loaded at the same priority, the farther loses levels first (IO-06). `None`
+    /// forgets it, and the asset counts as needed most again.
+    pub fn set_distance(&self, id: AssetId, metres: Option<f32>) {
+        let mut inner = self.lock();
+        match metres {
+            Some(metres) => {
+                inner.needs.insert(id, distance_need(metres));
+            }
+            None => {
+                inner.needs.remove(&id);
+            }
+        }
+    }
+
+    /// Keeps the coarsest `levels` levels of `id` resident whatever the budget, as a pin keeps
+    /// a whole asset; finer levels stay evictable. 0 removes the floor. It holds before the
+    /// asset is admitted, so a streamer sets it before it asks for the level.
+    pub fn set_floor(&self, id: AssetId, levels: u8) {
+        let mut inner = self.lock();
+        if levels == 0 {
+            inner.floors.remove(&id);
+        } else {
+            inner.floors.insert(id, levels);
+        }
+    }
+
+    /// Forgets `level` and every finer level of `id` (its owner dropped them), and the asset
+    /// when no level is left. Returns the bytes forgotten.
+    pub fn remove_level(&self, id: AssetId, level: u8) -> u64 {
+        let mut inner = self.lock();
+        let Some(item) = inner.items.get_mut(&id) else {
+            return 0;
+        };
+        let before = item.bytes();
+        item.levels.retain(|(l, _)| *l < level);
+        let freed = before - item.bytes();
+        if item.levels.is_empty() {
+            inner.items.remove(&id);
+        }
+        freed
+    }
+
     /// Forgets `id` (its owner freed it).
     pub fn remove(&self, id: AssetId) -> u64 {
         self.lock()
@@ -318,6 +382,17 @@ impl ResidencyManager {
         std::mem::take(&mut self.lock().pending)
     }
 
+    /// The evictions since the last call of the assets `mine` accepts, leaving the rest for
+    /// their owners: a streamer takes its own this way (IO-06).
+    pub fn take_evictions_where(&self, mut mine: impl FnMut(AssetId) -> bool) -> Vec<Eviction> {
+        let mut inner = self.lock();
+        let (taken, kept) = std::mem::take(&mut inner.pending)
+            .into_iter()
+            .partition(|eviction| mine(eviction.id));
+        inner.pending = kept;
+        taken
+    }
+
     pub fn usage(&self) -> Vec<CategoryUsage> {
         let inner = self.lock();
         StreamCategory::ALL
@@ -356,7 +431,7 @@ impl ResidencyManager {
                 category: item.category,
                 level: item.levels.last().map_or(0, |(level, _)| *level),
                 bytes: item.bytes(),
-                score: Self::score(item, inner.tick),
+                score: Self::score(item, Self::need(&inner, *id), inner.tick),
                 pinned: item.pinned,
             })
             .collect();
@@ -377,11 +452,23 @@ impl ResidencyManager {
         }
     }
 
-    fn score(item: &Resident, tick: u64) -> u64 {
-        // Priority dominates; within a priority, the older second-last use goes first.
+    fn need(inner: &Inner, id: AssetId) -> u16 {
+        inner.needs.get(&id).copied().unwrap_or(NEED_MAX)
+    }
+
+    fn score(item: &Resident, need: u16, tick: u64) -> u64 {
+        // Priority dominates; within a priority the farther asset (lower need) goes first,
+        // then the older second-last use.
         let priority = item.priority as u64;
         let age = tick.saturating_sub(item.uses[1]).min(u64::from(u32::MAX));
-        (priority << 32) | (u64::from(u32::MAX) - age)
+        (priority << 48) | (u64::from(need) << 32) | (u64::from(u32::MAX) - age)
+    }
+
+    /// Whether the manager may take a level of `item`: nothing holds or pins it, and it has a
+    /// level above its floor.
+    fn can_evict(inner: &Inner, id: AssetId, item: &Resident) -> bool {
+        let floor = inner.floors.get(&id).copied().unwrap_or(0);
+        item.evictable() && item.levels.len() > usize::from(floor)
     }
 
     fn enforce(
@@ -406,9 +493,11 @@ impl ResidencyManager {
                 .items
                 .iter()
                 .filter(|(id, item)| {
-                    item.category == category && item.evictable() && Some(**id) != keep
+                    item.category == category
+                        && Self::can_evict(inner, **id, item)
+                        && Some(**id) != keep
                 })
-                .min_by_key(|(id, item)| (Self::score(item, tick), **id))
+                .min_by_key(|(id, item)| (Self::score(item, Self::need(inner, **id), tick), **id))
                 .map(|(id, _)| *id);
             let Some(id) = victim else {
                 break;
@@ -501,6 +590,50 @@ mod tests {
         manager.set_budget(t, 50);
         assert!(manager.report().over_budget().is_empty());
         assert!(!manager.is_resident(AssetId(1)));
+    }
+
+    #[test]
+    fn floors_distance_and_levels_steer_eviction() {
+        let manager = ResidencyManager::new(budgets(100));
+        let t = StreamCategory::Textures;
+        // A floor set before the asset arrives holds its level 0 from the start.
+        manager.set_floor(AssetId(1), 1);
+        manager.admit(AssetId(1), t, 0, 20, IoPriority::Near);
+        manager.admit(AssetId(1), t, 1, 20, IoPriority::Near);
+        manager.admit(AssetId(2), t, 0, 20, IoPriority::Near);
+        manager.admit(AssetId(2), t, 1, 20, IoPriority::Near);
+        // Asset 2 was used last, but asset 1 is nearer: 2 loses its finest level first.
+        manager.set_distance(AssetId(1), Some(10.0));
+        manager.set_distance(AssetId(2), Some(5000.0));
+        let evicted = manager.admit(AssetId(3), t, 0, 30, IoPriority::Near);
+        assert_eq!(
+            evicted,
+            [Eviction {
+                id: AssetId(2),
+                level: Some(1),
+                bytes: 20
+            }]
+        );
+        // Under hard pressure everything evictable goes, but asset 1 keeps its floor.
+        manager.on_memory_pressure(PressureLevel::Hard);
+        assert_eq!(manager.resident_level(AssetId(1)), Some(0));
+        assert!(!manager.is_resident(AssetId(2)));
+        // An owner takes only its own evictions.
+        let mine = manager.take_evictions_where(|id| id == AssetId(2));
+        assert!(mine.iter().all(|e| e.id == AssetId(2)) && !mine.is_empty());
+        assert!(manager.take_evictions().iter().all(|e| e.id != AssetId(2)));
+        // Dropping a level forgets it and every finer one; the last level takes the asset.
+        manager.admit(AssetId(1), t, 1, 20, IoPriority::Near);
+        manager.admit(AssetId(1), t, 2, 20, IoPriority::Near);
+        assert_eq!(manager.remove_level(AssetId(1), 1), 40);
+        assert_eq!(manager.remove_level(AssetId(1), 0), 20);
+        assert!(!manager.is_resident(AssetId(1)));
+        assert_eq!(manager.remove_level(AssetId(9), 0), 0);
+        // Need falls with distance on the spec's 1 / (1 + d / 64) curve.
+        assert_eq!(distance_need(0.0), u16::MAX);
+        assert_eq!(distance_need(64.0), u16::MAX / 2 + 1);
+        assert_eq!(distance_need(f32::NAN), u16::MAX);
+        assert!(distance_need(1.0e9) < 10);
     }
 
     #[test]

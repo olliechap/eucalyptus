@@ -802,6 +802,7 @@ impl Cooker {
     ) -> Result<ReleaseLayout, AssetError> {
         Ok(ReleaseLayout {
             zstd_level: self.zstd_level,
+            stream_tail_px: self.settings.stream_tail_px,
             range_chunk: if target.range_chunks {
                 self.settings.web_range_chunk_kb * 1024
             } else {
@@ -2707,6 +2708,8 @@ pub(crate) fn build_id_fields(zstd_level: u8, colliders: bool) -> Vec<Vec<u8>> {
 #[derive(Clone, Debug)]
 struct ReleaseLayout {
     zstd_level: u8,
+    /// `cook.stream_tail_px`: textures with larger mips are split into levels (IO-06).
+    stream_tail_px: u32,
     range_chunk: u32,
     dependencies: Option<Vec<u8>>,
 }
@@ -2758,6 +2761,18 @@ fn dependency_index(db: &AssetDb, report: &CookReport) -> Result<Vec<u8>, AssetE
     Ok(index.encode())
 }
 
+/// A cooked texture's package levels when it has mips above `tail_px` (IO-06): its mip tail,
+/// then one level per larger mip ([`euc_asset_format::split_texture_levels`]). `None` keeps
+/// the asset as one level: not a texture, not an `MTEX` record, or no mip above the tail.
+fn texture_levels(type_id: &str, bytes: &[u8], tail_px: u32) -> Option<Vec<Vec<u8>>> {
+    if type_id != types::TEXTURE || tail_px == 0 {
+        return None;
+    }
+    let texture = euc_asset_format::CookedTexture::decode(bytes).ok()?;
+    let levels = euc_asset_format::split_texture_levels(&texture, tail_px);
+    (levels.len() > 1).then_some(levels)
+}
+
 fn write_release(
     report: &CookReport,
     target: &CookTarget,
@@ -2767,6 +2782,7 @@ fn write_release(
 ) -> Result<(PathBuf, PathBuf, PathBuf), AssetError> {
     let ReleaseLayout {
         zstd_level,
+        stream_tail_px,
         range_chunk,
         dependencies,
     } = layout;
@@ -2788,6 +2804,20 @@ fn write_release(
     if let Some(index) = &dependencies {
         build.field(b"dependencies");
         build.field(index);
+    }
+    // Textures with mips above the tail are split into levels that stream by distance
+    // (IO-06). Packages where nothing splits keep their bytes and ids.
+    let mut split: BTreeMap<AssetId, Vec<Vec<u8>>> = BTreeMap::new();
+    for artifact in report.artifacts() {
+        if let Some(levels) =
+            texture_levels(artifact.type_id.as_str(), &artifact.bytes, stream_tail_px)
+        {
+            split.insert(artifact.id, levels);
+        }
+    }
+    if !split.is_empty() {
+        build.field(b"stream tail");
+        build.field(&stream_tail_px.to_le_bytes());
     }
     // The id and type too: an asset that changes either keeps its bytes but not its build.
     for artifact in report.artifacts() {
@@ -2819,7 +2849,9 @@ fn write_release(
                     type_name: artifact.type_id.clone(),
                     path: artifact.sub_path.is_none().then(|| source.path.clone()),
                     locality: 0,
-                    levels: vec![artifact.bytes.clone()],
+                    levels: split
+                        .remove(&artifact.id)
+                        .unwrap_or_else(|| vec![artifact.bytes.clone()]),
                 })
                 .map_err(|e| AssetError::Cook(e.to_string()))?;
             let flags = if artifact.sub_path.is_some() {
