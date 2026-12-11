@@ -248,9 +248,8 @@ fn owner_change(lossy: bool) {
         let plain = *w.get::<Plain>(p).unwrap();
         assert_eq!(plain, wire(&Plain { x: last.x }));
     }
-    assert_eq!(
+    assert!(
         s.clients[1].world.get::<Owner>(p1).is_some(),
-        true,
         "client 1 owns it"
     );
 }
@@ -291,7 +290,7 @@ fn the_registry_reads_owner_exact() {
         .find(|c| c["name"].as_str().unwrap().ends_with("::Aim"))
         .unwrap()
         .clone();
-    assert_eq!(entry["owner_exact"], true);
+    assert_eq!(entry["owner_exact"], serde_json::Value::Bool(true));
     assert_eq!(entry["max_exact_bits"], Aim::MAX_EXACT_BITS);
     // The key enters the schema hash: the same type without it hashes otherwise.
     let mut other = builder();

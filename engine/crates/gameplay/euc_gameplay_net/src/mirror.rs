@@ -938,7 +938,7 @@ mod tests {
         let params = MovementParams::default();
         let mut m = CharacterMovement::new(&params, 0.123_456_7);
         m.velocity = Vec3::new(-90.0, 0.123_456, 1.0 / 3.0);
-        let pawn = NetPawn::capture(&m, WorldPos(DVec3::new(1500.0, -2.000_123, 3.141_59)));
+        let pawn = NetPawn::capture(&m, WorldPos(DVec3::new(1500.0, -2.000_123, 3.125_77)));
         // The mirror holds what movement holds, outside a codec range too.
         assert_eq!((pawn.x, pawn.vx, pawn.yaw), (1500.0, -90.0, 0.123_456_7));
         let owned = exact(&pawn);
