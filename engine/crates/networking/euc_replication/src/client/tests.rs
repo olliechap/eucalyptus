@@ -64,8 +64,17 @@ fn body_bits(write: impl FnOnce(&mut BitWriter<'_>)) -> u32 {
     w.bits_written() as u32
 }
 
-/// A `SnapshotMsg` at `tick`: groups of `(offset, [(index, body writer)])`.
+/// A `SnapshotMsg` at `tick`: groups of `(offset, [(index, body writer)])`. A full body (offset
+/// 0) gets its exact flag (REPL-25), unset, before what the writer writes.
 type BodyFn<'a> = Box<dyn Fn(&mut BitWriter<'_>) + 'a>;
+
+/// `body` as the wire carries it at `offset`: a full one after its exact flag, unset.
+fn on_wire(offset: u64, body: &BodyFn<'_>, w: &mut BitWriter<'_>) {
+    if offset == 0 {
+        w.write_bool(false).unwrap();
+    }
+    body(w);
+}
 fn snapshot(tick: u64, groups: Vec<(u64, Vec<(u32, BodyFn<'_>)>)>) -> Vec<u8> {
     msg(|w| {
         w.write_bits(5, 8).unwrap();
@@ -80,8 +89,9 @@ fn snapshot(tick: u64, groups: Vec<(u64, Vec<(u32, BodyFn<'_>)>)>) -> Vec<u8> {
                 w.write_varuint(u64::from(prev.map_or(*index, |p| index - p - 1)))
                     .unwrap();
                 w.write_bits(0, 10).unwrap();
-                w.write_varuint(u64::from(body_bits(|w| body(w)))).unwrap();
-                body(w);
+                w.write_varuint(u64::from(body_bits(|w| on_wire(*offset, body, w))))
+                    .unwrap();
+                on_wire(*offset, body, w);
                 prev = Some(*index);
             }
         }
@@ -101,9 +111,9 @@ fn snapshot_len(tick: u64, offset: u64, index: u32, body: BodyFn<'_>, wrong: i64
         w.write_varuint(1).unwrap();
         w.write_varuint(u64::from(index)).unwrap();
         w.write_bits(0, 10).unwrap();
-        let len = i64::from(body_bits(|w| body(w))) + wrong;
+        let len = i64::from(body_bits(|w| on_wire(offset, &body, w))) + wrong;
         w.write_varuint(len as u64).unwrap();
-        body(w);
+        on_wire(offset, &body, w);
         for _ in 0..wrong.max(0) {
             w.write_bool(false).unwrap();
         }
@@ -672,6 +682,7 @@ fn a_sink_never_sees_an_older_tick() {
                 c,
                 bits,
                 &bytes,
+                false,
                 false,
                 &mut report,
             )

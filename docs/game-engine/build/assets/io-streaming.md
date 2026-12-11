@@ -32,7 +32,7 @@
   levels (IO-26) and the client streaming textures by distance (IO-27).
   Settings: 26 keys, 22 live (`io.gpu_decompress`, `io.residency_tick_ms`, `io.simulate_device`
   and `io.overlay` are unread).
-- IO-06 (review): `streaming.rs` has `LevelStreamer`, which streams the finer levels of
+- IO-06 (done): `streaming.rs` has `LevelStreamer`, which streams the finer levels of
   multi-level assets in and out by distance, screen size, lookahead and the renderer's level
   reports within each category's budget; residency scores by distance and keeps a floor. The
   cook splits textures with mips above `cook.stream_tail_px` into a mip-tail level and one level
@@ -178,7 +178,7 @@ on the project mount) and the review of the PR that marked them
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | IO-02, APIPE-01, REND-04 | review |
+| P4 | L | IO-02, APIPE-01, REND-04 | done |
 
 **Goal.** Assets stored in several package levels stream their finer levels in and out by
 distance, screen size and the renderer's feedback, and the cook stores large textures that way.
@@ -296,7 +296,7 @@ holds for the streamer's own reads; a floor never lets a category be emptied of 
 hostile budget; `from_stream_levels` refuses every malformed run before it allocates past the
 cook's pixel limit.
 
-**Built (review).** As above. The streamer runs on one owner's thread, takes `&Io` each tick and
+**Built.** As above. The streamer runs on one owner's thread, takes `&Io` each tick and
 never blocks: reads that finish at once (an inline service, a memory mount) hand over the same
 tick. Every ordering in it is by `BTreeMap` key, priority, distance bits and id, so a tick is
 the same on any run. A tick re-scores residency (`set_distance`) for every streamed asset, which
@@ -311,6 +311,8 @@ Still open:
   tool; the spec's 300 km/h soak, which needs IO-27 and a world.
 
 **Spec.** Task slicing steps 8 and 11; [Evolution path](../../modules/assets/io-streaming.md#evolution-path) v2.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 13: MARK; its module-spec paragraph, lost in #1020's merge, restored; built in #997 (`1cb98a878`), reviewed in this ruling (no PR review file), its three review points met (its conditions met); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
 
 ### IO-07 Native backends
 
@@ -1203,7 +1205,7 @@ is not merged on a type-check alone. Person check: the parity test and the bench
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | IO-16, APIPE-38 | review |
+| P4w | L | IO-16, APIPE-38 | done |
 
 **Scope.** A 3D game's package is too big to fetch whole before play. An IO backend for the
 browser serves the scheduler's reads with HTTP range requests (`fetch` with `Range`), completing
@@ -1246,7 +1248,7 @@ the start set over frames, a missing path, the whole package). xtask
 `the_server_answers_a_byte_range_from_the_file_itself`. `xtask web --smoke` plays the fixture's
 package in range chunks over HTTP with and without start content.
 
-**Built (review).**
+**Built.**
 - `euc_io`: `ranged::RangedBytes`, a package of which the tables are held and range chunks
   arrive through a `RangeFetcher` (`deliver`, `want`, `ready`, `has`, `forget`, `stats`).
   `PackageReader::from_ranged` reads it with every block checked whatever `io.verify_blocks`
@@ -1287,6 +1289,8 @@ package in range chunks over HTTP with and without start content.
 - The `web-client` cook refuses a content file at `euc/dependencies`, and the index is hashed
   into the build id.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 4: MARK; built in #969 (`cb4c3331a`), reviewed in `reviews/p4w-pr969-review.md` (R1 to R3 and C1 to C4 met at main, checked in this ruling) (its conditions met); its R3 full ci in `ci-logs/p4w/io17-ci.log`; the verified ranged mount is IO-22's since, and its test is now `a_verified_ranged_mount_refuses_a_package_it_cannot_check`; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
+
 ### IO-20 A start set from the cook's locality
 
 | Milestone | Size | Depends on | Status |
@@ -1304,7 +1308,7 @@ into the dependency index. Keep the rule that a named asset comes with its closu
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | IO-17 | review |
+| P5 | S | IO-17 | done |
 
 **Goal.** Filed by the IO-17 design ruling. `RangedBytes` keeps every chunk it fetched for the
 session, so a long browser session holds the whole package in the end. Evict chunks no parked or
@@ -1316,7 +1320,7 @@ overlay. Cap the range fetches in flight too (review N2).
 ships whose package is over about 1 GiB, and before VER-33's slice if that slice's package is.
 wasm32 has at most 4 GiB of address space and Chrome caps a tab below that.
 
-**Built (review).**
+**Built.**
 - `euc_io::ranged::RangedLimits { budget_bytes, max_fetches }` and `RangedBytes::with_limits`;
   `IoSettings::ranged_limits` from `io.web_chunk_budget_mb` (default 768, 64 to 3072 MB) and
   `io.web_fetches_in_flight` (default 8, 1 to 64), both live: the browser client reads them from
@@ -1336,9 +1340,9 @@ wasm32 has at most 4 GiB of address space and Chrome caps a tab below that.
   `a_waiting_read_keeps_its_chunks_and_fetches_are_capped` (a read of 5 chunks with a one-chunk
   budget and 2 fetches at once completes, at most 2 in flight), `a_cancelled_reads_hold_runs_out`;
   `saved_values_reach_the_scheduler_and_budgets` covers the settings.
-- Provisional on: IO-17, APIPE-38, AUD-20 (at `review`).
+- Provisional on: IO-17, APIPE-38, AUD-20 (all `done`).
 
-**Follow-up (review).** This answers `reviews/p4w-pr987-postmerge-review.md`, F1 to F5.
+**Follow-up.** This answers `reviews/p4w-pr987-postmerge-review.md`, F1 to F5.
 - **F1.** `Content::fetch_start` fetches with `RangedBytes::prefetch`, which asks within the fetch cap, holds nothing, and reports a failed fetch.
   - With no start content, the start set is the package's chunks from `data_off` that fit `io.web_chunk_budget_mb`.
   - A named start set larger than the budget fails with an error that names the setting and both sizes.
@@ -1362,11 +1366,13 @@ wasm32 has at most 4 GiB of address space and Chrome caps a tab below that.
   - `evict` walks the LRU only until enough bytes are freed, with no copy of the LRU and no rebuilt set.
   - The module spec's "Still to do" line is fixed.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 5: MARK; built in #987 (`07f29d45c`) and #991 (`abbbbfe24`), reviewed in `reviews/p4w-pr987-postmerge-review.md` and `reviews/p4w-pr991-review.md` (its conditions met); F1 to F5 recorded met in `reviews/batch56-ruling.md` B5, whose hold is cleared; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
+
 ### IO-22 Signed per-block hashes for packages read over HTTP
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-17 | review |
+| P5 | M | IO-17 | done |
 
 **Goal.** Filed by the IO-17 review as a security ship-blocker (`reviews/p4w-pr969-review.md`
 R1). A signed package's signature covers its tables and Merkle root, but the root is a hash over
@@ -1386,7 +1392,7 @@ either way" is claimed as met.
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-17;
 `reviews/p4w-pr969-review.md` section 3.
 
-**Built (review).** Under the security plan `reviews/io22-plan.md` and its ruling
+**Built.** Under the security plan `reviews/io22-plan.md` and its ruling
 `reviews/io22-plan-ruling.md` (C1 to C14).
 - **Format.** The informational header flag bit 3, `FLAG_BLOCK_LEAVES`, says a block hash table
   follows the block table: `block_count` 32-byte leaves, each the blake3 of a block's stored
@@ -1422,6 +1428,8 @@ either way" is claimed as met.
     unsigned package too.
 - **Not in this WP.** `Content` still mounts without a trusted key, so web-play.md's "the
   signature check runs either way" is not met yet. The WPs the ruling's C13 asks for are below.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 6: MARK; built in #993 (`313d0995f`) and #1020's follow-ups (`180c614bf`), reviewed in `reviews/p4w-pr993-review.md`, `reviews/p4w-pr993-addendum.md` and `reviews/p4w-pr993-postmerge.md`, under `reviews/io22-plan-ruling.md` (its conditions met); its conditions recorded met in `reviews/done-sweep/batch-p4w-1020-ruling.md` row 8, whose hold is cleared; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
 
 ### IO-23 The signed message covers every header byte
 
@@ -1472,7 +1480,7 @@ plan needs one): a person sets it.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | IO-07 | review |
+| P4 | XS | IO-07 | done |
 
 **Goal.** Filed by the IO-07 done ruling (`reviews/done-sweep/batch34-ruling.md` F2; `reviews/done-sweep/retro-b34-prs.md` N5).
 `Ring::reap(wait = true)` sets `unsubmitted = 0` after an `io_uring_enter` that may have consumed
@@ -1489,7 +1497,7 @@ spec, Human review required).
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-07.
 
-**Built (review).** In `reads_uring.rs`, `Ring::reap(wait = true)` subtracts the count its
+**Built.** In `reads_uring.rs`, `Ring::reap(wait = true)` subtracts the count its
 `io_uring_enter` returns instead of setting `unsubmitted` to 0, and `Ring::submit` returns
 `EAGAIN` when `enter` consumes no SQE while some are written, rather than looping. The kernel
 does not wait after a partial submit, and the reap's own `submit` passes the rest, so
@@ -1504,6 +1512,8 @@ with the count kept, and both reads complete once the cap is lifted. Against the
 the first test fails with "the ring counts 0 SQEs unsubmitted; the kernel has 3". The parity,
 cancel and drop tests (`tests/read_queue.rs`) are unchanged and pass. Changes `unsafe`-adjacent
 code in `euc_platform`: a person reads it (module spec, Human review required).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 14: MARK; built in #960 (`69f82922b`), reviewed in `reviews/p4-batch957-965-security.md` §3 (the person read, approved) (its conditions met); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
 
 ### IO-26 Mesh LODs cooked into package levels
 

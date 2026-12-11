@@ -152,7 +152,7 @@ vertices and draws them in the ground-cover and shadow passes, faded, swaying an
 tufts, each mesh type with its own material (`GroundCoverHandle::set_type_material`). What grows
 is unchanged; on the test adapter every chunk's list equals the CPU scatter's instances of each
 mesh type.
-**Review (TERR-35).** `bench_ground_cover` times a second dense meadow in which a pebble
+**Done (TERR-35).** `bench_ground_cover` times a second dense meadow in which a pebble
 (224 triangles) and a flower (368) each take an eighth of the point tile and tufts the rest. It
 prints `foliage.scatter` (with the compaction) and `foliage.ground_cover` (tufts plus mesh draws)
 for both meadows; the all-tuft meadow is recorded under the budget row's name and the mesh meadow
@@ -235,7 +235,7 @@ strongest dab, or the region's strength) and is written to every tile that holds
 undone and redone like a stroke, deterministic in `f32`, and logged as `MTED` version 2; a log
 without erosion is still written as version 1. Its agent tools, `terrain_stroke` op `erode` and
 `terrain_erode`, came with TERR-24.
-**Review (TERR-36).** `erosion_bits_are_pinned` pins a BLAKE3 of the changed tiles' height
+**Done (TERR-36).** `erosion_bits_are_pinned` pins a BLAKE3 of the changed tiles' height
 bits after a thermal region across a tile edge, a hydraulic region over a cone and an eroding
 stroke across a hero tile's edge, so a run on another machine (VER-23) has bits to compare. Water
 and flux are clamped at zero with an explicit comparison, so a zero is `+0.0` on every machine;
@@ -321,7 +321,7 @@ roads, as `cook_far` is; the layer table is in no key, because no cooked payload
 
 Editor benches and undo patches (TERR-26, done): undo of a stroke or an erosion keeps, per tile, only the rectangle of samples whose height or weight changed and the hole flags it changed (taken by comparing the tile before and after), or the whole tile when its layer list changed or the change covers most of it; `TerrainDocument::undo_bytes` reports what the history holds. A small stroke on a 513² hero tile keeps under 2% of its 1.8 MB. `tests/bench_editor.rs` names the two editor rows on `forest::forest_hero_document` (3 × 3 forest cells, the centre a hero tile): `bench_brush_stroke` (a 32-dab raise, radius 50 m) 18.5 ms, over the 8 ms row; `bench_brush_dab` (one dab) 1.4 ms; `bench_brush_paint` 64 ms; `bench_region_recook` (9 tiles and 9 foliage lists after one stroke) 475 ms, within 1 s. Optimised build on a 4-core container, not reference hardware.
 
-Faster brush kernels (TERR-37, review): a dab walks only the samples inside its circle, row by row, with weight 1 inside the inner radius and the band's smoothstep worked out a row at a time; raise, lower, flatten and paint take a stroke's dabs on each tile in one pass, every sample still in dab order, and a large footprint's rows are shared out between threads; paint rounds without a `round` call. The tiles are the same bit for bit (tested against TERR-26's kernel). On the same kind of container `bench_brush_stroke` is 5.0 to 5.6 ms (22.8 ms before there; 11.2 ms on one core), within the 8 ms row, and `bench_brush_paint` 22 ms (78.5 ms).
+Faster brush kernels (TERR-37, done): a dab walks only the samples inside its circle, row by row, with weight 1 inside the inner radius and the band's smoothstep worked out a row at a time; raise, lower, flatten and paint take a stroke's dabs on each tile in one pass, every sample still in dab order, and a large footprint's rows are shared out between threads; paint rounds without a `round` call. The tiles are the same bit for bit (tested against TERR-26's kernel). On the same kind of container `bench_brush_stroke` is 5.0 to 5.6 ms (22.8 ms before there; 11.2 ms on one core), within the 8 ms row, and `bench_brush_paint` 22 ms (78.5 ms).
 
 Scatter rule preview (TERR-27, done): `TerrainDocument::preview_rule` cooks the leaf cells a rectangle touches (at most 16) from the caller's cooked ground twice, with the rules as they are and with a `RuleChange` (add, replace or remove a rule), and lists every instance in the rectangle as kept, added or removed, with counts by type; the document is not changed. Other rules' instances that make or lose room show too, since both sides are the cook's own lists. `draw_rule_preview` draws them (+ added, x removed, a tick kept). The tool is `terrain_foliage_preview` (`world.read`), with the rule as JSON (type, density, seed, slope, altitude, layer and spline curves, noise); the spec's `foliage.rule_preview` heatmap image is not built.
 

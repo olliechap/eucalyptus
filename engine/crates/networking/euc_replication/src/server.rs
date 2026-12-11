@@ -576,6 +576,12 @@ pub struct ReplicationServer {
     // Delta mode.
     gatherer: Gatherer,
     history: StateHistory,
+    /// The owner's history (REPL-25): the exact encodings of `owner_exact` components on
+    /// entities with an owner, kept on the same ticks as `history` and read only for the
+    /// entity's owner. Empty when no component is `owner_exact`.
+    exact: StateHistory,
+    /// Per component: whether it is `owner_exact` with an exact codec.
+    exact_ids: Vec<bool>,
     /// Entities with `NetReplicate` and no NetEntity (no free index, or an unknown class),
     /// tried again each send.
     parked: Vec<Entity>,
@@ -714,6 +720,16 @@ impl ReplicationServer {
                 .map(|c| (c.max_bits, c.desc.stream == StreamKind::Snapshot)),
             ring_ticks,
         );
+        let exact_ids: Vec<bool> = registry.components().map(|c| c.exact.is_some()).collect();
+        let exact = StateHistory::new(
+            registry.components().map(|c| {
+                (
+                    c.exact.map_or(c.max_bits, |x| x.max_bits),
+                    c.desc.stream == StreamKind::Snapshot,
+                )
+            }),
+            ring_ticks,
+        );
         let rpc_stats = RpcStats::new(registry.rpcs().map(|r| r.name));
         let relevancy = Relevancy::new(
             &registry,
@@ -725,6 +741,8 @@ impl ReplicationServer {
         Self {
             gatherer: Gatherer::new(&registry),
             history,
+            exact,
+            exact_ids,
             registry,
             channels,
             mode: SendMode::Delta,
@@ -1175,7 +1193,11 @@ impl ReplicationServer {
         if self.table.get(&net).is_none() || !self.relevancy.quiet(net, tick) {
             return false;
         }
-        let latest = self.history.changed_tick(net).unwrap_or(0);
+        let latest = self
+            .history
+            .changed_tick(net)
+            .unwrap_or(0)
+            .max(self.exact.changed_tick(net).unwrap_or(0));
         self.clients.values().all(|c| {
             if c.pending_spawn.contains(&net) {
                 return false;
@@ -1605,6 +1627,8 @@ impl ReplicationServer {
             table: &self.table,
             source,
             history: &self.history,
+            exact: &self.exact,
+            exact_ids: &self.exact_ids,
             changes: &self.changes,
             event_changes: &self.gatherer.event_changed,
             owner_changes: &self.owner_changes,
@@ -2255,6 +2279,10 @@ impl ReplicationServer {
         let mut clock = GatherClock::start();
         self.owner_changes.clear();
         self.history.begin_tick(tick);
+        let any_exact = self.exact_ids.contains(&true);
+        if any_exact {
+            self.exact.begin_tick(tick);
+        }
         self.gatherer.gather(world, &self.registry);
         clock.lap(0);
         self.new.clear();
@@ -2284,6 +2312,9 @@ impl ReplicationServer {
         self.new.sort_unstable_by_key(|(n, _)| *n);
         for &(net, _) in &self.new {
             self.history.spawn(net);
+            if any_exact {
+                self.exact.spawn(net);
+            }
         }
         clock.lap(1);
         let by_entity = &self.by_entity;
@@ -2295,6 +2326,7 @@ impl ReplicationServer {
             &self.new,
             self.table.iter().map(|(n, r)| (*n, r.entity)),
             &mut self.history,
+            any_exact.then_some(&mut self.exact),
             |entity, component, e| {
                 if logged.insert(entity.to_bits()) {
                     tracing::warn!(
@@ -2336,6 +2368,21 @@ impl ReplicationServer {
         self.changes.dedup();
         self.owner_changes.sort_unstable();
         self.owner_changes.dedup();
+        // An entity that gained or lost its owner without a component change: its exact
+        // encodings start or stop here (REPL-25).
+        if any_exact {
+            for &net in &self.owner_changes {
+                if let Some(rec) = self.table.get(&net) {
+                    self.gatherer.encode_exact(
+                        world,
+                        &self.registry,
+                        net,
+                        rec.entity,
+                        &mut self.exact,
+                    );
+                }
+            }
+        }
         clock.lap(3);
     }
 
@@ -2439,6 +2486,7 @@ impl ReplicationServer {
         self.logged.remove(&rec.entity.to_bits());
         self.retired.insert(net);
         self.history.despawn(net);
+        self.exact.despawn(net);
         self.relevancy.remove(net);
         if let Ok(i) = self.linked.binary_search_by_key(&net, |l| l.0) {
             self.linked.remove(i);
@@ -2544,7 +2592,7 @@ impl ReplicationServer {
             rec.owner = owner;
             let mut components = Vec::new();
             for c in self.registry.components() {
-                match Enc::new(c.max_bits, |w| (c.encode)(world, rec.entity, w)) {
+                match Enc::new(c.max_bits, |w| (c.encode[0])(world, rec.entity, w)) {
                     Ok(Some(enc)) => components.push((c.net_id, enc)),
                     Ok(None) => {}
                     Err(e) => {
@@ -2905,6 +2953,10 @@ struct SendCtx<'a> {
     table: &'a Table<Record>,
     source: Source<'a>,
     history: &'a StateHistory,
+    /// The owner's exact history (REPL-25).
+    exact: &'a StateHistory,
+    /// Per component: whether it is `owner_exact` with an exact codec.
+    exact_ids: &'a [bool],
     /// This send's changed NetEntities, sorted.
     changes: &'a [NetEntity],
     /// This send's NetEntities with changed event-stream state, or facts, sorted.
@@ -4124,7 +4176,8 @@ fn write_full_body(
     parts: &mut Vec<(u16, u32)>,
     state: &StateBuf,
 ) -> Option<Body> {
-    let mut bits = varuint_bits(state.len() as u64);
+    // The exact flag (REPL-25), then the list.
+    let mut bits = 1 + varuint_bits(state.len() as u64);
     let mut prev: Option<u16> = None;
     let parts_start = parts.len();
     for (id, b, _) in state.iter() {
@@ -4141,6 +4194,7 @@ fn write_full_body(
     let mut w = BitWriter::new(&mut arena[start..start + len]);
     let mut prev: Option<u16> = None;
     let written = (|| {
+        w.write_bool(state.exact)?;
         w.write_varuint(state.len() as u64)?;
         for (id, b, bytes) in state.iter() {
             let gap = prev.map_or(id.index(), |p| id.index() - p - 1);
@@ -4202,6 +4256,13 @@ fn write_delta_body(
     target: &StateBuf,
 ) -> Option<Body> {
     let parts_start = parts.len();
+    // A delta stays in its baseline's codec (REPL-25): the caller sends a full state when the
+    // two differ.
+    debug_assert_eq!(base.exact, target.exact);
+    if base.exact != target.exact {
+        return None;
+    }
+    let exact = target.exact;
     // Both states are in id order, so one walk of the two pairs each of `base`'s components
     // with `target`'s, and counts what `target` adds.
     // An upper bound: the mask, each changed component's delta, the additions.
@@ -4211,7 +4272,7 @@ fn write_delta_body(
         let mut targets = target.iter().peekable();
         for (id, _, _) in base.iter() {
             let c = registry.component(id)?;
-            bound += 1 + u64::from(c.max_delta_bits);
+            bound += 1 + u64::from(c.max_delta_bits_of(exact));
             while let Some(&(t, b, _)) = targets.peek() {
                 if t >= id {
                     break;
@@ -4251,7 +4312,7 @@ fn write_delta_body(
                     let c = registry
                         .component(id)
                         .ok_or(euc_transport::BitError::OutOfRange)?;
-                    (c.delta_encode)(bytes, now, &mut w)
+                    (c.delta_encode[c.form(exact)])(bytes, now, &mut w)
                         .map_err(|_| euc_transport::BitError::OutOfRange)?;
                 }
                 None => w.write_bool(false)?,
@@ -4651,7 +4712,18 @@ fn send_deltas(
         let sp = *view.spawned.hot_mut(slot);
         let base = sp
             .acked(tick)
-            .filter(|a| a.facts == facts && a.tick + cx.ring > tick && a.tick < tick);
+            .filter(|a| a.facts == facts && a.tick + cx.ring > tick && a.tick < tick)
+            // A delta stays in its baseline's codec (REPL-25): the owner's state at both ticks
+            // is exact, or neither is, else it goes full.
+            .filter(|a| {
+                facts & OWNS == 0 || {
+                    let owner = OwnerHistory {
+                        exact: cx.exact,
+                        ids: cx.exact_ids,
+                    };
+                    owner.exact_at(cx.history, net, a.tick) == owner.exact_at(cx.history, net, tick)
+                }
+            });
         let Some(body) = encode_entity(cx, net, base.map(|b| b.tick), facts, report) else {
             report.encode_errors += 1;
             return None;
@@ -4738,7 +4810,10 @@ fn send_deltas(
             continue;
         }
         let facts = cx.facts(net);
-        let latest = cx.history.changed_tick(net).unwrap_or(0);
+        let mut latest = cx.history.changed_tick(net).unwrap_or(0);
+        if facts & OWNS != 0 {
+            latest = latest.max(cx.exact.changed_tick(net).unwrap_or(0));
+        }
         let behind = sp
             .acked(tick)
             .is_none_or(|a| latest > a.tick || a.facts != facts);
@@ -4813,6 +4888,12 @@ fn judge(cx: &SendCtx<'_>, view: &mut ClientState, net: NetEntity, slot: usize) 
         "{net:?}'s change"
     );
     let facts = facts_of(rec.owner, rec.team, cx.id, cx.team);
+    // The owner also needs a change only its exact encodings show (REPL-25).
+    let latest = if facts & OWNS != 0 {
+        latest.max(cx.exact.changed_tick(net).unwrap_or(0))
+    } else {
+        latest
+    };
     let covered = sp.covered(tick);
     let mut needs = match covered {
         None => true,
@@ -5004,7 +5085,19 @@ fn encode_entity(
     }
     let tick = cx.tick;
     let meta = cx.meta;
-    filtered(cx.history, net, tick, facts, meta, &mut cx.scratch.target);
+    let owner = OwnerHistory {
+        exact: cx.exact,
+        ids: cx.exact_ids,
+    };
+    filtered(
+        cx.history,
+        owner,
+        net,
+        tick,
+        facts,
+        meta,
+        &mut cx.scratch.target,
+    );
     let body = match base {
         None => write_full_body(
             &mut cx.scratch.arena,
@@ -5012,7 +5105,7 @@ fn encode_entity(
             &cx.scratch.target,
         )?,
         Some(b) => {
-            filtered(cx.history, net, b, facts, meta, &mut cx.scratch.base);
+            filtered(cx.history, owner, net, b, facts, meta, &mut cx.scratch.base);
             write_delta_body(
                 &mut cx.scratch.arena,
                 &mut cx.scratch.parts,
@@ -5035,9 +5128,48 @@ fn encode_entity(
     Some(body)
 }
 
-/// The entity's snapshot-stream state at `tick`, filtered by `facts`, into `out`.
+/// The owner's exact history and which components it holds (REPL-25).
+#[derive(Clone, Copy)]
+struct OwnerHistory<'a> {
+    exact: &'a StateHistory,
+    ids: &'a [bool],
+}
+
+impl OwnerHistory<'_> {
+    fn holds(&self, id: ComponentNetId) -> bool {
+        self.ids
+            .get(usize::from(id.index()))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Whether the owner's state of `net` at `tick` is exact: the exact history holds every
+    /// `owner_exact` component the shared history does (it always should; a gap sends the
+    /// quantised state, which the client reads by its flag).
+    fn exact_at(&self, history: &StateHistory, net: NetEntity, tick: u64) -> bool {
+        let mut exact = self.exact.components_at(net, tick).peekable();
+        let mut any = false;
+        for (id, _, _) in history.components_at(net, tick) {
+            if !self.holds(id) {
+                continue;
+            }
+            while exact.peek().is_some_and(|&(x, _, _)| x < id) {
+                exact.next();
+            }
+            if exact.peek().is_none_or(|&(x, _, _)| x != id) {
+                return false;
+            }
+            any = true;
+        }
+        any
+    }
+}
+
+/// The entity's snapshot-stream state at `tick`, filtered by `facts`, into `out`. For the
+/// entity's owner its `owner_exact` components come from the exact history (REPL-25).
 fn filtered(
     history: &StateHistory,
+    owner: OwnerHistory<'_>,
     net: NetEntity,
     tick: u64,
     facts: Facts,
@@ -5045,10 +5177,24 @@ fn filtered(
     out: &mut StateBuf,
 ) {
     out.clear();
+    out.exact = facts & OWNS != 0 && owner.exact_at(history, net, tick);
+    let mut exact = owner.exact.components_at(net, tick).peekable();
     for (id, bits, bytes) in history.components_at(net, tick) {
-        if passes(meta[usize::from(id.index())].1, facts) {
-            out.push(id, bits, bytes);
+        if !passes(meta[usize::from(id.index())].1, facts) {
+            continue;
         }
+        if out.exact && owner.holds(id) {
+            while exact.peek().is_some_and(|&(x, _, _)| x < id) {
+                exact.next();
+            }
+            if let Some(&(x, bits, bytes)) = exact.peek()
+                && x == id
+            {
+                out.push(id, bits, bytes);
+                continue;
+            }
+        }
+        out.push(id, bits, bytes);
     }
 }
 

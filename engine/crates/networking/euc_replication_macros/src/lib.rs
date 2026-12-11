@@ -428,6 +428,9 @@ fn expand_replicated(input: &DeriveInput) -> Result<TokenStream> {
     if let Some(profile) = spec.profile {
         calls.extend(quote!(.with_profile(#profile)));
     }
+    if spec.owner_exact {
+        calls.extend(quote!(.with_owner_exact()));
+    }
     Ok(quote! {
         impl ::euc_replication::Replicated for #ident {
             // The reflected path, from the same tokens as `TypeInfo::path` (ECS-22): a

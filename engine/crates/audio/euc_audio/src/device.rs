@@ -8,7 +8,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, SampleFormat, StreamConfig, SupportedBufferSize};
+use cpal::{
+    BufferSize, SampleFormat, StreamConfig, SupportedBufferSize, SupportedStreamConfigRange,
+};
 
 use crate::engine::{AudioEngine, Backend, OutputInfo};
 use crate::rt::RtShared;
@@ -64,28 +66,63 @@ fn choose(device: &cpal::Device, want: &AudioConfig) -> Result<Chosen, AudioErro
     let supported: Vec<_> = device
         .supported_output_configs()
         .map_err(device_error)?
-        .filter(|c| matches!(c.sample_format(), SampleFormat::F32 | SampleFormat::I16))
         .collect();
+    let floor = if cfg!(target_arch = "wasm32") {
+        WEB_MIN_BUFFER_FRAMES
+    } else {
+        0
+    };
+    pick(&supported, want, floor)
+}
+
+/// The smallest buffer a browser build asks for, in frames: about 85 ms at 48 kHz. cpal's Web
+/// Audio host keeps two buffers queued and refills each from an `ended` event on the page's one
+/// thread, so a buffer must outlast the longest frame the game draws; once a refill is late its
+/// schedule never catches up. At the native 256 frames (5.3 ms) a browser build played almost
+/// nothing.
+pub(crate) const WEB_MIN_BUFFER_FRAMES: u32 = 4096;
+
+/// The output configuration for `want` among a device's `supported` ranges: the asked channel
+/// layout, else stereo; float before 16-bit; and the range holding the asked sample rate, else
+/// the one nearest it, with the rate clamped into it. A device may list each rate as a range of
+/// its own (cpal's Web Audio host lists every common rate from 5 512 Hz up), so the first range
+/// that matches is not enough: a browser build took 5 512 Hz, below some browsers' 8 kHz floor.
+///
+/// `min_frames` raises the asked buffer size, for a host that needs long buffers.
+fn pick(
+    supported: &[SupportedStreamConfigRange],
+    want: &AudioConfig,
+    min_frames: u32,
+) -> Result<Chosen, AudioError> {
+    let frames = want.buffer_frames.max(min_frames);
     let profiles = [want.output, OutputProfile::Stereo];
     for profile in profiles {
         let channels = profile.channels() as u16;
-        let mut matching: Vec<_> = supported
-            .iter()
-            .filter(|c| c.channels() == channels)
-            .collect();
-        // Float first.
-        matching.sort_by_key(|c| c.sample_format() != SampleFormat::F32);
-        let Some(range) = matching.first() else {
+        let matching = supported.iter().filter(|c| {
+            c.channels() == channels
+                && matches!(c.sample_format(), SampleFormat::F32 | SampleFormat::I16)
+        });
+        // Float first, then the range nearest the asked rate (zero when it holds it), then the
+        // device's own order.
+        let distance = |c: &SupportedStreamConfigRange| {
+            let rate = want.sample_rate;
+            if rate < c.min_sample_rate() {
+                c.min_sample_rate() - rate
+            } else {
+                rate.saturating_sub(c.max_sample_rate())
+            }
+        };
+        let Some(range) =
+            matching.min_by_key(|c| (c.sample_format() != SampleFormat::F32, distance(c)))
+        else {
             continue;
         };
         let rate = want
             .sample_rate
             .clamp(range.min_sample_rate(), range.max_sample_rate());
         let buffer_size = match range.buffer_size() {
-            SupportedBufferSize::Range { min, max }
-                if (*min..=*max).contains(&want.buffer_frames) =>
-            {
-                BufferSize::Fixed(want.buffer_frames)
+            SupportedBufferSize::Range { min, max } if (*min..=*max).contains(&frames) => {
+                BufferSize::Fixed(frames)
             }
             _ => BufferSize::Default,
         };
@@ -216,5 +253,98 @@ impl AudioEngine {
             engine.backend = Backend::Device(DeviceStream { _stream: stream });
         }
         Ok(engine)
+    }
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+
+    fn range(
+        channels: u16,
+        min: u32,
+        max: u32,
+        format: SampleFormat,
+    ) -> SupportedStreamConfigRange {
+        SupportedStreamConfigRange::new(
+            channels,
+            min,
+            max,
+            SupportedBufferSize::Range { min: 64, max: 8192 },
+            format,
+        )
+    }
+
+    fn stereo(rate: u32) -> AudioConfig {
+        AudioConfig {
+            sample_rate: rate,
+            output: OutputProfile::Stereo,
+            ..AudioConfig::default()
+        }
+    }
+
+    fn pick_at(
+        ranges: &[SupportedStreamConfigRange],
+        want: &AudioConfig,
+    ) -> Result<Chosen, AudioError> {
+        pick(ranges, want, 0)
+    }
+
+    #[test]
+    fn a_browser_asks_for_a_long_buffer() {
+        let ranges = [range(2, 48_000, 48_000, SampleFormat::F32)];
+        let native = pick(&ranges, &stereo(48_000), 0).unwrap();
+        assert_eq!(native.config.buffer_size, BufferSize::Fixed(256));
+        let web = pick(&ranges, &stereo(48_000), WEB_MIN_BUFFER_FRAMES).unwrap();
+        assert_eq!(
+            web.config.buffer_size,
+            BufferSize::Fixed(WEB_MIN_BUFFER_FRAMES)
+        );
+    }
+
+    #[test]
+    fn a_device_listing_each_rate_apart_gets_the_asked_rate() {
+        // As cpal's Web Audio host lists them: every common rate a range of its own, lowest first.
+        let ranges: Vec<_> = [5_512, 8_000, 11_025, 22_050, 44_100, 48_000, 96_000]
+            .into_iter()
+            .map(|r| range(2, r, r, SampleFormat::F32))
+            .collect();
+        let chosen = pick_at(&ranges, &stereo(48_000)).unwrap();
+        assert_eq!(chosen.config.sample_rate, 48_000);
+        // A rate it does not list takes the nearest.
+        assert_eq!(
+            pick_at(&ranges, &stereo(47_000))
+                .unwrap()
+                .config
+                .sample_rate,
+            48_000
+        );
+        assert_eq!(
+            pick_at(&ranges, &stereo(200_000))
+                .unwrap()
+                .config
+                .sample_rate,
+            96_000
+        );
+    }
+
+    #[test]
+    fn one_wide_range_clamps_and_float_comes_first() {
+        let ranges = [
+            range(2, 8_000, 192_000, SampleFormat::I16),
+            range(2, 44_100, 44_100, SampleFormat::F32),
+        ];
+        let chosen = pick_at(&ranges, &stereo(48_000)).unwrap();
+        assert_eq!(chosen.format, SampleFormat::F32);
+        assert_eq!(chosen.config.sample_rate, 44_100);
+        let wide = [range(2, 8_000, 192_000, SampleFormat::F32)];
+        assert_eq!(
+            pick_at(&wide, &stereo(48_000)).unwrap().config.sample_rate,
+            48_000
+        );
+        assert_eq!(
+            pick_at(&wide, &stereo(4_000)).unwrap().config.sample_rate,
+            8_000
+        );
     }
 }

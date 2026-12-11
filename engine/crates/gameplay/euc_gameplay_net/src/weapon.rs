@@ -20,10 +20,8 @@
 //!   or a resimulation fires it again; it is rejected when a resimulation covering its tick does
 //!   not, or the server's state at its tick says the weapon did not fire then. A rejected key's
 //!   effects are cancelled with [`PredictedFireCancelled`].
-//! - The quantised fields are stored on their codec grid, as the pawn's are (interim until
-//!   REPL-25), with zero on each grid.
-
-use std::ops::RangeInclusive;
+//! - The quantised fields are stored exact, as the pawn's are: the owner gets them exact
+//!   (`#[replicated(owner_exact)]`, REPL-25) and every other client on the codec's grid.
 
 use euc_ecs::{Component, Entity, Event, Resource, With, World};
 use euc_gameplay::{PawnActions, PawnInput};
@@ -46,7 +44,6 @@ use euc_replication::{NetEntity, NetId, Replicated};
 use euc_transport::NetCodec;
 
 use crate::late::{LateClaimBook, LateClaimSlot};
-use crate::mirror::on_grid;
 
 /// The highest weapon slot. Slot 7 of a key's slot byte is reserved for abilities and effects
 /// not tied to a weapon.
@@ -81,12 +78,6 @@ impl PredictionKey {
     }
 }
 
-/// Recoil's codec range, degrees: a power-of-two grid (2^-7°) with zero on it, so a recovered
-/// weapon's recoil is exactly zero and its spray starts over, as offline.
-pub const RECOIL_RANGE: RangeInclusive<f32> = -64.0..=64.0 - 1.0 / 128.0;
-/// Bloom's codec range, degrees.
-pub const BLOOM_RANGE: RangeInclusive<f32> = 0.0..=15.0;
-
 /// A networked weapon's configuration, for everyone: the pawn that carries it, its loadout slot
 /// (0 to 6) and its def's id in the `WeaponLibrary` both sides load alike. Set by the server.
 #[derive(Reflect, NetCodec, Replicated, Clone, Copy, Debug, PartialEq)]
@@ -109,10 +100,11 @@ pub struct NetWeaponSeed {
 
 impl Component for NetWeaponSeed {}
 
-/// A networked weapon's fire state, for its owner only, predicted. Every field but recoil and
-/// bloom is exact; the cooldown travels as its bits.
+/// A networked weapon's fire state, for its owner only, predicted. It travels exactly: recoil and
+/// bloom are `owner_exact` (REPL-25), and the cooldown travels as its bits. Recoil's range is a
+/// power-of-two grid (2^-7°) with zero on it, for a client that does not own the weapon.
 #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
-#[replicated(stream = snapshot, condition = OwnerOnly)]
+#[replicated(stream = snapshot, condition = OwnerOnly, owner_exact)]
 #[predicted]
 pub struct NetWeapon {
     pub reloading: bool,
@@ -149,23 +141,14 @@ pub struct NetWeapon {
 
 impl Component for NetWeapon {}
 
-fn keep_outside(exact: f32, snapped: f32, range: &RangeInclusive<f32>) -> f32 {
-    if range.contains(&exact) {
-        snapped
-    } else {
-        exact
-    }
-}
-
 impl NetWeapon {
-    /// The mirror of `w` with the fired bits `fired`, on the codec's grid; a recoil or bloom
-    /// outside its range keeps its exact value.
+    /// The mirror of `w` with the fired bits `fired`, exact.
     pub fn capture(w: &Weapon, fired: i64) -> Self {
         let (reloading, reload_left) = match w.state {
             WeaponState::Idle => (false, 0),
             WeaponState::Reloading { left } => (true, left),
         };
-        let exact = Self {
+        Self {
             reloading,
             reload_left,
             ammo_in_mag: w.ammo_in_mag,
@@ -185,13 +168,6 @@ impl NetWeapon {
             swinging: w.swing.is_some(),
             swing_seq: w.swing.map_or(0, |sw| sw.shot_seq),
             swing_ticks: w.swing.map_or(0, |sw| sw.ticks),
-        };
-        let grid = on_grid(&exact);
-        Self {
-            recoil_pitch: keep_outside(exact.recoil_pitch, grid.recoil_pitch, &RECOIL_RANGE),
-            recoil_yaw: keep_outside(exact.recoil_yaw, grid.recoil_yaw, &RECOIL_RANGE),
-            bloom: keep_outside(exact.bloom, grid.bloom, &BLOOM_RANGE),
-            ..grid
         }
     }
 
@@ -1742,6 +1718,7 @@ fn follow_weapons_with(world: &mut World, library: &WeaponLibrary) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ops::RangeInclusive;
 
     #[test]
     fn a_shot_key_packs_its_tick_slot_and_pellet() {
@@ -1779,8 +1756,7 @@ mod tests {
         w.recoil.yaw_deg = 1.3;
         let net = NetWeapon::capture(&w, 0);
         assert_eq!(net.recoil_pitch, 70.0, "out of range stays exact");
-        assert!((net.recoil_yaw - 1.3).abs() < 0.004);
-        assert_eq!(on_grid(&net).recoil_yaw, net.recoil_yaw);
+        assert_eq!(net.recoil_yaw, 1.3, "stored exact (REPL-25)");
     }
 
     /// A key of `weapon` on `tick` for shots `seq..seq + shots`, in `state`.

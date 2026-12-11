@@ -2127,7 +2127,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REFL-06 | review |
+| P4 | S | REFL-06 | done |
 
 **Goal.** Filed by the REFL-06 done ruling (`reviews/done-sweep/batch40-ruling-b.md` B2, F1). The
 module spec says a `LocKey` reflects as its id string in text formats. Since REFL-06 it is a
@@ -2165,6 +2165,8 @@ Still open:
 - No engine save path installs a table yet: the studio and games install one built from their
   string tables and `xtask loc-keys` around their text writes.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 7: MARK; built in #998 (`775df5083`); the reflection human review of `carry_over` (migration code) given in the ruling; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
 ### REFL-21 Patch writes and `FieldAttr` ranges
 
 | Milestone | Size | Depends on | Status |
@@ -2191,7 +2193,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REFL-07 | review |
+| P4 | S | REFL-07 | done |
 
 **Goal.** Filed by the SCRIPT-22 done ruling (`reviews/done-sweep/batch48-ruling-a.md` A6).
 `cargo run -p xtask -- codegen` exits 1 because its `schema` and `cvars` steps name binaries that
@@ -2217,7 +2219,42 @@ checked-in 3 fresh), printed `codegen ok: 1 steps at <commit>`, exited 0, and `g
 Still open:
 - The tools are not built. A binary in `euc_reflect` would export only the types linked into it
   (its own and the math types), not the engine's registry, so where the schema and cvar export
-  tools live, and which registry they read, is a design question for the reflection owner.
+  tools live, and which registry they read, is a design question for the reflection owner. Filed as REFL-23 (sweep-all-b-ruling row 8).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 8: MARK WITH FILING (REFL-23, the schema and cvar export tools and `xtask schema`); built in #962 (`64c7ba2b7`); on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
+### REFL-23 The schema and cvar export tools, and `xtask schema`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | REFL-22, REFL-18 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep-all-b-ruling.md` row 8 (REFL-22), from REFL-22's and
+REFL-18's Still open lists. `xtask codegen` passes since REFL-22 because its schema and cvar steps
+wait in `euc_build::codegen::PLANNED_STEPS` for tools that do not exist (`euc-schema`,
+`euc-cvar-export`), and `xtask schema` fails naming `euc-schema`. The build-system spec lists
+`xtask schema` as what writes `target/schemas/` and what engine-mcp runs, and module spec item 14
+asks for a `registry.json` per crate plus a merged one. REFL-18 built the document
+(`TypeRegistry::schema_export`); nothing writes it from the engine's registry.
+
+**Scope.**
+- Propose where the two tools live and which registry they read, for a person to decide. A
+  binary in `euc_reflect` sees only the types linked into it. The pattern SCRIPT-22 set for
+  script bindgen (the crate that assembles the engine's registry builds the tool,
+  `euc_script_engine_api`) is the expected answer; say if another fits better.
+- `euc-schema`: writes REFL-18's `SchemaExport` for the engine registry, and the per-crate and
+  merged `registry.json` (item 14), under the step's `--out`.
+- `euc-cvar-export`: writes the `#[cvar]` registry (`name`, type, default, range, doc).
+- Move the two steps back to the front of `CODEGEN_STEPS` in `PLANNED_STEPS`' order, and update
+  `steps_run_in_the_spec_order_and_name_their_owner`.
+
+**Done when.** `cargo run -p xtask -- schema` and `cargo run -p xtask -- codegen` exit 0 with
+porcelain clean after them, their output named in the Built paragraph; a test that each tool's
+output is deterministic (two runs, same bytes); `cargo run -p xtask -- ci`.
+
+**Spec.** [reflection.md](../../modules/core/reflection.md) (item 14, schema export);
+[build-system.md](../../modules/build-ops/build-system.md) (codegen driver, schema stamp); REFL-18,
+REFL-22.
 
 ## Module rules for implementers
 

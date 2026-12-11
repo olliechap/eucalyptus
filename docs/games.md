@@ -219,8 +219,10 @@ the transport's socket is a WebTransport session's datagrams (`WebTransportIo::o
 URL, then `Endpoint::web_transport` once its state is `Open`), and there is no UDP. Playing online
 from a page also needs the WebTransport gateway, `euc-webtransport-gw` (TRAN-35), running beside
 the dedicated server on a loopback address the server lists in `net.trusted_gateways`, with the
-game page's origin in `net.gateway.origins`; and online services from a page need their `fetch`
-driver (ONLN-26). Until ONLN-26 lands, keep `online` off in a browser build.
+game page's origin in `net.gateway.origins`; and online services from a page go through
+`FetchTransport` (ONLN-26), with the page's origin listed in the services' `online.web_origins`.
+A release build passes no certificate hashes to `WebTransportIo::open` and relies on the web PKI;
+hashes are for development gateways only.
 
 Cargo merges every entry for one dependency that applies to the target being built, so a
 wasm32-only entry with `default-features = false` beside a normal entry with defaults still gets

@@ -157,8 +157,8 @@ pub(crate) fn record_motion(world: &mut World) {
         // this tick. Not its `WorldTransform`: `physics.sync_out` writes the body's pose back
         // over it, which since NETC-20 is the step's pose but round-tripped through physics' f32
         // frame and a re-normalised quaternion (ACHT-11 found the stale write-back NETC-20
-        // removed). The mirror is on the codec's 2^-10 m grid inside ±1024 m: when owner
-        // precision (REPL-25) or a large world lands, this read moves to the step's exact pose.
+        // removed). Since REPL-25 the mirror holds the step's exact pose (`f32` feet), so this
+        // read is the exact pose; a large world past `f32`'s precision moves it to `f64`.
         let (Some(p), Some(m)) = (
             world.get::<NetPawn>(pawn),
             world.get::<CharacterMovement>(pawn),

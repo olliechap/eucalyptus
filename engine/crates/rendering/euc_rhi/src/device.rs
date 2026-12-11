@@ -111,6 +111,10 @@ pub struct DeviceDesc {
     pub compressed_textures: bool,
     /// The same for ETC2 and EAC (`texture-compression-etc2`; APIPE-50b).
     pub etc2_textures: bool,
+    /// Asks for `rg11b10ufloat-renderable` when the adapter has it. False makes a device without
+    /// it, as some WebGPU adapters are, so a test can run post's full-precision TAA history
+    /// (POST-30).
+    pub rg11b10_renderable: bool,
     /// The `.mpso` file pipelines persist in between runs (RHI-05, `rhi.pso_cache_path`). `None`
     /// keeps them in memory only.
     pub pso_cache: Option<std::path::PathBuf>,
@@ -149,6 +153,7 @@ impl Default for DeviceDesc {
             max_frames_in_flight: 2,
             compressed_textures: true,
             etc2_textures: true,
+            rg11b10_renderable: true,
             pso_cache: None,
             staging: StagingDesc::default(),
             web_profile: false,
@@ -431,6 +436,9 @@ async fn request_device(
     }
     if !desc.etc2_textures {
         features.remove(wgpu::Features::TEXTURE_COMPRESSION_ETC2);
+    }
+    if !desc.rg11b10_renderable {
+        features.remove(wgpu::Features::RG11B10UFLOAT_RENDERABLE);
     }
     let web = desc.web_profile && !cfg!(target_arch = "wasm32");
     let (features, limits) = profile(
