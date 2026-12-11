@@ -82,7 +82,7 @@
             // `AssistDeclarer::new` on the client. Not live, as above.
             key: "anticheat.assist_declare_interval_s",
             name: "Aim assist declaration interval",
-            help: "The least time between two of a player's aim assist tier or gyro changes reaching the server. A change sooner waits on the client, and the server refuses one sooner, so a player cannot switch tiers between shots.",
+            help: "The least time between two of a player's aim assist tier or gyro changes reaching the server. A change sooner waits on the client, and the server holds one sooner until the time has passed, so a player cannot switch tiers between shots.",
             section: "Validators",
             kind: Float(min: 0.25, max: 10),
             default: 1.0,

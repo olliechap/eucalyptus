@@ -32,11 +32,17 @@
 //! tier (`input.aim_assist.tier`) and gyro toggle (`input.aim_assist.gyro`) once a session and
 //! on change in an [`AimAssistDeclaration`], each naming the first frame tick it applies to. The
 //! auditor reads them from replication's [`RpcInbox`] and recomputes each frame at the tier and
-//! toggle declared for its tick (never above the mode's `max_tier`), so a client cannot hop
-//! tiers between frames; with a tier in force, a pad frame without assist that the tier would
-//! have assisted is sampled too, so `Off` frames are seen. A declaration sooner than `anticheat.assist_declare_interval_s` after
-//! the last one taken is refused (`ASSIST_DECLARE_RATE`, `Info`); a change after the first is
-//! counted in [`AssistAuditStats::tier_changes`]. A connection that sends assisted frames for
+//! toggle declared for its tick (the tier capped at the mode's `max_tier`, as the client's runner
+//! caps it), so a client cannot hop tiers between frames; with a tier in force, a pad frame
+//! without assist that the tier would have assisted is sampled too, so `Off` frames are seen.
+//! After a connection's first declaration, no two come into force less than
+//! `anticheat.assist_declare_interval_s` apart in server ticks, whatever first ticks they name:
+//! one that names a sooner tick is deferred to the last one's tick plus the interval
+//! ([`AssistAuditStats::declarations_deferred`]), so back-dating buys no rate. One whose first
+//! tick is further past its receipt than a client may lead (`netcode.max_lead_ms`), or past
+//! the pending cap, is refused (`ASSIST_DECLARE_RATE`, `Info`) and moves nothing. A change after
+//! the first is counted in [`AssistAuditStats::tier_changes`]. These rules are the server's
+//! own: the client's [`crate::AssistDeclarer`] keeps to them, but nothing rests on it. A connection that sends assisted frames for
 //! `anticheat.assist_undeclared_grace_s` with no declaration in force is `ASSIST_UNDECLARED`
 //! (`Info`, once); until it declares, its frames are recomputed at any tier up to the mode's and
 //! either toggle, as before ACHT-21, and counted in [`AssistAuditStats::undeclared`].
@@ -84,9 +90,9 @@ pub mod assist_codes {
     /// Assisted frames for the grace period with no declaration in force (ACHT-21), once per
     /// connection. Observed: seconds since its first assisted frame; limit: the grace.
     pub const ASSIST_UNDECLARED: u16 = 13;
-    /// A declaration sooner than the interval after the last one taken, or past the pending
-    /// cap, refused (ACHT-21). Observed: seconds from the last one's first tick to this one's;
-    /// limit: the interval.
+    /// A declaration refused (ACHT-21): its first tick further past its receipt than a client
+    /// may lead (observed: that lead, seconds; limit: `netcode.max_lead_ms` in seconds), or
+    /// past the pending cap (observed: declarations pending; limit: the cap). It moves nothing.
     pub const ASSIST_DECLARE_RATE: u16 = 14;
 }
 
@@ -127,11 +133,15 @@ pub struct AssistAuditConfig {
     /// targets (the input spec's bar: 99.9% in soak) and sets the tolerance from it.
     pub differs_review: bool,
     /// `anticheat.assist_declare_interval_s`, 0.25 to 10: the least time between two
-    /// declarations' first ticks; the client's [`crate::AssistDeclarer`] keeps to the same.
+    /// declarations coming into force, in server ticks; a sooner one is deferred. The client's
+    /// [`crate::AssistDeclarer`] keeps to the same.
     pub declare_interval_s: f32,
     /// `anticheat.assist_undeclared_grace_s`, 0.5 to 30: how long a connection may send
     /// assisted frames before a declaration is in force.
     pub undeclared_grace_s: f32,
+    /// The server's `netcode.max_lead_ms`: a declaration whose first tick is further than this
+    /// past the tick it was received is refused.
+    pub max_lead_ms: u32,
 }
 
 impl Default for AssistAuditConfig {
@@ -144,6 +154,7 @@ impl Default for AssistAuditConfig {
             differs_review: false,
             declare_interval_s: DEFAULT_INTERVAL_S,
             undeclared_grace_s: 2.0,
+            max_lead_ms: 300,
         }
     }
 }
@@ -213,8 +224,11 @@ pub struct AssistAuditStats {
     pub differed: u64,
     /// Declarations taken (ACHT-21).
     pub declarations: u64,
-    /// Declarations refused: sooner than the interval, or past the pending cap.
+    /// Declarations refused: a first tick past a client's lead, or past the pending cap.
     pub declarations_refused: u64,
+    /// Declarations taken whose first tick was sooner than the interval after the last one's
+    /// in-force tick, so deferred to it.
+    pub declarations_deferred: u64,
     /// Declarations that changed a connection's tier or gyro toggle once in force, after its
     /// first.
     pub tier_changes: u64,
@@ -229,10 +243,12 @@ struct Conn {
     differs: Window,
     /// The tier and gyro toggle declared for the frames now coming in.
     declared: Option<(AssistTier, bool)>,
-    /// Declarations taken whose first tick is still ahead, in tick order.
+    /// Declarations taken whose in-force tick is still ahead, in tick order, each with
+    /// `from_tick` set to its in-force tick.
     pending: Vec<AimAssistDeclaration>,
-    /// The first tick of the last declaration taken.
-    last_from: Option<u64>,
+    /// The tick the last declaration taken comes into force: the next comes no sooner than
+    /// this plus the interval.
+    last_in_force: Option<u64>,
     /// The tick of the first assisted frame, for the grace.
     first_assisted: Option<u64>,
     undeclared_reported: bool,
@@ -362,8 +378,10 @@ impl AimAssistAuditor {
         let declared_tier;
         let declared_gyro;
         let (tiers, gyros): (&[AssistTier], &[bool]) = match declared {
+            // Capped, not filtered: an honest player's own High under a Standard mode runs at
+            // Standard, as the client's runner caps it.
             Some((tier, gyro)) => {
-                declared_tier = [tier];
+                declared_tier = [tier.min(self.settings.max_tier)];
                 declared_gyro = [gyro];
                 (&declared_tier, &declared_gyro)
             }
@@ -575,6 +593,7 @@ impl AimAssistAuditor {
             return;
         };
         let interval = interval_ticks(self.config.declare_interval_s, ctx.tick_rate);
+        let max_lead = euc_netcode::max_lead_ticks(self.config.max_lead_ms, ctx.tick_rate);
         let through = self.inbox_through;
         for r in inbox.received() {
             if through.is_some_and(|t| r.tick <= t) || ctx.connected.binary_search(&r.from).is_err()
@@ -582,28 +601,44 @@ impl AimAssistAuditor {
                 continue;
             }
             self.inbox_through = Some(self.inbox_through.map_or(r.tick, |t| t.max(r.tick)));
-            let d = r.rpc;
+            let mut d = r.rpc;
             let c = self.conns.entry(r.from).or_default();
-            let soon = c
-                .last_from
-                .is_some_and(|last| d.from_tick < last.saturating_add(interval));
-            if soon || c.pending.len() >= MAX_PENDING {
+            let lead = d.from_tick.saturating_sub(r.tick);
+            let refused = if lead > max_lead {
+                Some((
+                    lead as f32 / ctx.tick_rate as f32,
+                    self.config.max_lead_ms as f32 / 1000.0,
+                ))
+            } else if c.pending.len() >= MAX_PENDING {
+                Some((c.pending.len() as f32, MAX_PENDING as f32))
+            } else {
+                None
+            };
+            if let Some((observed, limit)) = refused {
                 self.stats.declarations_refused += 1;
-                let gap = c
-                    .last_from
-                    .map_or(0.0, |last| (d.from_tick as f64 - last as f64) as f32);
                 out.push(event(
                     r.from,
                     ctx.tick,
                     assist_codes::ASSIST_DECLARE_RATE,
                     Severity::Info,
-                    gap / ctx.tick_rate as f32,
-                    self.config.declare_interval_s,
+                    observed,
+                    limit,
                 ));
                 continue;
             }
+            // A first tick already past comes into force on this tick's frame: that is its
+            // in-force tick. After the first, none comes into force sooner than the interval
+            // after the last one's, whatever first tick the client names: a back-dated one is
+            // deferred, not taken at once.
+            d.from_tick = d.from_tick.max(ctx.tick);
+            if let Some(earliest) = c.last_in_force.map(|last| last.saturating_add(interval))
+                && d.from_tick < earliest
+            {
+                d.from_tick = earliest;
+                self.stats.declarations_deferred += 1;
+            }
             self.stats.declarations += 1;
-            c.last_from = Some(d.from_tick);
+            c.last_in_force = Some(d.from_tick);
             c.pending.push(d);
         }
     }

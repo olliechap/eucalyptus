@@ -928,7 +928,10 @@ fn declarations_are_rate_limited() {
     );
     assert_eq!(AimAssistDeclaration::MAX_PER_SECOND, 4);
 
-    // The server: a declaration every ten ticks, Low and High in turn.
+    // The server, which never rests on the declarer: a client declaring every ten ticks, each
+    // naming its receipt tick, Low and High in turn. After the first, each comes into force no
+    // sooner than a second after the last, so the rest are deferred, until the pending cap
+    // refuses the surplus.
     let declarations: Vec<Received> = (0..24u64)
         .map(|i| {
             let t = 1 + i * 10;
@@ -954,17 +957,28 @@ fn declarations_are_rate_limited() {
     let mut audit = auditor(AssistTier::High, every_frame());
     let events = run_declared(&mut audit, frames, &declarations);
     let s = audit.stats();
-    // Taken: ticks 1, 61, 121 and 181, a second apart; the other 20 refused.
-    assert_eq!((s.declarations, s.declarations_refused), (4, 20), "{s:?}");
+    // In force at ticks 1, 61, 121 and 181 only: three changes in 240 ticks.
+    assert_eq!(s.tier_changes, 3, "{s:?}");
+    assert_eq!(s.declarations + s.declarations_refused, 24, "{s:?}");
+    assert_eq!(s.declarations_deferred, s.declarations - 1, "{s:?}");
     let rate: Vec<_> = events
         .iter()
         .filter(|e| e.detail.code == assist_codes::ASSIST_DECLARE_RATE)
         .collect();
-    assert_eq!(rate.len(), 20, "{events:#?}");
-    assert!(rate.iter().all(|e| e.severity == Severity::Info));
-    // Ticks 1, 61, 121 and 181 all declared Low (even i), so the tier never changed.
-    assert_eq!(s.tier_changes, 0, "{s:?}");
-    assert_eq!(s.agreed, s.checked, "{s:?}");
+    assert_eq!(rate.len() as u64, s.declarations_refused, "{events:#?}");
+    assert!(s.declarations_refused > 0, "{s:?}");
+    // Every refusal is the pending cap's, an `Info`.
+    assert!(rate
+        .iter()
+        .all(|e| e.severity == Severity::Info && e.detail.limit == 8.0));
+    // The Low client's frames differ only while High is in force: from 61 to 120 and from 181.
+    assert!(
+        events
+            .iter()
+            .filter(|e| e.detail.code == assist_codes::ASSIST_DIFFERS)
+            .all(|e| (61..121).contains(&e.at_tick) || e.at_tick >= 181),
+        "{events:#?}"
+    );
 }
 
 /// A connection that sends assisted frames for the grace (2 s) with no declaration is reported
@@ -995,4 +1009,203 @@ fn the_declaration_registers() {
     let mut world = World::new(WorldDesc::default());
     let registry = b.finish(&mut world).unwrap();
     assert!(registry.rpc_id::<AimAssistDeclaration>().is_some());
+}
+
+// ---------- The #1010 review's conditions: the server's rules against hostile schedules ----------
+
+/// A declaration of `tier` from `from_tick`, received at `at`.
+fn declared_at(at: u64, from_tick: u64, tier: AssistTier) -> Received {
+    (
+        at,
+        A,
+        AimAssistDeclaration {
+            from_tick,
+            tier: tier_code(tier),
+            gyro: true,
+        },
+    )
+}
+
+/// The #1010 review's R1, fed to the server's inbox directly (condition 4). A client declares
+/// Low at tick 1, idles 20 s, then sends declarations as fast as replication's server bucket
+/// admits: 12 in consecutive ticks (its 3 s burst), then one every 15 ticks. Each names a first
+/// tick one interval after the one before, all back-dated past what it has used, alternating
+/// High and Low, and the client's runner follows each from the tick it is sent. Before the
+/// condition every one was due on arrival: 24 changes in 5 s. Now each comes into force no
+/// sooner than an interval after the last, so the changes are at most one a second, and the
+/// frames the client hopped ahead of the server differ.
+#[test]
+fn back_dated_declarations_buy_no_rate() {
+    const IDLE: u64 = 20 * HZ as u64;
+    const END: u64 = IDLE + 5 * HZ as u64;
+    let interval = u64::from(HZ);
+    let mut declarations = vec![declared_at(1, 1, AssistTier::Low)];
+    let mut sends: Vec<u64> = (IDLE + 1..=IDLE + 12).collect();
+    sends.extend((IDLE + 12 + 15..=END).step_by(15));
+    let mut from = 1;
+    for (i, &at) in sends.iter().enumerate() {
+        from += interval;
+        let tier = if i % 2 == 0 {
+            AssistTier::High
+        } else {
+            AssistTier::Low
+        };
+        declarations.push(declared_at(at, from, tier));
+    }
+    let mut runner = client(AssistTier::Low, AssistTier::High);
+    let frames: Vec<_> = (1..=END)
+        .map(|t| {
+            if let Some(d) = declarations.iter().rev().find(|d| d.0 <= t) {
+                runner.settings.tier = d.2.assist_tier();
+            }
+            vec![(A, sway_frame(&mut runner, t, 0))]
+        })
+        .collect();
+    let mut audit = auditor(AssistTier::High, every_frame());
+    let events = run_declared(&mut audit, frames, &declarations);
+    let s = audit.stats();
+    // One change an interval at most over the 5 s after the idle.
+    assert!(s.tier_changes <= (END - IDLE) / interval, "{s:?}");
+    assert!(s.tier_changes >= 1, "{s:?}");
+    assert!(s.declarations_deferred > 0, "{s:?}");
+    // The frames the client ran ahead of the server's in-force tier differ.
+    let differs: Vec<u64> = events
+        .iter()
+        .filter(|e| e.detail.code == assist_codes::ASSIST_DIFFERS)
+        .map(|e| e.at_tick)
+        .collect();
+    assert!(differs.len() > 60, "{s:?} {differs:?}");
+    assert!(differs.iter().all(|t| *t > IDLE), "{differs:?}");
+    assert!(events.iter().all(|e| e.severity == Severity::Info));
+}
+
+/// The #1010 review's R3: a first declaration naming the wire's last tick is further ahead of
+/// its receipt than a client may lead, so it is refused (`Info`) and moves nothing: a later
+/// honest one is taken and in force at once. Later, one a tick past the lead is refused, and the
+/// next, a tick inside it, is taken undeferred: the refusal did not move the interval.
+#[test]
+fn a_declaration_too_far_ahead_is_refused_and_moves_nothing() {
+    // `netcode.max_lead_ms` 300 at 60 Hz: 18 ticks.
+    let declarations = [
+        declared_at(1, (1 << 53) - 1, AssistTier::High),
+        declared_at(5, 5, AssistTier::Standard),
+        declared_at(100, 100 + 19, AssistTier::Low),
+        declared_at(101, 101 + 18, AssistTier::High),
+    ];
+    let mut runner = client(AssistTier::Standard, AssistTier::High);
+    let frames: Vec<_> = (1..=200u64)
+        .map(|t| {
+            runner.settings.tier = if t >= 119 {
+                AssistTier::High
+            } else {
+                AssistTier::Standard
+            };
+            vec![(A, sway_frame(&mut runner, t, 0))]
+        })
+        .collect();
+    let mut audit = auditor(AssistTier::High, every_frame());
+    let events = run_declared(&mut audit, frames, &declarations);
+    let s = audit.stats();
+    let rate: Vec<_> = events
+        .iter()
+        .filter(|e| e.detail.code == assist_codes::ASSIST_DECLARE_RATE)
+        .map(|e| (e.at_tick, e.severity))
+        .collect();
+    assert_eq!(
+        rate,
+        [(1, Severity::Info), (100, Severity::Info)],
+        "{events:#?}"
+    );
+    assert_eq!(
+        (
+            s.declarations,
+            s.declarations_refused,
+            s.declarations_deferred,
+            s.tier_changes
+        ),
+        (2, 2, 0, 1),
+        "{s:?}"
+    );
+    // Only frames before tick 5 are checked undeclared; every frame agrees.
+    assert!(s.undeclared <= 3, "{s:?}");
+    assert_eq!(s.agreed, s.checked, "{s:?} {events:#?}");
+    assert!(codes(&events)
+        .iter()
+        .all(|(c, _)| *c == assist_codes::ASSIST_DECLARE_RATE));
+}
+
+/// The #1010 review's R2: an honest player's own tier, High, under a Standard mode. The declarer
+/// declares High; the client's runner caps it to Standard; the server caps the declared tier the
+/// same way, so every frame agrees and none is checked undeclared.
+#[test]
+fn a_declared_tier_above_the_modes_is_capped() {
+    let mut runner = client(AssistTier::High, AssistTier::Standard);
+    let mut declarer = AssistDeclarer::new(1.0, HZ);
+    let mut declarations = Vec::new();
+    let frames: Vec<_> = (1..=240u64)
+        .map(|t| {
+            let mut wanted = AimAssistSettings {
+                tier: AssistTier::High,
+                ..mode(AssistTier::Standard)
+            };
+            if let Some(d) = declarer.apply(t, &mut wanted) {
+                declarations.push((t, A, d));
+            }
+            runner.settings = wanted;
+            vec![(A, sway_frame(&mut runner, t, 0))]
+        })
+        .collect();
+    assert_eq!(declarations.len(), 1);
+    assert_eq!(declarations[0].2.assist_tier(), AssistTier::High);
+    let mut audit = auditor(AssistTier::Standard, every_frame());
+    let events = run_declared(&mut audit, frames, &declarations);
+    let s = audit.stats();
+    assert!(events.is_empty(), "{events:#?}");
+    assert!(s.checked > 200, "{s:?}");
+    assert_eq!((s.agreed, s.undeclared), (s.checked, 0), "{s:?}");
+}
+
+/// Condition 3: replication's inbox holds a tick's arrivals until its next receive, so in a
+/// frame that runs several ticks the auditor sees one arrival more than once. Each declaration
+/// is taken once, never again on a later tick: two in an inbox no one drains over four ticks
+/// give two declarations, the second deferred, and no event.
+#[test]
+fn a_declaration_seen_by_several_ticks_is_taken_once() {
+    let mut world = World::new(WorldDesc::default());
+    world.insert_resource(RpcInbox::<AimAssistDeclaration>::default());
+    let mut audit = auditor(AssistTier::High, every_frame());
+    let mut out = Vec::new();
+    let connected = [A];
+    let arrivals = [
+        declared_at(1, 1, AssistTier::Standard),
+        declared_at(3, 3, AssistTier::High),
+    ];
+    for tick in 1..=4u64 {
+        {
+            let inbox = world
+                .resource_mut::<RpcInbox<AimAssistDeclaration>>()
+                .unwrap();
+            for &(at, from, rpc) in arrivals.iter().filter(|d| d.0 == tick) {
+                inbox.push(RpcReceived {
+                    from,
+                    rpc,
+                    tick: at,
+                    about: None,
+                });
+            }
+        }
+        let ctx = InspectCtx::new(&world, tick, HZ, &connected, &[], &[]);
+        audit.inspect(&ctx, &mut out);
+    }
+    let s = audit.stats();
+    assert!(out.is_empty(), "{out:#?}");
+    assert_eq!(
+        (
+            s.declarations,
+            s.declarations_deferred,
+            s.declarations_refused
+        ),
+        (2, 1, 0),
+        "{s:?}"
+    );
 }

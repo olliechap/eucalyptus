@@ -17,7 +17,7 @@
 //! | edges | 2 count + count x (6 button + 1 pressed + 8 sub-tick) |
 //! | axes | per axis 1 changed flag + its bits if changed |
 //! | view | 16 yaw (wrapping) + 15 pitch, absolute |
-//! | aim assist | 1 flag; if set 2 x 10 + 1 target flag; with a target, 1 bit "the previous frame's" or 0 then the net id as a varint |
+//! | aim assist | 1 flag; if set 2 x 10 + 1 target flag; with a target, 1 bit "the reference frame's" (the frame this one is coded against) or 0 then the net id as a varint, in its shortest form |
 //! | device kind and flags | 2 + 4 |
 //!
 //! The target is the held target's net id (version 3; an index into the client's candidate list
@@ -623,6 +623,9 @@ fn write_varuint(w: &mut impl InputBitWriter, mut v: u64) -> Result<(), InputErr
     }
 }
 
+/// Reads [`write_varuint`]'s encoding, and only its canonical form: a final group of zero after
+/// the first (a value padded with empty groups) is refused, so each value has one encoding and
+/// a net id is at most 42 bits.
 fn read_varuint(r: &mut impl InputBitReader) -> Result<u64, InputError> {
     let mut v = 0u64;
     for group in 0..10u32 {
@@ -632,6 +635,9 @@ fn read_varuint(r: &mut impl InputBitReader) -> Result<u64, InputError> {
         }
         v |= bits << (group * 7);
         if r.read_bits(1)? == 0 {
+            if group > 0 && bits == 0 {
+                return Err(malformed("varint not in its shortest form"));
+            }
             return Ok(v);
         }
     }
@@ -848,6 +854,28 @@ mod tests {
             Some(&a),
         )
         .is_err());
+        // A net id padded with an empty group: 5 in two groups, not its one.
+        assert!(forge(
+            &|w| {
+                w.write_bits(0, 1).unwrap();
+                w.write_bits(5, 7).unwrap();
+                w.write_bits(1, 1).unwrap();
+                w.write_bits(0, 7).unwrap();
+                w.write_bits(0, 1).unwrap();
+            },
+            Some(&plain),
+        )
+        .is_err());
+        // Zero is one empty group, which stays canonical.
+        let zero = forge(
+            &|w| {
+                w.write_bits(0, 1).unwrap();
+                write_varuint(w, 0).unwrap();
+            },
+            Some(&plain),
+        )
+        .unwrap();
+        assert_eq!(zero.aim_assist.target, Some(0));
     }
 
     fn schema() -> InputSchema {

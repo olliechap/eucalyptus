@@ -13,14 +13,18 @@
 //!   out no sooner than `anticheat.assist_declare_interval_s` after the one before. Until it goes
 //!   out, the runner keeps the tier and toggle last declared, so every frame is computed at
 //!   what the server was told. Each declaration names the first frame tick it applies to.
-//! - **On the wire**, replication's RPC limit, [`AimAssistDeclaration::MAX_PER_SECOND`] (4, the
-//!   most the shortest interval sends), refuses a flood before the auditor sees it.
-//! - **On the server**, the auditor reads replication's [`euc_replication::RpcInbox`] each tick.
-//!   A declaration whose first tick comes sooner than the interval after the last one it took is
-//!   refused (`ASSIST_DECLARE_RATE`, `Info`), so a client cannot hop faster by declaring; the
-//!   interval is counted in the client's own frame ticks, so network clumping never trips it. A
-//!   change of tier or toggle after the first declaration is counted in
-//!   [`crate::AssistAuditStats::tier_changes`].
+//! - **On the wire**, replication's RPC limit, [`AimAssistDeclaration::MAX_PER_SECOND`] (4 a
+//!   second, the most the shortest interval sends, with replication's 3 s server burst),
+//!   refuses a flood before the auditor sees it.
+//! - **On the server**, the auditor reads replication's [`euc_replication::RpcInbox`] each tick,
+//!   and the rules that matter are its own, never the declarer's. After a connection's first
+//!   declaration, none comes into force sooner than the interval, in server ticks, after the last
+//!   one: a declaration naming a sooner first tick is deferred to `max(from_tick, last in-force
+//!   tick + interval)`, so a client that back-dates its declarations cannot hop faster than one
+//!   change an interval. One whose first tick is further past the tick it was received than a
+//!   client may lead (`netcode.max_lead_ms`), or past the pending cap, is refused
+//!   (`ASSIST_DECLARE_RATE`, `Info`) and moves nothing. A change of tier or toggle after the
+//!   first declaration is counted in [`crate::AssistAuditStats::tier_changes`].
 //!
 //! [`register_assist_declaration`] registers the RPC; both ends call it at the same point.
 

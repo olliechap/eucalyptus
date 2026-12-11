@@ -214,7 +214,8 @@ impl<R: Rpc> RpcInbox<R> {
 
     /// Adds an arrival, as replication's receive does: for a host or a test that feeds a
     /// reader without a live connection (ACHT-21's audit tests), as
-    /// [`RpcRejections::record`] does for rejections.
+    /// [`RpcRejections::record`] does for rejections. A pushed arrival skips the RPC's
+    /// validator and rate limit: a reader must hold its own rules against whatever arrives.
     pub fn push(&mut self, received: RpcReceived<R>) {
         self.received.push(received);
     }
