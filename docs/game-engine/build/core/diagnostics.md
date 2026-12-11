@@ -756,13 +756,16 @@ markers (`<redacted>`, `REDACTED`); both copies are gone. Two peer edges in `eng
 holds no `@`, its text after the first `:` (after a bracketed host's `]`) is not a port, and the
 token past it (to ASCII whitespace, a control character, `"`, `<`, `>`, `` ` `` or the next `://`)
 holds an `@`, the userinfo runs to that token's last `@` (R2, and R3, since Unicode whitespace
-does not end a token); (3) a token with no `://` whose first `:` comes before its first `@`, with
-text between, has everything up to its last `@` redacted (R4), except `mailto:`, which the email
-pass keeps taking as before. `http://h:8080/a@b`, `http://[::1]/a@b`, `https://x.test/@me` and
+does not end a token); (3) a token with no `://` before its first `@` whose first `:` comes
+before that `@`, with text between, has everything up to its last `@` redacted (R4), except
+`mailto:`, which the email pass keeps taking as before; a `://` after the first `@` is later text,
+so `app:pw@db?next=https://h` still loses its password (the #1033 review's C2). `http://h:8080/a@b`, `http://[::1]/a@b`, `https://x.test/@me` and
 `user@host:path` are kept. Linear: every scan is bounded by the authority, the token or the next
 `://`. Tests: `euc_redact`'s `rfc_userinfo_is_redacted_as_before`,
 `a_scheme_glued_to_other_bytes_is_trimmed_to_its_first_letter`,
 `a_password_that_cuts_the_authority_short_is_redacted`, `a_schemeless_user_and_password_is_redacted`,
+`a_url_after_a_schemeless_password_does_not_keep_it` (C2's `app:pw@db?next=https://h`,
+`u:p@h,https://x` and `DSN=app:pw@db;CB=https://cb.test/x`; it fails with the old any-`://` skip),
 `nothing_found_borrows_the_text` and `the_pass_is_linear` (13 shapes of about 8 MiB, the review's
 `x://u@` among them); in diagnostics, `url_userinfo_is_redacted_before_the_address_passes` (R1 to
 R4 through every address pass), `a_capture_log_writes_no_url_credentials` (a base64 DSN and a

@@ -2347,12 +2347,13 @@ lock edge is added (`in_place` stays a leaf; `Queue::submit` keeps its order). N
 `ClaimGuard` holds the claim from the check until `map_in_place` returns the `Readback`, and an
 unwind in between (in `flush_uploads`) releases it. Tests:
 `a_staged_write_and_an_in_place_read_on_two_threads_exclude_each_other` (CTS `readback`, 1,000
-barrier rounds: refusals are `Validation`, a flush while the read is mapped logs no error, a read
+barrier rounds alternating `write_buffer` and `write_buffer_with`, the #1033 review's C3: refusals are `Validation`, a flush while the read is mapped logs no error, a read
 that started sees the write if the write returned `Ok`, and every `Ok` write lands) and
 `claim_tests::a_panic_after_the_in_place_claim_leaves_the_buffer_readable` (unit, through a
 test-only hook that panics after the claim). Without the read-side check, or without the write's
 registration, the race test fails within its first three rounds (four runs) with wgpu's "Buffer … is still mapped" on the
-submit; without the guard's release the unit test's second read is refused.
+submit; so does dropping `write_buffer`'s registration before its enqueue (rounds 0, 10 and
+20 in three runs); without the guard's release the unit test's second read is refused.
 
 **Still open.** A read refused because a write is being queued is a new `Validation` refusal; a
 caller that writes and reads one readback buffer from two threads retries it (no engine caller

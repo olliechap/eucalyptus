@@ -18,9 +18,10 @@
 //!    password holding a raw `/`, `?`, `#` or Unicode whitespace
 //!    (`postgres://app:Xy/9+k=@db`) goes, while `http://h:8080/a@b`, `http://[::1]/a@b` and
 //!    `https://x.test/@me` (no `:`) are kept.
-//! 3. **No scheme.** A token with no `://` whose first `:` comes before its first `@`, with
-//!    text between them, is `x:y@host`: everything up to its last `@` goes
-//!    (`app:pw@tcp(127.0.0.1:3306)/db`, `user:pw@db`, `:pw@cache`). `user@host:path` (the `@`
+//! 3. **No scheme.** A token with no `://` before its first `@`, whose first `:` comes before
+//!    that `@` with text between them, is `x:y@host`: everything up to its last `@` goes
+//!    (`app:pw@tcp(127.0.0.1:3306)/db`, `user:pw@db`, `:pw@cache`, and
+//!    `app:pw@db?next=https://h`, where the URL is later text). `user@host:path` (the `@`
 //!    first) and `user:@host` (no password) are kept, and so is `mailto:`, whose part before
 //!    the `@` is an email's local part for an email pass to take.
 //!
@@ -154,10 +155,12 @@ fn redact_schemeless(text: &str, marker: &str) -> Option<String> {
 
 /// Rule 3 for one token: where its userinfo ends (its last `@`), if it is `x:y@host`.
 fn schemeless_userinfo(token: &[u8]) -> Option<usize> {
-    if token.windows(3).any(|w| w == b"://") {
+    let first_at = token.iter().position(|&c| c == b'@')?;
+    // A `://` before the first `@` makes the token a URL, which rules 1 and 2 own; one after it
+    // belongs to later text (`app:pw@db?next=https://h`) and keeps the token `x:y@host`.
+    if token[..first_at].windows(3).any(|w| w == b"://") {
         return None;
     }
-    let first_at = token.iter().position(|&c| c == b'@')?;
     let colon = token[..first_at].iter().position(|&c| c == b':')?;
     if colon + 1 == first_at || token[..colon].eq_ignore_ascii_case(b"mailto") {
         return None;
@@ -319,6 +322,26 @@ mod tests {
             "",
         ] {
             assert_eq!(redact(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_url_after_a_schemeless_password_does_not_keep_it() {
+        // reviews/p4m-pr1033-review.md C2: a `://` after the token's first `@` is later text,
+        // so the DSN before it is still `x:y@host`, and the URL after the `@` is kept.
+        for (text, shown) in [
+            ("app:pw@db?next=https://h", "<redacted>@db?next=https://h"),
+            ("u:p@h,https://x", "<redacted>@h,https://x"),
+            (
+                "DSN=app:pw@db;CB=https://cb.test/x",
+                "<redacted>@db;CB=https://cb.test/x",
+            ),
+        ] {
+            assert_eq!(redact(text), shown, "{text}");
+            assert!(
+                !redact(text).contains("pw") && !redact(text).contains("u:p"),
+                "{text}"
+            );
         }
     }
 

@@ -843,8 +843,10 @@ load, so neither is pre-checked. `decode_media` now goes through `decode_media_h
 for Opus that answers later, as `open_decoder_held` has), and an `Ok(0)` while the decoder is
 `waiting()` is refused with `WHOLE_DECODE_WAITING`: Opus decodes later in a browser, so load it
 with `AudioEngine::load_media_encoded` or stream it. `decode_media`'s doc says it is native-only
-for Opus in a browser build. Tests: `whole_decode`'s
-`a_resident_load_over_the_remaining_budget_is_refused_before_it_decodes` (the review's 46.9 MiB
+for Opus in a browser build. Tests: `tests/whole_decode_budget.rs`'s
+`a_resident_load_over_the_remaining_budget_is_refused_before_it_decodes` (its own binary with its
+own `CountingAllocator`, as `whole_decode.rs`'s test has, so neither counts the other's
+allocations: the #1033 review's C1; the review's 46.9 MiB
 concealment media over a budget a 1 MiB sound has used: refused with no allocation over 64 KiB,
 then loaded once that sound is unloaded; without the check the largest allocation is 49,150,752
 bytes) and `codec::tests::a_whole_decode_of_opus_that_answers_later_names_the_browser_path` (a
