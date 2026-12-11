@@ -34,8 +34,8 @@ pub use adapters::{
 pub use agent_surface::{CaptureSurface, MemorySurface, MAX_LEAK_SITES};
 pub use capture::{log_capture, CapturedRecord, LogCapture};
 pub use crash::{
-    by_session, crash_dir, find_crash_reports, set_crash_identity, CrashAttachment, CrashKind,
-    CrashReport,
+    by_session, crash_dir, find_crash_reports, release_id, set_crash_identity, set_release_id,
+    CrashAttachment, CrashKind, CrashReport, DEV_RELEASE,
 };
 pub use kernel::{
     publish_jobs, publish_latency, publish_server_tick, GpuSpan, MetricsAggregatePlugin,

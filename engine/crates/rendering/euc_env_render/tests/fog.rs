@@ -1764,9 +1764,10 @@ fn live(rig: &Rig) -> (u32, u32) {
 }
 
 #[test]
-fn fog_off_and_an_undrawn_view_free_their_fog() {
-    // ENV-29: turning the media off destroys every view's fog volumes and buffers, and a view
-    // no longer drawn destroys its own, so toggling never grows the device.
+fn fog_off_frees_the_fog_and_an_undrawn_view_keeps_it_through_the_grace() {
+    // ENV-29: turning the media off destroys every view's fog volumes and buffers, so toggling
+    // never grows the device. REND-50: a view not drawn this frame keeps its fog until the
+    // renderer's grace (`VIEW_KEEP_FRAMES`) says it is gone, as its history is kept.
     let Some(mut rig) = Rig::new(false, false) else {
         return;
     };
@@ -1795,30 +1796,87 @@ fn fog_off_and_an_undrawn_view_free_their_fog() {
         rig.frame(one);
         assert_eq!(live(&rig), off, "off again frees it all");
     }
-    // Two views, then one: the view no longer drawn frees its fog.
+    // Two views, then one: the undrawn view keeps its fog through the grace, and drawing it
+    // again makes nothing.
     rig.env.set_fog_media(Some(test_media()));
     rig.frame(&[view.clone(), second.clone()]);
     let both = live(&rig);
-    assert!(rig.env.fog_outputs(ViewId(7)).is_some());
+    let kept = rig
+        .env
+        .fog_outputs(ViewId(7))
+        .expect("the second view's fog");
     assert!(both.0 > on.0 && both.1 > on.1, "{both:?} against {on:?}");
-    rig.frame(one);
-    // One view's fog is what fog off freed above. (The renderer's and the other features'
-    // own per-view state for the undrawn view is not the fog's.)
-    let fog = (on.0 - off.0, on.1 - off.1);
-    assert_eq!(
-        live(&rig),
-        (both.0 - fog.0, both.1 - fog.1),
-        "the undrawn view's fog is freed"
-    );
-    for _ in 0..3 {
-        rig.frame(&[view.clone(), second.clone()]);
-        assert_eq!(live(&rig), both, "drawing it again makes the same");
+    for _ in 0..VIEW_KEEP_FRAMES {
         rig.frame(one);
-        assert_eq!(live(&rig), (both.0 - fog.0, both.1 - fog.1));
+        assert_eq!(
+            live(&rig),
+            both,
+            "the undrawn view's fog stays through the grace"
+        );
     }
-    assert!(rig.env.fog_outputs(ViewId(7)).is_none());
+    rig.frame(&[view.clone(), second.clone()]);
+    assert_eq!(live(&rig), both, "drawing it again makes nothing");
+    let again = rig
+        .env
+        .fog_outputs(ViewId(7))
+        .expect("the second view's fog");
+    assert_eq!(
+        (again.lit_media, again.integrated),
+        (kept.lit_media, kept.integrated)
+    );
     assert!(rig.env.fog_outputs(ViewId(0)).is_some());
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+#[test]
+fn a_view_drawn_every_eighth_frame_keeps_its_fog() {
+    // REND-50: a view drawn round-robin (one cube face a frame, alternating split-screen views)
+    // within the renderer's grace keeps its fog volumes and buffers: once settled, drawing it
+    // every `VIEW_KEEP_FRAMES` frames creates no texture or buffer and keeps the same handles.
+    let Some(mut rig) = Rig::new(false, false) else {
+        return;
+    };
+    let view = camera(at(0.0, 2.0, 0.0), at(0.0, 2.0, -10.0));
+    let second = View::perspective(ViewId(7), at(0.0, 2.0, 0.0), 1.0, SIZE, SIZE)
+        .looking_at(at(10.0, 2.0, 0.0));
+    let one = std::slice::from_ref(&view);
+    rig.env.set_fog_media(Some(test_media()));
+    let cycle = |rig: &mut Rig| {
+        rig.frame(&[view.clone(), second.clone()]);
+        for _ in 1..VIEW_KEEP_FRAMES {
+            rig.frame(one);
+        }
+    };
+    for _ in 0..2 {
+        cycle(&mut rig);
+    }
+    let settled = live(&rig);
+    let made = created(&rig);
+    let kept = rig
+        .env
+        .fog_outputs(ViewId(7))
+        .expect("the second view's fog");
+    for round in 0..3 {
+        cycle(&mut rig);
+        assert_eq!(live(&rig), settled, "round {round}: the same live counts");
+        assert_eq!(created(&rig), made, "round {round}: nothing new was made");
+        let fog = rig
+            .env
+            .fog_outputs(ViewId(7))
+            .expect("the second view's fog");
+        assert_eq!(
+            (fog.lit_media, fog.integrated),
+            (kept.lit_media, kept.integrated),
+            "round {round}: the same fog volumes"
+        );
+    }
+    assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// Textures and buffers the device has made so far.
+fn created(rig: &Rig) -> (u64, u64) {
+    let m = rig.r.device().memory_report();
+    (m.textures_created, m.buffers_created)
 }
 
 #[test]

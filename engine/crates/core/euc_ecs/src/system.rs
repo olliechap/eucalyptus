@@ -524,7 +524,12 @@ const LEASE_WORDS: usize =
 /// the pool (ECS-12c).
 pub struct Fetching<'s, 'p, 'w> {
     prepared: &'s Prepared<'p, 'w>,
+    /// The queries' column and sparse-set leases, in claim order.
     leases: std::slice::IterMut<'s, Lease<'p, 'w>>,
+    /// The resources' leases, in claim order. [`Prepared::lease`] takes every query's leases
+    /// before any resource's, while parameters fetch in their own order (a `Res` may come
+    /// before a `Query`), so each kind is walked on its own.
+    res_leases: std::slice::IterMut<'s, Lease<'p, 'w>>,
     next_query: usize,
     next_arch: usize,
     next_column: usize,
@@ -533,9 +538,13 @@ pub struct Fetching<'s, 'p, 'w> {
 
 impl<'s, 'p, 'w> Fetching<'s, 'p, 'w> {
     fn new(prepared: &'s Prepared<'p, 'w>, leases: &'s mut [Lease<'p, 'w>]) -> Self {
+        // Every claimed resource has one lease, after all the queries' leases.
+        let split = leases.len() - prepared.resources.len();
+        let (columns, resources) = leases.split_at_mut(split);
         Self {
             prepared,
-            leases: leases.iter_mut(),
+            leases: columns.iter_mut(),
+            res_leases: resources.iter_mut(),
             next_query: 0,
             next_arch: 0,
             next_column: 0,
@@ -591,7 +600,7 @@ impl<'s, 'p, 'w> Fetching<'s, 'p, 'w> {
     }
 
     fn resource<T: Resource>(&mut self) -> &'s T {
-        match self.leases.next() {
+        match self.res_leases.next() {
             Some(Lease::ReadRes(guard)) => {
                 let value: &'s (dyn Any + Send + Sync) = &***guard;
                 value
@@ -603,7 +612,7 @@ impl<'s, 'p, 'w> Fetching<'s, 'p, 'w> {
     }
 
     fn resource_mut<T: Resource>(&mut self) -> &'s mut T {
-        match self.leases.next() {
+        match self.res_leases.next() {
             Some(Lease::WriteRes(guard)) => {
                 let value: &'s mut (dyn Any + Send + Sync) = &mut ***guard;
                 value
@@ -868,6 +877,16 @@ impl<T: Resource> SystemParam for ResMut<'_, T> {
 pub struct Commands<'w, 's> {
     buffer: &'s mut CommandBuffer,
     _world: PhantomData<&'w ()>,
+}
+
+impl<'w, 's> Commands<'w, 's> {
+    /// Commands that queue on `buffer`: a public hook's (ECS-17).
+    pub(crate) fn over(buffer: &'s mut CommandBuffer) -> Self {
+        Self {
+            buffer,
+            _world: PhantomData,
+        }
+    }
 }
 
 impl Commands<'_, '_> {
@@ -1564,6 +1583,39 @@ mod tests {
         values.sort_unstable();
         assert_eq!(values, [2, 3]);
         assert_eq!(world.resource::<Score>().unwrap().0, 4);
+    }
+
+    fn bump_resource_first(mut score: ResMut<Score>, mut positions: Query<&mut Pos>) {
+        for pos in positions.iter_mut() {
+            pos.0 += 1;
+            score.0 += 1;
+        }
+    }
+
+    fn look_resource_first(score: Res<Score>, positions: Query<(crate::Entity, &Pos)>) {
+        assert_eq!(positions.iter().count() as i32, score.0.max(2));
+    }
+
+    /// A resource parameter before a query: the run's leases hold the queries' columns before
+    /// the resources, and each parameter still gets its own part.
+    #[test]
+    fn a_resource_before_a_query_gets_its_own_lease() {
+        let mut world = world();
+        let mut writer = body(&mut world, bump_resource_first);
+        let mut reader = body(&mut world, look_resource_first);
+        {
+            let parts = PoolParts::new(&mut world);
+            let mut pool = Pool::new(&parts);
+            let claimed = writer.prepare(&mut pool, 1).unwrap();
+            let mut ran = writer.run_prepared(claimed);
+            pool.give_back(&mut ran);
+            writer.close(ran);
+            let claimed = reader.prepare(&mut pool, 2).unwrap();
+            let mut ran = reader.run_prepared(claimed);
+            pool.give_back(&mut ran);
+            reader.close(ran);
+        }
+        assert_eq!(world.resource::<Score>().unwrap().0, 2);
     }
 
     #[test]

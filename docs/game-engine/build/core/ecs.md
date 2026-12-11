@@ -1428,7 +1428,7 @@ both forms fail with `E0080` ("this component is immutable") under the default p
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-16 | todo |
+| P4 | M | ECS-16 | review |
 
 **Scope.** The sketch's public hooks (`on_add`, `on_insert`, `on_replace`, `on_remove` with a
 `HookContext`: entity, component id, a world view, a `Commands` for deferred structural changes),
@@ -1445,6 +1445,36 @@ A hooked mutable type cannot go in a `RollbackSet`: `RollbackSetBuilder::with` a
 `!T::HOOKED` to its `const` assert, because a column restore runs no hooks (ECS-10).
 
 **Spec.** Public API sketch (`Component`); `reviews/ecs09-design-decision.md` 3.
+
+**Built (2026-12-10).** `Component` gains `const HOOKED: bool = false` and four infallible hook
+functions with empty defaults, `on_add`, `on_insert`, `on_replace` and `on_remove`, each taking
+a `HookContext { entity, component: Option<ComponentId>, world: &World, commands: Commands }`
+(`src/hooks.rs`). `euc_ecs_macros` does not exist yet, so `HOOKED` is set by hand; the derive
+sets it once the crate lands. Dispatch: `insert` and `remove` call `insert_public` and
+`remove_public` only when `T::HOOKED`, a constant, so an unhooked type pays nothing (pinned by
+`only_hooked_types_join_the_hook_table`). A hooked type joins the ECS-09 table the first time it
+is stored, as an entry whose only field is `despawn` (`on_replace` then `on_remove`), so a
+despawn reaches it through the same table as the engine's hooks. Decisions, for the person's
+review of the public API: (1) hooks are infallible; refusal stays the engine's `check`.
+(2) Order: a new value runs `on_add` then `on_insert` after the store; a replace runs
+`on_replace` with the old value stored, then the store, then `on_insert`; a remove runs
+`on_replace` then `on_remove` with the value still stored; a despawn runs, for the entity and
+then each cascaded child (pre-order), every public type's `on_replace` and `on_remove` before the
+engine's own remove hooks, so a game hook sees the guid index and the hierarchy intact. Public
+types run in `std::any::type_name` order (stable within one build), so a restored world runs
+them as the world it came from did. (3) No re-entrancy: the world is `&World`, so a structural
+change made directly in a hook does not build (`compile_fail` on `HookContext`); hook commands
+apply when the outermost `insert`, `remove` or `despawn` returns, in queue order, and commands
+those trigger queue behind them. (4) In-place writes (`get_mut`, `&mut T`) run no hooks.
+(5) A snapshot restore (`restore_ron`, `restore_binary`, `restore_ron_known`) runs no public
+hooks; the type still joins the table, so a later despawn runs them
+(`a_restored_world_despawns_with_its_hooks`). (6) `RollbackSetBuilder::with` refuses a hooked
+type at compile time (`compile_fail`). Tests in `tests/hooks.rs`: hook order across insert,
+replace and remove; a despawn cascade with game hooks before the engine's; name order across
+types whatever the insert order; commands applied after the operation; restores; and the same
+snapshot under `Deterministic` and `Parallel` with 1, 2 and 8 workers. No new settings, crates
+or `unsafe`.
+
 
 ### ECS-18 Guid minting and derivation
 

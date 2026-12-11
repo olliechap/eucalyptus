@@ -396,3 +396,62 @@ fn an_undrawn_view_frees_its_particle_buffers() {
     }
     assert!(r.device().take_validation_errors().is_empty());
 }
+
+/// REND-50: a second view drawn every `VIEW_KEEP_FRAMES` frames keeps the VFX feature's
+/// buffers for it (gather, sort, smoke and media): once settled, a cycle makes no texture or
+/// buffer, where a two-frame grace rebuilt its smoke and media buffers every cycle.
+#[test]
+fn a_view_drawn_every_eighth_frame_keeps_its_particle_buffers() {
+    let Some((mut r, vfx, _)) = setup() else {
+        return;
+    };
+    let system = load(
+        &vfx,
+        "SpawnBurst(at_s: 0.0, count: 200), Lifetime(min_s: 1000.0, max_s: 1000.0), \
+         ShapeSphere(radius_m: 0.25), InitSize(min_m: 0.1, max_m: 0.1), \
+         Sprite(blend: Alpha, soft_m: 0.0)",
+        1024,
+    );
+    vfx.spawn(SpawnVfx::new(system, WorldPos::ORIGIN, VfxSeed(5)))
+        .unwrap();
+    let first = camera();
+    let second = View::perspective(ViewId(7), at(4.0, 0.0, 0.0), 1.0, SIZE, SIZE)
+        .looking_at(WorldPos::ORIGIN);
+    let mut time = 0.0;
+    let mut cycle = |r: &mut Renderer| {
+        for i in 0..euc_renderer::VIEW_KEEP_FRAMES {
+            time += 1.0 / 60.0;
+            let views = if i == 0 {
+                vec![first.clone(), second.clone()]
+            } else {
+                vec![first.clone()]
+            };
+            r.render(&FrameInput {
+                views: &views,
+                time,
+            })
+            .expect("frame");
+        }
+    };
+    let created = |r: &Renderer| {
+        let device = r.device();
+        device.wait_idle().expect("idle");
+        device.collect_garbage();
+        let m = device.memory_report();
+        (m.textures, m.buffers, m.textures_created, m.buffers_created)
+    };
+    for _ in 0..2 {
+        cycle(&mut r);
+    }
+    let settled = created(&r);
+    for round in 0..3 {
+        cycle(&mut r);
+        assert!(r
+            .last_report()
+            .passes
+            .iter()
+            .all(|p| !p.starts_with("view7/")));
+        assert_eq!(created(&r), settled, "round {round}: nothing new was made");
+    }
+    assert!(r.device().take_validation_errors().is_empty());
+}

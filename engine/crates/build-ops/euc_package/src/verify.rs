@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::sign::{verify_signature, KeyKind, PublicKey};
-use crate::{PackageError, PackageManifest, INTEGRITY_FILE, MANIFEST_FILE, SIGNATURE_FILE};
+use crate::{
+    BuildId, PackageError, PackageManifest, INTEGRITY_FILE, MANIFEST_FILE, SIGNATURE_FILE,
+};
 
 /// What verification accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +158,20 @@ pub fn install_root(executable: &Path) -> Option<PathBuf> {
         .take(4)
         .find(|dir| dir.join(MANIFEST_FILE).is_file())
         .map(Path::to_path_buf)
+}
+
+/// The release id of the installed package that holds `executable` (PKG-14): the `build_id`
+/// of the manifest in its [`install_root`]. `Ok(None)` when no manifest is found, as for a
+/// development run from cargo, which reports `euc_diagnostics::DEV_RELEASE`. The manifest's
+/// hash is checked, so a damaged one is an error rather than a wrong id; its signature and
+/// payload are [`verify_install`]'s.
+pub fn installed_release(executable: &Path) -> Result<Option<BuildId>, PackageError> {
+    let Some(root) = install_root(executable) else {
+        return Ok(None);
+    };
+    let path = root.join(MANIFEST_FILE);
+    let bytes = std::fs::read(&path).map_err(|err| PackageError::io(&path, err))?;
+    Ok(Some(PackageManifest::from_bytes(&bytes)?.build_id))
 }
 
 /// Every file under `root` as a sorted `/`-separated relative path. Links to files are reported

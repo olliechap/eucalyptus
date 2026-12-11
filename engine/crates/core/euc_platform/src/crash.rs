@@ -134,9 +134,10 @@ pub struct CrashHook {
 impl CrashHook {
     /// Installs the panic hook and, on Unix, the signal handlers; on Windows, a vectored
     /// exception handler and a C runtime `SIGABRT` handler (PLAT-21). Reports go into `dir`, made
-    /// if missing, and carry `build_id` (16 hex digits from packaging, or `dev`). A second call
-    /// returns an error and changes nothing.
-    pub fn install(dir: PathBuf, build_id: &'static str) -> Result<Self, PlatformError> {
+    /// if missing, and carry `build_id`: the release id read from the installed manifest at
+    /// start (32 hex digits, PKG-14), or `dev`. A second call returns an error and changes
+    /// nothing.
+    pub fn install(dir: PathBuf, build_id: &str) -> Result<Self, PlatformError> {
         std::fs::create_dir_all(&dir).map_err(|err| PlatformError::io(&dir, err))?;
         let session = session_id();
         let state = State::new(&dir, build_id, &session);
