@@ -7,9 +7,9 @@
 //!
 //! The scenes are boxes in the shared rig (`common`), held by the GI caches with fields and
 //! cards made as the cook's defaults make them (`common::gi`). The reference is traced once at
-//! 4,096 samples a pixel and checked in as `tests/goldens/sdf_gi_reference.png` beside the hash of
+//! 65,536 samples a pixel (LGT-47; 4,096 before) and checked in as `tests/goldens/sdf_gi_reference.png` beside the hash of
 //! the scene it was traced from: `the_reference_is_the_scene_s` fails when the scene changes
-//! without it, and `EUC_LIGHTING_BLESS_REFERENCE=1` traces it again (about two minutes on
+//! without it, and `EUC_LIGHTING_BLESS_REFERENCE=1` traces it again (about half an hour on
 //! lavapipe). The engine's own images are goldens too (`EUC_LIGHTING_BLESS=1`), held to FLIP 0.01
 //! on the software driver as every lighting golden is. GPU tests return early without an adapter.
 //! No game content.
@@ -30,8 +30,11 @@ use common::*;
 
 /// Wall thickness of the window room.
 const WALL: f32 = 0.2;
-/// Samples a pixel of the checked-in reference, and its seed.
-const GI_REF_SPP: u32 = 4096;
+/// Samples a pixel of the checked-in reference, and its seed. LGT-47 traced it again at 16
+/// times LGT-42's 4,096: two traces of the room with different seeds differ by FLIP 0.023 at
+/// 4,096 samples, 0.014 at 16,384 and 0.011 at 32,768, so at 65,536 the reference's own noise is
+/// about a fifth of High's 0.05 rather than half.
+const GI_REF_SPP: u32 = 65_536;
 const GI_REF_SEED: u32 = 7;
 /// Linear radiance to the goldens' 8 bits: the sunlit floor patch, about 4,000 nits, is white.
 const GI_EXPOSURE: f32 = 1.0 / 4000.0;
