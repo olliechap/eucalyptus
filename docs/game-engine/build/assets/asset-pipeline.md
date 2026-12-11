@@ -3789,7 +3789,7 @@ PIPE-D3).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | APIPE-50a | todo |
+| P4w | M | APIPE-50a | review |
 
 **Goal.** The rest of `reviews/apipe50-encoder-ruling.md`: C4 (`euc_rhi` caps
 `texture_compression_etc2` and `texture_compression_astc`, the ETC2/EAC and `Rgb9e5Ufloat`
@@ -3806,4 +3806,113 @@ owner's sign-off.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets);
 [rhi.md](../../modules/rendering/rhi.md); [web-play.md](../../web-play.md) ("Content").
+
+**Built (review).** Provisional on: APIPE-38 and APIPE-50a (both `review`); their open person
+checks carry forward. Split by this WP: ETC2 impostor atlases and virtual-texture pages are
+APIPE-50c (the cook keeps them uncompressed in `web-client-etc2`, as before), so this change
+stays the GPU path, the page's choice and the measurements.
+
+C4. `euc_rhi`: `DeviceCaps` gains `texture_compression_etc2` and `texture_compression_astc`
+(from the adapter's features, both in the caps JSON) and `supports(format)`, which checks a block
+format against its own family's flag (`Format::compression()`: `Bc` or `Etc2`). `Format` gains
+`Etc2Rgb8Unorm`, `Etc2Rgb8UnormSrgb`, `Etc2Rgba8Unorm`, `Etc2Rgba8UnormSrgb`, `EacRg11Unorm` and
+`Rgb9e5Ufloat` with their block sizes, channels and classes. The device asks for
+`TEXTURE_COMPRESSION_ETC2` and `_ASTC` where the adapter has them; `DeviceDesc::etc2_textures`
+(default true) withholds ETC2 so a test can stand for a browser adapter without it, and
+`create_texture` refuses a block format whose family the device lacks, naming the family.
+`euc_rhi_vulkan` maps the formats to `VK_FORMAT_ETC2_*`, `EAC_R11G11` and `E5B9G9R9` and reports
+both flags false until it requests the features. `euc_renderer`'s `upload_cooked_texture` uploads
+ETC2 and EAC levels as they are when the device has ETC2 and the level is whole blocks, and
+otherwise takes the CPU path of APIPE-50a; RGB9E5 uploads as `Rgb9e5Ufloat` on every device (core
+in WebGPU), not as RGBA16F; EAC RG11 samples as BC5 does (red, green, 0, 1).
+`euc_renderer_vt`'s `atlas_page_format` checks a page format with `caps.supports`, so a later
+ETC2 page format needs no new branch. RHI owner sign-off: asked of the Decision Maker (the
+architect, by delegation) on this PR.
+
+C7. `etc2_formats_take_the_cpu_path_on_a_device_without_etc2` (a device made with
+`etc2_textures: false` refuses an `Etc2Rgb8Unorm` texture, and ETC2 sRGB, EAC RG11 and RGB9E5
+textures still upload and sample as decoded) and
+`etc2_formats_upload_as_they_are_where_the_device_has_etc2` (the formats the device holds, and
+RGB9E5 as `Rgb9e5Ufloat`).
+
+C8. `xtask web --content-etc2 <mpak>` copies a `web-client-etc2` package beside the page as
+`content-etc2.mpak` (it needs `--content`). `euc_package`'s web release hashes and ships it and,
+when the folder has both, writes `<meta name="euc-content-variants">`: an ordered list, `{bc}
+texture-compression-bc; {etc2} texture-compression-etc2; {bc}` (`content_variants`), each entry a
+URL and the WebGPU features it needs; a folder with the ETC2 package and no BC one is refused,
+since BC is the fallback every adapter loads. In `euc_client`, `parse_content_variants` and
+`pick_content_variant` are pure: the first entry whose features the adapter has, skipping an
+entry that names a feature the client does not know (so a later ASTC entry ahead of ETC2 is safe
+for an older client), else none. The page reads the meta, asks `navigator.gpu.requestAdapter()`
+for its features, and logs `euc: content package {url} (texture-compression-bc=.. texture-compression-etc2=..
+texture-compression-astc=..)` before it fetches (a warning when no entry fits); with one package there is no meta and nothing changes. A page on WebGL2 has no adapter
+features and takes the last entry. This is PKG-24's package code, extended.
+
+C9. Quality, on APIPE-14's six generated images (`etc2_quality_beside_bc7_balanced`, floors
+pinned just under the measure), ETC2 RGB against BC7 `balanced` RGB PSNR: gradient 45.01 / 47.36
+dB, independent channels 19.95 / 26.17, shapes 23.88 / 51.64, cutout 42.70 / 42.11, mask 28.02 /
+30.92, normals 41.40 / 38.34. EAC alpha is exact on every image but mask (32.87 dB, BC7 29.08).
+ETC2 RGB8 is half BC7's bytes, and its weak case is a block of more than two hard-edged colours
+(shapes): a game whose web art is flat-colour shapes should cook `web-client` and accept the CPU
+decode, or wait for ASTC. Normal maps, EAC RG11 against BC5 by the angle to the source normal:
+mean 0.444 and worst 1.255 degrees, against BC5's 1.150 and 8.216. Speed: `bench_etc2_4k`
+(ignored, under `bench::exclusive()`, `bench_bc7_4k`'s 4096 x 4096 texture with every mip)
+measured a median of 6.12 s on this container's 4 workers, where `bench_bc7_4k` (`balanced`)
+measured 3.66 s; scaled to the budget's 16 cores, about 1.5 s and 0.9 s. GPU match:
+`etc2_every_mode_matches_the_gpu` (1,024 random ETC2 RGB8 blocks, in which all five modes
+occur, texel for texel) and `eac_matches_the_gpu` (ETC2 RGBA8's EAC alpha exactly, EAC RG11
+within one 8-bit step) upload the blocks and compare the GPU's sample with
+`euc_asset_format::etc`; lavapipe has no ETC2, so here they log "skipped: this device has no
+texture-compression-etc2" and pass.
+
+C10. Memory, computed for a reference set of one 2048 x 2048 texture with mips of each kind
+(5,592,405 texels each): on an adapter without BC, `web-client` holds opaque colour, alpha colour
+and a normal map as RGBA8 (4 bytes a texel each) and HDR as RGBA16F (8), 20 bytes a texel for the
+set, 111.8 MB; `web-client-etc2` holds them as ETC2 RGB8 (0.5), ETC2 RGBA8 (1), EAC RG11 (1) and
+RGB9E5 (4), 6.5 bytes, 36.4 MB, under a third. Measured (`measure_bc7_cpu_decode_2k`, ignored):
+that texture is 5,592,432 bytes as BC7, 2,796,216 as ETC2 RGB8 and 22,369,620 decoded to RGBA8;
+its single-threaded native CPU decode took a median of 0.050 s here. Not measured: the same decode
+in wasm32 (no wasm runner for an ignored bench in this container); it is part of the phone check.
+
+Not in the spec's budgets table: the row below needs a baseline under `verify/baselines`, a
+protected path, so it is proposed rather than added.
+
+Person check: add the budget row "ETC2 compression, 4K texture with mips (CPU, 16 cores) | ≤ 1.5
+s | 4 s | `bench_etc2_4k`" (BC7 `balanced`'s limits) and its baseline, after a run on the 16-core
+reference machine; this container's 4-worker run scales to about 1.5 s, so the target may need
+the reference run before it is set.
+
+Person check: run `etc2_every_mode_matches_the_gpu` and `eac_matches_the_gpu` on a device with
+`texture-compression-etc2` (a phone browser's adapter, an Apple GPU or a Vulkan driver with ETC2)
+and confirm they compare rather than skip.
+
+Person check (carried to VER-23): on a phone browser, load a 3D game's release with both
+packages, confirm the log names the ETC2 package, and measure the load time and memory against
+the same page with only the BC package.
+
+Tests: `etc2_quality_beside_bc7_balanced`; `bench_etc2_4k` and `measure_bc7_cpu_decode_2k`
+(ignored); the renderer's tests above; `the_page_picks_the_first_package_the_adapter_can_load`;
+`an_etc2_package_is_listed_after_bc_with_bc_as_the_fallback` and the page test's check that one
+package writes no list; `xtask`'s argument test for `--content-etc2`.
+
+### APIPE-50c ETC2 impostor atlases and virtual-texture pages
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | APIPE-50b | todo |
+
+**Goal.** Split from APIPE-50b (ruling C4). In `web-client-etc2` the impostor cook and the
+virtual-texture cook keep their atlases and pages uncompressed, so a 3D web game's impostors and
+virtual textures cost RGBA8 on the adapters that package is for. Cook them as the texture cook
+does (colour to ETC2 RGB8 or RGBA8 sRGB, normals to EAC RG11, HDR pages to RGB9E5): append
+`VtPageFormat` values (append only, as `TextureFormat`), map them in `atlas_format`, transcode
+them on upload on a device without ETC2 as REND-40 does for BC, and compress impostor atlases
+under `Compression::Etc2` in `impostor_cook`.
+
+**Done when.** A `web-client-etc2` cook writes ETC2 atlases and pages, every other target keeps
+its keys, a renderer test draws them on a device with ETC2 withheld (transcoded) and, where the
+device has it, as they are; `cargo run -p xtask -- ci`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md);
+[renderer.md](../../modules/rendering/renderer.md) (virtual texturing).
 

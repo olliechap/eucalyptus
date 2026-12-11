@@ -4,10 +4,10 @@
 //! texture_compression_bc`), or a block texture's size is not whole blocks, are the levels
 //! decoded on the CPU instead: to RGBA8, or to RGBA16F for BC6H so HDR stays HDR.
 //!
-//! The `web-client-etc2` cook's formats (ETC2, EAC RG11 and RGB9E5; APIPE-50a) have no RHI
-//! format yet, so they always take the CPU path, which reads every format: a package cooked for
-//! another adapter still loads, more slowly and larger. APIPE-50b uploads them as they are where
-//! the adapter has `texture-compression-etc2`.
+//! The `web-client-etc2` cook's formats (APIPE-50) upload as they are where the adapter has
+//! `texture-compression-etc2` (ETC2 and EAC RG11; EAC RG11 is two-channel as BC5 is), and
+//! RGB9E5 everywhere, since `rgb9e5ufloat` is core. Elsewhere the CPU path reads every format,
+//! so a package cooked for another adapter still loads, more slowly and larger.
 //!
 //! BC5 holds a normal map's X and Y only: sampled as is, blue is 0 and the shader rebuilds Z
 //! (`NormalMapUnpack { two_channel: true }`). The CPU fallback rebuilds Z itself, so
@@ -29,8 +29,8 @@ pub struct UploadedTexture {
     pub two_channel: bool,
 }
 
-/// The RHI format a cooked format uploads as when the GPU takes it as it is; `None` for a
-/// format the RHI has no value for yet (ETC2, EAC and RGB9E5 until APIPE-50b).
+/// The RHI format a cooked format uploads as when the GPU takes it as it is. `None` is kept
+/// for a format the RHI has no value for; every format has one today.
 pub fn gpu_format(format: TextureFormat) -> Option<Format> {
     Some(match format {
         TextureFormat::Rgba8 => Format::Rgba8Unorm,
@@ -40,12 +40,12 @@ pub fn gpu_format(format: TextureFormat) -> Option<Format> {
         TextureFormat::Bc5 => Format::Bc5RgUnorm,
         TextureFormat::Rgba16F => Format::Rgba16Float,
         TextureFormat::Bc6h => Format::Bc6hRgbUfloat,
-        TextureFormat::Etc2Rgb8
-        | TextureFormat::Etc2Rgb8Srgb
-        | TextureFormat::Etc2Rgba8
-        | TextureFormat::Etc2Rgba8Srgb
-        | TextureFormat::EacRg11
-        | TextureFormat::Rgb9e5 => return None,
+        TextureFormat::Etc2Rgb8 => Format::Etc2Rgb8Unorm,
+        TextureFormat::Etc2Rgb8Srgb => Format::Etc2Rgb8UnormSrgb,
+        TextureFormat::Etc2Rgba8 => Format::Etc2Rgba8Unorm,
+        TextureFormat::Etc2Rgba8Srgb => Format::Etc2Rgba8UnormSrgb,
+        TextureFormat::EacRg11 => Format::EacRg11Unorm,
+        TextureFormat::Rgb9e5 => Format::Rgb9e5Ufloat,
     })
 }
 
@@ -66,7 +66,7 @@ pub fn upload_cooked_texture(
     let supported = match cooked.format.family() {
         TextureFamily::Uncompressed => true,
         TextureFamily::Bc => device.caps().texture_compression_bc && whole_blocks,
-        TextureFamily::Etc2 => false,
+        TextureFamily::Etc2 => device.caps().texture_compression_etc2 && whole_blocks,
     };
     let usage = usage | TextureUsage::SAMPLED;
     if let Some(format) = gpu_format(cooked.format).filter(|_| supported) {
@@ -78,7 +78,7 @@ pub fn upload_cooked_texture(
             texture,
             format,
             cpu_decoded: false,
-            two_channel: cooked.format == TextureFormat::Bc5,
+            two_channel: matches!(cooked.format, TextureFormat::Bc5 | TextureFormat::EacRg11),
         });
     }
     let hdr = matches!(cooked.format, TextureFormat::Bc6h | TextureFormat::Rgb9e5);
