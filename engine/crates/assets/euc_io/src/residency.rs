@@ -1,6 +1,6 @@
 //! Residency: per-category budgets over the streaming pool, scores, eviction and reports.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use euc_asset_db::AssetId;
@@ -382,13 +382,13 @@ impl ResidencyManager {
         std::mem::take(&mut self.lock().pending)
     }
 
-    /// The evictions since the last call of the assets `mine` accepts, leaving the rest for
-    /// their owners: a streamer takes its own this way (IO-06).
-    pub fn take_evictions_where(&self, mut mine: impl FnMut(AssetId) -> bool) -> Vec<Eviction> {
+    /// The evictions since the last call of the assets in `mine`, leaving the rest for their
+    /// owners: a streamer takes its own this way (IO-06).
+    pub fn take_evictions_of(&self, mine: &BTreeSet<AssetId>) -> Vec<Eviction> {
         let mut inner = self.lock();
         let (taken, kept) = std::mem::take(&mut inner.pending)
             .into_iter()
-            .partition(|eviction| mine(eviction.id));
+            .partition(|eviction| mine.contains(&eviction.id));
         inner.pending = kept;
         taken
     }
@@ -619,7 +619,7 @@ mod tests {
         assert_eq!(manager.resident_level(AssetId(1)), Some(0));
         assert!(!manager.is_resident(AssetId(2)));
         // An owner takes only its own evictions.
-        let mine = manager.take_evictions_where(|id| id == AssetId(2));
+        let mine = manager.take_evictions_of(&BTreeSet::from([AssetId(2)]));
         assert!(mine.iter().all(|e| e.id == AssetId(2)) && !mine.is_empty());
         assert!(manager.take_evictions().iter().all(|e| e.id != AssetId(2)));
         // Dropping a level forgets it and every finer one; the last level takes the asset.

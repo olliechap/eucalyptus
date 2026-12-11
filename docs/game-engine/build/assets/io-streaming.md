@@ -215,7 +215,7 @@ pick by projected error.
   `LevelStreamer` with `StreamedAsset`, `StreamSource`, `StreamView`, `LevelEvent`,
   `StreamSettings` and `texel_sizes`. `ResidencyManager` gets the spec's distance term
   (`set_distance`, `distance_need`), a per-asset floor (`set_floor`), `remove_level` and
-  `take_evictions_where`.
+  `take_evictions_of`.
 - Settings: `io.stream_detail_pct`, `io.stream_hysteresis_pct`, `io.stream_lookahead_ms`,
   `io.stream_feedback_frames`, `io.stream_max_requests` (live, read into
   `IoSettings::stream`); `cook.stream_tail_px` (live).

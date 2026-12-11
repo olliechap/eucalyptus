@@ -29,7 +29,7 @@
 //! The streamer is owned by one system and runs on its thread: nothing here blocks, and every
 //! read goes through [`Io`] at the priorities above.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use euc_asset_db::AssetId;
 
@@ -457,8 +457,8 @@ impl LevelStreamer {
     /// Levels the residency manager evicted (over budget, or memory pressure): the consumer
     /// frees them.
     fn take_evictions(&mut self, residency: &ResidencyManager) {
-        let entries = &self.entries;
-        let evictions = residency.take_evictions_where(|id| entries.contains_key(&id));
+        let mine: BTreeSet<AssetId> = self.entries.keys().copied().collect();
+        let evictions = residency.take_evictions_of(&mine);
         for eviction in evictions {
             let level = eviction.level.unwrap_or(0);
             if let Some(entry) = self.entries.get_mut(&eviction.id) {
