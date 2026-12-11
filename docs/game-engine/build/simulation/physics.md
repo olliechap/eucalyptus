@@ -2233,13 +2233,14 @@ ignored without a word.
 **Still open.** `install(world)` still gives a world with no `SimJobs` the shared Normal pool,
 whatever app the game runs, and does no mode check. The step ignores its jobs today, so nothing
 differs yet. A backstop refusal where netcode's plugins already check the world's physics, and
-a decision on requiring an app at the next API break, are filed as PHYS-47.
+a decision on requiring an app at the next API break, are filed as PHYS-47 (the backstop is at
+review there).
 
 ### PHYS-47 Netcode refuses physics on a pool outside the app's job mode
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-46 | todo |
+| P4m | S | PHYS-46 | review |
 
 **Goal.** Filed by the #981 review of PHYS-46 (`reviews/p4m-pr981-review.md`, C4).
 `PhysicsPlugin::install_in` refuses a pool in another job mode, but `install(world)` does no
@@ -2259,6 +2260,52 @@ shared Normal pool is refused by the netcode plugin's check, naming `install_in`
 with `install_in` passes.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md); PHYS-46; KERN-41.
+
+**Built.** `NetcodeServerPlugin::install` and `NetcodeClientPlugin::install`
+(`euc_netcode/src/plugin.rs`, `check_physics_jobs`) check, after the kernel's tick rate and
+before adding the plugin, that the world's `SimJobs` pool runs in the app's job mode
+(`app.shared_jobs().mode()`, the mode `install_in` checks). A world with no `SimJobs` counts as
+Normal, the pool its step falls back to. Any mismatch is refused, a Deterministic pool in a
+Normal app included, with an error that names both modes, says to rebuild the world with
+physics on a pool in the app's mode, and names both ways to get one:
+`PhysicsPlugin::install_in(app, world)`, and `PhysicsPlugin::with_jobs` where a host builds the
+app (`DedicatedServerHost`, `NetClientLoop`). The check is in `install(app)`, not beside
+`check_physics` in the plugins' constructors, because only `install` has the app; it only reads,
+so a refused app is as it was. Adding the plugin with `App::add_plugin` directly skips it, as it
+skips the tick-rate check: `install` is the documented path, and every engine caller uses it.
+
+Test: `euc_netcode/tests/plugins.rs`
+`netcode_refuses_physics_on_a_pool_outside_the_apps_job_mode`, on both the server and the
+client:
+- In a Deterministic app with two workers, a world installed with `install(world)` (the shared
+  Normal pool) is refused, naming `install_in`, `with_jobs` and the Normal pool, and so is a world
+  installed with `install_in` whose `SimJobs` was then removed. Neither app holds netcode's
+  plugin after the refusal.
+- The same with `install_in` passes, and so does `install(world)` in a Normal app.
+- A Normal app whose world was given a Deterministic pool with `with_jobs` is refused.
+
+Mutations, each failing the test: the check removed from either `install`; both checks moved
+after `add_plugin`; refusing only in a Deterministic app.
+
+**Still open.** Netcode's own prediction steps run on Normal pools it makes, not the world's
+(NETC-56). The headless hosts build their app after the world, so a Deterministic host needs a
+second pool to pass the check (KERN-43).
+
+**Decision for a person: should `PhysicsPlugin::install` require an app at the next API
+break?** Not decided here.
+- (a) Keep `install(world)` for worlds with no app (tests, cooks, tools) and rely on
+  `install_in` plus this netcode backstop. Nothing breaks; a single-player Deterministic game
+  that never installs netcode can still run physics on the shared Normal pool unnoticed.
+- (b) Make `install` take `&App` (today's `install_in`) and add `install_detached(world)` for
+  worlds with no app. Every game and test call site changes once; the unchecked path is then
+  named as such.
+- (c) Keep both names, but have `install(world)` log a warning when it falls back to the shared
+  pool. Nothing breaks, but a warning is easy to miss.
+
+Delegated ruling: (b) with the host and backstop amendments, `reviews/p4m-pr986-review.md`; a
+person records it as decided. The amendments: the hosts accept the pool (KERN-43) before or with
+the rename, the netcode backstop stays after it, and `install_detached` keeps the shared-pool
+fallback for app-less worlds only. Until then (a) holds.
 
 ## Module rules for implementers
 

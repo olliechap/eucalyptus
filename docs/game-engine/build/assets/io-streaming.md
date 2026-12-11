@@ -1171,7 +1171,7 @@ into the dependency index. Keep the rule that a named asset comes with its closu
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | IO-17 | todo |
+| P5 | S | IO-17 | review |
 
 **Goal.** Filed by the IO-17 design ruling. `RangedBytes` keeps every chunk it fetched for the
 session, so a long browser session holds the whole package in the end. Evict chunks no parked or
@@ -1182,6 +1182,52 @@ overlay. Cap the range fetches in flight too (review N2).
 **Ship precondition** (`reviews/p4w-pr969-review.md` C2). This must land before a 3D web game
 ships whose package is over about 1 GiB, and before VER-33's slice if that slice's package is.
 wasm32 has at most 4 GiB of address space and Chrome caps a tab below that.
+
+**Built (review).**
+- `euc_io::ranged::RangedLimits { budget_bytes, max_fetches }` and `RangedBytes::with_limits`;
+  `IoSettings::ranged_limits` from `io.web_chunk_budget_mb` (default 768, 64 to 3072 MB) and
+  `io.web_fetches_in_flight` (default 8, 1 to 64), both live: the browser client reads them from
+  the game's saved values (`PlayerSettingsDesc::game_values`) when it opens a ranged package.
+- Chunks carry a last-use stamp; past the budget the least recently used chunks that no waiting
+  read needs are dropped, when a chunk arrives and at each frame's end (`RangedBytes::end_frame`,
+  from `Io::pump` through `Vfs::end_fetch_frame` and `MountSource::end_fetch_frame`). A read that
+  got `IoError::Pending` keeps its range's chunks, past the budget if it must, until it reads
+  them or for `WAIT_HOLD_FRAMES` (300) frames without asking again, so a cancelled read's hold
+  runs out. A read whose chunks are all in copies them under one lock.
+- At most `max_fetches` fetches are outstanding; `want` asks for the rest on a later call.
+- `RangedStats` gains `bytes_budget` and `evictions`, `IoStats` `fetch_budget` and
+  `fetch_evictions`, and the IO overlay's fetch line reads "x / y MB held, n dropped" with
+  "OVER" past the budget.
+- Tests (`euc_io` `tests/ranged.rs`): `chunks_past_the_budget_are_dropped_least_recently_used_first`
+  (LRU, not first fetched; a dropped chunk fetched again; the overlay line),
+  `a_waiting_read_keeps_its_chunks_and_fetches_are_capped` (a read of 5 chunks with a one-chunk
+  budget and 2 fetches at once completes, at most 2 in flight), `a_cancelled_reads_hold_runs_out`;
+  `saved_values_reach_the_scheduler_and_budgets` covers the settings.
+- Provisional on: IO-17, APIPE-38, AUD-20 (at `review`).
+
+**Follow-up (review).** This answers `reviews/p4w-pr987-postmerge-review.md`, F1 to F5.
+- **F1.** `Content::fetch_start` fetches with `RangedBytes::prefetch`, which asks within the fetch cap, holds nothing, and reports a failed fetch.
+  - With no start content, the start set is the package's chunks from `data_off` that fit `io.web_chunk_budget_mb`.
+  - A named start set larger than the budget fails with an error that names the setting and both sizes.
+  - Test: `a_web_client_start_set_is_its_paths_with_everything_they_need`, budget sections.
+- **F2.**
+  - `ready` registers its hold inside `want`'s lock, before any fetch starts (`want_and_wait`).
+  - `PackageReader::stored_blocks` copies a ranged span with one `bytes_at` under one lock, then checks each block.
+  - `read_range` reads its blocks through `stored_blocks` too, so a range is held and copied as one span. `read_block` and `read_block_into` are gone.
+  - Test: `a_read_keeps_its_chunks_from_before_its_fetches_start`, with a fetcher that delivers inside `fetch` and a one-chunk budget.
+- **F3.**
+  - A failed fetch releases the read's hold (`take_failure`).
+  - A block that fails its hash had already released its hold, because the span is copied before it is checked.
+  - Test: `a_failed_read_stops_keeping_its_chunks`.
+- **F4.** Tests `a_range_read_larger_than_the_budget_completes_and_lets_its_chunks_go` and `asking_for_a_chunk_that_is_in_marks_it_used`. Mutation pass, each mutant caught:
+  - the release in `copy_in`: 4 tests fail;
+  - the touch in `want`: 1 test fails;
+  - holding in `ready`: 5 tests fail;
+  - the release on a failed fetch: 1 test fails.
+- **F5.**
+  - Holds keep a per-chunk count (`held`).
+  - `evict` walks the LRU only until enough bytes are freed, with no copy of the LRU and no rebuilt set.
+  - The module spec's "Still to do" line is fixed.
 
 ### IO-22 Signed per-block hashes for packages read over HTTP
 
