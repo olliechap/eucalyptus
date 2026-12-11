@@ -619,7 +619,7 @@ existing ones that pin them, unchanged:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | KERN-04 | todo |
+| P4 | M | KERN-04 | doing |
 
 **Goal.** Two crate-private building blocks, tested on their own and used by nothing yet: a
 work-stealing deque of job tokens with LIFO pop for its owner and FIFO steal for everyone else,
