@@ -556,7 +556,7 @@ impl RenderFeature for HlodFeature {
                         [BindingResource::buffer(view)],
                     );
                     ctx.encoder.set_bind_group(1, scene_group);
-                    ctx.bind_sequential(2, &HLOD_PASS, layout, [BindingResource::buffer(records)]);
+                    ctx.bind_sequential(2, HLOD_PASS, layout, [BindingResource::buffer(records)]);
                     for d in draws {
                         ctx.encoder.set_vertex_buffer(0, d.vertices, 0);
                         ctx.encoder.set_index_buffer(d.indices, 0, IndexFormat::U32);

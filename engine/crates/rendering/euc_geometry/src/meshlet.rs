@@ -33,9 +33,9 @@ use euc_renderer::{
     PrepareContext, RenderError, RenderGraph, TextureRead, View, ViewId, ViewKind, VIS_CLUSTERS,
 };
 use euc_rhi::{
-    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device,
-    PipelineDesc, PipelineHandle, ShaderStages, Texture, TextureDesc,
+    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
+    Buffer, BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device, PipelineDesc,
+    PipelineHandle, ShaderStages, Texture, TextureDesc,
 };
 
 use crate::culling::{BAND_WGSL, OCCLUSION_WGSL, PICK_LOD_WGSL};

@@ -708,7 +708,7 @@ impl ProbePages {
                     for blend in &blends {
                         ctx.bind_sequential(
                             0,
-                            &PAGE_BLEND_PASS,
+                            PAGE_BLEND_PASS,
                             group,
                             [
                                 BindingResource::buffer(blend.params),

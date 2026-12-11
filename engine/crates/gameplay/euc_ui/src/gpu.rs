@@ -403,7 +403,12 @@ impl UiDraw {
             return;
         }
         rec.encoder().set_pipeline(self.pipeline);
-        rec.bind_sequential(2, "euc_ui.scene_depth", self.depth_layout, [BindingResource::Texture(depth)]);
+        rec.bind_sequential(
+            2,
+            "euc_ui.scene_depth",
+            self.depth_layout,
+            [BindingResource::Texture(depth)],
+        );
         self.record_batches(rec.encoder());
     }
 

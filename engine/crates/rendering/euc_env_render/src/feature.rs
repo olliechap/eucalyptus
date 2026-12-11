@@ -1624,7 +1624,7 @@ impl EnvironmentFeature {
                             BindingResource::Texture(out),
                             BindingResource::Texture(layer_out),
                         ]);
-                        ctx.bind_sequential(1, &CLOUD_SKY_PASS, layout, resources);
+                        ctx.bind_sequential(1, CLOUD_SKY_PASS, layout, resources);
                         let [w, h] = crate::clouds::CLOUD_SKY_SIZE;
                         ctx.encoder
                             .dispatch((w / stride).div_ceil(8), (h / stride).div_ceil(8), 1);
@@ -1675,7 +1675,7 @@ impl EnvironmentFeature {
                         ctx.encoder.set_pipeline(pipeline);
                         ctx.bind_sequential(
                             0,
-                            &SKY_CAPTURE_PASS,
+                            SKY_CAPTURE_PASS,
                             layout,
                             [
                                 BindingResource::buffer(uniform),
@@ -1740,7 +1740,7 @@ impl EnvironmentFeature {
                         for (mip, view) in views.iter().enumerate() {
                             ctx.bind_sequential(
                                 0,
-                                &SKY_CUBEMAP_PASS,
+                                SKY_CUBEMAP_PASS,
                                 layout,
                                 [
                                     BindingResource::buffer(uniform),
@@ -2242,7 +2242,7 @@ impl EnvironmentFeature {
                             ctx.bind_desc(0, &view_group);
                             ctx.bind_sequential(
                                 1,
-                                &FOG_INJECT_PASS,
+                                FOG_INJECT_PASS,
                                 inject_layout,
                                 [
                                     BindingResource::buffer(uniform),
@@ -2252,7 +2252,7 @@ impl EnvironmentFeature {
                             );
                             ctx.bind_sequential(
                                 2,
-                                &FOG_INJECT_PASS,
+                                FOG_INJECT_PASS,
                                 inject_target_layout,
                                 [BindingResource::Buffer {
                                     buffer: inject_targets,
@@ -2272,7 +2272,7 @@ impl EnvironmentFeature {
                     ctx.bind_desc(0, &view_group);
                     ctx.bind_sequential(
                         1,
-                        &FOG_LIGHT_PASS,
+                        FOG_LIGHT_PASS,
                         light_layout,
                         [
                             BindingResource::buffer(uniform),
@@ -2335,7 +2335,7 @@ impl EnvironmentFeature {
                     );
                     ctx.bind_sequential(
                         1,
-                        &FOG_INTEGRATE_PASS,
+                        FOG_INTEGRATE_PASS,
                         integrate_layout,
                         [
                             BindingResource::buffer(uniform),
@@ -2395,7 +2395,7 @@ impl EnvironmentFeature {
                         );
                         ctx.bind_sequential(
                             1,
-                            &FOG_APPLY_PASS,
+                            FOG_APPLY_PASS,
                             apply_layout,
                             [
                                 BindingResource::Texture(depth),
@@ -2807,7 +2807,7 @@ impl EnvironmentFeature {
                             view_layout,
                             [BindingResource::buffer(view_uniforms)],
                         );
-                        ctx.bind_sequential(1, &CLOUD_DENSITY_PASS, layout, resources);
+                        ctx.bind_sequential(1, CLOUD_DENSITY_PASS, layout, resources);
                         ctx.encoder.draw(3, 1, 0, 0);
                         ctx.end_render_pass();
                     }
@@ -2875,7 +2875,7 @@ impl EnvironmentFeature {
                         );
                         ctx.bind_sequential(
                             1,
-                            &CLOUDS_FLAT_PASS,
+                            CLOUDS_FLAT_PASS,
                             layout,
                             [
                                 BindingResource::Texture(depth),
@@ -3086,7 +3086,7 @@ impl EnvironmentFeature {
                     );
                     ctx.bind_sequential(
                         1,
-                        &CLOUDS_PASS,
+                        CLOUDS_PASS,
                         layout,
                         [
                             BindingResource::buffer(uniform),
@@ -3169,7 +3169,7 @@ impl EnvironmentFeature {
                         );
                         ctx.bind_sequential(
                             1,
-                            &CLOUDS_APPLY_PASS,
+                            CLOUDS_APPLY_PASS,
                             layout,
                             [
                                 BindingResource::buffer(uniform),

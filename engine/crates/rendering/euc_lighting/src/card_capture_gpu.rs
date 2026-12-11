@@ -179,7 +179,7 @@ impl CardCaptureDispatch {
             }];
             bindings.extend(self.scratch.iter().map(|t| BindingResource::Texture(*t)));
             bindings.extend(self.atlas.iter().map(|t| BindingResource::Texture(*t)));
-            rec.bind_sequential(0, &SURFACE_CACHE_CAPTURE_PASS, self.resolve.1, bindings);
+            rec.bind_sequential(0, SURFACE_CACHE_CAPTURE_PASS, self.resolve.1, bindings);
             let size = [w >> job.shift, h >> job.shift];
             rec.encoder()
                 .dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);

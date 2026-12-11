@@ -34,9 +34,8 @@ use euc_renderer::{
     GeometryId, GpuScene, InstanceDesc, InstanceId, MaterialId, PrepareContext, RenderError,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer,
-    ComputePassDesc, Device, Format, PipelineHandle, Texture, TextureDesc, TextureRegion,
-    TextureUsage,
+    BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, ComputePassDesc, Device,
+    Format, PipelineHandle, Texture, TextureDesc, TextureRegion, TextureUsage,
 };
 
 /// How the culls read the cull table, a `texture_2d<u32>` bound as `cull_table`: entry `i` is

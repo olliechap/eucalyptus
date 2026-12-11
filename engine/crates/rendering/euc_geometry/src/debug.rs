@@ -23,10 +23,10 @@ use euc_renderer::{
     DRAW_VISIBLE, GBUFFER_DEPTH, OUTPUT,
 };
 use euc_rhi::{
-    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, BlendMode, ColorTarget, CompareFunction, DepthState, Format, GraphicsPipelineDesc,
-    IndexFormat, LoadOp, PipelineDesc, RasterState, ShaderStages, StoreOp, VertexAttribute,
-    VertexBufferLayout, VertexFormat, VertexStepMode,
+    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
+    BlendMode, ColorTarget, CompareFunction, DepthState, Format, GraphicsPipelineDesc, IndexFormat,
+    LoadOp, PipelineDesc, RasterState, ShaderStages, StoreOp, VertexAttribute, VertexBufferLayout,
+    VertexFormat, VertexStepMode,
 };
 
 /// The setting that picks the geometry debug view.

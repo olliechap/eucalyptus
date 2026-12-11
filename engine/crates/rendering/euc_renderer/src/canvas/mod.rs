@@ -19,11 +19,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use euc_rhi::{
-    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, BlendMode, BufferDesc, BufferUsage, ColorTarget, Device, Format,
-    GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, PipelineStatus, Sampler,
-    SamplerDesc, SamplerKind, ShaderLibrary, ShaderStages, StoreOp, Texture, TextureDesc,
-    TextureRegion, TextureUsage, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
+    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
+    BlendMode, BufferDesc, BufferUsage, ColorTarget, Device, Format, GraphicsPipelineDesc, LoadOp,
+    PipelineDesc, PipelineHandle, PipelineStatus, Sampler, SamplerDesc, SamplerKind, ShaderLibrary,
+    ShaderStages, StoreOp, Texture, TextureDesc, TextureRegion, TextureUsage, VertexAttribute,
+    VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
 use crate::deferred::{SpriteFeature, OUTPUT};

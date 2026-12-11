@@ -811,8 +811,10 @@ impl RenderGraph {
         // Last frame's infos, emptied, keep their access lists' capacity.
         infos.truncate(self.passes.len());
         for info in infos.iter_mut() {
-            let (mut accesses, mut color) =
-                (std::mem::take(&mut info.accesses), std::mem::take(&mut info.color));
+            let (mut accesses, mut color) = (
+                std::mem::take(&mut info.accesses),
+                std::mem::take(&mut info.color),
+            );
             accesses.clear();
             color.clear();
             *info = PassInfo {
@@ -2237,7 +2239,9 @@ impl CompiledGraph {
             .enumerate()
             .map(|(position, &pass)| {
                 let view_id = schedule.pass_views[pass].map(|v| schedule.views[v]);
-                let (color, depth) = self.attachments[position].clone();
+                // Each pass records once: its attachment list moves into its context (REND-53).
+                let color = std::mem::take(&mut self.attachments[position].0);
+                let depth = self.attachments[position].1;
                 let viewport = color
                     .iter()
                     .map(|c| c.texture.id)

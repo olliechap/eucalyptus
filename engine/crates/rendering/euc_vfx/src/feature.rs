@@ -2515,7 +2515,7 @@ impl RenderFeature for VfxFeature {
                         );
                         ctx.bind_sequential(
                             1,
-                            &FOG_MEDIA_PASS,
+                            FOG_MEDIA_PASS,
                             media_layout,
                             [
                                 BindingResource::buffer(params),

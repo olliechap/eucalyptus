@@ -934,7 +934,7 @@ impl SurfaceCacheDispatch {
             timestamps,
         });
         rec.encoder().set_pipeline(pipeline);
-        rec.bind_sequential(0, &label, group, bindings.to_vec());
+        rec.bind_sequential(0, label, group, bindings.to_vec());
         rec.encoder().dispatch(groups[0], groups[1], 1);
         rec.encoder().end_compute_pass();
     }

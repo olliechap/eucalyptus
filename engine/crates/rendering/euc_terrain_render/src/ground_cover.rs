@@ -1887,7 +1887,7 @@ impl RenderFeature for GroundCoverFeature {
                     if let Some(draw) = tufts {
                         ctx.encoder.set_pipeline(draw.pipeline);
                         ctx.bind_desc(0, &view_group);
-                        ctx.bind_sequential(1, &GROUND_COVER_PASS, data_layout, data);
+                        ctx.bind_sequential(1, GROUND_COVER_PASS, data_layout, data);
                         ctx.bind_desc(2, &inputs_group);
                         ctx.encoder.set_bind_group(3, draw.bind_group);
                         for &slot in &slots {

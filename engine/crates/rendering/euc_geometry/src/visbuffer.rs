@@ -40,10 +40,10 @@ use euc_renderer::{
     ViewId, GBUFFER_DEPTH, VIS_CLUSTERS, VIS_IDS,
 };
 use euc_rhi::{
-    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
-    BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc,
-    ComputePipelineDesc, CullMode, DepthState, Device, Format, FrontFace, GraphicsPipelineDesc,
-    LoadOp, PipelineDesc, PipelineHandle, ShaderStages, StoreOp,
+    BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
+    Buffer, BufferDesc, BufferUsage, ColorTarget, ComputePassDesc, ComputePipelineDesc, CullMode,
+    DepthState, Device, Format, FrontFace, GraphicsPipelineDesc, LoadOp, PipelineDesc,
+    PipelineHandle, ShaderStages, StoreOp,
 };
 
 /// The graph buffer with the id raster's indirect draws: three `[384, records, 0, first]` for

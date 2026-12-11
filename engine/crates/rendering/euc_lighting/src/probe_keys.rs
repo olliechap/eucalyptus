@@ -188,7 +188,7 @@ impl ProbeKeys {
                     ctx.encoder.set_pipeline(pipeline);
                     ctx.bind_sequential(
                         0,
-                        &PROBE_BLEND_PASS,
+                        PROBE_BLEND_PASS,
                         group,
                         [
                             BindingResource::buffer(params),

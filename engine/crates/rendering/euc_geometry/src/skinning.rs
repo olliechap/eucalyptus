@@ -31,9 +31,9 @@ use euc_renderer::{
     PassKind, PrepareContext, RenderError, RenderFeature, RenderGraph, View,
 };
 use euc_rhi::{
-    AccessScope, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
-    BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc,
-    ComputePipelineDesc, Device, PipelineDesc, PipelineHandle, ShaderStages,
+    AccessScope, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
+    BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device,
+    PipelineDesc, PipelineHandle, ShaderStages,
 };
 
 use crate::timing::PassTimings;
@@ -1142,7 +1142,7 @@ impl Skinning {
                     ctx.encoder.set_pipeline(pipeline);
                     ctx.bind_sequential(
                         0,
-                        &SKIN_PASS,
+                        SKIN_PASS,
                         layout,
                         [
                             BindingResource::buffer(jobs),

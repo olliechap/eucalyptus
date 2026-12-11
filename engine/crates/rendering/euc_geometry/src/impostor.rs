@@ -2781,7 +2781,7 @@ impl RenderFeature for ImpostorFeature {
                                 first,
                                 count,
                             } => {
-                                ctx.bind_sequential(2, &IMPOSTOR_PASS, layout, resources);
+                                ctx.bind_sequential(2, IMPOSTOR_PASS, layout, resources);
                                 ctx.encoder.draw(6 * count, 1, 6 * first, 0);
                             }
                             Draw::Pool {
@@ -2809,7 +2809,7 @@ impl RenderFeature for ImpostorFeature {
                                     continue;
                                 };
                                 resources.push(BindingResource::buffer(handover));
-                                ctx.bind_sequential(2, &IMPOSTOR_PASS, layout, resources);
+                                ctx.bind_sequential(2, IMPOSTOR_PASS, layout, resources);
                                 ctx.encoder
                                     .draw_indirect(handover, u64::from(index) * ARGS_BYTES);
                             }
