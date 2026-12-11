@@ -592,7 +592,7 @@ pub fn serve(dir: &Path, port: u16) -> Result<(), String> {
 /// Answers every connection `listener` takes, each on its own thread: a browser opens
 /// connections it may never send a request on (preconnects), and one of those must not hold up
 /// the page's requests. A connection that sends nothing for `IDLE` is dropped.
-fn listen(listener: &TcpListener, dir: &Path, report: bool) {
+pub(crate) fn listen(listener: &TcpListener, dir: &Path, report: bool) {
     const IDLE: std::time::Duration = std::time::Duration::from_secs(10);
     for stream in listener.incoming() {
         match stream {
@@ -1081,9 +1081,9 @@ const KEY_LINE: &str = "euc: the key reached the game (frame ";
 /// The fixture's frame count line, before its device loss and after the recovery.
 const FRAMES_LINE: &str = "euc: frames drawn ";
 /// What a WebGPU run prints when its shots are blank, so every log says what it did not check.
-pub const WEBGPU_PIXELS_NOT_JUDGED: &str = "web smoke: WebGPU pixels not judged (headless Chrome does not composite a WebGPU canvas); a game's page does not check its own frames (VER-40)";
+pub const WEBGPU_PIXELS_NOT_JUDGED: &str = "web smoke: WebGPU pixels not judged (the shot was blank: headless Chrome may not composite a WebGPU canvas); a game's page does not check its own frames (VER-40)";
 /// What the fixture's WebGPU run prints instead: its own frame checks judged its pixels.
-pub const WEBGPU_SHOT_NOT_JUDGED: &str = "web smoke: WebGPU screenshot not judged (headless Chrome does not composite a WebGPU canvas); the page's frame checks judged its pixels (VER-40)";
+pub const WEBGPU_SHOT_NOT_JUDGED: &str = "web smoke: WebGPU screenshot not judged (the shot was blank: headless Chrome may not composite a WebGPU canvas); the page's frame checks judged its pixels (VER-40)";
 /// The prefix of `euc_client`'s frame check lines (VER-40).
 const FRAME_CHECK_LINE: &str = "euc: frame check ";
 /// How far a checked colour may be from the one the fixture draws, per channel.
@@ -1139,9 +1139,10 @@ pub struct Smoke {
 /// no WebGPU adapter fails, naming the switch. With `fixture`, each run also sees the page
 /// lose its device and recover, and the fixture's validation-error count must be 0 before the
 /// loss and after the recovery, and its frame counts must rise from before the loss, to after
-/// the recovery, to the frame that drew the key. Headless Chromium does not composite a
-/// WebGPU canvas, so the WebGPU run judges its screenshots only when they are not one flat
-/// colour, and otherwise says so (see VER-40).
+/// the recovery, to the frame that drew the key. A screenshot of a WebGPU canvas in
+/// headless Chromium may be blank (VER-40 saw blank ones; VER-32's was drawn), so the WebGPU
+/// run judges its screenshots only when they are not one flat colour, and otherwise says so
+/// (see VER-40).
 pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
     let exe = crate::cdp::find_chromium().ok_or("no Chromium: set CHROME or install one")?;
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -1348,7 +1349,7 @@ fn smoke_on(
             println!("web smoke ({}): {line}", gpu.backend());
         }
     }
-    // Headless Chromium does not composite a WebGPU canvas (a screenshot of one is blank), so
+    // A screenshot of a WebGPU canvas in headless Chromium may be blank (VER-40), so
     // the WebGPU run judges its pixels only when the shot is not one flat colour; the frame
     // lines above stand in for them meanwhile.
     let pixels = if gpu == PageGpu::Gl {
@@ -1410,7 +1411,7 @@ pub fn console_lines(events: &[serde_json::Value]) -> Vec<String> {
 }
 
 /// Whether `png` is one flat colour (or not a PNG).
-fn is_flat(png: &[u8]) -> bool {
+pub(crate) fn is_flat(png: &[u8]) -> bool {
     let Ok(image) = image::load_from_memory_with_format(png, image::ImageFormat::Png) else {
         return true;
     };
@@ -2007,7 +2008,10 @@ fn failure(what: &str, errors: &[String]) -> String {
 }
 
 /// Runs `script` in the page, waiting for its promise, and returns its value or its rejection.
-fn evaluate(page: &mut crate::cdp::Page, script: &str) -> Result<serde_json::Value, String> {
+pub(crate) fn evaluate(
+    page: &mut crate::cdp::Page,
+    script: &str,
+) -> Result<serde_json::Value, String> {
     let result = page.call(
         "Runtime.evaluate",
         serde_json::json!({ "expression": script, "awaitPromise": true, "returnByValue": true }),
@@ -2187,7 +2191,7 @@ pub fn check_shot(png: &[u8], fixture: bool) -> Result<(), String> {
 }
 
 /// Standard base64 with padding, as DevTools sends screenshots.
-fn base64_decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let value = |c: u8| match c {
         b'A'..=b'Z' => Some(c - b'A'),
         b'a'..=b'z' => Some(c - b'a' + 26),

@@ -696,10 +696,10 @@ mod tests {
     }
 
     #[test]
-    fn the_nightly_pipeline_runs_every_nightly_gate_and_the_starter_check() {
+    fn the_nightly_pipeline_runs_every_nightly_gate_the_starter_check_and_the_3d_web_smoke() {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let pipeline = CiPipeline::load(&workspace, NIGHTLY).unwrap();
-        assert_eq!(pipeline.steps.len(), 3);
+        assert_eq!(pipeline.steps.len(), 4);
         assert_eq!(
             pipeline.steps[0].step,
             CiStep::Verify(
@@ -724,6 +724,12 @@ mod tests {
                     .to_vec()
             )
         );
+        // The 3D fixture on WebGPU in headless Chromium (VER-32).
+        assert_eq!(
+            pipeline.steps[3].step,
+            CiStep::Xtask(vec!["web-3d".to_string()])
+        );
+        assert_eq!(pipeline.steps[3].timeout_min, Some(20));
     }
 
     #[test]
