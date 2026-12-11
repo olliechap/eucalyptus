@@ -27,8 +27,8 @@ use crate::query::{
     recycle, Access, ClaimBuffers, Claimed, ColRef, Offer, QueryData, QueryFilter, QueryIter,
     ReadOnlyQueryData,
 };
-use crate::storage::Column;
 use crate::schedule::{Anchor, OrderTarget, SystemSet};
+use crate::storage::Column;
 use crate::{
     CommandBuffer, Component, EcsError, Entity, EntityReserver, Event, EventQueues, Location,
     QueryState, Resource, World, WorldOp,
