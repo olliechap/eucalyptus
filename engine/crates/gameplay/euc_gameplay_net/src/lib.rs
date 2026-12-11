@@ -106,7 +106,8 @@ pub use projectile::{
     PROJECTILE_VELOCITY_RANGE,
 };
 pub use record::{
-    mark_discontinuity, MotionDiscontinuity, RECORD_BEFORE_RESPAWN, RECORD_MOTION, RESPAWN_MIRRORS,
+    mark_discontinuity, mark_teleport, MotionDiscontinuity, MotionTeleport, RECORD_BEFORE_RESPAWN,
+    RECORD_MOTION, RESPAWN_MIRRORS,
 };
 pub use riders::{NetRiderSeat, FOLLOW_SEATS, PUBLISH_SEATS};
 pub use seats::{
