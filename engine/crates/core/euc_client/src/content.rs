@@ -65,16 +65,16 @@ pub fn parse_content_variants(text: &str) -> Vec<ContentVariant> {
         .collect()
 }
 
-/// The first entry whose features the adapter has (`has`), skipping any that names a feature
-/// this client does not know; `None` when none fits.
-pub fn pick_content_variant(
-    variants: &[ContentVariant],
-    has: impl Fn(&str) -> bool,
-) -> Option<&ContentVariant> {
+/// The first entry whose features are all in `has` (the adapter's), skipping any that names a
+/// feature this client does not know; `None` when none fits.
+pub fn pick_content_variant<'a>(
+    variants: &'a [ContentVariant],
+    has: &[&str],
+) -> Option<&'a ContentVariant> {
     variants.iter().find(|v| {
         v.requires
             .iter()
-            .all(|f| KNOWN_CONTENT_FEATURES.contains(&f.as_str()) && has(f))
+            .all(|f| KNOWN_CONTENT_FEATURES.contains(&f.as_str()) && has.contains(&f.as_str()))
     })
 }
 
@@ -173,9 +173,7 @@ mod tests {
         assert_eq!(list[1].url, "e.2.mpak");
         assert_eq!(list[1].requires, ["texture-compression-etc2"]);
         assert!(list[2].requires.is_empty());
-        let pick = |features: &[&str]| {
-            pick_content_variant(&list, |f| features.contains(&f)).map(|v| v.url.clone())
-        };
+        let pick = |features: &[&str]| pick_content_variant(&list, features).map(|v| v.url.clone());
         assert_eq!(
             pick(&["texture-compression-bc"]).as_deref(),
             Some("c.1.mpak")
@@ -198,9 +196,7 @@ mod tests {
         let list = parse_content_variants(
             "x.mpak texture-compression-new; a.mpak texture-compression-astc; c.mpak",
         );
-        let pick = |features: &[&str]| {
-            pick_content_variant(&list, |f| features.contains(&f)).map(|v| v.url.clone())
-        };
+        let pick = |features: &[&str]| pick_content_variant(&list, features).map(|v| v.url.clone());
         assert_eq!(
             pick(&["texture-compression-new", "texture-compression-astc"]).as_deref(),
             Some("a.mpak")
@@ -210,7 +206,7 @@ mod tests {
             Some("c.mpak")
         );
         assert_eq!(
-            pick_content_variant(&parse_content_variants(""), |_| true),
+            pick_content_variant(&parse_content_variants(""), &KNOWN_CONTENT_FEATURES),
             None
         );
     }
