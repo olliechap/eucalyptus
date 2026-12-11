@@ -17,10 +17,11 @@ pub const CRATES: &[&str] = &[
     "euc_rhi",
     "euc_audio_codec",
     "euc_transport",
+    "euc_online",
 ];
 
 /// Tests that must run and pass on wasm32: KERN-32's, MEM-18's, RHI-34's, AUD-20's (and
-/// AUD-22's) and TRAN-34's. Others may
+/// AUD-22's), TRAN-34's and ONLN-26's. Others may
 /// run beside them. Node has no WebCodecs, so AUD-20's checks the refusal there; its decode test
 /// runs here too and checks the decode only in a browser that has WebCodecs.
 pub const REQUIRED: &[&str] = &[
@@ -42,6 +43,14 @@ pub const REQUIRED: &[&str] = &[
     "web_tests::a_page_without_web_transport_refuses_the_session",
     "web_tests::datagrams_travel_through_the_session",
     "web_tests::a_refused_or_ended_session_is_closed",
+    "fetch::tests::a_page_without_fetch_refuses_the_transport",
+    "fetch::tests::a_call_posts_grpc_web_and_reads_its_reply",
+    "fetch::tests::statuses_come_from_the_head_the_http_status_or_the_trailers",
+    "fetch::tests::a_reply_past_the_cap_is_refused_and_its_fetch_aborted",
+    "fetch::tests::a_failed_fetch_is_a_transport_error",
+    "fetch::tests::cancel_and_drop_abort_the_fetches",
+    "fetch::tests::late_calls_are_reaped_and_the_queue_is_capped",
+    "fetch::tests::a_client_signs_in_and_reads_its_profile_over_fetch",
 ];
 
 /// What the step needs that this machine lacks, or `None`: node, the wasm32 target and the

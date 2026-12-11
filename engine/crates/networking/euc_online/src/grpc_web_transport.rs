@@ -45,7 +45,8 @@
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read, Write};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use crate::grpc_web::{self, MAX_AUTH_BYTES, MAX_MESSAGE_BYTES};
 use crate::{CallId, CallPoll, Method, OnlineError, OnlineTransport, REPLY_LINGER};

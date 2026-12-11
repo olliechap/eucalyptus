@@ -1871,10 +1871,15 @@ dependencies = [
  "euc_tls",
  "euc_transport",
  "getrandom 0.4.3",
+ "js-sys",
  "libc",
  "prost",
  "serde_json",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-time",
  "zeroize",
 ]
 
@@ -1898,6 +1903,7 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-web",
+ "tower-layer",
  "tracing",
  "tracing-subscriber",
  "zeroize",
