@@ -1246,15 +1246,15 @@ impl Dab {
     }
 
     /// Appends the falloff weights of samples `start..end` of the row at local `z`
-    /// (TERR-37): [`Self::falloff`] of each, with the index counted in `f64` (exact below
-    /// 2^53) so that the loop has no integer conversion and runs several samples at a time.
+    /// (TERR-37): [`Self::falloff`] of each, at the same `x` and `dz` as [`Self::weight`]
+    /// takes, in a loop the compiler runs several samples at a time.
     fn falloff_row(&self, start: usize, end: usize, z: f64, out: &mut Vec<f64>) {
         let dz = z - self.z;
         let dz2 = dz * dz;
         let from = out.len();
         out.resize(from + (end - start), 0.0);
-        // A tile's resolution is a `u16`, so the index fits an `i32`, whose
-        // conversion to `f64` is exact and runs several at a time.
+        // A tile's resolution is a `u16`, so the index fits an `i32`, whose conversion to
+        // `f64` is exact, as `usize`'s is, and runs several at a time.
         let first = start as i32;
         for (k, w) in out[from..].iter_mut().enumerate() {
             let i = f64::from(first + k as i32);
@@ -1552,14 +1552,14 @@ fn stroke_tile(tile: &mut SourceTile, op: BrushOp, dabs: &[Dab]) {
         1
     };
     let band_rows = n.div_ceil(threads);
-    let mut heights = tile.heights.chunks_mut(band_rows * n);
+    let heights = tile.heights.chunks_mut(band_rows * n);
     let mut layers: Vec<_> = tile
         .layers
         .iter_mut()
         .map(|layer| layer.weights.chunks_mut(band_rows * n))
         .collect();
     let mut bands = Vec::with_capacity(threads);
-    while let Some(rows) = heights.next() {
+    for rows in heights {
         bands.push(Band {
             row0: bands.len() * band_rows,
             heights: rows,
