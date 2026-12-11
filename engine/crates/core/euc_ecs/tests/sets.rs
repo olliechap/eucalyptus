@@ -470,6 +470,7 @@ fn cycle_is_reported_and_the_run_still_runs() {
 // Times planning with the wall clock; nothing here runs on a tick.
 #[allow(clippy::disallowed_methods)]
 fn bench_plan_5000_systems() {
+    let _alone = euc_verify_harness::bench::exclusive();
     let build = |systems: usize| {
         let mut world = World::new(WorldDesc::default());
         let sets: Vec<SystemSet> = (0..systems / 50)
