@@ -757,7 +757,16 @@ impl Net<'_> {
     fn bind(&self, desc: EndpointDesc, port: u16) -> Result<Endpoint, PartError> {
         let endpoint = match self {
             Self::Loopback(net) => Endpoint::loopback(desc, net, addr(port))?,
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Udp { .. } => Endpoint::bind_udp(desc, addr(0))?,
+            // A browser has no UDP: its client is built on its WebTransport endpoint
+            // (`ClientPart::build_on`, VER-34).
+            #[cfg(target_arch = "wasm32")]
+            Self::Udp { .. } => {
+                return Err(PartError::Transport(euc_transport::TransportError::Config(
+                    "no UDP sockets in a browser".into(),
+                )))
+            }
         };
         let local = endpoint.local_addr();
         if !local.ip().is_loopback() || !local.is_ipv4() {
@@ -946,10 +955,32 @@ impl ClientPart {
                 udp_token(&key, port, id, net.now(), 0)
             }
         };
+        let endpoint = net.bind(Self::endpoint_desc(&setup, conditioner), 43_000 + i as u16)?;
+        Self::build_on(i, setup, endpoint, token, net.now(), net.clock(), shake)
+    }
+
+    /// The description of client `i`'s endpoint for `setup`: its channel layout, and
+    /// `conditioner` on its link. A host that opens the endpoint itself (a browser's WebTransport
+    /// session, VER-34) makes it from this, then calls [`Self::build_on`].
+    pub fn endpoint_desc(setup: &Setup, conditioner: Option<NetConditioner>) -> EndpointDesc {
         let mut desc = EndpointDesc::client(PROTOCOL, layout_with(setup.channels));
         desc.conditioner = conditioner;
-        let mut endpoint = net.bind(desc, 43_000 + i as u16)?;
-        endpoint.connect(net.now(), token)?;
+        desc
+    }
+
+    /// Client `i` on an endpoint its host opened ([`Self::endpoint_desc`]), connecting at `now`
+    /// with `token`, which its host minted and handed it; the part never sees a session key
+    /// (VER-34: a browser client behind the WebTransport gateway, on [`NetClock::Wall`]).
+    pub fn build_on(
+        i: usize,
+        setup: Setup,
+        mut endpoint: Endpoint,
+        token: ConnectToken,
+        now: NetInstant,
+        clock: NetClock,
+        shake: bool,
+    ) -> Result<Client, PartError> {
+        endpoint.connect(now, token)?;
         let endpoint = Arc::new(Mutex::new(endpoint));
         let events = Arc::new(Mutex::new(TransportEvents::default()));
         let (mut world, _) = game_world(Some(StepMode::External));
@@ -978,7 +1009,7 @@ impl ClientPart {
         let world = Arc::new(Mutex::new(world));
         let mut app = app();
         let transport =
-            TransportPlugin::new(Arc::clone(&endpoint), Arc::clone(&events), net.clock());
+            TransportPlugin::new(Arc::clone(&endpoint), Arc::clone(&events), clock);
         app.add_plugin(&transport).unwrap();
         let host =
             ReplicationHost::new(Arc::clone(&world), Arc::clone(&endpoint), events, reg).unwrap();
