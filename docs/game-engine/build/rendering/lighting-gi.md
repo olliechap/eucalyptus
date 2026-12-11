@@ -2620,12 +2620,13 @@ Choices made here (the owner delegated design decisions; no Open section is mark
   at its 0.10 kept.
 Still open:
 - The lamp takes 6 frames at High (5 at Medium) against the 4-frame target: a bounce a frame
-  through the lit image, see Choices.
+  through the lit image, see Choices. LGT-51 owns it.
 - The temporal row: 58.9% (High) and 58.2% (Medium) of pixels have σ²/μ² within 1% before
   TAA; the rest is the probes' placement and ray jitter that 16 frames of history leave.
+  LGT-51 owns it.
 - The `eucalyptus` MCP server was not connected, so the board was not updated.
-- Person check: the tightened bounds and the reblessed goldens `sdf_gi_medium.png` and
-  `sdf_gi_high.png`.
+- Person check, answered by `reviews/pr1009-lgt47-ruling.md` (the qa-lead's approval): the
+  tightened bounds and the reblessed goldens `sdf_gi_medium.png` and `sdf_gi_high.png`.
 
 ### LGT-47 SDF GI's crease light for the High golden
 
@@ -2640,7 +2641,10 @@ top (LGT-46) no longer breaks the sealed room's gate. Before judging 0.05, re-tr
 room's reference with more samples until its FLIP against itself blurred 3 × 3 is at most 0.01,
 update `sdf_gi_reference.hash`, and rebless `sdf_gi_reference.png` with the qa-lead's approval;
 the 0.05 does not change. If the re-trace's cost is out of reach for a test, say so with the
-figures for a person to rule (`reviews/done-sweep/batch53-ruling.md` Q2).
+figures for a person to rule (`reviews/done-sweep/batch53-ruling.md` Q2). The reference's noise
+is measured as FLIP between two traces with different seeds, at most 0.01, by
+`reviews/pr1009-lgt47-ruling.md`, in place of the "against itself blurred 3 × 3" measure, which
+has a floor of about 0.022 from the room's edges.
 
 **Read first.** Module spec: "Testing and acceptance criteria" (Golden, Leaking); LGT-45's
 Built paragraph; LGT-46.
@@ -2683,11 +2687,13 @@ at each count):
 | 8,192 | 0.0179 | 0.0232 |
 | 16,384 | 0.0144 | 0.0225 |
 | 32,768 | 0.0113 | 0.0222 |
+| 65,536 | 0.0093 (seeds 7 and 8, measured against the checked-in reference) | not measured |
 
 The blurred measure does not fall with samples: a 3 × 3 blur softens the room's edges as much as
 its noise, so it settles near 0.022 whatever the count, and the WP's "at most 0.01 against
 itself blurred" cannot be reached by tracing longer. Between two independent traces the noise
-falls about a fifth a doubling, to an estimated 0.009 at 65,536, so that count was chosen:
+falls about a fifth a doubling, to 0.0093 measured at 65,536 (seed 8 against the checked-in
+seed-7 reference, `ci-logs/lgt46-47-pr1009-two-seed-65536.log`), so that count was chosen:
 the reference's noise is now about a fifth of High's 0.05 where it was about half.
 Choices made here (the owner delegated design decisions; no Open section is marked Decided):
 - **65,536 samples, measured between two traces.** See the table; the 0.05 is unchanged.
@@ -2695,12 +2701,12 @@ Choices made here (the owner delegated design decisions; no Open section is mark
   not worth a new term in the bounce loop.
 Still open:
 - High's golden is 0.0697 against the spec's 0.05 (gated at 0.091 by POST-03's rule). The
-  probes' noise (LGT-46's Still open) and the creases' residue remain; no follow-up WP is filed
-  here.
-- Person check: the qa-lead's approval of the re-traced `sdf_gi_reference.png` (65,536 samples)
-  and its hash, and a ruling on the reference's noise measure: the blurred one cannot reach
-  0.01 (it measures edges, 0.022 at any count); between two traces it is about 0.009.
-- Person check: High's golden bound (0.091) over the spec's 0.05.
+  probes' noise (LGT-46's Still open) and the creases' residue remain: LGT-51 owns it.
+- Person check, answered by `reviews/pr1009-lgt47-ruling.md` (the qa-lead's approval): the
+  re-traced `sdf_gi_reference.png` (65,536 samples) and its hash, and the reference's noise
+  measured between two traces (0.0093) in place of the blurred one.
+- Person check, answered by the same ruling: High's golden bound (0.091) over the spec's 0.05,
+  until LGT-51.
 
 ### LGT-48 The cook's BC6H nudge for run-time captures at Ultra
 
@@ -7752,3 +7758,26 @@ item 3); LGT-43's Built paragraph ("Still open").
 1. Every GPU lighting path has a CPU oracle or the path-traced reference to test against.
 2. Lights are in physical units (lumens, lux, nits) everywhere.
 3. Software-driver timings are not budgets.
+
+### LGT-51 SDF GI's High golden, the lamp's 4 frames and the temporal row
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-46, LGT-47 | todo |
+
+**Goal.** Filed by `reviews/pr1009-lgt47-ruling.md` (condition 3), so the spec targets that
+batch51, batch52 and batch53 held "until LGT-46 and LGT-47" keep an owner, and the interim
+bounds do not stand as permanent ones. Three targets, measured on lavapipe at LGT-46 and LGT-47:
+- High's golden at the spec's FLIP 0.05: now 0.0697 against the 65,536-sample reference, gated
+  at 0.091.
+- The lamp's 4-frame response: now 6 frames at High and 5 at Medium, gated at 6. LGT-46's Choices
+  give the cause: the light climbs a bounce a frame through the lit image, and the cards' bounce
+  blend settles over about ten updates.
+- The temporal row pixel by pixel: 58.9% (High) and 58.2% (Medium) of pixels have σ²/μ² within
+  1% before TAA, against batch52-ruling Q3's 99%.
+
+Each bound in `tests/sdf_gi_gates.rs` that stands in for one of these moves to the spec's figure
+when it is met; one that cannot be met is brought to a person with the figures.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md), "Testing and acceptance
+criteria"; LGT-46's and LGT-47's Built paragraphs.

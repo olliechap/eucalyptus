@@ -32,8 +32,9 @@ use common::*;
 const WALL: f32 = 0.2;
 /// Samples a pixel of the checked-in reference, and its seed. LGT-47 traced it again at 16
 /// times LGT-42's 4,096: two traces of the room with different seeds differ by FLIP 0.023 at
-/// 4,096 samples, 0.014 at 16,384 and 0.011 at 32,768, so at 65,536 the reference's own noise is
-/// about a fifth of High's 0.05 rather than half.
+/// 4,096 samples, 0.014 at 16,384, 0.011 at 32,768 and 0.0093 at 65,536 (measured: seed 8
+/// against this reference), so the reference's own noise is about a fifth of High's 0.05 rather
+/// than half.
 const GI_REF_SPP: u32 = 65_536;
 const GI_REF_SEED: u32 = 7;
 /// Linear radiance to the goldens' 8 bits: the sunlit floor patch, about 4,000 nits, is white.

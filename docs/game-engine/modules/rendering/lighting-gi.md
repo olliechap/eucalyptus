@@ -127,7 +127,7 @@ code reads are live. Casters whose material has an alpha-tested shadow pipeline 
 
 **Still to do.** Virtual shadow maps, ray-traced shadows, cached static shadow
 pages. SDF
-GI's High golden at 0.05, the lamp's 4-frame response and the temporal row pixel by pixel (after LGT-46 and LGT-47), GI meshes from the asset cook captured through their materials (LGT-43's `GiMeshDesc::gpu` filled by the cook, LGT-50), screen probes in more than one view, the HWRT GI path, ReSTIR DI and GI; for the path-traced
+GI's High golden at 0.05, the lamp's 4-frame response and the temporal row pixel by pixel (LGT-51), GI meshes from the asset cook captured through their materials (LGT-43's `GiMeshDesc::gpu` filled by the cook, LGT-50), screen probes in more than one view, the HWRT GI path, ReSTIR DI and GI; for the path-traced
 reference, spot lights by shadow rays, scenes taken from the renderer's GPU scene, an image denoiser, and ground-truth images of the reference scenes for goldens. Reflections: Hi-Z and half-resolution SSR, and traced reflections; off screen, SSR falls back to the reflection captures (LGT-17), then the L2 SH probes or the sky.
 Tube and IES lights, soft area-light shadows, shadowed emissive meshes (ReSTIR); night-city light aggregation. Half-resolution GTAO and the
 SVGF variance guide. Probe relighting at runtime, probe placement tools; spot lights and lights read from cooked entities in bake scenes. The rest of the `light.*` agent surface (`set_settings`, `set_tier`, `capture`, `debug_view`,
