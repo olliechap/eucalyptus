@@ -1,6 +1,6 @@
 [package]
 name = "web_smoke_3d"
-description = "The browser smoke's 3D fixture game (VER-32): lit meshes, a skinned character and post on WebGPU, checked against its golden, with its frame time."
+description = "The browser smoke's 3D fixture game (VER-32): lit meshes, a skinned character and post on WebGPU, checked against its native colours, with its frame time (its golden is VER-49's)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

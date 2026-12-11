@@ -1140,8 +1140,9 @@ pub struct Smoke {
 /// lose its device and recover, and the fixture's validation-error count must be 0 before the
 /// loss and after the recovery, and its frame counts must rise from before the loss, to after
 /// the recovery, to the frame that drew the key. A screenshot of a WebGPU canvas in
-/// headless Chromium may be blank (VER-40 saw blank ones; VER-32's was drawn), so the WebGPU run judges its screenshots only when they are not one flat
-/// colour, and otherwise says so (see VER-40).
+/// headless Chromium may be blank (VER-40 saw blank ones; VER-32's was drawn), so the WebGPU
+/// run judges its screenshots only when they are not one flat colour, and otherwise says so
+/// (see VER-40).
 pub fn smoke(dir: &Path, shot: &Path, fixture: bool) -> Result<Smoke, String> {
     let exe = crate::cdp::find_chromium().ok_or("no Chromium: set CHROME or install one")?;
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))

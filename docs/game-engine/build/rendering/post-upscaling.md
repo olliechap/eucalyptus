@@ -2369,7 +2369,7 @@ crates or over M, stop and ask.
   `COMPACT_ROUND_WGSL` and `taa_compact_round` do. If no browser-free path reproduces it (a
   Tint or SwiftShader-only behaviour), the PR says so, with step 1's evidence, and the 3D smoke's
   points are the regression guard.
-- The 3D smoke (`xtask web --smoke`, the 3D fixture on WebGPU): the red face and the sphere
+- The 3D smoke (`xtask web-3d`, the 3D fixture on WebGPU): the red face and the sphere
   highlight are within 8 of native; every point passes with the known-bad list empty; 0
   validation errors. Record the FLIP mean of the settled WebGPU image against native lavapipe's in
   the PR (VER-49 sets the threshold).

@@ -53,7 +53,7 @@ pub const FRAME_TIME_LINE: &str = "euc: frame time ";
 /// The line that counts the page's validation errors, logged last.
 pub const VALIDATION_LINE: &str = "euc: validation errors ";
 /// How long the page may take to compile its pipelines and settle, in seconds: SwiftShader
-/// settled in about 185 s on a shared 4-core container (the ruling's Q3 allows a little over
+/// settled in about 185 s on a shared 4-core container (the ruling's Q5 allows a little over
 /// twice that).
 pub const SETTLE_LIMIT_S: u64 = 420;
 /// The last line of a passing run: the golden comparison waits on POST-30 and VER-49.
