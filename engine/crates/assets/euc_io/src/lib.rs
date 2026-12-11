@@ -683,27 +683,43 @@ impl Vfs {
         )
     }
 
-    /// Refuses: a signed package cannot yet be mounted verified over HTTP range requests. The
-    /// signature covers the tables and the Merkle root, but a ranged reader never holds every
-    /// block, so it cannot check the root, and the only per-block value in the signed tables is a
-    /// 32-bit non-cryptographic hash, which a forged block can match (`reviews/p4w-pr969-review.md`
-    /// R1). IO-22 stores each block's blake3 in the signed tables and checks it on every ranged
-    /// read; until then a package over HTTP mounts only unverified
-    /// ([`Vfs::mount_package_ranged`]).
+    /// Mounts a signed package read over HTTP range requests (IO-17) at [`priority::BASE`]
+    /// (IO-22). The package must be signed and carry its block hash table
+    /// ([`package::FLAG_BLOCK_LEAVES`]); one without either is refused, so a package whose flag
+    /// was stripped fails closed. At open the table is checked against the Merkle root, then the
+    /// signature over the header, tables and root is checked from the tables the
+    /// [`ranged::RangedBytes`] already holds: no block is fetched before both pass. After that
+    /// every block read is checked against its signed blake3 before it is decoded, so a forged
+    /// block is refused and fetched again.
     pub fn mount_package_ranged_verified(
         &self,
         bytes: Arc<ranged::RangedBytes>,
-        _key: &VerifyingKey,
+        key: &VerifyingKey,
     ) -> Result<MountId, IoError> {
-        Err(IoError::Unsupported(format!(
-            "{}: ranged verified mount needs per-block signed hashes (IO-22); mount it unverified or fetch it whole",
-            bytes.name()
-        )))
+        let flags = bytes.header().flags;
+        if flags & package::FLAG_SIGNED == 0 {
+            return Err(IoError::Package(format!(
+                "{}: the package is not signed",
+                bytes.name()
+            )));
+        }
+        if flags & package::FLAG_BLOCK_LEAVES == 0 {
+            return Err(IoError::Package(format!(
+                "{}: the package has no block hash table, so its blocks cannot be checked over HTTP; re-cook it for web-client",
+                bytes.name()
+            )));
+        }
+        let reader = PackageReader::from_ranged(bytes)?;
+        verify_package_signature(&reader, key)?;
+        Ok(self.mount(Box::new(PackageMount::new(reader)), priority::BASE))
     }
 
     /// Mounts a package read over HTTP range requests (IO-17) at [`priority::BASE`], unverified:
     /// no signature is checked. Every block is checked against its 32-bit hash on every read,
-    /// which catches a broken fetch, not a forged one.
+    /// which catches a broken fetch, not a forged one. A package with a block hash table also
+    /// has each block checked against its blake3 leaf, and the table against the Merkle root,
+    /// but nothing ties the root to a key: that is consistency, not authentication. Use
+    /// [`Vfs::mount_package_ranged_verified`] for content a game trusts.
     pub fn mount_package_ranged(
         &self,
         bytes: Arc<ranged::RangedBytes>,

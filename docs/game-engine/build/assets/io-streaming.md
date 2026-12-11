@@ -29,7 +29,7 @@
   where io_uring is refused); an IO thread submits all of a read's blocks at once.
 - **Missing:** dictionary training, LZ4, GPU decompression and DirectStorage (licence open),
   the IOCP backend (IO-18), patch and DLC packages, drawing the overlay, mesh LODs cooked into
-  levels (IO-23) and the client streaming textures by distance (IO-24).
+  levels (IO-26) and the client streaming textures by distance (IO-27).
   Settings: 26 keys, 22 live (`io.gpu_decompress`, `io.residency_tick_ms`, `io.simulate_device`
   and `io.overlay` are unread).
 - IO-06 (review): `streaming.rs` has `LevelStreamer`, which streams the finer levels of
@@ -271,10 +271,10 @@ impl Content { pub fn streamed_texture(&self, path: &str) -> Result<StreamedText
 - **Mip tail 128 px.** Mips with larger side at most 128 stay together in level 0 (a 128 x 128
   BC7 tail is under 22 KiB), so a far texture costs one small read and a near one at most one
   read a level.
-- **Mesh LOD levels are split out (IO-23).** No cooked mesh has LODs today: the cook writes
+- **Mesh LOD levels are split out (IO-26).** No cooked mesh has LODs today: the cook writes
   one mesh a sub-asset and nothing generates LODs. The streamer takes any multi-level asset, and
-  IO-23 cooks mesh LODs into levels. Wiring the streamer into the client and renderer (texture
-  uploads from assembled levels, feedback from a draw) is IO-24.
+  IO-26 cooks mesh LODs into levels. Wiring the streamer into the client and renderer (texture
+  uploads from assembled levels, feedback from a draw) is IO-27.
 
 **Tests.** `euc_io/tests/streaming.rs`: `levels_follow_screen_size`,
 `levels_stream_in_coarse_first_and_out_by_distance`, `hysteresis_keeps_a_level_at_its_edge`,
@@ -303,12 +303,12 @@ the same on any run. A tick re-scores residency (`set_distance`) for every strea
 is linear in assets; the spec's `bench_residency_1m` row is not measured here.
 
 Still open:
-- Carried to IO-23: mesh LODs cooked into package levels.
-- Carried to IO-24: the client and renderer use the streamer (upload a texture from its
+- Carried to IO-26: mesh LODs cooked into package levels.
+- Carried to IO-27: the client and renderer use the streamer (upload a texture from its
   assembled levels, report the level a draw sampled, remove assets with their cells).
 - Not built: screen coverage in the residency score (the spec's `w_s` term) beyond the
   renderer's level reports; streamer rows in `io_residency`, the overlay and an `io.stream`
-  tool; the spec's 300 km/h soak, which needs IO-24 and a world.
+  tool; the spec's 300 km/h soak, which needs IO-27 and a world.
 
 **Spec.** Task slicing steps 8 and 11; [Evolution path](../../modules/assets/io-streaming.md#evolution-path) v2.
 
@@ -1366,7 +1366,7 @@ wasm32 has at most 4 GiB of address space and Chrome caps a tab below that.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-17 | todo |
+| P5 | M | IO-17 | review |
 
 **Goal.** Filed by the IO-17 review as a security ship-blocker (`reviews/p4w-pr969-review.md`
 R1). A signed package's signature covers its tables and Merkle root, but the root is a hash over
@@ -1386,7 +1386,87 @@ either way" is claimed as met.
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-17;
 `reviews/p4w-pr969-review.md` section 3.
 
-**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-17.
+**Built (review).** Under the security plan `reviews/io22-plan.md` and its ruling
+`reviews/io22-plan-ruling.md` (C1 to C14).
+- **Format.** The informational header flag bit 3, `FLAG_BLOCK_LEAVES`, says a block hash table
+  follows the block table: `block_count` 32-byte leaves, each the blake3 of a block's stored
+  bytes, at the fixed place `block_off + 24 × block_count`, with the path table right after it.
+  No header field is added, so a build before IO-22 reads such a package, and checks its
+  signature, as before. The Merkle root does not change: it is
+  `blake3(field("euc.mpak merkle v1") || leaf 0 || ... || leaf n-1)`.
+- **Parse.** The flag on v1, a table that runs into the path table, and counts that overflow
+  are refused before anything is read (`Extents::check`). `PackageReader::build` hashes the
+  leaves and refuses a table that does not make the header's root, for every package with the
+  flag, signed or not.
+- **Reads.** A reader with leaves checks each block's blake3 against its leaf on every read,
+  after the xxh3 and before anything decodes the same bytes, whatever `io.verify_blocks` and the
+  first-read bit say. A ranged block that fails drops its chunks, so the next read fetches it
+  again. `verify_all` compares each block with its leaf too.
+- **Mount.** `Vfs::mount_package_ranged_verified` refuses a package that is not signed or has no
+  leaves ("re-cook it for web-client"). Otherwise it checks the signature from the tables the
+  `RangedBytes` already holds and mounts; nothing is fetched first.
+- **Cook.** Only the `web-client` cook writes leaves (`PackageWriter::set_block_leaves`), and
+  only its build id gains a `block leaves` field. Every other package keeps its bytes (a fixed
+  hash in `a_package_without_leaves_keeps_its_bytes`, the same on main) and its build id.
+- **Tests.**
+  - `package.rs`: the table's place and root, hostile tables (C2), a block whose xxh3 was
+    rewritten failing its leaf before decode in every verify mode, and a reader that ignores
+    bit 3 reading every asset and passing its signature check.
+  - `tests/ranged.rs`: a signed package with leaves mounting verified and reading over HTTP
+    with nothing fetched to mount; refusals for unsigned, no leaves, a changed leaf, a changed
+    leaf and root, bit 3 cleared, and another key; a forged block with a matching xxh3 refused
+    and fetched again on every read.
+  - Mutants of the per-read check, the open check, the leaf refusal, the signature check, the
+    `verify_all` leaf comparison and a first-read-only leaf check each fail a test. Removing
+    the mount's own unsigned refusal changes nothing, since the signature check refuses an
+    unsigned package too.
+- **Not in this WP.** `Content` still mounts without a trusted key, so web-play.md's "the
+  signature check runs either way" is not met yet. The WPs the ruling's C13 asks for are below.
+
+### IO-23 The signed message covers every header byte
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | IO-03 | todo |
+
+**Scope.** Filed by the IO-22 ruling (`reviews/io22-plan-ruling.md` C13 i). The signed message
+hashes the header as `to_bytes` re-serialises it, so header bytes past the last field this build
+knows (198 to 4096) are not signed: harmless while nothing reads them, a trap for the next header
+field. Either hash the raw `0..4096` with the signature zeroed and `FLAG_SIGNED` set (the same
+message for every honest package, so existing signatures stay valid), or have `parse` refuse
+non-zero bytes past the last known field. Land it before any header field is added. The milestone is provisional (the
+plan needs one): a person sets it.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
+
+### IO-24 Pin the expected build and serve content at versioned URLs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | IO-22 | todo |
+
+**Scope.** Filed by the IO-22 ruling (C13 ii). A signature proves who made a package, not that it
+is the one this client expects: an older, validly signed package can be served in its place
+(rollback), and a CDN mid-deploy can mix chunks from two builds. The client pins the expected
+`build_id` or Merkle root baked into its wasm, and a web release serves content at versioned URLs.
+The milestone is provisional (the plan needs one): a person sets it.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model.
+
+### IO-25 Block leaves in every signed cook, lazy verified file mounts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | IO-22 | todo |
+
+**Scope.** Filed by the IO-22 ruling (C13 iii). Every signed package carries the block hash
+table, not only `web-client` cooks, so a desktop or console verified mount checks blocks as it
+reads them instead of hashing the whole file at mount (`verify_all`); patch deltas and a
+DirectStorage path can use the leaves too. Decide the time-of-check to time-of-use gap of a local
+file read under `FirstRead`, which a local writer could swap after the first read. The milestone is provisional (the
+plan needs one): a person sets it.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
 
 ### IO-19 The io_uring ring keeps count of what a partial submit left
 
@@ -1425,7 +1505,7 @@ the first test fails with "the ring counts 0 SQEs unsubmitted; the kernel has 3"
 cancel and drop tests (`tests/read_queue.rs`) are unchanged and pass. Changes `unsafe`-adjacent
 code in `euc_platform`: a person reads it (module spec, Human review required).
 
-### IO-23 Mesh LODs cooked into package levels
+### IO-26 Mesh LODs cooked into package levels
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -1440,7 +1520,7 @@ mesh's collider and meshlets follow its LODs.
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-06;
 [asset-pipeline.md](../../modules/assets/asset-pipeline.md).
 
-### IO-24 The client and renderer stream textures through the level streamer
+### IO-27 The client and renderer stream textures through the level streamer
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
