@@ -80,6 +80,7 @@ mod packet_log;
 mod plugin;
 mod pmtu;
 mod pool;
+pub mod relay;
 #[cfg(not(target_arch = "wasm32"))]
 mod server_io;
 mod sim;

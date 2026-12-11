@@ -2247,18 +2247,23 @@ where the development gateway makes its certificate. See the spec's Implementati
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | TRAN-34 | todo |
+| P4w | L | TRAN-34 | review |
 
 **Scope.** Browsers cannot send raw UDP, and no crate a dedicated server links may link an async
 runtime. A separate `service` process terminates WebTransport over HTTP/3 and relays each browser
 session's datagrams to the dedicated server over loopback UDP as if it were a native client, so
 the server's game code does not change.
-- **Crates.** QUIC through `quinn` and `h3`/`h3-quinn` (MIT/Apache), which need tokio, so the
-  gateway is a `service` crate with `deny.toml` wrappers for them as `euc_online_svc` has, and
-  none of them reaches a client or the dedicated server. quinn's features must pull `ring`, never
-  the banned `aws-lc-rs`. The rustls `ServerConfig` comes from `euc_tls`. WebTransport over `h3`
-  needs an extension crate that is still young: a person checks its maturity and licence before
-  this WP starts (AGENTS.md: new crates are decided when added).
+- **Crates.** WebTransport through `wtransport` 0.7 (MIT OR Apache-2.0) with the `ring` and
+  `quinn` features, which needs tokio, so the gateway is a `service` crate with `deny.toml`
+  wrappers for it, as `euc_online_svc` has, and none of it reaches a client or the dedicated
+  server. Nothing may pull the banned `aws-lc-rs`. The rustls `ServerConfig` comes from `euc_tls`.
+
+  **Resolution (delegated review, 2026-12-11).** `reviews/tran35-crate-ruling.md` chose
+  `wtransport` over `quinn` with `h3`/`h3-quinn` and `h3-webtransport` (the comparison is
+  `reviews/tran35-webtransport-crate-comparison.md`), with conditions on the crate, TLS,
+  shedding, `deny.toml`, the gate and the docs. `reviews/tran35-relay-framing-ruling.md` approved
+  the relay framing below with ten conditions (Decision Maker, delegated under Ollie's standing
+  instruction).
 - **Addresses.** Relayed, every web player would reach the server from `127.0.0.1`, which defeats
   the per-address defences: the handshake limiter (TRAN-14), the used-token cache's address
   record (TRAN-13), the source-address checks before decryption (TRAN-17) and the
@@ -2267,6 +2272,37 @@ the server's game code does not change.
   framing so those limits key on it; per-address flood shedding for browser traffic happens in
   the gateway before relaying. That framing is a protected wire change and needs a reviewer's
   approval, and the server accepts it only from gateways it is configured to trust.
+
+**Built.** Every condition of both rulings, in three parts. **Transport:** `euc_transport::relay`
+(the frame, `RELAY_TAG` 0x0D, `RELAY_VERSION` 1, golden bytes for both families, canonical
+addresses, the loopback-only `trusted_gateway_list` and `parse_trusted_gateways`);
+`EndpointDesc::trusted_gateways`, which refuses a non-loopback entry at start; the decode order of
+ruling C2 in `Endpoint::handle`; `Connection::peer_addr` beside `remote_addr`, with bans, the
+TRAN-14 limiter and the TRAN-13 record on the peer and a relayed cookie binding it; a peer change
+dropped before the replay window, budget and AEAD; the four `relay_*` counters and metrics; and
+`ServerUdpIo::bind_with_gateways`, whose IO threads key a trusted source's TRAN-18 unconfirmed
+budget by exact source. `net.trusted_gateways` is a `Session`, `restart` text setting, not live
+(no server host reads it yet), in `LOCKED_CVARS`. **TLS:** `euc_tls`'s `quic` feature:
+`QuicServerTls` (TLS 1.3 only, the caller's ALPN, no 0-RTT), `webtransport_dev_certificate`
+(ECDSA P-256, 13 days, with its SHA-256) and a PEM-roots `QuicClientTls` for tests, through hidden
+accessors. **Gateway:** `euc_webtransport_gw` (layer 5, `service`, not shipped) and its
+`euc-webtransport-gw` binary, with the limits of crate ruling C4 and relay ruling C4 and C6 as
+`net.gateway.*` settings (not live: the gateway takes them as flags, defaulting to the settings'
+defaults, which a test holds equal). `deny.toml` as crate ruling C5; `cargo deny check` passes
+(cargo-deny 0.20.2), and the lock holds wtransport 0.7.2, quinn 0.11.12, quinn-proto 0.11.19,
+quinn-udp 0.5.16 and url 2.5.9; rustls stays 0.23.46 (TRAN-40). Tests: `relay`'s unit tests,
+`tests/relay.rs` (12: trust, frames, the address split, the cookie, a peer change),
+`a_flooding_gateway_session_does_not_stall_another_sessions_join` on the batched backend (a
+flooding session costs another session's join nothing; with the fix removed it took 1,133 steps
+against 2), a relayed `hot_path_alloc` section (no allocation), `server_io`'s unit test, the
+gateway's unit tests and `tests/loopback.rs` (a wtransport client through the gateway to a server
+endpoint: refused origins and paths, the player's address in `peer_addr`, an echo both ways, and a
+quarantined port not handed out again), `euc_tls`'s `quic` tests, and
+`the_dedicated_server_linking_the_gateway_fails` in `xtask`. Still open: the dedicated server
+host reading `net.trusted_gateways` (it turns live then), the gateway reading the game's saved
+`net.gateway.*` values, and its image and cluster sidecar (the gateway packs with
+`euc-package package --target linux-server`, like the services' binaries). Networking, crypto and
+handshake code get a person's review (module rules 3 and 4).
 
 **Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
 
@@ -2377,6 +2413,26 @@ person's review (module rule 4).
 **Built (review).** `ServerUdpIo` starts each `euc-net-io-N` thread through
 `euc_platform::spawn_guarded`; nothing else changes (name, error path, join on drop). Needs a
 person's review (module rule 4).
+
+### TRAN-40 Moving rustls past 0.23.47
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** Filed by the TRAN-35 crate ruling (`reviews/tran35-crate-ruling.md`, question 4). A WP
+that **needs a person's decision**: it changes nothing until a person rules. rustls 0.23.48
+deprecates `rustls::crypto::ring::default_provider()` ("no support for post-quantum
+algorithms"), which `euc_tls` calls in `stream.rs`, so the bump fails clippy's `-D warnings`.
+TELE-03's ruling (`reviews/p3b-crates-tran04-decision.md`) says to revisit ring when post-quantum
+key exchange is scheduled or when ring stops getting fixes. The person decides whether to stay
+on ring (and how to build its provider without the deprecated call), move to another provider,
+or pin rustls below 0.23.48 for now; then this WP makes the change in `euc_tls` and
+`engine/Cargo.toml`.
+
+**Done when.** The ruling is recorded; `cargo run -p xtask -- ci` passes with cargo-deny.
+
+**Spec.** [transport.md](../../modules/networking/transport.md) (`euc_tls`); TELE-03.
 
 ## Module rules for implementers
 

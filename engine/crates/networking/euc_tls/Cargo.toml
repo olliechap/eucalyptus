@@ -28,6 +28,10 @@ aead = ["dep:ring"]
 # (ONLN-18; reviews/onln18-plan-review.md). Links tokio, so no game client or server may turn it
 # on (`xtask check-server`). ring gives the certificate fingerprint.
 tokio = ["server", "dep:tokio", "dep:tokio-rustls", "dep:ring", "dep:zeroize"]
+# `QuicServerTls`, the WebTransport development certificate and a PEM-roots `QuicClientTls` for
+# tests (TRAN-35; reviews/tran35-crate-ruling.md C3): rustls configs for a QUIC stack, for the
+# WebTransport gateway and `euc_transport_quic` (TRAN-05) only. Links no tokio.
+quic = ["server", "dep:ring"]
 
 [dependencies]
 rustls = { workspace = true, optional = true }
@@ -47,7 +51,7 @@ zeroize = { workspace = true, optional = true }
 ring = { workspace = true, optional = true, features = ["wasm32_unknown_unknown_js"] }
 
 [dev-dependencies]
-euc_tls = { path = ".", features = ["client", "server", "aead", "tokio"] }
+euc_tls = { path = ".", features = ["client", "server", "aead", "tokio", "quic"] }
 tokio = { workspace = true, features = ["io-util"] }
 
 [lints.rust]

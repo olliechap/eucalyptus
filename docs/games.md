@@ -217,9 +217,10 @@ A browser build turns off the client's `https` and `opus` features: the page doe
 libopus has no wasm32 build. `online` and `net` compile for wasm32 since TRAN-34: in a browser
 the transport's socket is a WebTransport session's datagrams (`WebTransportIo::open` to a gateway
 URL, then `Endpoint::web_transport` once its state is `Open`), and there is no UDP. Playing online
-from a page also needs the WebTransport gateway in front of the dedicated server (TRAN-35) and the
-online services' `fetch` driver (ONLN-26); until they land, keep `online` and `net` off in a
-browser build unless you run your own gateway.
+from a page also needs the WebTransport gateway, `euc-webtransport-gw` (TRAN-35), running beside
+the dedicated server on a loopback address the server lists in `net.trusted_gateways`, with the
+game page's origin in `net.gateway.origins`; and online services from a page need their `fetch`
+driver (ONLN-26). Until ONLN-26 lands, keep `online` off in a browser build.
 
 Cargo merges every entry for one dependency into one, whatever target it is under, so a
 wasm32-only entry with `default-features = false` beside a normal entry with defaults still gets

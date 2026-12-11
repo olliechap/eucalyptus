@@ -1731,6 +1731,28 @@ mod tests {
         );
     }
 
+    /// TRAN-35 (reviews/tran35-crate-ruling.md C6): the dedicated server's crate may never
+    /// link the WebTransport gateway, which brings tokio and quinn.
+    #[test]
+    fn the_dedicated_server_linking_the_gateway_fails() {
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_server",
+                Some("server"),
+                json!({}),
+                &[("euc_webtransport_gw", false, true, &[])],
+                &[],
+            )
+            .add("euc_webtransport_gw", Some("service"), json!({}), &[], &[]);
+        let err = check_metadata(&fixture.json()).unwrap_err();
+        assert_eq!(
+            err,
+            "euc_server (server) links euc_webtransport_gw, a service crate: euc_server -> \
+             euc_webtransport_gw"
+        );
+    }
+
     #[test]
     fn closure_sides_lists_the_workspace_crates_a_build_links() {
         let mut fixture = Fixture::new();

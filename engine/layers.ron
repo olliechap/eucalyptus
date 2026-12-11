@@ -250,6 +250,11 @@
         // package and never linked by a shared, server, client or tool crate (online services
         // spec, Crate(s); ONLN-02, delegated reviews 2026-11-01 and 2026-11-02).
         "euc_online_svc": 5,
+        // The WebTransport gateway (TRAN-35): its own process beside a dedicated server, relaying
+        // browsers' sessions to the game port over loopback UDP. wtransport and tokio; side
+        // "service", never linked by a shared, server, client or tool crate. Architect approval
+        // for this row: delegated review 2026-12-11, reviews/tran35-crate-ruling.md C1.
+        "euc_webtransport_gw": 5,
         "euc_build": 5,
         "euc_package": 5,
         // The key copier a server pod's init step runs (PKG-16): std and libc only, packed FROM

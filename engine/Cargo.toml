@@ -77,6 +77,7 @@ members = [
     "crates/networking/euc_replication_attrs",
     "crates/networking/euc_online",
     "crates/networking/euc_online_svc",
+    "crates/networking/euc_webtransport_gw",
     "crates/networking/euc_tls",
     "crates/networking/euc_anticheat",
     "crates/networking/euc_anticheat_integrity",
@@ -388,6 +389,12 @@ tonic-prost = "0.14.9"
 tonic-web = "0.14.9"
 tonic-prost-build = "0.14.9"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+# The WebTransport gateway (TRAN-35; reviews/tran35-crate-ruling.md, delegated review
+# 2026-12-11): wtransport with the ring provider and its quinn front end, in
+# `euc_webtransport_gw` only (deny.toml wraps it). `quinn` only exposes the custom-TLS builder;
+# `self-signed` stays off, so certificates come from euc_tls. Lock floors held in Cargo.lock:
+# quinn-proto 0.11.19, quinn-udp 0.5.16, url 2.5.9.
+wtransport = { version = "0.7.2", default-features = false, features = ["ring", "quinn"] }
 gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
 exr = { version = "1.74", default-features = false }
 ufbx = "0.11"
