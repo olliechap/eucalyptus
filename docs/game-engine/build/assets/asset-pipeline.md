@@ -2610,7 +2610,7 @@ at most one block a chunk), `the_tables_and_a_levels_chunks_are_enough_to_read_i
   adapter without it every texture takes the CPU decode, which costs 4 times the memory for BC7
   and BC5 (to RGBA8) and 8 times for BC6H (to RGBA16F), a 2048 x 2048 BC7 texture with mips
   growing from about 5.6 MB to about 22 MB, plus decode time on the page's one thread. Mobile
-  browsers' adapters mostly offer ETC2 and ASTC rather than BC; APIPE-50 adds a package variant
+  browsers' adapters mostly offer ETC2 and ASTC rather than BC; APIPE-50a and APIPE-50b add a package variant
   for them.
 
 ### APIPE-39 BC7 `balanced` meets its 4K cook budget
@@ -3681,25 +3681,98 @@ Still open:
    `euc_compress`.
 5. No third-party files are committed as test fixtures; tests generate their own.
 
-### APIPE-50 A web package for adapters without BC
+### APIPE-50a An ETC2 web package: formats, codec and the target
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | APIPE-38 | todo |
+| P4w | M | APIPE-38 | review |
 
 **Goal.** Filed by APIPE-38's review (`reviews/p4w-pr967-review.md` C4). `web-client` cooks BC
 only, and an adapter without `texture-compression-bc` decodes every texture on the CPU at load: 4
 times the memory for BC7 and BC5, 8 times for BC6H, and decode time on the page's one thread.
-Mobile browsers' adapters mostly offer ETC2 and ASTC instead. Add a second texture family for
-web adapters without BC, ASTC (the spec's mobile encoder, astc-encoder) or ETC2, cooked as a
-separate package variant (for example `web-client-astc`) that the page picks at load from the
-adapter's features, so range reads fetch one family only. Measure it against the CPU decode
-(memory and load time on a phone). Required before any mobile-browser target. Whether Basis or
-KTX2 transcoding is allowed beyond mods is an Open question for a person, not decided here.
+The encoder ruling (`reviews/apipe50-encoder-ruling.md`, option (a), conditions C1 to C12) chose
+an in-house ETC2/EAC encoder and a separate `web-client-etc2` package for adapters without BC,
+with HDR as RGB9E5, shaped so a later `web-client-astc` adds no format break; ASTC waits for a
+measured reason. The ruling split the work: this WP is the format, the codec, RGB9E5, the target
+and the goldens (C1, C2, C3, C5, C6, C11 and C12's docs); APIPE-50b is the rest. Whether Basis or
+KTX2 transcoding is allowed beyond mods stays an Open question for a person.
 
-**Tests.** The variant cooks and its package is range-chunked as `web-client`'s; the page picks
-the variant from the adapter's features; on an adapter without BC the variant uploads as it is.
+**Tests.** Each ETC2 mode's bit layout round-trips through the decoder; the encoders' bytes are
+pinned and the same on any thread count; `web-client-etc2` cooks its formats in range chunks and
+every other target keeps its key; RGB9E5 is measured against BC6H's bound.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets);
 [web-play.md](../../web-play.md) ("Content").
+
+**Built (review).** Provisional on: APIPE-38 (merged, `review`); its open person checks carry
+forward. In `euc_asset_format`: `etc` decodes ETC2 RGB8 in all five modes (individual,
+differential, T, H, planar), EAC (8-bit alpha) and EAC R11, and packs and reads RGB9E5 by the
+shared-exponent rules with exact steps only (`rgb9e5_encode`, `rgb9e5_decode`, `RGB9E5_MAX`
+65408). `TextureFormat` appends `Etc2Rgb8`, `Etc2Rgb8Srgb`, `Etc2Rgba8`, `Etc2Rgba8Srgb`,
+`EacRg11` and `Rgb9e5` (wire bytes 7 to 12; the rule "append only" is written on the enum, an
+older reader refuses them as "unknown format", no `MTEX_VERSION` bump), and gains `family()`
+(`Uncompressed`, `Bc`, `Etc2`), `is_srgb()`, `block_extent()` and `block_bytes()`; `level_bytes`
+and `decode_blocks` follow each format's own geometry with no wildcard arm, and
+`level_rgba8`/`level_rgba16f` read every format, so `Content::texture` and the renderer's CPU
+path take them. In `euc_asset_pipeline`: `etc2` encodes ETC2 RGB8 by searching all five modes
+with integer error sums and integer rounding in a fixed order (each mode's result is scored by
+the format crate's decoder, so what is chosen is what is read), EAC alpha and EAC R11
+(`etc2_rgb_encode_block`, `eac_encode_block`, `eac11_encode_block`). The step is `Strict`: the
+encoders have no float step, and the level's conversion to 8 and 11 bits uses only correctly
+rounded steps. `Compression::Etc2` (a new value, so every older target's fingerprint is unchanged)
+cooks colour to ETC2 RGB8 sRGB, or ETC2 RGBA8 sRGB with EAC alpha when any stored alpha is not
+255; linear to the same unorm; normal maps to EAC RG11 from 11-bit values of the float level; HDR
+that BC6H holds to RGB9E5; `data` and `pixel` images and HDR that BC6H cannot hold are unchanged.
+`CookTarget::web_client_etc2()` (`web-client-etc2`, platform `web`, range chunks) is the fifth
+preset. `TEXTURE_PROCESSOR_VERSION` did not move. A `web-client-etc2` HDR texture's record gives
+`hdr_bytes` and `hdr_zstd_bytes` (the levels raw and after zstd at the default `io.zstd_level`).
+Impostor atlases and virtual-texture pages in this target stay uncompressed until APIPE-50b. The
+renderer's `gpu_format` returns `None` for the new formats and `upload_cooked_texture` checks each
+family against its own caps flag, so ETC2, EAC and RGB9E5 always take the CPU path for now (to
+RGBA8, sRGB where the format is, and RGBA16F for RGB9E5): a package still loads on any adapter.
+
+Checked in the WebGPU specification (W3C, fetched 2026-12-11): `rgb9e5ufloat` is a core format
+(no feature) with sample types `"float"` and `"unfilterable-float"`, so it is filterable; the
+`texture-compression-astc` formats are `astc-*-unorm` and `astc-*-unorm-srgb` only, with no HDR
+ASTC.
+
+Measured here. On APIPE-14's generated 64 x 48 images, ETC2 RGB PSNR is 43.8 dB (smooth) and
+47.5 dB (independent channels), EAC alpha 48.7 and 53.5 dB, against BC7's bounds of 42 and 41 dB
+in `bc7_meets_its_error_bound`; EAC RG11 on a normal map's two channels 47.1 dB. RGB9E5 on
+`bc6h_round_trip_error_bound`'s gradients: mean 0.0015 and worst 0.0089 stops, against BC6H's
+0.0134 and 0.0695. C5's question: no artifact of `web-client-etc2` reaches `web-client`'s cache
+entries (0 hits after a `web-client` cook of the same project), since every artifact's key holds
+the target's fingerprint, which names the target. Tests: `etc` unit tests;
+`each_mode_round_trips_through_the_decoder`, `every_mode_is_marked_as_itself`,
+`etc2_encode_is_deterministic` and `eac_encode_is_deterministic` (hashes pinned, eight threads);
+`etc2_cooks_each_usage_to_its_format_within_its_bound`, `etc2_cooks_hdr_to_rgb9e5`,
+`rgb9e5_round_trip_error_bound`, `etc2_format_goldens` (`tests/golden/etc2_rgba8_srgb.mtex`,
+`eac_rg11.mtex`, `rgb9e5_gradients.mtex`); `format_wire_bytes_are_append_only` and
+`level_sizes_follow_each_formats_blocks`; and
+`the_web_client_etc2_cooks_etc2_and_keeps_every_other_targets_key`, which pins the fingerprints
+and keys of `editor`, `pc-client`, `pc-server` and `web-client`.
+
+Person check: the three new golden files and the pinned encoder hashes (ruling C2).
+
+### APIPE-50b The ETC2 web package on the GPU, the page's choice and measurements
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | APIPE-50a | todo |
+
+**Goal.** The rest of `reviews/apipe50-encoder-ruling.md`: C4 (`euc_rhi` caps
+`texture_compression_etc2` and `texture_compression_astc`, the ETC2/EAC and `Rgb9e5Ufloat`
+formats, the features requested, a device option that withholds ETC2; `upload_cooked_texture`,
+`atlas_page_format` and `vt_page_format` uploading ETC2 as it is; ETC2 impostor atlases and VT
+pages), C7 (a renderer test of the CPU path on a device without ETC2), C8 (the web build's
+ordered variant list and the page's pure choice function, with its log), C9 (PSNR against BC7
+`balanced`, `bench_etc2_4k`, a proposed budget row as a `Person check:`,
+`etc2_every_mode_matches_the_gpu` and `eac_matches_the_gpu`) and C10 (the CPU-decode comparison;
+the phone measurement is a `Person check:` carried to VER-23). The rendering changes need the RHI
+owner's sign-off.
+
+**Tests.** As the ruling's conditions name them.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets);
+[rhi.md](../../modules/rendering/rhi.md); [web-play.md](../../web-play.md) ("Content").
 
