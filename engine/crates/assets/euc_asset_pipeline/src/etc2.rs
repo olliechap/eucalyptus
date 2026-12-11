@@ -9,8 +9,8 @@
 //! texels column by column (`x * 4 + y`), so the encoders work in that order inside.
 
 use euc_asset_format::etc::{
-    eac11_decode_block, eac_decode_block, etc2_rgb_decode_block, h_order, h_paint, t_paint,
-    EAC_MODIFIERS, ETC_DISTANCES, ETC_MODIFIERS,
+    eac11_decode_block, eac_decode_block, etc2_rgb_decode_block, h_order, EAC_MODIFIERS,
+    ETC_DISTANCES, ETC_MODIFIERS,
 };
 
 type Rgb = [i32; 3];
@@ -75,27 +75,31 @@ fn block_error(block: &[u8; 8], texels: &[[u8; 4]; 16]) -> u32 {
 /// One ETC2 RGB8 block (8 bytes) for 16 row-major texels; alpha is ignored.
 pub fn etc2_rgb_encode_block(texels: &[[u8; 4]; 16]) -> [u8; 8] {
     let px = column_major(texels);
-    let mut best: Option<([u8; 8], u32)> = None;
-    let mut consider = |(block, _): (u64, u32)| {
-        let bytes = block.to_be_bytes();
-        let error = block_error(&bytes, texels);
-        if best.is_none_or(|(_, e)| error < e) {
-            best = Some((bytes, error));
+    // The best block so far and its error. Each mode's search scores its block with the
+    // decoder's own arithmetic, so its error is the decoded block's and the block is not
+    // decoded again; and each is told the error to beat, so it stops as soon as it cannot,
+    // returning `None` (APIPE-52). A block only wins with an error below the best's, as
+    // before, so the bytes are those of the full search; tests check both.
+    let mut best = (0u64, u32::MAX);
+    let consider = |found: Option<(u64, u32)>, best: &mut (u64, u32)| {
+        if let Some((block, error)) = found {
+            debug_assert_eq!(error, block_error(&block.to_be_bytes(), texels));
+            if error < best.1 {
+                *best = (block, error);
+            }
         }
     };
     for flip in [false, true] {
-        consider(individual(&px, flip));
-        if let Some(block) = differential(&px, flip) {
-            consider(block);
-        }
+        consider(individual(&px, flip, best.1), &mut best);
+        consider(differential(&px, flip, best.1), &mut best);
     }
-    consider(planar(&px));
+    consider(planar(&px, best.1), &mut best);
     if let Some((a, b)) = two_groups(&px) {
-        for block in t_mode(&px, a, b).into_iter().chain(h_mode(&px, a, b)) {
-            consider(block);
-        }
+        consider(t_mode(&px, a, b, best.1), &mut best);
+        consider(h_mode(&px, a, b, best.1), &mut best);
     }
-    best.expect("the individual mode always fits").0
+    debug_assert!(best.1 < u32::MAX, "the individual mode always fits");
+    best.0.to_be_bytes()
 }
 
 // --- Individual and differential modes ---
@@ -120,22 +124,59 @@ struct HalfFit {
     indices: [u32; 8],
 }
 
-fn fit_half(px: &[Rgb; 16], members: &[usize; 8], base: Rgb) -> HalfFit {
+/// A half's best table for a base colour (8-bit), where only a fit with an error below `bound`
+/// matters: a table stops at the first texel that takes it to `bound`, and with none below it
+/// the error is `u32::MAX`. The first table with the least error wins, so a fit below `bound`
+/// is the one an unbounded search finds.
+fn fit_half_below(px: &[Rgb; 16], members: &[usize; 8], base: Rgb, bound: u32) -> HalfFit {
     let mut best = HalfFit {
         error: u32::MAX,
         table: 0,
         indices: [0; 8],
     };
+    // Each texel's squared distance from the base and its summed difference: where no paint
+    // clamps, a paint `base + m` is `d2 + 2 m sum + 3 m^2` from it, the same integer `sq` gives.
+    let parts: [(i32, i32); 8] = members.map(|i| {
+        let d = [0, 1, 2].map(|k| base[k] - px[i][k]);
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], d[0] + d[1] + d[2])
+    });
+    let (low, high) = (base.iter().min(), base.iter().max());
     for (table, &[small, large]) in ETC_MODIFIERS.iter().enumerate() {
-        let paints = [small, large, -small, -large].map(|m| base.map(|c| clamp8(c + m)));
+        let limit = best.error.min(bound);
         let mut error = 0;
         let mut indices = [0; 8];
-        for (k, &i) in members.iter().enumerate() {
-            let (index, e) = nearest(&paints, px[i]);
-            indices[k] = index;
-            error += e;
+        if low.is_some_and(|&l| l >= large) && high.is_some_and(|&h| h + large <= 255) {
+            for (k, &(d2, sum)) in parts.iter().enumerate() {
+                // `e(m) - e(-m) = 4 m sum`: with `sum` at or below 0 the positive modifiers
+                // (indices 0 and 1) are at least as near as their negatives, and come first on
+                // a tie; above 0 the negatives (2 and 3) are nearer. So the first nearest of
+                // the four is the first nearest of that pair.
+                let (first, sign) = if sum <= 0 { (0, 1) } else { (2, -1) };
+                let e = |m: i32| (d2 + 2 * sign * m * sum + 3 * m * m) as u32;
+                let (es, el) = (e(small), e(large));
+                let near = if el < es {
+                    (first + 1, el)
+                } else {
+                    (first, es)
+                };
+                indices[k] = near.0;
+                error += near.1;
+                if error >= limit {
+                    break;
+                }
+            }
+        } else {
+            let paints = [small, large, -small, -large].map(|m| base.map(|c| clamp8(c + m)));
+            for (k, &i) in members.iter().enumerate() {
+                let (index, e) = nearest(&paints, px[i]);
+                indices[k] = index;
+                error += e;
+                if error >= limit {
+                    break;
+                }
+            }
         }
-        if error < best.error {
+        if error < limit {
             best = HalfFit {
                 error,
                 table: table as u32,
@@ -201,46 +242,57 @@ fn half_block(flip: bool, fits: [&HalfFit; 2], header: u64) -> (u64, u32) {
     (block, fits[0].error + fits[1].error)
 }
 
-/// Each half its own 4-bit base colour.
-fn individual(px: &[Rgb; 16], flip: bool) -> (u64, u32) {
+/// Each half its own 4-bit base colour; `None` when it cannot beat `beat`.
+fn individual(px: &[Rgb; 16], flip: bool, beat: u32) -> Option<(u64, u32)> {
     let members = halves(flip);
-    let pick = |h: usize| {
-        base_candidates(px, &members[h], 4)
-            .into_iter()
-            .map(|q| (q, fit_half(px, &members[h], q.map(extend4))))
-            .min_by_key(|(_, fit)| fit.error)
-            .expect("three candidates")
+    // The first candidate with the least error, each later one searched only below it and
+    // below `bound`.
+    let pick = |h: usize, bound: u32| {
+        let mut best: Option<(Rgb, HalfFit)> = None;
+        for q in base_candidates(px, &members[h], 4) {
+            let below = best.as_ref().map_or(bound, |(_, f)| f.error);
+            let fit = fit_half_below(px, &members[h], q.map(extend4), below);
+            if fit.error < below {
+                best = Some((q, fit));
+            }
+        }
+        best
     };
-    let (q0, fit0) = pick(0);
-    let (q1, fit1) = pick(1);
+    let (q0, fit0) = pick(0, beat)?;
+    let (q1, fit1) = pick(1, beat - fit0.error)?;
     let mut header = 0;
     for k in 0..3 {
         put(&mut header, 63 - 8 * k as u32, 4, q0[k]);
         put(&mut header, 59 - 8 * k as u32, 4, q1[k]);
     }
-    half_block(flip, [&fit0, &fit1], header)
+    Some(half_block(flip, [&fit0, &fit1], header))
 }
 
 /// A 5-bit base colour and a 3-bit signed difference to the second; `None` when no pair of
-/// the candidates is within reach of each other.
-fn differential(px: &[Rgb; 16], flip: bool) -> Option<(u64, u32)> {
+/// the candidates is within reach of each other, or none beats `beat`.
+fn differential(px: &[Rgb; 16], flip: bool, beat: u32) -> Option<(u64, u32)> {
     let members = halves(flip);
+    // A fit at or over `beat` cannot be half of a pair under it, so each searches below it.
     let fits = |h: usize| {
-        base_candidates(px, &members[h], 5).map(|q| (q, fit_half(px, &members[h], q.map(extend5))))
+        base_candidates(px, &members[h], 5)
+            .map(|q| (q, fit_half_below(px, &members[h], q.map(extend5), beat)))
     };
     let (first, second) = (fits(0), fits(1));
     let mut best: Option<(u32, usize, usize)> = None;
     for (a, (qa, fa)) in first.iter().enumerate() {
         for (b, (qb, fb)) in second.iter().enumerate() {
             if (0..3).all(|k| (-4..=3).contains(&(qb[k] - qa[k]))) {
-                let error = fa.error + fb.error;
+                let error = fa.error.saturating_add(fb.error);
                 if best.is_none_or(|(e, _, _)| error < e) {
                     best = Some((error, a, b));
                 }
             }
         }
     }
-    let (_, a, b) = best?;
+    let (error, a, b) = best?;
+    if error >= beat {
+        return None;
+    }
     let ((q0, fit0), (q1, fit1)) = (&first[a], &second[b]);
     let mut header = 1u64 << 33;
     for k in 0..3 {
@@ -285,8 +337,9 @@ fn two_groups(px: &[Rgb; 16]) -> Option<(Rgb, Rgb)> {
     Some((a, b))
 }
 
-/// Every texel's nearest paint, and the total error.
-fn paint_fit(px: &[Rgb; 16], paints: [[u8; 3]; 4]) -> (u32, [u32; 16]) {
+/// Every texel's nearest paint, and the total error; it stops at the first texel that takes
+/// the error to `bound`, whose callers keep only a fit below it.
+fn paint_fit(px: &[Rgb; 16], paints: [[u8; 3]; 4], bound: u32) -> (u32, [u32; 16]) {
     let paints = paints.map(|p| p.map(i32::from));
     let mut index = [0; 16];
     let mut error = 0;
@@ -294,6 +347,55 @@ fn paint_fit(px: &[Rgb; 16], paints: [[u8; 3]; 4]) -> (u32, [u32; 16]) {
         let (k, e) = nearest(&paints, px[i]);
         index[i] = k;
         error += e;
+        if error >= bound {
+            break;
+        }
+    }
+    (error, index)
+}
+
+/// Each texel's squared distance from `colour` and its summed difference, so the distance from
+/// `colour + m` with no channel clamped is `d2 + 2 m sum + 3 m^2` (APIPE-52).
+fn offset_parts(px: &[Rgb; 16], colour: Rgb) -> [(i32, i32); 16] {
+    px.map(|t| {
+        let d = [colour[0] - t[0], colour[1] - t[1], colour[2] - t[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], d[0] + d[1] + d[2])
+    })
+}
+
+/// [`paint_fit`] for paints `colours[slot] + m`, each given as `(slot, m)`, with `parts` each
+/// colour's [`offset_parts`]: in closed form when no paint clamps, which gives `sq`'s integers,
+/// else through the clamped paints.
+fn offset_paint_fit(
+    px: &[Rgb; 16],
+    colours: [Rgb; 2],
+    parts: [&[(i32, i32); 16]; 2],
+    paints: [(usize, i32); 4],
+    bound: u32,
+) -> (u32, [u32; 16]) {
+    let unclamped = paints
+        .iter()
+        .all(|&(slot, m)| colours[slot].iter().all(|&c| (0..=255).contains(&(c + m))));
+    if !unclamped {
+        let clamped = paints.map(|(slot, m)| colours[slot].map(|c| clamp8(c + m) as u8));
+        return paint_fit(px, clamped, bound);
+    }
+    let mut index = [0; 16];
+    let mut error = 0;
+    for i in 0..16 {
+        let mut near = (0, u32::MAX);
+        for (k, &(slot, m)) in paints.iter().enumerate() {
+            let (d2, sum) = parts[slot][i];
+            let e = (d2 + 2 * m * sum + 3 * m * m) as u32;
+            if e < near.1 {
+                near = (k as u32, e);
+            }
+        }
+        index[i] = near.0;
+        error += near.1;
+        if error >= bound {
+            break;
+        }
     }
     (error, index)
 }
@@ -321,8 +423,9 @@ struct PaintFit {
     index: [u32; 16],
 }
 
-/// T mode: one colour alone, and a second with a distance either side of it.
-fn t_mode(px: &[Rgb; 16], a: Rgb, b: Rgb) -> Option<(u64, u32)> {
+/// T mode: one colour alone, and a second with a distance either side of it; `None` when it
+/// cannot beat `beat`.
+fn t_mode(px: &[Rgb; 16], a: Rgb, b: Rgb, beat: u32) -> Option<(u64, u32)> {
     let search = |c0: Rgb, c1: Rgb| -> PaintFit {
         let (q0, q1) = (c0.map(|c| quantize(c, 4)), c1.map(|c| quantize(c, 4)));
         let mut best = PaintFit {
@@ -332,8 +435,13 @@ fn t_mode(px: &[Rgb; 16], a: Rgb, b: Rgb) -> Option<(u64, u32)> {
             d: 0,
             index: [0; 16],
         };
+        // `t_paint`'s colours: the first alone, the second and a distance either side.
+        let colours = [q0.map(extend4), q1.map(extend4)];
+        let parts = colours.map(|c| offset_parts(px, c));
         for (d, &dist) in ETC_DISTANCES.iter().enumerate() {
-            let (error, index) = paint_fit(px, t_paint(q0.map(extend4), q1.map(extend4), dist));
+            let paints = [(0, 0), (1, dist), (1, 0), (1, -dist)];
+            let (error, index) =
+                offset_paint_fit(px, colours, [&parts[0], &parts[1]], paints, best.error);
             if error < best.error {
                 best = PaintFit {
                     error,
@@ -360,6 +468,9 @@ fn t_mode(px: &[Rgb; 16], a: Rgb, b: Rgb) -> Option<(u64, u32)> {
     if refined.error < best.error {
         best = refined;
     }
+    if best.error >= beat {
+        return None;
+    }
     let f = best;
     let mut block = 1u64 << 33 | index_bits(|i| f.index[i]);
     put(&mut block, 60, 2, f.c0[0] >> 2);
@@ -375,24 +486,36 @@ fn t_mode(px: &[Rgb; 16], a: Rgb, b: Rgb) -> Option<(u64, u32)> {
     free_bits(block, &[63, 62, 61, 58], Mode::T).map(|b| (b, f.error))
 }
 
-/// H mode: two colours, each with a distance either side.
-fn h_mode(px: &[Rgb; 16], a: Rgb, b: Rgb) -> Option<(u64, u32)> {
+/// H mode: two colours, each with a distance either side; `None` when it cannot beat `beat`.
+fn h_mode(px: &[Rgb; 16], a: Rgb, b: Rgb, beat: u32) -> Option<(u64, u32)> {
     let search = |c0: Rgb, c1: Rgb| -> Option<PaintFit> {
         let (q0, q1) = (c0.map(|c| quantize(c, 4)), c1.map(|c| quantize(c, 4)));
         let mut best: Option<PaintFit> = None;
+        let colours = [q0.map(extend4), q1.map(extend4)];
+        let parts = colours.map(|c| offset_parts(px, c));
         for (d, &dist) in ETC_DISTANCES.iter().enumerate() {
             // The distance's low bit is which colour orders first, so the pair is stored in
             // the order that gives it; equal colours give only odd distances.
             let (e0, e1) = (q0.map(extend4), q1.map(extend4));
             let low = d & 1 == 1;
-            let (s0, s1) = if (h_order(e0) >= h_order(e1)) == low {
-                (q0, q1)
+            let ((s0, s1), first) = if (h_order(e0) >= h_order(e1)) == low {
+                ((q0, q1), 0)
             } else if h_order(e0) != h_order(e1) {
-                (q1, q0)
+                ((q1, q0), 1)
             } else {
                 continue;
             };
-            let (error, index) = paint_fit(px, h_paint(s0.map(extend4), s1.map(extend4), dist));
+            let bound = best.as_ref().map_or(u32::MAX, |b| b.error);
+            // `h_paint`'s colours: each stored colour a distance either side.
+            let second = 1 - first;
+            let paints = [
+                (first, dist),
+                (first, -dist),
+                (second, dist),
+                (second, -dist),
+            ];
+            let (error, index) =
+                offset_paint_fit(px, colours, [&parts[0], &parts[1]], paints, bound);
             if best.as_ref().is_none_or(|b| error < b.error) {
                 best = Some(PaintFit {
                     error,
@@ -415,6 +538,9 @@ fn h_mode(px: &[Rgb; 16], a: Rgb, b: Rgb) -> Option<(u64, u32)> {
     {
         best = refined;
     }
+    if best.error >= beat {
+        return None;
+    }
     let f = best;
     let mut block = 1u64 << 33 | index_bits(|i| f.index[i]);
     put(&mut block, 62, 4, f.c0[0]);
@@ -434,8 +560,8 @@ fn h_mode(px: &[Rgb; 16], a: Rgb, b: Rgb) -> Option<(u64, u32)> {
 // --- Planar mode ---
 
 /// Planar mode: a least-squares plane per channel, quantized, then each of its three corner
-/// values tried one step either way.
-fn planar(px: &[Rgb; 16]) -> (u64, u32) {
+/// values tried one step either way; `None` when it cannot beat `beat`.
+fn planar(px: &[Rgb; 16], beat: u32) -> Option<(u64, u32)> {
     let mut corners = [[0i32; 3]; 3]; // [o, h, v] per channel
     let mut total = 0;
     for k in 0..3 {
@@ -456,25 +582,34 @@ fn planar(px: &[Rgb; 16]) -> (u64, u32) {
         ];
         let max = (1i64 << bits) - 1;
         let q = fit.map(|v| div_round(v * max, 80 * 255).clamp(0, max) as i32);
+        // This channel's error must stay below what the others leave of `beat`; each trial
+        // stops at the texel that takes it there, so the first least error still wins.
+        let bound = beat - total;
         let mut best = (u32::MAX, q);
         for d0 in [0, -1, 1] {
             for d1 in [0, -1, 1] {
                 for d2 in [0, -1, 1] {
                     let c = [q[0] + d0, q[1] + d1, q[2] + d2].map(|v| v.clamp(0, max as i32));
                     let [o, h, v] = c.map(ext);
-                    let error: u32 = (0..16)
-                        .map(|i| {
-                            let (x, y) = ((i / 4) as i32, (i % 4) as i32);
-                            let value = clamp8((x * (h - o) + y * (v - o) + 4 * o + 2) >> 2);
-                            let e = value - px[i][k];
-                            (e * e) as u32
-                        })
-                        .sum();
-                    if error < best.0 {
+                    let limit = best.0.min(bound);
+                    let mut error = 0u32;
+                    for (i, p) in px.iter().enumerate() {
+                        let (x, y) = ((i / 4) as i32, (i % 4) as i32);
+                        let value = clamp8((x * (h - o) + y * (v - o) + 4 * o + 2) >> 2);
+                        let e = value - p[k];
+                        error += (e * e) as u32;
+                        if error >= limit {
+                            break;
+                        }
+                    }
+                    if error < limit {
                         best = (error, c);
                     }
                 }
             }
+        }
+        if best.0 >= bound {
+            return None;
         }
         for (corner, value) in corners.iter_mut().zip(best.1) {
             corner[k] = value;
@@ -499,7 +634,7 @@ fn planar(px: &[Rgb; 16]) -> (u64, u32) {
     // Bits 63, 55, 47-45 and 42 are free: red and green must not overflow, blue must.
     let block = free_bits(block, &[63, 55, 47, 46, 45, 42], Mode::Planar)
         .expect("planar mode can always be marked");
-    (block, total)
+    Some((block, total))
 }
 
 // --- Mode marking ---
@@ -748,17 +883,16 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for texels in blocks(400) {
             let px = column_major(&texels);
-            let mut candidates = vec![
-                (Mode::Individual, individual(&px, false)),
-                (Mode::Individual, individual(&px, true)),
-                (Mode::Planar, planar(&px)),
-            ];
+            let all = u32::MAX;
+            let mut candidates = vec![];
             for flip in [false, true] {
-                candidates.extend(differential(&px, flip).map(|c| (Mode::Differential, c)));
+                candidates.extend(individual(&px, flip, all).map(|c| (Mode::Individual, c)));
+                candidates.extend(differential(&px, flip, all).map(|c| (Mode::Differential, c)));
             }
+            candidates.extend(planar(&px, all).map(|c| (Mode::Planar, c)));
             if let Some((a, b)) = two_groups(&px) {
-                candidates.extend(t_mode(&px, a, b).map(|c| (Mode::T, c)));
-                candidates.extend(h_mode(&px, a, b).map(|c| (Mode::H, c)));
+                candidates.extend(t_mode(&px, a, b, all).map(|c| (Mode::T, c)));
+                candidates.extend(h_mode(&px, a, b, all).map(|c| (Mode::H, c)));
             }
             for (mode, (block, error)) in candidates {
                 assert_eq!(mode_of(block), mode, "{block:016x}");
@@ -771,6 +905,74 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 5, "{seen:?}");
+    }
+
+    /// A mode told the error to beat (APIPE-52) gives the block its full search gives when
+    /// that beats it, and `None` when it does not, so pruning never changes a block's bytes.
+    #[test]
+    fn a_bounded_mode_is_its_full_search_or_nothing() {
+        type Search = fn(&[Rgb; 16], u32) -> Option<(u64, u32)>;
+        let modes: [(&str, Search); 7] = [
+            ("individual", |px, beat| individual(px, false, beat)),
+            ("individual flipped", |px, beat| individual(px, true, beat)),
+            ("differential", |px, beat| differential(px, false, beat)),
+            ("differential flipped", |px, beat| {
+                differential(px, true, beat)
+            }),
+            ("planar", planar),
+            ("t", |px, beat| {
+                two_groups(px).and_then(|(a, b)| t_mode(px, a, b, beat))
+            }),
+            ("h", |px, beat| {
+                two_groups(px).and_then(|(a, b)| h_mode(px, a, b, beat))
+            }),
+        ];
+        let mut pruned = 0;
+        for texels in blocks(400) {
+            let px = column_major(&texels);
+            for (name, search) in modes {
+                let Some(full) = search(&px, u32::MAX) else {
+                    continue;
+                };
+                let e = full.1;
+                for beat in [0, e / 2, e, e + 1, e + 1000] {
+                    let want = (e < beat).then_some(full);
+                    assert_eq!(
+                        search(&px, beat),
+                        want,
+                        "{name}: beat {beat}, full error {e}"
+                    );
+                    pruned += usize::from(want.is_none());
+                }
+            }
+        }
+        assert!(pruned > 0);
+    }
+
+    /// The closed-form paint fit gives `t_paint`'s and `h_paint`'s fit exactly, clamped
+    /// paints included (APIPE-52).
+    #[test]
+    fn offset_paints_fit_as_the_decoders_paints() {
+        use euc_asset_format::etc::{h_paint, t_paint};
+        let mut next = rng(0x7a11);
+        for texels in blocks(200) {
+            let px = column_major(&texels);
+            for _ in 0..4 {
+                let colours = [0, 1].map(|_| [0, 1, 2].map(|_| extend4((next() % 16) as i32)));
+                let parts = colours.map(|c| offset_parts(&px, c));
+                for &dist in &ETC_DISTANCES {
+                    let fit = |paints| {
+                        offset_paint_fit(&px, colours, [&parts[0], &parts[1]], paints, u32::MAX)
+                    };
+                    let t = [(0, 0), (1, dist), (1, 0), (1, -dist)];
+                    let want = paint_fit(&px, t_paint(colours[0], colours[1], dist), u32::MAX);
+                    assert_eq!(fit(t), want);
+                    let h = [(0, dist), (0, -dist), (1, dist), (1, -dist)];
+                    let want = paint_fit(&px, h_paint(colours[0], colours[1], dist), u32::MAX);
+                    assert_eq!(fit(h), want);
+                }
+            }
+        }
     }
 
     #[test]
