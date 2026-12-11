@@ -298,7 +298,12 @@ async fn a_browser_session_reaches_the_server_with_its_real_address() {
         stats.snapshot().sessions_closed == 1
     })
     .await;
-    assert_eq!(stats.snapshot().ports_quarantined, 1);
+    let s = stats.snapshot();
+    assert_eq!(
+        (s.ports_quarantined, s.ports_held),
+        (1, 1),
+        "the quarantined port stays charged (PR #1013 review, R1)"
+    );
     let (connection, local) = open_session(gw_addr, roots, "/play", Some(ORIGIN))
         .await
         .unwrap();
@@ -312,5 +317,7 @@ async fn a_browser_session_reaches_the_server_with_its_real_address() {
         assert_eq!(peer, local);
         assert_ne!(remote, first, "a quarantined port was handed out again");
     }
+    let s = stats.snapshot();
+    assert_eq!((s.ports_quarantined, s.ports_held), (1, 2), "{s:?}");
     stop.store(true, Ordering::Relaxed);
 }

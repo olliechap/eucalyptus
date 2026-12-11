@@ -2286,8 +2286,10 @@ budget by exact source. `net.trusted_gateways` is a `Session`, `restart` text se
 `QuicServerTls` (TLS 1.3 only, the caller's ALPN, no 0-RTT), `webtransport_dev_certificate`
 (ECDSA P-256, 13 days, with its SHA-256) and a PEM-roots `QuicClientTls` for tests, through hidden
 accessors. **Gateway:** `euc_webtransport_gw` (layer 5, `service`, not shipped) and its
-`euc-webtransport-gw` binary, with the limits of crate ruling C4 and relay ruling C4 and C6 as
-`net.gateway.*` settings (not live: the gateway takes them as flags, defaulting to the settings'
+`euc-webtransport-gw` binary, with the limits of crate ruling C4 and relay ruling C4 and C6, and
+the port caps of the PR #1013 review (R1: `net.gateway.max_ports` and
+`net.gateway.ports_per_address`, charged until a port's quarantine ends, and a start-time check
+that the soft open-file limit holds `max_ports` plus 64), as `net.gateway.*` settings (not live: the gateway takes them as flags, defaulting to the settings'
 defaults, which a test holds equal). `deny.toml` as crate ruling C5; `cargo deny check` passes
 (cargo-deny 0.20.2), and the lock holds wtransport 0.7.2, quinn 0.11.12, quinn-proto 0.11.19,
 quinn-udp 0.5.16 and url 2.5.9; rustls stays 0.23.46 (TRAN-40). Tests: `relay`'s unit tests,
@@ -2295,13 +2297,16 @@ quinn-udp 0.5.16 and url 2.5.9; rustls stays 0.23.46 (TRAN-40). Tests: `relay`'s
 `a_flooding_gateway_session_does_not_stall_another_sessions_join` on the batched backend (a
 flooding session costs another session's join nothing; with the fix removed it took 1,133 steps
 against 2), a relayed `hot_path_alloc` section (no allocation), `server_io`'s unit test, the
-gateway's unit tests and `tests/loopback.rs` (a wtransport client through the gateway to a server
-endpoint: refused origins and paths, the player's address in `peer_addr`, an echo both ways, and a
-quarantined port not handed out again), `euc_tls`'s `quic` tests, and
-`the_dedicated_server_linking_the_gateway_fails` in `xtask`. Still open: the dedicated server
-host reading `net.trusted_gateways` (it turns live then), the gateway reading the game's saved
-`net.gateway.*` values, and its image and cluster sidecar (the gateway packs with
-`euc-package package --target linux-server`, like the services' binaries). Networking, crypto and
+gateway's unit tests (among them `a_churning_address_fills_only_its_own_ports` and
+`port_caps_must_hold_the_session_caps_and_fit_the_open_file_limit`) and `tests/loopback.rs` (a
+wtransport client through the gateway to a server endpoint: refused origins and paths, the
+player's address in `peer_addr`, an echo both ways, a quarantined port not handed out again and
+still charged), `euc_tls`'s `quic` tests, and
+`the_dedicated_server_linking_the_gateway_fails` in `xtask`. Still open, filed as TRAN-41,
+TRAN-42 and TRAN-43: the dedicated server host reading `net.trusted_gateways` (it turns live
+then), the gateway reading the game's saved `net.gateway.*` values, and its image and cluster
+sidecar (the gateway packs with `euc-package package --target linux-server`, like the services'
+binaries). Networking, crypto and
 handshake code get a person's review (module rules 3 and 4).
 
 **Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
@@ -2433,6 +2438,55 @@ or pin rustls below 0.23.48 for now; then this WP makes the change in `euc_tls` 
 **Done when.** The ruling is recorded; `cargo run -p xtask -- ci` passes with cargo-deny.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (`euc_tls`); TELE-03.
+
+### TRAN-41 The dedicated server host reads `net.trusted_gateways`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | TRAN-35 | todo |
+
+**Goal.** Filed by the PR #1013 review (TRAN-35). The dedicated server host passes
+`net.trusted_gateways` to `EndpointDesc::trusted_gateways` and binds through
+`ServerUdpIo::bind_with_gateways`, so a gateway beside it is trusted without code changes; the
+setting turns `live: true`.
+
+**Done when.** A test starts the dedicated server host with the setting, and a relayed frame from
+that loopback address is accepted while one from another is counted in `relay_untrusted`;
+`cargo run -p xtask -- ci`. Networking code gets a person's review (module rule 4).
+
+**Spec.** [transport.md](../../modules/networking/transport.md) ("Relay framing").
+
+### TRAN-42 The WebTransport gateway reads the game's saved `net.gateway.*` values
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | TRAN-35 | todo |
+
+**Goal.** Filed by the PR #1013 review (TRAN-35). `euc-webtransport-gw` takes its limits as flags
+whose defaults equal the settings' defaults. It reads the game's saved `net.gateway.*` values
+instead (flags still override), and those settings turn `live: true`.
+
+**Done when.** A test starts the gateway from saved values and its limits follow them;
+`cargo run -p xtask -- ci`.
+
+**Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway").
+
+### TRAN-43 The WebTransport gateway's image and cluster sidecar
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | TRAN-42 | todo |
+
+**Goal.** Filed by the PR #1013 review, carrying crate ruling C1 (`reviews/tran35-crate-ruling.md`).
+The gateway ships as an image and runs as a sidecar of each dedicated server pod, on the pod's
+loopback, with its certificate from the cluster. The pod spec sets the open-file limit to hold
+`net.gateway.max_ports` plus 64 (R1), which the gateway checks at start.
+
+**Done when.** The local cluster runs a dedicated server with its gateway and a browser client
+joins through it; the pod's open-file limit passes the gateway's start check.
+
+**Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway");
+[web-play.md](../../web-play.md) ("Online").
 
 ## Module rules for implementers
 

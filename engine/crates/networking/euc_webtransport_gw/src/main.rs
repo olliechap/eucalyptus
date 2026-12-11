@@ -4,6 +4,7 @@
 //! euc-webtransport-gw --server 127.0.0.1:7777 --origin https://play.example \
 //!     (--cert cert.pem --key key.pem | --dev-cert localhost) [--bind [::]:4433]
 //!     [--relay-source 127.0.0.13] [--path /play] [--max-sessions N] [--sessions-per-address N]
+//!     [--max-ports N] [--ports-per-address N]
 //!     [--attempts-per-s X] [--attempt-burst N] [--global-attempts-per-s N]
 //!     [--datagrams-per-s N] [--handshake-timeout-ms N] [--idle-timeout-ms N]
 //!     [--datagram-buffer-kb N] [--port-quarantine-s N]
@@ -55,6 +56,8 @@ fn parse(args: &[String]) -> Result<(GatewayConfig, Tls), String> {
             "--dev-cert" => dev.push(value()?),
             "--max-sessions" => config.max_sessions = num(value()?)? as usize,
             "--sessions-per-address" => config.sessions_per_address = num(value()?)? as usize,
+            "--max-ports" => config.max_ports = num(value()?)? as usize,
+            "--ports-per-address" => config.ports_per_address = num(value()?)? as usize,
             "--attempts-per-s" => {
                 config.attempts_per_s = value()?
                     .parse()

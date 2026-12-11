@@ -397,6 +397,35 @@
             spec: "WebTransport gateway",
         ),
         (
+            // PR #1013 review, R1: every session socket, live or in its port quarantine, is an
+            // open file and a loopback port. The gateway refuses to start on Linux when the
+            // open-file limit cannot hold this and 64 more.
+            key: "net.gateway.max_ports",
+            name: "Gateway ports",
+            help: "Session ports the gateway holds at once, open sessions and closed ones still in their port quarantine. Each is an open file and a loopback port, so the process's open-file limit must hold this plus 64. At least the gateway's session cap.",
+            section: "WebTransport gateway",
+            kind: Int(min: 16, max: 16384),
+            default: 1024,
+            unit: "ports",
+            scope: Game,
+            restart: true,
+            phase: 4,
+            spec: "WebTransport gateway",
+        ),
+        (
+            key: "net.gateway.ports_per_address",
+            name: "Gateway ports per address",
+            help: "Session ports one address (an IPv6 /64) holds at once, open and in quarantine, so opening and closing sessions quickly fills only that address's share. At least the sessions per address.",
+            section: "WebTransport gateway",
+            kind: Int(min: 1, max: 256),
+            default: 16,
+            unit: "ports",
+            scope: Game,
+            restart: true,
+            phase: 4,
+            spec: "WebTransport gateway",
+        ),
+        (
             key: "net.gateway.attempts_per_s",
             name: "Gateway attempts per address",
             help: "New sessions a second one validated address (an IPv6 /64) may start, before the TLS handshake. Past it the attempt is dropped.",

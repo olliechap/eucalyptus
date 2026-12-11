@@ -1363,11 +1363,12 @@ Roadmap: P1–P2 — · P3 **v1** · P4 ↑ · P5 ↑ · P6 v2 · P7 v3
 - Route steps are told from queuing; cuts are a round trip apart; late acks take back black-hole losses (TRAN-25, done).
 - A duplicated datagram is a replay, not a malformed packet (TRAN-20, done).
 - In a browser, WebTransport datagrams to a gateway by URL with pinned certificate hashes; the MTU capped at the session's datagram size and path MTU discovery off; the browser client with `online` and `net` compiles for wasm32 (TRAN-34, review).
-- The WebTransport gateway `euc_webtransport_gw` (wtransport with ring, TLS from `euc_tls`'s `quic`), relay frames from loopback-only trusted gateways, `Connection::peer_addr`, and a per-session IO budget for relayed sources (TRAN-35, review).
+- The WebTransport gateway `euc_webtransport_gw` (wtransport with ring, TLS from `euc_tls`'s `quic`), relay frames from loopback-only trusted gateways, `Connection::peer_addr`, a per-session IO budget for relayed sources, and port caps that hold quarantined ports with an open-file check at start (TRAN-35, review).
 
 **To do**
 - **P3 (v1):** sans-IO core (or a wrapped crate behind the engine API), portable sockets, tokens, channels, network conditioner, loopback, relay-only NAT.
 - **P4:** QUIC control plane, built with its first consumer (TRAN-05).
+- **P4w:** the dedicated server host reading `net.trusted_gateways` (TRAN-41), the gateway reading saved `net.gateway.*` values (TRAN-42), and its image and cluster sidecar (TRAN-43).
 - **P6 (v2):** in-house except crypto and QUIC, batched IO, delay-based congestion control, hole punching.
 - **P7 (v3):** shard-to-shard links, multi-path failover.
 

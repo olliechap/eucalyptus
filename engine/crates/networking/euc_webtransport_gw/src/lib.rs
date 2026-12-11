@@ -44,6 +44,9 @@ pub const MAX_DATAGRAM: usize = euc_transport::wire::MAX_DATAGRAM;
 pub const MAX_BROWSER_DATAGRAM: usize = MAX_DATAGRAM - MAX_RELAY_FRAME;
 /// Buckets in the per-address attempt limiter: a fixed table, as the transport's is.
 const LIMITER_BUCKETS: usize = 1024;
+/// Open files the gateway needs beyond its session ports: the QUIC socket, the runtime, logs,
+/// the TLS files and the standard streams.
+pub const FD_MARGIN: usize = 64;
 
 /// What the gateway allows. The defaults are the transport settings' `net.gateway.*` defaults
 /// (`transport.settings.ron`); a test holds them equal.
@@ -66,6 +69,14 @@ pub struct GatewayConfig {
     pub max_sessions: usize,
     /// Sessions open at once from one address or IPv6 /64 (`net.gateway.sessions_per_address`).
     pub sessions_per_address: usize,
+    /// Session ports held at once, live and in quarantine (`net.gateway.max_ports`): each is an
+    /// open file and a loopback port. At least `max_sessions`; the process's open-file limit
+    /// must hold it and [`FD_MARGIN`] (PR #1013 review, R1).
+    pub max_ports: usize,
+    /// Session ports one address or /64 holds at once, live and in quarantine
+    /// (`net.gateway.ports_per_address`), so churning sessions fills only its own share. At
+    /// least `sessions_per_address`.
+    pub ports_per_address: usize,
     /// New connection attempts a second from one address or /64, after address validation
     /// (`net.gateway.attempts_per_s`), and the burst allowed (`net.gateway.attempt_burst`).
     pub attempts_per_s: f64,
@@ -97,6 +108,8 @@ impl Default for GatewayConfig {
             origins: Vec::new(),
             max_sessions: 256,
             sessions_per_address: 4,
+            max_ports: 1024,
+            ports_per_address: 16,
             attempts_per_s: 2.0,
             attempt_burst: 8.0,
             global_attempts_per_s: 200.0,
@@ -149,6 +162,8 @@ pub struct GatewayStats {
     pub datagrams_shed: AtomicU64,
     /// Closed sessions' ports still held in quarantine.
     pub ports_quarantined: AtomicU64,
+    /// Session ports charged against `max_ports`: live sessions' and quarantined ones.
+    pub ports_held: AtomicU64,
 }
 
 /// A plain copy of [`GatewayStats`].
@@ -168,6 +183,7 @@ pub struct StatsSnapshot {
     pub datagrams_dropped: u64,
     pub datagrams_shed: u64,
     pub ports_quarantined: u64,
+    pub ports_held: u64,
 }
 
 impl GatewayStats {
@@ -188,6 +204,7 @@ impl GatewayStats {
             datagrams_dropped: r(&self.datagrams_dropped),
             datagrams_shed: r(&self.datagrams_shed),
             ports_quarantined: r(&self.ports_quarantined),
+            ports_held: r(&self.ports_held),
         }
     }
 }
@@ -234,6 +251,11 @@ pub struct Admissions {
     open: usize,
     max_sessions: usize,
     sessions_per_address: usize,
+    /// Ports charged to each address, from admission until the port's quarantine ends.
+    ports: BTreeMap<IpAddr, usize>,
+    ports_held: usize,
+    max_ports: usize,
+    ports_per_address: usize,
 }
 
 impl Admissions {
@@ -262,12 +284,18 @@ impl Admissions {
             open: 0,
             max_sessions: config.max_sessions,
             sessions_per_address: config.sessions_per_address,
+            ports: BTreeMap::new(),
+            ports_held: 0,
+            max_ports: config.max_ports,
+            ports_per_address: config.ports_per_address,
         }
     }
 
     /// Decides an attempt from `from` at `now`. Rates are charged only once the address is
     /// validated, so a spoofed source costs a retry packet and nothing else. `Admit` holds a
-    /// slot until [`Self::release`].
+    /// session slot until [`Self::release`] and a port until [`Self::release_port`]: the port
+    /// stays charged to the address through its quarantine, so churning sessions fills only
+    /// that address's share of ports (PR #1013 review, R1).
     pub fn admit(&mut self, from: IpAddr, validated: bool, now: NetInstant) -> Admission {
         if !validated {
             return Admission::Retry;
@@ -277,15 +305,45 @@ impl Admissions {
             return Admission::RefuseRate;
         }
         let held = self.sessions.get(&key).copied().unwrap_or(0);
-        if self.open >= self.max_sessions || held >= self.sessions_per_address {
+        let ports = self.ports.get(&key).copied().unwrap_or(0);
+        if self.open >= self.max_sessions
+            || held >= self.sessions_per_address
+            || self.ports_held >= self.max_ports
+            || ports >= self.ports_per_address
+        {
             return Admission::RefuseFull;
         }
         self.sessions.insert(key, held + 1);
         self.open += 1;
+        self.ports.insert(key, ports + 1);
+        self.ports_held += 1;
         Admission::Admit
     }
 
-    /// Gives back a slot `admit` held for `from`.
+    /// Gives back the port `admit` charged to `from`: when its quarantine ends, or when the
+    /// session ended before it bound one.
+    pub fn release_port(&mut self, from: IpAddr) {
+        let key = address_key(from);
+        if let Some(n) = self.ports.get_mut(&key) {
+            *n -= 1;
+            if *n == 0 {
+                self.ports.remove(&key);
+            }
+            self.ports_held -= 1;
+        }
+    }
+
+    /// Ports charged, live and in quarantine.
+    pub fn ports_held(&self) -> usize {
+        self.ports_held
+    }
+
+    /// Ports charged to `from`'s address.
+    pub fn ports_of(&self, from: IpAddr) -> usize {
+        self.ports.get(&address_key(from)).copied().unwrap_or(0)
+    }
+
+    /// Gives back the session slot `admit` held for `from`; its port stays charged.
     pub fn release(&mut self, from: IpAddr) {
         let key = address_key(from);
         if let Some(n) = self.sessions.get_mut(&key) {
@@ -307,6 +365,49 @@ impl Admissions {
     pub fn open(&self) -> usize {
         self.open
     }
+}
+
+/// The port caps must hold the session caps: `max_ports` at least `max_sessions`, and
+/// `ports_per_address` at least `sessions_per_address`.
+pub fn check_port_caps(config: &GatewayConfig) -> Result<(), String> {
+    if config.max_ports < config.max_sessions {
+        return Err(format!(
+            "max_ports ({}) is below max_sessions ({})",
+            config.max_ports, config.max_sessions
+        ));
+    }
+    if config.ports_per_address < config.sessions_per_address {
+        return Err(format!(
+            "ports_per_address ({}) is below sessions_per_address ({})",
+            config.ports_per_address, config.sessions_per_address
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses an open-file limit that cannot hold `max_ports` session sockets and [`FD_MARGIN`]:
+/// `limits` is the text of `/proc/self/limits`, whose "Max open files" soft limit is read. Text
+/// without that line, or an unlimited limit, passes.
+pub fn check_open_files(limits: &str, max_ports: usize) -> Result<(), String> {
+    let Some(line) = limits.lines().find(|l| l.starts_with("Max open files")) else {
+        return Ok(());
+    };
+    let soft = line
+        .trim_start_matches("Max open files")
+        .split_whitespace()
+        .next()
+        .unwrap_or("unlimited");
+    let Ok(soft) = soft.parse::<usize>() else {
+        return Ok(());
+    };
+    let need = max_ports + FD_MARGIN;
+    if soft < need {
+        return Err(format!(
+            "the open-file limit ({soft}) cannot hold {max_ports} session ports and {FD_MARGIN} \
+             more: raise it (ulimit -n {need}) or lower net.gateway.max_ports"
+        ));
+    }
+    Ok(())
 }
 
 /// Why a session request is refused after the handshake.
@@ -370,6 +471,11 @@ impl Gateway {
         if !config.path.starts_with('/') {
             return Err(GatewayError::Config("the path starts with '/'".into()));
         }
+        check_port_caps(&config).map_err(GatewayError::Config)?;
+        #[cfg(target_os = "linux")]
+        if let Ok(limits) = std::fs::read_to_string("/proc/self/limits") {
+            check_open_files(&limits, config.max_ports).map_err(GatewayError::Config)?;
+        }
         // The relay leg is loopback only (ruling C1): the server trusts frames from no other
         // address, and the server sits in this namespace.
         let relay_source = euc_transport::relay::canonical_ip(config.relay_source);
@@ -420,6 +526,14 @@ impl Gateway {
         Arc::clone(&self.stats)
     }
 
+    /// Session ports charged, live and in quarantine.
+    pub fn ports_held(&self) -> usize {
+        self.admissions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .ports_held()
+    }
+
     fn now(&self) -> NetInstant {
         NetInstant::from_micros(self.start.elapsed().as_micros() as u64)
     }
@@ -434,11 +548,14 @@ impl Gateway {
 
     fn on_incoming(&self, incoming: IncomingSession) {
         let from = incoming.remote_address();
-        let decision = self
-            .admissions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .admit(from.ip(), incoming.remote_address_validated(), self.now());
+        let decision = {
+            let mut admissions = self.admissions.lock().unwrap_or_else(|p| p.into_inner());
+            let decision =
+                admissions.admit(from.ip(), incoming.remote_address_validated(), self.now());
+            let held = admissions.ports_held() as u64;
+            self.stats.ports_held.store(held, Ordering::Relaxed);
+            decision
+        };
         match decision {
             Admission::Retry => {
                 bump(&self.stats.retried);
@@ -469,6 +586,11 @@ impl Gateway {
                     if let Some(socket) = socket {
                         quarantine(socket, &relay).await;
                     }
+                    // The port stays charged to the address until its quarantine ends.
+                    let mut admissions = relay.admissions.lock().unwrap_or_else(|p| p.into_inner());
+                    admissions.release_port(from.ip());
+                    let held = admissions.ports_held() as u64;
+                    relay.stats.ports_held.store(held, Ordering::Relaxed);
                 });
             }
         }
@@ -685,6 +807,95 @@ mod tests {
     }
 
     #[test]
+    fn a_churning_address_fills_only_its_own_ports() {
+        // PR #1013 review, R1: one address opening and closing sessions as fast as its rate
+        // allows keeps every closed session's port in quarantine. It reaches its own port cap
+        // and is refused alone; another address is still admitted; the global port cap refuses
+        // everyone; a quarantine ending gives both counts back.
+        let config = GatewayConfig {
+            max_sessions: 8,
+            max_ports: 10,
+            ports_per_address: 4,
+            sessions_per_address: 2,
+            attempts_per_s: 1000.0,
+            attempt_burst: 1000.0,
+            global_attempts_per_s: 1000.0,
+            ..GatewayConfig::default()
+        };
+        check_port_caps(&config).unwrap();
+        let mut a = admissions(&config);
+        let t = NetInstant::ZERO;
+        let churner = IpAddr::from([203, 0, 113, 7]);
+        let mut admitted = 0;
+        for _ in 0..100 {
+            if a.admit(churner, true, t) == Admission::Admit {
+                admitted += 1;
+                // The session ends at once; its port goes into quarantine.
+                a.release(churner);
+            }
+        }
+        assert_eq!(
+            admitted, 4,
+            "the churner holds its own share of ports and no more"
+        );
+        assert_eq!(a.ports_of(churner), 4);
+        assert_eq!(a.open(), 0, "it holds no live session");
+        assert_eq!(a.admit(churner, true, t), Admission::RefuseFull);
+        let other = |i: u8| IpAddr::from([198, 51, 100, i]);
+        assert_eq!(
+            a.admit(other(1), true, t),
+            Admission::Admit,
+            "others still join"
+        );
+        // Fill the global cap of 10 from more addresses.
+        for i in 2..=6 {
+            assert_eq!(a.admit(other(i), true, t), Admission::Admit, "{i}");
+        }
+        assert_eq!(a.ports_held(), 10);
+        assert_eq!(
+            a.admit(other(7), true, t),
+            Admission::RefuseFull,
+            "the global port cap"
+        );
+        // One of the churner's quarantines ends: both counts come back.
+        a.release_port(churner);
+        assert_eq!((a.ports_held(), a.ports_of(churner)), (9, 3));
+        assert_eq!(a.admit(other(7), true, t), Admission::Admit);
+        assert_eq!(
+            a.admit(churner, true, t),
+            Admission::RefuseFull,
+            "the global cap again"
+        );
+    }
+
+    #[test]
+    fn port_caps_must_hold_the_session_caps_and_fit_the_open_file_limit() {
+        let c = GatewayConfig::default();
+        assert!(check_port_caps(&GatewayConfig {
+            max_ports: 255,
+            ..c.clone()
+        })
+        .is_err());
+        assert!(check_port_caps(&GatewayConfig {
+            ports_per_address: 3,
+            ..c.clone()
+        })
+        .is_err());
+        let limits = |soft: &str| {
+            format!(
+                "Limit                     Soft Limit           Hard Limit           Units\n\
+                 Max cpu time              unlimited            unlimited            seconds\n\
+                 Max open files            {soft}                 524288               files\n"
+            )
+        };
+        let err = check_open_files(&limits("1024"), 1024).unwrap_err();
+        assert!(err.contains("ulimit -n 1088"), "{err}");
+        check_open_files(&limits("1088"), 1024).unwrap();
+        check_open_files(&limits("unlimited"), 1024).unwrap();
+        check_open_files("no such line", 1024).unwrap();
+    }
+
+    #[test]
     fn the_gateway_cap_and_the_global_rate_hold() {
         let config = GatewayConfig {
             max_sessions: 3,
@@ -751,6 +962,12 @@ mod tests {
             int("net.gateway.sessions_per_address"),
             c.sessions_per_address as u64
         );
+        assert_eq!(int("net.gateway.max_ports"), c.max_ports as u64);
+        assert_eq!(
+            int("net.gateway.ports_per_address"),
+            c.ports_per_address as u64
+        );
+        check_port_caps(&c).unwrap();
         assert_eq!(
             default_of("net.gateway.attempts_per_s")
                 .parse::<f64>()
