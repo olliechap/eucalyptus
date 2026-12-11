@@ -69,8 +69,8 @@ pub(crate) fn ktx2_level_bytes(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Without the `import` feature no KTX2 decodes, so none holds anything. Only the scene
-/// importers (`mesh`) ask, so a build without them has neither.
+/// Without the `import` feature no KTX2 decodes, so none holds anything. Only the mesh importers
+/// call it, so a build without them (the 2D client on wasm32) leaves it out.
 #[cfg(all(mesh, not(import)))]
 pub(crate) fn ktx2_level_bytes(_bytes: &[u8]) -> u64 {
     0

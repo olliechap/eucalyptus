@@ -737,6 +737,7 @@ mod tests {
                 "web storage",
                 "determinism",
                 "miri",
+                "loom",
                 "layer check",
                 "server check",
                 "det math check",

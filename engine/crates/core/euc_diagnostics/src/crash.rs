@@ -37,7 +37,9 @@ pub struct CrashAttachment {
 /// One crash.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CrashReport {
-    /// The build that crashed, as packaging stamps it (16 hex digits), or `dev`.
+    /// The release that crashed: packaging's release id from the installed manifest (32 hex
+    /// digits, PKG-14), or `dev` for a run with no installed manifest, whose binary the
+    /// modules' GNU build-ids name. Older reports hold 16 digits.
     pub build_id: String,
     pub session: String,
     pub kind: CrashKind,
@@ -65,7 +67,8 @@ pub(crate) fn identity() -> (String, String) {
     let mut identity = IDENTITY.lock().unwrap_or_else(|p| p.into_inner());
     identity
         .get_or_insert_with(|| {
-            let build = option_env!("EUC_BUILD_ID").unwrap_or("dev").to_string();
+            // No compile-time stamp (PKG-14): a packaged game sets its release id at start.
+            let build = DEV_RELEASE.to_string();
             // A number unlikely to repeat: the start time mixed with the process id.
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -83,11 +86,29 @@ pub(crate) fn identity() -> (String, String) {
         .clone()
 }
 
-/// Sets the build id and session this process's reports carry, replacing the defaults: the
-/// `EUC_BUILD_ID` the build was compiled with (or `dev`), and a number from the start time and
-/// process id. A game with telemetry passes its session id.
+/// The release id of a run with no installed manifest (a development build): its binary is
+/// named by the GNU build-ids in a report's modules instead.
+pub const DEV_RELEASE: &str = "dev";
+
+/// Sets the release id and session this process's reports carry, replacing the defaults:
+/// [`DEV_RELEASE`] and a number from the start time and process id. The release id is the
+/// installed manifest's (`euc_package::installed_release`, PKG-14); a game with telemetry
+/// passes its session id.
 pub fn set_crash_identity(build_id: impl Into<String>, session: impl Into<String>) {
     *IDENTITY.lock().unwrap_or_else(|p| p.into_inner()) = Some((build_id.into(), session.into()));
+}
+
+/// Sets only the release id this process's reports carry, keeping the session (PKG-14).
+pub fn set_release_id(release: impl Into<String>) {
+    let session = identity().1;
+    set_crash_identity(release, session);
+}
+
+/// The release id this process reports: what [`set_release_id`] or [`set_crash_identity`]
+/// set, or [`DEV_RELEASE`]. Every module that names the running build reads it here, so
+/// diagnostics, telemetry and agent tools agree (PKG-14).
+pub fn release_id() -> String {
+    identity().0
 }
 
 /// This process's crash folder under `base`: `<base>/crashes/<session>/`.

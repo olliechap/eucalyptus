@@ -410,7 +410,7 @@ and deterministic (fighting, arcade, sports, the P1 game if it adds online play)
 
 - All players' inputs are exchanged (peer-to-peer or relayed through a server that forwards and
   checksums). Each client simulates every tick with predicted remote inputs (repeat last), saves a
-  full world snapshot per tick (ECS `WorldSnapshot`, deterministic mode on), and on receiving a
+  full world snapshot per tick (ECS `WorldSnapshot` from `World::capture_world_into` with a `WorldRollbackSet`, ECS-23; deterministic mode on), and on receiving a
   real remote input for a past tick restores that snapshot and re-simulates.
 - Input delay 1–3 frames trades latency for fewer rollbacks; rollback window ≤ 8 frames.
 - Requires the ECS deterministic executor and `euc_math` deterministic float mode; state checksums
@@ -460,8 +460,8 @@ pub trait Interpolated: Replicated + Clone {
 }
 
 /// System set containing every system allowed to run in prediction and re-simulation.
-#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PredictionSet;
+/// A named set (ECS-12a: sets are named labels, so a plugin library's sets survive its unload).
+pub const PREDICTION_SET: SystemSet = SystemSet::new("netcode.prediction");
 
 /// Resource visible to systems during re-simulation (e.g. to suppress one-shot cosmetics).
 #[derive(Resource, Clone, Copy, Debug)]
@@ -724,7 +724,7 @@ fn move_character(
         if ctx.first_time_predicted { /* footstep audio only on first prediction */ }
     }
 }
-// app.add_systems(CoreSchedule::Tick, move_character.in_set(PredictionSet));
+// world.add_fn_system(move_character.into_system().in_set(PREDICTION_SET));
 ```
 
 ## Data formats and schemas

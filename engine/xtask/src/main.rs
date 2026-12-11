@@ -62,6 +62,7 @@ fn main() {
         Some("cargo-fuzz") => run_cargo_fuzz(args.collect()),
         Some("mutants") => run_mutants(args.collect()),
         Some("miri") => miri(args.collect()),
+        Some("loom") => loom(args.collect()),
         Some("check-plan") => check_plan(),
         Some("check-provenance") => check_provenance(args.collect()),
         Some("rustdoc") => rustdoc_cmd(args.collect()),
@@ -113,6 +114,7 @@ fn main() {
             eprintln!("       {}", cargo_fuzz::USAGE);
             eprintln!("       {}", mutants::USAGE);
             eprintln!("       cargo run -p xtask -- miri [--base <ref>]");
+            eprintln!("       cargo run -p xtask -- loom [--base <ref>] [--always]");
             eprintln!("       cargo run -p xtask -- check-plan");
             eprintln!("       {}", direct_commits::USAGE);
             eprintln!("       {}", doc_lint::RUSTDOC_USAGE);
@@ -655,6 +657,9 @@ fn miri(args: Vec<String>) {
         "scope::",
         "scopes_work_in_every_mode",
         "code_pin::",
+        // The pool's deque and record arena (KERN-11a).
+        "deque::",
+        "arena::",
     ])
     .status()
     .is_ok_and(|status| status.success());
@@ -687,6 +692,87 @@ fn miri(args: Vec<String>) {
     .is_ok_and(|status| status.success());
     if !ok {
         eprintln!("ci: euc_memory's browser ranges failed under Miri");
+        std::process::exit(1);
+    }
+}
+
+/// Paths whose change makes the loom step run the job pool's models (KERN-11a): the pool's
+/// lock-free files and the models themselves.
+const LOOM_PATHS: &[&str] = &[
+    "engine/crates/core/euc_kernel/src/sync.rs",
+    "engine/crates/core/euc_kernel/src/deque.rs",
+    "engine/crates/core/euc_kernel/src/arena.rs",
+    "engine/crates/core/euc_kernel/src/park.rs",
+    "engine/crates/core/euc_kernel/src/counter.rs",
+    "engine/crates/core/euc_kernel/tests/loom_",
+];
+
+/// Whether the change (`git diff --name-only`, `None` when git could not give it) needs the loom
+/// models run: it touches one of [`LOOM_PATHS`], or git could not tell.
+fn loom_required_by(files: Option<&str>) -> bool {
+    files.is_none_or(|files| {
+        files
+            .lines()
+            .any(|f| LOOM_PATHS.iter().any(|path| f.starts_with(path)))
+    })
+}
+
+/// Runs the job pool's loom models (`euc_kernel`'s `tests/loom_*.rs`) in a `--cfg loom`
+/// release build, in a target directory of its own (`target/loom`) so the flag does not
+/// rebuild the main one, when the change since `--base` (default `origin/main`; uncommitted
+/// changes count) touches [`LOOM_PATHS`] or git cannot tell, or always with `--always`.
+/// Otherwise it says it did not run. loom is a dependency that always builds, so there is no
+/// `--allow-missing loom` (KERN-11a).
+fn loom(args: Vec<String>) {
+    let mut base = "origin/main".to_string();
+    let mut always = false;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--base" => base = args.next().unwrap_or(base),
+            "--always" => always = true,
+            other => {
+                eprintln!("loom: unknown argument {other}");
+                std::process::exit(2);
+            }
+        }
+    }
+    let root = workspace_root();
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    // Committed and uncommitted changes since the fork point, and new files not yet added.
+    let files = git(&["merge-base", &base, "HEAD"])
+        .and_then(|fork| git(&["diff", "--name-only", fork.trim()]))
+        .zip(git(&[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--full-name",
+        ]))
+        .map(|(changed, untracked)| changed + &untracked);
+    if !always && !loom_required_by(files.as_deref()) {
+        println!(
+            "loom: no change to the job pool's lock-free files since {base}, so the loom models were not run"
+        );
+        return;
+    }
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let ok = std::process::Command::new(cargo)
+        .args(["test", "-p", "euc_kernel", "--release", "--test", "loom_*"])
+        .env("RUSTFLAGS", "--cfg loom")
+        .env("CARGO_TARGET_DIR", root.join("target/loom"))
+        .current_dir(&root)
+        .status()
+        .is_ok_and(|status| status.success());
+    if !ok {
+        eprintln!("ci: euc_kernel's loom models failed");
         std::process::exit(1);
     }
 }
@@ -1675,6 +1761,33 @@ fn wasm_test_cmd() {
 
 fn workspace_root() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+#[cfg(test)]
+mod loom_tests {
+    use super::loom_required_by;
+
+    /// KERN-11a: the loom step runs for the pool's lock-free files and its models, and when git
+    /// cannot tell.
+    #[test]
+    fn the_loom_step_runs_for_the_pools_sync_files() {
+        for file in [
+            "engine/crates/core/euc_kernel/src/deque.rs",
+            "engine/crates/core/euc_kernel/src/arena.rs",
+            "engine/crates/core/euc_kernel/src/sync.rs",
+            "engine/crates/core/euc_kernel/tests/loom_deque.rs",
+        ] {
+            assert!(loom_required_by(Some(file)), "{file}");
+        }
+        for file in [
+            "engine/crates/core/euc_kernel/src/scope.rs",
+            "engine/crates/core/euc_kernel/tests/scope_alloc.rs",
+            "docs/game-engine/modules/core/runtime-kernel.md",
+        ] {
+            assert!(!loom_required_by(Some(file)), "{file}");
+        }
+        assert!(loom_required_by(None));
+    }
 }
 
 #[cfg(test)]

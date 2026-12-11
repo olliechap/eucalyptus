@@ -949,7 +949,7 @@ struct Shared {
     /// Each view's sorted particles this frame, from `vfx.draw` for its queue recorder.
     view_draws: HashMap<ViewId, QueuedDraw>,
     /// Each view's smoke composite buffer, its size in bytes and the frame it last drew;
-    /// freed a few frames after its view goes away (VFX-22).
+    /// freed with its view in `forget_view` (VFX-22, REND-50).
     smoke_buffers: HashMap<ViewId, (Buffer, u64, u64)>,
     /// Each view's smoke-in-the-fog jobs and head (ENV-18): the job buffer, its size in bytes,
     /// the head uniform and the frame it last drew; freed as the smoke buffers are.
@@ -1910,7 +1910,9 @@ impl RenderFeature for VfxFeature {
     }
 
     /// Frees a gone view's gather and sort buffers and their groups, and drops its queued
-    /// draws (REND-46). Its smoke and media buffers go after two frames already (VFX-22).
+    /// draws, smoke and media buffers (REND-46, VFX-22). The renderer's one grace
+    /// ([`euc_renderer::VIEW_KEEP_FRAMES`]) governs all of them, so a view drawn round-robin
+    /// keeps its buffers (REND-50).
     fn forget_view(&mut self, device: &Device, view: ViewId) {
         let mut guard = self.lock();
         let state = &mut *guard;
@@ -2242,25 +2244,6 @@ impl RenderFeature for VfxFeature {
         let state = &mut *guard;
         state.origin = ctx.scene.origin();
         prepare_field(state, device);
-        // A view not drawn for two frames is gone: free its smoke buffer (VFX-22), as the
-        // lighting feature frees its per-view state.
-        let keep_after = ctx.frame.saturating_sub(2);
-        state.smoke_buffers.retain(|_, (buffer, _, last)| {
-            let keep = *last >= keep_after;
-            if !keep {
-                device.destroy_buffer(*buffer);
-            }
-            keep
-        });
-        state.smoke_draws.retain(|_, draw| draw.frame >= keep_after);
-        state.media_buffers.retain(|_, (jobs, _, head, last)| {
-            let keep = *last >= keep_after;
-            if !keep {
-                device.destroy_buffer(*jobs);
-                device.destroy_buffer(*head);
-            }
-            keep
-        });
         // The heap is made the first time an effect runs, so scenes without effects pay nothing.
         let generation = state.world.heap_generation();
         let stale = state

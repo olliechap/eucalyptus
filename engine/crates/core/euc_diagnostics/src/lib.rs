@@ -34,8 +34,8 @@ pub use adapters::{
 pub use agent_surface::{CaptureSurface, MemorySurface, MAX_LEAK_SITES};
 pub use capture::{log_capture, CapturedRecord, LogCapture};
 pub use crash::{
-    by_session, crash_dir, find_crash_reports, set_crash_identity, CrashAttachment, CrashKind,
-    CrashReport,
+    by_session, crash_dir, find_crash_reports, release_id, set_crash_identity, set_release_id,
+    CrashAttachment, CrashKind, CrashReport, DEV_RELEASE,
 };
 /// The home-folder rule redaction uses, platform's own (PLAT-35).
 pub use euc_platform::home_dirs;
