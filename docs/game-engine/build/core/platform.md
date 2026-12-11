@@ -2222,6 +2222,88 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch47-ruling-b.md` B5; record `reviews/done-sweep/PLAT-30.md`. Filed PLAT-35.
 
+### PLAT-36 A seed from the system's entropy on every platform
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | PLAT-24 | review |
+
+**Goal.** A game seeds a new run from the system's randomness with one call that works the same
+on desktop and in the browser (`crypto.getRandomValues`), then keeps every draw on its seeded
+`euc_math` streams. Asked for by a game that found no entropy source on wasm32.
+
+**Read first.** `euc_platform`'s `lib.rs`; `euc_transport`'s `Cargo.toml` (getrandom with
+`wasm_js` on wasm32 only); the determinism rule (README rule 7).
+
+**Change.** `euc_platform/src/lib.rs` (or a new `entropy.rs`), `euc_platform/Cargo.toml`.
+
+**API.**
+
+```rust
+pub fn entropy_seed() -> u64;
+pub fn try_entropy_seed() -> Result<u64, EntropyError>;
+```
+
+**Steps.** `getrandom` (already in the workspace, MIT OR Apache-2.0) with `wasm_js` on wasm32
+only. `entropy_seed` falls back to the time since the epoch mixed with a process counter when the
+system source fails, and never panics. Its docs say it is for seeding a run outside the fixed
+tick and must never be called from sim code.
+
+**Tests.** `two_seeds_differ`; `try_entropy_seed_works_on_this_platform`; a `wasm_bindgen_test`
+in the browser tests.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_platform`, the wasm tests, clippy (native and wasm32), fmt and
+cargo-deny.
+
+**Review.** No new crate; the function is not reachable from a sim crate's tick.
+
+**Built (review).** As above, in `entropy.rs`. Tests: `two_seeds_differ`,
+`try_entropy_seed_works_on_this_platform` and `two_fallback_seeds_differ`; the wasm32 build is
+checked by clippy, and the browser test is not written yet (still open).
+
+Still open:
+- A `wasm_bindgen_test` that calls `entropy_seed` in the browser.
+
+### PLAT-37 Touch as the pointer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | PLAT-24 | todo |
+
+**Goal.** On a phone or tablet, in the browser or natively, the first finger moves the cursor
+and presses the primary mouse button, so `Client::cursor_canvas`, `euc_ui`'s pointer and a
+game's tap-to-move work with touch and no game code. Asked for by a game whose every action had
+to work by pointer, and which wrote its own page bridge for taps.
+
+**Read first.** `winit_input.rs`, `euc_client`'s `input.rs` and `cursor_canvas`; `euc_input`'s
+controls.
+
+**Change.** `euc_platform/src/winit_input.rs`, `euc_client/src/input.rs`.
+
+**API.**
+
+```rust
+pub enum PointerKind { Mouse, Touch }
+impl RawInput { pub fn pointer_kind(&self) -> PointerKind; } // the kind that moved the cursor last
+```
+
+**Steps.** `WindowEvent::Touch` for the first finger down: cursor to its position, then a left
+press; moved: cursor; ended or cancelled: left release. Other fingers are ignored until the
+first lifts. A mouse event switches the kind back. The page's canvas gets `touch-action: none`
+so the browser does not scroll or zoom instead.
+
+**Tests.** `a_tap_presses_and_releases_at_its_position`; `a_second_finger_is_ignored`;
+`a_cancelled_touch_releases`; `mouse_after_touch_switches_the_kind`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_platform -p euc_client`, clippy (native and wasm32), fmt, and
+`xtask web --smoke`.
+
+**Review.** No gesture recognition (pinch, long press): that is a later WP if a game asks.
+
 ## Module rules for implementers
 
 1. `pump_events` returns within its budget and never blocks on the OS queue.

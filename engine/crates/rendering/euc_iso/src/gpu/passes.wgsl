@@ -26,7 +26,8 @@ struct Params {
     light: vec4<f32>,
     // the occlusion radius in pixels (at least 1), the Bayer origin x, y, 0
     ints: vec4<i32>,
-    // the occlusion range in metres (above 0), the edge threshold in metres, 0, 0
+    // the occlusion range in metres (above 0), the edge threshold in metres, the scene's dither
+    // amount (0 to 1, ISO-26), 0
     misc: vec4<f32>,
     // the outline and rim colours as RGBA8 (red in the low byte), 0, 0
     edge: vec4<u32>,
@@ -41,8 +42,10 @@ struct Params {
 @group(0) @binding(1) var surface: texture_2d<u32>;
 @group(0) @binding(2) var sun_surface: texture_2d<u32>;
 @group(0) @binding(3) var light_tex: texture_2d<f32>;
-// Per ramp 23 words: the step count, up to 16 steps as RGBA8, then the grain: 1 when the ramp
-// has one, the cell's sides and the strength as f32 bits, and the noise key's low and high words.
+// Per ramp 25 words: the step count, up to 16 steps as RGBA8, then the grain: 1 when the ramp
+// has one, the cell's sides and the strength as f32 bits, and the noise key's low and high words;
+// then the finish (ISO-26): the ramp's own dither amount as f32 bits (NO_DITHER for none) and its
+// lowest step.
 @group(0) @binding(4) var<storage, read> ramps: array<u32>;
 // The paint codes a shadow pass marks (ShadowReceivers::Paints).
 @group(0) @binding(5) var<storage, read> receivers: array<u32>;
@@ -51,8 +54,11 @@ struct Params {
 // The colour the light pass multiplies, copied aside.
 @group(0) @binding(7) var color_src: texture_2d<f32>;
 
-const RAMP_WORDS: u32 = 23u;
+const RAMP_WORDS: u32 = 25u;
 const GRAIN: u32 = 17u;
+const OWN_DITHER: u32 = 23u;
+const LOWEST: u32 = 24u;
+const NO_DITHER: u32 = 0xffffffffu;
 const DRAWN: u32 = 1u;
 // Texel::GROUND, in the surface's fourth word above bit 8.
 const GROUND: u32 = 0x200u;
@@ -259,13 +265,24 @@ fn fs_shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let f = clamp(level, 0.0, 1.0) * f32(n - 1u);
     let lo = floor(f);
     var step = 0u;
-    if ((p.canvas.w & FLAG_DITHER) != 0u) {
-        step = u32(lo) + select(0u, 1u, f - lo > bayer(q));
+    // dither_threshold (ISO-26): the ramp's own amount wins over the scene's; 0 rounds.
+    var amount = p.misc.z;
+    let own = ramps[base + OWN_DITHER];
+    if (own != NO_DITHER) {
+        amount = bitcast<f32>(own);
+    }
+    if ((p.canvas.w & FLAG_DITHER) != 0u && amount > 0.0) {
+        var th = bayer(q);
+        if (amount < 1.0) {
+            th = 0.5 + (th - 0.5) * amount;
+        }
+        step = u32(lo) + select(0u, 1u, f - lo > th);
     } else {
         // Round half away from zero; f is never negative.
         step = u32(floor(f + 0.5));
     }
-    return unpack4x8unorm(ramps[base + 1u + min(step, n - 1u)]);
+    step = clamp(step, ramps[base + LOWEST], n - 1u);
+    return unpack4x8unorm(ramps[base + 1u + step]);
 }
 
 // --- Grain (Grain::offset, ISO-13 from ISO-18) ---

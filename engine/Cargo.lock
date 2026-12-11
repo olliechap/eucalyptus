@@ -2002,6 +2002,7 @@ dependencies = [
  "euc_platform",
  "euc_reflect",
  "euc_verify_harness",
+ "getrandom 0.4.3",
  "gilrs",
  "libc",
  "libloading 0.9.0",

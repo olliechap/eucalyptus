@@ -519,7 +519,8 @@ impl GpuChunkCache {
         }
     }
 
-    /// Applies [`crate::FLUTTER_FPS`], as [`ChunkCache::apply_setting`] does.
+    /// Applies [`crate::FLUTTER_FPS`] or [`crate::REDUCED_MOTION`], as
+    /// [`ChunkCache::apply_setting`] does.
     pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
         self.layout.apply_setting(key, value)
     }
@@ -534,9 +535,20 @@ impl GpuChunkCache {
         self.layout.flutter_step()
     }
 
-    /// Sets the flutter step directly.
+    /// Sets the flutter step directly; 0 while reduced motion is on.
     pub fn set_flutter_step(&mut self, step: u32) {
         self.layout.set_flutter_step(step);
+    }
+
+    /// Holds swaying scenery still while `on`, as [`ChunkCache::set_reduced_motion`] does
+    /// (ISO-28).
+    pub fn set_reduced_motion(&mut self, on: bool) {
+        self.layout.set_reduced_motion(on);
+    }
+
+    /// Whether swaying scenery is held still.
+    pub fn reduced_motion(&self) -> bool {
+        self.layout.reduced_motion()
     }
 
     /// Sets the flutter step from the frame clock, as [`ChunkCache::set_flutter_time`] does.
