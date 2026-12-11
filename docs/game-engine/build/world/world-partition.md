@@ -3922,7 +3922,7 @@ resident; a fade hold is still dropped; `holds_dropped_on_pressure` is updated t
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | WPART-22, MEM-20 | review |
+| P4w | S | WPART-22, MEM-20 | done |
 
 **Goal.** Filed by the MEM-19 done ruling (`reviews/done-sweep/batch38-ruling-a.md`). On wasm32 a
 cell arena reserves at most 16 MB (`WEB_CELL_ARENA_RESERVE`), and a cell takes all of it at its
@@ -3936,11 +3936,10 @@ value, and a cell that needs more fails its allocation with `OutOfMemory`; `chec
 **Done when.** `cargo test -p euc_world`, the `euc_memory` web-backend run of
 `xtask miri`, and `cargo run -p xtask -- ci`.
 
-Still open:
-- Person check (carried from MEM-19): whether 16 MB suits the P4w 3D slice's cells. Measure the
-  slice's largest cell's arena use on a page and set the default from it with headroom.
+- Carried to VER-20 (batch56-ruling B3): the person check from MEM-19, whether 16 MB suits the
+  P4w 3D slice's cells, measured on a page with VER-33's slice.
 
-**Built (review).**
+**Built.**
 - `CellArenaConfig` gains `web_reserve_bytes`, which defaults to `WEB_CELL_ARENA_RESERVE` (16 MB).
 - `euc_memory::cell_arena_reserve(&config)` caps `reserve_bytes` at that value when `WEB_CELL_ARENAS` is set, that is on wasm32 or with `--cfg euc_web_memory`. The constant is no longer applied directly.
 - `PartitionSettings::from_settings` reads `mem.web_cell_arena_reserve_mb` (1 to 1024 MB), which is now `live`. `euc_world` re-exports `WEB_CELL_ARENA_RESERVE_SETTING`.
@@ -3948,7 +3947,9 @@ Still open:
   - Under `--cfg euc_web_memory`, a cell arena reserves the cap, and a cell that needs more fails its allocation.
   - Natively, the arena reserves the full amount.
 - `memorys_settings_reach_the_partitions_arenas` covers the setting.
-- The person check carried from MEM-19 (whether 16 MB suits the slice's cells) stays open.
+- The person check carried from MEM-19 (whether 16 MB suits the slice's cells) is carried to VER-20.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/batch56-ruling.md` B3: MARK WITH CARRY (VER-20, the 16 MB check against the slice's cells) and FILING (WPART-38, the web backend's run of `cell_arenas` gated); the protected `euc_memory` change approved as architect in `reviews/p4w-pr991-review.md`; built in #991 (`abbbbfe24`), merged tree = #991's head (`e1953222`), on the full ci at CI_COMMIT (`CI_LOG`, "ci ok", with Miri's `euc_web_memory` run and the wasm tests). Every dependency is `done`.
 
 ### WPART-35 The world cook writes `static_meshes` payloads
 
@@ -4098,6 +4099,31 @@ It matters most after a live rollback, now that the format has started to move.
 versions, and a damaged save is still `Corrupt`.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (persistence).
+
+### WPART-38 Cell arenas tested under the web backend in a gate
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | WPART-34 | todo |
+
+**Goal.** Filed by `reviews/batch56-ruling.md` B3 (WPART-34). Only `euc_memory`'s whole-block
+tests run under `--cfg euc_web_memory` in a gate (`xtask miri`), and MEM-19's web cell test in
+node (`xtask wasm-test`). `euc_world`'s `tests/cell_arenas.rs`, where
+`a_web_cell_arena_reserves_the_web_cap` checks the web cap, runs under that cfg only by hand,
+and there `a_cells_arena_opens_as_it_activates_and_is_released_when_it_unloads` fails: it
+asserts a reserve of `64 << 20` (L196), which a browser build caps.
+
+**Scope.** Test code and the gate: the older test asserts `cell_arena_reserve(&config)` in place
+of `64 << 20`, so the file passes natively and under the cfg; `RUSTFLAGS="--cfg euc_web_memory"
+cargo test -p euc_world --test cell_arenas` runs in the pre-merge pipeline, as a step of
+`xtask miri`'s web run or its own (`ci/pre-merge.ron` is protected: qa-lead, in a commit of its
+own), with a target directory of its own so the flag does not rebuild the workspace's.
+
+**Done when.** That command passes and runs in `cargo run -p xtask -- ci`; restoring the
+hard-coded reserve fails it; `cargo test -p euc_world` passes.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (cell arenas);
+[memory.md](../../modules/core/memory.md) (browser ranges).
 
 ## Module rules for implementers
 

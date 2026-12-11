@@ -2565,7 +2565,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | — | review |
+| P4w | XS | — | done |
 
 **Goal.** Filed by the #932 review (`reviews/p4m-pr932-review-ecs.md`, C2). With
 `--all-features`, the test-only `determinism-fixture` feature is on. Its nondeterministic system
@@ -2583,11 +2583,13 @@ passes.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (determinism).
 
-**Built (review).** `headless::determinism::a_wave_order_dependence_fails_the_shuffled_run` is
+**Built.** `headless::determinism::a_wave_order_dependence_fails_the_shuffled_run` is
 gated with `#[cfg(not(feature = "determinism-fixture"))]`: with the fixture on, its own
 nondeterministic system diverges at tick 1, before the order mutation the test expects, so the
 test has nothing to show in that build. The fixture's run in `xtask determinism` is unchanged
 and still fails as it should. `cargo test -p euc_ecs --all-features` passes.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/batch56-ruling.md` B1: MARK; `cargo test -p euc_ecs --all-features` passes (`reviews/p4w-pr991-review.md`; `ci-logs/sweep2/extra-b56-ruler.log`); built in #991 (`abbbbfe24`), merged tree = #991's head (`e1953222`), on the full ci at CI_COMMIT (`CI_LOG`, "ci ok", with Miri). It has no dependency.
 
 ## Module rules for implementers
 
