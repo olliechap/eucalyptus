@@ -42,7 +42,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Module | Built | P3 | P4 | P5 | P6 | P7 |
 |---|---|---|---|---|---|---|
 | **Core** | | | | | | |
-| Runtime kernel | v1: job pool, tick clock, plugins, frame loop, Play protocol, game client (3D, 2D, 2D over 3D) | ✅ ↑ net receive/send phases, `TickTime`, latency priorities | v2: work-stealing deques, pipelined frames, late input sampling, server tick loop | ↑ | ↑ | v3: console topologies, job-graph caching, critical-path reports |
+| Runtime kernel | v1: job pool, tick clock, plugins, frame loop, Play protocol, game client (3D, 2D, 2D over 3D) | ✅ ↑ net receive/send phases, `TickTime`, latency priorities | v2: work-stealing deques (the deque and job record arena with loom models built, not yet used: KERN-11a, review), pipelined frames, late input sampling, server tick loop | ↑ | ↑ | v3: console topologies, job-graph caching, critical-path reports |
 | Memory | v1 (partial): arena, pools, frame arena, tagged budgets | ↑ | v2: per-subsystem budgets, VM bump allocator, per-cell arenas | ↑ console page providers | ↑ | v3: predictive pressure, per-crate budgets in CI |
 | Math | v1: vectors, quaternions, transforms, AABBs, `f64` world, PCG | ✅ ↑ quantisers, bit packing, determinism helpers, fixed point, unbiased RNG | v2: `f64` world, SoA kernels, correctly rounded trig | ↑ | ↑ | v3: cross-platform determinism matrix |
 | ECS | v1: archetypes, sparse sets, schedules, events, snapshots, `EntityGuid` (ECS-09, done) | ↑ rollback snapshots, `EntityGuid`, parallel waves | v2: in-house deterministic scheduler, column snapshots | ↑ | ↑ | v3: relations, GPU-mirrored columns, shard handoff |
