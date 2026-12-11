@@ -56,6 +56,32 @@
 
 **Done (per-account call budget, ONLN-17, done).** Every authenticated call is charged at the authenticator to the caller's read, write or export bucket by its `Method::budget()`, before the body is decoded, the six social, session and region reads included (their handlers charge only a call that did not come through the authenticator); an empty bucket is `ResourceExhausted` and the other buckets and accounts are still served.
 
+**Built (online services from a browser, ONLN-26, review).** `euc_online` builds for
+`wasm32-unknown-unknown` with `FetchTransport`, an `OnlineTransport` over the page's `fetch`
+reached through `js_sys` by name (no `web-sys`, no `wasm-bindgen-futures` in the library): one
+POST per call with `grpc_web::request_headers` and `request_body`, the same bytes the socket
+transport frames; the reply's head and body read through promise callbacks made once per thread
+and bound to the call's key, the body a chunk at a time and refused past `MAX_REPLY_BYTES` (and
+a declared `content-length` past it before reading); the outcome read by
+`grpc_web::read_fetch_reply`, which shares the socket reader's frame and trailer rules. Cancel,
+drop and a passed deadline (reaped at the next `start`) abort the fetch; a cancelled call's entry
+goes when its promise settles. `MAX_QUEUED_CALLS` caps calls in flight. `FetchEndpoint` takes an
+`https` host or a plain loopback one. Call deadlines use `web-time`'s `Instant` (std's own
+natively), so `OnlineClient` runs in a browser. `euc_online_svc` gains the `cors` module: a
+`CorsLayer` outside `GrpcWebLayer` that answers preflights and allows calls by
+`online.web_origins` (live, read by `online-accounts`; parsed into canonical origins, no
+wildcard, at most 16; a bad one stops the service), and refuses a call from an unlisted origin
+before the authenticator ("Browser builds"). It adds `tower-layer` (MIT, already in the lock
+under tonic) as a direct dependency, for the `Layer` trait tonic does not re-export. Tests:
+`read_fetch_reply` against the socket reader and its refusals, and `FetchEndpoint`, natively;
+eight browser tests in node through `xtask wasm-test` on a stand-in `fetch` (what a call posts,
+statuses from the head, the HTTP status and the trailers, the reply cap and its abort, a failed
+fetch, cancel and drop aborting, deadline reaping and the queue cap, and a sign-in then a profile
+read through `OnlineClient` with `FakeOnline` answering behind the stand-in); `tests/web_origins.rs`
+on the real stack with raw HTTP/1.1 (a listed origin's preflight and call, other origins and
+`GET` refused with no CORS header, a call without `origin` unchanged, and an empty list turning
+browser access off) and the origin parser's unit tests.
+
 **Still to do.** Everything else in this module: matchmaking and the services after allocation; the first production sign-in platform, and with it the sign-in-to-play path in the cluster, which waits for it (ONLN-21); a placement that follows its game server (a server that shut itself down keeps its placement until the session ends) and refusing a server name already allocated (ONLN-19); zeroising keys and their copies (ONLN-20); a static key copier for the fleet's init step (PKG-16); friends (ONLN-14); a `services-ship` packaging profile (PKG-17); the ledger's `Deleted` entry on deletion (ONLN-09); export of ledger entries, inventory snapshots and voice metadata; durable audit storage; server streaming on the gRPC-Web transport (ONLN-08; ONLN-03 polls), `voice_frames`, two join keys valid at once for rotation, and the agent surface.
 
 ## Purpose and scope
@@ -189,6 +215,36 @@ Account and matchmaker outages: clients keep a current match (the UDP session do
 through the matchmaker). They cannot start a new one. Ledger writes require the persistence
 service; a match result is retried with the same idempotency key for 15 minutes, then alerted.
 Voice failure leaves the match up.
+
+### Browser builds
+
+A browser build (`wasm32-unknown-unknown`) has no sockets, so its `OnlineClient` runs over
+`FetchTransport` (ONLN-26): each unary call is one `fetch` POST of the same gRPC-Web request the
+socket transport sends, to a `FetchEndpoint` (`https://host[:port]`, or plain `http` to a
+loopback address for a local cluster). The page's event loop runs the fetches; no driver or
+connector job runs and no executor is linked. The reply is read by the same rules as
+`grpc_web::ResponseReader`, through `grpc_web::read_fetch_reply`, its body a chunk at a time and
+refused past `MAX_REPLY_BYTES` as it arrives. Cancelling a call, dropping the transport, and a
+call past its deadline abort the fetch. No cookie or other credential is sent
+(`credentials: "omit"`): the auth token travels in `authorization`. Redirects are refused.
+
+The page is another origin than the services, so the browser sends a CORS preflight before every
+new kind of call. The services answer it outside gRPC-Web, from `online.web_origins`:
+
+- A preflight from a listed origin asking for `POST` gets `204` allowing `POST`, the headers the
+  client sends (`content-type`, `x-grpc-web`, `grpc-timeout`, `authorization`, `x-user-agent`)
+  and a 600 s cache. Any other preflight gets `403` and no CORS header, so the browser refuses
+  the call. A preflight never reaches a service.
+- A call from a listed origin is served, and its reply allows that origin and exposes
+  `grpc-status` and `grpc-message`, so the page can read a trailers-only status.
+- A call whose `origin` is not listed is refused with `PermissionDenied` before the authenticator
+  charges anything. A call without `origin` (the native SDK, tools) is served as before.
+- With the list empty, the default, browser access is off. No wildcard and no credentials are
+  ever allowed.
+
+A refused preflight, a CORS refusal and a network fault look the same to the page: the call fails
+with `Transport("fetch failed")`. Behind an ingress that answers `OPTIONS` itself, the ingress
+must pass preflights through, or apply the same list.
 
 ### Deployment
 

@@ -7,8 +7,9 @@
 //! driver change. With `prewarm` it also runs that warm-up on the game's device in one call
 //! (`prewarm::warm_pipelines`). With `tools` (the default) it is also the packer behind the
 //! `euc-package` command: [`pack::Packager`], [`archive`], [`notices`], [`chunk`], [`store`]
-//! and [`codesign`], the dedicated server's OCI image ([`server_image`]), and a game's web
-//! release for a static host ([`web`]).
+//! and [`codesign`], patch planning ([`plan`]) and the delta applicator ([`apply`]), the
+//! dedicated server's OCI image ([`server_image`]), and a game's web release for a static host
+//! ([`web`]).
 //!
 //! Spec: `docs/game-engine/modules/build-ops/packaging-deployment.md`.
 
@@ -23,6 +24,8 @@ pub mod warmup;
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+#[cfg(feature = "tools")]
+pub mod apply;
 #[cfg(feature = "tools")]
 pub mod archive;
 #[cfg(feature = "tools")]
@@ -66,7 +69,7 @@ pub use manifest::{
 };
 pub use sign::{KeyKind, PublicKey};
 pub use target::{Arch, PcOs, PcStore, PlatformTarget};
-pub use verify::{install_root, verify_install, VerifiedPackage, VerifyPolicy};
+pub use verify::{install_root, installed_release, verify_install, VerifiedPackage, VerifyPolicy};
 
 use std::path::Path;
 

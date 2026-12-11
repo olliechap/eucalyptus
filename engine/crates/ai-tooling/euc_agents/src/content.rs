@@ -1,4 +1,5 @@
-//! Content agents: placement, dressing and lighting suggestions, as task templates.
+//! Content agents: placement, dressing, lighting, terrain, foliage and procgen suggestions, as
+//! task templates.
 //!
 //! A content agent is not a program: it is a brief that any harness's model follows, through
 //! the `editor_*` tools a person's open studio serves (see `euc_engine_mcp::studio`). The person
@@ -33,8 +34,10 @@ pub struct ContentAgent {
     pub guide: &'static str,
 }
 
-/// Every content agent, in the order the studio shows them.
-pub const CONTENT_AGENTS: [ContentAgent; 3] = [
+/// Every content agent, in the order the studio shows them. Terrain, foliage and procgen
+/// (AGENT-11) work through the world editor's own terrain, foliage and procgen commands, which
+/// their briefs find with `surface_search` and stop without.
+pub const CONTENT_AGENTS: [ContentAgent; 6] = [
     ContentAgent {
         id: "placement",
         name: "Placement",
@@ -58,6 +61,30 @@ pub const CONTENT_AGENTS: [ContentAgent; 3] = [
         summary: "Adds and tunes lights for a mood, as a staged proposal.",
         ask_hint: "Warm evening light in the square, with the lamp as the key",
         guide: include_str!("../prompts/lighting.md"),
+    },
+    ContentAgent {
+        id: "terrain",
+        name: "Terrain",
+        action: "Suggest terrain",
+        summary: "Sculpts and paints the ground with the world editor's terrain brushes, as a staged proposal.",
+        ask_hint: "A gentle hill behind the village with a rocky top",
+        guide: include_str!("../prompts/terrain.md"),
+    },
+    ContentAgent {
+        id: "foliage",
+        name: "Foliage",
+        action: "Suggest foliage",
+        summary: "Plants and clears trees, bushes and grass with the world editor's foliage tools, as a staged proposal.",
+        ask_hint: "A birch copse on the east slope, clear of the road",
+        guide: include_str!("../prompts/foliage.md"),
+    },
+    ContentAgent {
+        id: "procgen",
+        name: "Procgen",
+        action: "Suggest generated content",
+        summary: "Tunes the project's procedural graphs for an area, previews them and stages the result, as a staged proposal.",
+        ask_hint: "Rocks and scrub over the quarry, sparser near the gate",
+        guide: include_str!("../prompts/procgen.md"),
     },
 ];
 
@@ -195,16 +222,80 @@ mod tests {
                 "editor_cmd_world_editor_find",
                 "editor_invoke",
                 "editor_stage_review",
-                "world_editor.place",
+                "editor_cmd_world_editor_validate",
                 "tasks_update",
             ] {
                 assert!(brief.contains(tool), "{} names {tool}", agent.id);
             }
             assert!(brief.contains("\"run\": \"task-12\""), "{}", agent.id);
         }
-        assert_eq!(ids, ["placement", "dressing", "lighting"]);
+        assert_eq!(
+            ids,
+            [
+                "placement",
+                "dressing",
+                "lighting",
+                "terrain",
+                "foliage",
+                "procgen"
+            ]
+        );
+        for agent in &CONTENT_AGENTS[..3] {
+            assert!(agent.brief().contains("world_editor.place"), "{}", agent.id);
+        }
         assert!(CONTENT_AGENTS[2].brief().contains("world.edit"));
         assert!(ContentAgent::find("painting").is_none());
+    }
+
+    /// AGENT-11: the terrain, foliage and procgen briefs find the world editor's own commands
+    /// and stop with a note when the studio serves none, try things only in a throwaway
+    /// session or with read-only tools, and name only tools this server serves.
+    #[test]
+    fn world_briefs_find_the_studio_s_tools_and_stop_without_them() {
+        for (id, query, own) in [
+            (
+                "terrain",
+                "terrain",
+                ["terrain_stroke", "terrain_sample", "session_open"],
+            ),
+            (
+                "foliage",
+                "foliage",
+                ["terrain_foliage_preview", "terrain_setup", "session_open"],
+            ),
+            (
+                "procgen",
+                "procgen",
+                [
+                    "procgen_preview",
+                    "procgen_graph_get",
+                    "procgen_graph_validate",
+                ],
+            ),
+        ] {
+            let agent = ContentAgent::find(id).unwrap();
+            let brief = agent.brief();
+            assert!(
+                brief.contains(&format!(
+                    "`surface_search` with `{{\"query\": \"{query}\"}}`"
+                )),
+                "{id}"
+            );
+            assert!(brief.contains("surface_describe"), "{id}");
+            assert!(brief.contains("stop: add a task note"), "{id}");
+            for tool in own {
+                assert!(brief.contains(tool), "{id} names {tool}");
+            }
+            assert_eq!(
+                agent.meta(&ContentScene::default()).risk,
+                Risk::ReviewRequired
+            );
+            assert_eq!(agent.label(), format!("content-agent:{id}"));
+        }
+        assert!(ContentAgent::find("procgen")
+            .unwrap()
+            .brief()
+            .contains("Do not edit graph files"));
     }
 
     #[test]

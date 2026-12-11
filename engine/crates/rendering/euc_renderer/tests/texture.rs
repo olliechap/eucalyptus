@@ -230,6 +230,65 @@ fn uncompressed_and_partial_block_textures_upload() {
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
 
+/// APIPE-50a (PR #1015 review C5): the `web-client-etc2` formats have no RHI format yet, so
+/// they take the CPU path on every device: ETC2 sRGB to sRGB RGBA8, EAC RG11 to RGBA8 with Z
+/// rebuilt, RGB9E5 to RGBA16F, each sampling as the CPU decodes it.
+#[test]
+fn etc2_formats_take_the_cpu_path() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    for (usage, want, format) in [
+        (
+            TextureUsage::Color,
+            TextureFormat::Etc2Rgb8Srgb,
+            Format::Rgba8UnormSrgb,
+        ),
+        (
+            TextureUsage::Normal,
+            TextureFormat::EacRg11,
+            Format::Rgba8Unorm,
+        ),
+    ] {
+        let texture = cooked(usage, Compression::Etc2, 16);
+        assert_eq!(texture.format, want);
+        let up = upload_cooked_texture(&device, "etc2", &texture, RhiUsage::empty()).unwrap();
+        assert_eq!(
+            (up.format, up.cpu_decoded, up.two_channel),
+            (format, true, false)
+        );
+        let desc = device.texture_desc(up.texture).unwrap();
+        assert_eq!(desc.mip_levels as usize, texture.mips.len());
+        if format == Format::Rgba8Unorm {
+            assert_eq!(
+                sampled(&device, up.texture, 16, 16),
+                texture.level_rgba8(0).unwrap()
+            );
+        }
+    }
+    let side = 16u32;
+    let texels: Vec<f32> = (0..side * side)
+        .flat_map(|i| [i as f32 * 0.25, 3.0, 1000.0 / (1 + i) as f32, 1.0])
+        .collect();
+    let image = TextureIr {
+        name: "hdr".into(),
+        width: side,
+        height: side,
+        pixels: Pixels::RgbaF32(texels),
+        srgb: false,
+    };
+    let rgb9e5 = cook_texture(&image, TextureUsage::Linear, Compression::Etc2, true).unwrap();
+    assert_eq!(rgb9e5.format, TextureFormat::Rgb9e5);
+    let up = upload_cooked_texture(&device, "rgb9e5", &rgb9e5, RhiUsage::empty()).unwrap();
+    assert_eq!(
+        (up.format, up.cpu_decoded, up.two_channel),
+        (Format::Rgba16Float, true, false)
+    );
+    let gpu = sampled_f32(&device, up.texture, side, side);
+    assert_exact(&gpu, &cpu_decode(&rgb9e5));
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
 /// The GPU's samples equal the CPU decode bit for bit: both are half floats widened to f32.
 fn assert_exact(gpu: &[f32], cpu: &[f32]) {
     assert_eq!(gpu.len(), cpu.len());

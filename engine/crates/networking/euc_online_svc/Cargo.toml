@@ -43,6 +43,9 @@ zeroize = { workspace = true }
 tonic = { workspace = true }
 tonic-prost = { workspace = true }
 tonic-web = { workspace = true }
+# The CORS layer outside gRPC-Web (ONLN-26): tonic's `Server::layer` takes a tower `Layer`, which
+# tonic does not re-export. Already in the lock under tonic (MIT).
+tower-layer = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 # The services' log (ONLN-18, #439 review F2): one fmt subscriber with a fixed filter; no

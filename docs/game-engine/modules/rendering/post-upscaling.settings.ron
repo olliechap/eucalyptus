@@ -449,6 +449,20 @@
             spec: "What to build",
         ),
         (
+            // POST-28: Machado's severity matrices for protan and deutan, interpolated between
+            // the published 0.1 steps; tritan mixes Brettel's simulation with the image.
+            key: "r.post.colorblind_simulation_severity",
+            name: "Colour-blind simulation severity",
+            help: "How severe the simulated colour vision is, from a mild anomaly to its full form.",
+            section: "Debugging",
+            kind: Float(min: 0.1, max: 1),
+            default: 1.0,
+            scope: Session,
+            phase: 2,
+            live: true,
+            spec: "What to build",
+        ),
+        (
             key: "r.post.debug_view",
             name: "Post debug view",
             help: "Shows one of post's internal states over the viewport.",

@@ -2127,7 +2127,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REFL-06 | todo |
+| P4 | S | REFL-06 | review |
 
 **Goal.** Filed by the REFL-06 done ruling (`reviews/done-sweep/batch40-ruling-b.md` B2, F1). The
 module spec says a `LocKey` reflects as its id string in text formats. Since REFL-06 it is a
@@ -2145,6 +2145,25 @@ over.
 `cargo run -p xtask -- ci`.
 
 **Spec.** [reflection.md](../../modules/core/reflection.md), REFL-06.
+
+**Built.** The first choice: text formats write the id. `LocKey` has its own `Serialize` and
+`Deserialize` in place of `#[serde(transparent)]`. In a human-readable format a key is written as its
+id string when the thread's reverse table holds it; the table is a `LocKeySet` (what `xtask
+loc-keys` builds) installed for a write with `euc_reflect::with_loc_ids`, which nests and restores
+the previous table on return or unwind. A key the table lacks, and every key written with no table,
+is the number, so no file written today changes. Reading takes a string (hashed with `from_id`) or a
+number, with or without a table; a negative or over-64-bit number is an error. Non-human-readable
+serde formats get the bare `u64` even with a table installed, and the engine's binary codecs write
+`key.0` little-endian as before, so saved bytes are unchanged. `LocKeySet::carry_over(old, rehash)`
+is the migration path: the id under an old key, rehashed by a new format's hash, or `None` when the
+id is gone. Tests in `tests/loc_key_goldens.rs`:
+`text_formats_write_the_id_through_the_reverse_table`, `scopes_nest_and_unwind`,
+`binary_formats_keep_the_number` (a serializer that is not human readable) and
+`keys_carry_over_to_a_new_format_through_the_table`; `a_key_is_stored_as_its_number` still holds.
+
+Still open:
+- No engine save path installs a table yet: the studio and games install one built from their
+  string tables and `xtask loc-keys` around their text writes.
 
 ### REFL-21 Patch writes and `FieldAttr` ranges
 

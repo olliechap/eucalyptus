@@ -28,6 +28,13 @@
 //! the wall included, the wall's push back towards the pusher not), so the wall's push back is
 //! not read as its own speed (ACHT-12).
 //!
+//! Of those, a respawn and [`mark_teleport`] are teleports: the record also bumps the pawn's
+//! replicated [`NetTeleport`] stamp, so its owner takes the new pose as a discontinuity and not
+//! a misprediction (NETC-41), and other clients cut to it (NETC-26). The other causes are
+//! continuous motion the client predicts or smooths, and bump nothing
+//! (`reviews/netc41-netc26-plan.md`, ruling O1). Every networked pawn carries the stamp from
+//! its first recorded tick, so a client's first state holds its baseline.
+//!
 //! The record reads `WorldTransform` only for the respawn check, comparing two reads taken
 //! after `physics.sync_out` in the same tick. Feet come from the `NetPawn` mirror (see
 //! `record_motion`).
@@ -41,7 +48,7 @@ use euc_ecs::{Component, Entity, With, World};
 use euc_gameplay::Respawned;
 use euc_gameplay::{CharacterMovement, Damaged, MovementMode};
 use euc_math::{DVec3, Vec3, WorldPos};
-use euc_netcode::{ServerMotion, ServerRecord};
+use euc_netcode::{NetTeleport, ServerMotion, ServerRecord};
 use euc_physics::{PhysicsWorld, WorldTransform};
 
 use crate::mirror::NetPawn;
@@ -73,6 +80,22 @@ impl Component for MotionDiscontinuity {}
 /// this tick (a warp, a launch, a placement). Call it on the server, in the tick of the move.
 pub fn mark_discontinuity(world: &mut World, pawn: Entity) {
     let _ = world.insert(pawn, MotionDiscontinuity);
+}
+
+/// On a server pawn that something other than its movement step put somewhere else this tick, a
+/// teleport its clients take as one (NETC-41): the next record bumps its [`NetTeleport`] and
+/// stamps a discontinuity, and the marker goes. Insert it with [`mark_teleport`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MotionTeleport;
+
+impl Component for MotionTeleport {}
+
+/// Tells the server's motion record that `pawn` was teleported this tick (an authored warp, a
+/// placement): its clients draw it at the new place at once, its owner counts no correction, and
+/// anti-cheat's movement check skips the move as for [`mark_discontinuity`]. Call it on the
+/// server, in the tick of the move. A respawn needs no call.
+pub fn mark_teleport(world: &mut World, pawn: Entity) {
+    let _ = world.insert(pawn, MotionTeleport);
 }
 
 /// The server's `gameplay_net.record_before_respawn`.
@@ -156,17 +179,19 @@ pub(crate) fn record_motion(world: &mut World) {
             .is_some_and(|(body, q)| q.body_move(body).is_some());
         let prev = world.get::<ServerMotion>(pawn).copied();
         let external = mode_code(MovementMode::External);
+        let respawned = world.get::<WorldTransform>(pawn).is_some_and(|t| {
+            before
+                .0
+                .binary_search_by_key(&pawn.to_bits(), |(e, _)| e.to_bits())
+                .is_ok_and(|i| before.0[i].1 != t.position)
+        });
+        let teleported = respawned || world.get::<MotionTeleport>(pawn).is_some();
         let outside = m.mode == MovementMode::External
             || prev.is_some_and(|p| p.mode == external)
             || carried
             || m.pushed_by_mover
             || world.get::<MotionDiscontinuity>(pawn).is_some()
-            || world.get::<WorldTransform>(pawn).is_some_and(|t| {
-                before
-                    .0
-                    .binary_search_by_key(&pawn.to_bits(), |(e, _)| e.to_bits())
-                    .is_ok_and(|i| before.0[i].1 != t.position)
-            })
+            || teleported
             || damaged
                 .iter()
                 .any(|d| d.target == pawn && d.impulse != Vec3::ZERO);
@@ -187,6 +212,20 @@ pub(crate) fn record_motion(world: &mut World) {
             m.pushed_by_mover = false;
         }
         let _ = world.remove::<MotionDiscontinuity>(pawn);
+        let _ = world.remove::<MotionTeleport>(pawn);
+        // The stamp is on every pawn from its first record; a teleport bumps it.
+        let stamp = world.get::<NetTeleport>(pawn).copied();
+        if teleported || stamp.is_none() {
+            let stamp = stamp.unwrap_or_default();
+            let _ = world.insert(
+                pawn,
+                if teleported {
+                    stamp.bumped(tick)
+                } else {
+                    stamp
+                },
+            );
+        }
         let _ = world.insert(
             pawn,
             ServerMotion {

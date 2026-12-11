@@ -756,27 +756,23 @@ impl RenderFeature for VisBufferFeature {
                                 continue;
                             }
                             ctx.encoder.set_pipeline(pipeline);
-                            ctx.encoder.bind_transient(
+                            ctx.bind_sequential(
                                 0,
-                                &BindGroupDesc::sequential(
-                                    "renderer.view",
-                                    view_layout,
-                                    vec![BindingResource::buffer(view)],
-                                ),
+                                "renderer.view",
+                                view_layout,
+                                [BindingResource::buffer(view)],
                             );
                             ctx.encoder.set_bind_group(1, scene_group);
-                            ctx.encoder.bind_transient(
+                            ctx.bind_sequential(
                                 2,
-                                &BindGroupDesc::sequential(
-                                    "renderer.vis_fetch",
-                                    fetch_layout,
-                                    vec![
-                                        BindingResource::buffer(clusters),
-                                        BindingResource::buffer(mesh_buffers[0]),
-                                        BindingResource::buffer(mesh_buffers[1]),
-                                        BindingResource::buffer(mesh_buffers[2]),
-                                    ],
-                                ),
+                                "renderer.vis_fetch",
+                                fetch_layout,
+                                [
+                                    BindingResource::buffer(clusters),
+                                    BindingResource::buffer(mesh_buffers[0]),
+                                    BindingResource::buffer(mesh_buffers[1]),
+                                    BindingResource::buffer(mesh_buffers[2]),
+                                ],
                             );
                             ctx.encoder.draw(CORNERS, count, 0, first);
                         }
@@ -860,16 +856,14 @@ impl RenderFeature for VisBufferFeature {
                                 "{VIS_CLASSIFY_PASS}.{step}"
                             )));
                         ctx.encoder.set_pipeline(pipeline);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "renderer.view",
-                                view_layout,
-                                vec![BindingResource::buffer(view)],
-                            ),
+                            "renderer.view",
+                            view_layout,
+                            [BindingResource::buffer(view)],
                         );
                         ctx.encoder.set_bind_group(1, scene_group);
-                        ctx.encoder.bind_transient(2, &group);
+                        ctx.bind_desc(2, &group);
                         ctx.encoder.dispatch(x, y, 1);
                         ctx.encoder.end_compute_pass();
                     }
@@ -918,29 +912,25 @@ impl RenderFeature for VisBufferFeature {
                         return;
                     }
                     ctx.encoder.set_pipeline(resolve);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "renderer.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view)],
-                        ),
+                        "renderer.view",
+                        view_layout,
+                        [BindingResource::buffer(view)],
                     );
                     ctx.encoder.set_bind_group(1, scene_group);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         2,
-                        &BindGroupDesc::sequential(
-                            "renderer.vis_resolve",
-                            resolve_layout,
-                            vec![
-                                BindingResource::buffer(clusters),
-                                BindingResource::buffer(mesh_buffers[0]),
-                                BindingResource::buffer(mesh_buffers[1]),
-                                BindingResource::buffer(mesh_buffers[2]),
-                                BindingResource::Texture(ids),
-                                BindingResource::buffer(tiles),
-                            ],
-                        ),
+                        "renderer.vis_resolve",
+                        resolve_layout,
+                        [
+                            BindingResource::buffer(clusters),
+                            BindingResource::buffer(mesh_buffers[0]),
+                            BindingResource::buffer(mesh_buffers[1]),
+                            BindingResource::buffer(mesh_buffers[2]),
+                            BindingResource::Texture(ids),
+                            BindingResource::buffer(tiles),
+                        ],
                     );
                     ctx.encoder.draw_indirect(bins, default_offset);
                     ctx.end_render_pass();

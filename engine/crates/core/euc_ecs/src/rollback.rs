@@ -154,8 +154,25 @@ impl RollbackSetBuilder {
     /// impl euc_ecs::Component for Name {}
     /// euc_ecs::RollbackSet::builder().with::<Name>();
     /// ```
+    ///
+    /// and so does a `T` with public hooks, because a column restore runs no hooks (ECS-17):
+    ///
+    /// ```compile_fail,E0080
+    /// #[derive(Clone, Copy)]
+    /// struct Armour(u32);
+    /// impl euc_ecs::Component for Armour {
+    ///     const HOOKED: bool = true;
+    /// }
+    /// euc_ecs::RollbackSet::builder().with::<Armour>();
+    /// ```
     pub fn with<T: Component + Copy>(mut self) -> Self {
         let () = AssertMutable::<T>::OK;
+        const {
+            assert!(
+                !T::HOOKED,
+                "a hooked component cannot be rolled back: a column restore runs no hooks"
+            )
+        };
         self.entries.push(Entry::of::<T>());
         self
     }

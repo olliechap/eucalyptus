@@ -386,6 +386,24 @@ fn an_unpacked_install_verifies_and_warms_up_once_per_driver() {
         euc_package::install_root(&install.join("game")).as_deref(),
         Some(install.as_path())
     );
+    // The running game's release id is the manifest's, the one packaging and the symbol
+    // store name the release by (PKG-14); outside an install there is none.
+    assert_eq!(
+        euc_package::installed_release(&install.join("game")).unwrap(),
+        Some(verified.manifest.build_id)
+    );
+    assert_eq!(
+        euc_package::installed_release(&dir.join("elsewhere/game")).unwrap(),
+        None
+    );
+    let manifest = install.join(euc_package::MANIFEST_FILE);
+    let good = std::fs::read(&manifest).unwrap();
+    let damaged = String::from_utf8(good.clone())
+        .unwrap()
+        .replacen("build_id", "build_id ", 1);
+    std::fs::write(&manifest, damaged).unwrap();
+    assert!(euc_package::installed_release(&install.join("game")).is_err());
+    std::fs::write(&manifest, good).unwrap();
 
     let cache = dir.join("cache/pso_warmup.ron");
     let warmup = PsoWarmup::from_install(&install, &verified.manifest, &cache)

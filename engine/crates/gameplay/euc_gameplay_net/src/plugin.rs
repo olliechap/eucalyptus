@@ -133,6 +133,7 @@ impl GameplayNetPlugin {
         builder.register::<crate::NetProjectile>()?;
         builder.register::<crate::NetProjectileSpec>()?;
         builder.register::<euc_netcode::SpawnKey>()?;
+        builder.register::<euc_netcode::NetTeleport>()?;
         builder.register::<crate::NetSightBlocker>()?;
         Ok(())
     }

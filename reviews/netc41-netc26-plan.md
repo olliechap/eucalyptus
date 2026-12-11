@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | WPs | NETC-41 (server teleports a client accepts), NETC-26 (a discontinuity on an interpolated remote entity) |
-| Status | Plan for a person's ruling. Both WPs require one before code: NETC-41 "a plan ruling first (a replicated-state change)", NETC-26 "a plan goes to expansion review first". No code for either is in the PR that carries this plan. |
+| Status | Approved by Ollie on 2026-12-10, with the recommended options (O1: a respawn and an explicit `mark_teleport` bump the stamp; O2: the drawn pose snaps). |
 | Checked against | `main` at 22d5082 |
 
 Both WPs need the same thing on the wire: a mark, on an entity's replicated state, that the server

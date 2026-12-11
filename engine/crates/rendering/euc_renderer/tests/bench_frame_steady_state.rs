@@ -8,25 +8,36 @@
 //! driver thread finishing the last frame does not count against this one.
 //!
 //! The hard limits:
-//! - `euc.render.build` and `euc.render.record` allocate the same number of times on each of the
-//!   100 frames: no list grows and nothing is rebuilt from time to time. (The zones that upload
-//!   and submit vary by a few allocations from frame to frame with the backend's own retiring of
-//!   staging and submitted work, so they are printed as a range.)
+//! - `euc.render.build`, `euc.render.compile` and `euc.render.record` allocate the same number
+//!   of times on each of the 100 frames: no list grows and nothing is rebuilt from time to time.
+//!   (The zones that upload and submit vary by a few allocations from frame to frame with the
+//!   backend's own retiring of staging and submitted work.)
 //! - No bind group is made during them: every executor binds groups kept across frames
 //!   ([`euc_renderer::BindGroupCache`]), and none falls back to a transient group.
-//! - `euc.render.record`, every pass executor's body, stays within [`RECORD_LIMIT`]. Neither the
-//!   renderer's code in the executors nor the RHI's allocates (RHI-32: attachment views kept
-//!   per texture, descriptions checked in place, attachment lists on the stack, breadcrumbs and
-//!   encoder lists reused). What is left is `wgpu` 30's own work for each render pass: its
-//!   attachment lists, the pass label's copy, the boxed pass and the growth of the pass's
-//!   fresh command list, 33 a frame on lavapipe in debug and release, traced call by call
-//!   when RHI-32 was built. Removing them needs `wgpu` to keep a pass's lists across passes,
-//!   or the native backends.
+//! - Every zone stays within its figure in [`LIMITS`], measured on lavapipe in debug, the larger
+//!   build (REND-53). The figures, and what is left in each:
+//!   - prepare 85 (13 in release): the RHI's staging writes for the scene and view uniforms;
+//!     the rest of debug's are `wgpu`'s debug-build bookkeeping.
+//!   - build 14 (6 in release): the graph's closure shape, a boxed setup per pass, and the
+//!     translucent queue's setup box. The graph's lists and names are last frame's
+//!     ([`euc_renderer::RenderGraph::reusing`]).
+//!   - compile 22: a boxed executor per pass, the passes' colour target lists, the frame's
+//!     origin and executor lists, and the [`euc_renderer::FrameReport`] the frame returns by
+//!     value, whose pass names are new strings each frame. The schedule, its alias report and
+//!     its dump are the cache's (REND-11).
+//!   - record 33: all `wgpu`'s, for each render pass: its attachment lists, the label's copy,
+//!     the boxed pass and the growth of its fresh command list (RHI-32's trace). Removing them
+//!     needs `wgpu` to keep a pass's lists across passes, or the native backends.
+//!   - execute 138, record included: `wgpu`'s `CommandEncoder::finish` (about 60), the
+//!     encoder's creation and debug groups, and the graph's own per-frame execution: the
+//!     resolved handle maps, each pass's barrier list, the recorded names
+//!     ([`euc_renderer::ExecutedGraph::recorded`]) and the exported map.
+//!   - submit 75..85 (47..57 in release): the RHI's submit, its staging and breadcrumbs, and
+//!     the backend's retiring of finished work, which varies from frame to frame; its limit
+//!     leaves that range room.
 //!
-//! The other zones are printed, not limited: build and compile hold the render graph's
-//! per-frame structure (pass boxes, resource names, the dump's frame number; the schedule
-//! itself is reused from REND-11's topology cache, which every measured frame must hit), and the
-//! backend's encoder, upload and submit are the RHI's. Run it optimised by hand with
+//! The graph's schedule is reused from REND-11's topology cache, which every measured frame
+//! must hit. Run it optimised by hand with
 //! `cargo test --release -p euc_renderer --test bench_frame_steady_state`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,10 +66,13 @@ const ZONES: [&str; 6] = [
     "euc.render.submit",
 ];
 const BUILD: usize = 1;
+const COMPILE: usize = 2;
 const RECORD: usize = 4;
-/// Allocations inside pass executors a frame: all `wgpu`'s, as measured (RHI-32; 171 before).
-/// A `wgpu` upgrade that changes it moves this figure with a new trace.
-const RECORD_LIMIT: u64 = 33;
+/// The most allocations each zone may make in a frame, in [`ZONES`]' order: the figures
+/// measured in debug (REND-53; the module docs say what is left in each). Record's are all
+/// `wgpu`'s (RHI-32; 171 before): a `wgpu` upgrade that changes a figure moves it with a new
+/// trace.
+const LIMITS: [u64; ZONES.len()] = [85, 14, 22, 138, 33, 95];
 
 fn allocations() -> u64 {
     GLOBAL.report().allocations
@@ -211,19 +225,21 @@ fn main() {
         stats.live, stats.created, stats.hits, stats.transient
     );
     for (frame, zones) in frames.iter().enumerate() {
-        for zone in [BUILD, RECORD] {
+        for zone in [BUILD, COMPILE, RECORD] {
             assert_eq!(
                 zones[zone], frames[0][zone],
                 "frame {frame}: {} allocated a different number of times",
                 ZONES[zone]
             );
         }
+        for (zone, (&count, &limit)) in zones.iter().zip(&LIMITS).enumerate() {
+            assert!(
+                count <= limit,
+                "frame {frame}: {} allocated {count} times, over its {limit}",
+                ZONES[zone]
+            );
+        }
     }
-    assert!(
-        frames[0][RECORD] <= RECORD_LIMIT,
-        "pass executors allocated {} times a frame, over {RECORD_LIMIT}",
-        frames[0][RECORD]
-    );
     assert!(stats.hits > 0, "executors bind kept groups");
     assert_eq!(
         stats.created, made.created,
