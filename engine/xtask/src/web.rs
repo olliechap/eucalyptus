@@ -1438,6 +1438,8 @@ fn smoke_on(
         }
     }
     check_audio(&page.events, fixture).map_err(|err| format!("web smoke failed: {err}"))?;
+    let marks = evaluate(&mut page, FIRST_FRAME_MARKS)?;
+    check_first_frame_mark(&marks).map_err(|err| format!("web smoke failed: {err}"))?;
     let loaded = evaluate(
         &mut page,
         r#"performance.getEntriesByType("resource").map((e) => [e.name, e.encodedBodySize, e.decodedBodySize])"#,
@@ -1456,6 +1458,22 @@ fn smoke_on(
         adapter,
         warnings,
     })
+}
+
+/// How many `euc:first-frame` marks the page holds (VER-52).
+const FIRST_FRAME_MARKS: &str = r#"performance.getEntriesByName("euc:first-frame", "mark").length"#;
+
+/// The page set the first-frame mark `xtask web-budget` reads exactly once, however many frames
+/// it drew (VER-52).
+fn check_first_frame_mark(count: &serde_json::Value) -> Result<(), String> {
+    match count.as_u64() {
+        Some(1) => Ok(()),
+        _ => Err(format!(
+            "the page holds {count} `{}` marks, not one: euc_client sets it at its first whole frame \
+             and xtask web-budget reads it (VER-52)",
+            crate::web_budget::FIRST_FRAME_MARK
+        )),
+    }
 }
 
 /// The page's console lines below warning level (`console.log`, `console.info`), as text.
@@ -3167,17 +3185,48 @@ mod tests {
     /// VER-52's warm runs: a static host's caching, hashed files for a year and the page
     /// revalidated; the smokes keep `no-store`.
     #[test]
+    fn the_smoke_wants_exactly_one_first_frame_mark() {
+        assert!(check_first_frame_mark(&serde_json::json!(1)).is_ok());
+        for count in [
+            serde_json::json!(0),
+            serde_json::json!(2),
+            serde_json::Value::Null,
+        ] {
+            let err = check_first_frame_mark(&count).unwrap_err();
+            assert!(
+                err.contains("euc:first-frame") && err.contains("VER-52"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
     fn budget_mode_sends_hashed_files_immutable_and_the_page_no_cache() {
         use super::{cache_control, Caching};
         let year = "public, max-age=31536000, immutable";
-        assert_eq!(cache_control("/game.0123456789abcdef.js", Caching::Static), year);
-        assert_eq!(cache_control("/content.0123456789abcdef.mpak", Caching::Static), year);
-        assert_eq!(cache_control("/game_bg.0123456789abcdef.wasm", Caching::Static), year);
+        assert_eq!(
+            cache_control("/game.0123456789abcdef.js", Caching::Static),
+            year
+        );
+        assert_eq!(
+            cache_control("/content.0123456789abcdef.mpak", Caching::Static),
+            year
+        );
+        assert_eq!(
+            cache_control("/game_bg.0123456789abcdef.wasm", Caching::Static),
+            year
+        );
         assert_eq!(cache_control("/", Caching::Static), "no-cache");
         assert_eq!(cache_control("/index.html", Caching::Static), "no-cache");
         assert_eq!(cache_control("/game.js", Caching::Static), "no-cache");
-        assert_eq!(cache_control("/game.0123456789abcdeg.js", Caching::Static), "no-cache");
-        assert_eq!(cache_control("/game.0123456789abcdef.js", Caching::NoStore), "no-store");
+        assert_eq!(
+            cache_control("/game.0123456789abcdeg.js", Caching::Static),
+            "no-cache"
+        );
+        assert_eq!(
+            cache_control("/game.0123456789abcdef.js", Caching::NoStore),
+            "no-store"
+        );
         // The headers the server sends.
         let dir = std::env::temp_dir().join(format!("euc-xtask-web-cache-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();

@@ -3830,7 +3830,7 @@ step stays under its budget. `cargo run -p xtask -- ci` passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | VER-31, PKG-24, VER-32 | todo |
+| P4w | L | VER-31, PKG-24, VER-32 | review |
 
 - Provisional on: VER-32 (review), per the ruling.
 
@@ -3914,3 +3914,5 @@ resolves a verify setting); `euc_verify/src/settings.rs`; `euc_client/src/web.rs
 - No game's name or content is in the engine or its tests.
 - The range fix is covered by a test.
 - Main-thread time and process memory are present, not stubbed.
+
+**Built.** As the ruling's Q2 and Q3 set out; the verification spec's Implementation status says what it measures. Changes from the plan: the mark's wasm test could not run under `xtask wasm-test`, because `euc_client`'s library tests need its default features and native dev-dependencies on wasm32 (rustls does not build there), so `xtask web`'s smoke checks instead that the page holds exactly one mark, on both backends (`the_smoke_wants_exactly_one_first_frame_mark`); the wasm memory is read once at the window's end through `Runtime.queryObjects`, since `Runtime.getHeapUsage`'s backing stores do not include it; and a page whose loading line went without a mark stops the wait at once (a build older than VER-52). Tests: 12 in `web_budget::tests` (among them `figures_are_judged_against_the_settings_targets`, `a_software_adapter_is_not_judged`, `a_hidden_page_invalidates_the_run` and `first_frame_bytes_split_at_the_mark`), `a_range_answer_reads_only_its_range`, `budget_mode_sends_hashed_files_immutable_and_the_page_no_cache` and the smoke's mark check. SwiftShader evidence (`ci-logs/p4w/ver52-swiftshader-*.log` and report folders, headless, `--runs 1 --warm 0 --window 10`): the 2D fixture's first frame 1.91 s, frames median 16.7 ms, p95 33.4 ms, renderer 112 MiB, wasm 26 MiB, 10.00 MB; the 3D fixture's first frame 16.89 s, renderer 391 MiB, GPU process 1703 MiB, wasm 274 MiB, 14.68 MB, and no frame inside the 10 s window at 1920×1080 on SwiftShader (no screenshot either). The 3D fixture serves no package, so its run has no range bytes; the range fix is covered by its unit test. In this container `google-chrome-stable` is a shim for Playwright's Chromium, which the report records by path. `xtask ci` was not run whole, per the project's CI policy: the gate log lists the targeted steps.

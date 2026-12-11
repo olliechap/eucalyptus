@@ -18,11 +18,10 @@ pub const CRATES: &[&str] = &[
     "euc_audio_codec",
     "euc_transport",
     "euc_online",
-    "euc_client",
 ];
 
 /// Tests that must run and pass on wasm32: KERN-32's, MEM-18's, RHI-34's, AUD-20's (and
-/// AUD-22's), TRAN-34's, ONLN-26's and VER-52's. Others may
+/// AUD-22's), TRAN-34's and ONLN-26's. Others may
 /// run beside them. Node has no WebCodecs, so AUD-20's checks the refusal there; its decode test
 /// runs here too and checks the decode only in a browser that has WebCodecs.
 pub const REQUIRED: &[&str] = &[
@@ -39,7 +38,6 @@ pub const REQUIRED: &[&str] = &[
     "profile::tests::linear_memory_is_known_only_on_wasm32",
     "profile::tests::the_web_profile_fits_a_tab",
     "web_tests::a_page_without_webcodecs_refuses_opus",
-    "web_tests::started_marks_the_first_frame_once",
     "web_tests::webcodecs_decodes_the_cooked_packets_as_libopus_does",
     "web_tests::a_reset_whose_new_decoder_fails_reports_that_failure_after",
     "web_tests::a_page_without_web_transport_refuses_the_session",

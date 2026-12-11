@@ -105,13 +105,19 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
     let mut it = args.iter();
     let bad = |why: String| format!("web-budget: {why}\n{USAGE}");
     while let Some(arg) = it.next() {
-        let mut value = |name: &str| it.next().cloned().ok_or(bad(format!("{name} needs a value")));
+        let mut value = |name: &str| {
+            it.next()
+                .cloned()
+                .ok_or(bad(format!("{name} needs a value")))
+        };
         let mut number = |name: &str, min: u64| -> Result<u64, String> {
             value(name)?
                 .parse::<u64>()
                 .ok()
                 .filter(|n| *n >= min)
-                .ok_or(bad(format!("{name} needs a whole number of at least {min}")))
+                .ok_or(bad(format!(
+                    "{name} needs a whole number of at least {min}"
+                )))
         };
         match arg.as_str() {
             "--targets" => {
@@ -253,7 +259,11 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 /// Frame statistics of `intervals` (ms), the share over `target_ms` among them; `None` without
 /// finite samples.
 pub fn frame_stats(intervals: &[f64], target_ms: Option<f64>) -> Option<FrameStats> {
-    let mut sorted: Vec<f64> = intervals.iter().copied().filter(|s| s.is_finite()).collect();
+    let mut sorted: Vec<f64> = intervals
+        .iter()
+        .copied()
+        .filter(|s| s.is_finite())
+        .collect();
     if sorted.is_empty() {
         return None;
     }
@@ -362,7 +372,10 @@ pub fn split_bytes(events: &[Value], first_frame_at: Option<f64>) -> Bytes {
             .and_then(|id| responses.get(id))
             .cloned()
             .unwrap_or_default();
-        *bytes.by_kind.entry(byte_kind(&url, status).into()).or_default() += n;
+        *bytes
+            .by_kind
+            .entry(byte_kind(&url, status).into())
+            .or_default() += n;
     }
     bytes
 }
@@ -444,7 +457,9 @@ pub fn run_invalid(run: &Run, kind: Kind) -> Option<String> {
         return Some("the page lost focus during the window".into());
     }
     if kind == Kind::ThreeD && run.backend.as_deref() == Some("gl") {
-        return Some("the page fell back to WebGL2 (`gl`): a 3D run on gl is not a measurement".into());
+        return Some(
+            "the page fell back to WebGL2 (`gl`): a 3D run on gl is not a measurement".into(),
+        );
     }
     None
 }
@@ -452,7 +467,10 @@ pub fn run_invalid(run: &Run, kind: Kind) -> Option<String> {
 /// Whether an adapter line names a software adapter.
 pub fn software_adapter(adapter: &str) -> bool {
     let a = adapter.to_ascii_lowercase();
-    a.contains("swiftshader") || a.contains("llvmpipe") || a.contains("lavapipe") || a.contains("(cpu")
+    a.contains("swiftshader")
+        || a.contains("llvmpipe")
+        || a.contains("lavapipe")
+        || a.contains("(cpu")
 }
 
 fn median(values: &mut [f64]) -> Option<f64> {
@@ -542,11 +560,13 @@ pub fn summary(runs: &[Run], targets: &Targets, refresh_ms: Option<f64>) -> Vec<
             match run_invalid(run, targets.kind) {
                 Some(why) => format!("invalid: {why}"),
                 None => format!(
-                    "first frame {:.2} s, frames median {:.2} ms p95 {:.2} ms, callback median {:.2} ms, renderer peak {}, {:.2} MB",
+                    "first frame {:.2} s, {}, callback median {}, renderer peak {}, {:.2} MB",
                     run.first_frame_ms.unwrap_or_default() / 1000.0,
-                    stats.map(|s| s.median).unwrap_or_default(),
-                    stats.map(|s| s.p95).unwrap_or_default(),
-                    median(&mut cb).unwrap_or_default(),
+                    stats.map_or("no frame in the window".to_string(), |s| format!(
+                        "frames median {:.2} ms p95 {:.2} ms",
+                        s.median, s.p95
+                    )),
+                    median(&mut cb).map_or("none".to_string(), |m| format!("{m:.2} ms")),
                     run.memory
                         .peak
                         .renderer
@@ -563,12 +583,18 @@ pub fn summary(runs: &[Run], targets: &Targets, refresh_ms: Option<f64>) -> Vec<
             ms / 1000.0,
             judged
                 .warm_first_frame_ms
-                .map_or(String::new(), |w| format!(" (warm median {:.2} s)", w / 1000.0)),
+                .map_or(String::new(), |w| format!(
+                    " (warm median {:.2} s)",
+                    w / 1000.0
+                )),
             target(format!(" (target {} s)", targets.first_frame_s))
         )),
         None => lines.push("not judged: first frame (no valid cold run)".into()),
     }
-    if let Some(cold) = runs.iter().find(|r| r.cold && run_invalid(r, targets.kind).is_none()) {
+    if let Some(cold) = runs
+        .iter()
+        .find(|r| r.cold && run_invalid(r, targets.kind).is_none())
+    {
         let at_link = cold.bytes.before_first_frame as f64 * 8.0 / (targets.link_mbit * 1e6);
         lines.push(format!(
             "bytes before the first frame {:.2} MB, {:.1} s at {} Mbit/s; the rest of the first frame is start-up work",
@@ -631,12 +657,15 @@ pub fn summary(runs: &[Run], targets: &Targets, refresh_ms: Option<f64>) -> Vec<
             "tab memory {:.0} MiB, the renderer process's worst peak (no target)",
             mib(bytes)
         )),
-        (None, _) => lines.push("not judged: tab memory (the renderer's footprint was unavailable)".into()),
+        (None, _) => {
+            lines.push("not judged: tab memory (the renderer's footprint was unavailable)".into())
+        }
     }
     let gpu = runs.iter().filter_map(|r| r.memory.peak.gpu).max();
     let wasm = runs.iter().filter_map(|r| r.memory.peak.wasm).max();
     let js = runs.iter().filter_map(|r| r.memory.peak.js_heap).max();
-    let show = |b: Option<u64>| b.map_or("unavailable".to_string(), |b| format!("{:.0} MiB", mib(b)));
+    let show =
+        |b: Option<u64>| b.map_or("unavailable".to_string(), |b| format!("{:.0} MiB", mib(b)));
     lines.push(format!(
         "beside it: GPU process peak {}, wasm memory peak {}, JS heap peak {} (a person decides whether the GPU process counts toward the target)",
         show(gpu),
@@ -651,7 +680,10 @@ pub fn summary(runs: &[Run], targets: &Targets, refresh_ms: Option<f64>) -> Vec<
                 bytes as f64 / 1e6,
                 target(format!(" (target under {max} MB compressed)"))
             ),
-            None => format!("download {:.2} MB as served, cold median (no target)", bytes as f64 / 1e6),
+            None => format!(
+                "download {:.2} MB as served, cold median (no target)",
+                bytes as f64 / 1e6
+            ),
         });
     }
     lines
@@ -688,6 +720,9 @@ const FRAME_PROBE: &str = r#"(() => {
 const REFRESH_PROBE: &str = "new Promise((ok) => { const t = []; let last = null; const f = (now) => { if (last !== null) t.push(now - last); last = now; if (t.length < 120) requestAnimationFrame(f); else { t.sort((a, b) => a - b); ok(t[60]); } }; requestAnimationFrame(f); })";
 
 /// The page's first-frame mark, if set: its `startTime`, ms from navigation.
+/// Whether the page still shows euc_client's loading line (`#euc-status`).
+const LOADING_PROBE: &str = "document.getElementById('euc-status') !== null";
+
 const MARK_PROBE: &str = "(() => { const m = performance.getEntriesByName('euc:first-frame'); return m.length ? m[0].startTime : null; })()";
 
 /// The canvas's backing size.
@@ -771,12 +806,6 @@ fn process_memory(browser: &mut Page) -> (Option<u64>, Option<u64>, String) {
 
 /// One memory sample of the page and its processes.
 fn sample_memory(page: &mut Page, browser: &mut Page, source: &mut String) -> MemorySample {
-    // Array buffers' backing stores: the wasm linear memory, which never shrinks, is most of it.
-    let wasm = page
-        .call("Runtime.getHeapUsage", json!({}))
-        .ok()
-        .and_then(|h| h["backingStorageSize"].as_f64())
-        .map(|v| v as u64);
     let js_heap = page
         .call("Performance.getMetrics", json!({}))
         .ok()
@@ -785,11 +814,42 @@ fn sample_memory(page: &mut Page, browser: &mut Page, source: &mut String) -> Me
     let (renderer, gpu, how) = process_memory(browser);
     *source = how;
     MemorySample {
-        wasm,
+        wasm: None,
         js_heap,
         renderer,
         gpu,
     }
+}
+
+/// The page's WebAssembly linear memories, in bytes: every live `WebAssembly.Memory`'s buffer.
+/// A linear memory never shrinks, so one reading at the window's end is its peak. Read once, not
+/// every second, because `Runtime.queryObjects` walks the heap and would stall frames.
+fn wasm_memory(page: &mut Page) -> Option<u64> {
+    let prototype = page
+        .call(
+            "Runtime.evaluate",
+            json!({ "expression": "WebAssembly.Memory.prototype" }),
+        )
+        .ok()?;
+    let prototype = prototype["result"]["objectId"].as_str()?.to_string();
+    let found = page
+        .call(
+            "Runtime.queryObjects",
+            json!({ "prototypeObjectId": prototype }),
+        )
+        .ok()?;
+    let memories = found["objects"]["objectId"].as_str()?.to_string();
+    let total = page
+        .call(
+            "Runtime.callFunctionOn",
+            json!({
+                "objectId": memories,
+                "functionDeclaration": "function () { return this.reduce((n, m) => n + m.buffer.byteLength, 0); }",
+                "returnByValue": true,
+            }),
+        )
+        .ok()?;
+    total["result"]["value"].as_f64().map(|v| v as u64)
 }
 
 /// Plays one load (`cold`: navigate a fresh browser's page; otherwise reload it) and measures
@@ -814,6 +874,7 @@ fn measure(
     let started = Instant::now();
     let mut samples = Vec::new();
     let mut source = String::new();
+    let mut loading_seen = false;
     loop {
         if let Some(ms) = evaluate(page, MARK_PROBE).ok().and_then(|v| v.as_f64()) {
             run.first_frame_ms = Some(ms);
@@ -823,6 +884,21 @@ fn measure(
         if !run.errors.is_empty() || started.elapsed() > Duration::from_secs(START_LIMIT_S) {
             return Ok(run);
         }
+        // euc_client removes the loading line and sets the mark in one call, so a page whose
+        // loading line went without a mark was built before VER-52: stop rather than wait.
+        let loading = evaluate(page, LOADING_PROBE).ok().and_then(|v| v.as_bool());
+        if loading == Some(false) && loading_seen {
+            if evaluate(page, MARK_PROBE)
+                .ok()
+                .and_then(|v| v.as_f64())
+                .is_none()
+            {
+                println!("web budget: the page started without the {FIRST_FRAME_MARK} mark; is its build older than VER-52?");
+                return Ok(run);
+            }
+            continue;
+        }
+        loading_seen |= loading == Some(true);
         samples.push(sample_memory(page, browser, &mut source));
         evaluate(page, &wait(SAMPLE.as_millis()))?;
     }
@@ -832,7 +908,9 @@ fn measure(
         .iter()
         .find(|e| e["method"] == "Network.requestWillBeSent" && e["params"]["type"] == "Document")
         .and_then(|e| e["params"]["timestamp"].as_f64());
-    let first_frame_at = doc_at.zip(run.first_frame_ms).map(|(t, ms)| t + ms / 1000.0);
+    let first_frame_at = doc_at
+        .zip(run.first_frame_ms)
+        .map(|(t, ms)| t + ms / 1000.0);
     println!(
         "web budget: {} load: first frame after {:.2} s; settling {} s, then measuring {} s",
         if cold { "cold" } else { "warm" },
@@ -851,6 +929,7 @@ fn measure(
         evaluate(page, &wait(SAMPLE.as_millis()))?;
     }
     let after = page.call("Performance.getMetrics", json!({}))?;
+    let wasm = wasm_memory(page);
     let probe = evaluate(
         page,
         "({ intervals: window.__eucBudget.intervals.slice(), callbacks: window.__eucBudget.callbacks.slice(), hidden: window.__eucBudget.hidden || document.visibilityState !== 'visible', unfocused: window.__eucBudget.unfocused || !document.hasFocus() })",
@@ -876,6 +955,8 @@ fn measure(
     run.task_ms_per_frame = delta("TaskDuration");
     run.script_ms_per_frame = delta("ScriptDuration");
     run.memory = memory_figures(&samples);
+    run.memory.peak.wasm = wasm;
+    run.memory.end.wasm = wasm;
     run.memory_source = source;
     run.bytes = split_bytes(&page.events, first_frame_at);
     run.canvas = evaluate(page, CANVAS_PROBE).ok().and_then(|v| {
@@ -900,8 +981,12 @@ fn measure(
 
 /// The machine's fingerprint, for the report's header.
 fn fingerprint(browser: &mut Page, exe: &Path, found: Found, args: &Args) -> Value {
-    let info = browser.call("SystemInfo.getInfo", json!({})).unwrap_or(Value::Null);
-    let version = browser.call("Browser.getVersion", json!({})).unwrap_or(Value::Null);
+    let info = browser
+        .call("SystemInfo.getInfo", json!({}))
+        .unwrap_or(Value::Null);
+    let version = browser
+        .call("Browser.getVersion", json!({}))
+        .unwrap_or(Value::Null);
     let command = browser
         .call("Browser.getBrowserCommandLine", json!({}))
         .unwrap_or(Value::Null);
@@ -916,7 +1001,10 @@ fn fingerprint(browser: &mut Page, exe: &Path, found: Found, args: &Args) -> Val
         "os": std::env::consts::OS,
         "os_version": os_version(),
         "arch": std::env::consts::ARCH,
-        "cpu": info["cpuInfo"].clone(),
+        "cpu": match &info["cpuInfo"] {
+            Value::Null => cpu_name().map_or(Value::Null, Value::String),
+            given => given.clone(),
+        },
         "gpu": { "devices": info["gpu"]["devices"].clone(), "driver_bug_workarounds": Value::Null },
         "model": { "name": info["modelName"].clone(), "version": info["modelVersion"].clone() },
         "browser": {
@@ -934,6 +1022,25 @@ fn fingerprint(browser: &mut Page, exe: &Path, found: Found, args: &Args) -> Val
         "headed": !args.headless,
         "played": args.played,
     })
+}
+
+/// The CPU's name from the OS, where Chrome's SystemInfo gives none.
+fn cpu_name() -> Option<String> {
+    if cfg!(target_os = "linux") {
+        let info = fs::read_to_string("/proc/cpuinfo").ok()?;
+        info.lines()
+            .find_map(|l| l.strip_prefix("model name"))
+            .and_then(|l| l.split_once(':'))
+            .map(|(_, name)| name.trim().to_string())
+    } else if cfg!(target_os = "macos") {
+        let out = std::process::Command::new("sysctl")
+            .args(["-n", "machdep.cpu.brand_string"])
+            .output()
+            .ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
+    } else {
+        std::env::var("PROCESSOR_IDENTIFIER").ok()
+    }
 }
 
 fn os_version() -> Option<String> {
@@ -967,13 +1074,20 @@ fn power_source() -> String {
             let kind = fs::read_to_string(path.join("type")).unwrap_or_default();
             if kind.trim() == "Mains" {
                 let online = fs::read_to_string(path.join("online")).unwrap_or_default();
-                return if online.trim() == "1" { "mains" } else { "battery" }.into();
+                return if online.trim() == "1" {
+                    "mains"
+                } else {
+                    "battery"
+                }
+                .into();
             }
         }
         return "unknown".into();
     }
     if cfg!(target_os = "macos")
-        && let Ok(out) = std::process::Command::new("pmset").args(["-g", "batt"]).output()
+        && let Ok(out) = std::process::Command::new("pmset")
+            .args(["-g", "batt"])
+            .output()
     {
         let text = String::from_utf8_lossy(&out.stdout);
         if text.contains("AC Power") {
@@ -999,7 +1113,11 @@ fn site_files(site: &Path) -> Vec<Value> {
             if path.is_dir() {
                 stack.push(path);
             } else if let Ok(meta) = entry.metadata() {
-                let name = path.strip_prefix(site).unwrap_or(&path).display().to_string();
+                let name = path
+                    .strip_prefix(site)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
                 files.push(json!({ "path": name, "bytes": meta.len() }));
             }
         }
@@ -1011,9 +1129,7 @@ fn site_files(site: &Path) -> Vec<Value> {
 fn run_json(run: &Run, targets: &Targets) -> Value {
     let stats = frame_stats(&run.intervals_ms, targets.frame_ms());
     let cb = frame_stats(&run.callback_ms, None);
-    let mem = |s: &MemorySample| {
-        json!({ "wasm": s.wasm, "js_heap": s.js_heap, "renderer": s.renderer, "gpu": s.gpu })
-    };
+    let mem = |s: &MemorySample| json!({ "wasm": s.wasm, "js_heap": s.js_heap, "renderer": s.renderer, "gpu": s.gpu });
     json!({
         "cold": run.cold,
         "invalid": run_invalid(run, targets.kind),
@@ -1129,7 +1245,11 @@ pub fn run(project: &Path, args: &Args, target: &Path) -> Result<Outcome, String
         real_gpu: !args.headless,
     };
     let extra: &[&str] = if args.headless {
-        &["--use-angle=vulkan", "--enable-features=Vulkan", "--enable-unsafe-webgpu"]
+        &[
+            "--use-angle=vulkan",
+            "--enable-features=Vulkan",
+            "--enable-unsafe-webgpu",
+        ]
     } else {
         &[]
     };
@@ -1141,12 +1261,19 @@ pub fn run(project: &Path, args: &Args, target: &Path) -> Result<Outcome, String
         let browser = Browser::launch_with(&exe, size, extra, launch)?;
         let mut page = browser.page()?;
         let mut target_page = browser.browser_target()?;
-        for domain in ["Runtime.enable", "Log.enable", "Page.enable", "Network.enable"] {
+        for domain in [
+            "Runtime.enable",
+            "Log.enable",
+            "Page.enable",
+            "Network.enable",
+        ] {
             page.call(domain, json!({}))?;
         }
         page.call("Performance.enable", json!({}))?;
         if refresh_ms.is_none() {
-            refresh_ms = evaluate(&mut page, REFRESH_PROBE).ok().and_then(|v| v.as_f64());
+            refresh_ms = evaluate(&mut page, REFRESH_PROBE)
+                .ok()
+                .and_then(|v| v.as_f64());
             fingerprint_json = fingerprint(&mut target_page, &exe, found, args);
         }
         let bytes_per_s = targets.link_mbit * 1e6 / 8.0;
@@ -1160,17 +1287,31 @@ pub fn run(project: &Path, args: &Args, target: &Path) -> Result<Outcome, String
                 json!({ "width": size.0, "height": size.1, "deviceScaleFactor": 1, "mobile": false }),
             )?;
         }
-        page.call("Emulation.setFocusEmulationEnabled", json!({ "enabled": args.headless }))?;
-        page.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": FRAME_PROBE }))?;
+        page.call(
+            "Emulation.setFocusEmulationEnabled",
+            json!({ "enabled": args.headless }),
+        )?;
+        page.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            json!({ "source": FRAME_PROBE }),
+        )?;
         let measured = measure(&mut page, &mut target_page, &url, args, true)?;
         console.extend(console_lines(&page.events));
-        println!("web budget: cold run {}: {}", cold + 1, run_line(&measured, &targets));
+        println!(
+            "web budget: cold run {}: {}",
+            cold + 1,
+            run_line(&measured, &targets)
+        );
         runs.push(measured);
         if cold + 1 == args.runs {
             for warm in 0..args.warm {
                 let measured = measure(&mut page, &mut target_page, &url, args, false)?;
                 console.extend(console_lines(&page.events));
-                println!("web budget: warm run {}: {}", warm + 1, run_line(&measured, &targets));
+                println!(
+                    "web budget: warm run {}: {}",
+                    warm + 1,
+                    run_line(&measured, &targets)
+                );
                 runs.push(measured);
             }
             // One screenshot at the end of the window (VER-32 ruling Q2: sunlit surfaces).
@@ -1182,7 +1323,15 @@ pub fn run(project: &Path, args: &Args, target: &Path) -> Result<Outcome, String
         }
     }
     let site = args.site.as_deref().map(site_files);
-    let report = report(fingerprint_json, args, &targets, &settings, refresh_ms, site, &runs);
+    let report = report(
+        fingerprint_json,
+        args,
+        &targets,
+        &settings,
+        refresh_ms,
+        site,
+        &runs,
+    );
     let summary: Vec<String> = report["summary"]
         .as_array()
         .into_iter()
@@ -1279,12 +1428,8 @@ mod tests {
 
     #[test]
     fn first_frame_bytes_split_at_the_mark() {
-        let response = |id: &str, url: &str, status: u64| {
-            json!({ "method": "Network.responseReceived", "params": { "requestId": id, "response": { "url": url, "status": status } } })
-        };
-        let done = |id: &str, at: f64, n: f64| {
-            json!({ "method": "Network.loadingFinished", "params": { "requestId": id, "timestamp": at, "encodedDataLength": n } })
-        };
+        let response = |id: &str, url: &str, status: u64| json!({ "method": "Network.responseReceived", "params": { "requestId": id, "response": { "url": url, "status": status } } });
+        let done = |id: &str, at: f64, n: f64| json!({ "method": "Network.loadingFinished", "params": { "requestId": id, "timestamp": at, "encodedDataLength": n } });
         let events = vec![
             response("1", "http://h/", 200),
             done("1", 1.0, 1_000.0),
@@ -1333,12 +1478,35 @@ mod tests {
         let _ = fs::remove_dir_all(&project);
         assert_eq!(overridden.first_frame_s, 6.0);
         let lines = summary(&[good_run(true, 7_000.0)], &overridden, Some(16.6));
-        assert!(lines.iter().any(|l| l.starts_with("PAST   first frame 7.00 s")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("PAST   first frame 7.00 s")),
+            "{lines:?}"
+        );
         let lines = summary(&[good_run(true, 7_000.0)], &three_d(), Some(16.6));
-        assert!(lines.iter().any(|l| l.starts_with("within first frame 7.00 s")), "{lines:?}");
-        assert!(lines.iter().any(|l| l.starts_with("within frame time p95 16.60")), "{lines:?}");
-        assert!(lines.iter().any(|l| l.starts_with("within tab memory 1200 MiB")), "{lines:?}");
-        assert!(lines.iter().any(|l| l.contains("binding limit: none")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("within first frame 7.00 s")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("within frame time p95 16.60")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("within tab memory 1200 MiB")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("binding limit: none")),
+            "{lines:?}"
+        );
         // A key the settings do not declare is an error, never a number written here.
         assert!(Targets::from_lookup(Kind::ThreeD, &|_| None).is_err());
     }
@@ -1354,11 +1522,20 @@ mod tests {
     #[test]
     fn a_software_adapter_is_not_judged() {
         let mut run = good_run(true, 30_000.0);
-        run.adapter = Some("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver) (cpu)".into());
+        run.adapter = Some(
+            "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver) (cpu)"
+                .into(),
+        );
         let lines = summary(&[run], &three_d(), None);
-        let judged: Vec<_> = lines.iter().filter(|l| l.contains("first frame 30.00")).collect();
+        let judged: Vec<_> = lines
+            .iter()
+            .filter(|l| l.contains("first frame 30.00") && !l.starts_with("run "))
+            .collect();
         assert_eq!(judged.len(), 1, "{lines:?}");
-        assert!(judged[0].starts_with("software adapter: not judged:"), "{lines:?}");
+        assert!(
+            judged[0].starts_with("software adapter: not judged:"),
+            "{lines:?}"
+        );
         assert!(!judged[0].contains("target"), "{lines:?}");
         assert!(!lines.iter().any(|l| l.starts_with("PAST")), "{lines:?}");
     }
@@ -1370,7 +1547,12 @@ mod tests {
         assert!(run_invalid(&run, Kind::ThreeD).unwrap().contains("hidden"));
         let lines = summary(&[run], &three_d(), None);
         assert!(lines[0].contains("invalid"), "{lines:?}");
-        assert!(lines.iter().any(|l| l.starts_with("not judged: first frame")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("not judged: first frame")),
+            "{lines:?}"
+        );
         let mut run = good_run(true, 7_000.0);
         run.unfocused = true;
         assert!(run_invalid(&run, Kind::ThreeD).unwrap().contains("focus"));
@@ -1384,7 +1566,9 @@ mod tests {
         assert_eq!(run_invalid(&run, Kind::TwoD), None);
         let mut run = good_run(true, 7_000.0);
         run.first_frame_ms = None;
-        assert!(run_invalid(&run, Kind::TwoD).unwrap().contains(FIRST_FRAME_MARK));
+        assert!(run_invalid(&run, Kind::TwoD)
+            .unwrap()
+            .contains(FIRST_FRAME_MARK));
     }
 
     #[test]
@@ -1423,16 +1607,32 @@ mod tests {
         );
         assert_eq!(report["schema"], SCHEMA);
         for key in [
-            "fingerprint", "display", "link", "parameters", "settings", "site_files", "runs",
-            "judged", "summary",
+            "fingerprint",
+            "display",
+            "link",
+            "parameters",
+            "settings",
+            "site_files",
+            "runs",
+            "judged",
+            "summary",
         ] {
             assert!(!report[key].is_null(), "{key} missing");
         }
         assert_eq!(report["runs"].as_array().unwrap().len(), 2);
         let run = &report["runs"][0];
         for key in [
-            "cold", "first_frame_ms", "frames", "callback", "memory", "bytes", "backend",
-            "adapter", "canvas", "hidden", "unfocused",
+            "cold",
+            "first_frame_ms",
+            "frames",
+            "callback",
+            "memory",
+            "bytes",
+            "backend",
+            "adapter",
+            "canvas",
+            "hidden",
+            "unfocused",
         ] {
             assert!(run.get(key).is_some(), "run.{key} missing");
         }
@@ -1444,7 +1644,17 @@ mod tests {
     #[test]
     fn the_arguments_need_a_site_or_an_https_url() {
         let parse = |list: &[&str]| parse(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        let a = parse(&["site", "--targets", "2d", "--runs", "1", "--warm", "0", "--headless"]).unwrap();
+        let a = parse(&[
+            "site",
+            "--targets",
+            "2d",
+            "--runs",
+            "1",
+            "--warm",
+            "0",
+            "--headless",
+        ])
+        .unwrap();
         assert_eq!(a.kind, Kind::TwoD);
         assert_eq!((a.runs, a.warm), (1, 0));
         assert!(a.headless && !a.allow_chromium);
@@ -1462,7 +1672,10 @@ mod tests {
     #[test]
     fn byte_kinds_follow_the_release_layout() {
         assert_eq!(byte_kind("http://h/", 200), "page and JS");
-        assert_eq!(byte_kind("http://h/game.0123456789abcdef.js", 200), "page and JS");
+        assert_eq!(
+            byte_kind("http://h/game.0123456789abcdef.js", 200),
+            "page and JS"
+        );
         assert_eq!(byte_kind("http://h/game_bg.wasm?x", 200), "wasm");
         assert_eq!(byte_kind("http://h/content.mpak", 200), "content start set");
         assert_eq!(byte_kind("http://h/content.mpak", 206), "range chunks");
@@ -1472,9 +1685,24 @@ mod tests {
     #[test]
     fn memory_keeps_each_figures_peak_and_end() {
         let samples = [
-            MemorySample { wasm: Some(10), js_heap: Some(5), renderer: None, gpu: Some(3) },
-            MemorySample { wasm: Some(30), js_heap: Some(4), renderer: Some(100), gpu: None },
-            MemorySample { wasm: Some(20), js_heap: None, renderer: Some(90), gpu: None },
+            MemorySample {
+                wasm: Some(10),
+                js_heap: Some(5),
+                renderer: None,
+                gpu: Some(3),
+            },
+            MemorySample {
+                wasm: Some(30),
+                js_heap: Some(4),
+                renderer: Some(100),
+                gpu: None,
+            },
+            MemorySample {
+                wasm: Some(20),
+                js_heap: None,
+                renderer: Some(90),
+                gpu: None,
+            },
         ];
         let m = memory_figures(&samples);
         assert_eq!(m.peak.wasm, Some(30));

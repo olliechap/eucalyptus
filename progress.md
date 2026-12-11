@@ -256,6 +256,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ latency priorities · P4 v2 · P5 ↑ · 
 - Server tick loop (`App::run_server`, KERN-10, done): sleeps to exact deadlines on an injected `LoopClock` (`SystemLoopClock`, `ManualLoopClock`), drops deadlines past `kernel.max_catchup_ticks` on the original grid, reports each tick's busy time, lateness and drops, and summarises a run with a whole-run busy histogram; nothing allocates per tick.
 - Game client (`euc_client`): owns the window loop; opens settings, window, GPU, PSO warm-up, quality pick, renderer with standard features, input, UI, content and audio; Settings screen; screenshot runs; `content_source`; `EmptyScene`; with `gameplay-vfx`, smoke drawn at its gameplay volume (GAME-44, done).
 - profiler zones are not `Send` (KERN-25, done).
+- A web page marks its first whole frame `euc:first-frame` once, in every build, and logs its quality and render scale (VER-52, review).
 
 **To do**
 - **P1 debt:** photon time and vendor low-latency hooks for the latency markers; `kernel_top_jobs`, per-priority wait times and `kernel_invariants`; `#[plugin]`, `job!`.
@@ -1526,6 +1527,7 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - a started sync-lane call is waited for up to `mcp.sync_claimed_timeout_ms`, then reported as claimed with its outcome unknown, under its own error code `outcome_unknown` (audit outcome `unknown`); integer bounds are integers in the catalogue (MCP-33, done).
 - The browser smoke's golden is approved and stored in the protected `goldens/web/web_2d.png`; a missing golden fails the step (VER-36, done).
 - The browser smoke's golden is compared on a hardware adapter at its size within limits of its own, `verify.golden.hardware_image_*` (VER-43, review; a person's Windows and macOS runs pending).
+- `xtask web-budget` measures a web build's first frame, frame times, main-thread time, process memory and download in desktop Chrome against web-play.md's Targets from the `verify.web.*` settings, and saves a report; nothing gates on it (VER-52, review; the hardware run is VER-33).
 - `xtask starter-check <id> --web` cooks the starter's content as a game made from it would, builds it with `xtask web --content` and plays it in headless Chromium with the browser smoke (MCP-34, done).
 
 **To do**

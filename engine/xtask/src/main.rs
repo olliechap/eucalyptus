@@ -1957,7 +1957,10 @@ fn web_budget_cmd(args: Vec<String>) {
             for line in &outcome.summary {
                 println!("web budget: {line}");
             }
-            println!("web budget: report {}", outcome.dir.join("report.json").display());
+            println!(
+                "web budget: report {}",
+                outcome.dir.join("report.json").display()
+            );
             if let Some(why) = outcome.failed {
                 eprintln!("{why}");
                 std::process::exit(1);
