@@ -210,14 +210,14 @@ pub fn linear_to_srgb8(rgba: &[f32]) -> Vec<u8> {
 }
 
 /// Linear 0..1 to an sRGB byte: the code whose interval holds `v`, found among
-/// [`SRGB_ENCODE_THRESHOLD_BITS`], so it is the same on every host (APIPE-51; it was the
+/// `SRGB_ENCODE_THRESHOLD_BITS`, so it is the same on every host (APIPE-51; it was the
 /// platform's `powf`). A value at a threshold takes the code above, as rounding half away from
 /// zero did; below 0 (and NaN) is 0 and above 1 is 255.
 pub fn srgb_encode(v: f32) -> u8 {
     SRGB_ENCODE_THRESHOLD_BITS.partition_point(|&t| f32::from_bits(t) <= v) as u8
 }
 
-/// An sRGB byte to linear 0..1, from [`SRGB_DECODE_BITS`] (APIPE-51).
+/// An sRGB byte to linear 0..1, from `SRGB_DECODE_BITS` (APIPE-51).
 pub fn srgb_decode(v: u8) -> f32 {
     f32::from_bits(SRGB_DECODE_BITS[usize::from(v)])
 }
