@@ -25,6 +25,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "tools")]
+pub mod agent_surface;
 mod asset;
 #[cfg(test)]
 mod asset_tests;
@@ -42,6 +44,8 @@ mod stream;
 #[cfg(test)]
 mod stream_tests;
 
+#[cfg(feature = "tools")]
+pub use agent_surface::TilemapSurface;
 pub use asset::{TileMapAsset, ValueLayer, MAP_ASSET_VERSION};
 pub use collision::{
     Blocker, BlockerId, CellClass, CellClasses, CellGrid, CollisionWorld, Moved, RayHit,
