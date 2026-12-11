@@ -80,11 +80,51 @@ impl<T> TypedCol<T> {
     }
 }
 
+impl<T: Clone> TypedCol<T> {
+    /// Copies every value into `out` in row order, through `clone_from` where `out` already
+    /// has a value, so a reused buffer of a non-`Copy` type keeps its inner allocations
+    /// (ECS-23).
+    pub(crate) fn clone_into_vec(&self, out: &mut Vec<T>) {
+        out.truncate(self.len);
+        let mut at = 0;
+        for chunk in &self.chunks {
+            for value in chunk.as_slice() {
+                match out.get_mut(at) {
+                    Some(slot) => slot.clone_from(value),
+                    None => out.push(value.clone()),
+                }
+                at += 1;
+            }
+        }
+    }
+
+    /// Makes the column hold exactly `values`, in order: rows past the end are dropped, kept
+    /// rows are overwritten through `clone_from` and new ones pushed (ECS-23).
+    pub(crate) fn assign_from(&mut self, values: &[T]) {
+        while self.len > values.len() {
+            drop(self.pop());
+        }
+        let kept = self.len;
+        let cap = self.cap;
+        for (at, chunk) in self.chunks.iter_mut().enumerate() {
+            let base = at * cap;
+            for (slot, value) in chunk.as_mut_slice().iter_mut().zip(&values[base..]) {
+                slot.clone_from(value);
+            }
+        }
+        for value in &values[kept..] {
+            self.push(value.clone());
+        }
+    }
+}
+
 pub(crate) trait Column: Any + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
     fn push_erased(&mut self, value: Box<dyn Any + Send + Sync>);
     fn swap_remove_erased(&mut self, index: usize) -> Box<dyn Any + Send + Sync>;
+    /// Drops every row from `len` on, without boxing them.
+    fn truncate_erased(&mut self, len: usize);
     fn clone_empty(&self) -> Box<dyn Column>;
     /// Where each chunk's first value lives.
     #[cfg(test)]
@@ -109,6 +149,12 @@ impl<T: Send + Sync + 'static> Column for TypedCol<T> {
 
     fn swap_remove_erased(&mut self, index: usize) -> Box<dyn Any + Send + Sync> {
         Box::new(self.swap_remove(index))
+    }
+
+    fn truncate_erased(&mut self, len: usize) {
+        while self.len > len {
+            drop(self.pop());
+        }
     }
 
     #[cfg(test)]
@@ -212,6 +258,11 @@ impl Archetype {
     /// The entities and every column, for a query that writes.
     pub(crate) fn parts_mut(&mut self) -> (&[Entity], &mut [Slot]) {
         (&self.entities, &mut self.slots)
+    }
+
+    /// The entity list and every column, both writable, for a whole-world restore (ECS-23).
+    pub(crate) fn rows_mut(&mut self) -> (&mut Vec<Entity>, &mut [Slot]) {
+        (&mut self.entities, &mut self.slots)
     }
 
     pub(crate) fn push_parts(&mut self, entity: Entity, parts: Vec<Part>) -> u32 {
@@ -454,6 +505,52 @@ impl SparseSet {
 
     pub(crate) fn dense_indices(&self) -> &[u32] {
         &self.dense
+    }
+
+    /// Makes the set hold exactly the entity indices `dense`, in that order, with `added` as
+    /// their added ticks and `stamp` as their changed ticks; `assign` sets the column's values
+    /// in the same order. Allocates nothing once the buffers have grown (ECS-23).
+    pub(crate) fn assign(
+        &mut self,
+        dense: &[u32],
+        added: &[u32],
+        stamp: u32,
+        assign: impl FnOnce(&mut dyn Column),
+    ) {
+        for index in &self.dense {
+            self.sparse[*index as usize] = SPARSE_EMPTY;
+        }
+        if let Some(max) = dense.iter().max()
+            && self.sparse.len() <= *max as usize
+        {
+            self.sparse.resize(*max as usize + 1, SPARSE_EMPTY);
+        }
+        for (slot, index) in dense.iter().enumerate() {
+            self.sparse[*index as usize] = slot as u32;
+        }
+        self.dense.clear();
+        self.dense.extend_from_slice(dense);
+        assign(&mut *self.column);
+        self.added.clear();
+        self.added.extend_from_slice(added);
+        self.changed.truncate(dense.len());
+        for tick in &mut self.changed {
+            *tick.get_mut() = stamp;
+        }
+        while self.changed.len() < dense.len() {
+            self.changed.push(AtomicU32::new(stamp));
+        }
+    }
+
+    /// Empties the set in place, keeping its buffers.
+    pub(crate) fn empty_in_place(&mut self) {
+        for index in &self.dense {
+            self.sparse[*index as usize] = SPARSE_EMPTY;
+        }
+        self.dense.clear();
+        self.column.truncate_erased(0);
+        self.changed.clear();
+        self.added.clear();
     }
 
     pub(crate) fn clear(&mut self) {

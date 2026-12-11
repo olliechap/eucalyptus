@@ -24,6 +24,7 @@ mod rollback;
 mod schedule;
 mod storage;
 mod system;
+mod world_rollback;
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{ComponentType, EcsSurface};
@@ -43,6 +44,7 @@ pub use system::{
     Commands, EventReader, EventWriter, Fetching, IntoSystem, Local, Pool, Prepared, Query, Res,
     ResMut, RunInfo, SpawnCommands, System, SystemParam,
 };
+pub use world_rollback::{WorldRestore, WorldRollbackSet, WorldRollbackSetBuilder, WorldSnapshot};
 
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
@@ -312,8 +314,21 @@ impl Component for ChildOf {
 /// let parent = world.spawn();
 /// world.get_mut::<Children>(parent);
 /// ```
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Children(pub Vec<Entity>);
+
+/// By hand, so `clone_from` keeps the list's buffer: a whole-world rollback copies `Children`
+/// that way every frame (ECS-23), and `derive(Clone)` would reallocate.
+impl Clone for Children {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.0.clone_from(&source.0);
+    }
+}
+
 impl Component for Children {
     const MUTABLE: bool = false;
 }
@@ -929,6 +944,9 @@ pub struct World {
     /// Reused by [`World::restore_columns`], so a steady-state restore allocates nothing.
     rollback_scratch: rollback::Scratch,
     removal_capacity: usize,
+    /// Bumped by every restore that changes the allocator (ECS-23), so a holder of `Entity`
+    /// values outside the world can tell that an id it holds may now name another entity.
+    timeline: u64,
     /// The copies' interners, the host's when the host made this world (SCRIPT-23).
     interners: Interners,
 }
@@ -978,6 +996,7 @@ impl World {
             removals: None,
             rollback_scratch: rollback::Scratch::default(),
             removal_capacity: removals::clamp_capacity(desc.removal_log_capacity),
+            timeline: 0,
             interners: Interners::OWN,
         };
         // By `TypeId`, so no `ComponentId` is allocated and no world's ids shift.
@@ -3120,6 +3139,8 @@ impl World {
         // The checks passed: removal records from before the restore describe another world.
         self.reset_removals();
         *self.reserved.get_mut() = 0;
+        let same_slots = self.generations == generations && self.alive == alive;
+        let old_free = std::mem::take(&mut self.free);
         // Every hook forgets its state; the restore's own inserts rebuild it.
         for at in 0..self.hooks.len() {
             if let Some(reset) = self.hooks[at].1.reset {
@@ -3139,6 +3160,10 @@ impl World {
                 })
                 .collect()
         });
+        // Every restore that changes the allocator starts a new timeline (ECS-23).
+        if !same_slots || self.free != old_free {
+            self.timeline += 1;
+        }
         self.archetypes.clear();
         self.archetype_epoch += 1;
         self.archetypes.push(Archetype::empty());

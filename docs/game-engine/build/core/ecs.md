@@ -2133,7 +2133,7 @@ any change in its own WP.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ECS-10, ECS-21 | todo |
+| P4 | L | ECS-10, ECS-21 | review |
 
 **Scope.** NETC-09's full-world snapshot every frame, and its restore over at most 8 frames. It is
 for a world that holds only the deterministic simulation: no replication sink, and no netcode map
@@ -2167,6 +2167,88 @@ into it.
 
 **Spec.** Prediction spec Rollback mode and item 19; module spec items 15, 16 and 20; ECS-21;
 `reviews/ecs10-expansion-review.md`.
+
+**Expanded (2026-12-11).** The outline above, made concrete. The calls it left open were made
+here under the delegation to decide for the person; each is a **Decision** below for review.
+
+- **API.** `WorldRollbackSet::builder()` with `with::<T: Component + Clone>()`,
+  `resource::<R: Resource + Clone>()` and `event::<E: Event + Clone>()`, then `bind(&World)`
+  (refuses an unregistered component, naming it; `EntityGuid`, `ChildOf` and `Children` are
+  always in). `World::capture_world`, `capture_world_into` (reuses a `WorldSnapshot`'s buffers),
+  `restore_world` (returns `WorldRestore { allocator_changed, archetypes_dropped }`) and
+  `timeline`. `WorldSnapshot::new`, `alive_count` and `memory_bytes`.
+- **Capture.** Copies the allocator (generations, alive bits, the free list in its order), the
+  archetype list with every archetype's signature, entity rows, column values and added ticks,
+  every non-empty sparse set in dense order, the archetype edges, the guid index, and the
+  listed resources (or their absence) and both queues of the listed events. Values go through
+  `clone_from` into the kept buffers. It refuses a set bound to another world, and a world one of
+  whose live entities holds a component type the set does not list (naming it), and then leaves
+  the snapshot as it was.
+- **Restore.** Checks first: filled from this world, no reservations pending, no deferred
+  operations pending, and, when the table list no longer starts with the captured one (after a
+  RON restore), an empty column for every captured type. Nothing after the checks can fail.
+  Then it puts back the allocator; drops archetypes created after the capture (or rebuilds the
+  list in the captured order); puts every row back in its row and every sparse set in its dense
+  order; rebuilds `location`; puts back the listed resources and events; and, when the guid
+  index differs, runs every hook's `reset` and rebuilds it from the captured index. No hook
+  runs. `Children` comes back as a column with `ChildOf`, so it equals a rebuild.
+- **Decision: row order.** A restore gives back the captured layout exactly (archetype order,
+  row order, sparse dense order, free list order), rather than a canonical order. A peer that
+  rolled back and re-simulated is then the peer that never mispredicted, iteration order and
+  later ids included, so a checksum may depend on row order and systems may iterate in order.
+  Peers that join from a RON snapshot rebuild in entity index order (ECS-21) and are not covered:
+  RollbackSession starts every peer from the same world.
+- **Decision: timeline.** `World::timeline()` starts at 0 and is bumped by every restore that
+  changes the allocator: `restore_world` when generations, alive bits or the free list differ,
+  and every RON or binary restore likewise. Module rule 3 holds within one timeline: an id from a
+  rolled-back future can be issued again.
+- **Decision: `GuidMinter`.** Not restored. It is not `Clone`, so it cannot be listed. A rollback
+  world does not mint: a guid minted in a rolled-back future would be minted again for another
+  entity, which ECS-18's rewind rule allows only while nothing minted after the state escaped.
+  Rollback worlds use derived guids or none; a game that must mint there keeps a
+  `GuidMinterState` beside its ring and restores it under that rule itself.
+- **Decision: resources and events.** In the snapshot only when listed. Unlisted ones are left
+  alone, so the session's own state (input queues, handles, the job pool) survives a rollback.
+- **Decision: change detection.** Every restored row is a change at the current change tick and
+  keeps its captured added tick; the change tick is not rolled back; the removal log is cleared,
+  as every whole-world restore clears it (`removals_since` from before it is `RemovalsLost`).
+- **Allocation.** A steady-state `capture_world_into` allocates nothing, and nor does a restore
+  once the world's buffers have grown, except for heap values a window removed (cloned back).
+  `derive(Clone)` does not forward `clone_from`, so a type with heap data implements it by hand
+  to keep its buffers; `Children` now does.
+- **Benches.** The prediction spec's `bench_rollback_8` belongs to `euc_netcode` and NETC-09,
+  which builds `RollbackSession`. Its ECS share is `bench_world_rollback_8` (one restore, then
+  eight `Tick` runs with a capture before each), on a P1-scale fixture this WP defines: 2,000
+  characters with six components, 1 in 20 a parent of two, 1 in 10 with a guid. Rows:
+  `bench_world_rollback_8` ≤ 1 ms, hard 2 ms (half the prediction row, leaving the rest to the
+  session and real systems), and `bench_world_capture_p1` ≤ 0.05 ms, hard 0.1 ms.
+- **Not in scope.** Public hooks (ECS-17) are not run by a whole-world restore; if ECS-17 lands
+  first, its `hooks_muted` rule applies here unchanged. Generation wraparound is ECS-27.
+
+**Built (2026-12-11).** `src/world_rollback.rs` holds the set, its builder, `WorldSnapshot` and
+`WorldRestore`, and `World::capture_world`, `capture_world_into`, `restore_world` and
+`timeline`. `src/storage.rs` gains `TypedCol::clone_into_vec` and `assign_from` (clone through
+`clone_from`, chunk by chunk), `Column::truncate_erased`, `Archetype::rows_mut`, and
+`SparseSet::assign` and `empty_in_place`. `World` gains a `timeline` counter, bumped by
+`restore_entity_state` too. `Children` implements `Clone` by hand.
+- On this container, release, 40 samples: `bench_world_rollback_8` 0.31 ms median,
+  `bench_world_capture_p1` 0.008 ms median.
+- Tests: `tests/world_rollback.rs`:
+  `two_peers_with_different_mispredicted_histories_checksum_the_same` (the gate: a peer that
+  learns inputs five frames late, predicts the last confirmed input and rolls back up to eight
+  frames, against one that never mispredicts, over 240 frames with more than 20 rollbacks and
+  archetypes made only in mispredicted futures; the blake3 of the RON snapshot, both iteration
+  orders, the score resource and the archetype count match, and the same run without rollback
+  does not), `rollback_respawns_same_ids`, `whole_world_rollback_keeps_hierarchy`,
+  `whole_world_rollback_keeps_guid_index`, `restore_gives_back_the_captured_world`,
+  `capture_refuses_a_component_the_set_does_not_list`, `bind_refuses_an_unregistered_type`,
+  `restore_refuses_and_changes_nothing`, `resources_and_events_the_set_lists_come_back`,
+  `timeline_moves_when_the_allocator_changes`, `restore_after_a_ron_restore_rebuilds_the_tables`,
+  `restored_rows_are_changes_and_keep_their_added_ticks`, `queries_see_the_restored_tables`;
+  `tests/world_rollback_alloc.rs` (`harness = false`, counting allocator: a ring of four
+  captures and restores allocate nothing over 16 frames of value edits, heap edits, sparse
+  toggles, a despawn and a spawn, and a new archetype); the P1 fixture in
+  `fixtures_run_in_smoke_mode`.
 
 ### ECS-24 Cosmetic components: in snapshots, out of state hashes
 
