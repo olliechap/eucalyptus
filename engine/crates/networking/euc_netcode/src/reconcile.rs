@@ -2241,3 +2241,30 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod teleport_tests {
+    use super::*;
+    use euc_ecs::WorldDesc;
+
+    /// NETC-41 review C1 (ruling A4): the stamp is judged only when it came with the compared
+    /// state's tick. A kept stamp of another tick judges nothing and moves no baseline.
+    #[test]
+    fn a_kept_stamp_of_another_tick_judges_nothing() {
+        let mut world = World::new(WorldDesc::default());
+        let e = world.spawn();
+        let mut p = PredictionClient::new(Prediction::new(), PredictionConfig::default());
+        let keep = |p: &PredictionClient, tick: u64, seq: u8| {
+            lock_stamps(&p.stamps).insert(e.to_bits(), (e, tick, NetTeleport { seq, tick: 1 }));
+        };
+        keep(&p, 10, 0);
+        assert!(!p.note_teleport(e, 10), "the first stamp is a baseline");
+        // A changed stamp kept at tick 12 does not belong to the state of tick 11.
+        keep(&p, 12, 1);
+        assert!(!p.note_teleport(e, 11));
+        assert_eq!(p.teleport_seen, vec![(e, NetTeleport { seq: 0, tick: 1 })]);
+        // With its own state it is the teleport.
+        assert!(p.note_teleport(e, 12));
+        assert!(!p.note_teleport(e, 12), "accepted once");
+    }
+}

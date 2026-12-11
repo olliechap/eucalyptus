@@ -730,7 +730,7 @@ fn a_remote_teleport_is_drawn_as_a_cut() {
     // frame's `Extract` draws the remote and moves the count, from the remote's transform as the
     // frame's tick left it: that tick may already have moved it to its newest state, so the rig
     // can frame the jump a frame before the count it reads moves. It then cuts on the next
-    // frame (a known ordering limit, reported with ruling A11's review).
+    // frame (NETC-57).
     assert_eq!(rig_jumps.len(), 1, "{rig_jumps:?}");
     assert_eq!(rig_cut_frames.len(), 1, "{rig_cut_frames:?}");
     assert!(

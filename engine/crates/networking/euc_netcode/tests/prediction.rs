@@ -537,6 +537,9 @@ struct Client {
     skip_reconciles: u64,
     skip_allocations: u64,
     plain_allocations: u64,
+    /// NETC-41 review C1: written over the own pawn's `NetTeleport` in the client world after
+    /// each receive, before the reconcile, so the world holds a stamp no state carried.
+    world_stamp: Option<euc_netcode::NetTeleport>,
 }
 
 /// A frame between two ticks on which a reconcile corrected the own pawn (REND-17).
@@ -696,6 +699,7 @@ impl Scene {
                 skip_reconciles: 0,
                 skip_allocations: 0,
                 plain_allocations: u64::MAX,
+                world_stamp: None,
             });
         }
         let class = reg.class("pawn").unwrap();
@@ -907,6 +911,9 @@ impl Scene {
                 .receive(&mut c.world, &mut c.endpoint, &c.events)
                 .unwrap();
             let own = pawn_nets[i].and_then(|n| c.core.map().entity(n));
+            if let (Some(e), Some(stamp)) = (own, c.world_stamp) {
+                c.world.insert(e, stamp).unwrap();
+            }
             let drawn_before = own.and_then(|e| drawn(&c.world, e));
             // REND-17: a frame between two ticks, a quarter or three quarters of the way.
             let alpha = if tick.is_multiple_of(2) { 0.25 } else { 0.75 };
@@ -3766,4 +3773,38 @@ fn a_teleport_that_lands_too_old_is_counted_apart() {
     let others: u64 = seen.iter().map(|v| u64::from(v.report.too_old)).sum();
     assert_eq!(st.too_old - before.too_old, others, "{st:?}");
     assert_eq!(st.snaps - before.snaps, others, "{st:?}");
+}
+
+/// NETC-41 review C1 (ruling A4): the client world's `NetTeleport` differs from the stamp the
+/// compared state carried. For 30 steps a stamp no state carried is written into the world after
+/// each receive, before the reconcile: the states compared then carry the unchanged stamp and
+/// count no teleport. Then the server teleports the pawn while the world still holds that
+/// stamp: the state carrying the bump counts one teleport and no correction. Reading the world's
+/// stamp instead fails both halves.
+#[test]
+fn the_stamp_judged_is_the_states_not_the_worlds() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    let before = s.clients[0].predict.stats().clone();
+    let foreign = euc_netcode::NetTeleport {
+        seq: 200,
+        tick: 4321,
+    };
+    s.clients[0].world_stamp = Some(foreign);
+    s.run(30);
+    let st = s.clients[0].predict.stats().clone();
+    assert_eq!(st.teleports, before.teleports, "{st:?}");
+    assert!(in_history(&st) > in_history(&before), "{st:?}");
+    // The teleport, with the world still holding the foreign stamp.
+    let from = s.clients[0].corrections.len();
+    teleport(&mut s, 0, 20.0);
+    s.run(60);
+    let st = s.clients[0].predict.stats().clone();
+    assert_eq!(st.teleports - before.teleports, 1, "{st:?}");
+    let worst = s.clients[0].corrections[from..]
+        .iter()
+        .copied()
+        .fold(0.0f32, f32::max);
+    assert!(worst < 5.0, "{worst}");
+    s.clients[0].world_stamp = None;
 }
