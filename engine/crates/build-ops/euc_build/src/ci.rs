@@ -711,6 +711,7 @@ mod tests {
                 "clippy",
                 "clippy 2d client",
                 "clippy 2d client wasm32",
+                "clippy 3d net client wasm32",
                 "clippy client gameplay-vfx",
                 "clippy no opus",
                 "clippy online dev auth",

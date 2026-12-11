@@ -76,7 +76,8 @@ A page has no file system. A 2D game's cooked package is small enough to fetch w
 game starts and mount from memory (IO-16). A 3D game's is not: its reads go to an IO backend that
 issues HTTP range requests and completes on later frames (IO-17), with the package laid out for
 that (APIPE-38). The package's signature check runs either way. Not yet met over HTTP: a
-package read in range chunks mounts unverified until its blocks have signed hashes (IO-22),
+package read in range chunks can be checked block by block against its signature (IO-22,
+review), but `Content` has no trusted key yet, so it mounts unverified,
 and its fetched chunks stay in memory until IO-21, which must land before a 3D web game whose
 package is over about 1 GiB ships.
 
