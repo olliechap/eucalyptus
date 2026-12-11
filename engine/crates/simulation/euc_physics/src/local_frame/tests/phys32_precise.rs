@@ -2010,13 +2010,26 @@ fn golden_check(n: u64, want: &[&str]) {
     golden_on(true, n, want);
 }
 
-/// The golden at `n` queries per class, on the paths as cut (`cut`) or on the production paths.
+/// The golden at `n` queries per class, on the paths as cut (`cut`) or on the production paths
+/// with GJK for every part (PHYS-41's, `phys39` on).
 fn golden_on(cut: bool, n: u64, want: &[&str]) {
+    let closed_off = crate::faults::set_phys39_off(true);
+    let got = golden_paths(cut, n);
+    crate::faults::set_phys39_off(closed_off);
+    golden_assert(if cut { "as cut" } else { "production" }, n, &got, want);
+}
+
+/// The golden's digests on the paths as cut (`cut`) or on the production paths, PHYS-39's
+/// closed form as the thread has it.
+fn golden_paths(cut: bool, n: u64) -> Vec<(&'static str, String, u64)> {
     let was = precise::AS_CUT.with(|c| c.replace(cut));
     let got = golden(n);
     precise::AS_CUT.with(|c| c.set(was));
-    let paths = if cut { "as cut" } else { "production" };
-    for (name, hex, none) in &got {
+    got
+}
+
+fn golden_assert(paths: &str, n: u64, got: &[(&'static str, String, u64)], want: &[&str]) {
+    for (name, hex, none) in got {
         println!("golden {paths} {n} {name}: {hex} ({none} None)");
     }
     let hexes: Vec<&str> = got.iter().map(|g| g.1.as_str()).collect();
@@ -2143,6 +2156,87 @@ fn phys41_production_golden_quick() {
 #[ignore = "a measurement: 10⁵ queries per class, run in release"]
 fn phys41_production_golden() {
     golden_on(false, 100_000, PRODUCTION_100K);
+}
+
+// PHYS-39: the production paths with the closed forms: a capsule or ball part, and a cuboid
+// (round or not, not a compound's child) whose face region holds the capsule's segment. Only
+// the classes that hold one move from PHYS-41's digests (the three cuboid classes, the capsule,
+// the ball, the round cuboid and the two compound classes, whose children include capsules and
+// balls); every other class is bit for bit PHYS-41's. Cut at PHYS-39's head.
+
+/// The classes PHYS-39's closed forms reach, by their index in the golden.
+const PHYS39_MOVED: [usize; 8] = [6, 7, 8, 11, 12, 13, 15, 18];
+
+/// The production digests with the closed form, at 500 queries per class.
+const PHYS39_500: &[&str] = &[
+    "247b222edae67992300fb870981e3907",
+    "637c8989743a7dbbd65db7bb50769a1a",
+    "177f1f69195da05e996ec626e92b3790",
+    "50929c94eb69f3f2dde1a848715a2398",
+    "5ee7b9e8f35e2c40a4e92cf7a117c011",
+    "c55712794b0a6c8b2c301cea1d10cf53",
+    "e4a38bd7170ab382ae69d427641e2347",
+    "1f46e84142bae5d8d8edd52fcdc61416",
+    "4e4c02ccda16bc724f5764f20a6a4b76",
+    "029671954add0a118e9addc832b60a68",
+    "4fd1da9b68aab34a05ac456434a101fc",
+    "d6e3a0f2b111048917b93a4423cb7c2a",
+    "2543cb92817113a3506c22c3459cea98",
+    "f4907aa38362cf8861602ed43c428850",
+    "d1b3d40eb3c256b07f4a8184ac3ca355",
+    "08440c63178b9133b8b8f4e42952acf1",
+    "06484c65fc060d59cd311ec93c79a115",
+    "ea3e29633cb9b2bd57db5a0dca948f75",
+    "33571ffa352feded4d06b6b6587708d7",
+];
+
+/// The same at 10⁵ per class.
+const PHYS39_100K: &[&str] = &[
+    "debc0b6ed16674d7cd0189f82a1af5db",
+    "ff98ce1e52e17b13446db0eb941aa93b",
+    "df2f45715162fbe7bfd2d1d05e534e2a",
+    "5d253e91516d1a50c6bb894f8a8fa119",
+    "e8a067bbb6a39d5d28ec009bab76d139",
+    "0cb5983c44db88ae87dde2ac2c0f7cb6",
+    "63687e993af31a4d0c59df9dc799fc98",
+    "3978caf0d7ca21905e29bc28e2f2b50e",
+    "ee975c7c868fad5c9cb620f0deefe146",
+    "477538e4e6096e1739a6fd56854fd1e1",
+    "6ca5a225caf78eb295c708ca266d9645",
+    "f116a27a34f454a8c9e8b4d0370e210f",
+    "5186c0b8becb5d7444e1a1df6ca2a0e0",
+    "2d871672012466693e6ad3211443c93f",
+    "76d77cd987738503cd262de3f7b708e8",
+    "41618ac771112827fa9cadf8c6482331",
+    "95a2932b3a9f9fa8183f7835a059ff21",
+    "933f4a9cff0b68b667be7cb7c3376a57",
+    "7be37bd7badf6f4db2a680b932e4b9d1",
+];
+
+fn phys39_golden(n: u64, want: &[&str], gjk: &[&str]) {
+    let got = golden_paths(false, n);
+    for (name, hex, none) in &got {
+        println!("golden production, PHYS-39 {n} {name}: {hex} ({none} None)");
+    }
+    for (k, ((name, hex, _), old)) in got.iter().zip(gjk).enumerate() {
+        assert_eq!(
+            hex != old,
+            PHYS39_MOVED.contains(&k),
+            "{name}: the closed forms move exactly the classes they reach"
+        );
+    }
+    golden_assert("production, PHYS-39", n, &got, want);
+}
+
+#[test]
+fn phys39_production_golden_quick() {
+    phys39_golden(500, PHYS39_500, PRODUCTION_500);
+}
+
+#[test]
+#[ignore = "a measurement: 10⁵ queries per class, run in release"]
+fn phys39_production_golden() {
+    phys39_golden(100_000, PHYS39_100K, PRODUCTION_100K);
 }
 
 /// G8's fifth mutant: the hull buffer not cleared on take keeps the last query's points, which

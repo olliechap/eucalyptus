@@ -1178,6 +1178,9 @@ fn certify(
 /// The precise mode of the core contact query: the capsule at `at` against `shape` at `pose2`
 /// (or its part `part`), with the certificate. `None` when the shape is not covered, the cores
 /// touch or overlap, or any value is not finite.
+///
+/// PHYS-39's closed forms are the mover's alone ([`contact_at`]): this entry, PHYS-31's band
+/// on the default core path, keeps GJK for every part, so no default result moves.
 pub(crate) fn contact(
     at: &Pose,
     capsule: &Capsule,
@@ -1185,7 +1188,16 @@ pub(crate) fn contact(
     shape: &dyn Shape,
     part: Option<u32>,
 ) -> Option<Certified> {
-    contact_at(d(at.translation), at.rotation, capsule, pose2, shape, part)
+    contact_with(
+        d(at.translation),
+        at.rotation,
+        capsule,
+        pose2,
+        shape,
+        part,
+        Tuning::DEFAULT,
+        false,
+    )
 }
 
 /// [`contact`] with the capsule's centre given in `f64` (world), for a caller whose poses lie
@@ -1251,7 +1263,7 @@ pub(crate) fn face_lines(
         || shape.as_heightfield().is_some()
         || shape.as_triangle().is_some();
     if !is_tri && shape.as_cuboid().is_none() {
-        return Few::new();
+        return round_line(centre, rotation, capsule, pose2, shape, part);
     }
     let Some(poly) = poly_of(shape, part) else {
         return Few::new();
@@ -1300,6 +1312,212 @@ pub(crate) fn face_lines(
     out
 }
 
+/// PHYS-39: the free line of a capsule or ball part, which has no face: L along the closed
+/// form's direction ([`closed_pair`]), less `pad`, `shift` and both radii. As a face line, it
+/// rests only on L(u) bounding the core distance for any unit u, with [`Frame`]'s budget, so it
+/// needs no convergence; with the closed form's u it is the gap itself to the pad, and its
+/// slope along a move is the gap's own. One line, or none when the cores touch, for a
+/// compound's child, or under the `phys39` switch.
+fn round_line(
+    centre: D3,
+    rotation: Rotation,
+    capsule: &Capsule,
+    pose2: &Pose,
+    shape: &dyn Shape,
+    part: Option<u32>,
+) -> Few<FaceLine, 3> {
+    let mut out = Few::new();
+    if shape.as_capsule().is_none() && shape.as_ball().is_none() {
+        return out;
+    }
+    let Some(poly) = poly_of(shape, part) else {
+        return out;
+    };
+    if poly.child.is_some() {
+        return out;
+    }
+    let frame = Frame::new(centre, rotation, capsule, pose2, &poly);
+    let Some((_, _, v)) = closed_pair(&frame) else {
+        return out;
+    };
+    let len = norm(v);
+    if !(len > 0.0 && len.is_finite()) {
+        return out;
+    }
+    let u = scale(v, 1.0 / len);
+    let l = frame.support_gap(u);
+    // As `certify` rounds it: lo = L − pad, then lo − shift − r.
+    let r = f64::from(capsule.radius) + poly.round;
+    let dist_lo = (l - frame.pad) - frame.shift - r;
+    if dist_lo.is_finite() {
+        out.push(FaceLine {
+            dist_lo,
+            normal: rotate(pose2.rotation, u, false),
+            #[cfg(test)]
+            wrong_side: -frame.support_gap(scale(u, -1.0)) - frame.pad - frame.shift - r,
+        });
+    }
+    out
+}
+
+/// Whether PHYS-39's closed form is on: always, but under the `test-faults` switch that puts a
+/// capsule or ball part back on GJK, with no free line, for the pins and the cost rows.
+/// The paths as G5's golden was cut ([`as_cut`]) have no closed form either.
+fn closed_pair_on() -> bool {
+    #[cfg(feature = "test-faults")]
+    if crate::faults::phys39_off() {
+        return false;
+    }
+    !as_cut()
+}
+
+/// PHYS-39: the nearest point of C = S − P when the part is a capsule's segment or a ball's
+/// centre (at most two points, a compound child's included), in closed form: the closest points
+/// of two segments (Ericson, 5.1.9) in the query's frame, s along the capsule's segment and t
+/// along the part's. With V_ij = seg_i − pts_j, that point is
+/// V₀₀ + s(V₁₀ − V₀₀) + t(V₀₁ − V₀₀), inside the parallelogram of the four; it is returned as
+/// the convex combination of the triangle of three of them that holds it (V₀₀ V₁₀ V₀₁ when
+/// s + t ≤ 1, else V₁₁ V₁₀ V₀₁), its zero weights dropped, as GJK's final simplex would be,
+/// with the point itself taken as seg(s) − pts(t).
+///
+/// Nothing here is part of the proof. [`certify`] takes L along the returned direction, which
+/// bounds the gap for any direction, and U from the combination's real points, as for GJK's
+/// end; s and t only make them tight. Parallel segments (two upright pawns) have a segment of
+/// closest pairs: the clamping picks one, at the same distance. `None` for any other part, or
+/// under the `phys39` switch.
+fn closed_pair(frame: &Frame) -> Option<(Few<Vert, 4>, Few<f64, 4>, D3)> {
+    let n = frame.pts.len();
+    if !(1..=2).contains(&n) || !closed_pair_on() {
+        return None;
+    }
+    let (a, c) = (frame.seg[0], frame.pts[0]);
+    let d1 = sub(frame.seg[1], a);
+    let d2 = if n == 2 {
+        sub(frame.pts[1], c)
+    } else {
+        [0.0; 3]
+    };
+    let r = sub(a, c);
+    let (aa, ee, f) = (dot(d1, d1), dot(d2, d2), dot(d2, r));
+    let (s, t) = if !gt(aa, 0.0) && !gt(ee, 0.0) {
+        (0.0, 0.0)
+    } else if !gt(aa, 0.0) {
+        (0.0, ratio(f, ee))
+    } else {
+        let cc = dot(d1, r);
+        if !gt(ee, 0.0) {
+            (ratio(-cc, aa), 0.0)
+        } else {
+            let b = dot(d1, d2);
+            let denom = aa * ee - b * b;
+            // Parallel (or nearly): any s gives a closest pair once t is clamped; take 0.
+            let s = if gt(denom, 1e-12 * aa * ee) {
+                ratio(b * f - cc * ee, denom)
+            } else {
+                0.0
+            };
+            let t = (b * s + f) / ee;
+            if t < 0.0 {
+                (ratio(-cc, aa), 0.0)
+            } else if t > 1.0 {
+                (ratio(b - cc, aa), 1.0)
+            } else {
+                (s, t)
+            }
+        }
+    };
+    let p1 = add(a, scale(d1, s));
+    let p2 = add(c, scale(d2, t));
+    let v = sub(p1, p2);
+    let last = n - 1;
+    let tri: [(usize, usize, f64); 3] = if s + t <= 1.0 {
+        [(0, 0, 1.0 - s - t), (1, 0, s), (0, last, t)]
+    } else {
+        [(1, last, s + t - 1.0), (1, 0, 1.0 - t), (0, last, 1.0 - s)]
+    };
+    let (mut kept, mut weights) = (Few::new(), Few::new());
+    for (i, j, w) in tri {
+        if w > 0.0 && !kept.iter().any(|k: &Vert| k.s == i && k.p == j) {
+            kept.push(frame.vert(i, j));
+            weights.push(w);
+        }
+    }
+    if kept.is_empty() {
+        kept.push(frame.vert(0, 0));
+        weights.push(1.0);
+    }
+    Some((kept, weights, v))
+}
+
+/// PHYS-39: the nearest point of C when the part is a cuboid (in its own axes, not a compound's
+/// child) and the capsule's whole core segment lies in one face's region: past the face along
+/// its axis k, and within the box's extent on the other two. Every point of the segment is then
+/// nearest the face, at its distance along k, so the nearest pair is the segment's end least
+/// far past the face (the first on a tie) and that end's projection on the face: the point of
+/// C is exactly ±(that distance)·e_k, with no iteration. The projection is returned as the
+/// convex combination of the face's corners that holds it, as [`closed_pair`] returns its
+/// parallelogram's point (the face is the parallelogram of two of its edges); [`certify`]
+/// takes L and U from them as for GJK's end. A floor under a pawn and a wall beside it are
+/// this case; an edge or a corner region goes to GJK. Corner `i` of the frame's points has bit
+/// j of i set for +h on axis j, so corners 0 and 7 hold the box's least and greatest
+/// coordinates as the frame rounds them.
+fn closed_box(frame: &Frame, poly: &Poly<'_>) -> Option<(Few<Vert, 4>, Few<f64, 4>, D3)> {
+    if !matches!(poly.pts, Src::Cuboid(_)) || poly.child.is_some() || !closed_pair_on() {
+        return None;
+    }
+    let (lo, hi) = (frame.pts[0], frame.pts[7]);
+    let (a, b) = (frame.seg[0], frame.seg[1]);
+    let inside = |j: usize| a[j] >= lo[j] && a[j] <= hi[j] && b[j] >= lo[j] && b[j] <= hi[j];
+    for k in 0..3 {
+        let (j1, j2) = ((k + 1) % 3, (k + 2) % 3);
+        if !(inside(j1) && inside(j2)) {
+            continue;
+        }
+        // Past the face on +k (the greater side) or on −k.
+        let (end, up) = if a[k] > hi[k] && b[k] > hi[k] {
+            (usize::from(b[k] < a[k]), true)
+        } else if a[k] < lo[k] && b[k] < lo[k] {
+            (usize::from(b[k] > a[k]), false)
+        } else {
+            continue;
+        };
+        let e = frame.seg[end];
+        let face = if up { hi[k] } else { lo[k] };
+        let mut v = [0.0; 3];
+        v[k] = e[k] - face;
+        // The projection's place on the face, as the parallelogram's s and t along j1 and j2.
+        let s = ratio(e[j1] - lo[j1], hi[j1] - lo[j1]);
+        let t = ratio(e[j2] - lo[j2], hi[j2] - lo[j2]);
+        let corner = |x: usize, y: usize| (usize::from(up) << k) | (x << j1) | (y << j2);
+        let tri: [(usize, f64); 3] = if s + t <= 1.0 {
+            [
+                (corner(0, 0), 1.0 - s - t),
+                (corner(1, 0), s),
+                (corner(0, 1), t),
+            ]
+        } else {
+            [
+                (corner(1, 1), s + t - 1.0),
+                (corner(1, 0), 1.0 - t),
+                (corner(0, 1), 1.0 - s),
+            ]
+        };
+        let (mut kept, mut weights) = (Few::new(), Few::new());
+        for (p, w) in tri {
+            if w > 0.0 {
+                kept.push(frame.vert(end, p));
+                weights.push(w);
+            }
+        }
+        if kept.is_empty() {
+            kept.push(frame.vert(end, corner(0, 0)));
+            weights.push(1.0);
+        }
+        return Some((kept, weights, v));
+    }
+    None
+}
+
 /// [`contact_at`] with GJK's tolerance and cap given.
 pub(crate) fn contact_tuned(
     centre: D3,
@@ -1310,6 +1528,22 @@ pub(crate) fn contact_tuned(
     part: Option<u32>,
     tuning: Tuning,
 ) -> Option<Certified> {
+    contact_with(centre, rotation, capsule, pose2, shape, part, tuning, true)
+}
+
+/// [`contact_tuned`], with PHYS-39's closed forms ([`closed_pair`], [`closed_box`]) where
+/// `closed` and they apply, else GJK.
+#[allow(clippy::too_many_arguments)]
+fn contact_with(
+    centre: D3,
+    rotation: Rotation,
+    capsule: &Capsule,
+    pose2: &Pose,
+    shape: &dyn Shape,
+    part: Option<u32>,
+    tuning: Tuning,
+    closed: bool,
+) -> Option<Certified> {
     let poly = poly_of(shape, part)?;
     let frame = Frame::new(centre, rotation, capsule, pose2, &poly);
     let mut kept: Few<Vert, 4> = Few::one(frame.vert(0, 0));
@@ -1317,7 +1551,15 @@ pub(crate) fn contact_tuned(
     let mut weights: Few<f64, 4> = Few::one(1.0);
     let mut iters = 0;
     let mut stop = Stop::Cap;
-    while iters < tuning.max_iter {
+    // PHYS-39: a capsule or a ball (a part of at most two points) is measured in closed form,
+    // with no iteration; GJK only for the rest.
+    let closed = closed
+        .then(|| closed_pair(&frame).or_else(|| closed_box(&frame, &poly)))
+        .flatten();
+    if let Some((k, w, c)) = closed {
+        (kept, weights, v, stop) = (k, w, c, Stop::Converged);
+    }
+    while closed.is_none() && iters < tuning.max_iter {
         let vv = dot(v, v);
         if !gt(vv, 0.0) {
             return None;
