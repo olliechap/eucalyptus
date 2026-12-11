@@ -39,6 +39,7 @@ mod wasm_test;
 mod web;
 mod web_3d;
 mod web_budget;
+mod web_net;
 mod web_storage;
 
 fn main() {
@@ -88,6 +89,7 @@ fn main() {
         Some("wasm-test") => wasm_test_cmd(),
         Some("web-storage") => web_storage_cmd(args.collect()),
         Some("web-3d") => web_3d_cmd(args.collect()),
+        Some("web-net") => web_net_cmd(args.collect()),
         Some("web-budget") => web_budget_cmd(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
@@ -146,6 +148,7 @@ fn main() {
             eprintln!("       {}", starter::USAGE);
             eprintln!("       {}", web::USAGE);
             eprintln!("       {}", web_3d::USAGE);
+            eprintln!("       {}", web_net::USAGE);
             eprintln!("       {}", web_budget::USAGE);
             eprintln!("       cargo run -p xtask -- wasm-test");
             eprintln!(
@@ -1934,8 +1937,36 @@ fn web_storage_cmd(args: Vec<String>) {
 fn plays_a_page(xtask_args: &[String]) -> bool {
     matches!(
         xtask_args.first().map(String::as_str),
-        Some("web" | "web-3d")
+        Some("web" | "web-3d" | "web-net")
     )
+}
+
+/// `xtask web-net` (KERN-45): a browser client joins a dedicated server through the WebTransport
+/// gateway in headless Chromium.
+fn web_net_cmd(args: Vec<String>) {
+    let root = workspace_root();
+    let (out, allow_missing) = match web_net::parse(&args, &target_guard::target_dir(&root)) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
+        }
+    };
+    if let Some(missing) = web::smoke_missing(&root) {
+        if allow_missing {
+            println!("web net: {missing}, so it was not run (--allow-missing chromium)");
+            return;
+        }
+        eprintln!("web net: {missing}");
+        std::process::exit(1);
+    }
+    match web_net::run(&root, &out) {
+        Ok(run) => println!("{}", run.last_line()),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+    }
 }
 
 /// `xtask web-budget` (VER-52): a web build's load, frame, memory and download figures in
@@ -2044,6 +2075,7 @@ mod browser_step_tests {
         let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert!(plays_a_page(&args(&["web", "--smoke"])));
         assert!(plays_a_page(&args(&["web-3d"])));
+        assert!(plays_a_page(&args(&["web-net"])));
         for other in [
             &["web-storage", "--full"][..],
             &["wasm-test"],

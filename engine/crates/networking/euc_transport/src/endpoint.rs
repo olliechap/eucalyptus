@@ -1281,6 +1281,12 @@ impl Endpoint {
             packet_log: self.config.packet_log.logs(true),
         });
         conn.peer = peer;
+        if peer != from {
+            // A player a gateway relays is a browser whose WebTransport session carries
+            // datagrams of its `maxDatagramSize` at most, and the gateway drops a larger one:
+            // never probe past the floor for it (KERN-45, found by `xtask web-net`).
+            conn.hold_mtu_at_floor();
+        }
         // The response's sequence is spent; the client's payloads continue after it.
         conn.replay.mark(seq);
         conn.track_response(at, seq);

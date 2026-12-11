@@ -45,11 +45,13 @@ serde_json = { workspace = true, optional = true }
 tracing = { workspace = true }
 
 # In a browser (TRAN-34): connect nonces and keys from the page's crypto.getRandomValues, and
-# the socket as a WebTransport session's datagrams, reached by name through js-sys.
+# the socket as a WebTransport session's datagrams, reached by name through js-sys, and the
+# wall clock through web-time, since std's `SystemTime::now` panics there (KERN-45).
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { workspace = true, features = ["wasm_js"] }
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
+web-time = { workspace = true }
 
 # The browser tests (TRAN-34), on a stand-in WebTransport in node.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]

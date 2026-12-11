@@ -258,6 +258,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ latency priorities · P4 v2 · P5 ↑ · 
 - Game client (`euc_client`): owns the window loop; opens settings, window, GPU, PSO warm-up, quality pick, renderer with standard features, input, UI, content and audio; Settings screen; screenshot runs; `content_source`; `EmptyScene`; with `gameplay-vfx`, smoke drawn at its gameplay volume (GAME-44, done).
 - profiler zones are not `Send` (KERN-25, done).
 - A web page marks its first whole frame `euc:first-frame` once, in every build, and logs its quality and render scale (VER-52, review).
+- A browser client joins a dedicated server through the WebTransport gateway: `euc_client::WebGateway::from_page` reads the page's gateway metas (certificate hashes honoured only with debug assertions), `WebNetConnect` opens the session and hands back the endpoint `NetClientLoop` runs on `NetClock::Wall`; `xtask web-net` proves it in headless Chromium over loopback, about 15 s warm, in pre-merge (KERN-45, review).
 
 **To do**
 - **P1 debt:** photon time and vendor low-latency hooks for the latency markers; `kernel_top_jobs`, per-priority wait times and `kernel_invariants`; `#[plugin]`, `job!`.
@@ -1378,6 +1379,7 @@ Roadmap: P1–P2 — · P3 **v1** · P4 ↑ · P5 ↑ · P6 v2 · P7 v3
 - In a browser, WebTransport datagrams to a gateway by URL with pinned certificate hashes; the MTU capped at the session's datagram size and path MTU discovery off; the browser client with `online` and `net` compiles for wasm32 (TRAN-34, done).
 - The WebTransport gateway `euc_webtransport_gw` (wtransport with ring, TLS from `euc_tls`'s `quic`), relay frames from loopback-only trusted gateways, `Connection::peer_addr`, a per-session IO budget for relayed sources, and port caps that hold quarantined ports with an open-file check at start (TRAN-35, done).
 - A server's session value `net.trusted_gateways` reaches its endpoint: `EndpointDesc::apply_session` reads it (a bad list refuses to start) and `euc_server::bind_server_endpoint` binds with it (TRAN-41, review).
+- `NetInstant::now` reads the page's clock on wasm32 (std's panics there), and the server never probes path MTU past `net.mtu_floor` for a relayed browser, whose session carries about 1,211 bytes and whose gateway drops larger datagrams (KERN-45, review).
 
 **To do**
 - **P3 (v1):** sans-IO core (or a wrapped crate behind the engine API), portable sockets, tokens, channels, network conditioner, loopback, relay-only NAT.

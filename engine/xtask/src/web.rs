@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--content-etc2 <content.mpak>] [--package <release dir>] [--serve [port]] [--smoke [shot.png]]\n       cargo run -p xtask -- web --smoke [shot.png] [--package]   (the engine's 2D fixture)";
+pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--content-etc2 <content.mpak>] [--package <release dir>] [--gateway <https url> [--gateway-cert-hash <sha-256 hex>]...] [--serve [port]] [--smoke [shot.png]]\n       cargo run -p xtask -- web --smoke [shot.png] [--package]   (the engine's 2D fixture)";
 
 /// The port `--serve` listens on when none is given.
 pub const DEFAULT_PORT: u16 = 8000;
@@ -41,6 +41,16 @@ pub struct Args {
     /// Where `euc-package package --target web` writes the build's web release (PKG-24), which
     /// `--serve` and `--smoke` then play. Empty until [`Args::resolve`] for the fixture.
     pub package: Option<PathBuf>,
+    /// The WebTransport gateway the page names (`<meta name="euc-gateway">`, KERN-45).
+    pub gateway: Option<String>,
+    /// SHA-256s (hex) of a development gateway's certificates
+    /// (`<meta name="euc-gateway-cert-hashes">`). A client honours them only with
+    /// `debug_assertions`, so a build that writes them is built with them on; a web release
+    /// (`--package`) refuses them.
+    pub gateway_cert_hashes: Vec<String>,
+    /// Builds with `debug_assertions` on (still optimised), as certificate hashes need:
+    /// `xtask web-net` writes its gateway metas after the build (KERN-45).
+    pub debug_assertions: bool,
 }
 
 impl Args {
@@ -87,9 +97,12 @@ impl Args {
                     };
                     out.package = Some(dir.unwrap_or_default());
                 }
+                "--gateway" => out.gateway = Some(value(&mut args, &arg)?),
+                "--gateway-cert-hash" => out.gateway_cert_hashes.push(value(&mut args, &arg)?),
                 other => return Err(format!("unknown argument {other}; usage: {USAGE}")),
             }
         }
+        check_gateway(&out)?;
         if out.smoke.is_some() && manifest.is_none() && dir.is_none() {
             out.fixture = true;
             return Ok(out);
@@ -130,6 +143,36 @@ impl Args {
             *shot = smoke.join("shot.png");
         }
     }
+}
+
+/// `--gateway` and `--gateway-cert-hash` (KERN-45): an `https` URL, hashes of 64 hex digits only
+/// beside a gateway, and none in a web release, which relies on the web PKI (#1013 review N1).
+fn check_gateway(args: &Args) -> Result<(), String> {
+    if let Some(url) = &args.gateway {
+        let https = url
+            .get(..8)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+        if !https || url.len() <= 8 || url.contains(['"', '<', '>', ' ']) {
+            return Err(format!("--gateway takes an https URL, not {url:?}"));
+        }
+    }
+    if args.gateway_cert_hashes.is_empty() {
+        return Ok(());
+    }
+    if args.gateway.is_none() {
+        return Err("--gateway-cert-hash needs --gateway".into());
+    }
+    if args.package.is_some() {
+        return Err("--gateway-cert-hash is for a development gateway: a web release (--package) relies on the web PKI".into());
+    }
+    for hash in &args.gateway_cert_hashes {
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!(
+                "--gateway-cert-hash takes a SHA-256 as 64 hex digits, not {hash:?}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The engine's 2D fixture game, which `web --smoke` plays when no game is named.
@@ -265,7 +308,13 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
     if let Some(problem) = wasm_c_compiler_problem() {
         return Err(format!("web: {problem}"));
     }
-    let status = cargo()
+    let mut build = cargo();
+    if args.debug_assertions || !args.gateway_cert_hashes.is_empty() {
+        // The client honours the page's certificate hashes only with debug assertions
+        // (KERN-45): a development build, still optimised.
+        build.env("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true");
+    }
+    let status = build
         .args(["build", "--release", "--target", TARGET, "--bin", &game.bin])
         .arg("--manifest-path")
         .arg(&args.manifest_path)
@@ -302,7 +351,12 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
         return Err(format!("web: wasm-bindgen failed on {}", wasm.display()));
     }
     let index = args.out.join("index.html");
-    fs::write(&index, page(&game.name)).map_err(|err| format!("{}: {err}", index.display()))?;
+    let gateway = args
+        .gateway
+        .as_deref()
+        .map(|url| (url, args.gateway_cert_hashes.as_slice()));
+    fs::write(&index, page_with(&game.name, gateway))
+        .map_err(|err| format!("{}: {err}", index.display()))?;
     let mut names = vec!["index.html", "game.js", "game_bg.wasm"];
     if args.fixture
         && let Some(content) = &args.content
@@ -537,8 +591,29 @@ pub fn check_wasm_bindgen(pinned: &str, installed: Option<&str>) -> Result<(), S
 /// the module runs: it shows the content package's download, goes when the game has started,
 /// and says why when it could not (IO-16); the page writes to it only when the module itself
 /// fails to load.
+#[cfg(test)]
 pub fn page(title: &str) -> String {
+    page_with(title, None)
+}
+
+/// [`page`], naming a WebTransport gateway and its development certificate hashes in the metas
+/// a browser client reads (`euc_client::WebGateway::from_page`, KERN-45).
+pub fn page_with(title: &str, gateway: Option<(&str, &[String])>) -> String {
+    let mut metas = String::new();
+    if let Some((url, hashes)) = gateway {
+        metas.push_str(&format!(
+            "<meta name=\"euc-gateway\" content=\"{}\">\n",
+            escape(url)
+        ));
+        if !hashes.is_empty() {
+            metas.push_str(&format!(
+                "<meta name=\"euc-gateway-cert-hashes\" content=\"{}\">\n",
+                escape(&hashes.join(","))
+            ));
+        }
+    }
     PAGE.replace("{title}", &escape(title))
+        .replace("{gateway}\n", &metas)
 }
 
 const PAGE: &str = r#"<!doctype html>
@@ -546,6 +621,7 @@ const PAGE: &str = r#"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+{gateway}
 <title>{title}</title>
 <link rel="icon" href="data:,">
 <style>
@@ -2343,6 +2419,65 @@ mod tests {
         // Nothing from outside the folder.
         assert!(!page.contains("http"), "{page}");
         assert!(!page.contains("src="), "{page}");
+    }
+
+    #[test]
+    fn the_page_names_the_gateway_and_its_hashes_when_asked() {
+        assert!(!page("g").contains("euc-gateway"));
+        let hashes = vec!["ab".repeat(32), "CD".repeat(32)];
+        let page = page_with("g", Some(("https://127.0.0.1:4433/play", &hashes)));
+        assert!(
+            page.contains(r#"<meta name="euc-gateway" content="https://127.0.0.1:4433/play">"#),
+            "{page}"
+        );
+        let both = format!("{},{}", hashes[0], hashes[1]);
+        assert!(
+            page.contains(&format!(
+                r#"<meta name="euc-gateway-cert-hashes" content="{both}">"#
+            )),
+            "{page}"
+        );
+        let page = page_with("g", Some(("https://gw.test", &[])));
+        assert!(page.contains("euc-gateway"), "{page}");
+        assert!(!page.contains("cert-hashes"), "{page}");
+    }
+
+    #[test]
+    fn the_gateway_flags_are_checked() {
+        let base = ["--manifest-path", "g/Cargo.toml", "--out", "o"];
+        let parse = |extra: &[&str]| {
+            let mut all: Vec<String> = base.iter().map(|s| s.to_string()).collect();
+            all.extend(extra.iter().map(|s| s.to_string()));
+            Args::parse(all)
+        };
+        let hash = "ab".repeat(32);
+        let ok = parse(&[
+            "--gateway",
+            "https://gw.test:4433",
+            "--gateway-cert-hash",
+            &hash,
+        ])
+        .unwrap();
+        assert_eq!(ok.gateway.as_deref(), Some("https://gw.test:4433"));
+        assert_eq!(ok.gateway_cert_hashes, vec![hash.clone()]);
+        let err = parse(&["--gateway", "http://gw.test"]).unwrap_err();
+        assert!(err.contains("https"), "{err}");
+        let err = parse(&["--gateway-cert-hash", &hash]).unwrap_err();
+        assert!(err.contains("needs --gateway"), "{err}");
+        let err =
+            parse(&["--gateway", "https://gw.test", "--gateway-cert-hash", "abc"]).unwrap_err();
+        assert!(err.contains("64 hex digits"), "{err}");
+        let err = parse(&[
+            "--gateway",
+            "https://gw.test",
+            "--gateway-cert-hash",
+            &hash,
+            "--package",
+            "rel",
+        ])
+        .unwrap_err();
+        assert!(err.contains("web PKI"), "{err}");
+        assert!(parse(&["--gateway", "https://gw.test", "--package", "rel"]).is_ok());
     }
 
     #[test]

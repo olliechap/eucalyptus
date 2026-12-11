@@ -2457,7 +2457,7 @@ pass netcode's check and run one pool; `cargo test -p euc_telemetry --test net_h
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | TRAN-34, TRAN-35, TRAN-41, KERN-39, VER-31 | todo |
+| P4w | M | TRAN-34, TRAN-35, TRAN-41, KERN-39, VER-31 | review |
 
 **Goal.** Filed by `reviews/ver34-scope-ruling.md`. TRAN-34 gave the transport a WebTransport socket
 (`WebTransportIo`, `Endpoint::web_transport`) and TRAN-35 the gateway, but no client opens one:
@@ -2554,3 +2554,42 @@ delegated review is enough. qa-lead signs the `engine/ci` change.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md);
 [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
+
+**Built.** As the runtime-kernel and transport specs' Implementation status say. Where it differs
+from the text above, or adds to it:
+- **`WebNetConnect::open(gateway, server, desc, deadline_ms)`** takes the server address too: the
+  one the connect token names first. `WebTransportIo::open` needs it, since every datagram it hands
+  back is from that address. `Ready` holds a `Box<Endpoint>` (clippy's large-variant lint).
+- **`--release`.** `xtask web` always builds in release, which has no debug assertions, so a page
+  whose hashes the client must honour is built with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true`:
+  `--gateway-cert-hash` turns it on, and `xtask web-net` asks for it (`Args::debug_assertions`) since
+  it writes the metas after the build. The release that refuses hashes is the web release,
+  `--package`.
+- **The token's path.** `web_net_server` mints the token with a 30 s life (`net.token_expiry_s`) and
+  prints it on its stdout, which `xtask web-net` reads last, just before the page opens, and never
+  logs (`redact`); the page gets it in the URL fragment through CDP's `Page.navigate`. After the run
+  the output folder (site and logs) is searched for it. The key never leaves the server. The server
+  stops a second after its connection closes, or when `xtask` closes its stdin, and prints its
+  counters.
+- **A transport fix the smoke found.** The first passing runs had the gateway drop 9 datagrams of
+  1,428 to 1,452 bytes: the server's path MTU probes, larger than the browser session's 1,211-byte
+  `maxDatagramSize`. A relayed connection is now held at `net.mtu_floor` (transport spec). F5's
+  condition does not hold: `max_datagram` 1,211 is above the default floor, 1,200, so no transport
+  WP is filed. A game that raises `net.mtu_floor` past 1,211 would send a browser packets it cannot
+  take; that is worth a check when the gateway reads saved settings (TRAN-42).
+- **Closing.** The page keeps its session open 1 s after `quit`, so the server's goodbyes reach it
+  rather than a closed session the gateway would count as drops.
+- **`xtask wasm-test`** also runs euc_client's library tests on wasm32, lean (`--no-default-features
+  --features net`, `LEAN_CRATES`); euc_client's dev-dependencies other than `euc_asset_db` are now
+  native-only, and `wasm-bindgen-test` is its wasm32 one.
+- **`xtask check-server`** resolves the browser client with `net` too (`WEB_LEAN`).
+- **ci.** `ci/pre-merge.ron` gains "browser net smoke" (`xtask web-net`, about 15 s warm, so
+  pre-merge by the ruling's (b)) and "clippy browser net client wasm32" (`clippy -p web_net` for
+  wasm32, which lints euc_client with `net`); qa-lead's sign-off is pending.
+
+Checked (`ci-logs/p4w/kern45/`): `xtask web-net` passed twice (`run1.log`, `run2.log`: connected and
+synced in 302 and 284 ms, rtt 28 ms, 15 and 14 s); the targeted gate (`gate-*.log`): fmt, clippy
+with `-D warnings` on the changed crates natively and for wasm32, euc_transport's tests with and
+without `tools`, euc_webtransport_gw's, euc_server's, euc_client's `net_hosts`, xtask's, `xtask
+wasm-test` (33 tests), check-deps, check-server, check-settings, check-plan, check-lockfile and
+check-feature-tests.

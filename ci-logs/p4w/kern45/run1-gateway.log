@@ -1,0 +1,3 @@
+2026-12-11T22:58:30.285444Z  INFO euc.webtransport_gw: development certificate for ["localhost", "127.0.0.1"]; pin sha-256 5b027d310496b4d8b7cb61e9572c16a603d52a7d867f7aee1d0ee142f37388ed
+2026-12-11T22:58:30.286262Z  INFO euc.webtransport_gw: listening on 127.0.0.1:43086 for /play, relaying to 127.0.0.1:45724 from 127.0.0.13
+euc-webtransport-gw stats: sessions_opened=1 sessions_closed=1 datagrams_up=630 datagrams_down=603 datagrams_dropped=0 datagrams_shed=0 retried=1 refused_rate=0 refused_full=0 handshake_timeouts=0 handshake_failures=0 not_found=0 forbidden_origin=0 ports_quarantined=1 ports_held=1

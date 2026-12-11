@@ -209,6 +209,34 @@ impl GatewayStats {
     }
 }
 
+impl StatsSnapshot {
+    /// The line the gateway prints when it shuts down (KERN-45): every counter as `name=value`,
+    /// which `xtask web-net` reads.
+    pub fn line(&self) -> String {
+        format!(
+            "euc-webtransport-gw stats: sessions_opened={} sessions_closed={} datagrams_up={} \
+             datagrams_down={} datagrams_dropped={} datagrams_shed={} retried={} refused_rate={} \
+             refused_full={} handshake_timeouts={} handshake_failures={} not_found={} \
+             forbidden_origin={} ports_quarantined={} ports_held={}",
+            self.sessions_opened,
+            self.sessions_closed,
+            self.datagrams_up,
+            self.datagrams_down,
+            self.datagrams_dropped,
+            self.datagrams_shed,
+            self.retried,
+            self.refused_rate,
+            self.refused_full,
+            self.handshake_timeouts,
+            self.handshake_failures,
+            self.not_found,
+            self.forbidden_origin,
+            self.ports_quarantined,
+            self.ports_held,
+        )
+    }
+}
+
 fn bump(a: &AtomicU64) {
     a.fetch_add(1, Ordering::Relaxed);
 }

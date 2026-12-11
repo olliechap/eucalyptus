@@ -124,8 +124,11 @@ larger signalling stack for the same result.
 Headless Chromium runs in the cloud containers with no GPU (WebGL2 on SwiftShader; WebGPU on
 SwiftShader's Vulkan). `xtask web --smoke` builds a fixture, opens it, sends input, saves a
 screenshot and fails on any console error (VER-31), in `xtask ci` when a Chromium is installed.
-The 3D smoke runs nightly (VER-32). Desktop Chrome on real hardware is a person's check
-(VER-33).
+The 3D smoke runs nightly (VER-32). `xtask web-net` plays a lean client page against a dedicated
+server through the WebTransport gateway, all on loopback with the page pinning the gateway's
+development certificate by hash: it must connect, sync its clock, hold and close, with no relay
+fault and no datagram dropped (KERN-45, pre-merge "browser net smoke"). Desktop Chrome on real
+hardware is a person's check (VER-33).
 
 ## Decisions it touches
 
