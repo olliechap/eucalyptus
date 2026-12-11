@@ -1055,7 +1055,7 @@ touch nothing); `run_set_allocates_nothing_warm` (in `tests/wave_alloc.rs`); bot
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-04, ECS-06 | doing |
+| P4 | M | ECS-04, ECS-06 | review |
 
 **Goal.** A function system's parameters borrow from its `Prepared` claim instead of consuming it,
 so when its run ends the claim (its columns, sparse sets and resources) goes back to the pool it
@@ -1091,6 +1091,49 @@ give back, claim mutably again from the same pool); `a_shared_claim_blocks_a_wri
 
 **Review.** No `unsafe` and no lifetime transmute; the borrow checker, not a runtime flag, keeps a
 given-back claim from being used by the system that gave it back.
+
+**Built (review).**
+- **Why a lock per part.** The WP's API (shared claims as `&'w` borrows moved out of the pool)
+  cannot give a column back for a writer once readers have had it, in safe Rust: a `&'w`
+  handed to a reader can never be turned back into the `&'w mut` the writer needs. So each
+  column, sparse set and resource of a run's pool (`PoolParts`, split off the world as `Pool`
+  was) sits behind a `std::sync::RwLock`, and a run holds its parts through lock guards
+  (`Lease`) taken on the system's job and dropped when the run ends. The guards are not
+  `Send`, so they are taken on the job, never on the scheduling thread.
+- **Claims and give-back.** `Pool<'p, 'w>` is the scheduling thread's handle on the parts.
+  `SystemParam::claim` records which parts a system takes and how (`Mode`: read, write, or
+  the ticks and a sparse index alone) in its `Prepared<'p, 'w>` and holds each in the part's
+  count (0, `u32::MAX` for a writer, or the readers), refusing a conflicting claim with the
+  existing panics ("writes X while another system holds it", "reads X while another system
+  writes it"). `Pool::give_back(&mut Prepared)` (crate-private) releases the counts:
+  a written part is free again, a read part is free for a writer after its last reader.
+  `run_prepared` returns the `Prepared`; `run_wave` (`run_prepared` in `lib.rs`) gives each
+  finished run back and then closes its lists into the system (`RunSystem::close`).
+  The counts are what keep claims disjoint, so the locks are never contended
+  (`try_read`/`try_write`, a failure is the planner's guarantee failing and panics).
+- **Fetch borrows.** `SystemParam::fetch<'s>(state: &'s mut State, fetching: &mut
+  Fetching<'s, '_, '_>, info: &RunInfo) -> Item<'s, 's>`: `Fetching` (exported) walks the
+  run's claim and leases in parameter order, and every parameter borrows its part for the run
+  and no longer, so the borrow checker keeps a given-back claim from being used. `claim` no
+  longer takes a `RunInfo` (the `Prepared` carries it). The parameter types and user systems
+  are unchanged. A `Query` builds its claim's view (`Claimed`) from the leases into the lists
+  it keeps, as before.
+- **Allocations.** The lease list's allocation is kept by the system between runs as
+  `[usize; N]` words of the guard's size (`LeaseSpace`), since a guard is not `Send`;
+  `recycle` checks the layouts agree. `tests/wave_alloc.rs` and `tests/param_iter_alloc.rs`
+  still pin 0 in every pool mode. `bench_schedule_500_systems` (release, cloud container):
+  median 260 ns a system.
+- **Tests.** `system::tests::a_given_back_column_is_claimed_again_in_one_pool` (two writers
+  of one column and one resource, one after the other, from one pool) and
+  `a_shared_claim_blocks_a_writer_until_returned` (two readers hold; a writer is refused, still
+  refused after one gives back, and claims and runs after the last); both fail with
+  `give_back`'s release made a no-op (logged in the PR). Every `euc_ecs` test passes with
+  `--all-features`. Miri is not published for toolchain 1.99.0, so the chunk tests' Miri run
+  was not made.
+- **Differences from the WP.** The lock per part (above) is a runtime mechanism the WP's Review
+  line did not expect; it is uncontended and only serves the borrow, while the borrow checker
+  still ends each parameter with its run. `fetch` takes a `Fetching` cursor rather than
+  `&mut Prepared`, so a tuple's parameters can borrow disjoint parts of one run.
 
 ### ECS-12d The ready-queue executor
 
