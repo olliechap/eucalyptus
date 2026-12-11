@@ -1559,7 +1559,7 @@ pass; `cargo run -p xtask -- ci` passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | KERN-35 | todo |
+| P4w | S | KERN-35 | review |
 
 **Goal.** Filed by the #932 review (`reviews/p4m-pr932-review-sec.md`, L2). `xtask
 check-server`'s `WEB_BUILDS` resolve `euc_client` with `[]` and `["world", "online"]` only.
@@ -1575,6 +1575,16 @@ async runtimes or compiling on wasm32.
 `cargo run -p xtask -- ci` passes.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (game client), KERN-35.
+
+**Built (review).** Both options, since the first alone cannot pass yet.
+- `WEB_BUILDS` gains `("euc_client", &["world", "online", "net"])`. `check-server` resolves it on wasm32 and finds no TLS and no async runtime ("3 browser builds").
+- A wasm32 `cargo check` of that build fails today, and so does one with `world` and `online`:
+  - getrandom 0.2 (through ring) and 0.4 (through `euc_transport`) need their browser features;
+  - more to the point, `euc_transport`'s UDP sockets (`euc_platform::open_udp`) have no wasm32 build.
+  - That is TRAN-34's work, so no compile step goes into `ci/pre-merge.ron` now.
+- `docs/games.md` has a new "Browser builds" section. A browser build turns off `https`, `opus`, `online` and `net` until TRAN-34 and TRAN-35, and keeps at most `world`. It also says the `check-server` row is a resolve, not a compile.
+- `cargo check -p euc_client --no-default-features --features world --target wasm32-unknown-unknown` passes.
+- Filed for TRAN-34 (noted there): the wasm32 compile check of this row, with getrandom's `js`/`wasm_js` features for ring and the transport.
 
 ### KERN-40 Partial telemetry consent through the networked hosts
 

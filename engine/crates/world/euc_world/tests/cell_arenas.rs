@@ -12,6 +12,7 @@ use euc_world::{
     LayerState, ManifestLayer, PartitionRole, PartitionSettings, PayloadRecord, PlannerSource,
     ScriptedIo, SourcePriority, StreamConfig, WorldError, WorldManifest, WorldPartition,
     CELL_ARENA_COMMIT_SETTING, CELL_ARENA_RESERVE_SETTING, ENTITIES_KIND,
+    WEB_CELL_ARENA_RESERVE_SETTING,
 };
 use euc_world_cook::{EntityPayloadBuilder, ManifestBuilder};
 
@@ -269,6 +270,7 @@ fn an_arena_too_small_for_a_cell_fails_it_with_nothing_spawned() {
             tag: MemTag::World,
             reserve_bytes: 8 << 10,
             commit_step_bytes: 0,
+            ..CellArenaConfig::default()
         },
     );
     rig.streamer.set_wanted(a, true, None);
@@ -286,11 +288,65 @@ fn an_arena_too_small_for_a_cell_fails_it_with_nothing_spawned() {
             tag: MemTag::World,
             reserve_bytes: 8 << 10,
             commit_step_bytes: 0,
+            ..CellArenaConfig::default()
         },
     );
     small.streamer.set_wanted(b, true, None);
     small.run(10);
     assert_eq!(small.streamer.state(b), CellState::Active);
+}
+
+/// WPART-34: in a browser build (wasm32, or `--cfg euc_web_memory` on any host) a cell's arena
+/// reserves `mem.web_cell_arena_reserve_mb`, however large `mem.cell_arena_reserve_mb` is, and
+/// a cell that needs more fails its allocation; a native build reserves the full amount.
+#[test]
+fn a_web_cell_arena_reserves_the_web_cap() {
+    let a = cell(8, 6);
+    let config = CellArenaConfig {
+        tag: MemTag::World,
+        reserve_bytes: 64 << 20,
+        commit_step_bytes: 0,
+        web_reserve_bytes: 8 << 10,
+    };
+    let mut rig = Rig::new(&[(a, None, props(a, 0, 5_000, None))], 100, config);
+    rig.streamer.set_wanted(a, true, None);
+    rig.run(400);
+    if euc_memory::WEB_CELL_ARENAS {
+        let why = rig
+            .streamer
+            .failure(a)
+            .expect("the cell failed at the web cap");
+        assert!(why.contains("arena"), "{why}");
+        assert_eq!(rig.world.alive_count(), 0);
+    } else {
+        assert_eq!(rig.streamer.state(a), CellState::Active);
+        let mut rows = Vec::new();
+        rig.activation.cell_memory(&mut rows);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].reserved_bytes, 64 << 20, "the full native reserve");
+    }
+    assert_eq!(
+        euc_memory::cell_arena_reserve(&config),
+        if euc_memory::WEB_CELL_ARENAS {
+            8 << 10
+        } else {
+            64 << 20
+        }
+    );
+    // A small cell fits the capped arena, which reserves the cap.
+    let b = cell(9, 6);
+    let mut small = Rig::new(&[(b, None, props(b, 0, 20, None))], 100, config);
+    small.streamer.set_wanted(b, true, None);
+    small.run(10);
+    assert_eq!(small.streamer.state(b), CellState::Active);
+    let mut rows = Vec::new();
+    small.activation.cell_memory(&mut rows);
+    let expected: u64 = if euc_memory::WEB_CELL_ARENAS {
+        8 << 10
+    } else {
+        64 << 20
+    };
+    assert_eq!(rows[0].reserved_bytes, expected);
 }
 
 #[test]
@@ -310,6 +366,7 @@ fn memorys_settings_reach_the_partitions_arenas() {
     let mut values = Values::new();
     values.set(CELL_ARENA_RESERVE_SETTING, SettingValue::Int(2));
     values.set(CELL_ARENA_COMMIT_SETTING, SettingValue::Int(0));
+    values.set(WEB_CELL_ARENA_RESERVE_SETTING, SettingValue::Int(3));
     let resolved = catalogue.resolve(&values, None);
     let settings = PartitionSettings::from_settings(&resolved, PartitionRole::Client, 60).unwrap();
     assert_eq!(
@@ -318,6 +375,7 @@ fn memorys_settings_reach_the_partitions_arenas() {
             tag: MemTag::World,
             reserve_bytes: 2 << 20,
             commit_step_bytes: 0,
+            web_reserve_bytes: 3 << 20,
         }
     );
     // A value out of range names its key.

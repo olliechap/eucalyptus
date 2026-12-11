@@ -14,6 +14,12 @@
 //! - `error = target − filtered margin`, in ticks;
 //! - `scale = 1 + clamp(GAIN · error, ±max_nudge)`, and exactly 1.0 inside ±0.25 ticks.
 //!
+//! A server whose kernel dropped ticks after a stall (past `kernel.max_catchup_ticks`) runs that
+//! many ticks behind the timeline its clients predict on, so every lead grows by them at once.
+//! Its reports carry the kernel's dropped-tick count (NETC-54), and a report whose count moved
+//! holds the predicted tick for the ticks dropped at once, at most down to the lead target, in
+//! place of the seconds of dilation the margins would take to notice and correct it.
+//!
 //! After a resync or the last tick of a hold, the margins still in flight measure inputs sent
 //! before the correction. So the filter restarts, and until the server estimate has moved on by
 //! one srtt (the corrected inputs' uplink plus the report's downlink) the scale is 1.0 and nothing
@@ -133,6 +139,11 @@ pub struct ClockSync {
     newest_report: Option<u64>,
     resyncs: u32,
     holds: u32,
+    /// The server's dropped-tick count in the newest report (NETC-54).
+    server_dropped: Option<u16>,
+    /// Server ticks dropped since connect, and those taken out of the lead by a hold.
+    server_ticks_dropped: u64,
+    server_drop_holds: u64,
 }
 
 /// A finite, non-negative milliseconds value from the transport, or 0.
@@ -180,6 +191,9 @@ impl ClockSync {
             newest_report: None,
             resyncs: 0,
             holds: 0,
+            server_dropped: None,
+            server_ticks_dropped: 0,
+            server_drop_holds: 0,
         })
     }
 
@@ -199,6 +213,12 @@ impl ClockSync {
             return ReportOutcome::Ignored;
         }
         self.newest_report = Some(report.server_tick);
+        // Ticks the server dropped since the previous report (none at the first).
+        let dropped = self
+            .server_dropped
+            .replace(report.server_ticks_dropped)
+            .map_or(0, |prev| report.server_ticks_dropped.wrapping_sub(prev));
+        self.server_ticks_dropped = self.server_ticks_dropped.saturating_add(u64::from(dropped));
         // A round trip from the handshake alone (TRAN-24) is not used until a data sample: an
         // upper bound after a resend sized a lead longer than the prediction history, and an
         // exact one starts predicting a full lead past the newest server state, which owned
@@ -225,6 +245,13 @@ impl ClockSync {
             }
             return ReportOutcome::Applied;
         };
+        // The server dropped ticks (NETC-54): its timeline moved back by them, so the lead grew by
+        // them. Take them back out at once, however the margins stand: those in flight measure
+        // the old timeline.
+        if dropped > 0 {
+            self.absorb_server_drop(predicted, u64::from(dropped));
+            return ReportOutcome::Applied;
+        }
         // A correction waiting for `advance`, or margins still from inputs sent before the last
         // correction took effect: dilate nothing and decide nothing.
         if self.pending != Pending::None || report.server_tick < self.cooldown_until_tick {
@@ -415,6 +442,49 @@ impl ClockSync {
     /// Kernel ticks held to correct a lead that was too long.
     pub fn holds(&self) -> u32 {
         self.holds
+    }
+
+    /// Server ticks dropped since connect, as the reports counted them (NETC-54).
+    pub fn server_ticks_dropped(&self) -> u64 {
+        self.server_ticks_dropped
+    }
+
+    /// Kernel ticks held to take the server's dropped ticks out of the lead (NETC-54). Counted in
+    /// [`Self::holds`] too, but not in [`Self::resyncs`].
+    pub fn server_drop_holds(&self) -> u64 {
+        self.server_drop_holds
+    }
+
+    /// Moves the predicted timeline back by `dropped` ticks, the server's drop: a hold, or a
+    /// pending one lengthened, or a pending resync brought back (a hold if it would no longer
+    /// move forward). Never further than the lead target, since a client whose own frames
+    /// stalled with the server's dropped its own ticks as well.
+    fn absorb_server_drop(&mut self, predicted: u64, dropped: u64) {
+        let lead = predicted as f64 - self.server_estimate;
+        let over = (lead - self.lead_target_ticks()).floor();
+        let over = if over.is_finite() && over > 0.0 {
+            over.min(MAX_WIRE_TICK as f64) as u64
+        } else {
+            0
+        };
+        let back = dropped.min(over);
+        self.wanted = 1.0;
+        if back == 0 {
+            return;
+        }
+        self.server_drop_holds = self.server_drop_holds.saturating_add(back);
+        self.pending = match self.pending {
+            Pending::None => Pending::Hold(back),
+            Pending::Hold(left) => Pending::Hold(left.saturating_add(back)),
+            Pending::Resync(tick) => {
+                let shifted = tick.saturating_sub(back);
+                if shifted > predicted {
+                    Pending::Resync(shifted)
+                } else {
+                    Pending::Hold(predicted + 1 - shifted)
+                }
+            }
+        };
     }
 
     fn lead_target_ticks(&self) -> f64 {

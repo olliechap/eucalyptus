@@ -210,6 +210,35 @@ Long sounds then cook to IMA ADPCM instead of Opus. A game that names `euc_audio
 `device` feature. Opus media in such a build fails with an error that names the feature, and a
 cook that would write Opus fails with one that names the feature and the setting.
 
+## Browser builds
+
+`cargo run -p xtask -- web` builds a game for `wasm32-unknown-unknown` ([web play](game-engine/web-play.md)).
+A browser build turns off the client's `https` and `opus` features: the page does TLS, and
+libopus has no wasm32 build. Until the WebTransport client and gateway land (TRAN-34, TRAN-35), it
+also turns off `online` and `net`. Both link the UDP transport, which does not compile for
+wasm32 (KERN-39). So a browser client keeps at most `world`.
+
+Cargo merges every entry for one dependency into one, whatever target it is under, so a
+wasm32-only entry with `default-features = false` beside a normal entry with defaults still gets
+them. Turn the defaults off in the one normal entry, and add the native-only features in a
+non-wasm32 entry:
+
+```toml
+[dependencies]
+euc_client = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine commit>", default-features = false, features = ["world"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+euc_client = { git = "https://github.com/olliechap/eucalyptus", rev = "<engine commit>", default-features = false, features = ["world", "opus", "https", "online", "net"] }
+```
+
+With Cargo's version 2 resolver (edition 2021 and later), the second entry's features are on
+only in a native build.
+
+A 2D game's browser build keeps none of them. `xtask check-server` resolves the browser client
+with `world`, `online` and `net` on, and checks it links no TLS and no async runtime. That check
+is a resolve, not a compile, so a build with `online` or `net` still fails to compile until
+TRAN-34.
+
 ## Screenshots after play
 
 `ClientArgs` gives every game's window these flags (`euc_client::CLIENT_USAGE`):
