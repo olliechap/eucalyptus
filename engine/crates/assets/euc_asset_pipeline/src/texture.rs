@@ -27,7 +27,8 @@ use crate::AssetError;
 ///
 /// 5: BC7 in every mode, chosen per block (APIPE-14).
 /// 6: BC6H nudges every two-region mode near the best, not only the best (APIPE-40).
-pub const TEXTURE_PROCESSOR_VERSION: u32 = 6;
+/// 7: the sRGB stage reads checked-in tables, not the platform's `powf` (APIPE-51).
+pub const TEXTURE_PROCESSOR_VERSION: u32 = 7;
 
 /// Whether a cook target wants block compression.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
