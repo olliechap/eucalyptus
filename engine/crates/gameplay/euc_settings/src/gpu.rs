@@ -64,7 +64,13 @@ pub struct PendingFacts {
     facts: AdapterFacts,
     pass: Option<TimedPassProbe>,
     answered: bool,
+    polls: u32,
+    give_up_after: u32,
 }
+
+/// Polls after which [`PendingFacts`] stops waiting for a timed pass whose readback never lands
+/// (a lost device) and answers without it (SET-15): 600, ten seconds at 60 frames a second.
+pub const PROBE_GIVE_UP_POLLS: u32 = 600;
 
 /// Starts [`PendingFacts`] for `device` with the default pass. Never blocks.
 pub fn start_device_facts(device: &Device) -> PendingFacts {
@@ -87,7 +93,15 @@ impl PendingFacts {
             facts,
             pass,
             answered: false,
+            polls: 0,
+            give_up_after: PROBE_GIVE_UP_POLLS,
         }
+    }
+
+    /// The same, giving up after `polls` polls instead of [`PROBE_GIVE_UP_POLLS`].
+    pub fn give_up_after(mut self, polls: u32) -> Self {
+        self.give_up_after = polls;
+        self
     }
 
     /// `Some` once the facts are known: `Some(None)` when the probe still cannot rank the GPU
@@ -98,8 +112,14 @@ impl PendingFacts {
             return None;
         }
         if let Some(pass) = &mut self.pass {
-            let timed = pass.poll()?;
-            self.facts.pass_us = timed.ok().map(|pass| pass.frame_us());
+            self.polls += 1;
+            match pass.poll() {
+                Some(timed) => self.facts.pass_us = timed.ok().map(|pass| pass.frame_us()),
+                // The readback never landed: answer without the pass, so the GPU reads as
+                // unranked where memory cannot rank it, and stop polling.
+                None if self.polls >= self.give_up_after => self.facts.pass_us = None,
+                None => return None,
+            }
             self.pass = None;
         }
         self.answered = true;

@@ -132,8 +132,9 @@ pub use staging::{
 pub use staging_memory::{StagingTelemetry, StagingTelemetryStats, STAGING_MEMORY_METRICS};
 pub use swapchain::{PresentMode, Surface, Swapchain, SwapchainDesc, SwapchainImage};
 pub use timed_pass::{
-    run_timed_pass, run_timed_pass_headless, start_timed_pass, PassClock, TimedPass, TimedPassDesc,
-    TimedPassProbe, FRAME_PIXELS_1080P,
+    batch_pass_ms, probe_batches, run_timed_pass, run_timed_pass_headless, start_timed_pass,
+    PassClock, TimedPass, TimedPassDesc, TimedPassProbe, FRAME_PIXELS_1080P,
+    PROBE_PASSES_PER_SUBMIT,
 };
 pub use types::{
     f16_to_f32, f32_to_f16, ufloat_to_f32, AddressMode, BufferDesc, BufferUsage, CompareFunction,
