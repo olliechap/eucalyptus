@@ -230,14 +230,92 @@ fn uncompressed_and_partial_block_textures_upload() {
     assert_eq!(device.take_validation_errors(), Vec::new());
 }
 
-/// APIPE-50a (PR #1015 review C5): the `web-client-etc2` formats have no RHI format yet, so
-/// they take the CPU path on every device: ETC2 sRGB to sRGB RGBA8, EAC RG11 to RGBA8 with Z
-/// rebuilt, RGB9E5 to RGBA16F, each sampling as the CPU decodes it.
+/// The HDR probe image the ETC2 tests cook to RGB9E5.
+fn hdr_probe(side: u32) -> TextureIr {
+    TextureIr {
+        name: "hdr".into(),
+        width: side,
+        height: side,
+        pixels: Pixels::RgbaF32(
+            (0..side * side)
+                .flat_map(|i| [i as f32 * 0.25, 3.0, 1000.0 / (1 + i) as f32, 1.0])
+                .collect(),
+        ),
+        srgb: false,
+    }
+}
+
+/// APIPE-50b: the `web-client-etc2` formats upload as they are where the device has ETC2 (EAC
+/// RG11 two-channel, as BC5), and RGB9E5 everywhere; each samples as the CPU decodes it.
 #[test]
-fn etc2_formats_take_the_cpu_path() {
+fn etc2_formats_upload_as_they_are_where_the_device_has_etc2() {
     let Some(device) = Device::headless_for_test() else {
         return;
     };
+    let etc2 = device.caps().texture_compression_etc2;
+    eprintln!("texture_compression_etc2: {etc2}");
+    for (usage, want, gpu_format, cpu_format) in [
+        (
+            TextureUsage::Color,
+            TextureFormat::Etc2Rgb8Srgb,
+            Format::Etc2Rgb8UnormSrgb,
+            Format::Rgba8UnormSrgb,
+        ),
+        (
+            TextureUsage::Normal,
+            TextureFormat::EacRg11,
+            Format::EacRg11Unorm,
+            Format::Rgba8Unorm,
+        ),
+    ] {
+        let texture = cooked(usage, Compression::Etc2, 16);
+        assert_eq!(texture.format, want);
+        let up = upload_cooked_texture(&device, "etc2", &texture, RhiUsage::empty()).unwrap();
+        let normal = want == TextureFormat::EacRg11;
+        if etc2 {
+            assert_eq!(
+                (up.format, up.cpu_decoded, up.two_channel),
+                (gpu_format, false, normal)
+            );
+        } else {
+            assert_eq!(
+                (up.format, up.cpu_decoded, up.two_channel),
+                (cpu_format, true, false)
+            );
+        }
+        let desc = device.texture_desc(up.texture).unwrap();
+        assert_eq!(desc.mip_levels as usize, texture.mips.len());
+    }
+    let rgb9e5 = cook_texture(
+        &hdr_probe(16),
+        TextureUsage::Linear,
+        Compression::Etc2,
+        true,
+    )
+    .unwrap();
+    assert_eq!(rgb9e5.format, TextureFormat::Rgb9e5);
+    let up = upload_cooked_texture(&device, "rgb9e5", &rgb9e5, RhiUsage::empty()).unwrap();
+    assert_eq!(
+        (up.format, up.cpu_decoded, up.two_channel),
+        (Format::Rgb9e5Ufloat, false, false)
+    );
+    let gpu = sampled_f32(&device, up.texture, 16, 16);
+    assert_exact(&gpu, &cpu_decode(&rgb9e5));
+    assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+/// APIPE-50 C7: on a device without ETC2 (an adapter without it, or one asked for none) the
+/// formats take the CPU path: ETC2 sRGB to sRGB RGBA8, EAC RG11 to RGBA8 with Z rebuilt, each
+/// sampling as decoded; a wrong package degrades rather than fails.
+#[test]
+fn etc2_formats_take_the_cpu_path_on_a_device_without_etc2() {
+    let Some(device) = Device::for_test(Device::headless_with(&euc_rhi::DeviceDesc {
+        etc2_textures: false,
+        ..euc_rhi::DeviceDesc::for_test()
+    })) else {
+        return;
+    };
+    assert!(!device.caps().texture_compression_etc2);
     for (usage, want, format) in [
         (
             TextureUsage::Color,
@@ -257,8 +335,6 @@ fn etc2_formats_take_the_cpu_path() {
             (up.format, up.cpu_decoded, up.two_channel),
             (format, true, false)
         );
-        let desc = device.texture_desc(up.texture).unwrap();
-        assert_eq!(desc.mip_levels as usize, texture.mips.len());
         if format == Format::Rgba8Unorm {
             assert_eq!(
                 sampled(&device, up.texture, 16, 16),
@@ -266,27 +342,100 @@ fn etc2_formats_take_the_cpu_path() {
             );
         }
     }
-    let side = 16u32;
-    let texels: Vec<f32> = (0..side * side)
-        .flat_map(|i| [i as f32 * 0.25, 3.0, 1000.0 / (1 + i) as f32, 1.0])
-        .collect();
-    let image = TextureIr {
-        name: "hdr".into(),
-        width: side,
-        height: side,
-        pixels: Pixels::RgbaF32(texels),
-        srgb: false,
-    };
-    let rgb9e5 = cook_texture(&image, TextureUsage::Linear, Compression::Etc2, true).unwrap();
-    assert_eq!(rgb9e5.format, TextureFormat::Rgb9e5);
-    let up = upload_cooked_texture(&device, "rgb9e5", &rgb9e5, RhiUsage::empty()).unwrap();
-    assert_eq!(
-        (up.format, up.cpu_decoded, up.two_channel),
-        (Format::Rgba16Float, true, false)
+    // The RHI refuses an ETC2 texture on such a device, as it refuses BC without BC.
+    let desc = euc_rhi::TextureDesc::d2(
+        "etc2",
+        4,
+        4,
+        Format::Etc2Rgb8Unorm,
+        RhiUsage::SAMPLED | RhiUsage::COPY_DST,
     );
-    let gpu = sampled_f32(&device, up.texture, side, side);
-    assert_exact(&gpu, &cpu_decode(&rgb9e5));
+    assert!(device.create_texture(&desc).is_err());
     assert_eq!(device.take_validation_errors(), Vec::new());
+}
+
+fn xorshift(mut seed: u64) -> impl FnMut() -> u64 {
+    move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    }
+}
+
+/// Random blocks of `format`, `across` by `rows` blocks, uploaded as they are and sampled;
+/// `None` (with the reason logged) on a device without ETC2.
+fn etc2_blocks_on_the_gpu(
+    format: TextureFormat,
+    block_bytes: usize,
+    across: u32,
+    rows: u32,
+    seed: u64,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    let device = Device::headless_for_test()?;
+    if !device.caps().texture_compression_etc2 {
+        eprintln!(
+            "skipped: this device has no texture-compression-etc2; the GPU match is a person check"
+        );
+        return None;
+    }
+    let mut next = xorshift(seed);
+    let blocks: Vec<u8> = (0..(across * rows) as usize * block_bytes / 8)
+        .flat_map(|_| next().to_le_bytes())
+        .collect();
+    let texture = CookedTexture {
+        name: "etc2-blocks".into(),
+        format,
+        usage: TextureUsage::Linear,
+        width: across * 4,
+        height: rows * 4,
+        mips: vec![blocks],
+    };
+    let up = upload_cooked_texture(&device, "etc2-blocks", &texture, RhiUsage::empty()).unwrap();
+    assert!(!up.cpu_decoded);
+    let gpu = sampled(&device, up.texture, across * 4, rows * 4);
+    assert_eq!(device.take_validation_errors(), Vec::new());
+    Some((gpu, texture.level_rgba8(0).unwrap()))
+}
+
+/// APIPE-50 C9: random ETC2 RGB8 blocks cover every mode (individual, differential, T, H and
+/// planar all occur in random bits) and sample on the GPU exactly as the CPU decodes them.
+#[test]
+fn etc2_every_mode_matches_the_gpu() {
+    let Some((gpu, cpu)) =
+        etc2_blocks_on_the_gpu(TextureFormat::Etc2Rgb8, 8, 32, 32, 0x2545_f491_4f6c_dd1d)
+    else {
+        return;
+    };
+    for (i, (g, c)) in gpu.chunks(4).zip(cpu.chunks(4)).enumerate() {
+        assert_eq!(g, c, "texel {i}");
+    }
+}
+
+/// APIPE-50 C9: EAC as the GPU decodes it: ETC2 RGBA8's alpha exactly, and EAC RG11's red
+/// and green within one step of eight bits (the GPU reads 11 bits as unorm; the CPU rounds
+/// them to eight).
+#[test]
+fn eac_matches_the_gpu() {
+    if let Some((gpu, cpu)) =
+        etc2_blocks_on_the_gpu(TextureFormat::Etc2Rgba8, 16, 32, 16, 0x9e37_79b9_7f4a_7c15)
+    {
+        for (i, (g, c)) in gpu.chunks(4).zip(cpu.chunks(4)).enumerate() {
+            assert_eq!(g, c, "texel {i}");
+        }
+    }
+    if let Some((gpu, cpu)) =
+        etc2_blocks_on_the_gpu(TextureFormat::EacRg11, 16, 32, 16, 0xd1b5_4a32_d192_ed03)
+    {
+        for (i, (g, c)) in gpu.chunks(4).zip(cpu.chunks(4)).enumerate() {
+            for k in 0..2 {
+                assert!(
+                    g[k].abs_diff(c[k]) <= 1,
+                    "texel {i} channel {k}: {g:?} {c:?}"
+                );
+            }
+        }
+    }
 }
 
 /// The GPU's samples equal the CPU decode bit for bit: both are half floats widened to f32.

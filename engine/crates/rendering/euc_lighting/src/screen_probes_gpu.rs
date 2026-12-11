@@ -121,8 +121,21 @@ const SP_COS_CULL: f32 = -0.25;
 const SP_TRACE_NEAR: f32 = 0.05;
 const SP_BACKOFF_M: f32 = 0.1;
 const SP_HISTORY_DEPTH: f32 = 0.1;
-const SP_BENT_RADIUS_M: f32 = 0.5;
-const SP_MAX_HISTORY: f32 = 8.0;
+const SP_MAX_HISTORY: f32 = 16.0;
+const SP_CHANGE_SIGMAS: f32 = 3.0;
+const SP_CHANGE_FLOOR: f32 = 0.5;
+const SP_TILE_VAR0: f32 = 0.0004;
+const SP_TILE_VAR_BLEND: f32 = 0.0625;
+const SP_SETTLE: f32 = 4.0;
+const SP_TILE_DEPTH: f32 = 0.5;
+const SP_DRIFT_BLEND: f32 = 0.125;
+const SP_DRIFT_SIGMAS: f32 = 2.0;
+const SP_DRIFT_HISTORY: f32 = 4.0;
+
+// The frames a history may average `k` frames after its tile's last change (`history_cap`).
+fn sp_history_cap(k: f32) -> f32 {
+    return clamp(k - SP_SETTLE, 1.0, SP_MAX_HISTORY);
+}
 const SP_MAX_RAYS: u32 = 256u;
 const SP_STEPS: u32 = 64u;
 const SP_SH_FIT_MAX: f32 = 4.0;
@@ -451,6 +464,7 @@ var<workgroup> wg_weight: array<f32, 64>;
 var<workgroup> wg_count: array<u32, 64>;
 var<workgroup> wg_offset: array<u32, 64>;
 var<workgroup> wg_rays: array<vec3<f32>, 256>;
+var<workgroup> wg_texel: array<vec3<f32>, 64>;
 
 fn sp_sky(d: vec3<f32>) -> vec3<f32> {
     if (d.y >= 0.0) {
@@ -702,6 +716,13 @@ fn sp_trace(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
         }
         radiance = sum * (1.0 / f32(n));
     }
+    // A texel facing into the probe's surface takes its mirror image in the probe's plane
+    // (`trace_probe` in the twin, LGT-46).
+    wg_texel[t] = radiance;
+    workgroupBarrier();
+    if (c < SP_COS_CULL) {
+        radiance = wg_texel[rc_texel(dt - probe.normal * (2.0 * c))];
+    }
     sp_radiance[slot * 64u + t] = rc_pack(radiance);
 }
 "#;
@@ -733,8 +754,12 @@ const FILTER_WGSL: &str = r#"
 @group(0) @binding(1) var<storage, read> records: array<vec4<u32>>;
 @group(0) @binding(2) var<storage, read> sp_radiance: array<u32>;
 @group(0) @binding(3) var<storage, read_write> sp_sh: array<vec4<f32>>;
+@group(0) @binding(4) var motion_tex: texture_2d<f32>;
+@group(0) @binding(5) var<storage, read> prev_tiles: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read_write> tiles: array<vec4<f32>>;
 
 var<workgroup> wg_flags: u32;
+var<workgroup> wg_tile: array<f32, 3>;
 var<workgroup> wg_exact: array<vec3<f32>, 64>;
 var<workgroup> wg_contrib: array<vec4<f32>, 192>;
 
@@ -778,6 +803,10 @@ fn sp_filter(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
     if ((flags & SP_VALID) == 0u) {
         if (in_range && t < 3u) {
             sp_sh[3u * slot + t] = vec4<f32>(0.0);
+        }
+        if (in_range && t == 0u && slot < uniform) {
+            tiles[2u * slot] = vec4<f32>(0.0);
+            tiles[2u * slot + 1u] = vec4<f32>(0.0);
         }
         return;
     }
@@ -854,7 +883,55 @@ fn sp_filter(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
             acc = acc * clamp(ex / el1, 0.0, SP_SH_FIT_MAX);
         }
         sp_sh[3u * slot + t] = acc;
+        wg_tile[t] = ex;
     }
+    workgroupBarrier();
+    if (t == 0u && slot < uniform) {
+        let x = 0.2126 * wg_tile[0] + 0.7152 * wg_tile[1] + 0.0722 * wg_tile[2];
+        let st = sp_tile_update(p, x);
+        tiles[2u * slot] = st[0];
+        tiles[2u * slot + 1u] = st[1];
+    }
+}
+
+// A uniform tile's change test (`tile_update` in the twin): its probe's exact irradiance at its
+// normal, as luminance, against last frame's statistics of the tile its pixel came from.
+fn sp_tile_update(p: SpProbe, x: f32) -> array<vec4<f32>, 2> {
+    var prev = vec4<f32>(0.0);
+    var drift = 0.0;
+    if ((spf.misc.w & 1u) != 0u) {
+        let w = spf.size.x;
+        let h = spf.size.y;
+        let m = textureLoad(motion_tex, vec2<i32>(p.pixel), 0).xy;
+        let u = (f32(p.pixel.x) + 0.5) / f32(w) - m.x;
+        let v = (f32(p.pixel.y) + 0.5) / f32(h) - m.y;
+        if (u >= 0.0 && u < 1.0 && v >= 0.0 && v < 1.0) {
+            let qx = min(u32(u * f32(w)), w - 1u) / spf.size.z;
+            let qy = min(u32(v * f32(h)), h - 1u) / spf.size.z;
+            let q = qx + qy * spf.size.w;
+            prev = prev_tiles[2u * q];
+            drift = prev_tiles[2u * q + 1u].x;
+        }
+    }
+    let zero = vec4<f32>(0.0);
+    if (prev.z < 1.0 || abs(prev.w - p.depth) > SP_TILE_DEPTH * p.depth) {
+        return array<vec4<f32>, 2>(vec4<f32>(x, SP_TILE_VAR0, 1.0, p.depth), zero);
+    }
+    let sd = (x - prev.x) / max(prev.x, 1e-3);
+    let r = abs(sd);
+    let d = drift + (sd - drift) * SP_DRIFT_BLEND;
+    let e = sd - d;
+    let rv = prev.y + (min(e * e, SP_CHANGE_SIGMAS * SP_CHANGE_SIGMAS * prev.y) - prev.y)
+        * SP_TILE_VAR_BLEND;
+    if (r > max(SP_CHANGE_SIGMAS * sqrt(prev.y), SP_CHANGE_FLOOR)) {
+        return array<vec4<f32>, 2>(vec4<f32>(x, rv, 1.0, p.depth), zero);
+    }
+    var k = min(prev.z + 1.0, SP_MAX_HISTORY + SP_SETTLE);
+    if (abs(d) > SP_DRIFT_SIGMAS * sqrt(prev.y * SP_DRIFT_BLEND / (2.0 - SP_DRIFT_BLEND))) {
+        k = min(k, SP_SETTLE + SP_DRIFT_HISTORY);
+    }
+    let mean = prev.x + (x - prev.x) / sp_history_cap(k);
+    return array<vec4<f32>, 2>(vec4<f32>(mean, rv, k, p.depth), vec4<f32>(d, 0.0, 0.0, 0.0));
 }
 "#;
 
@@ -870,9 +947,34 @@ const GATHER_WGSL: &str = r#"
 @group(0) @binding(8) var history_out: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var depth_out: texture_storage_2d<r32float, write>;
 @group(0) @binding(10) var diffuse_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(11) var<storage, read> tiles: array<vec4<f32>>;
 
 fn sp_depth(p: vec2<u32>) -> f32 {
     return textureLoad(depth_tex, vec2<i32>(p), 0).x;
+}
+
+const SP_ROUND_SALT: u32 = 0x68e31da4u;
+
+// `round_half` in the twin: `v` (at least 0) to one of the two halves around it, the upper
+// with the chance that rounds without bias, so the store converts it exactly.
+fn sp_round_half(v: f32, u: f32) -> f32 {
+    if (v <= 0.0) {
+        return 0.0;
+    }
+    if (v >= 65504.0) {
+        return 65504.0;
+    }
+    let e = i32((bitcast<u32>(v) >> 23u) & 0xffu) - 127;
+    var lo = 0.0;
+    var step = 0.0;
+    if (e < -14) {
+        step = bitcast<f32>(u32(-24 + 127) << 23u);
+        lo = floor(v / step) * step;
+    } else {
+        step = bitcast<f32>(u32(e - 10 + 127) << 23u);
+        lo = bitcast<f32>(bitcast<u32>(v) & 0xffffe000u);
+    }
+    return select(lo, lo + step, u * step < v - lo);
 }
 
 fn sp_irradiance(slot: u32, n: vec3<f32>) -> vec3<f32> {
@@ -904,61 +1006,14 @@ fn sp_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let pos = sp_to_world(sp_view_pos(vec2<f32>(f32(px.x) + 0.5, f32(px.y) + 0.5), depth));
     let n = sp_oct_decode(textureLoad(normal_tex, ip, 0).xy);
-    // The bent normal (`bent_normal` in the twin).
-    let r_px = clamp(SP_BENT_RADIUS_M * spf.proj.x * f32(w) * 0.5 / depth, 2.0, 32.0);
-    var tilt = vec3<f32>(0.0);
-    let cc = 0.70710677;
-    for (var k = 0u; k < 4u; k = k + 1u) {
-        var dir = vec2<f32>(cc, cc);
-        if (k == 1u) {
-            dir = vec2<f32>(-cc, cc);
-        } else if (k == 2u) {
-            dir = vec2<f32>(-cc, -cc);
-        } else if (k == 3u) {
-            dir = vec2<f32>(cc, -cc);
-        }
-        var best = 0.0;
-        var best_v = vec3<f32>(0.0);
-        for (var i = 1u; i <= 4u; i = i + 1u) {
-            let f = r_px * f32(i) * 0.25;
-            let q = vec2<f32>(f32(px.x) + 0.5 + dir.x * f, f32(px.y) + 0.5 + dir.y * f);
-            if (!(q.x >= 0.0 && q.x < f32(w) && q.y >= 0.0 && q.y < f32(h))) {
-                continue;
-            }
-            let qi = vec2<u32>(u32(q.x), u32(q.y));
-            let qd = sp_depth(qi);
-            if (qd <= 0.0) {
-                continue;
-            }
-            let qp = sp_to_world(sp_view_pos(vec2<f32>(f32(qi.x) + 0.5, f32(qi.y) + 0.5), qd));
-            let v = qp - pos;
-            let l = sp_length(v);
-            if (l < 1e-4 || l > SP_BENT_RADIUS_M) {
-                continue;
-            }
-            let s = sp_dot(v, n) / l;
-            if (s > best) {
-                best = s;
-                best_v = v * (1.0 / l);
-            }
-        }
-        if (best > 0.0) {
-            let t = best_v - n * sp_dot(best_v, n);
-            let tl = sp_length(t);
-            if (tl > 1e-4) {
-                tilt = tilt + t * (best / tl);
-            }
-        }
-    }
-    let bent = sp_normalize(n - tilt * 0.5);
     // The probes.
     let c = sp_corners(px);
     let half = spf.size.z / 2u;
     let adaptive = sp_uniform_count() + px.x / half + (px.y / half) * 2u * spf.size.w;
     var sum = vec3<f32>(0.0);
     var wsum = 0.0;
-    var lo = vec3<f32>(3.4e38);
-    var hi = vec3<f32>(0.0);
+    // The longest history the tiles it reads allow (`gather` in the twin).
+    var cap = SP_MAX_HISTORY;
     for (var k = 0u; k < 5u; k = k + 1u) {
         var slot = adaptive;
         var bw = 1.0;
@@ -974,9 +1029,10 @@ fn sp_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (pw <= 0.0) {
             continue;
         }
-        let e = sp_irradiance(slot, bent);
-        lo = min(lo, e);
-        hi = max(hi, e);
+        if (k < 4u) {
+            cap = min(cap, sp_history_cap(tiles[2u * slot].z));
+        }
+        let e = sp_irradiance(slot, n);
         sum = sum + e * pw;
         wsum = wsum + pw;
     }
@@ -1000,7 +1056,7 @@ fn sp_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
             if ((p.flags & SP_VALID) == 0u || bw <= 0.0) {
                 continue;
             }
-            fsum = fsum + sp_irradiance(slot, bent) * bw;
+            fsum = fsum + sp_irradiance(slot, n) * bw;
             bsum = bsum + bw;
         }
         if (bsum > 1e-3) {
@@ -1020,14 +1076,17 @@ fn sp_gather(@builtin(global_invocation_id) gid: vec3<u32>) {
             let pd = textureLoad(prev_depth_tex, q, 0).x;
             if (abs(pd - depth) <= SP_HISTORY_DEPTH * depth) {
                 let hist = textureLoad(prev_history, q, 0);
-                count = min(hist.w + 1.0, SP_MAX_HISTORY);
+                count = max(min(hist.w + 1.0, cap), 1.0);
                 let a = 1.0 / count;
-                let hc = clamp(hist.xyz, lo, hi);
-                out = hc + (e - hc) * a;
+                out = hist.xyz + (e - hist.xyz) * a;
             }
         }
     }
-    textureStore(history_out, ip, vec4<f32>(out, count));
+    // An unbiased rounding to the history's halves (`round_half` in the twin).
+    let u = sp_unit(sp_hash(spf.misc.z ^ sp_hash((px.x + px.y * w) ^ SP_ROUND_SALT)));
+    let hist_out = vec3<f32>(sp_round_half(out.x, u), sp_round_half(out.y, u),
+        sp_round_half(out.z, u));
+    textureStore(history_out, ip, vec4<f32>(hist_out, count));
     textureStore(depth_out, ip, vec4<f32>(depth, 0.0, 0.0, 0.0));
     textureStore(diffuse_out, ip, vec4<f32>(out, validity));
 }
@@ -1140,6 +1199,8 @@ pub struct ScreenProbesGpu {
     sh: Buffer,
     history: [Texture; 2],
     depth: [Texture; 2],
+    /// Each uniform tile's change statistics (LGT-46), this frame's and last frame's by parity.
+    tiles: [Buffer; 2],
     diffuse: Texture,
     dummy: Texture,
     /// The history written this frame: the other is last frame's.
@@ -1163,6 +1224,8 @@ pub(crate) struct ScreenProbeDispatch {
     prev_depth: Texture,
     history: Texture,
     depth: Texture,
+    prev_tiles: Buffer,
+    tiles: Buffer,
     diffuse: Texture,
     dummy: Texture,
     surface: Vec<BindingResource>,
@@ -1282,6 +1345,9 @@ impl ScreenProbeDispatch {
                 buf(self.records),
                 buf(self.radiance),
                 buf(self.sh),
+                tex(inputs.motion),
+                buf(self.prev_tiles),
+                buf(self.tiles),
             ],
             _ => vec![
                 buf(self.uniform),
@@ -1304,6 +1370,7 @@ impl ScreenProbeDispatch {
                     texture: self.diffuse,
                     mip: 0,
                 },
+                buf(self.tiles),
             ],
         };
         let stage = stage.min(4);
@@ -1351,6 +1418,11 @@ impl ScreenProbesGpu {
             storage,
         )?;
         let sh = buffer(SCREEN_PROBE_SH, total * 48, storage)?;
+        let tile_bytes = u64::from(layout.uniform()) * 32;
+        let tiles = [
+            buffer("lighting.screen_probes.tiles", tile_bytes, storage)?,
+            buffer("lighting.screen_probes.tiles", tile_bytes, storage)?,
+        ];
         let usage = TextureUsage::STORAGE | TextureUsage::SAMPLED | TextureUsage::COPY_SRC;
         let texture = |label: &str, format| {
             device.create_texture(&TextureDesc::d2(
@@ -1387,6 +1459,7 @@ impl ScreenProbesGpu {
             sh,
             history,
             depth,
+            tiles,
             diffuse,
             dummy,
             parity: 0,
@@ -1417,6 +1490,7 @@ impl ScreenProbesGpu {
     pub fn gpu_bytes(&self, device: &Device) -> u64 {
         let buffers: u64 = [self.uniform, self.hzb, self.records, self.radiance, self.sh]
             .into_iter()
+            .chain(self.tiles)
             .map(|b| crate::sdf_gi::buffer_bytes(device, b))
             .sum();
         let textures: u64 = self
@@ -1504,6 +1578,8 @@ impl ScreenProbesGpu {
             prev_depth: self.depth[prev],
             history: self.history[cur],
             depth: self.depth[cur],
+            prev_tiles: self.tiles[prev],
+            tiles: self.tiles[cur],
             diffuse: self.diffuse,
             dummy: self.dummy,
             surface: vec![
@@ -1653,13 +1729,28 @@ impl ScreenProbesGpu {
             .collect())
     }
 
+    /// Each uniform tile's change statistics as the last frame recorded wrote them
+    /// ([`crate::screen_probes::tile_update`]'s layout).
+    pub fn read_tiles(&self, device: &Device) -> Result<Vec<[f32; 8]>, LightingError> {
+        let n = u64::from(self.layout.uniform());
+        let w = self.words(device, self.tiles[1 - self.parity], n * 32)?;
+        Ok(w.as_chunks::<8>()
+            .0
+            .iter()
+            .map(|r| r.map(f32::from_bits))
+            .collect())
+    }
+
     /// The gather's output.
     pub fn read_diffuse(&self, device: &Device) -> Result<Vec<[f32; 4]>, LightingError> {
         Ok(device.read_texture_f32(self.diffuse)?)
     }
 
     pub fn destroy(self, device: &Device) {
-        for b in [self.uniform, self.hzb, self.records, self.radiance, self.sh] {
+        for b in [self.uniform, self.hzb, self.records, self.radiance, self.sh]
+            .into_iter()
+            .chain(self.tiles)
+        {
             device.destroy_buffer(b);
         }
         for t in self
@@ -1745,7 +1836,15 @@ fn pipelines(device: &Device, shaders: &ShaderLibrary) -> Result<Pipelines, Rend
     )?;
     let filter = make(
         SCREEN_PROBE_FILTER_PASS,
-        &[(c, u), (c, ro), (c, ro), (c, rw)],
+        &[
+            (c, u),
+            (c, ro),
+            (c, ro),
+            (c, rw),
+            (c, tex),
+            (c, ro),
+            (c, rw),
+        ],
         format!("{COMMON_WGSL}{FILTER_WGSL}{RECORD_WGSL}"),
         "sp_filter",
     )?;
@@ -1763,6 +1862,7 @@ fn pipelines(device: &Device, shaders: &ShaderLibrary) -> Result<Pipelines, Rend
             (c, store(Format::Rgba16Float)),
             (c, store(Format::R32Float)),
             (c, store(Format::Rgba16Float)),
+            (c, ro),
         ],
         format!("{COMMON_WGSL}{GATHER_WGSL}{RECORD_WGSL}"),
         "sp_gather",

@@ -551,7 +551,7 @@ impl CookStep for ImpostorStep<'_> {
             ));
         }
         // An `Etc2` target keeps the atlas uncompressed for now: ETC2 atlases come with the
-        // renderer's ETC2 paths (APIPE-50b).
+        // ETC2 atlas and page work (APIPE-50c).
         if settings.compression == Compression::Block {
             compress(ctx, &mut impostor);
         }

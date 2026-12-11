@@ -173,6 +173,8 @@ struct Ctx<'a> {
     skin: f32,
     cos_max_slope: f32,
     filter: QueryFilter,
+    /// PHYS-39: the mover's candidate colliders near the call's moves, gathered once.
+    near: mover::Near<'a>,
 }
 
 /// Whether the second, static-only pass of `depenetrate` is off: only under the `test-faults`
@@ -722,6 +724,7 @@ pub fn move_and_slide(
                 .clamp(0.0, std::f32::consts::FRAC_PI_2),
         ),
         filter,
+        near: mover::Near::default(),
     };
     let lift = UP * shape.center_height();
     let (mut center, pushes) = ctx.depenetrate(start + lift);
@@ -825,6 +828,8 @@ pub fn move_and_slide(
 #[cfg(test)]
 mod grader;
 mod mover;
+#[cfg(test)]
+mod phys39;
 #[cfg(test)]
 mod rows;
 #[cfg(test)]
@@ -1454,6 +1459,7 @@ mod tests {
             skin: shape.skin,
             cos_max_slope: max_deg.to_radians().cos(),
             filter: QueryFilter::default(),
+            near: mover::Near::default(),
         };
         // The lower sphere's centre `radius − 5 mm` off the face: sunk 5 mm.
         let centre = n * (shape.radius - 0.005) + UP * shape.half_height;
