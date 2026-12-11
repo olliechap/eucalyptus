@@ -4861,7 +4861,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | REND-46, ENV-29 | todo |
+| P4w | M | REND-46, ENV-29 | review |
 
 **Goal.** Filed by the #929 review (`reviews/p4m-pr929-review.md` F1, REND-46). REND-46 frees a
 view's state once the renderer has not drawn it for `VIEW_KEEP_FRAMES` (8) frames, but some
@@ -4880,6 +4880,34 @@ allocations, the same handles); two views then one still return the device to th
 counts after the grace.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (views), ENV-29, REND-46.
+
+**Built.** Every per-view state the WP names is now freed only by `RenderFeature::forget_view`,
+on the renderer's one grace (`VIEW_KEEP_FRAMES`, 8):
+- fog (`euc_env_render`): only fog off frees all of it at once; a gone view's fog goes in
+  `forget_view`;
+- lighting's view state, froxels and forward and volume records (`euc_lighting`), whose
+  two-frame sweep is gone;
+- the denoiser's parameters: `TemporalAtrous::retain_since` is replaced by `begin_frame` and
+  `forget_view`, called from lighting's `forget_view`. `euc_lighting::denoise` is public, so a
+  game that drove the denoiser itself must rename its call; nothing in this repository did;
+- VFX's smoke, smoke draws and media buffers (`euc_vfx`);
+- translucency's sorted lists (`euc_renderer` `translucency.rs`).
+
+Tests, on lavapipe:
+- `fog_off_frees_the_fog_and_an_undrawn_view_keeps_it_through_the_grace` (ENV-29's test, changed
+  as the WP says) and `a_view_drawn_every_eighth_frame_keeps_its_fog` (`euc_env_render`
+  `tests/fog.rs`);
+- `a_view_drawn_every_eighth_frame_keeps_its_lighting_state` (`euc_lighting`
+  `tests/gone_views.rs`, SSR on, so the denoiser runs);
+- `a_view_drawn_every_eighth_frame_keeps_its_smoke_buffers` and
+  `a_view_drawn_every_eighth_frame_keeps_its_particle_buffers` (`euc_vfx`);
+- `a_view_drawn_every_eighth_frame_keeps_its_translucent_list` (`euc_renderer`
+  `tests/translucency.rs`): the same live counts and nothing new made over three cycles, then
+  back to the one-view buffer count after the grace. It fails with the old two-frame retain
+  put back (one buffer made per cycle) and with `forget_view` emptied (one buffer too many).
+
+The lighting, smoke and both fog tests fail on the code before this WP; the particles test does
+not (that scene has no smoke). Gate: `ci-logs/p4w-large/rend50-aud22-gate.log`.
 
 ### REND-51 GPU tests for the impostor and lighting `forget_view`
 

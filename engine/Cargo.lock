@@ -1644,6 +1644,7 @@ dependencies = [
  "euc_platform",
  "euc_reflect",
  "euc_verify_harness",
+ "loom",
  "serde_json",
  "thiserror 2.0.21",
  "wasm-bindgen-test",
