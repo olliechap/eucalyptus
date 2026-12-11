@@ -106,22 +106,69 @@ pub fn host_header(host: &str, port: u16) -> String {
 /// token (account.proto's rule), and the message in one data frame. `path` comes only from
 /// `Method::path()` and `host` from [`host_header`] over a host [`host_is_valid`] passed; the
 /// caller checks the message and token caps.
+///
+/// The bytes hold the account token, so they are written into one buffer of exactly their
+/// length and wiped when the [`RequestBytes`] drops (ONLN-28); the `Bearer` header value and the
+/// framed message this builds them from are wiped before this returns.
 pub fn encode_request(
     path: &str,
     host: &str,
     auth: Option<&[u8]>,
     timeout: Duration,
     message: &[u8],
-) -> Vec<u8> {
-    let owned = request_headers(auth, timeout);
-    let headers: Vec<(&str, &str)> = owned.iter().map(|(n, v)| (*n, v.as_str())).collect();
+) -> RequestBytes {
+    let mut owned = request_headers(auth, timeout);
     debug_assert!(
         !path.bytes().any(|b| b == b' ' || b == b'\r' || b == b'\n'),
         "a request path holds no SP, CR or LF"
     );
-    let mut out = http1::request_head("POST", path, host, &headers, message.len() + PREFIX);
-    out.extend_from_slice(&request_body(message));
-    out
+    let mut body = request_body(message);
+    let out = {
+        let headers: Vec<(&str, &str)> = owned.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        http1::request_with_body("POST", path, host, &headers, &body)
+    };
+    for (_, value) in &mut owned {
+        #[cfg(test)]
+        crate::join::wipe_hook::wiping("header", value.as_bytes());
+        zeroize::Zeroize::zeroize(value);
+    }
+    #[cfg(test)]
+    crate::join::wipe_hook::wiping("frame", &body);
+    zeroize::Zeroize::zeroize(&mut body);
+    RequestBytes(out)
+}
+
+/// One request's bytes from [`encode_request`], in a buffer of exactly their length. They may
+/// hold the account token, so they are wiped when this drops (ONLN-28), through `zeroize`, so
+/// the write is not optimised away, and `Debug` never prints them.
+#[derive(PartialEq, Eq)]
+pub struct RequestBytes(Vec<u8>);
+
+impl std::ops::Deref for RequestBytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8]> for RequestBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for RequestBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RequestBytes({} bytes)", self.0.len())
+    }
+}
+
+impl Drop for RequestBytes {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        crate::join::wipe_hook::wiping("request", &self.0);
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
 }
 
 /// Where a browser build's `fetch` transport sends its calls (ONLN-26): an `https` origin, or
@@ -181,9 +228,9 @@ impl FetchEndpoint {
 /// One unary call's gRPC-Web headers, the same over a socket and through a browser's `fetch`
 /// (ONLN-26): `content-type`, `accept`, `x-grpc-web`, `grpc-timeout`, and
 /// `authorization: Bearer <lowercase hex>` when there is an auth token. A browser sends them
-/// only after the services' CORS preflight allows them.
+/// only after the services' CORS preflight allows them. The `authorization` value holds the
+/// token in a `String` of exactly its length: the caller wipes it once sent (ONLN-28).
 pub fn request_headers(auth: Option<&[u8]>, timeout: Duration) -> Vec<(&'static str, String)> {
-    use std::fmt::Write;
     let mut headers = vec![
         ("content-type", CONTENT_TYPE.to_string()),
         ("accept", CONTENT_TYPE.to_string()),
@@ -191,13 +238,22 @@ pub fn request_headers(auth: Option<&[u8]>, timeout: Duration) -> Vec<(&'static 
         ("grpc-timeout", grpc_timeout(timeout)),
     ];
     if let Some(token) = auth {
-        let mut value = String::from("Bearer ");
-        for b in token {
-            let _ = write!(value, "{b:02x}");
-        }
-        headers.push(("authorization", value));
+        headers.push(("authorization", bearer(token)));
     }
     headers
+}
+
+/// `Bearer <lowercase hex>` in a `String` of exactly its length, so writing it never moves it
+/// and leaves no copy of the token behind (ONLN-28). The caller wipes it.
+fn bearer(token: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut value = String::with_capacity("Bearer ".len() + 2 * token.len());
+    value.push_str("Bearer ");
+    for b in token {
+        let _ = write!(value, "{b:02x}");
+    }
+    debug_assert_eq!(value.len(), value.capacity());
+    value
 }
 
 /// One unary call's body: the message in one data frame. The caller checks the message cap.
@@ -992,6 +1048,50 @@ mod tests {
         for absent in ["origin", "connection", "\r\nte:"] {
             assert!(!text.contains(absent), "{absent}");
         }
+    }
+
+    #[test]
+    fn the_buffers_that_held_the_token_are_wiped() {
+        use crate::join::wipe_hook;
+        // An obviously fake token, not one the services issued.
+        let token = [0xfa, 0x4e, 0x70, 0x4e];
+        assert_eq!(bearer(&token), "Bearer fa4e704e");
+        let value = bearer(&token);
+        assert_eq!(
+            value.len(),
+            value.capacity(),
+            "the header value is exactly sized"
+        );
+        wipe_hook::watch(b"Bearer fa4e704e");
+        let bytes = encode_request(
+            "/p",
+            "svc.local",
+            Some(&token),
+            Duration::from_secs(1),
+            b"hi",
+        );
+        assert_eq!(
+            bytes.0.len(),
+            bytes.0.capacity(),
+            "the request is exactly sized"
+        );
+        // The header value is wiped before encode_request returns; the frame never held it.
+        assert_eq!(wipe_hook::held(), ["header"]);
+        assert!(
+            format!("{bytes:?}").starts_with("RequestBytes("),
+            "Debug never prints it"
+        );
+        drop(bytes);
+        assert_eq!(wipe_hook::held(), ["request"]);
+        // With no token there is nothing to find.
+        drop(encode_request(
+            "/p",
+            "svc.local",
+            None,
+            Duration::from_secs(1),
+            b"hi",
+        ));
+        assert!(wipe_hook::held().is_empty());
     }
 
     #[test]

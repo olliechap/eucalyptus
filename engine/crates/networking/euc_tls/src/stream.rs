@@ -138,14 +138,27 @@ impl TlsServer {
                 "the PEM chain holds no certificate".into(),
             ));
         }
-        let key =
-            rustls::pki_types::PrivateKeyDer::from_pem_slice(key_pem).map_err(config_error)?;
+        // ring's signer is built from a borrow of a DER buffer this crate owns, and the buffer
+        // is wiped when `key` drops at the end of this statement, so the parsed key is never
+        // freed unwiped (ONLN-27, as `load_pair` does under `tokio`). The PEM is the caller's.
+        let signing = rustls::crypto::ring::sign::any_supported_type(
+            &KeyDer::from_pem_slice(key_pem)
+                .map_err(config_error)?
+                .borrow(),
+        )
+        .map_err(config_error)?;
+        // What `with_single_cert` checks: a key that does not match the leaf is refused, an
+        // unknown consistency is not.
+        let certified = rustls::sign::CertifiedKey::new(chain, signing);
+        match certified.keys_match() {
+            Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {}
+            Err(err) => return Err(config_error(err)),
+        }
         let config = rustls::ServerConfig::builder_with_provider(provider())
             .with_safe_default_protocol_versions()
             .map_err(config_error)?
             .with_no_client_auth()
-            .with_single_cert(chain, key)
-            .map_err(config_error)?;
+            .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
         Ok(Self {
             config: Arc::new(config),
         })
@@ -157,6 +170,95 @@ impl TlsServer {
         let mut stream = rustls::StreamOwned::new(conn, tcp);
         finish_handshake(&mut stream.conn, &mut stream.sock)?;
         Ok(TlsStream(Inner::Server(Box::new(stream))))
+    }
+}
+
+/// A private key's DER as parsed from PEM (PKCS#1, SEC1 or PKCS#8, the first such section, as
+/// `PrivateKeyDer::from_pem_slice` reads it), in a buffer this crate owns so it can wipe it
+/// (ONLN-27). Wiped on drop, through `zeroize`, so the write is not optimised away.
+#[cfg(feature = "server")]
+struct KeyDer {
+    kind: rustls::pki_types::pem::SectionKind,
+    der: Vec<u8>,
+}
+
+#[cfg(feature = "server")]
+impl rustls::pki_types::pem::PemObject for KeyDer {
+    fn from_pem(kind: rustls::pki_types::pem::SectionKind, der: Vec<u8>) -> Option<Self> {
+        use rustls::pki_types::pem::SectionKind;
+        match kind {
+            SectionKind::RsaPrivateKey | SectionKind::EcPrivateKey | SectionKind::PrivateKey => {
+                #[cfg(test)]
+                key_wipe_hook::parsed(&der);
+                Some(Self { kind, der })
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl KeyDer {
+    /// The key, borrowed for ring to build its signer from.
+    fn borrow(&self) -> rustls::pki_types::PrivateKeyDer<'_> {
+        use rustls::pki_types::pem::SectionKind;
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs1KeyDer, PrivateSec1KeyDer};
+        let der = self.der.as_slice();
+        match self.kind {
+            SectionKind::RsaPrivateKey => PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(der)),
+            SectionKind::EcPrivateKey => PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(der)),
+            _ => PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(der)),
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl Drop for KeyDer {
+    fn drop(&mut self) {
+        // In place first, so the test hook sees the same buffer, at its full length, wiped.
+        zeroize::Zeroize::zeroize(self.der.as_mut_slice());
+        #[cfg(test)]
+        key_wipe_hook::wiped(&self.der);
+        zeroize::Zeroize::zeroize(&mut self.der);
+    }
+}
+
+/// The test-only hook (ONLN-27): the address and bytes of each key buffer on this thread, when
+/// parsed and when wiped, so a test can check the buffer wiped is the buffer parsed.
+#[cfg(all(test, feature = "server"))]
+mod key_wipe_hook {
+    use std::cell::RefCell;
+
+    /// (address, length, every byte zero)
+    pub(super) type Seen = (usize, usize, bool);
+
+    thread_local! {
+        static PARSED: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+        static WIPED: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn seen(bytes: &[u8]) -> Seen {
+        (
+            bytes.as_ptr() as usize,
+            bytes.len(),
+            bytes.iter().all(|b| *b == 0),
+        )
+    }
+
+    pub(super) fn parsed(bytes: &[u8]) {
+        PARSED.with(|p| p.borrow_mut().push(seen(bytes)));
+    }
+
+    pub(super) fn wiped(bytes: &[u8]) {
+        WIPED.with(|w| w.borrow_mut().push(seen(bytes)));
+    }
+
+    /// What was parsed and what was wiped since the last call.
+    pub(super) fn take() -> (Vec<Seen>, Vec<Seen>) {
+        (
+            PARSED.with(|p| std::mem::take(&mut *p.borrow_mut())),
+            WIPED.with(|w| std::mem::take(&mut *w.borrow_mut())),
+        )
     }
 }
 
@@ -419,5 +521,50 @@ impl Write for TlsStream {
             #[cfg(feature = "server")]
             Inner::Server(s) => s.flush(),
         }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_blocking_server_wipes_the_key_buffer_it_parsed() {
+        // A fresh test-only key from rcgen; nothing is read from or written to disk.
+        let cert = self_signed(&["localhost"]).unwrap();
+        key_wipe_hook::take();
+        let server = TlsServer::from_pem(cert.cert_pem.as_bytes(), cert.key_pem.as_bytes());
+        assert!(server.is_ok(), "the server builds from the pair");
+        let (parsed, wiped) = key_wipe_hook::take();
+        assert_eq!(parsed.len(), 1, "one key section parsed");
+        let (addr, len, zero) = parsed[0];
+        assert!(len > 0 && !zero, "the parsed key held its bytes");
+        assert_eq!(wiped, [(addr, len, true)], "the same buffer, wiped in full");
+    }
+
+    #[test]
+    fn a_key_ring_refuses_is_wiped_too() {
+        // PKCS#8 framing around bytes that are not a key: parsed, refused by ring, still wiped.
+        let cert = self_signed(&["localhost"]).unwrap();
+        let not_a_key =
+            b"-----BEGIN PRIVATE KEY-----\nAAAAAAAAAAAAAAAAAAAAAA==\n-----END PRIVATE KEY-----\n";
+        key_wipe_hook::take();
+        assert!(TlsServer::from_pem(cert.cert_pem.as_bytes(), not_a_key).is_err());
+        let (parsed, wiped) = key_wipe_hook::take();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(wiped, [(parsed[0].0, parsed[0].1, true)]);
+    }
+
+    #[test]
+    fn a_key_for_another_certificate_is_refused() {
+        let cert = self_signed(&["localhost"]).unwrap();
+        let other = self_signed(&["localhost"]).unwrap();
+        let err = TlsServer::from_pem(cert.cert_pem.as_bytes(), other.key_pem.as_bytes());
+        assert!(
+            err.is_err(),
+            "a mismatched key is refused, as with_single_cert did"
+        );
+        let (_, wiped) = key_wipe_hook::take();
+        assert!(wiped.iter().all(|(_, _, zero)| *zero));
     }
 }

@@ -50,6 +50,8 @@
 
 **Fleet hosts.** A node that runs a fleet's game servers must meet the server image's node requirement for socket buffers (`net.core.rmem_max` and `wmem_max`, packaging-deployment's "Server images and certification", TRAN-27).
 
+**Built (the remaining key and token copies, ONLN-27, ONLN-28 and ONLN-29, review).** `euc_tls`'s blocking `TlsServer` parses its key into a buffer it owns and wipes it once ring's signer is built (ONLN-27). The client's gRPC-Web request, which holds the player's account token in its `Bearer` header, is one exactly-sized buffer wiped on drop (`grpc_web::RequestBytes`), and the header value and the call's token copy are wiped once the request is written (ONLN-28). The fleet's allocation body cannot outgrow its buffer in any build: the region must be a region id, checked before the join key is written, the fleet name is at most 63 bytes, and a write past the buffer's capacity is refused, not grown (ONLN-29).
+
 **Done (a replaced connection in its own poll, ONLN-23, done).** A connection replaced in the poll that admitted it never reaches the game.
 
 **Done (join key file checks, ONLN-25, done).** The join key load refuses a FIFO or other non-file without blocking, and on Windows a link swapped in after the check.
