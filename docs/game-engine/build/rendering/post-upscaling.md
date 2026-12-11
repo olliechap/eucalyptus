@@ -2316,7 +2316,8 @@ question 7.
 **Goal.** Filed by `reviews/ver32-webgpu-bug-ruling.md`. On WebGPU in headless Chromium
 (SwiftShader), the brightest channel of the brightest pixels collapses: the 3D fixture's sunlit
 red face draws (12,101,88) instead of about (201,108,98), and the sphere's highlight draws
-(169,195,72) instead of (198,214,233). Validation reports 0 errors, and the native web profile does
+(169,195,72) instead of (198,214,233) (the ruling's figures; the smoke judges its check points
+against `NATIVE_COLOURS`: the highlight point at (446,186) is (181,199,232) natively). Validation reports 0 errors, and the native web profile does
 not reproduce it. Afterwards, HDR values up to and beyond the largest finite half float, and
 non-finite ones, go through the post chain to a defined, hue-keeping result on every history format
 a device can choose, and the 3D smoke draws those regions within 8 of native.
