@@ -109,6 +109,9 @@ pub struct WebCodecs {
     id: u64,
     channels: usize,
     inbox: Arc<Mutex<Inbox>>,
+    /// Why a [`PacketDecoder::reset`] could not build its new decoder (AUD-22): the old one is
+    /// closed, and every later call reports this, not a stale id.
+    failed: Option<String>,
 }
 
 impl WebCodecs {
@@ -171,7 +174,16 @@ impl WebCodecs {
             id,
             channels,
             inbox,
+            failed: None,
         })
+    }
+
+    /// The failure a reset left, which every later call reports.
+    fn check(&self) -> Result<(), CodecError> {
+        match &self.failed {
+            Some(why) => Err(bad(why.clone())),
+            None => Ok(()),
+        }
     }
 
     fn decoder(&self) -> Result<JsValue, CodecError> {
@@ -195,6 +207,7 @@ impl Drop for WebCodecs {
 
 impl PacketDecoder for WebCodecs {
     fn submit(&mut self, index: u64, packet: &[u8]) -> Result<(), CodecError> {
+        self.check()?;
         let init = Object::new();
         set(&init, "type", &JsValue::from_str("key"))?;
         set(&init, "timestamp", &JsValue::from(index as f64 * PACKET_US))?;
@@ -210,6 +223,7 @@ impl PacketDecoder for WebCodecs {
     }
 
     fn collect(&mut self, out: &mut VecDeque<(u64, Vec<f32>)>) -> Result<(), CodecError> {
+        self.check()?;
         let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(err) = inbox.error.take() {
             return Err(bad(err));
@@ -218,10 +232,22 @@ impl PacketDecoder for WebCodecs {
         Ok(())
     }
 
-    /// A fresh decoder: its predecessor's late outputs go to an inbox nothing reads.
+    /// A fresh decoder: its predecessor's late outputs go to an inbox nothing reads. The new
+    /// one is built before the old one closes (AUD-22); if building it fails, the old one is
+    /// closed and this call and every later one report that failure.
     fn reset(&mut self) -> Result<(), CodecError> {
-        self.close();
-        *self = Self::new(self.channels)?;
-        Ok(())
+        self.check()?;
+        match Self::new(self.channels) {
+            Ok(fresh) => {
+                // Dropping the old decoder closes it and frees its table entry.
+                *self = fresh;
+                Ok(())
+            }
+            Err(err) => {
+                self.close();
+                self.failed = Some(err.0.clone());
+                Err(err)
+            }
+        }
     }
 }
