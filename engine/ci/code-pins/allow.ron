@@ -488,6 +488,8 @@
         (file: "crates/gameplay/euc_ui_core/src/tree.rs", item: "Node.widget", class: "pending: SCRIPT-32b", reason: "reactive values and widgets the UI tree keeps"),
         (file: "crates/gameplay/euc_ui_core/src/tree.rs", item: "UiTree::bind", class: "pending: SCRIPT-32b", reason: "UI bindings; whether the tree is the world's is to confirm"),
         (file: "crates/gameplay/euc_ui_core/src/tree.rs", item: "UiTree::insert_boxed", class: "pending: SCRIPT-32b", reason: "reactive values and widgets the UI tree keeps"),
+        (file: "crates/networking/euc_anticheat/src/assist.rs", item: "AimAssistAuditor.targets_of", class: "world-owned", reason: "the auditor is a validator kept in the AntiCheatServer resource, dropped with the world"),
+        (file: "crates/networking/euc_anticheat/src/assist.rs", item: "AimAssistAuditor::new", class: "world-owned", reason: "stores into the auditor, a validator kept in the AntiCheatServer resource"),
         (file: "crates/networking/euc_anticheat/src/plugin.rs", item: "AntiCheatHandle::server", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_anticheat/src/plugin.rs", item: "AntiCheatHandle::with_accepted", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_anticheat/src/plugin.rs", item: "AntiCheatHandle::with_cases", class: "call-only", reason: "called during the call; nothing kept"),
