@@ -1,0 +1,6 @@
+// Pictures and their cost: captures, debug views, lights, materials, post and effects.
+ToolProfile(
+    id: "render_debug",
+    summary: "Debug rendering: frame captures, debug views, render graph, lights, materials, post and effects.",
+    include: ["engine_*", "session_*", "render_*", "light_*", "mat_*", "post_*", "vfx_*", "char_*", "terrain_debug_view", "terrain_capture_debug_view", "resource_*", "tasks_*"],
+)

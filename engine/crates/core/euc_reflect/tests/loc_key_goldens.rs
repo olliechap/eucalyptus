@@ -2,7 +2,9 @@
 //! if one of these fails, the hash changed and every saved key with it. That needs a
 //! key-format version and a migration, never an edit to these values.
 
-use euc_reflect::{LocKey, LocKeySet};
+use std::sync::Arc;
+
+use euc_reflect::{with_loc_ids, LocKey, LocKeySet};
 
 /// Reference vectors of 64-bit FNV-1a from the algorithm's published test suite.
 #[test]
@@ -39,7 +41,8 @@ fn engine_ids_keep_their_keys() {
     }
 }
 
-/// How a key is stored: a plain number in RON and JSON, the same bits everywhere.
+/// How a key is stored with no reverse table installed: a plain number in RON and JSON, the same
+/// bits everywhere.
 #[test]
 fn a_key_is_stored_as_its_number() {
     let key = LocKey::from_id("menu.play");
@@ -78,4 +81,244 @@ fn keys_are_const() {
     const KEYS: [LocKey; 2] = [LocKey::from_id("menu.play"), LocKey::from_id("menu.quit")];
     assert_eq!(PLAY, KEYS[0]);
     assert_eq!(KEYS[1].0, 0x09be_c317_b770_dccb);
+}
+
+fn engine_table() -> Arc<LocKeySet> {
+    let mut set = LocKeySet::new();
+    for (id, _) in ENGINE_IDS {
+        set.insert(id, "goldens").unwrap();
+    }
+    Arc::new(set)
+}
+
+/// REFL-20: with a reverse table installed, text formats write a known key as its id and an
+/// unknown key as its number; both forms read back to the same key.
+#[test]
+fn text_formats_write_the_id_through_the_reverse_table() {
+    let play = LocKey::from_id("menu.play");
+    let unknown = LocKey::from_id("menu.unlisted");
+    let table = engine_table();
+    let (ron, json, unknown_ron, nested) = with_loc_ids(&table, || {
+        (
+            euc_reflect::to_ron(&play).unwrap(),
+            euc_reflect::to_json(&play).unwrap(),
+            euc_reflect::to_ron(&unknown).unwrap(),
+            euc_reflect::to_json(&vec![play, unknown]).unwrap(),
+        )
+    });
+    assert_eq!(ron, "\"menu.play\"");
+    assert_eq!(json, "\"menu.play\"");
+    assert_eq!(
+        unknown_ron,
+        unknown.0.to_string(),
+        "not in the table: the number"
+    );
+    assert_eq!(nested, format!("[\n  \"menu.play\",\n  {}\n]", unknown.0));
+    // Outside the scope the table is gone again.
+    assert_eq!(euc_reflect::to_ron(&play).unwrap(), "7824059945448081382");
+    // Either form reads back, with or without a table.
+    for text in ["\"menu.play\"", "7824059945448081382"] {
+        assert_eq!(
+            euc_reflect::from_ron::<LocKey>(text).unwrap(),
+            play,
+            "{text}"
+        );
+        assert_eq!(
+            euc_reflect::from_json::<LocKey>(text).unwrap(),
+            play,
+            "{text}"
+        );
+    }
+    let back: Vec<LocKey> = euc_reflect::from_json(&nested).unwrap();
+    assert_eq!(back, vec![play, unknown]);
+    // The largest key and a negative number.
+    assert_eq!(
+        euc_reflect::from_ron::<LocKey>("18446744073709551615").unwrap(),
+        LocKey(u64::MAX)
+    );
+    assert!(euc_reflect::from_json::<LocKey>("-1").is_err());
+}
+
+#[test]
+fn scopes_nest_and_unwind() {
+    let play = LocKey::from_id("menu.play");
+    let outer = engine_table();
+    let inner = Arc::new(LocKeySet::new());
+    with_loc_ids(&outer, || {
+        let inside = with_loc_ids(&inner, || euc_reflect::to_ron(&play).unwrap());
+        assert_eq!(inside, "7824059945448081382", "the inner table has no ids");
+        assert_eq!(euc_reflect::to_ron(&play).unwrap(), "\"menu.play\"");
+        let panicked = std::panic::catch_unwind(|| {
+            with_loc_ids(&inner, || panic!("a writer failed"));
+        });
+        assert!(panicked.is_err());
+        assert_eq!(
+            euc_reflect::to_ron(&play).unwrap(),
+            "\"menu.play\"",
+            "the outer table is back after an unwind"
+        );
+    });
+}
+
+/// The binary codec's bytes do not change: a non-human-readable serde format is given the bare
+/// `u64`, even with a table installed, and saves write `key.0` little-endian.
+#[test]
+fn binary_formats_keep_the_number() {
+    let play = LocKey::from_id("menu.play");
+    let table = engine_table();
+    let written = with_loc_ids(&table, || play.serialize(BinaryProbe).unwrap());
+    assert_eq!(written, play.0.to_le_bytes().to_vec());
+    assert_eq!(
+        play.0.to_le_bytes(),
+        [0xe6, 0x87, 0xcb, 0x15, 0x11, 0xa5, 0x94, 0x6c]
+    );
+}
+
+/// The migration path: a key maps through the table to its id and is rehashed with the new
+/// format; a key whose id is gone cannot be carried over.
+#[test]
+fn keys_carry_over_to_a_new_format_through_the_table() {
+    let table = engine_table();
+    let new_format = |id: &str| LocKey(LocKey::from_id(id).0.rotate_left(1));
+    let old = LocKey::from_id("menu.quit");
+    assert_eq!(
+        table.carry_over(old, new_format),
+        Some(LocKey(0x09be_c317_b770_dccb_u64.rotate_left(1)))
+    );
+    assert_eq!(
+        table.carry_over(LocKey::from_id("menu.gone"), new_format),
+        None
+    );
+}
+
+use serde::ser::{Impossible, Serialize, Serializer};
+
+/// A serializer that says it is not human readable, as a binary codec would, and takes only a
+/// `u64`, written little-endian.
+struct BinaryProbe;
+
+#[derive(Debug)]
+struct ProbeError(String);
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ProbeError {}
+
+impl serde::ser::Error for ProbeError {
+    fn custom<T: std::fmt::Display>(msg: T) -> Self {
+        ProbeError(msg.to_string())
+    }
+}
+
+macro_rules! refuse {
+    ($($name:ident($($arg:ty),*);)*) => {
+        $(fn $name(self, $(_: $arg),*) -> Result<Vec<u8>, ProbeError> {
+            Err(ProbeError(stringify!($name).into()))
+        })*
+    };
+}
+
+impl Serializer for BinaryProbe {
+    type Ok = Vec<u8>;
+    type Error = ProbeError;
+    type SerializeSeq = Impossible<Vec<u8>, ProbeError>;
+    type SerializeTuple = Impossible<Vec<u8>, ProbeError>;
+    type SerializeTupleStruct = Impossible<Vec<u8>, ProbeError>;
+    type SerializeTupleVariant = Impossible<Vec<u8>, ProbeError>;
+    type SerializeMap = Impossible<Vec<u8>, ProbeError>;
+    type SerializeStruct = Impossible<Vec<u8>, ProbeError>;
+    type SerializeStructVariant = Impossible<Vec<u8>, ProbeError>;
+
+    fn is_human_readable(&self) -> bool {
+        false
+    }
+
+    fn serialize_u64(self, v: u64) -> Result<Vec<u8>, ProbeError> {
+        Ok(v.to_le_bytes().to_vec())
+    }
+
+    refuse! {
+        serialize_bool(bool);
+        serialize_i8(i8);
+        serialize_i16(i16);
+        serialize_i32(i32);
+        serialize_i64(i64);
+        serialize_u8(u8);
+        serialize_u16(u16);
+        serialize_u32(u32);
+        serialize_f32(f32);
+        serialize_f64(f64);
+        serialize_char(char);
+        serialize_str(&str);
+        serialize_bytes(&[u8]);
+        serialize_none();
+        serialize_unit();
+        serialize_unit_struct(&'static str);
+        serialize_unit_variant(&'static str, u32, &'static str);
+    }
+
+    fn serialize_some<T: ?Sized + Serialize>(self, _: &T) -> Result<Vec<u8>, ProbeError> {
+        Err(ProbeError("some".into()))
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        _: &T,
+    ) -> Result<Vec<u8>, ProbeError> {
+        Err(ProbeError("newtype".into()))
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: &T,
+    ) -> Result<Vec<u8>, ProbeError> {
+        Err(ProbeError("variant".into()))
+    }
+    fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, ProbeError> {
+        Err(ProbeError("seq".into()))
+    }
+    fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, ProbeError> {
+        Err(ProbeError("tuple".into()))
+    }
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleStruct, ProbeError> {
+        Err(ProbeError("tuple struct".into()))
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeTupleVariant, ProbeError> {
+        Err(ProbeError("tuple variant".into()))
+    }
+    fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, ProbeError> {
+        Err(ProbeError("map".into()))
+    }
+    fn serialize_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeStruct, ProbeError> {
+        Err(ProbeError("struct".into()))
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<Self::SerializeStructVariant, ProbeError> {
+        Err(ProbeError("struct variant".into()))
+    }
 }

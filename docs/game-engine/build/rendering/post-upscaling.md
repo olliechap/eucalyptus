@@ -2152,7 +2152,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | POST-02 | todo |
+| P4 | S | POST-02 | review |
 
 **Goal.** Filed by delegated review (Decision Maker, 2026-12-08, `reviews/done-sweep/post02-q7-post16-ruling.md` part 1, question 7). The
 colour-vision correction keeps the hue it creates, authors can simulate anomalous vision as well as
@@ -2186,6 +2186,38 @@ equals today's matrices, and severity 0 is the identity.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md); the
 [accessibility review packet](../../modules/rendering/reviews/post-accessibility.md), question 7.
+
+**Built.** (a) `access::fit_range` replaces the clamp after the filter on the CPU
+(`ColorFilter::apply`) and in `fs_tonemap` (`fit_range` in WGSL): below 0 the colour mixes towards
+its Rec.709 luminance until its least channel is 0 (black when the luminance is not above 0), then
+above 1 it scales by 1 over its largest channel. Over the six primaries and secondaries through each
+full-strength correction the Oklab hue moves at most 5.1° (bound 6°) where the clamp moved it 21°,
+greys stay grey and the mix keeps luminance (`the_range_step_keeps_the_hue_the_correction_makes`).
+(b) `r.post.colorblind_simulation_severity` (Float 0.1..1, default 1, Session, `live: true`: the
+stack reads it) and `ColorVision::simulation(severity)`: Machado's published protanomaly and
+deuteranomaly tables at the 0.1 steps (`MACHADO_PROTAN`, `MACHADO_DEUTAN`, taken from the
+authors' table as colorspacious 1.1.2 reproduces it, whose 1.0 rows are the matrices the engine had),
+interpolated linearly; severity 1 equals the old matrices and 0 is the identity
+(`severity_runs_from_the_identity_to_full_dichromacy`). (c) `brettel_tritan` builds Brettel,
+Viénot and Mollon's two half-planes from published constants (sRGB to XYZ, Hunt-Pointer-Estevez
+cones scaled to white, CIE 1931 2° at 485 and 660 nm). Over clip 2 and the primaries Machado's
+tritan is up to 0.106 Oklab from Brettel's (green), with purple, yellow and green 34° to 41° of hue
+away, and its determinant is 0.24 where a dichromat's projection is flat; Brettel keeps to two
+hues. That is a visible disagreement, so the tritan simulation is now Brettel's with its per-pixel
+choice, mixed with the image below severity 1 (`tritan_machado_and_brettel_disagree_visibly`). The
+correction stays on Machado's full-severity matrices, as ruled. The filter is one matrix a plane
+(the correction folded in), with the separation carried in the three filter rows' `w`; the post
+uniforms grew from 272 to 320 bytes for the second plane. (d) `ColorVision::correction`'s doc cites
+Fidaner, Lin and Ozguven (2005) for the protan and deutan shift and says the tritan shift is the
+engine's own. The GPU matches the CPU on lavapipe, deutan with a green pushed out of range and
+Brettel's tritan at severity 0.5 with one pixel on each plane
+(`colour_filters_apply_their_matrix_and_the_setting_turns_them_on`). The packet's colour-vision
+section, clip 4 and how-to-reproduce notes are updated.
+
+Still open:
+- The renderer owner's review, including Brettel's tritan in place of Machado's, and severity below
+  1 for tritan as a mix with the image rather than a published anomalous-tritan model.
+- `post_get_stack` does not report the severity yet; its output schema is unchanged here.
 
 ### POST-29 Colour-vision correction: a test with people who have each kind
 

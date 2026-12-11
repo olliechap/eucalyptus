@@ -5,8 +5,8 @@ use euc_reflect::settings::SettingValue;
 use euc_renderer::{MaterialId, QualityTier};
 
 use crate::access::{
-    AccessSettings, COLORBLIND_FILTER, COLORBLIND_SIMULATION, COLORBLIND_STRENGTH, FLASH_LIMITER,
-    SHARPEN,
+    AccessSettings, COLORBLIND_FILTER, COLORBLIND_SIMULATION, COLORBLIND_SIMULATION_SEVERITY,
+    COLORBLIND_STRENGTH, FLASH_LIMITER, SHARPEN,
 };
 use crate::color::{ColorGrade, Tonemapper};
 use crate::drs::{DrsSettings, DRS, DRS_HYSTERESIS, DRS_MAX_SCALE, DRS_MIN_SCALE, DRS_TARGET_MS};
@@ -63,6 +63,7 @@ pub const SETTINGS: &[&str] = &[
     COLORBLIND_FILTER,
     COLORBLIND_STRENGTH,
     COLORBLIND_SIMULATION,
+    COLORBLIND_SIMULATION_SEVERITY,
     REDUCED_MOTION,
     SCALE,
     UPSCALER,
@@ -629,6 +630,7 @@ mod tests {
                 HDR_PEAK_NITS => stack.output.peak_nits,
                 crate::access::SHARPEN => stack.access.sharpen,
                 crate::access::COLORBLIND_STRENGTH => stack.access.filter_strength,
+                crate::access::COLORBLIND_SIMULATION_SEVERITY => stack.access.simulation_severity,
                 other => panic!("{other} is a number setting the test cannot read back"),
             }
         }
