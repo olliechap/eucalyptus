@@ -31,6 +31,7 @@ use euc_geometry_format::impostor::{
 };
 use euc_reflect::settings::{SettingValue, Values};
 
+use crate::etc2::{eac11_encode_block, eac_encode_block, etc2_rgb_encode_block};
 use crate::ir::{AlphaMode, MaterialIr};
 use crate::mesh::decode_cooked_mesh;
 use crate::texture::{bc4_encode_block, bc7_encode_block, Compression, TEXTURE_PROCESSOR_VERSION};
@@ -312,7 +313,9 @@ fn encode_recipe(settings: &ImpostorCookSettings, source: &ImpostorSource) -> Ve
     w.u8(match settings.compression {
         Compression::Uncompressed => 0,
         Compression::Block => 1,
-        Compression::Etc2 => 2,
+        // 2 was `Etc2` while its planes stayed uncompressed; 3 is ETC2 planes (APIPE-50c), so
+        // only that target's keys moved.
+        Compression::Etc2 => 3,
     });
     w.put(&source.mesh.to_bytes());
     w.put(&source.mesh_hash.0);
@@ -367,7 +370,7 @@ fn decode_recipe(bytes: &[u8]) -> Result<Recipe, String> {
     let compression = match r.u8().map_err(e)? {
         0 => Compression::Uncompressed,
         1 => Compression::Block,
-        2 => Compression::Etc2,
+        3 => Compression::Etc2,
         _ => return Err("the recipe has a bad compression".into()),
     };
     let mesh = AssetId::from_bytes(r.get().map_err(e)?);
@@ -550,10 +553,8 @@ impl CookStep for ImpostorStep<'_> {
                 stats.empty_frames, stats.frames
             ));
         }
-        // An `Etc2` target keeps the atlas uncompressed for now: ETC2 atlases come with the
-        // ETC2 atlas and page work (APIPE-50c).
-        if settings.compression == Compression::Block {
-            compress(ctx, &mut impostor);
+        if settings.compression != Compression::Uncompressed {
+            compress(ctx, &mut impostor, settings.compression);
         }
         Ok(pack(&stats, &impostor.encode()))
     }
@@ -582,7 +583,10 @@ fn bake_material<'a>(
 
 /// Block-compresses the three planes: BC7 for albedo and surface, BC5 for the normal's x and
 /// y. Rows of blocks are encoded through the step's parallel map and joined in order.
-fn compress(ctx: &CookCtx<'_>, impostor: &mut Impostor) {
+/// Block-compresses the planes: BC7 albedo and surface and BC5 normals, or for `Etc2` ETC2
+/// RGBA8 (EAC alpha) albedo and surface and EAC RG11 normals (APIPE-50c), at the same 16 bytes
+/// a block.
+fn compress(ctx: &CookCtx<'_>, impostor: &mut Impostor, compression: Compression) {
     let levels = impostor.level_count();
     let sizes: Vec<usize> = (0..levels)
         .map(|level| impostor.atlas_px(level) as usize)
@@ -599,11 +603,22 @@ fn compress(ctx: &CookCtx<'_>, impostor: &mut Impostor) {
                         let at = ((by * 4 + i / 4) * px + bx * 4 + i % 4) * 4;
                         [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
                     });
-                    if format == PlaneFormat::Bc5 {
-                        out.extend(bc4_encode_block(&texels.map(|t| t[0])));
-                        out.extend(bc4_encode_block(&texels.map(|t| t[1])));
-                    } else {
-                        out.extend(bc7_encode_block(&texels));
+                    match format {
+                        PlaneFormat::Bc5 => {
+                            out.extend(bc4_encode_block(&texels.map(|t| t[0])));
+                            out.extend(bc4_encode_block(&texels.map(|t| t[1])));
+                        }
+                        PlaneFormat::Etc2Rgba8 => {
+                            out.extend(eac_encode_block(&texels.map(|t| t[3])));
+                            out.extend(etc2_rgb_encode_block(&texels));
+                        }
+                        PlaneFormat::EacRg11 => {
+                            // Eleven bits from eight, as the texture cook's 8-bit sources.
+                            let to11 = |v: u8| ((u32::from(v) * 2047 + 127) / 255) as u16;
+                            out.extend(eac11_encode_block(&texels.map(|t| to11(t[0]))));
+                            out.extend(eac11_encode_block(&texels.map(|t| to11(t[1]))));
+                        }
+                        _ => out.extend(bc7_encode_block(&texels)),
                     }
                 }
                 out
@@ -612,9 +627,14 @@ fn compress(ctx: &CookCtx<'_>, impostor: &mut Impostor) {
         }
         plane.format = format;
     };
-    encode(&mut impostor.albedo, PlaneFormat::Bc7);
-    encode(&mut impostor.normal, PlaneFormat::Bc5);
-    encode(&mut impostor.surface, PlaneFormat::Bc7);
+    let (colour, normal) = if compression == Compression::Etc2 {
+        (PlaneFormat::Etc2Rgba8, PlaneFormat::EacRg11)
+    } else {
+        (PlaneFormat::Bc7, PlaneFormat::Bc5)
+    };
+    encode(&mut impostor.albedo, colour);
+    encode(&mut impostor.normal, normal);
+    encode(&mut impostor.surface, colour);
 }
 
 // --- The packed output: what the cache holds for one impostor ---

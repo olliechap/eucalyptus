@@ -15,6 +15,7 @@
 //! Offsets are from the start of the file. A reader fetches the header, learns the index's
 //! length from it ([`VtIndex::prefix_len`]), fetches the index, and then any page by its range.
 
+use crate::etc::{eac11_decode_block, eac11_to_u8, eac_decode_block, etc2_rgb_decode_block};
 use crate::{bc4_decode_block, bc6h_decode_block, bc7_decode_block};
 
 /// What is wrong with a virtual texture's layout or cooked bytes. `euc_renderer_vt` turns it
@@ -210,11 +211,23 @@ pub enum VtPageFormat {
     Bc5Unorm,
     /// BC6H, unsigned float: HDR at a byte a texel, no alpha (samples as 1).
     Bc6hUfloat,
+    /// ETC2 RGBA8 (EAC alpha, then ETC2 colour), linear: `web-client-etc2`'s data and masks
+    /// at a byte a texel (APIPE-50c). Values from here on are append only; an older reader
+    /// refuses them as an unknown format.
+    Etc2Rgba8Unorm,
+    /// ETC2 RGBA8, sRGB colour (APIPE-50c).
+    Etc2Rgba8Srgb,
+    /// EAC RG11: a normal map's X and Y at a byte a texel; samples as red, green, 0, 1
+    /// (APIPE-50c).
+    EacRg11Unorm,
+    /// RGB9E5 (`rgb9e5ufloat`): HDR at four bytes a texel, a shared exponent, no alpha (samples
+    /// as 1). Core in WebGPU, so never transcoded (APIPE-50c).
+    Rgb9e5Ufloat,
 }
 
 impl VtPageFormat {
     /// Every format, in code order.
-    pub const ALL: [VtPageFormat; 7] = [
+    pub const ALL: [VtPageFormat; 11] = [
         VtPageFormat::Rgba8Unorm,
         VtPageFormat::Rgba8Srgb,
         VtPageFormat::Rgba16Float,
@@ -222,6 +235,10 @@ impl VtPageFormat {
         VtPageFormat::Bc7Srgb,
         VtPageFormat::Bc5Unorm,
         VtPageFormat::Bc6hUfloat,
+        VtPageFormat::Etc2Rgba8Unorm,
+        VtPageFormat::Etc2Rgba8Srgb,
+        VtPageFormat::EacRg11Unorm,
+        VtPageFormat::Rgb9e5Ufloat,
     ];
 
     fn code(self) -> u8 {
@@ -233,6 +250,10 @@ impl VtPageFormat {
             VtPageFormat::Bc7Srgb => 4,
             VtPageFormat::Bc5Unorm => 5,
             VtPageFormat::Bc6hUfloat => 6,
+            VtPageFormat::Etc2Rgba8Unorm => 7,
+            VtPageFormat::Etc2Rgba8Srgb => 8,
+            VtPageFormat::EacRg11Unorm => 9,
+            VtPageFormat::Rgb9e5Ufloat => 10,
         }
     }
 
@@ -248,25 +269,46 @@ impl VtPageFormat {
                 | VtPageFormat::Bc7Srgb
                 | VtPageFormat::Bc5Unorm
                 | VtPageFormat::Bc6hUfloat
+                | VtPageFormat::Etc2Rgba8Unorm
+                | VtPageFormat::Etc2Rgba8Srgb
+                | VtPageFormat::EacRg11Unorm
+        )
+    }
+
+    /// True for the ETC2 family (ETC2 and EAC), which a device needs
+    /// `texture-compression-etc2` for; the other block formats need BC.
+    pub fn is_etc2(self) -> bool {
+        matches!(
+            self,
+            VtPageFormat::Etc2Rgba8Unorm | VtPageFormat::Etc2Rgba8Srgb | VtPageFormat::EacRg11Unorm
         )
     }
 
     /// True for the HDR formats, whose fallback is four halves.
     pub fn is_hdr(self) -> bool {
-        matches!(self, VtPageFormat::Rgba16Float | VtPageFormat::Bc6hUfloat)
+        matches!(
+            self,
+            VtPageFormat::Rgba16Float | VtPageFormat::Bc6hUfloat | VtPageFormat::Rgb9e5Ufloat
+        )
     }
 
     /// True when colour is sRGB-encoded and the sampler decodes it to linear.
     pub fn is_srgb(self) -> bool {
-        matches!(self, VtPageFormat::Rgba8Srgb | VtPageFormat::Bc7Srgb)
+        matches!(
+            self,
+            VtPageFormat::Rgba8Srgb | VtPageFormat::Bc7Srgb | VtPageFormat::Etc2Rgba8Srgb
+        )
     }
 
-    /// The format a device without BC holds this format's pages as: [`decode_page`]'s output.
-    /// An uncompressed format is its own.
+    /// The format a device without this block format's family holds its pages as:
+    /// [`decode_page`]'s output. An uncompressed format, RGB9E5 included, is its own.
     pub fn uncompressed(self) -> VtPageFormat {
         match self {
-            VtPageFormat::Bc7Unorm | VtPageFormat::Bc5Unorm => VtPageFormat::Rgba8Unorm,
-            VtPageFormat::Bc7Srgb => VtPageFormat::Rgba8Srgb,
+            VtPageFormat::Bc7Unorm
+            | VtPageFormat::Bc5Unorm
+            | VtPageFormat::Etc2Rgba8Unorm
+            | VtPageFormat::EacRg11Unorm => VtPageFormat::Rgba8Unorm,
+            VtPageFormat::Bc7Srgb | VtPageFormat::Etc2Rgba8Srgb => VtPageFormat::Rgba8Srgb,
             VtPageFormat::Bc6hUfloat => VtPageFormat::Rgba16Float,
             other => other,
         }
@@ -298,9 +340,10 @@ impl VtPageFormat {
 }
 
 /// A cooked page of `format`, `slot_texels` a side, as texels of `format.uncompressed()`: the
-/// transcode a device without BC runs as a page lands (REND-40), with `euc_asset_format`'s
-/// decoders, which match the GPU's bit for bit. BC5 decodes to red, green, 0, 255, as the GPU
-/// samples it; BC6H to halves with alpha 1. A block in a reserved mode decodes to zeros (black,
+/// transcode a device without BC (or without ETC2, for the ETC2 family; APIPE-50c) runs as a
+/// page lands (REND-40), with `euc_asset_format`'s decoders, which match the GPU's bit for bit
+/// (EAC RG11 rounded to eight bits). BC5 and EAC RG11 decode to red, green, 0, 255, as the GPU
+/// samples them; BC6H to halves with alpha 1. A block in a reserved mode decodes to zeros (black,
 /// alpha 1 for BC6H), as GPUs decode it. An uncompressed page comes back as it is. Refuses a
 /// page of the wrong length or a side that is not whole blocks; never panics.
 pub fn decode_page(
@@ -354,6 +397,21 @@ pub fn decode_page(
                 for (i, t) in texels.iter().enumerate() {
                     let [r, g, b] = t.map(u16::to_le_bytes);
                     put(i, &[r[0], r[1], g[0], g[1], b[0], b[1], one[0], one[1]]);
+                }
+            }
+            VtPageFormat::Etc2Rgba8Unorm | VtPageFormat::Etc2Rgba8Srgb => {
+                let alpha = eac_decode_block(block[..8].try_into().expect("8 bytes"));
+                let colour = etc2_rgb_decode_block(block[8..].try_into().expect("8 bytes"));
+                for i in 0..16 {
+                    let [r, g, b, _] = colour[i];
+                    put(i, &[r, g, b, alpha[i]]);
+                }
+            }
+            VtPageFormat::EacRg11Unorm => {
+                let r = eac11_decode_block(block[..8].try_into().expect("8 bytes"));
+                let g = eac11_decode_block(block[8..].try_into().expect("8 bytes"));
+                for i in 0..16 {
+                    put(i, &[eac11_to_u8(r[i]), eac11_to_u8(g[i]), 0, 255]);
                 }
             }
             _ => unreachable!("only block formats reach here"),
@@ -642,7 +700,7 @@ mod format_tests {
             assert_eq!(VtHeader::decode(&bytes).unwrap(), h, "{format:?}");
             assert_eq!(VtPageFormat::from_code(format.code()), Some(format));
         }
-        assert_eq!(VtPageFormat::from_code(7), None);
+        assert_eq!(VtPageFormat::from_code(11), None);
     }
 
     #[test]

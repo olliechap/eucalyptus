@@ -2346,16 +2346,15 @@ impl ImpostorFeature {
     }
 
     fn upload(device: &Device, impostor: &Impostor) -> Result<GpuImpostor, String> {
-        let bc = device.caps().texture_compression_bc;
         let format = |plane: PlaneFormat, srgb: bool| match plane {
-            PlaneFormat::Rgba8 if srgb => Ok(Format::Rgba8UnormSrgb),
-            PlaneFormat::Rgba8 => Ok(Format::Rgba8Unorm),
-            PlaneFormat::Bc7 | PlaneFormat::Bc5 if !bc => {
-                Err("the adapter has no BC textures; cook the impostor uncompressed".to_string())
-            }
-            PlaneFormat::Bc7 if srgb => Ok(Format::Bc7RgbaUnormSrgb),
-            PlaneFormat::Bc7 => Ok(Format::Bc7RgbaUnorm),
-            PlaneFormat::Bc5 => Ok(Format::Bc5RgUnorm),
+            PlaneFormat::Rgba8 if srgb => Format::Rgba8UnormSrgb,
+            PlaneFormat::Rgba8 => Format::Rgba8Unorm,
+            PlaneFormat::Bc7 if srgb => Format::Bc7RgbaUnormSrgb,
+            PlaneFormat::Bc7 => Format::Bc7RgbaUnorm,
+            PlaneFormat::Bc5 => Format::Bc5RgUnorm,
+            PlaneFormat::Etc2Rgba8 if srgb => Format::Etc2Rgba8UnormSrgb,
+            PlaneFormat::Etc2Rgba8 => Format::Etc2Rgba8Unorm,
+            PlaneFormat::EacRg11 => Format::EacRg11Unorm,
         };
         let planes = [
             (&impostor.albedo, true, "albedo"),
@@ -2365,15 +2364,33 @@ impl ImpostorFeature {
         let mut textures = Vec::with_capacity(3);
         for (plane, srgb, name) in planes {
             let px = impostor.atlas_px(0);
+            let mut gpu_format = format(plane.format, srgb);
+            // A plane whose compression family the device lacks (BC on a phone browser, ETC2
+            // on a desktop one) is decoded to RGBA8 here, as the texture upload's CPU path
+            // does (APIPE-50c); the shader reads the same channels either way.
+            let decoded: Option<Vec<Vec<u8>>> = (!device.caps().supports(gpu_format)).then(|| {
+                gpu_format = format(PlaneFormat::Rgba8, srgb);
+                plane
+                    .levels
+                    .iter()
+                    .enumerate()
+                    .map(|(level, bytes)| {
+                        decode_plane_level(plane.format, impostor.atlas_px(level), bytes)
+                    })
+                    .collect()
+            });
             let desc = TextureDesc::d2(
                 format!("geometry.impostor.{name}"),
                 px,
                 px,
-                format(plane.format, srgb)?,
+                gpu_format,
                 TextureUsage::SAMPLED | TextureUsage::COPY_DST,
             )
             .with_mips(plane.levels.len() as u16);
-            let levels: Vec<&[u8]> = plane.levels.iter().map(Vec::as_slice).collect();
+            let levels: Vec<&[u8]> = match &decoded {
+                Some(levels) => levels.iter().map(Vec::as_slice).collect(),
+                None => plane.levels.iter().map(Vec::as_slice).collect(),
+            };
             let texture = device
                 .create_texture_with_levels(&desc, &levels)
                 .map_err(|e| e.to_string())?;
@@ -2854,6 +2871,54 @@ impl RenderFeature for ImpostorFeature {
             ("impostor.gpu_overflow", c.gpu_overflow),
         ]
     }
+}
+
+/// A block level of an impostor plane `px` texels a side as RGBA8 (APIPE-50c): BC7 and ETC2
+/// RGBA8 as their texels, BC5 and EAC RG11 as x, y, 0, 255 (the shader reads x and y). Decoded
+/// with `euc_asset_format`'s decoders, which match the GPU's; a reserved BC7 mode decodes to
+/// zeros, as GPUs decode it. An `Rgba8` level comes back as it is.
+pub fn decode_plane_level(format: PlaneFormat, px: u32, bytes: &[u8]) -> Vec<u8> {
+    use euc_asset_format::bc::{bc4_decode_block, bc7_decode_block};
+    use euc_asset_format::etc::{
+        eac11_decode_block, eac11_to_u8, eac_decode_block, etc2_rgb_decode_block,
+    };
+    if !format.is_block() {
+        return bytes.to_vec();
+    }
+    let px = px as usize;
+    let blocks = px / 4;
+    let mut out = vec![0u8; px * px * 4];
+    for (b, block) in bytes.as_chunks::<16>().0.iter().enumerate() {
+        let (lo, hi): (&[u8; 8], &[u8; 8]) = (
+            block[..8].try_into().expect("8 bytes"),
+            block[8..].try_into().expect("8 bytes"),
+        );
+        let texels: [[u8; 4]; 16] = match format {
+            PlaneFormat::Bc7 => bc7_decode_block(block).unwrap_or([[0; 4]; 16]),
+            PlaneFormat::Bc5 => {
+                let (x, y) = (bc4_decode_block(lo), bc4_decode_block(hi));
+                std::array::from_fn(|i| [x[i], y[i], 0, 255])
+            }
+            PlaneFormat::Etc2Rgba8 => {
+                let (alpha, mut colour) = (eac_decode_block(lo), etc2_rgb_decode_block(hi));
+                for (t, a) in colour.iter_mut().zip(alpha) {
+                    t[3] = a;
+                }
+                colour
+            }
+            PlaneFormat::EacRg11 => {
+                let (x, y) = (eac11_decode_block(lo), eac11_decode_block(hi));
+                std::array::from_fn(|i| [eac11_to_u8(x[i]), eac11_to_u8(y[i]), 0, 255])
+            }
+            PlaneFormat::Rgba8 => unreachable!("not a block format"),
+        };
+        let (bx, by) = (b % blocks * 4, b / blocks * 4);
+        for (i, t) in texels.iter().enumerate() {
+            let at = ((by + i / 4) * px + bx + i % 4) * 4;
+            out[at..at + 4].copy_from_slice(t);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
