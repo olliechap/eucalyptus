@@ -60,8 +60,9 @@ pub const WEB_BUILDS: &[(&str, &[&str])] = &[
 /// `https` feature; KERN-19), and no online SDK (profile roaming is its `online` feature; SET-05).
 /// Telemetry's network reporters take plain numbers: neither telemetry nor the client without
 /// default features links a networking crate through it. Only telemetry's `net` feature adds the
-/// adapters from transport and netcode, the host drivers and the dedicated-server host (TELE-04,
-/// KERN-35); the client's default `net` feature (its networked loop) turns it on. Neither links
+/// adapters from transport and netcode and the host drivers (TELE-04, TELE-23); the client's
+/// default `net` feature (its networked loop) turns it on. The dedicated-server host is its own
+/// `server` crate, `euc_server` (KERN-38). Neither links
 /// `rustc-demangle`, which only the packer's `tools` build uses to name symbols (TELE-06; std
 /// carries its own demangler, which is not a Cargo package), nor `gimli`, which only
 /// diagnostics' and telemetry's `debuginfo` features use to read file and line at ingest
@@ -245,14 +246,15 @@ pub const WEB_LEAN: &[(&str, &[&str], &[&str])] = &[
 /// Server builds of a shared crate with features a dedicated server turns on, which
 /// [`check_metadata`] does not see: it checks a shared crate with no features of its own. Each is
 /// built with no default features and the listed ones, for every target, and must link nothing in
-/// [`FORBIDDEN`] or [`NO_ASYNC_RUNTIME`]. Telemetry's `net` closure (transport, netcode, kernel,
-/// ECS, input, replication) and its dedicated-server host (`server_host`, KERN-35) are linked by
-/// a dedicated server (reviews/p4m-pr932-review-sec.md L1).
+/// [`FORBIDDEN`] or [`NO_ASYNC_RUNTIME`]. Telemetry's `net` closure (transport, netcode) is
+/// linked by a dedicated server that runs its own endpoint (reviews/p4m-pr932-review-sec.md L1).
+/// The dedicated-server host, `euc_server` (KERN-38), is a `server` crate, so its default build
+/// (with `https`) is checked by [`check_metadata`] and the async-runtime check; its row here
+/// checks it without TLS.
 pub const SERVER_BUILDS: &[(&str, &[&str])] = &[
     ("euc_telemetry", &["net"]),
     ("euc_telemetry", &["net", "https"]),
-    ("euc_telemetry", &["server_host"]),
-    ("euc_telemetry", &["server_host", "https"]),
+    ("euc_server", &[]),
 ];
 
 /// Checks each build in `rules` ([`SERVER_BUILDS`]): the crate with no default features and the
@@ -1726,6 +1728,28 @@ mod tests {
         assert_eq!(
             err,
             "euc_sim (shared) links euc_online_svc, a service crate: euc_sim -> euc_online_svc"
+        );
+    }
+
+    /// TRAN-35 (reviews/tran35-crate-ruling.md C6): the dedicated server's crate may never
+    /// link the WebTransport gateway, which brings tokio and quinn.
+    #[test]
+    fn the_dedicated_server_linking_the_gateway_fails() {
+        let mut fixture = Fixture::new();
+        fixture
+            .add(
+                "euc_server",
+                Some("server"),
+                json!({}),
+                &[("euc_webtransport_gw", false, true, &[])],
+                &[],
+            )
+            .add("euc_webtransport_gw", Some("service"), json!({}), &[], &[]);
+        let err = check_metadata(&fixture.json()).unwrap_err();
+        assert_eq!(
+            err,
+            "euc_server (server) links euc_webtransport_gw, a service crate: euc_server -> \
+             euc_webtransport_gw"
         );
     }
 

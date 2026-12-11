@@ -25,6 +25,8 @@ eucalyptus-mcp: the Eucalyptus engine's tools for agents
 
 Usage:
   eucalyptus-mcp serve [--root DIR] [--read-only] [TOKEN]   Serve MCP over stdio. Harnesses run this.
+      [--profile ID]                                        List only tool profile ID's tools (and the
+                                                            surface_* ones); surface_profiles lists them.
       [--http [ADDR]]                                       Serve streamable HTTP at ADDR/mcp instead
                                                             (default: mcp.http_bind). Loopback only,
                                                             unless every client presents its own
@@ -74,6 +76,7 @@ fn main() -> ExitCode {
     let audit_key = take_value(&mut args, "--key");
     let out = take_value(&mut args, "--out");
     let plugin = take_value(&mut args, "--plugin").map(PathBuf::from);
+    let profile = take_value(&mut args, "--profile");
     let root = tidy(
         PathBuf::from(&root)
             .canonicalize()
@@ -96,7 +99,7 @@ fn main() -> ExitCode {
         (at < args.len() && !args[at].starts_with('-')).then(|| args.remove(at))
     });
     let result = match args.first().map(String::as_str) {
-        Some("serve") => serve(&root, grants, &auth, http),
+        Some("serve") => serve(&root, grants, &auth, http, profile),
         Some("tools") => tools(&root, grants, &auth),
         Some("call") => call(&root, grants, &auth, args.get(1), args.get(2)),
         Some("setup") => setup(&root, args.get(1)),
@@ -329,19 +332,41 @@ fn parse_scopes(list: &str) -> Result<Grants, String> {
     Ok(Grants::only(scopes))
 }
 
+/// Lists only `profile`'s tools from `registry`, when one is named (MCP-12).
+fn with_profile(mut registry: Registry, profile: Option<&str>) -> Result<Registry, String> {
+    registry
+        .use_profile(profile)
+        .map_err(|err| err.to_string())?;
+    Ok(registry)
+}
+
 fn serve(
     root: &Path,
     grants: Grants,
     auth: &TokenArgs,
     http: Option<Option<String>>,
+    profile: Option<String>,
 ) -> Result<(), String> {
     if let Some(bind) = http {
         let bind = bind.or_else(|| http_bind(root)).ok_or(
             "--http needs an address: pass --http 127.0.0.1:PORT or set mcp.http_bind in config/engine-mcp.ron",
         )?;
         let maker = Maker::new(root, grants, auth)?;
-        let mut server = HttpServer::bind(&bind, maker.http_auth(), move || maker.make())?
-            .with_session_idle_s(http_session_idle_s(root));
+        // A bad --profile is refused before the server binds.
+        if let Some(id) = profile.as_deref() {
+            let (known, _) = euc_engine_mcp::profiles::load_profiles(root);
+            if !known.iter().any(|p| p.id == id) {
+                let ids: Vec<&str> = known.iter().map(|p| p.id.as_str()).collect();
+                return Err(format!(
+                    "no tool profile `{id}`; profiles: {}",
+                    ids.join(", ")
+                ));
+            }
+        }
+        let mut server = HttpServer::bind(&bind, maker.http_auth(), move || {
+            with_profile(maker.make()?, profile.as_deref())
+        })?
+        .with_session_idle_s(http_session_idle_s(root));
         let addr = server.local_addr().map_err(|err| err.to_string())?;
         eprintln!(
             "eucalyptus-mcp: serving {} over HTTP at http://{addr}{HTTP_PATH}",
@@ -350,14 +375,17 @@ fn serve(
         return server.serve().map_err(|err| format!("http: {err}"));
     }
     let read_only = !grants.allows(Permission::EditorDrive);
-    let registry = registry(root, grants, auth)?;
+    let registry = with_profile(registry(root, grants, auth)?, profile.as_deref())?;
     eprintln!(
         "eucalyptus-mcp: serving {} with {} tools over stdio",
         root.display(),
-        registry.allowed_tools().len()
+        registry.listed_tools().len()
     );
     let mut watch = StudioWatch::new(root, read_only);
+    // Tasks are live resources a client may subscribe to (MCP-12); stdio can tell it when one
+    // changes.
     McpServer::new(registry)
+        .with_live_resources(root)
         .serve_stdio_watching(move |client| watch.tick(client))
         .map_err(|err| format!("stdio: {err}"))
 }

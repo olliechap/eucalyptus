@@ -1097,6 +1097,68 @@ reconnect is reported as a second `net.connect`; it fails without the change).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch34-ruling.md` row 12, reviewed in `reviews/p4m-b14b-pr836-review.md` (APPROVE; N3 fixed in #839); C3: `cargo test -p euc_telemetry --features net --test net_host` passes 4 of 4 at 370b9143 (`ci-logs/sweep2/tele23-net-host-370b9143.log`); filing: BUILD-37 (F1); record `reviews/done-sweep/TELE-23.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`, tree 4cf75527) and the runs at 370b9143 in `ci-logs/sweep2/extra-b34.log` (the standing rule, condition 2). Every dependency is `done`.
 
+### TELE-24 Consent by purpose
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | — | todo |
+
+**Goal.** Filed by the KERN-40 ruling (`reviews/kern40-consent-ruling.md`, condition 6; Decision
+Maker, delegated under Ollie's standing instruction). A design WP that **needs a person's decision**
+("Human review required" in the module spec): it builds nothing until a person rules, and the
+ruling must come before the first public build that collects telemetry (P6 at the latest).
+`Consent` is a ladder (`Unasked`, `None`, `Crashes`, `Full`), and `Full` bundles three purposes:
+operational performance (Perf, which carries no account), product and session analytics (Session,
+including `session.start` and `session.end` with the account's telemetry pseudonym,
+`settings.applied` and `online.*`), and each game's own Gameplay and Economy events. GDPR-style
+consent must be specific and granular, and a game cannot split purposes without forking
+`euc_telemetry`, so the question is the engine's. The likely split is the opposite of "Session
+allowed, Perf not": Session is the account-linked class, and Perf the anonymous one.
+
+**Scope.** A design, for a person to rule on:
+- whether `Consent` stays a ladder or becomes a set of purposes, and which event classes go with
+  which purpose;
+- how the `Euc-Telemetry-Consent` header, ingest's "lower of the two" ceiling and TELE-15's purge
+  rule extend to a set;
+- migration that widens nothing: an existing `full` keeps exactly the purposes it covered, and any
+  purpose added later starts off;
+- how games' Gameplay and Economy events take part;
+- age and parental consent;
+- which platform disclosures (Apple's privacy labels, Google Play's Data safety, console rules,
+  which the platform-port WPs check) each purpose maps to;
+- the ruling's F2: `NetReporter::connected` and `disconnected` record `connecting_s` and
+  `connected_s` before the consent check, so a player who raises consent from `Crashes` to `Full`
+  during a connection gets a `net.disconnect` whose `seconds` (and a `handshake_ms`) spans time
+  before consent, with no `net.connect` before it. Perf windows never cover time before consent;
+  Session events do not follow that rule. A person decides whether they should.
+
+**Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (consent, "Risks
+and open questions"); KERN-40.
+
+### TELE-25 The `full` consent option names everything it allows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | — | todo |
+
+**Goal.** Filed by the KERN-40 ruling (`reviews/kern40-consent-ruling.md` F1, condition 7). The
+`full` option of `telemetry.consent` is named "Crash reports and performance"
+(`telemetry-liveops.settings.ron`), but it also allows Session (account-linked), Gameplay and
+Economy events, and its help (RC7 in `reviews/tele14-expansion-review.md`) says "performance and
+session data" and leaves out the game's own events. Consent has to be informed, so the name and
+help must say everything `Full` allows before any public build. It supersedes RC7's text and
+changes no behaviour; it is the engine's default text, and each game's own consent screen still
+needs its own sign-off.
+
+**Scope.** A person approves the wording. Suggested name: "Crash reports, performance and usage".
+Suggested help: "What the game may send: nothing, crash reports only, or crash reports with
+performance, session and gameplay data. Choosing Nothing stops everything, crash reports
+included. The game's privacy notice says what, if anything, is sent before you choose."
+`cargo run -p xtask -- check-settings` passes.
+
+**Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md);
+`telemetry-liveops.settings.ron`.
+
 ## Module rules for implementers
 
 1. Nothing is sent without consent, and `telemetry.upload` off sends nothing at all.

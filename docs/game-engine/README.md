@@ -287,7 +287,7 @@ Runtime configurations are assembled from these crates:
 |---|---|---|
 | `euc_editor` (the studio) | All layers | — |
 | `game-client` (each game's program, on `euc_client`) | L0–L4, client parts of L5 (the game client, the package's warm-up, online SDK, telemetry) | L6, server-only code |
-| `game-server` (dedicated) | L0–L4 without rendering, audio and UI (feature `server`) | L6, client-only code |
+| `game-server` (dedicated, on `euc_server`) | L0–L4 without rendering, audio and UI (feature `server`), server parts of L5 (the dedicated-server host `euc_server`, telemetry) | L6, client-only code |
 | `eucalyptus-mcp` (in `euc_engine_mcp`) | L0–L4 headless + `euc_engine_mcp` (feature `tools`) | Window, audio output |
 | Backend services | `euc_online`, `euc_telemetry` service crates | Engine runtime |
 
@@ -307,6 +307,7 @@ engine/
 │   ├── core/
 │   │   ├── euc_kernel/         # core/runtime-kernel; + euc_kernel_macros
 │   │   ├── euc_client/         # core/runtime-kernel's game client (L5): window, features, frame loop
+│   │   ├── euc_server/         # core/runtime-kernel's dedicated-server host (L5, side server; KERN-38)
 │   │   ├── euc_memory/
 │   │   ├── euc_math/
 │   │   ├── euc_ecs/            # + euc_ecs_macros
@@ -511,7 +512,7 @@ the other specs match.
 
 | Module | Crate | One-line summary |
 |---|---|---|
-| [Runtime kernel](modules/core/runtime-kernel.md) | `euc_kernel`, `euc_client` (L5) | Job system, frame/tick loop, plugins, time; the game client every game's window runs on |
+| [Runtime kernel](modules/core/runtime-kernel.md) | `euc_kernel`, `euc_client` (L5), `euc_server` (L5) | Job system, frame/tick loop, plugins, time; the game client every game's window runs on |
 | [Memory](modules/core/memory.md) | `euc_memory` | Allocators, arenas, pools, tagged budgets |
 | [Math](modules/core/math.md) | `euc_math` | SIMD math, `f64` world coordinates, bounds, RNG, noise, quantisation |
 | [ECS](modules/core/ecs.md) | `euc_ecs` | Archetype entity-component-system, schedules, change detection |

@@ -1,0 +1,6 @@
+// Networked sessions and what crosses the wire.
+ToolProfile(
+    id: "netcode",
+    summary: "Debug multiplayer: networked sessions, links, replication, prediction and hit registration.",
+    include: ["engine_*", "session_*", "net_*", "netcode_*", "netsim_*", "repl_*", "resource_*", "tasks_*"],
+)

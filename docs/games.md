@@ -214,9 +214,13 @@ cook that would write Opus fails with one that names the feature and the setting
 
 `cargo run -p xtask -- web` builds a game for `wasm32-unknown-unknown` ([web play](game-engine/web-play.md)).
 A browser build turns off the client's `https` and `opus` features: the page does TLS, and
-libopus has no wasm32 build. Until the WebTransport client and gateway land (TRAN-34, TRAN-35), it
-also turns off `online` and `net`. Both link the UDP transport, which does not compile for
-wasm32 (KERN-39). So a browser client keeps at most `world`.
+libopus has no wasm32 build. `online` and `net` compile for wasm32 since TRAN-34: in a browser
+the transport's socket is a WebTransport session's datagrams (`WebTransportIo::open` to a gateway
+URL, then `Endpoint::web_transport` once its state is `Open`), and there is no UDP. Playing online
+from a page also needs the WebTransport gateway, `euc-webtransport-gw` (TRAN-35), running beside
+the dedicated server on a loopback address the server lists in `net.trusted_gateways`, with the
+game page's origin in `net.gateway.origins`; and online services from a page need their `fetch`
+driver (ONLN-26). Until ONLN-26 lands, keep `online` off in a browser build.
 
 Cargo merges every entry for one dependency into one, whatever target it is under, so a
 wasm32-only entry with `default-features = false` beside a normal entry with defaults still gets
@@ -235,9 +239,8 @@ With Cargo's version 2 resolver (edition 2021 and later), the second entry's fea
 only in a native build.
 
 A 2D game's browser build keeps none of them. `xtask check-server` resolves the browser client
-with `world`, `online` and `net` on, and checks it links no TLS and no async runtime. That check
-is a resolve, not a compile, so a build with `online` or `net` still fails to compile until
-TRAN-34.
+with `world`, `online` and `net` on, and checks it links no TLS and no async runtime, and the
+pre-merge pipeline compiles that build for wasm32 ("clippy 3d net client wasm32", TRAN-34).
 
 ## Screenshots after play
 
@@ -287,7 +290,7 @@ after the endpoint's poll, with what that poll produced:
   `telemetry.perf_hz` with netcode's `PredictionStats` and `InterpolationClock`, and the
   disconnect; the reporter checks consent itself. Call `NetReporter::session` on online session
   start and end.
-- **Dedicated server.** `euc_telemetry::DedicatedServerHost` (telemetry's `server_host` feature, which turns on `net`; KERN-38 moves it into a server-host crate of its own) runs the
+- **Dedicated server.** `euc_server::DedicatedServerHost` (the `euc_server` crate, side `server`; KERN-38: the old `euc_telemetry::DedicatedServerHost` path and telemetry's `server_host` feature are gone, so depend on `euc_server` at the same `rev` as your other engine crates) runs the
   server on the kernel's server tick loop with its endpoint, replication's and netcode's server
   plugins and its local seats. It opens the server's `TelemetryClient` under the operator's
   `telemetry.*` configuration with `SessionId::for_this_run()`, never the online session id, and

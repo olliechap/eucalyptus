@@ -508,6 +508,7 @@ impl Packager {
                 path: file.path.clone(),
                 root: Digest(header.merkle_root),
                 signed: header.flags & euc_io::package::FLAG_SIGNED != 0,
+                table_len: Some(header.table_len()),
             });
         }
         let registry = files

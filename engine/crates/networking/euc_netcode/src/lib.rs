@@ -265,6 +265,7 @@ mod smooth;
 mod spawn;
 #[cfg(feature = "tools")]
 mod surface;
+mod teleport;
 
 pub use buffer::{
     InputBufferConfig, InputBufferStats, InputTraceEvent, LateClaims, ReceiveOutcome,
@@ -353,6 +354,7 @@ pub use surface::{
     HitregError, HitregReport, HitregRequest, HitregRunner, NetcodeSurface, HITREG_128HZ_PLAYERS,
     HITREG_DEFAULT_TICKS, HITREG_MAX_TICKS, HITREG_SAMPLES,
 };
+pub use teleport::NetTeleport;
 
 /// Errors from netcode.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
