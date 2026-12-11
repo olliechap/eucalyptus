@@ -154,7 +154,9 @@ pub fn child(args: &ChildArgs) -> Result<(), String> {
             .and_then(|()| stdout.flush())
             .map_err(|e| e.to_string())
     };
-    let first = lines.recv().map_err(|_| "stdin closed before the start line")?;
+    let first = lines
+        .recv()
+        .map_err(|_| "stdin closed before the start line")?;
     let start: Value = serde_json::from_str(&first).unwrap_or_default();
     let (index, server_port) = match start_fields(&start) {
         Ok(fields) => fields,
@@ -245,7 +247,10 @@ pub fn child(args: &ChildArgs) -> Result<(), String> {
                 OPEN_LIMIT.as_secs()
             ));
         }
-        evaluate(&mut page, "new Promise((ok) => setTimeout(() => ok(0), 100))")?;
+        evaluate(
+            &mut page,
+            "new Promise((ok) => setTimeout(() => ok(0), 100))",
+        )?;
     };
     answer(&first_answer)?;
 

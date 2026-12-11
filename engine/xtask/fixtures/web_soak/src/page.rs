@@ -111,7 +111,7 @@ fn open() -> Result<State, String> {
         server_port,
         link,
         seed,
-    } = start.role
+    } = start.role.clone()
     else {
         return Err("a browser client's line names a client".into());
     };
@@ -262,7 +262,11 @@ impl Running {
     }
 
     /// One call: the record lines and the answer.
-    fn call(&mut self, tool: &str, args: &Value) -> Result<(Vec<Value>, Value), udp_client::CallError> {
+    fn call(
+        &mut self,
+        tool: &str,
+        args: &Value,
+    ) -> Result<(Vec<Value>, Value), udp_client::CallError> {
         match tool {
             "status" => Ok((Vec::new(), self.status())),
             "soak_idle" => {

@@ -1021,8 +1021,7 @@ impl ClientPart {
         let reg = registry_with(&mut world, anim);
         let world = Arc::new(Mutex::new(world));
         let mut app = app();
-        let transport =
-            TransportPlugin::new(Arc::clone(&endpoint), Arc::clone(&events), clock);
+        let transport = TransportPlugin::new(Arc::clone(&endpoint), Arc::clone(&events), clock);
         app.add_plugin(&transport).unwrap();
         let host =
             ReplicationHost::new(Arc::clone(&world), Arc::clone(&endpoint), events, reg).unwrap();

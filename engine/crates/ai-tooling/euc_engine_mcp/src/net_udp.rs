@@ -40,8 +40,7 @@ use euc_transport::{DisconnectReason, Key, NetInstant};
 use serde_json::{json, Value};
 
 use crate::net_session::{
-    axis_of, client_row, link_seed, parse_link, pawn_rows, poisoned, scene_setup,
-    LinkArgs,
+    axis_of, client_row, link_seed, parse_link, pawn_rows, poisoned, scene_setup, LinkArgs,
 };
 use crate::process::{encode_result, resident_mb, EXIT_MEMORY};
 use crate::sessions::state_hash;
@@ -53,8 +52,6 @@ use euc_verify_scenes::udp_client::{
 
 /// The exit code of a UDP session child whose session's wall time ran out.
 pub use euc_verify_scenes::process::EXIT_WALL;
-/// Ticks of the harness's per-tick records a UDP child keeps (#440 review, F6).
-pub use euc_verify_scenes::udp_client::KEPT_TICKS;
 
 /// Whether a child's first line asks for this mode.
 pub(crate) fn is_start(value: &Value) -> bool {
@@ -847,7 +844,7 @@ pub(crate) fn serve(start: &Value, memory_mb: Option<u64>) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use euc_verify_scenes::udp_client::{keep_last, MAX_CATCH_UP};
+    use euc_verify_scenes::udp_client::{keep_last, KEPT_TICKS, MAX_CATCH_UP};
 
     /// NETC-43 (I12, I13): a child that wakes k ticks behind runs them as one pass, counts
     /// k - 1 of them late, and skips a stall past `MAX_CATCH_UP`.

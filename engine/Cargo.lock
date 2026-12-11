@@ -6858,6 +6858,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "web_soak"
+version = "0.1.0"
+dependencies = [
+ "euc_client",
+ "euc_gameplay_net",
+ "euc_transport",
+ "euc_verify_scenes",
+ "js-sys",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "webpki-root-certs"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"

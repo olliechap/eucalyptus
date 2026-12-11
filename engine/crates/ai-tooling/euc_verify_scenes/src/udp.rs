@@ -139,7 +139,9 @@ impl Start {
             (None, Some(token)) => Credential::Token(
                 token
                     .as_str()
-                    .filter(|t| t.len() <= 2 * MAX_TOKEN_BYTES && t.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .filter(|t| {
+                        t.len() <= 2 * MAX_TOKEN_BYTES && t.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
                     .ok_or_else(|| bad("token"))?
                     .to_string(),
             ),
@@ -216,7 +218,7 @@ impl Start {
 }
 
 /// The longest connect token a browser client's line carries, in bytes.
-const MAX_TOKEN_BYTES: usize = 1024;
+const MAX_TOKEN_BYTES: usize = 2048;
 
 /// A connect token as bytes, for a browser client's start line (VER-34): the public part's
 /// fields in order, little-endian, the server addresses (IPv4 only) and the sealed private part.
@@ -902,5 +904,4 @@ mod tests {
         assert_eq!(unhex("0g"), None);
         assert_eq!(unhex("+f"), None);
     }
-
 }

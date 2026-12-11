@@ -26,7 +26,7 @@ use euc_ecs::{Entity, With, World};
 use euc_gameplay_net::harness::{self, Client, Scene, Setup, DT};
 use euc_gameplay_net::NetPawn;
 use euc_netcode::{InterpolationClock, Predicted};
-use euc_transport::{DisconnectReason, NetConditioner};
+use euc_transport::DisconnectReason;
 use serde_json::{json, Value};
 
 use crate::sessions::{lock, session_arg, state_hash, RecordedCall, Sessions, SharedSessions};
@@ -51,17 +51,16 @@ pub(crate) const REPLAY_CLIENT: &str = "replay";
 /// The follow-up work package for snapshots of networked sessions.
 pub const SNAPSHOT_WP: &str = "MCP-24";
 
+pub(crate) use euc_verify_scenes::link::link_seed;
 /// One client's link, as `netsim_open` and `netsim_link_set` take it: numbers only. It and its
 /// conditioner live in `euc_verify_scenes`, so a browser client of a mixed session (VER-34) runs
 /// the same link model as a native one.
 pub use euc_verify_scenes::link::Link as LinkArgs;
-pub(crate) use euc_verify_scenes::link::link_seed;
 
 /// Reads and bounds a link object at `pointer`. Nothing is built from a refused link.
 pub(crate) fn parse_link(value: Option<&Value>, pointer: &str) -> Result<LinkArgs, ToolError> {
     LinkArgs::parse(value, pointer).map_err(|err| ToolError::invalid(err.pointer, err.message))
 }
-
 
 /// Which world of a networked session a read is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

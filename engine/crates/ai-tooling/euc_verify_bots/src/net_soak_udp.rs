@@ -266,8 +266,7 @@ const DIGEST_MISMATCHES_LISTED: usize = 8;
 /// Pairs a client's digests with the server's by (tick, piece): `[tick, piece, digest,
 /// entities]` each.
 pub fn compare_digests(server: &[[u64; 4]], client: &[[u64; 4]]) -> DigestRow {
-    let held: BTreeMap<(u64, u64), [u64; 4]> =
-        client.iter().map(|d| ((d[0], d[1]), *d)).collect();
+    let held: BTreeMap<(u64, u64), [u64; 4]> = client.iter().map(|d| ((d[0], d[1]), *d)).collect();
     let mut row = DigestRow::default();
     for s in server.iter().filter(|s| !(s[1] == u64::MAX && s[3] == 0)) {
         row.server += 1;
@@ -1896,8 +1895,14 @@ mod tests {
         client[4][2] ^= 1;
         let row = compare_digests(&server, &client);
         let why = digest_fault(2, &row).unwrap();
-        assert!(why.contains("client 2") && why.contains("tick 240"), "{why}");
-        assert!(why.contains("3 entities on the server, 3 on the client"), "{why}");
+        assert!(
+            why.contains("client 2") && why.contains("tick 240"),
+            "{why}"
+        );
+        assert!(
+            why.contains("3 entities on the server, 3 on the client"),
+            "{why}"
+        );
 
         // Fewer entities is a missing baseline: incomplete, never a mismatch, and it counts
         // against coverage (#1041 review C4).
@@ -1923,7 +1928,10 @@ mod tests {
         let row = compare_digests(&server, &server[..17]);
         assert_eq!(row.compared, 17);
         let why = digest_fault(1, &row).unwrap();
-        assert!(why.contains("17 of the 20") && why.contains("85.0%"), "{why}");
+        assert!(
+            why.contains("17 of the 20") && why.contains("85.0%"),
+            "{why}"
+        );
         assert!(digest_fault(1, &compare_digests(&server, &server[..18])).is_none());
 
         // A piece of the same tick is its own key.
