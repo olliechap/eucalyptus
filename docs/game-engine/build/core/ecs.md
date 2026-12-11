@@ -884,7 +884,7 @@ today's does.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ECS-04, ECS-06 | doing |
+| P4 | L | ECS-04, ECS-06 | review |
 
 **Goal.** Systems can belong to named sets, and sets can be ordered before or after systems and
 other sets and nested in each other. The planner builds one graph per schedule in time linear in
@@ -1008,6 +1008,16 @@ catalogue); `cargo run -p xtask -- ci`. `tests/wave_alloc.rs` still pins 0.
 **Review.** Old order unchanged for set-free schedules (the test copies the old code, not a
 re-derivation). No per-run cost added: everything here happens at plan time. The ambiguity rule
 for whole-world systems is the declared names, and the docs say so.
+
+**Built (review).**
+- **Where.** `src/schedule.rs` (new) holds `SystemSet`, `OrderTarget`, `SetConfig`, `Ambiguity`, `ScheduleReport`, the graph and the report; `World::ordered` and `order_edges` are gone. `SystemEntry` keeps `anchors: Vec<Anchor>` and `sets`; `push_system` takes them as one `(anchors, sets)` argument (clippy's argument limit). `System::before` and `after` now add an anchor.
+- **Graph.** One node per system, a start and an end node per set (every set a schedule names gets an entry when it first appears, keyed by the system count then), and a start-to-end edge per set so an empty set still passes order on. Set lookups are by `BTreeMap`. Kahn's algorithm with a `BinaryHeap` keyed `(insertion index, system before set node, node)`.
+- **Waves.** `pack` walks the graph's placement order: a set node takes the latest floor of its predecessors, a system the latest of those and of ECS-32's conflict rule. A set-free graph gives the old waves.
+- **Report.** Conflicts are indexed by `(space, name)`: a function system's component reads, filter reads and writes and resource reads and writes; a whole-world system's declared `reads` and `writes` in both spaces (so an exclusive function system, which declares none, is never reported). Reachability is one bitset row per node over the reached nodes in reverse order; pairs with a system a cycle left are skipped (the cycle is reported). Cycles are Tarjan's strongly connected components of the nodes Kahn's algorithm left, with more than one node or a self-edge, named in node order (a set's two nodes named once).
+- **Reading of the WP.** `add_to_set` is resolved by name at plan time, to the first system with the name, like an anchor; one naming no system is reported in `unresolved` as (that name, the set). A set target names nothing while the set has no member, no nested set and no `configure_set`. `allow_ambiguity` applies in every schedule. The `ecs_schedule` tool stays at version 1: its new output keys are additions, and tool versions are not sent to clients yet (MCP-01). `World::planned_order(label)` is public (a schedule's order without a run); `system_anchors` and `schedule_report_examined` are `#[doc(hidden)]` for the tests and the bench.
+- **Ruling applied.** The module spec's API sketch and the netcode spec's `PredictionSet` sketch now use a named `SystemSet` (`PREDICTION_SET`); netcode's code is not moved (ECS-12b).
+- **Tests.** `tests/sets.rs`: `no_sets_plan_matches_the_old_order` (the headless fixture's three function systems, four 500-system schedules with random `before`, `after` and `between` anchors, some naming nothing, and a cycle, each against a copy of the old `ordered`), `set_before_set_orders_every_member` (both executors and the waves), `nested_sets_inherit_order`, `a_system_in_two_sets`, `ambiguity_is_reported_once_per_pair`, `ordered_through_a_set_is_not_ambiguous`, `whole_world_systems_report_by_declared_names`, `unresolved_anchor_is_reported`, `cycle_is_reported_and_the_run_still_runs`, and the ignored `bench_plan_5000_systems` (release, best of three: 2,500 systems 14.2 ms and 11,250 pairs, 5,000 systems 24.8 ms and 22,500 pairs, in a container shared with other builds). `euc_gameplay/tests/schedule_order.rs`: the physics, gameplay and animation world, animation installed first and last, every schedule against the same copy. `src/tests.rs` `plan_cache_moves_on_set_changes`; `agent_surface.rs` `ecs_schedule_reports_ambiguities`. `catalogue.json` regenerated.
+- **Checks run.** `cargo fmt --all`; `cargo clippy -p euc_ecs --all-targets --all-features -- -D warnings` and `-p euc_gameplay --tests`; `cargo test -p euc_ecs --all-features` (18 targets, all pass, `wave_alloc` still pins 0); `cargo test -p euc_gameplay --test schedule_order`; `cargo test -p euc_engine_mcp --lib` (105) and `--test contract` (6). Not run here: the other `euc_engine_mcp` test targets and `euc_engine_mcp_client`'s `catalogue` test (the container ran out of disk with four builds at once; the catalogue was written by `eucalyptus-mcp catalogue` itself), and `cargo run -p xtask -- ci`.
 
 ### ECS-12b Run one system set
 

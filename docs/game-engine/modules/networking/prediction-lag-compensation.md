@@ -458,8 +458,8 @@ pub trait Interpolated: Replicated + Clone {
 }
 
 /// System set containing every system allowed to run in prediction and re-simulation.
-#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PredictionSet;
+/// A named set (ECS-12a: sets are named labels, so a plugin library's sets survive its unload).
+pub const PREDICTION_SET: SystemSet = SystemSet::new("netcode.prediction");
 
 /// Resource visible to systems during re-simulation (e.g. to suppress one-shot cosmetics).
 #[derive(Resource, Clone, Copy, Debug)]
@@ -722,7 +722,7 @@ fn move_character(
         if ctx.first_time_predicted { /* footstep audio only on first prediction */ }
     }
 }
-// app.add_systems(CoreSchedule::Tick, move_character.in_set(PredictionSet));
+// world.add_fn_system(move_character.into_system().in_set(PREDICTION_SET));
 ```
 
 ## Data formats and schemas
