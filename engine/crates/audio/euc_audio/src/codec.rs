@@ -69,14 +69,33 @@ pub fn encode_media(
 /// frames: the output grows by what decodes, a second of frames at a time, its capacity
 /// doubling but never past the declared length (AUD-21). Media that ends before its declared
 /// length is refused.
+///
+/// Opus in a browser build is native-only here: WebCodecs answers on later frames, which this
+/// call cannot wait for, so it refuses Opus whose decoder has not answered, saying so (AUD-23).
+/// A browser game loads Opus with [`crate::AudioEngine::load_media_encoded`], which decodes it
+/// at load across frames (AUD-20), or streams it.
 pub fn decode_media(bytes: &[u8]) -> Result<(Vec<f32>, StreamFormat), AudioError> {
+    decode_media_held(bytes, None)
+}
+
+/// Opus that has not answered when a whole decode asks for more (AUD-23).
+pub(crate) const WHOLE_DECODE_WAITING: &str = "Opus decodes later in a browser (WebCodecs), so \
+    decode_media cannot decode it at once; load it with AudioEngine::load_media_encoded, which \
+    decodes it across frames, or stream it";
+
+/// [`decode_media`] with Opus answered later through `gate` when one is given, as a browser's
+/// WebCodecs does (tests only).
+pub(crate) fn decode_media_held(
+    bytes: &[u8],
+    gate: Option<&OpusGate>,
+) -> Result<(Vec<f32>, StreamFormat), AudioError> {
     let format = media_format(bytes)?;
     let total = usize::try_from(format.frames)
         .ok()
         .and_then(|f| f.checked_mul(format.channels))
         .filter(|&n| n <= euc_audio_codec::MAX_WHOLE_DECODE_SAMPLES)
         .ok_or_else(|| bad("media too long to decode at once; stream it"))?;
-    let mut decoder = open_decoder(Arc::from(bytes))?;
+    let mut decoder = open_decoder_held(Arc::from(bytes), gate)?;
     let step = euc_audio_codec::FRAME_SAMPLES
         * usize::from(euc_audio_codec::SEEK_INTERVAL)
         * format.channels;
@@ -85,6 +104,7 @@ pub fn decode_media(bytes: &[u8]) -> Result<(Vec<f32>, StreamFormat), AudioError
     while out.len() < total {
         let room = (total - out.len()).min(buf.len());
         match decoder.decode(&mut buf[..room])? {
+            0 if decoder.waiting() => return Err(bad(WHOLE_DECODE_WAITING)),
             0 => return Err(bad("media ended before its declared length")),
             n => {
                 let need = out.len() + n * format.channels;
@@ -306,6 +326,33 @@ mod tests {
             .map(|(a, b)| f64::from(a - b).powi(2))
             .sum();
         10.0 * (signal / noise.max(1e-30)).log10()
+    }
+
+    /// AUD-23 (the AUD-21 review's N1): a decoder that answers later, as WebCodecs does, is
+    /// refused with a message that names the browser's path, not as media that ended early.
+    #[cfg(all(feature = "opus", not(target_arch = "wasm32")))]
+    #[test]
+    fn a_whole_decode_of_opus_that_answers_later_names_the_browser_path() {
+        let pcm = test_signal(4_800, 1);
+        let settings = euc_audio_codec::OpusEncodeSettings {
+            kbps: 64,
+            signal: euc_audio_codec::OpusSignal::Music,
+            lsb_depth: 16,
+        };
+        let bytes = euc_audio_codec::encode_opus(&pcm, 1, None, settings).unwrap();
+        // Nothing let out yet: the decoder is waiting.
+        let gate = OpusGate::default();
+        let Err(AudioError::Decode(why)) = decode_media_held(&bytes, Some(&gate)) else {
+            panic!("a waiting decoder is refused");
+        };
+        assert_eq!(why, WHOLE_DECODE_WAITING);
+        assert!(
+            why.contains("browser") && why.contains("load_media_encoded"),
+            "{why}"
+        );
+        // The native path decodes the same media whole.
+        let (samples, format) = decode_media(&bytes).unwrap();
+        assert_eq!(samples.len() as u64, format.frames);
     }
 
     #[test]

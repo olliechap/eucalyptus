@@ -812,7 +812,7 @@ item is either charged (a budget test) or written down.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | AUD-21 | todo |
+| P4m | XS | AUD-21 | review |
 
 **Goal.** Filed by AUD-21's review (`reviews/p4m-pr971-review.md`, N1 and N2). Two things are
 still open in `euc_audio::decode_media`'s whole decode:
@@ -832,6 +832,24 @@ anything is decoded (a `CountingAllocator` bound, as AUD-21's test); the wasm re
 the browser path (a wasm test, or the documentation line).
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (codecs, memory).
+
+**Built (review).** Both, in code and in the documentation. `load_encoded` (behind
+`load_media_encoded`) checks a resident PCM16 or Opus load's declared decoded size
+(`frames × channels × 4`, when within `MAX_WHOLE_DECODE_SAMPLES`; longer media is left to the
+decode's own "stream it" refusal) against `memory_budget_bytes` less the media and stream bytes
+already held, and refuses `BudgetExceeded` before `Media::encoded` decodes or allocates anything;
+`attach` still checks the decoded media. ADPCM stays encoded and streamed media is not decoded at
+load, so neither is pre-checked. `decode_media` now goes through `decode_media_held` (a test gate
+for Opus that answers later, as `open_decoder_held` has), and an `Ok(0)` while the decoder is
+`waiting()` is refused with `WHOLE_DECODE_WAITING`: Opus decodes later in a browser, so load it
+with `AudioEngine::load_media_encoded` or stream it. `decode_media`'s doc says it is native-only
+for Opus in a browser build. Tests: `whole_decode`'s
+`a_resident_load_over_the_remaining_budget_is_refused_before_it_decodes` (the review's 46.9 MiB
+concealment media over a budget a 1 MiB sound has used: refused with no allocation over 64 KiB,
+then loaded once that sound is unloaded; without the check the largest allocation is 49,150,752
+bytes) and `codec::tests::a_whole_decode_of_opus_that_answers_later_names_the_browser_path` (a
+held decoder with nothing let out gets the browser message, not "ended before its declared
+length").
 
 ## Module rules for implementers
 
