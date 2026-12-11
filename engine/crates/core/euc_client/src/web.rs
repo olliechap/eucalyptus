@@ -135,7 +135,7 @@ async fn chosen_package(url: String) -> String {
     let flags = crate::content::KNOWN_CONTENT_FEATURES
         .map(|f| format!("{f}={}", features.contains(&f)))
         .join(" ");
-    match crate::content::pick_content_variant(&variants, &features) {
+    match crate::content::pick_content_variant(&variants, |f| features.contains(&f)) {
         Some(choice) => {
             info(&format!("euc: content package {} ({flags})", choice.url));
             choice.url.clone()

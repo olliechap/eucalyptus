@@ -94,6 +94,10 @@ pub struct PipelineSettings {
     /// `cook.web_range_chunk_kb`: the range chunk a `web-client` package is laid out in, in KiB
     /// (APIPE-38): a multiple of 4 from 64 to 65536.
     pub web_range_chunk_kb: u32,
+    /// `cook.stream_tail_px`: a release package keeps a texture's mips whose larger side is at
+    /// most this many pixels together as its level 0, and each larger mip as a level of its
+    /// own that streams by distance (IO-06). 0 writes every texture as one level.
+    pub stream_tail_px: u32,
     /// `ddc.shared_url`: the team's shared cache: a folder every machine can reach (a path or
     /// `file:///path`), an S3-compatible bucket (`s3://bucket/prefix`) or an HTTP cache
     /// (`https://host/path`). Empty uses the local cache only.
@@ -129,6 +133,7 @@ impl Default for PipelineSettings {
             bc7_quality: Bc7Quality::Balanced,
             vt_fallback_px: 256,
             web_range_chunk_kb: 1024,
+            stream_tail_px: euc_asset_format::DEFAULT_STREAM_TAIL_PX,
             ddc_shared_url: String::new(),
             ddc_shared_write: false,
             ddc_shared_timeout_ms: 5000,
@@ -192,6 +197,9 @@ impl PipelineSettings {
         if let Some(v) = int("cook.web_range_chunk_kb") {
             // A chunk is whole 4 KiB units, from one largest block (64 KiB) to 64 MiB.
             out.web_range_chunk_kb = (v.clamp(64, 65536) as u32) / 4 * 4;
+        }
+        if let Some(v) = int("cook.stream_tail_px") {
+            out.stream_tail_px = v.min(4096) as u32;
         }
         if let Some(SettingValue::Text(url)) = values.get("ddc.shared_url") {
             out.ddc_shared_url = url.trim().to_string();

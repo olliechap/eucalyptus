@@ -1263,6 +1263,20 @@ impl PackageReader {
             })
     }
 
+    /// The decoded size of each level of `id`, level 0 (the coarsest) first, when the package
+    /// has it and its levels run from 0 without a gap.
+    pub fn levels(&self, id: AssetId) -> Option<Vec<u64>> {
+        let entry = &self.toc[self.index_of(id)?];
+        let mut out = Vec::with_capacity(usize::from(entry.sub_count));
+        for sub in self.levels_of(entry) {
+            if usize::from(sub.level) != out.len() {
+                return None;
+            }
+            out.push(sub.size);
+        }
+        Some(out)
+    }
+
     fn levels_of<'a>(
         &'a self,
         entry: &TocEntry,

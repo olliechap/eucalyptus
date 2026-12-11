@@ -63,6 +63,8 @@ euc_settings = { workspace = true, features = ["tools"] }
 euc_ui = { workspace = true, features = ["tools"] }
 euc_char_render = { workspace = true, features = ["tools"] }
 euc_lighting = { workspace = true, features = ["tools"] }
+# `light_bake` (LGT-35): the bake behind the `light_*` surface's tool.
+euc_lighting_bake = { workspace = true, features = ["tools"] }
 euc_post = { workspace = true, features = ["tools"] }
 euc_materials = { workspace = true, features = ["tools"] }
 euc_vfx = { workspace = true, features = ["tools"] }

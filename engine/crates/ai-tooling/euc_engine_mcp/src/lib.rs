@@ -326,7 +326,12 @@ fn with_surfaces_at(
     registry.register(AiSurface::new(sessions.clone()))?;
     registry.register(InputSurface::new(sessions.clone()))?;
     registry.register(AnimSurface::new(sessions.clone()))?;
-    registry.register(LightSurface::new(sessions.clone()))?;
+    // `light_bake` (LGT-35) bakes the project's cooked worlds through its cook cache.
+    registry.register(
+        LightSurface::new(sessions.clone()).with_baker(std::sync::Arc::new(
+            euc_lighting_bake::ProjectBaker::new(root),
+        )),
+    )?;
     registry.register(RenderSurface::new(sessions.clone()))?;
     registry.register(CharSurface::new(sessions.clone()))?;
     registry.register(VfxSurface::new(root, sessions.clone()))?;
@@ -349,7 +354,12 @@ fn with_surfaces_at(
     // The challenge tools too (NARR-18): a project with no `.mchal` files sees them check none.
     registry.register(NarrativeSurface::new(root).with_challenge_tools())?;
     registry.register(AudioSurface::new(root))?;
-    registry.register(ScriptSurface::new(root).with_emit_tool())?;
+    // `script_call` (SCRIPT-19) calls the engine's script API in a session, or the registry a
+    // game's session holds as a part.
+    registry.register(ScriptSurface::new(root).with_emit_tool().with_call_tool(
+        sessions.clone(),
+        std::sync::Arc::new(euc_script_engine_api::engine_registry()),
+    ))?;
     // The engine's script API and type schemas (MCP-35).
     registry.register(SchemaSurface::engine())?;
     registry.register(UiSurface::new())?;

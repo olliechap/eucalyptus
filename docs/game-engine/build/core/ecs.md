@@ -2254,7 +2254,7 @@ here under the delegation to decide for the person; each is a **Decision** below
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-21 | todo |
+| P4 | M | ECS-21 | review |
 
 **Scope.** Outline. A registration flag (for example `register_reflected_cosmetic`) for a
 component that is presentation state: it stays in `snapshot_ron`, so script hot reload and agent
@@ -2267,6 +2267,10 @@ worlds that differ only in cosmetic components hash the same; a non-cosmetic dif
 diverges.
 
 **Spec.** This module's spec (reflection and snapshots); verification "Determinism".
+
+**Built (review).** `euc_ecs`: `World::register_reflected_cosmetic` and `register_reflect_cosmetic` (a `cosmetic` flag on the snapshot codec), `is_cosmetic`, `cosmetic_names`, `state_view_ron` (the snapshot without cosmetic columns) and `state_hash` (FNV-1a 64 over the view). The one hash definition: engine-mcp's `sessions::state_hash` (every session hash, call log and replay check), `euc_verify_harness::state_hash` and `euc_verify`'s `EcsRun::state` (the determinism checker) all read the view. With no cosmetic component the view is the snapshot's text and the hash is the one sessions gave before, so stored hashes and call logs stay valid. `euc_gameplay` registers `CameraRig` and `CameraView` cosmetic. Tests: `euc_ecs/tests/cosmetic.rs` (round trip through a snapshot; worlds that differ only in cosmetic components hash the same, with the components or without them; a non-cosmetic difference diverges; no cosmetic component, view = snapshot and the old FNV); `euc_gameplay/tests/present.rs` `presentation_never_feeds_back_into_simulation` now also asserts the `Frame` world's snapshot differs from the `Tick` world's and their state hashes match; `euc_verify` `an_ecs_run_leaves_cosmetic_components_out`.
+
+Not changed here: GAME-29's determinism runs stay on `Tick` presentation (moving them to `Frame` is the gameplay owner's step now that the hash allows it), and the binary `MSNP` snapshot keeps every column.
 
 ### ECS-25 Allocation-free sparse writes in typed queries
 
