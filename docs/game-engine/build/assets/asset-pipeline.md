@@ -3789,14 +3789,16 @@ PIPE-D3).
 of the 256 codes, and `srgb_encode` counts the `SRGB_ENCODE_THRESHOLD_BITS` at or below its input
 (the 255 linear values at the half-codes, `s = (k + 0.5) / 255`), so a value at a boundary takes
 the code above as rounding half away from zero did, below 0 and NaN give 0, and above 1 gives 255.
-Both tables are the transfer function evaluated to 60 decimal digits and correctly rounded to
-f32, checked in as bit patterns. No `powf` remains in the texture cook. `TEXTURE_PROCESSOR_VERSION`
+Both tables are the transfer function evaluated to 60 decimal digits and checked in as bit
+patterns: a decode value correctly rounded to f32, a threshold the least f32 at or above its
+boundary, so an f32 takes the code its exact value is in (the review of #1026, C2). No `powf` remains in the texture cook. `TEXTURE_PROCESSOR_VERSION`
 is 7, so every texture re-cooks once; the two pinned key tests are re-pinned.
 
-`srgb_tables_hold` checks each entry against an f64 evaluation to within one f32 step, the encode
-inverting the decode on every code, the encode rising with its input, the edge values, and a hash
+`srgb_tables_hold` checks each entry equals the f32 its f64 evaluation gives (exactly, C3), both
+tables sorted, each threshold between the decodes of its two codes, the encode inverting the
+decode on every code, the encode rising with its input, the edge values, and a hash
 of the tables. Against the `powf` stage on this host (release, x86-64): the decode differs in the
-last bit on 214 of the 256 codes, and the encode on 237 of the 1,065,353,217 f32 values in 0..=1;
+last bit on 214 of the 256 codes, and the encode on 218 of the 1,065,353,217 f32 values in 0..=1;
 every code still round-trips. So a colour texture's mips can move by one code where an average
 sits on a boundary. The BC7 and ETC2 goldens (`etc2_format_goldens`, the BC7 determinism hashes)
 did not change, so there was nothing to re-bless.

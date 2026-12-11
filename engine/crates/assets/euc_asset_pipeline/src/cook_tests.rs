@@ -3706,12 +3706,13 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
             // The sound's key moved once with the codec fingerprint's PCM16 scale (APIPE-34).
             // All three moved with TEXTURE_PROCESSOR_VERSION 4 (LGT-33): every source keys on
             // every processor's version, and again with version 5 (APIPE-14, multi-mode BC7)
-            // and version 6 (APIPE-40, BC6H nudges more modes).
+            // and version 6 (APIPE-40, BC6H nudges more modes), and version 7 (APIPE-51, the
+            // sRGB tables), with or without `opus`.
             // A build without `opus` keys sounds on no Opus maths fingerprint (APIPE-41).
             if cfg!(opus_encode) {
                 "90dd029fd2b8dad0a322b7ca284ef9f1b08568568246bebc735430a544e51b41"
             } else {
-                "69d70290e9f617cd242e304a4e2719bf12c85231babb456af5a186d246cc2910"
+                "9b8f5f06f64de4c31ab4248a96364e925fed750751e5f0fc8a8c7c45de9d6843"
             },
         ]
     );
