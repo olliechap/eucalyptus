@@ -81,6 +81,12 @@ review), but `Content` has no trusted key yet, so it mounts unverified,
 and its fetched chunks stay in memory until IO-21, which must land before a 3D web game whose
 package is over about 1 GiB ships.
 
+A 3D game can ship two packages: `web-client` (BC) and `web-client-etc2` (ETC2, EAC and RGB9E5)
+for adapters without BC, which would otherwise decode every BC texture on the CPU at four to eight
+times the memory. The release lists them in order in `<meta name="euc-content-variants">`, and the
+page fetches the first one its WebGPU adapter's features can load, with the BC package last as the
+fallback (APIPE-50b). ASTC is not cooked yet; the list takes a third entry when it is.
+
 ### Sound
 
 Web Audio plays the mixer's output once the player's first gesture resumes it (AUD-19). Chip

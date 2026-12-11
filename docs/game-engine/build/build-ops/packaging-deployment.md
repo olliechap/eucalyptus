@@ -1023,6 +1023,8 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-29): `reviews/done-sweep/batch32-ruling.md` row 11 and Q1, Q3: `reviews/done-sweep/retro-PKG-24.md` approve; the licences accepted; `wasm-opt -Oz` met with binaryen 123; filing: PKG-27, a minimum wasm-opt version (F2); carry: the static host to VER-23 (P1); record `reviews/done-sweep/PKG-24.md`, on the full ci with Miri at 9289ed61 plus PR A (`ci-logs/p4m/b15a-ci-32ca6924.log`, tree 1b7e7f8e, code-equal to aa2a6d64 except #842 and #843), `ci-logs/p4m/main-clippy-016d16b6.log`, and the runs at aa2a6d64 in `ci-logs/done-sweep/extra-b32.log` and `ci-logs/done-sweep/extra-b32-ruler.log` (the standing rule, condition 2). Every dependency is `done`.
 
+**Later (APIPE-50b).** The web release also takes `content-etc2.mpak` (`xtask web --content-etc2`): hashed and shipped like `content.mpak`, refused without it, and listed with it in `<meta name="euc-content-variants">` for the page's choice (`content_variants`).
+
 ### PKG-25 Notices for code ported into first-party crates ship with the game
 
 | Milestone | Size | Depends on | Status |
