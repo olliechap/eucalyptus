@@ -43,6 +43,13 @@ euc_verify_harness = { workspace = true, default-features = false }
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
 wasm-bindgen-test = { workspace = true }
 
+# The loom models of the pool's deque and arena (KERN-11a). Only a `--cfg loom` build
+# (`cargo run -p xtask -- loom`) links it: there `src/sync.rs` takes the library's own atomics
+# from loom, so it is a dependency of the library under that cfg, not a dev-dependency, and no
+# normal build, client or server sees it.
+[target.'cfg(loom)'.dependencies]
+loom = { workspace = true }
+
 # A counting-allocator test runs alone in its own binary (`tests/common/alone.rs`).
 [[test]]
 name = "server_alloc"
@@ -52,10 +59,16 @@ harness = false
 name = "scope_alloc"
 harness = false
 
+[[test]]
+name = "arena_alloc"
+harness = false
+
 [lints.rust]
 # Denied, not forbidden: `scope` erases a job's lifetime in one audited block (README §7.3 lists
 # the kernel among the crates that may use `unsafe`).
 unsafe_code = "deny"
+# `--cfg loom` swaps the pool's atomics for loom's (`src/sync.rs`, KERN-11a).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }
 
 [lints.clippy]
 # This crate owns real time (clocks, timers, network and profiling timestamps), so the clock
