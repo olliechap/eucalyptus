@@ -13,7 +13,9 @@ use euc_geometry::{
 use euc_geometry_build::impostor::{
     BakeMaterial, BakeMesh, BakeSection, ImpostorBake, ImpostorSettings,
 };
-use euc_geometry_format::impostor::{frames_around, Impostor, ImpostorLayout};
+use euc_geometry_format::impostor::{
+    frames_around, Impostor, ImpostorLayout, ImpostorPlane, PlaneFormat,
+};
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::create_pipeline;
@@ -25,7 +27,7 @@ use euc_renderer::{
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
     BindingResource, BindingType, Buffer, BufferDesc, BufferUsage, ComputePassDesc,
-    ComputePipelineDesc, Device, PipelineDesc, PipelineHandle, ShaderStages,
+    ComputePipelineDesc, Device, DeviceDesc, PipelineDesc, PipelineHandle, ShaderStages,
 };
 
 const SIZE: u32 = 128;
@@ -97,6 +99,16 @@ struct Rig {
 
 fn rig() -> Option<Rig> {
     rig_with(|f| f, false).map(|(rig, _)| rig)
+}
+
+/// A plain rig on a device made from `desc`.
+fn rig_on(desc: &DeviceDesc) -> Option<Rig> {
+    let device = Device::for_test(Device::headless_with(desc))?;
+    let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+    let impostors = Impostors::new();
+    r.add_feature(Box::new(ImpostorFeature::new(impostors.clone())))
+        .unwrap();
+    Some(Rig { r, impostors })
 }
 
 /// A rig whose impostor feature `configure` sets up, after the culling feature with `culling`
@@ -2011,4 +2023,175 @@ fn a_view_no_longer_drawn_frees_its_impostor_buffers() {
         );
     }
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
+}
+
+/// `impostor`'s planes block-compressed as the cook does: BC7 and BC5, or ETC2 RGBA8 and EAC
+/// RG11 (APIPE-50c).
+fn compressed(impostor: &Impostor, etc2: bool) -> Impostor {
+    use euc_asset_pipeline::{
+        bc4_encode_block, bc7_encode_block, eac11_encode_block, eac_encode_block,
+        etc2_rgb_encode_block,
+    };
+    let mut out = impostor.clone();
+    let sizes: Vec<usize> = (0..impostor.level_count())
+        .map(|l| impostor.atlas_px(l) as usize)
+        .collect();
+    let encode = |plane: &mut ImpostorPlane, format: PlaneFormat| {
+        for (level, px) in plane.levels.iter_mut().zip(&sizes) {
+            let px = *px;
+            let mut bytes = Vec::with_capacity(px * px);
+            for by in 0..px / 4 {
+                for bx in 0..px / 4 {
+                    let t: [[u8; 4]; 16] = std::array::from_fn(|i| {
+                        let at = ((by * 4 + i / 4) * px + bx * 4 + i % 4) * 4;
+                        level[at..at + 4].try_into().unwrap()
+                    });
+                    let to11 = |v: u8| ((u32::from(v) * 2047 + 127) / 255) as u16;
+                    match format {
+                        PlaneFormat::Bc7 => bytes.extend(bc7_encode_block(&t)),
+                        PlaneFormat::Bc5 => {
+                            bytes.extend(bc4_encode_block(&t.map(|p| p[0])));
+                            bytes.extend(bc4_encode_block(&t.map(|p| p[1])));
+                        }
+                        PlaneFormat::Etc2Rgba8 => {
+                            bytes.extend(eac_encode_block(&t.map(|p| p[3])));
+                            bytes.extend(etc2_rgb_encode_block(&t));
+                        }
+                        PlaneFormat::EacRg11 => {
+                            bytes.extend(eac11_encode_block(&t.map(|p| to11(p[0]))));
+                            bytes.extend(eac11_encode_block(&t.map(|p| to11(p[1]))));
+                        }
+                        PlaneFormat::Rgba8 => unreachable!(),
+                    }
+                }
+            }
+            *level = bytes;
+        }
+        plane.format = format;
+    };
+    let (colour, normal) = if etc2 {
+        (PlaneFormat::Etc2Rgba8, PlaneFormat::EacRg11)
+    } else {
+        (PlaneFormat::Bc7, PlaneFormat::Bc5)
+    };
+    encode(&mut out.albedo, colour);
+    encode(&mut out.normal, normal);
+    encode(&mut out.surface, colour);
+    out
+}
+
+/// One impostor placed in front of the camera, as `rig` draws it.
+fn draw_one(rig: &mut Rig, impostor: Impostor) -> Vec<u8> {
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.4, SIZE, SIZE);
+    let id = rig.impostors.register(impostor).unwrap();
+    rig.impostors
+        .set_group(
+            1,
+            vec![ImpostorPlacement {
+                impostor: id,
+                position: at(0.4, 0.2, -12.0),
+                rotation: Quat::from_axis_angle(Vec3::new(0.3, 1.0, 0.1), 2.0),
+                scale: Vec3::new(1.0, 1.2, 0.9),
+            }],
+        )
+        .unwrap();
+    let image = rig.image(&view);
+    rig.impostors.remove_group(1);
+    image
+}
+
+/// APIPE-50c: an impostor whose planes are in a compression family the device lacks (ETC2 on
+/// lavapipe, BC on a device made without BC) is decoded to RGBA8 on upload and draws as the
+/// uncompressed impostor does; where the device has the family it uploads as it is.
+#[test]
+fn compressed_impostors_draw_on_a_device_with_or_without_their_family() {
+    let mesh = slab([0.9, 0.5, 0.3]);
+    let plain = bake(&mesh, ImpostorLayout::Sphere);
+    let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.4, SIZE, SIZE);
+    // ETC2 on the default device (native where it has ETC2; lavapipe has none, so decoded),
+    // ETC2 on a device made without ETC2 (always decoded), and BC on a device made without BC.
+    for (etc2, without) in [(true, false), (true, true), (false, true)] {
+        let desc = DeviceDesc {
+            compressed_textures: !(without && !etc2),
+            etc2_textures: !(without && etc2),
+            ..DeviceDesc::for_test()
+        };
+        let Some(mut rig) = rig_on(&desc) else {
+            return;
+        };
+        let background = rig.image(&view);
+        let reference = draw_one(&mut rig, plain.clone());
+        let packed = compressed(&plain, etc2);
+        let format = euc_rhi::Format::Etc2Rgba8UnormSrgb;
+        let native = if etc2 {
+            rig.r.device().caps().supports(format)
+        } else {
+            rig.r.device().caps().texture_compression_bc
+        };
+        let drawn = draw_one(&mut rig, packed);
+        let (iou, diff, pixels) = compare(&reference, &drawn, &background);
+        println!(
+            "etc2 {etc2}, family withheld {without}, native {native}: {pixels} pixels, IoU \
+             {iou:.3}, mean difference {diff:.2}"
+        );
+        assert!(pixels > 400, "{pixels}");
+        assert!(iou >= 0.97, "IoU {iou}");
+        assert!(diff <= 4.0, "mean difference {diff}");
+        assert_eq!(rig.counter("impostor.uploads"), 2);
+    }
+}
+
+/// APIPE-50c: the CPU decode's cost on the render thread for an impostor at the default 2048
+/// atlas: three planes, every level, as `decode_plane_level` runs on upload when the device
+/// lacks the planes' family. Run it by hand optimised:
+/// `cargo test --release -p euc_geometry --test impostor measure_impostor_cpu_decode -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement: run it with --release -- --ignored"]
+#[allow(clippy::disallowed_methods)] // Times the decode on the wall clock; not sim code.
+fn measure_impostor_cpu_decode() {
+    use euc_geometry::impostor::decode_plane_level;
+    // Alone in this process for the whole measurement (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut levels = Vec::new();
+    let mut px = 2048u32;
+    while px >= 4 {
+        let bytes: Vec<u8> = (0..(px / 4) * (px / 4) * 2)
+            .flat_map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed.to_le_bytes()
+            })
+            .collect();
+        levels.push((px, bytes));
+        px /= 2;
+    }
+    for (name, planes) in [
+        (
+            "ETC2",
+            [
+                PlaneFormat::Etc2Rgba8,
+                PlaneFormat::EacRg11,
+                PlaneFormat::Etc2Rgba8,
+            ],
+        ),
+        ("BC", [PlaneFormat::Bc7, PlaneFormat::Bc5, PlaneFormat::Bc7]),
+    ] {
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            for format in planes {
+                for (px, bytes) in &levels {
+                    std::hint::black_box(decode_plane_level(format, *px, bytes));
+                }
+            }
+            times.push(started.elapsed().as_secs_f64());
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "{name} impostor, 2048 atlas, three planes: decode median {:.3} s",
+            times[1]
+        );
+    }
 }

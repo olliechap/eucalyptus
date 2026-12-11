@@ -82,6 +82,13 @@ pub enum PlaneFormat {
     Bc7 = 1,
     /// BC5 blocks (two channels) of 4x4 texels, 16 bytes each.
     Bc5 = 2,
+    /// ETC2 RGBA8 blocks (EAC alpha, then ETC2 colour) of 4x4 texels, 16 bytes each: the
+    /// albedo and surface planes of a `web-client-etc2` cook (APIPE-50c). Values are append
+    /// only; an older reader refuses this one as an unknown plane format.
+    Etc2Rgba8 = 3,
+    /// EAC RG11 blocks (two channels) of 4x4 texels, 16 bytes each: the normal plane of a
+    /// `web-client-etc2` cook, as BC5 stores it elsewhere (APIPE-50c).
+    EacRg11 = 4,
 }
 
 impl PlaneFormat {
@@ -90,8 +97,15 @@ impl PlaneFormat {
         let px = u64::from(px);
         match self {
             PlaneFormat::Rgba8 => px * px * 4,
-            PlaneFormat::Bc7 | PlaneFormat::Bc5 => (px / 4) * (px / 4) * 16,
+            PlaneFormat::Bc7 | PlaneFormat::Bc5 | PlaneFormat::Etc2Rgba8 | PlaneFormat::EacRg11 => {
+                (px / 4) * (px / 4) * 16
+            }
         }
+    }
+
+    /// True for the 4x4 block formats.
+    pub fn is_block(self) -> bool {
+        self != PlaneFormat::Rgba8
     }
 }
 
@@ -292,22 +306,22 @@ impl Impostor {
         ([u32::from(x) * px, u32::from(y) * px], px)
     }
 
-    fn planes(&self) -> [(&'static str, &ImpostorPlane, [PlaneFormat; 2]); 3] {
+    fn planes(&self) -> [(&'static str, &ImpostorPlane, [PlaneFormat; 3]); 3] {
         [
             (
                 "albedo",
                 &self.albedo,
-                [PlaneFormat::Rgba8, PlaneFormat::Bc7],
+                [PlaneFormat::Rgba8, PlaneFormat::Bc7, PlaneFormat::Etc2Rgba8],
             ),
             (
                 "normal",
                 &self.normal,
-                [PlaneFormat::Rgba8, PlaneFormat::Bc5],
+                [PlaneFormat::Rgba8, PlaneFormat::Bc5, PlaneFormat::EacRg11],
             ),
             (
                 "surface",
                 &self.surface,
-                [PlaneFormat::Rgba8, PlaneFormat::Bc7],
+                [PlaneFormat::Rgba8, PlaneFormat::Bc7, PlaneFormat::Etc2Rgba8],
             ),
         ]
     }
@@ -427,6 +441,8 @@ impl Impostor {
             0 => Ok(PlaneFormat::Rgba8),
             1 => Ok(PlaneFormat::Bc7),
             2 => Ok(PlaneFormat::Bc5),
+            3 => Ok(PlaneFormat::Etc2Rgba8),
+            4 => Ok(PlaneFormat::EacRg11),
             other => bad(format!("unknown plane format {other}")),
         };
         let formats = [
@@ -759,6 +775,8 @@ mod tests {
         assert!(reason(&|i| i.bounds.center[1] = f32::NAN).contains("bounds"));
         assert!(reason(&|i| i.normal.format = PlaneFormat::Bc7).contains("normal plane"));
         assert!(reason(&|i| i.albedo.format = PlaneFormat::Bc5).contains("albedo plane"));
+        assert!(reason(&|i| i.albedo.format = PlaneFormat::EacRg11).contains("albedo plane"));
+        assert!(reason(&|i| i.normal.format = PlaneFormat::Etc2Rgba8).contains("normal plane"));
         assert!(reason(&|i| {
             i.surface.levels.pop();
         })
@@ -781,5 +799,21 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("atlas larger"));
+    }
+
+    /// APIPE-50c: an ETC2 impostor (ETC2 RGBA8 albedo and surface, EAC RG11 normals; the same
+    /// sizes as BC7 and BC5) round-trips, and its plane format bytes are 3 and 4.
+    #[test]
+    fn etc2_planes_round_trip() {
+        let mut impostor = sample(true);
+        impostor.albedo.format = PlaneFormat::Etc2Rgba8;
+        impostor.normal.format = PlaneFormat::EacRg11;
+        impostor.surface.format = PlaneFormat::Etc2Rgba8;
+        impostor.validate().unwrap();
+        let bytes = impostor.encode();
+        assert_eq!(Impostor::decode(&bytes).unwrap(), impostor);
+        assert_eq!(PlaneFormat::Etc2Rgba8 as u8, 3);
+        assert_eq!(PlaneFormat::EacRg11 as u8, 4);
+        assert!(PlaneFormat::EacRg11.is_block() && !PlaneFormat::Rgba8.is_block());
     }
 }

@@ -81,10 +81,10 @@ impl VirtualTextureDesc {
 
     /// The header the system and the GPU keep for it: the layout at `page_texels`, and no file.
     pub fn header(&self, page_texels: u32) -> Result<VtHeader, VtError> {
-        if self.format.is_block() {
+        if self.format.is_block() || self.format == VtPageFormat::Rgb9e5Ufloat {
             return Err(VtError::Layout(format!(
                 "a runtime virtual texture in {:?}: producers draw pages, so its format must be \
-                 uncompressed",
+                 one a pass can render to",
                 self.format
             )));
         }
