@@ -179,8 +179,35 @@ pub(crate) fn fail(message: &str) {
     set_status(&format!("{COULD_NOT_START}{message}"));
 }
 
-/// The game has started: the page's loading line goes.
+/// The User Timing mark a page sets at its first whole frame (VER-52): its `startTime` is the
+/// milliseconds from navigation, which `xtask web-budget` reads as the time to first frame. It is
+/// set in every build, release included, since that is the build a player loads.
+pub(crate) const FIRST_FRAME_MARK: &str = "euc:first-frame";
+
+/// Sets [`FIRST_FRAME_MARK`] through the global `performance`, once per page: `true` when this
+/// call set it. A global without `performance.mark` sets nothing.
+pub(crate) fn mark_first_frame() -> bool {
+    static MARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if MARKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let global = js_sys::global();
+    let mark = js_sys::Reflect::get(&global, &"performance".into()).and_then(|performance| {
+        let mark = js_sys::Reflect::get(&performance, &"mark".into())?;
+        match mark.dyn_ref::<js_sys::Function>() {
+            Some(mark) => mark.call1(&performance, &FIRST_FRAME_MARK.into()),
+            None => Ok(JsValue::UNDEFINED),
+        }
+    });
+    if let Err(err) = mark {
+        warn(&format!("could not mark the first frame: {err:?}"));
+    }
+    true
+}
+
+/// The game has started: the page's loading line goes, and the first frame is marked (VER-52).
 pub(crate) fn started() {
+    mark_first_frame();
     if let Some(status) = status() {
         status.remove();
     }
@@ -586,3 +613,33 @@ fn loading_line(read: u64, total: Option<u64>) -> String {
         _ => format!("Loading content... {} KB", read / 1024),
     }
 }
+
+#[cfg(test)]
+mod web_tests {
+    use wasm_bindgen::{JsCast, JsValue};
+
+    /// The page's `euc:first-frame` entries.
+    fn marks() -> u32 {
+        let performance = js_sys::Reflect::get(&js_sys::global(), &"performance".into()).unwrap();
+        let by_name = js_sys::Reflect::get(&performance, &"getEntriesByName".into()).unwrap();
+        let entries = by_name
+            .dyn_ref::<js_sys::Function>()
+            .unwrap()
+            .call1(&performance, &JsValue::from_str(super::FIRST_FRAME_MARK))
+            .unwrap();
+        js_sys::Array::from(&entries).length()
+    }
+
+    /// VER-52: `started()` marks the first frame once, however often it is called; run in node by
+    /// `xtask wasm-test`.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn started_marks_the_first_frame_once() {
+        assert_eq!(marks(), 0);
+        super::started();
+        assert_eq!(marks(), 1);
+        super::started();
+        assert!(!super::mark_first_frame());
+        assert_eq!(marks(), 1);
+    }
+}
+

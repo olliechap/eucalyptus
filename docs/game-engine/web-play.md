@@ -160,4 +160,6 @@ Estimate: about 18 agent-days for step 1, 27 for step 2 (with threads, before th
 
 For the P3a phase game on the reference machine in desktop Chrome: first frame within 10 s on a
 50 Mbit/s link, 60 fps at 1080p on its default quality, under 2 GiB of tab memory. For a 2D
-starter game: under 5 MB of compressed download and a first frame within 3 s.
+starter game: under 5 MB of compressed download and a first frame within 3 s. These figures are the defaults of the
+`verify.web.*` settings in `verification.settings.ron`, which `xtask web-budget` (VER-52) reads;
+the two change together, by a person.

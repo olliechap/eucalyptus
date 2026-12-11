@@ -346,6 +346,7 @@ where
                     #[cfg(target_arch = "wasm32")]
                     if !self.shown && client.renderer.settled() {
                         crate::web::started();
+                        crate::web::info(&client.first_frame_line());
                         self.shown = true;
                     }
                 }

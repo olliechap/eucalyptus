@@ -114,6 +114,10 @@ wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 web-sys = { workspace = true, features = ["CanvasRenderingContext2d", "console", "Document", "Element", "Headers", "HtmlCanvasElement", "HtmlElement", "ImageData", "Node", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "Response", "Window"] }
 
+# The browser build's tests, run by `xtask wasm-test` (BUILD-33): the first-frame mark (VER-52).
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+wasm-bindgen-test = { workspace = true }
+
 [dev-dependencies]
 # gi_scene.rs cooks a scene's fields and cards with the lighting baker's mesh processor (LGT-50).
 euc_lighting_bake = { workspace = true }

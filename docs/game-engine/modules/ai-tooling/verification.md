@@ -351,6 +351,18 @@ Resolution (delegated review, 2026-11-15): the real-UDP net soak (MCP-23, `gate.
 
 Implementation note (NETC-32): the hit-verdict row is timed from the shooter's hit confirm (`HitConfirmed`, on the owner slot's timing report) instead of the tick the client hears a verdict. `net_soak` judges it per shot (criterion `hit_confirms`); `net_soak_udp` reports the fire-to-confirm ticks and fails a judged shot with no confirm. NETC-50 (done) removed the heard-tick proxy from both: `net_soak` counts the shots the server judged, from its own verdict events, and `net_soak_udp` pairs each shot with the server's verdict and its confirm (a judged shot with no confirm by the end, fired at least the give-up before it, fails `hit_verdicts`).
 
+### Web budgets
+
+`xtask web-budget` (VER-52) measures a web build in desktop Chrome against
+[web-play.md](../../web-play.md)'s Targets: the time from navigation to the page's
+`euc:first-frame` User Timing mark (set by `euc_client` at the first whole frame, in every
+build), frame times and the main thread's time per frame, tab memory, and compressed download,
+over cold and warm loads on an emulated link. It reports and never gates. The targets and the link
+are the `verify.web.*` settings in `verification.settings.ron` (section "Web budgets"), which a
+game's project may set in its `config/verification.ron`; they are web-play.md's figures, and the
+two change together, by a person. They are not perf-gate budget rows: the figures come from one
+person's machine and gate nothing (`reviews/ver33-tooling-scope-ruling.md` Q4).
+
 ### Visual-bug detection
 
 Frames captured during bot runs (one per second plus on events) are checked by cheap rules first:
