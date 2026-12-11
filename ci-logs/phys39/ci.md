@@ -46,3 +46,7 @@ ci: code pin check failed
 Steps after the code pin check, run one by one:
 check-test-hooks ok; check-feature-tests ok; proto --check ok; check-settings ok; check-plan ok; check-provenance ok; budgets-sync --check ok; rustdoc ok
 Not run: fuzz clippy, browser smoke, clippy browser crates wasm32, wasm tests, cargo deny (not installed).
+
+After merging main at 313d0995 (which holds the aim-assist code-pin rows), on 4c7ab745:
+check-code-pins ok (738 holders classified); check-test-hooks, check-feature-tests, proto --check, check-settings, check-plan, check-provenance and budgets-sync --check ok.
+main changed euc_physics (regions, snapshots, world): euc_physics fmt and clippy (test-faults, all targets, -D warnings) clean, and its full suite in release with test-faults passes.
