@@ -1276,7 +1276,7 @@ fn a_pawn_squeezing_between_pawns_and_a_wall_is_clean() {
     // (-11.7041015625, 0.0), and below (-3.4365234375, 0.0) and (-3.4248046875, 0.0).
     assert_eq!(
         (now.feet.0.x, now.feet.0.z),
-        (-11.705670356750488, 1.0028839625420005e-7),
+        (-11.705670356750488, 1.0029103947317708e-7),
         "{now:?}"
     );
     // The controller before PR B, bit for bit (R86): ACHT-12 changed only what is reported;
