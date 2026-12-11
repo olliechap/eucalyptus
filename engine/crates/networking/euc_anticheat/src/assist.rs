@@ -28,12 +28,29 @@
 //!   the client's interpolated ones bit for bit. [`AssistAuditConfig::differs_review`] makes
 //!   `differs_strikes` in the strike window a `Review`, off by default.
 //!
-//! **What the server cannot know**, so it accepts any honest choice of it: the player's own
-//! tier (`input.aim_assist.tier`, any tier up to the mode's `max_tier`, and `Off`) and gyro
-//! toggle (`input.aim_assist.gyro`, for a gyro frame), and the target the client held before
-//! the tick (none, or the one this frame names). A frame agrees when any of these agrees. So a
-//! client may hold any target its assist could hold, at any tier the mode allows; it cannot add
-//! more than that tier adds, add any on a mouse frame, or pass the bound.
+//! **The player's choices, declared** (ACHT-21, [`crate::AssistDeclarer`]): the client declares its
+//! tier (`input.aim_assist.tier`) and gyro toggle (`input.aim_assist.gyro`) once a session and
+//! on change in an [`AimAssistDeclaration`], each naming the first frame tick it applies to. The
+//! auditor reads them from replication's [`RpcInbox`] and recomputes each frame at the tier and
+//! toggle declared for its tick (the tier capped at the mode's `max_tier`, as the client's runner
+//! caps it), so a client cannot hop tiers between frames; with a tier in force, a pad frame
+//! without assist that the tier would have assisted is sampled too, so `Off` frames are seen.
+//! After a connection's first declaration, no two come into force less than
+//! `anticheat.assist_declare_interval_s` apart in server ticks, whatever first ticks they name:
+//! one that names a sooner tick is deferred to the last one's tick plus the interval
+//! ([`AssistAuditStats::declarations_deferred`]), so back-dating buys no rate. One whose first
+//! tick is further past its receipt than a client may lead (`netcode.max_lead_ms`), or past
+//! the pending cap, is refused (`ASSIST_DECLARE_RATE`, `Info`) and moves nothing. A change after
+//! the first is counted in [`AssistAuditStats::tier_changes`]. These rules are the server's
+//! own: the client's [`crate::AssistDeclarer`] keeps to them, but nothing rests on it. A connection that sends assisted frames for
+//! `anticheat.assist_undeclared_grace_s` with no declaration in force is `ASSIST_UNDECLARED`
+//! (`Info`, once); until it declares, its frames are recomputed at any tier up to the mode's and
+//! either toggle, as before ACHT-21, and counted in [`AssistAuditStats::undeclared`].
+//!
+//! **What the server still cannot know**, so it accepts either: the target the client held
+//! before the tick (none, or the one this frame names). The frame names its target by net id
+//! (`INPUT_FRAME_VERSION` 3), so the server finds it in its own list whatever the order. A frame
+//! agrees when either recomputes it.
 //!
 //! A frame is not sampled without a baseline: the connection's first frame, a frame after a
 //! gap or a synthesised tick, and a frame after a view reset (a respawn, a possession, an
@@ -51,7 +68,10 @@ use euc_input::{
     AIM_ASSIST_MAX_RAD, MAX_AIM_TARGETS,
 };
 use euc_netcode::ServerInputs;
+use euc_replication::RpcInbox;
 use euc_transport::ConnectionId;
+
+use crate::declare::{interval_ticks, AimAssistDeclaration, DEFAULT_INTERVAL_S};
 
 use crate::input::Window;
 use crate::validate::{InspectCtx, ServerValidator};
@@ -67,14 +87,24 @@ pub mod assist_codes {
     /// Observed: the largest axis difference from the nearest recomputation, radians; limit: one
     /// codec step.
     pub const ASSIST_DIFFERS: u16 = 12;
+    /// Assisted frames for the grace period with no declaration in force (ACHT-21), once per
+    /// connection. Observed: seconds since its first assisted frame; limit: the grace.
+    pub const ASSIST_UNDECLARED: u16 = 13;
+    /// A declaration refused (ACHT-21): its first tick further past its receipt than a client
+    /// may lead (observed: that lead, seconds; limit: `netcode.max_lead_ms` in seconds), or
+    /// past the pending cap (observed: declarations pending; limit: the cap). It moves nothing.
+    pub const ASSIST_DECLARE_RATE: u16 = 14;
 }
+
+/// The most declarations a connection may have taken but not yet in force.
+const MAX_PENDING: usize = 8;
 
 /// The server's targets for a connection's player, from its own rewound state: what the game
 /// implements over the view time netcode judged that connection's frame at. Never the client's.
 pub trait ServerAimTargets: Send + Sync {
-    /// Candidates for `conn` looking along `view` this tick, nearest the game's own rules first,
-    /// as the client's [`euc_input::AimAssist`] orders them. Only the first [`MAX_AIM_TARGETS`]
-    /// are used.
+    /// Candidates for `conn` looking along `view` this tick, nearest the game's own rules first.
+    /// The frame names its target by net id (ACHT-21), so the order need not be the client's
+    /// [`euc_input::AimAssist`]'s; it matters only past [`MAX_AIM_TARGETS`], which are dropped.
     fn targets(
         &self,
         world: &World,
@@ -102,6 +132,16 @@ pub struct AssistAuditConfig {
     /// it is only ever `Info`, until a game measures honest agreement against its real
     /// targets (the input spec's bar: 99.9% in soak) and sets the tolerance from it.
     pub differs_review: bool,
+    /// `anticheat.assist_declare_interval_s`, 0.25 to 10: the least time between two
+    /// declarations coming into force, in server ticks; a sooner one is deferred. The client's
+    /// [`crate::AssistDeclarer`] keeps to the same.
+    pub declare_interval_s: f32,
+    /// `anticheat.assist_undeclared_grace_s`, 0.5 to 30: how long a connection may send
+    /// assisted frames before a declaration is in force.
+    pub undeclared_grace_s: f32,
+    /// The server's `netcode.max_lead_ms`: a declaration whose first tick is further than this
+    /// past the tick it was received is refused.
+    pub max_lead_ms: u32,
 }
 
 impl Default for AssistAuditConfig {
@@ -112,6 +152,9 @@ impl Default for AssistAuditConfig {
             strike_window_s: 1.0,
             differs_strikes: 3,
             differs_review: false,
+            declare_interval_s: DEFAULT_INTERVAL_S,
+            undeclared_grace_s: 2.0,
+            max_lead_ms: 300,
         }
     }
 }
@@ -159,7 +202,12 @@ impl SampleKey {
 pub struct AssistAuditStats {
     /// Real frames that carried assist.
     pub assisted: u64,
-    /// Assisted frames recomputed.
+    /// Real frames with no assist that the tier declared for them would have given some (a
+    /// pad frame under a tier above `Off`; ACHT-21): sampled as assisted frames are, so
+    /// `assisted + owed` is every frame that is `checked`, `sampled_out`, `shed` or
+    /// `no_baseline`.
+    pub owed: u64,
+    /// Assisted (and owed) frames recomputed.
     pub checked: u64,
     /// Assisted frames left out by the sample.
     pub sampled_out: u64,
@@ -174,6 +222,18 @@ pub struct AssistAuditStats {
     pub mouse_assist: u64,
     pub out_of_bounds: u64,
     pub differed: u64,
+    /// Declarations taken (ACHT-21).
+    pub declarations: u64,
+    /// Declarations refused: a first tick past a client's lead, or past the pending cap.
+    pub declarations_refused: u64,
+    /// Declarations taken whose first tick was sooner than the interval after the last one's
+    /// in-force tick, so deferred to it.
+    pub declarations_deferred: u64,
+    /// Declarations that changed a connection's tier or gyro toggle once in force, after its
+    /// first.
+    pub tier_changes: u64,
+    /// Recomputed frames with no declaration in force, checked at any tier.
+    pub undeclared: u64,
 }
 
 #[derive(Default)]
@@ -181,6 +241,17 @@ struct Conn {
     /// The tick and view of the connection's last real frame.
     last: Option<(u64, ViewAngles)>,
     differs: Window,
+    /// The tier and gyro toggle declared for the frames now coming in.
+    declared: Option<(AssistTier, bool)>,
+    /// Declarations taken whose in-force tick is still ahead, in tick order, each with
+    /// `from_tick` set to its in-force tick.
+    pending: Vec<AimAssistDeclaration>,
+    /// The tick the last declaration taken comes into force: the next comes no sooner than
+    /// this plus the interval.
+    last_in_force: Option<u64>,
+    /// The tick of the first assisted frame, for the grace.
+    first_assisted: Option<u64>,
+    undeclared_reported: bool,
 }
 
 /// The aim-assist audit. Register it with [`crate::AntiCheatServer::register_validator`].
@@ -198,6 +269,9 @@ pub struct AimAssistAuditor {
     targets: Vec<AimTarget>,
     /// This tick's connections with a frame, for the rotating start.
     order: Vec<ConnectionId>,
+    /// The receipt tick of the newest declaration read from the inbox: one a later tick still
+    /// sees (several ticks in a frame) is not read twice.
+    inbox_through: Option<u64>,
 }
 
 /// How a sampled frame compared with the server's recomputations.
@@ -259,6 +333,16 @@ impl AimAssistAuditor {
                 sample_n: config.sample_n.clamp(1, 64),
                 max_per_tick: config.max_per_tick.clamp(1, 32),
                 differs_strikes: config.differs_strikes.max(1),
+                declare_interval_s: if config.declare_interval_s.is_finite() {
+                    config.declare_interval_s.clamp(0.25, 10.0)
+                } else {
+                    DEFAULT_INTERVAL_S
+                },
+                undeclared_grace_s: if config.undeclared_grace_s.is_finite() {
+                    config.undeclared_grace_s.clamp(0.5, 30.0)
+                } else {
+                    2.0
+                },
                 ..config
             },
             key,
@@ -267,6 +351,7 @@ impl AimAssistAuditor {
             shared: Arc::default(),
             targets: Vec::with_capacity(MAX_AIM_TARGETS),
             order: Vec::new(),
+            inbox_through: None,
         }
     }
 
@@ -281,25 +366,32 @@ impl AimAssistAuditor {
 
     /// Whether any honest choice the server cannot see recomputes `delta` (see the module
     /// doc): each is one run of [`aim_assist`], compared as [`euc_input::audit_check`] compares.
+    /// With a declaration in force, only its tier and toggle are tried.
     fn recompute(
         &self,
         input: AssistInput,
         delta: AimAssistDelta,
         targets: &[AimTarget],
+        declared: Option<(AssistTier, bool)>,
     ) -> Recomputed {
-        let named = delta
-            .target
-            .and_then(|i| targets.get(usize::from(i)))
-            .map(|t| t.net_id);
-        let gyros: &[bool] = if input.source == LookSource::Gyro {
-            &[true, false]
-        } else {
-            &[true]
+        let named = delta.target;
+        let declared_tier;
+        let declared_gyro;
+        let (tiers, gyros): (&[AssistTier], &[bool]) = match declared {
+            // Capped, not filtered: an honest player's own High under a Standard mode runs at
+            // Standard, as the client's runner caps it.
+            Some((tier, gyro)) => {
+                declared_tier = [tier.min(self.settings.max_tier)];
+                declared_gyro = [gyro];
+                (&declared_tier, &declared_gyro)
+            }
+            None if input.source == LookSource::Gyro => (&TIERS, &[true, false]),
+            None => (&TIERS, &[true]),
         };
         let step = audit_step();
         let mut nearest = f32::INFINITY;
         let mut close = false;
-        for &tier in TIERS.iter().filter(|t| **t <= self.settings.max_tier) {
+        for &tier in tiers.iter().filter(|t| **t <= self.settings.max_tier) {
             for &gyro in gyros {
                 for previous in [None, named] {
                     let settings = AimAssistSettings {
@@ -345,6 +437,15 @@ impl AimAssistAuditor {
         let synthesized = frame.flags.contains(InputFrameFlags::SYNTHESIZED);
         let reset = ctx.view_resets.binary_search(&conn).is_ok();
         let c = self.conns.entry(conn).or_default();
+        // The declarations whose first tick this frame reaches come into force.
+        let due = c.pending.iter().take_while(|d| d.from_tick <= tick).count();
+        for d in c.pending.drain(..due) {
+            let now = (d.assist_tier(), d.gyro);
+            if c.declared.is_some_and(|was| was != now) {
+                self.stats.tier_changes += 1;
+            }
+            c.declared = Some(now);
+        }
         let start = match c.last {
             Some((last, view)) if tick == last + 1 && !synthesized && !reset => Some(view),
             _ => None,
@@ -353,17 +454,48 @@ impl AimAssistAuditor {
         if synthesized {
             return;
         }
+        let declared = c.declared;
+        let source = LookSource::of_frame(frame);
         let d = frame.aim_assist;
         if d.yaw == 0.0 && d.pitch == 0.0 && d.target.is_none() {
-            return;
+            // With a declaration in force that gives this frame's look assist, a frame without
+            // any is a choice too (`Off` while flicking away), so it is sampled as an assisted
+            // one is. Without one, the server cannot tell it from `Off`.
+            let owed = declared.is_some_and(|(tier, gyro)| {
+                tier.min(self.settings.max_tier) != AssistTier::Off
+                    && match source {
+                        LookSource::Mouse => false,
+                        LookSource::Stick => true,
+                        LookSource::Gyro => gyro,
+                    }
+            });
+            if !owed {
+                return;
+            }
+            self.stats.owed += 1;
+        } else {
+            self.stats.assisted += 1;
+            if declared.is_none() && !c.undeclared_reported {
+                let first = *c.first_assisted.get_or_insert(tick);
+                let since = tick.saturating_sub(first);
+                if since >= ctx.ticks(self.config.undeclared_grace_s) {
+                    c.undeclared_reported = true;
+                    out.push(event(
+                        conn,
+                        tick,
+                        ASSIST_UNDECLARED,
+                        Severity::Info,
+                        since as f32 / ctx.tick_rate as f32,
+                        self.config.undeclared_grace_s,
+                    ));
+                }
+            }
         }
-        self.stats.assisted += 1;
         let largest = if d.yaw.is_nan() || d.pitch.is_nan() {
             f32::NAN
         } else {
             d.yaw.abs().max(d.pitch.abs())
         };
-        let source = LookSource::of_frame(frame);
         if source == LookSource::Mouse && (d.yaw != 0.0 || d.pitch != 0.0) {
             self.stats.mouse_assist += 1;
             out.push(event(
@@ -404,6 +536,9 @@ impl AimAssistAuditor {
         }
         *budget -= 1;
         self.stats.checked += 1;
+        if declared.is_none() {
+            self.stats.undeclared += 1;
+        }
         let look = ViewAngles {
             yaw: wrap(frame.view.yaw - start.yaw),
             pitch: frame.view.pitch - start.pitch,
@@ -420,7 +555,7 @@ impl AimAssistAuditor {
         self.targets_of
             .targets(ctx.world, conn, start, &mut targets);
         targets.truncate(MAX_AIM_TARGETS);
-        let verdict = self.recompute(input, d, &targets);
+        let verdict = self.recompute(input, d, &targets, declared);
         self.targets = targets;
         match verdict {
             Recomputed::Agrees => self.stats.agreed += 1,
@@ -447,6 +582,64 @@ impl AimAssistAuditor {
                     audit_step(),
                 ));
             }
+        }
+    }
+}
+
+impl AimAssistAuditor {
+    /// Takes or refuses the declarations replication received since the last tick read.
+    fn read_declarations(&mut self, ctx: &InspectCtx<'_>, out: &mut Vec<ViolationEvent>) {
+        let Some(inbox) = ctx.world.resource::<RpcInbox<AimAssistDeclaration>>() else {
+            return;
+        };
+        let interval = interval_ticks(self.config.declare_interval_s, ctx.tick_rate);
+        let max_lead = euc_netcode::max_lead_ticks(self.config.max_lead_ms, ctx.tick_rate);
+        let through = self.inbox_through;
+        for r in inbox.received() {
+            if through.is_some_and(|t| r.tick <= t) || ctx.connected.binary_search(&r.from).is_err()
+            {
+                continue;
+            }
+            self.inbox_through = Some(self.inbox_through.map_or(r.tick, |t| t.max(r.tick)));
+            let mut d = r.rpc;
+            let c = self.conns.entry(r.from).or_default();
+            let lead = d.from_tick.saturating_sub(r.tick);
+            let refused = if lead > max_lead {
+                Some((
+                    lead as f32 / ctx.tick_rate as f32,
+                    self.config.max_lead_ms as f32 / 1000.0,
+                ))
+            } else if c.pending.len() >= MAX_PENDING {
+                Some((c.pending.len() as f32, MAX_PENDING as f32))
+            } else {
+                None
+            };
+            if let Some((observed, limit)) = refused {
+                self.stats.declarations_refused += 1;
+                out.push(event(
+                    r.from,
+                    ctx.tick,
+                    assist_codes::ASSIST_DECLARE_RATE,
+                    Severity::Info,
+                    observed,
+                    limit,
+                ));
+                continue;
+            }
+            // A first tick already past comes into force on this tick's frame: that is its
+            // in-force tick. After the first, none comes into force sooner than the interval
+            // after the last one's, whatever first tick the client names: a back-dated one is
+            // deferred, not taken at once.
+            d.from_tick = d.from_tick.max(ctx.tick);
+            if let Some(earliest) = c.last_in_force.map(|last| last.saturating_add(interval))
+                && d.from_tick < earliest
+            {
+                d.from_tick = earliest;
+                self.stats.declarations_deferred += 1;
+            }
+            self.stats.declarations += 1;
+            c.last_in_force = Some(d.from_tick);
+            c.pending.push(d);
         }
     }
 }
@@ -488,6 +681,7 @@ impl ServerValidator for AimAssistAuditor {
                 .retain(|c, _| ctx.connected.binary_search(c).is_ok());
         }
         let strike_ticks = ctx.ticks(self.config.strike_window_s);
+        self.read_declarations(ctx, out);
         let mut budget = self.config.max_per_tick;
         if let Some(inputs) = ctx.world.resource::<ServerInputs>() {
             // Connections in id order from a start that moves on each tick, so the cap sheds

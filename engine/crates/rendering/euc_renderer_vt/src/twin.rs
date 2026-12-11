@@ -87,10 +87,16 @@ impl CpuAtlas {
 }
 
 /// A texel of an uncompressed format (`t` holds its [`VtPageFormat::texel_bytes`]) as linear
-/// floats: RGBA16F's halves as they are, sRGB colour through the cook's table.
+/// floats: RGBA16F's halves as they are, RGB9E5 by its shared exponent with alpha 1, sRGB
+/// colour through the cook's table.
 pub fn decode(format: VtPageFormat, t: &[u8]) -> [f32; 4] {
     if format == VtPageFormat::Rgba16Float {
         return std::array::from_fn(|c| f16_to_f32(u16::from_le_bytes([t[c * 2], t[c * 2 + 1]])));
+    }
+    if format == VtPageFormat::Rgb9e5Ufloat {
+        let [r, g, b] =
+            euc_asset_format::etc::rgb9e5_decode(u32::from_le_bytes([t[0], t[1], t[2], t[3]]));
+        return [r, g, b, 1.0];
     }
     let mut out = [0.0; 4];
     for c in 0..4 {
@@ -101,6 +107,17 @@ pub fn decode(format: VtPageFormat, t: &[u8]) -> [f32; 4] {
         };
     }
     out
+}
+
+/// A header's fallback (the top mip's mean) as linear floats: four halves for every HDR format,
+/// RGB9E5 included, else four bytes of the format a device without BC holds.
+pub fn decode_fallback(header: &euc_asset_format::vt::VtHeader) -> [f32; 4] {
+    let format = if header.format.is_hdr() {
+        VtPageFormat::Rgba16Float
+    } else {
+        header.format.uncompressed()
+    };
+    decode(format, &header.fallback)
 }
 
 /// Bilinear filtering of `texel` at `(x, y)` in texels, texel centres at `.5`.
@@ -156,7 +173,7 @@ pub fn sample_mip(
     let px = ((uv[0] * mw as f32 / page as f32).floor() as u32).min(pw - 1);
     let py = ((uv[1] * mh as f32 / page as f32).floor() as u32).min(ph - 1);
     let Some(entry) = table.entry(mip, px, py) else {
-        return decode(header.format.uncompressed(), &header.fallback);
+        return decode_fallback(header);
     };
     let shift = entry.mip - mip;
     let (rx, ry) = (px >> shift, py >> shift);
