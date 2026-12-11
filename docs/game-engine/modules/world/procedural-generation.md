@@ -202,7 +202,7 @@ node and the cell of the node's lattice it came from, not `(node, tile, local in
 model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
 the reasons.
 
-**Review (PROC-12).** `euc_procgen_bake`'s `tools` feature registers six `procgen_*` agent tools in
+**Done (PROC-12).** `euc_procgen_bake`'s `tools` feature registers six `procgen_*` agent tools in
 the engine server: `procgen_nodes` (node types with their pins and parameters, by category),
 `procgen_graph_get` (a graph file as JSON with its content hash), `procgen_graph_validate` (every
 compile error of a graph file or of graph JSON), `procgen_preview` (runs chosen output pins over

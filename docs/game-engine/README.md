@@ -394,7 +394,7 @@ optional dependency that its `tools` feature alone turns on (MCP-16). Rule 5 is 
   later" plan workable).
 - Exception: plain functions over bytes whose types never cross a crate's public API may be used
   directly where needed. Today that is `blake3` (content hashes in `euc_asset_db`, `euc_gameplay`
-  saves and `euc_package` manifests; decided 2026-10-16 while merging phase 2), alongside helpers such as
+  saves and `euc_package` manifests; decided 2026-10-16 while merging phase 2) and `zeroize` (wiping key and token buffers in `euc_online`, `euc_online_svc` and `euc_tls`; signed off as qa-lead and security, `reviews/p4-batch957-965-security.md` §1), alongside helpers such as
   `bytemuck`. Every such crate is still declared once in `[workspace.dependencies]`.
 - On-device ML inference goes through one crate, `euc_inference` (planned, L2, owned by
   [behaviour](modules/game-ai/behavior.md)), which wraps the ONNX runtime. `euc_behavior_intent`,

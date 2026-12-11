@@ -69,6 +69,9 @@ pub struct ReplicatedDesc {
     pub max_hz: Option<u16>,
     /// The quantisation profile's name.
     pub profile: Option<&'static str>,
+    /// `owner_exact` (REPL-25): the entity's owner gets the component's exact codec
+    /// (`NetCodec::encode_exact`) on the snapshot stream; every other client the quantised one.
+    pub owner_exact: bool,
 }
 
 impl ReplicatedDesc {
@@ -79,6 +82,7 @@ impl ReplicatedDesc {
         priority: 1.0,
         max_hz: None,
         profile: None,
+        owner_exact: false,
     };
 
     pub const fn with_stream(mut self, v: StreamKind) -> Self {
@@ -103,6 +107,11 @@ impl ReplicatedDesc {
 
     pub const fn with_profile(mut self, v: &'static str) -> Self {
         self.profile = Some(v);
+        self
+    }
+
+    pub const fn with_owner_exact(mut self) -> Self {
+        self.owner_exact = true;
         self
     }
 }
@@ -160,9 +169,14 @@ impl From<ReplicatedSpec<'static>> for ReplicatedDesc {
             Some(hz) => desc.with_max_hz(hz),
             None => desc,
         };
-        match spec.profile {
+        let desc = match spec.profile {
             Some(profile) => desc.with_profile(profile),
             None => desc,
+        };
+        if spec.owner_exact {
+            desc.with_owner_exact()
+        } else {
+            desc
         }
     }
 }
@@ -226,15 +240,24 @@ mod tests {
             .with_condition(ReplicationCondition::TeamOnly)
             .with_priority(2.0)
             .with_max_hz(30)
-            .with_profile("vehicle");
+            .with_profile("vehicle")
+            .with_owner_exact();
         assert_eq!(
-            (d.stream, d.condition, d.priority, d.max_hz, d.profile),
+            (
+                d.stream,
+                d.condition,
+                d.priority,
+                d.max_hz,
+                d.profile,
+                d.owner_exact
+            ),
             (
                 StreamKind::Event,
                 ReplicationCondition::TeamOnly,
                 2.0,
                 Some(30),
-                Some("vehicle")
+                Some("vehicle"),
+                true
             )
         );
     }

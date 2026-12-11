@@ -1135,7 +1135,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | WTHR-13 | review |
+| P4 | XS | WTHR-13 | done |
 
 **Goal.** Filed by the WTHR-13 done ruling (`reviews/done-sweep/batch44-ruling-b.md`, Addendum).
 Wind bench figures that a shared VM cannot move, and samples long enough to average over a steal
@@ -1160,7 +1160,7 @@ stable to within 1 % across two runs.
 
 **Spec.** [time-weather.md](../../modules/world/time-weather.md) (Performance budgets).
 
-**Built (review).** Only `euc_weather/tests/bench.rs` changed.
+**Built.** Only `euc_weather/tests/bench.rs` changed.
 - `wind_samples` times `SAMPLE_BATCHES` (32) batches of 1,024 queries a sample after one warm-up
   and returns milliseconds a batch. `bench_wind_one` still records nanoseconds a query and
   `bench_wind_batch` milliseconds a batch. The old extra `euc_weather::wind_one_x1024` record
@@ -1189,6 +1189,8 @@ stable to within 1 % across two runs.
   0.05 ms and 80 ns targets.
 - Logs: `ci-logs/wthr14/` (`before-*.log`, `after-*.log` with the host headers and steal,
   `instr.log`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-e-ruling.md` row 7: MARK; built in #957 (`a29c65710`); `ci-logs/wthr14/`; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ## Module rules for implementers
 

@@ -52,12 +52,15 @@ pub struct VisualError {
 /// derive refuses `#[replicated(stream = event)]`, and [`Prediction::register`] refuses a
 /// hand-written impl on the event stream at compile time.
 ///
-/// `matches` is the reconcile test: its tolerance for each field is at least that field's codec
-/// step, since server state arrives quantised and prediction runs at full precision.
+/// `matches` is the reconcile test. A `#[replicated(owner_exact)]` type reaches its owner
+/// bit-exact (REPL-25), so its tolerances may be below the codec's step; a type that is not, or
+/// an entity predicted by a client that does not own it, arrives quantised, and its tolerance for
+/// each field must be at least that field's codec step.
 ///
 /// The derive sees only a field's own `#[net]` keys. A field whose type quantises inside its own
-/// `NetCodec` (a nested struct of ranged `f32`s) compares by `==` and so rolls back every tick
-/// until REPL-25; split it into ranged `f32` fields, or write `matches` by hand.
+/// `NetCodec` (a nested struct of ranged `f32`s) compares by `==`, so it needs `owner_exact` on
+/// the component, or ranged `f32` fields, or a hand-written `matches`, to avoid a rollback every
+/// tick.
 pub trait PredictedComponent: Replicated + Copy {
     /// Whether this component carries its entity's pose (`#[predicted(pose)]`). Only an entity
     /// with a pose carrier gets a smoothing offset when it becomes predicted; any other entity

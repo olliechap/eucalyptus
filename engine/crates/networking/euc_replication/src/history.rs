@@ -101,12 +101,16 @@ pub(crate) struct StateBuf {
     /// `(id, bits, offset into bytes)`, in id order.
     comps: Vec<(ComponentNetId, u32, usize)>,
     bytes: Vec<u8>,
+    /// Whether the `owner_exact` components hold their exact encodings (REPL-25), as the
+    /// entity's owner gets them.
+    pub exact: bool,
 }
 
 impl StateBuf {
     pub fn clear(&mut self) {
         self.comps.clear();
         self.bytes.clear();
+        self.exact = false;
     }
 
     #[allow(dead_code)]

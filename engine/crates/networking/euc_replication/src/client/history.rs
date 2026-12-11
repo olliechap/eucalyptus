@@ -40,6 +40,9 @@ impl Comp {
 pub(crate) struct StateRef<'a> {
     comps: &'a [Comp],
     bytes: &'a [u8],
+    /// Whether its `owner_exact` components hold the exact codec's encodings, as the server
+    /// sends its owner (REPL-25). A delta keeps its baseline's.
+    pub exact: bool,
 }
 
 impl<'a> StateRef<'a> {
@@ -72,6 +75,8 @@ impl<'a> StateRef<'a> {
 pub(crate) struct Staged {
     pub net: NetEntity,
     pub full: bool,
+    /// The full state's exact flag, or the delta's baseline's (REPL-25).
+    pub exact: bool,
     /// Its components in [`Decoded::comps`]; `None`: the delta's baseline is gone, and the
     /// body was skipped.
     pub state: Option<(u32, u32)>,
@@ -103,6 +108,7 @@ impl Decoded {
         Some(StateRef {
             comps: &self.comps[first as usize..(first + count) as usize],
             bytes: &self.bytes,
+            exact: s.exact,
         })
     }
 }
@@ -112,17 +118,20 @@ impl Decoded {
 pub(crate) struct Copied {
     comps: Vec<Comp>,
     bytes: Vec<u8>,
+    exact: bool,
 }
 
 impl Copied {
     pub fn set(&mut self, state: StateRef<'_>) {
         copy_into(state, &mut self.comps, &mut self.bytes);
+        self.exact = state.exact;
     }
 
     pub fn state(&self) -> StateRef<'_> {
         StateRef {
             comps: &self.comps,
             bytes: &self.bytes,
+            exact: self.exact,
         }
     }
 }
@@ -130,7 +139,12 @@ impl Copied {
 /// Where a held state lives.
 #[derive(Clone, Copy, Debug)]
 enum Place {
-    Arena { slot: u32, first: u32, count: u32 },
+    Arena {
+        slot: u32,
+        first: u32,
+        count: u32,
+        exact: bool,
+    },
     Kept(u32),
 }
 
@@ -262,11 +276,17 @@ impl History {
 
     fn place(&self, place: Place) -> StateRef<'_> {
         match place {
-            Place::Arena { slot, first, count } => {
+            Place::Arena {
+                slot,
+                first,
+                count,
+                exact,
+            } => {
                 let arena = &self.arenas[slot as usize];
                 StateRef {
                     comps: &arena.comps[first as usize..(first + count) as usize],
                     bytes: &arena.bytes,
+                    exact,
                 }
             }
             Place::Kept(k) => self.kept[k as usize].state(),
@@ -342,6 +362,7 @@ impl History {
             StateRef {
                 comps: &comps,
                 bytes: &bytes,
+                exact: false,
             },
         );
     }
@@ -413,6 +434,7 @@ impl History {
             slot: slot as u32,
             first,
             count: state.len() as u32,
+            exact: state.exact,
         }
     }
 
@@ -433,7 +455,13 @@ impl History {
             let Some(k) = here else {
                 continue;
             };
-            let Place::Arena { first, count, .. } = index[k].1 else {
+            let Place::Arena {
+                first,
+                count,
+                exact,
+                ..
+            } = index[k].1
+            else {
                 continue;
             };
             if k + 1 < index.len() {
@@ -452,6 +480,7 @@ impl History {
             self.kept[kept as usize].set(StateRef {
                 comps: &arena.comps[first as usize..(first + count) as usize],
                 bytes: &arena.bytes,
+                exact,
             });
             index[k].1 = Place::Kept(kept);
         }

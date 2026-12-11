@@ -2229,7 +2229,7 @@ Still open:
 - Person check: LGT-34: on the reference GPU, run `measure_capture_encode_two_region` (both variants, one 128² capture) beside APIPE-40's `bench_capture_encode` line, and confirm the default (two-region on at High and Ultra only): if the two-region encode is over the 0.6 ms hard limit, file a WP to turn it off at High or make the score cheaper. (batch39-ruling-a.md P2)
 - Person check: LGT-37: on the reference GPU, run `cargo test --release -p euc_lighting --test probe_pages -- --ignored measure_probe_pages --nocapture` and record `lighting.resolve` flat and paged (lavapipe: 1.95 and 3.59 ms at 256²), and the forward pass with paged probes; a cost a person finds too high goes to a WP (a budget row or a cheaper lookup). (batch39-ruling-a.md P2)
 - Person check: REND-33: run `cargo test --release -p euc_renderer --test bench_rebase -- --ignored --nocapture` on the reference machine and record the `bench_rebase` samples in `verify/baselines/reference/euc_renderer.json` (≤ 1.5 ms, hard limit 3 ms; 4.4 ms on the 2.1 GHz container, almost all for the 16,384 full instances). A hard-limit miss files the cell-relative full instances named in REND-33's Still open.
-- Person check: POST-18: on the reference GPU at 4K with DRS held at 0.5, time the fog, cluster and cloud passes against the same passes at a native 0.5 render size; the difference is the cost of dispatching over the allocation, which POST-27 removes (`reviews/done-sweep/batch42-ruling-a.md` R2).
+- Person check: POST-18: on the reference GPU at 4K with DRS held at 0.5, time the fog, cluster and cloud passes against the same passes at a native 0.5 render size; the difference is the cost of dispatching over the allocation, which POST-27 removes (`reviews/done-sweep/batch42-ruling-a.md` R2); since POST-27 (done) the dispatches cover the rectangle, so the two should be close, and this run is also POST-27's re-timing (`reviews/done-sweep/sweep-all-d-ruling.md` row 10).
 - Person check: TERR-26: on reference hardware, run `cargo test --release -p euc_terrain_cook --test bench_editor -- --ignored --nocapture` and record `euc_terrain::bench_brush_stroke` (≤ 8 ms, hard limit 16 ms; 18.5 ms on a 4-core container, so TERR-37 is filed) and `euc_terrain::bench_region_recook` (≤ 1 s, 3 s; 475 ms there) into their rows of `verify/baselines/reference/euc_terrain.json` (`reviews/done-sweep/batch43-ruling-a.md` A1).
 - Person check: WPART-28: WPART-19's incremental HLOD rebuild on the P4 world's cook (`eucalyptus-cook world hlod`, one moved object), against the budget row's 20 s target and 60 s hard limit.
 - Person check: LGT-09: the surface cache update's GPU time at Medium and High on the reference GPU (`measure_surface_cache_update` prints it), against the spec's 1.0 ms for both caches.
@@ -2245,6 +2245,9 @@ Still open:
 - Person check: VOX-12: on the reference machine, run `cargo test --release -p euc_voxel_net --test edits_net -- --exact the_sync_pass_cost_at_64_clients_and_1024_regions --nocapture` and put the printed figure in the voxel spec's CPU row ("The server's voxel flush, sync pass included, with nothing to send, at 64 clients × 1,024 regions", ≤ 0.25 ms a send; 0.110 to 0.114 ms optimised in a cloud container). Over 0.25 ms, file a WP. (batch52-ruling.md B1)
 - Person check: LGT-43: on the reference GPU at 1440p with SDF GI on, the card capture's GPU time (the capture raster and `lighting.surface_cache_capture`) in a steady frame at `r.gi.surface_cache_captures` 16 (Medium) and 64 (High), and over a camera cut that makes hundreds of cards resident, against the spec's 1.0 ms for both caches; over it, file a WP to batch cards into one pass (a scratch atlas). (batch53-ruling.md B1)
 - Person check: WPART-34: (carried from MEM-19) whether 16 MB suits the P4w 3D slice's cells. Measure the slice's largest cell's arena use on a page (the P3a phase game's web build in Chrome, with VER-33's run) and set `mem.web_cell_arena_reserve_mb`'s default from it with headroom; a cell over the cap fails its allocation. (batch56-ruling.md B3)
+- Person check: APIPE-50b, APIPE-52: on a 16-core reference machine, run `cargo test --release -p euc_asset_pipeline --test bench_bc7 bench_bc7_4k -- --ignored --nocapture`, the same with `--test bench_etc2 bench_etc2_4k`, and `measure_cook_scaling_4k`, against the module spec's two 4K cook rows (1.5 s target, 4 s hard limit). Here on 4 cores `bench_etc2_4k` took 6.12 to 7.66 s, and APIPE-52's scaling fit projects 1.88 s (BC7) and 2.82 s (ETC2) on 16. APIPE-52 is held on this run: both within 1.5 s marks it done; either over files the narrower-search WP of `reviews/p4w-pr1030-review.md` §5, which takes the 1.5 s target, and APIPE-52 is marked done on its delivered scope. The `bench_bc7_4k` run also answers the APIPE-14/APIPE-39 lines above. (sweep-all-a2-ruling rows 8, 15)
+- Person check: PHYS-39: on the reference runner, with today's controller's control row within 15% of its reference (R181), run the shipped `mover-cost` (`euc_verify_bots`, release, no `test-faults`, load under 1) and record the open field's and the wall's absolute bars at 0 m (mean ≤ 8 µs and ≤ 15 µs). A slower host met them (4.23 and 9.27 µs; its control row 9.0 to 9.5 µs against 6.1 to 6.5 µs, `ci-logs/phys39/bench-shipped-after.log`) but they were not judged there. A miss reopens PHYS-39's cost as a defect. (sweep-all-c-ruling.md PHYS-39)
+- Person check: TERR-37: on reference hardware, `cargo test --release -p euc_terrain_cook --test bench_editor -- --ignored --nocapture`: record `euc_terrain::bench_brush_stroke` against the Brush stroke apply row (≤ 8 ms, hard limit 16 ms; 5.0 to 5.6 ms on a 4-core container, 11.2 ms on one core) and `bench_brush_paint` (no row; 21.6 to 22.1 ms there), with TERR-26's line above. (sweep-all-e-ruling.md row 5)
 
 ### VER-21 GPU tests fail when an adapter is required
 
@@ -2388,7 +2391,7 @@ Still open:
 - Person check: VER-40 (after #910): the smoke now pins its page to 960x340 through CDP, so its runs no longer show how the page sizes itself in a real window. In the same macOS and Windows runs, build and serve the fixture (`cargo run -p xtask -- web --manifest-path xtask/fixtures/web_2d/Cargo.toml --out <dir> --serve`), open it in desktop Chrome at your own window size, resize the window and go full screen, and confirm the canvas fills the window without stretching or a blurry frame.
   - Windows (Ollie, 2026-12-01, `ci-logs/p4w/ver40-windows-ollie-7ff32c04.log`): at `7ff32c04` the frame checks passed on WebGPU (`intel gen-12lp`) and on WebGL2 (SwiftShader, the default then), with no golden yet. Since `13cce910` the default WebGL2 run draws on D3D11, which has not run on hardware; one Windows re-run at the merged head closes that and RHI-34's WebGL2 half together. The Windows canvas was not the golden's size (about 936 wide), so the golden is compared only as the #907 review's R1 rules (VER-43). macOS is still to run.
 - Person check: AUD-19: in desktop Chrome on real hardware, sound starts after the first click or key press and not before, with no autoplay warning in the console; on a phone, a touch's end starts it, on Android Chrome and on iOS Safari. If iOS Safari stays silent, file a WP that opens the output inside the event that carries the gesture (reviews/done-sweep/retro-AUD-19.md S1).
-- Person check: AUD-20: in desktop Chrome, Edge, Firefox and Safari, and on Android Chrome and iOS Safari, run `euc_audio_codec`'s `webcodecs_decodes_the_cooked_packets_as_libopus_does` (`wasm-bindgen-test-runner` with `WASM_BINDGEN_USE_BROWSER=1`, a visible browser); it must match libopus with the exact frame count and at least 120 dB for the whole fixture and each seek, and a browser without WebCodecs must refuse Opus with `NO_WEBCODECS` and play the rest. Record each browser's dB. Node has no WebCodecs, so the gate has no browser-decode guard; if a headless browser with WebCodecs can run it, file a WP that adds it to the gate (reviews/p4w-pr953-review.md N4, N5).
+- Person check: AUD-20: in desktop Chrome, Edge, Firefox and Safari, and on Android Chrome and iOS Safari, run `euc_audio_codec`'s `webcodecs_decodes_the_cooked_packets_as_libopus_does` (`wasm-bindgen-test-runner` with `WASM_BINDGEN_USE_BROWSER=1`, a visible browser); it must match libopus with the exact frame count and at least 120 dB for the whole fixture and each seek, and a browser without WebCodecs must refuse Opus with `NO_WEBCODECS` and play the rest. Record each browser's dB. Node has no WebCodecs, so the gate has no browser-decode guard; if a headless browser with WebCodecs can run it, file a WP that adds it to the gate (reviews/p4w-pr953-review.md N4, N5). Since AUD-22, a seek's reset builds the new decoder before it closes the old one; the seeks run here also cover that reset in each browser (sweep-all-a2-ruling rows 1, 2).
 - Person check: GEOM-22: look at a real tree's and a real building's impostor shadow on the ground in a viewport against its mesh's.
 - Person check: GEOM-22, GEOM-23, GEOM-24, GEOM-27: run `euc_geometry` `tests/impostor.rs` and `euc_terrain_render` `far_trees_cast_their_impostors_shadow` on real GPU hardware; GEOM-23's byte-for-byte GPU and CPU comparisons must hold.
 - Person check: LGT-08, LGT-29, LGT-30, LGT-49: run `euc_lighting_bake` `the_field_bytes_are_pinned` and `the_card_bytes_are_pinned` on an ARM machine and on Windows; the pinned bytes must hold there (since LGT-49, `MSDF` version 2's zstd frames; batch55-ruling) (if the field's differ, see reviews/done-sweep/retro-b30-prs.md LGT-08 N1).
@@ -2459,6 +2462,9 @@ Still open:
 - Person check: PLAT-34: in desktop Chrome, a game's web build with a slow IndexedDB open, a blocked open (another tab holding an older version) and an upgraded open (a newer version opened elsewhere): each starts the game on local storage with the one warning, and the next start with IndexedDB answering moves the entries in. (reviews/p4w-pr1020-review.md C3) (batch-p4w-1020-ruling row 2)
 - Person check: POST-02: a Harding-type analyser run on a calibrated display: the post accessibility packet's clips 1 to 8 (`docs/game-engine/modules/rendering/reviews/post-accessibility.md`) on the GPU path at 60 fps and at 144 fps or more, flash limiter on and off, with the result written in the packet's reviewer's record. Ollie accepted the limits as written on 2026-12-08 (cmsg_01LTfZgig7JEGHXLqUk7Vi14VwUJE3Y7E7oCd6sQfqfsEd) and did not rule on whether this run is needed.
 - Person check: SCRIPT-31: on Windows, `cargo test -p euc_script --test plugin_reload` passes: the pinned plugin's unload and swap are refused naming its holders, and it unloads once the pin drops. The refusal rests on `DynLib::image_range`'s Windows span (`GetModuleHandleExW`, `K32GetModuleInformation`), which no gate runs. A failure there is a soundness bug in hot reload: file it against SCRIPT-31's code. (batch55-ruling.md SCRIPT-31)
+- Person check: APIPE-50b, APIPE-50c: on a device with `texture-compression-etc2` (a phone browser's adapter, an Apple GPU or a Vulkan driver with ETC2), run `euc_renderer`'s `etc2_every_mode_matches_the_gpu`, `eac_matches_the_gpu` and `etc2_formats_upload_as_they_are_where_the_device_has_etc2`, `euc_renderer_vt`'s `gpu_block_pages_match_the_twin` and `gpu_without_etc2_transcodes_to_the_same_image`, and `euc_geometry`'s `compressed_impostors_draw_on_a_device_with_or_without_their_family`. Confirm the first two compare rather than skip, and that the default device holds the ETC2 formats as they are (`transcodes()` false, the log's `native true`) while the device with ETC2 withheld decodes and samples the same. On lavapipe only the CPU and transcode paths have run. (sweep-all-a2-ruling rows 8, 9)
+- Person check: APIPE-50b: on a phone browser, load a 3D game's release with both packages; confirm the log names the ETC2 package, record the adapter's compression flags, and measure the load time and memory against the same page with only the BC package, including the single-thread wasm32 CPU decode the container could not measure. Since APIPE-50c, impostor atlases and virtual-texture pages are ETC2 and EAC (HDR pages RGB9E5) in that package, so the figure is the variant's final one; record whether the test game uses either. (`reviews/apipe50-encoder-ruling.md` C10; sweep-all-a2-ruling row 8)
+- Person check: PLAT-35: on Windows, a crash report and a hang report written by a game started from cmd and again from Git Bash (where `HOME` is `/c/Users/<name>` and `USERPROFILE` is `C:\Users\<name>`) write the home folder as `~` in both spellings; `home_dirs()` lists both forms. The rule itself is pure and tested on every host (`windows_reads_both_home_variables_in_both_forms`); this checks the environment Windows gives a process. (sweep-all-b-ruling.md row 6)
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
@@ -2882,7 +2888,7 @@ QA-lead sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cm
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | RHI-35, IO-17, VER-31, REND-47, REND-48, GEOM-28, MAT-24, CHAR-24, VER-42 | review |
+| P4w | M | RHI-35, IO-17, VER-31, REND-47, REND-48, GEOM-28, MAT-24, CHAR-24, VER-42 | done |
 
 **Scope.** The browser smoke runs a 3D fixture scene (lit meshes, a skinned character, post) on
 WebGPU in headless Chromium, compares a screenshot with its golden and reports frame time;
@@ -2898,6 +2904,8 @@ The golden moved to VER-49 (`reviews/ver32-webgpu-bug-ruling.md`); bright region
 
 **Built.** `xtask/fixtures/web_3d` (`web_smoke_3d`): ground, a red box, a blue sphere with a highlight, a pale green box and a skinned two-joint bar bent at its middle joint under an 80 000 lux sun, on the `deferred` pipeline at 640×360 with a fixed camera. Once the renderer's pipelines are ready it draws 40 settle frames, checks its own frame (VER-40) at seven named points, times 30 frames and logs its validation errors; it logs progress every 10 frames before the check. `xtask web-3d [--out <dir>] [shot.png]` builds it for wasm32 and plays it on WebGPU in headless Chromium: each point is judged against `NATIVE_COLOURS`, the same frame natively on lavapipe within 8 (`tests/scene.rs` keeps the table true), with the known-bad ratchet (`KNOWN_BAD`: a listed point is reported, a listed point that comes out right fails with "remove the ... known-bad entry", any other wrong point fails); frame times are reported with the adapter and not gated; the page must settle within 420 s ("pipelines did not settle", naming the frame reached and the last frame time) and finish within 300 s more; a drawn screenshot must match the page's readback within 2 at the points judged right; the last line says the golden comparison is skipped and names VER-49 and any known-bad point. The tables live in `src/table.rs`, which `xtask` includes. Its own `ci/nightly.ron` step, "web smoke 3d", has a 20-minute limit (qa-lead sign-off: `reviews/ver32-protected-signoff.md`; an xtask test keeps settle, frames, launch and a 5-minute build inside it); `xtask ci` fails it when the browser's tools are missing unless `--allow-missing chromium`. On SwiftShader it settled in 148 to 299 s, frame time 2.9 to 3.8 s median; a cold build plus a run took 382 s (153 s of build; `ci-logs/p4w-large/ver32/web3d-cold.log`). The prerequisite cover is PR 1034. A strict `web-storage --full` ran with this change on #1020's head before #1034's cover reached it (`ci-logs/p4w-large/ver32/web-storage-full-on-1020.log`, exit 1): its one finding was the cover missing `test.paint#444270`, which #1034's cover holds with the same signature, and no pipeline was over 8 storage buffers outside the allow-list. Before VER-32 is done, one strict `--full` must exit 0 on a main commit that contains it (reviews/p4w-pr1036-review.md C4). Q4: Playwright 1.63.0's default headless (`chrome-headless-shell`) drew the WebGPU canvas, and so does xtask's own launch (`--headless=new`, ANGLE on Vulkan, Chrome for Testing 158) for both fixtures, so the stale "a screenshot of one is blank" text is corrected and no VER-50 is filed.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 13: MARK (held there on IO-17 alone, released by IO-17's marking, `reviews/done-sweep/sweep-all-a2-ruling.md` row 4); built in #1036 (`d8f65f61f`) and #1034 (`760688f94`); #1036's C4 met by the strict `web-storage --full` in `ci-logs/p4w-large/post30/web-storage-full-6d7d15d01.log` (tree `2f4a5af17`, `1a06c5b99`'s); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
 
 ### VER-33 Frame budget of the 3D slice in Chrome
@@ -2908,12 +2916,12 @@ The golden moved to VER-49 (`reviews/ver32-webgpu-bug-ruling.md`); bright region
 
 **Scope.** A person's check on real hardware: the P3a phase game's web build in desktop Chrome on
 the reference machine, with frame times, memory and load time recorded against the targets in
-[web-play.md](../../web-play.md). Its result decides whether threads (KERN-33) come next.
+[web-play.md](../../web-play.md). Its result decides whether threads (KERN-33) come next, by the rule in reviews/kern33-threads-ruling.md (Q4).
 
 **Spec.** [web-play.md](../../web-play.md) ("Targets").
 
 Still open:
-- Person check: VER-33: on the reference machine (a person names it; the player-settings reference GPU is an RTX 4070 Laptop, SET-02), on mains power, in desktop Google Chrome stable, run `cargo run -p xtask -- web-budget <the P3a phase game's web release folder>` (headed, WebGPU, canvas 1920×1080, the page's default quality; 3 cold and 3 warm runs) at a recorded engine commit and game commit. Put the report folder in `ci-logs/p4w/ver33-<machine>-<engine sha>/` and record here: the fingerprint line; first frame (cold median and warm median; bytes before first frame); frame time (median and p95 of rAF intervals, main-thread time per frame, and which limit binds); tab memory peak (renderer, and the GPU process beside it); compressed bytes in total; each against web-play.md's Targets. Also record whether bright sunlit surfaces draw right (reviews/ver32-webgpu-bug-ruling.md Q2) and, for VER-20's WPART-34 line, the largest cell's arena use if the report has it. Also record the MEM-18 N2 and PLAT-26 N2 notes, from the report (reviews/done-sweep/retro-MEM-18.md, retro-PLAT-26.md). Each miss files a WP. The KERN-33 input (threads or not) goes to a person (reviews/ver33-tooling-scope-ruling.md).
+- Person check: VER-33: on the reference machine (a person names it; the player-settings reference GPU is an RTX 4070 Laptop, SET-02), on mains power, in desktop Google Chrome stable, run `cargo run -p xtask -- web-budget <the P3a phase game's web release folder>` (headed, WebGPU, canvas 1920×1080, the page's default quality; 3 cold and 3 warm runs) at a recorded engine commit and game commit. Put the report folder in `ci-logs/p4w/ver33-<machine>-<engine sha>/` and record here: the fingerprint line; first frame (cold median and warm median; bytes before first frame); frame time (median and p95 of rAF intervals, main-thread time per frame, and which limit binds); tab memory peak (renderer, and the GPU process beside it); compressed bytes in total; each against web-play.md's Targets. Also record whether bright sunlit surfaces draw right (reviews/ver32-webgpu-bug-ruling.md Q2) and, for VER-20's WPART-34 line, the largest cell's arena use if the report has it. Also record the MEM-18 N2 and PLAT-26 N2 notes, from the report (reviews/done-sweep/retro-MEM-18.md, retro-PLAT-26.md). Also run the same scene in the native client on the same machine, once with the job pool held to no workers and once with its default, and record the CPU frame time (median and p95) of each for the KERN-33 rule. Each miss files a WP. The KERN-33 input (threads or not) goes to a person (reviews/ver33-tooling-scope-ruling.md).
 
 ### VER-34 Browser and native clients in one session
 
@@ -2923,7 +2931,7 @@ Still open:
 
 **Scope.** The net smoke runs a dedicated server, the gateway, two native clients and one headless
 Chromium client on `euc_gameplay_net`'s harness scene, checks they see the same state, and reports the
-browser client's round-trip and loss against the native ones.
+browser client's round-trip and loss against the native ones. The browser client also signs in and reads its profile through ONLN-26's `FetchTransport` against the running services, with the page's origin in `online.web_origins`; a failure there is filed against ONLN-26 (sweep-all-c-ruling Q2).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak).
 
@@ -3557,7 +3565,7 @@ in the engine-mcp build spec, VER-18.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VER-07 | review |
+| P4 | S | VER-07 | done |
 
 **Goal.** Filed by `reviews/done-sweep/batch53-ruling.md` B3 (VOX-08e). The coverage-guided
 targets in `engine/fuzz/` (replication, online, RHI, the asset registry, EAM, MVCE, PSO,
@@ -3581,7 +3589,7 @@ with its message); a crash planted in a scratch target is reported with its repr
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (fuzz and mutation
 workers); VER-07's Built paragraph ("Still open": no coverage feedback).
 
-**Built (review).**
+**Built.**
 - `xtask cargo-fuzz` (`engine/xtask/src/cargo_fuzz.rs`): reads the channel from
   `engine/fuzz/rust-toolchain.toml`, skips with "cargo-fuzz: skipped, … A skipped run proves
   nothing" and exit 0 when that toolchain or `cargo-fuzz` is missing, builds every target once
@@ -3627,6 +3635,8 @@ workers); VER-07's Built paragraph ("Still open": no coverage feedback).
   fails the gate instead of showing green; by hand, without `--require`, the run still skips. The
   240-minute limit stays; VER-48 gives the long gates wall clocks of their own.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 6: MARK; built in #957 (`a29c65710`); `gate.cargo_fuzz` approved (qa-lead, delegated) in `reviews/p4-batch957-965-architect.md` §4, C3 met; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
 ### VER-46 The web-storage targets cover `euc_rhi.timed_pass`
 
 | Milestone | Size | Depends on | Status |
@@ -3663,6 +3673,36 @@ Still open:
   design question stays open.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the web storage step), VER-42.
+
+### VER-54 The threaded browser smoke
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | PKG-31, RHI-39, VER-32 | blocked: VER-33 rule (reviews/kern33-threads-ruling.md) |
+
+**Goal.** A nightly step (`ci/nightly.ron`) builds VER-32's 3D fixture with `package.web_threads`
+on and serves the release twice on loopback.
+
+- **Served with its `_headers` isolation lines:**
+  - the console shows `euc: threads <n> workers (cross-origin isolated)` with n ≥ 1;
+  - the frame's image hash matches the single-threaded run's;
+  - there is no console error;
+  - there is no "Atomics.wait cannot be called in this context" trap during a 30 s contention
+    soak, which runs a fixture system that hammers the audited `PageSafeMutex` paths.
+- **Served without isolation:** the same release shows `euc: single thread (not cross-origin
+  isolated)` and passes VER-32's checks unchanged.
+
+A missing pin, `rust-src` or Chromium fails the nightly gate, as VER-32's does. It is not
+pre-merge.
+
+**Tests.** Unit tests of the two serve modes' headers and of the console-line parse.
+
+**Done when.**
+
+- The step is in `ci/nightly.ron`, and one green run of each mode is logged in the PR.
+- The verification spec's Implementation status is updated.
+
+**Spec.** [web-play.md](../../web-play.md) ("Checking it"); VER-32.
 
 ## Module rules for implementers
 
@@ -3832,7 +3872,7 @@ step stays under its budget. `cargo run -p xtask -- ci` passes.
 |---|---|---|---|
 | P4w | L | VER-31, PKG-24, VER-32 | review |
 
-- Provisional on: VER-32 (review), per the ruling.
+- Provisional on: VER-32 (done), per the ruling.
 
 **Goal.** Filed by `reviews/ver33-tooling-scope-ruling.md`. `cargo run -p xtask -- web-budget
 <site>` (or `--url <https URL>`) plays a web build in desktop Chrome over the DevTools protocol on a

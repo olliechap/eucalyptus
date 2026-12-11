@@ -1684,7 +1684,7 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PROC-10 | review |
+| P4 | S | PROC-10 | done |
 
 **Goal.** An agent can list node types, read and check a graph, run it over a region or one tile,
 read what came out, and ask where any generated element came from, without writing anything.
@@ -1720,13 +1720,15 @@ refused. The surface contract runs every example.
 
 **Spec.** Task slicing step 12; the module spec's Agent surface.
 
-**Built (review).** `euc_procgen_bake::ProcgenSurface` (`src/agent_surface.rs`) with the six tools
+**Built.** `euc_procgen_bake::ProcgenSurface` (`src/agent_surface.rs`) with the six tools
 above, registered in `euc_engine_mcp` (`procgen_nodes()` registers both node sets); the catalogue is
 regenerated, `verify/doc_freshness.ron` loses the six names from its gaps and
 `verify/surface_contract.ron` records the examples, which name the reference graph by its path from
 the repository root and so refuse as not found in the contract's empty scratch root. Ten tests pass;
 clippy and the layer check are clean. The module spec's Agent surface gains an as-built note
 (underscored names, `{graph}` or `{json}` for validate, `tile` for preview, no session cache).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-e-ruling.md` row 2: MARK; built in #947 (`d82d9b5fe`); security and rule 12 retro read in the ruling; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### PROC-13 City layout
 

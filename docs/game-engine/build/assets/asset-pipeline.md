@@ -565,6 +565,7 @@ fault injection tests.
 
 Still open:
 - Person check: APIPE-09: run two real machines against one network share and confirm the second cooks nothing.
+- When the farm lands, LGT-35's `light_bake` takes the lighting spec's job form (`{job_id}`, the bake run in the farm, Agent surface table); until then it runs to the end and returns its report (`reviews/done-sweep/sweep-all-d-ruling.md` row 6).
 
 ### APIPE-11 ASTC and terrain and heightmap import
 
@@ -1159,21 +1160,182 @@ holds the largest single allocation under 16 MiB.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/combined-pr529-review.md` X3 ("Per WP after the merge"), which closes `reviews/done-sweep/batch7-ruling-a.md`'s item, with the qa-lead sign-off (delegated) for `engine/ci/pre-merge.ron` standing; record `reviews/done-sweep/APIPE-17.md`; merged in #529 (6d5dfd04), with its logs `ci-logs/sweep-batch-ci-79bd5c7c.log`, `ci-logs/sweep-batch-dbg-79bd5c7c.log`, `ci-logs/sweep-batch-targeted-7856e19f.log`, `ci-logs/sweep-batch-targeted-3c0fb178.log`, `ci-logs/sweep-batch-targeted-6dd66f74.log`, `ci-logs/sweep-batch-mutations-7856e19f.log`, each "ci ok" with no skips where it is a full run. Every dependency is `done`.
 
-### APIPE-18 Sprite sheets from a second pixel-art tool
+### APIPE-18 Sprite sheets from the engine's own manifest (`.msheet`)
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | APIPE-17 | blocked: needs a description of the manifest format |
+| P4 | M | APIPE-20 | todo |
 
-**Scope.** The sprite sheet importer (APIPE-17) reads a second producer: pixling's sprite
-manifests (a third-party pixel-art tool), into the same `SpriteSheetIr` by the same rules (the frame
-table, clips, direction runs, anchors, events). If the manifests are JSON they use the `.sheet.json`
-format and the importer tells the producers apart by content; otherwise this WP adds a format of
-its own. Blocked until a person supplies or points to a description of the manifest format that the
-importer can be written and tested against, with generated fixtures only. It sits in P4 so P3c's
-gate does not wait on that description; it can move into P3c once the description exists.
+**Goal.** A sprite sheet can be described in the engine's own format: `.msheet`, a RON file that
+names its PNG and holds the layout (a grid or a frame table), directions, facing, anchors and
+clips. It imports to the same `SpriteSheetIr` as an Aseprite export, cooks to the same `MSPR`
+record and loads through the same `Content::sprite_sheet`. Agents, the studio, packers and any
+second pixel-art tool write it, and the engine needs no importer per tool. The format is ruled in
+`reviews/apipe18-manifest-ruling.md` (section 2), which is binding for the schema, defaults and
+errors. Whether pixling writes this format or needs a reader of its own is that ruling's Q1 and is
+not this WP.
 
-**Spec.** The asset-pipeline spec's What to build items 1 and 2; APIPE-17's sheet IR and formats.
+**Read first.**
+- `reviews/apipe18-manifest-ruling.md` section 2.
+- `euc_asset_format/src/sprite_sheet.rs`: `SpriteSheetIr`, `SheetLayout`, `check` and
+  `check_sheet_table`.
+- `euc_asset_pipeline/src/sprite_sheet.rs`: `import_sprite_sheet`, its limits, the image path
+  rule, the default anchor and the bounded list visitors from the done sweep.
+- `euc_asset_pipeline/src/lib.rs`: `AssetFormat`, `of`, `ALL` and `importer_for`.
+- `euc_asset_pipeline/src/cook.rs`: the sheet branch and `source_key`'s `sprite-sheet` input.
+- `euc_asset_pipeline/src/content.rs`: `locate` and `sprite_sheet`.
+- `tests/robustness.rs`.
+- APIPE-17's and APIPE-20's Built paragraphs.
+
+**Change.**
+- `euc_asset_pipeline`:
+  - `src/sheet_manifest.rs` (new);
+  - `lib.rs` (`AssetFormat::SheetManifest`, `.msheet`, `ALL` grows by one, `importer_for`);
+  - `cook.rs` (the sheet branch takes both formats, and the `msheet` key input);
+  - `content.rs`;
+  - `cook_tests.rs`;
+  - `tests/robustness.rs`.
+- Module spec:
+  - a "Done (sheet manifests, APIPE-18)" paragraph in Implementation status;
+  - a `.msheet` bullet in Data formats and schemas;
+  - item 2 of What to build names the sheet importers.
+- `progress.md`: the asset-pipeline row.
+
+No new crate (`ron` is already a dependency), no new dependency and no protected file.
+
+**API.**
+```rust
+// euc_asset_pipeline::sheet_manifest
+pub const SHEET_MANIFEST_FORMAT: u32 = 1;
+pub const MSHEET_IMPORTER_VERSION: u32 = 1;
+pub const MAX_SHEET_MANIFEST_BYTES: usize = 16 << 20;
+
+/// An `.msheet` file. Field order, defaults and refusals as the ruling's F2 and F7 say.
+pub struct SheetManifest {
+    pub format: u32,
+    pub image: String,
+    pub directions: u32,          // default 1
+    pub facing: Facing,           // default (first: Down, clockwise: false)
+    pub layout: ManifestLayout,
+    pub clips: Vec<ManifestClip>,
+}
+pub struct Facing { pub first: FirstFacing, pub clockwise: bool }
+pub enum FirstFacing { Right, Down, Left, Up, Radians(f32) }
+pub enum ManifestLayout {
+    Grid { frame: [u32; 2], anchor: Option<[i32; 2]> },
+    Table { anchor: Option<[i32; 2]>, frames: Vec<ManifestFrame> },
+}
+pub struct ManifestFrame { pub rect: [u32; 4], pub anchor: Option<[i32; 2]>, pub offset: Option<[i32; 2]> }
+pub struct ManifestClip {
+    pub name: String,
+    pub durations_ms: Vec<u32>,
+    pub mode: ManifestMode,       // default Forward
+    pub repeat: Option<u32>,      // None loops forever
+    pub runs: Vec<Vec<u32>>,      // table only
+    pub events: Vec<ManifestEvent>,
+}
+pub enum ManifestMode { Forward, Reverse, PingPong, PingPongReverse }
+pub struct ManifestEvent { pub name: String, pub frame: u32 }
+
+impl SheetManifest {
+    /// Parses and checks everything that needs no image (F7 steps 1 to 6), naming `path`.
+    pub fn from_ron(path: &str, text: &[u8]) -> Result<Self, AssetError>;
+    /// The canonical text: fixed field order, defaults omitted, one `PrettyConfig`.
+    pub fn to_ron(&self) -> String;
+    /// Any IR as a manifest naming `image`; frame anchors are written only where they differ
+    /// from what the reader would give.
+    pub fn from_ir(ir: &SpriteSheetIr, image: &str) -> Self;
+}
+
+/// Imports an `.msheet` at `path`, reading its PNG through `read`. Returns the sheet and its warnings.
+pub fn import_sheet_manifest(
+    path: &str,
+    text: &[u8],
+    importer: Option<&ImporterMeta>,
+    read: &mut dyn FnMut(&str) -> Result<Vec<u8>, AssetError>,
+) -> Result<(SpriteSheetIr, Vec<String>), AssetError>;
+```
+The types derive `Clone, Debug, PartialEq`. Their serde shape is the RON in the ruling's F2. The
+bounded lists may need hand-written `Deserialize` for those fields: the shape is binding, the
+derive is not.
+
+**Steps.**
+1. **Format row.** `AssetFormat::SheetManifest` (`"msheet"`). `importer_for` returns
+   `(types::SPRITE_SHEET, "msheet", MSHEET_IMPORTER_VERSION)`, and `locate` maps `.msheet` to
+   `types::SPRITE_SHEET`. `.ron`, `.json` and `.sheet.json` are unchanged.
+2. **Reader.** First a size check. Then a probe for `format` that skips the rest without keeping
+   it. Then the full parse with `implicit_some`, unknown fields refused, and every list bounded as
+   it is read (ruling F7 step 4). Then the field checks (F7 step 5) and the image path rule (F7
+   step 6), which shares the Aseprite importer's helper and messages.
+3. **To the IR.** A grid gives `SheetLayout::Grid` with its anchor or the bottom centre. A table
+   gives `SheetLayout::Table`, with each frame's anchor from its `anchor`, from the sheet `anchor`
+   minus its `offset`, from the sheet `anchor`, or from its bottom centre, in that order (in
+   `i64`, within `MAX_SHEET_ANCHOR`). Runs are kept as written, with no merging. Facing comes from
+   the named constants or the radians given. Clips give `ClipIr`s in file order.
+4. **Image and checks.** Decode the PNG as the Aseprite importer does, with the same limits.
+   Refuse a grid whose rows or columns pass the image. Run `SpriteSheetIr::check` and name the
+   file. Warn about unused table frames and about `importer` settings in the `.meta`.
+5. **Cook and content.** The sheet branch handles both formats. The PNG is a build reference.
+   `source_key` adds `.input("msheet", ..)` with `MSHEET_IMPORTER_VERSION` for `.msheet` only, and
+   the shared `versions` input does not change. `Content::sprite_sheet` reads an `.msheet` from a
+   folder (importing as the cook does) or a package.
+6. **Writer.** `to_ron` and `from_ir` as the ruling's F6 says.
+
+**Tests.**
+- Importing:
+  - `msheet_table_imports_to_the_ir` (the ruling's `blob.msheet`, field by field);
+  - `msheet_grid_imports_to_the_ir`;
+  - `defaults_fill_what_is_left_out`;
+  - `offset_moves_the_anchor`.
+- `msheet_and_aseprite_cook_the_same_record`: a generated Aseprite export (trimmed frames, a
+  merged duplicate, two directions, a ping-pong with `repeat`, events) and
+  `SheetManifest::from_ir` of its IR, written beside the same PNG, cook to identical `MSPR` bytes.
+- `to_ron_is_canonical_and_round_trips`: the canonical text of the ruling's two examples is
+  pinned, `from_ron(to_ron(m)) == m`, and `to_ron(from_ron(t)) == t`.
+- Refusals, each naming the file:
+  - `newer_and_missing_format_are_refused`;
+  - `unknown_field_is_refused_with_its_position`;
+  - `grid_clip_with_runs_is_refused`;
+  - `zero_duration_and_zero_repeat_are_refused`;
+  - `event_past_its_clip_is_refused`;
+  - `anchor_with_offset_and_offset_without_a_sheet_anchor_are_refused`;
+  - `non_finite_facing_is_refused`;
+  - `image_outside_the_folder_or_not_png_is_refused`;
+  - `grid_past_the_image_is_refused`;
+  - `table_errors_name_the_file` (an index past the table, a rect outside the image, a wrong run
+    count, a duplicate clip name).
+- Bounds:
+  - `oversized_manifest_is_refused_before_parsing`;
+  - `long_lists_in_a_manifest_stay_within_the_allocation_bound` (frames, durations, runs and
+    events, each at the 16 MiB limit: the largest single allocation stays under 16 MiB);
+  - the refusals that come before the image is read run in every build, against a reader that
+    panics if it is called.
+- Formats and cook:
+  - `msheet_is_its_own_format` (`a.msheet`, `A.MSHEET`; `a.ron` stays `Ron`);
+  - `msheet_cook_twice_identical`;
+  - `msheet_png_is_a_build_reference`;
+  - `msheet_keys_on_its_own_input` (`a_png_key_is_pinned_and_sheets_key_on_their_own_input` still
+    passes unchanged, and a `.sheet.json` key is unchanged);
+  - `content_msheet_folder_matches_package`.
+- Warnings: `unused_table_frames_and_meta_settings_warn`.
+- The robustness runs gain the manifest importer (RON mutations).
+
+Every fixture is generated by the tests; no third-party or game files.
+
+**Settings.** None.
+
+**Done when.**
+- `cargo test -p euc_asset_pipeline`, and the same with `--no-default-features --lib`
+- `cargo test -p euc_asset_pipeline --test robustness -- --ignored`
+- `cargo run -p xtask -- ci`
+
+**Review.**
+- One IR: nothing an `.msheet` can say is outside `SpriteSheetIr::check`, and every IR the
+  Aseprite importer gives writes and reads back (`from_ir`).
+- No map anywhere in the schema or the reader. File order is the order.
+- Every list is bounded as it is read. No panic on hostile RON.
+- No existing cache key changes. `.json`, `.sheet.json` and `.ron` behave exactly as before.
+- No tool's or game's names in code, tests or examples.
 
 ### APIPE-19 Pixel-art colour images with exact texels
 
@@ -2556,7 +2718,7 @@ QA-lead sign-off (delegated, Decision Maker, 2026-11-28, standing instruction cm
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | APIPE-37, IO-16, AUD-20 | review |
+| P4w | M | APIPE-37, IO-16, AUD-20 | done |
 
 **Scope.** A `web` cook target: textures in BC where the adapter has `texture-compression-bc`
 (desktop Chrome) with an uncompressed or ETC2 fallback chosen at load, and the package laid out
@@ -2592,7 +2754,7 @@ at most one block a chunk), `the_tables_and_a_levels_chunks_are_enough_to_read_i
 `the_web_range_chunk_setting_is_whole_4_kib_units_in_range`. The CPU fallback for BC is
 `euc_renderer`'s existing `tests/texture.rs`.
 
-**Built (review).**
+**Built.**
 - `euc_io`: `FLAG_RANGE_CHUNKS` (bit 2, informational), `PackageHeader::range_chunk` (after
   the path table's length in the header, so the signature covers it), `PackageWriter::
   set_range_chunk` (a multiple of 4 KiB from 64 KiB to 64 MiB), and for readers
@@ -2614,6 +2776,8 @@ at most one block a chunk), `the_tables_and_a_levels_chunks_are_enough_to_read_i
   growing from about 5.6 MB to about 22 MB, plus decode time on the page's one thread. Mobile
   browsers' adapters mostly offer ETC2 and ASTC rather than BC; APIPE-50a and APIPE-50b add a package variant
   for them.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 3: MARK; built in #967 (`7571ca00e`), reviewed in `reviews/p4w-pr967-review.md` (its conditions met); its C3 full ci in `ci-logs/p4w/apipe38-ci.log`; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
 
 ### APIPE-39 BC7 `balanced` meets its 4K cook budget
 
@@ -3595,7 +3759,7 @@ Still open: none. (Delegated, Decision Maker, 2026-12-08: the step approved by q
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MATH-11 | review |
+| P4 | S | MATH-11 | done |
 
 **Goal.** Filed by the MATH-11 done ruling (`reviews/done-sweep/batch42-ruling-a.md` R1, F1),
 from MATH-11's Still open. `ir.rs` `slerp` resamples animation clips with the platform's `acos`
@@ -3621,7 +3785,7 @@ a texture.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cache keys), MATH-11.
 
-**Built (review).** Option (a). `ir::slerp` is `euc_math`'s `Quat::slerp_strict` (new, MATH-11's
+**Built.** Option (a). `ir::slerp` is `euc_math`'s `Quat::slerp_strict` (new, MATH-11's
 `Quat::slerp` on `det::soft::atan2` and `det::soft::sin` whatever the process-wide mode, so a cook
 never switches strict mode for the game or editor it runs in; the two share one body, and
 `quat_tests::slerp_strict_is_slerp_in_strict_mode` checks them bit for bit). The quantiser's
@@ -3637,11 +3801,13 @@ literal keys, at least one 30 fps frame where the old `acos` slerp rounds apart,
 scene's key and not a texture's or a sound's). `euc_asset_pipeline` now depends on `euc_math`
 (L0 under L1, no peer edge).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 11: MARK; option (a) recorded as chosen at review there; built in #959 (`8a11a91f0`), reviewed in this ruling (no PR review file) (its conditions met); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
+
 ### APIPE-49 Packages carry baked voxel files
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VOX-06 | review |
+| P4 | S | VOX-06 | done |
 
 **Goal.** Filed by the VOX-06 done ruling (`reviews/done-sweep/batch48-ruling-a.md` A9). A cook
 records a `.voxbaked` file (`euc.voxel.baked`, `MVXB`) in the asset database, but the pipeline has
@@ -3654,7 +3820,7 @@ loads them; `cargo run -p xtask -- ci`.
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md),
 [voxel.md](../../modules/rendering/voxel.md).
 
-**Built (review).** A format row: `AssetFormat::VoxelBaked` (`.voxbaked`, kind data, not
+**Built.** A format row: `AssetFormat::VoxelBaked` (`.voxbaked`, kind data, not
 imported) and an `importer_for` row `(euc.voxel.baked, "voxbaked", VOXEL_BAKED_IMPORTER_VERSION
 = 1)`. The type id moved into `euc_asset_db::types::VOXEL_BAKED` (same string), and
 `euc_voxel_bake::BAKED_TYPE` is that constant. The cook packs the source's bytes unchanged under
@@ -3674,6 +3840,8 @@ Still open:
 - A dedicated server reads the base field with `euc_voxel_data` from bytes it is handed; loading
   those from a server's package is the server's packaging work, not done here.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 12: MARK; built in #959 (`8a11a91f0`), reviewed in this ruling (no PR review file) (its conditions met); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
+
 ## Module rules for implementers
 
 1. A cook is deterministic: same sources, settings and versions give the same bytes.
@@ -3687,7 +3855,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | APIPE-38 | review |
+| P4w | M | APIPE-38 | done |
 
 **Goal.** Filed by APIPE-38's review (`reviews/p4w-pr967-review.md` C4). `web-client` cooks BC
 only, and an adapter without `texture-compression-bc` decodes every texture on the CPU at load: 4
@@ -3706,7 +3874,7 @@ every other target keeps its key; RGB9E5 is measured against BC6H's bound.
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets);
 [web-play.md](../../web-play.md) ("Content").
 
-**Built (review).** Provisional on: APIPE-38 (merged, `review`); its open person checks carry
+**Built.** Provisional on: APIPE-38 (`done`); its open person checks carry
 forward. In `euc_asset_format`: `etc` decodes ETC2 RGB8 in all five modes (individual,
 differential, T, H, planar), EAC (8-bit alpha) and EAC R11, and packs and reads RGB9E5 by the
 shared-exponent rules with exact steps only (`rgb9e5_encode`, `rgb9e5_decode`, `RGB9E5_MAX`
@@ -3766,11 +3934,13 @@ and keys of `editor`, `pc-client`, `pc-server` and `web-client`.
 Person checks: the three new golden files and the pinned encoder hashes (ruling C2), approved
 in `reviews/p4w-pr1015-review.md` (delegated).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 7: MARK; built in #1015 (`8ee240152`), reviewed in `reviews/p4w-pr1015-review.md` (its conditions met); the goldens and pinned hashes approved there (qa-lead, delegated) and unchanged since; its renderer test is now `etc2_formats_take_the_cpu_path_on_a_device_without_etc2`; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
+
 ### APIPE-51 An exact sRGB stage for colour textures
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** Filed by the PR #1015 review (condition 4). The texture cook's sRGB stage
 (`srgb_decode` and `srgb_encode` in `euc_asset_pipeline/src/raster.rs`) calls the platform's
@@ -3787,7 +3957,7 @@ check; `cargo run -p xtask -- ci`.
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (determinism rules,
 PIPE-D3).
 
-**Built (review).** `raster.rs`'s `srgb_decode` reads `SRGB_DECODE_BITS`, the linear value of each
+**Built.** `raster.rs`'s `srgb_decode` reads `SRGB_DECODE_BITS`, the linear value of each
 of the 256 codes, and `srgb_encode` counts the `SRGB_ENCODE_THRESHOLD_BITS` at or below its input
 (the 255 linear values at the half-codes, `s = (k + 0.5) / 255`), so a value at a boundary takes
 the code above as rounding half away from zero did, below 0 and NaN give 0, and above 1 gives 255.
@@ -3807,6 +3977,8 @@ did not change, so there was nothing to re-bless.
 
 Tests: `srgb_tables_hold`; the re-pinned `a_png_key_is_pinned_and_sheets_key_on_their_own_input`
 and `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 10: MARK; built in #1026 (`574996f12`), reviewed in `reviews/p4w-pr1026-review.md` (its conditions met); no golden moved, so nothing needed re-blessing (re-confirmed after its condition 2); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). It has no dependency.
 
 ### APIPE-52 The 4K texture cook within its budget
 
@@ -3888,11 +4060,79 @@ Still open:
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (performance budgets).
 
+### APIPE-53 Sprite sheets in the asset tools
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | APIPE-18 | todo |
+
+**Goal.** An agent can find, read and look at a sprite sheet, from either an Aseprite
+`.sheet.json` or an `.msheet`, through the `asset_*` tools. Today `asset_list` has no sheet kind,
+`asset_inspect` does not read either format, and `asset_preview` draws meshes and PNGs only.
+
+**Read first.** `euc_asset_pipeline/src/agent_surface/mod.rs` (`asset_list`, `asset_inspect` and
+`asset_preview`, with their schemas and tests); `import_sprite_sheet` and
+`import_sheet_manifest`; `reviews/apipe18-manifest-ruling.md` F9; `docs/agents.md` (the `asset`
+row).
+
+**Change.** `agent_surface/mod.rs`; the checked-in catalogue
+(`euc_engine_mcp_client/catalogue.json`), regenerated as the surface's tests require;
+`docs/agents.md`; the module spec's APIPE-13 paragraph; `progress.md`.
+
+**Steps.**
+1. `asset_list` gets the kind `sheet` for `.sheet.json` and `.msheet`, and its summary names
+   sheets. A tool whose input schema changes bumps its `version`.
+2. `asset_inspect` on a sheet imports it as the cook does and returns:
+   - `producer` (`aseprite` or `msheet`) and `texture_size`;
+   - `directions` and `facing`;
+   - `layout` (`grid` or `table`) and the frame count;
+   - each clip's name, frame count, mode, repeat, one period's length in ms and events;
+   - the importer's warnings.
+
+   An import error comes back as the tool's error, naming the file.
+3. `asset_preview` on a sheet returns a contact sheet PNG:
+   - one row per clip and direction, in clip order and then direction order, with one period's
+     frames in play order;
+   - each frame drawn with its anchor at one point of a cell as large as the largest frame's
+     extent about its anchor, with 1 px transparent gutters;
+   - scaled up by the largest whole factor that keeps it within the image preview's size cap,
+     nearest neighbour;
+   - the same bytes every time.
+
+**Tests.** `asset_list_finds_both_sheet_formats`; `asset_inspect_reports_sheet_facts` (an
+`.msheet` and its `.sheet.json` twin give the same facts but `producer`);
+`asset_inspect_reports_a_broken_sheet`; `asset_preview_contact_sheet_is_stable` (pinned size,
+anchor alignment, two calls give the same bytes). All fixtures generated.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_asset_pipeline --features tools`; `cargo test -p euc_engine_mcp`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The tools read sheets through the importers, with no second parser. The preview is
+deterministic and bounded by the existing cap.
+
+### APIPE-54 Named boxes and points on sheet frames
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | APIPE-18 | todo |
+
+**Scope.** Sheets carry named per-frame rects and points (hit and hurt boxes, attach points,
+muzzle points), which a game reads by name and gives meaning to. `.msheet` gains them in a new
+`format` (2). The Aseprite importer maps `meta.slices[]` other than `anchor` (with their per-frame
+`keys`), which it drops today. `SpriteSheetIr` and `MSPR` (v3, with v2 and v1 still decoding)
+carry them, bounded as every list is. `ClipIr` playback gains a lookup of a frame's boxes. The
+engine names no box.
+
+**Spec.** The asset-pipeline module spec's sprite sheet paragraphs;
+`reviews/apipe18-manifest-ruling.md` F4 and F8; APIPE-17's Aseprite mapping table.
+
 ### APIPE-50b The ETC2 web package on the GPU, the page's choice and measurements
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | APIPE-50a | review |
+| P4w | M | APIPE-50a | done |
 
 **Goal.** The rest of `reviews/apipe50-encoder-ruling.md`: C4 (`euc_rhi` caps
 `texture_compression_etc2` and `texture_compression_astc`, the ETC2/EAC and `Rgb9e5Ufloat`
@@ -3910,7 +4150,7 @@ owner's sign-off.
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets);
 [rhi.md](../../modules/rendering/rhi.md); [web-play.md](../../web-play.md) ("Content").
 
-**Built (review).** Provisional on: APIPE-38 and APIPE-50a (both `review`); their open person
+**Built.** Provisional on: APIPE-38 and APIPE-50a (both `done`); their open person
 checks carry forward. Split by this WP: ETC2 impostor atlases and virtual-texture pages are
 APIPE-50c (the cook keeps them uncompressed in `web-client-etc2`, as before), so this change
 stays the GPU path, the page's choice and the measurements.
@@ -3990,18 +4230,18 @@ The module spec's budgets table gains "ETC2 compression, 4K texture with mips (C
 euc_asset_pipeline.json` its entry with no samples, as `bench_bc7_4k`'s, both approved in
 `reviews/p4w-pr1022-review.md` (ruling 2, qa-lead by delegation).
 
-Person check: APIPE-50b: `bench_etc2_4k` on a 16-core reference machine against the ETC2 4K cook
+Person check (carried to VER-20 with APIPE-52's run; sweep-all-a2-ruling row 8): APIPE-50b: `bench_etc2_4k` on a 16-core reference machine against the ETC2 4K cook
 row (1.5 s target, 4 s hard limit); 6.12 to 7.66 s median on 4 cores here, about 2.9 s projected
 on 16 from 1, 2 and 4 CPU runs.
 
-Person check: run `etc2_every_mode_matches_the_gpu`, `eac_matches_the_gpu` and
+Person check (carried to VER-23; sweep-all-a2-ruling row 8): run `etc2_every_mode_matches_the_gpu`, `eac_matches_the_gpu` and
 `etc2_formats_upload_as_they_are_where_the_device_has_etc2` on a device with
 `texture-compression-etc2` (a phone browser's adapter, an Apple GPU or a Vulkan driver with ETC2)
 and confirm they compare rather than skip. On lavapipe the last takes only its CPU branch, so the
 native upload of `Format::Etc2*` and `EacRg11Unorm`, and EAC RG11 sampling as two channels, have
 not run here.
 
-Person check (carried to VER-23): on a phone browser, load a 3D game's release with both
+Person check (carried to VER-23) (sweep-all-a2-ruling row 8): on a phone browser, load a 3D game's release with both
 packages, confirm the log names the ETC2 package, and measure the load time and memory against
 the same page with only the BC package. Until APIPE-50c, impostor atlases and virtual-texture
 pages in `web-client-etc2` stay RGBA8 (HDR pages RGBA16F), so the measured memory is not the
@@ -4014,11 +4254,13 @@ Tests: `etc2_quality_beside_bc7_balanced`; `bench_etc2_4k` and `measure_bc7_cpu_
 `an_etc2_package_is_listed_after_bc_with_bc_as_the_fallback` and the page test's check that one
 package writes no list; `xtask`'s argument test for `--content-etc2`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 8: MARK WITH CARRY (VER-20: `bench_etc2_4k` on 16 cores, with APIPE-52's run; VER-23: the GPU match on a device with ETC2, and the phone check); built in #1022 (`a25935dd8`) and #1024 (`660a70061`), reviewed in `reviews/p4w-pr1022-review.md` (its conditions met); the RHI changes signed off and the ETC2 4K row and baseline approved there; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
+
 ### APIPE-50c ETC2 impostor atlases and virtual-texture pages
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | APIPE-50b | review |
+| P4w | M | APIPE-50b | done |
 
 **Goal.** Split from APIPE-50b (ruling C4). In `web-client-etc2` the impostor cook and the
 virtual-texture cook keep their atlases and pages uncompressed, so a 3D web game's impostors and
@@ -4035,8 +4277,8 @@ device has it, as they are; `cargo run -p xtask -- ci`.
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md);
 [renderer.md](../../modules/rendering/renderer.md) (virtual texturing).
 
-**Built (review).** Size M by `reviews/apipe52-sizing-ruling.md` (ruling 2). Provisional on:
-APIPE-50b (`review`).
+**Built.** Size M by `reviews/apipe52-sizing-ruling.md` (ruling 2). Provisional on:
+APIPE-50b (`done`).
 
 Impostors. `euc_geometry_format`'s `PlaneFormat` appends `Etc2Rgba8` (3) and `EacRg11` (4), 16
 bytes a 4x4 block as BC7 and BC5 (append only; an older reader refuses them as an unknown plane
@@ -4090,10 +4332,12 @@ and samples as the twin and the default device); the impostor test's case with E
 fuzz seeds for ETC2, EAC RG11 and RGB9E5 cooks (`euc_renderer_vt`) and an ETC2 impostor
 (`euc_geometry_format`); `measure_impostor_cpu_decode` (ignored); `the_web_client_etc2_cooks_etc2_and_keeps_every_other_targets_key` unchanged.
 
-Person check: on a device with `texture-compression-etc2`, run
+Person check (carried to VER-23; sweep-all-a2-ruling row 9): on a device with `texture-compression-etc2`, run
 `gpu_block_pages_match_the_twin`, `gpu_without_etc2_transcodes_to_the_same_image` and
 `compressed_impostors_draw_on_a_device_with_or_without_their_family`, and confirm both paths run:
 the default device holds the ETC2 formats as they are (`transcodes()` false, the log's `native
 true`, "which transcodes: false"), while the device with ETC2 withheld decodes and samples the
 same. On lavapipe only the transcode path has run.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 9: MARK WITH CARRY (VER-23: both upload paths on a device with ETC2); built in #1023 (`626c2fe69`), reviewed in `reviews/p4w-pr1023-review.md` (its conditions met); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
 

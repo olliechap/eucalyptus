@@ -205,8 +205,11 @@ pub fn chunk(tick: u64, entries: Vec<Entry<'_>>) -> Vec<u8> {
             w.write_bits(u64::from(n.generation()), 10).unwrap();
             let mut buf = vec![0u8; 1024];
             let mut body = BitWriter::new(&mut buf);
+            // Not the owner's exact encoding (REPL-25).
+            body.write_bool(false).unwrap();
             write(&mut body);
             w.write_varuint(body.bits_written()).unwrap();
+            w.write_bool(false).unwrap();
             write(w);
             prev = Some(index);
         }

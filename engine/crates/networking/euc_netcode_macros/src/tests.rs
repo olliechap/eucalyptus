@@ -16,6 +16,7 @@ fn out(input: DeriveInput) -> String {
 fn tolerant_fields_compare_within_and_the_rest_exactly() {
     let got = out(parse_quote! {
         #[predicted]
+        #[replicated(owner_exact)]
         struct S {
             #[net(range = -512.0..=512.0, precision = 0.001)]
             #[predict(tolerance = 0.002)]
@@ -68,8 +69,8 @@ fn the_step_is_the_wire_step() {
     assert!(s <= 0.001);
     assert_eq!(step(&FieldCodec::Inner), None);
     assert_eq!(step(&FieldCodec::UintBits { bits: 4 }), None);
-    // A tolerance equal to the step is allowed; just below it is not.
-    let at = out(parse_quote! {
+    // The step is named when the type lacks `owner_exact`.
+    let e = err(parse_quote! {
         #[predicted]
         struct S {
             #[net(range = 0.0..=1.0, bits = 1)]
@@ -77,30 +78,47 @@ fn the_step_is_the_wire_step() {
             x: f32,
         }
     });
-    assert!(at.contains("1f32"), "{at}");
-    let e = err(parse_quote! {
-        #[predicted]
-        struct S {
-            #[net(range = 0.0..=1.0, bits = 1)]
-            #[predict(tolerance = 0.999)]
-            x: f32,
-        }
-    });
-    assert!(e.contains("below its codec step 1"), "{e}");
+    assert!(e.contains("codec step 1)"), "{e}");
 }
 
 #[test]
-fn a_tolerance_below_the_step_is_refused() {
+fn a_quantised_field_needs_owner_exact() {
     let e = err(parse_quote! {
         #[predicted]
+        #[replicated(stream = snapshot, priority = 2.0)]
+        struct S {
+            #[net(range = -64.0..=64.0, precision = 0.01)]
+            #[predict(tolerance = 0.01)]
+            v: f32,
+        }
+    });
+    assert!(e.contains("`S` needs `#[replicated(owner_exact)]`"), "{e}");
+    // `owner_exact` as a value or a longer word is not the key.
+    let e = err(parse_quote! {
+        #[predicted]
+        #[replicated(profile = "owner_exact", owner_exactly)]
+        struct S {
+            #[net(range = -64.0..=64.0, precision = 0.01)]
+            #[predict(tolerance = 0.01)]
+            v: f32,
+        }
+    });
+    assert!(e.contains("needs `#[replicated(owner_exact)]`"), "{e}");
+}
+
+#[test]
+fn an_owner_exact_tolerance_may_go_below_the_step() {
+    // The owner compares exact values (REPL-25), so the codec step no longer bounds it.
+    let got = out(parse_quote! {
+        #[predicted]
+        #[replicated(condition = All, owner_exact)]
         struct S {
             #[net(range = -64.0..=64.0, precision = 0.01)]
             #[predict(tolerance = 0.001)]
             v: f32,
         }
     });
-    assert!(e.contains("field `v`: tolerance 0.001"), "{e}");
-    assert!(e.contains("below its codec step"), "{e}");
+    assert!(got.contains("0.001f32"), "{got}");
 }
 
 #[test]

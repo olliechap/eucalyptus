@@ -10,14 +10,17 @@
 //! and every other compared field by `==`. A field's codec step comes from its `#[net(..)]` keys
 //! through transport's key table, so it is the step the wire uses:
 //! - only an `f32` sent with `range` and `precision` or `bits` has a step;
-//! - such a field needs a tolerance, and the tolerance is at least its step (server state arrives
-//!   quantised and prediction runs at full precision, so an exact compare always rolls back);
+//! - a type with such a field needs `#[replicated(owner_exact)]` (REPL-25), so the entity's owner
+//!   gets the field's exact value and a corrected client carries no quantisation;
+//! - such a field needs a tolerance, which may be below its step: the owner compares exact
+//!   values. A client predicting an entity it does not own yet still gets the quantised codec,
+//!   so a game that predicts such entities keeps the tolerance at least the step (NETC-12);
 //! - a tolerance on a field without a step is refused, since that field arrives exact;
 //! - fields reflection skips (`#[reflect(skip)]`) are not sent, so they are not compared.
 //!
 //! A field whose own type quantises inside its `NetCodec` (a nested struct of ranged `f32`s)
-//! has no step this derive can see: it compiles, compares by `==`, and so rolls back every tick
-//! until REPL-25. Split it into ranged `f32` fields, or write `matches` by hand.
+//! has no step this derive can see: it compiles and compares by `==`, which holds for its owner
+//! once the type is `owner_exact` (the nested type's derived codec has an exact form too).
 //!
 //! An enum compares by `==` and takes no `#[predict]`. With `pose`, `visual_error` and
 //! `body_pose` come from the type's `PredictedPose` impl (`pose_error` and `pose_body`). The
@@ -205,6 +208,29 @@ fn is_skipped(attrs: &[Attribute]) -> bool {
 /// an entity's predicted components whole at one tick, which only the snapshot stream delivers.
 /// `Prediction::register` refuses the same at compile time for a hand-written impl; this is the
 /// early error, reported by `cargo check`.
+/// Whether the type's `#[replicated(..)]` lists the bare key `owner_exact` (REPL-25).
+fn owner_exact(input: &DeriveInput) -> bool {
+    input
+        .attrs
+        .iter()
+        .filter(|a| a.path().is_ident("replicated"))
+        .filter_map(|a| match &a.meta {
+            syn::Meta::List(list) => Some(list.tokens.clone()),
+            _ => None,
+        })
+        .any(|tokens| {
+            let trees: Vec<TokenTree> = tokens.into_iter().collect();
+            trees.iter().enumerate().any(|(i, tree)| {
+                let at_key =
+                    i == 0 || matches!(&trees[i - 1], TokenTree::Punct(p) if p.as_char() == ',');
+                let bare = trees
+                    .get(i + 1)
+                    .is_none_or(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ','));
+                at_key && bare && matches!(tree, TokenTree::Ident(id) if id == "owner_exact")
+            })
+        })
+}
+
 fn snapshot_stream(input: &DeriveInput) -> Result<()> {
     let lists = input
         .attrs
@@ -400,7 +426,7 @@ struct Compare {
     tolerance: Option<f64>,
 }
 
-fn struct_fields(fields: &Fields) -> Result<Vec<Compare>> {
+fn struct_fields(fields: &Fields, owner_exact: bool, ident: &syn::Ident) -> Result<Vec<Compare>> {
     let mut out = Vec::new();
     for (index, field) in fields.iter().enumerate() {
         let (member, name) = match &field.ident {
@@ -423,17 +449,6 @@ fn struct_fields(fields: &Fields) -> Result<Vec<Compare>> {
         let codec = codec(field);
         let step = codec.as_ref().and_then(step);
         match (&tolerance, step, codec.is_some()) {
-            (Some((t, text, span)), Some(step), _) if *t < step => {
-                return Err(Error::new(
-                    *span,
-                    format!(
-                        "field `{name}`: tolerance {text} is below its codec step {}; after a \
-                         correction the client carries up to a step of the server's \
-                         quantisation, so use at least the step",
-                        sig4(step)
-                    ),
-                ));
-            }
             (Some((_, _, span)), None, true) => {
                 return Err(Error::new(
                     *span,
@@ -448,14 +463,25 @@ fn struct_fields(fields: &Fields) -> Result<Vec<Compare>> {
                 return Err(Error::new_spanned(
                     field,
                     format!(
-                        "field `{name}` is quantised (codec step {}), so an exact compare \
-                         always rolls back; give it `#[predict(tolerance = ..)]` of at least \
-                         the step",
+                        "field `{name}` is quantised (codec step {}) for a client that does not \
+                         own the entity yet, where an exact compare always rolls back; give it \
+                         `#[predict(tolerance = ..)]`",
                         sig4(step)
                     ),
                 ));
             }
             _ => {}
+        }
+        if let (Some(step), false) = (step, owner_exact) {
+            return Err(Error::new_spanned(
+                field,
+                format!(
+                    "field `{name}` is quantised (codec step {}), so `{ident}` needs \
+                     `#[replicated(owner_exact)]`: its owner then gets the exact value and a \
+                     correction leaves no quantisation behind (REPL-25)",
+                    sig4(step)
+                ),
+            ));
         }
         out.push(Compare {
             member,
@@ -470,16 +496,18 @@ fn expand(input: &DeriveInput) -> Result<TokenStream> {
     let pose = type_attr(input)?;
     let matches = match &input.data {
         Data::Struct(data) => {
-            let terms = struct_fields(&data.fields)?.into_iter().map(|c| {
-                let m = &c.member;
-                match c.tolerance {
-                    Some(t) => {
-                        let t = proc_macro2::Literal::f32_suffixed(t as f32);
-                        quote!(&& (predicted.#m - server.#m).abs() <= #t)
+            let terms = struct_fields(&data.fields, owner_exact(input), &input.ident)?
+                .into_iter()
+                .map(|c| {
+                    let m = &c.member;
+                    match c.tolerance {
+                        Some(t) => {
+                            let t = proc_macro2::Literal::f32_suffixed(t as f32);
+                            quote!(&& (predicted.#m - server.#m).abs() <= #t)
+                        }
+                        None => quote!(&& predicted.#m == server.#m),
                     }
-                    None => quote!(&& predicted.#m == server.#m),
-                }
-            });
+                });
             quote!(true #(#terms)*)
         }
         Data::Enum(data) => {

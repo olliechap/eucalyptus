@@ -1159,6 +1159,31 @@ included. The game's privacy notice says what, if anything, is sent before you c
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md);
 `telemetry-liveops.settings.ron`.
 
+### TELE-26 Release ids have no order: remote config's `build_min`, and the server's id
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | PKG-14 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 11 (PKG-14), from its Built
+notes "for the telemetry owner". A release id is packaging's content-derived 128-bit `build_id`,
+which has no order, but remote config compares `build.0 >= u128::from(build_min)`
+(`euc_telemetry/src/config.rs`), which is true for almost every id, so an entry meant for "this
+release and later" reaches older builds too. And the dedicated server host still takes its
+`BuildId` from its caller, not from its installed manifest.
+
+**Scope.** Propose how a config entry names the builds it applies to (for example a release
+sequence number recorded in the manifest, or a list of release ids from the publish record), with
+its migration for documents that carry `build_min`; a person decides, then build it with a test
+that an older release is not matched. The server host reads its release id with
+`euc_package::installed_release` as the client does, and a dev server reports `dev`.
+
+**Done when.** The decision recorded; `cargo test -p euc_telemetry -p euc_package`; a test that
+an entry for a later release does not apply to an earlier one; `cargo run -p xtask -- ci`.
+
+**Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (remote config);
+[packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (the manifest); PKG-14.
+
 ## Module rules for implementers
 
 1. Nothing is sent without consent, and `telemetry.upload` off sends nothing at all.

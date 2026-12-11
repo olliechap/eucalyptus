@@ -2615,7 +2615,7 @@ stays at 0.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REPL-24, NETC-12 | todo |
+| P4 | S | REPL-24, NETC-12 | review |
 
 **Goal.** Predicted fields (marked by NETC-12's `predicted` attribute) go lossless to their
 owner, so a corrected client carries no quantisation error and prediction tolerances can drop
@@ -2645,6 +2645,48 @@ everyone else; the wire digests are re-pinned on purpose.
 **Done when.** `cargo test -p euc_replication -p euc_netcode`; `cargo run -p xtask -- ci`.
 
 **Review.** No owner-only precision reaches a client that does not own the entity.
+
+**Built (review).** On `reviews/repl25-plan.md`, with these choices made in the build:
+- **The marker.** `#[replicated(owner_exact)]`, a bare flag (`ReplicatedKey::OwnerExact`, a new
+  `ValueKind::Flag`; `owner_exact = …` is refused), in `ReplicatedDesc` and the schema hash
+  (`SCHEMA_ENCODING` 3: a byte for the flag, and the exact codec's two sizes or a 0). It marks the
+  component, not fields: every quantised field in it goes exact to the owner. NETC-12's
+  `predicted` attribute is not what turns it on, so a type opts in where the plan's reflection
+  read would have needed a runtime check.
+- **The codec.** `NetCodec` gains `EXACT`, `MAX_EXACT_BITS`, `MAX_EXACT_DELTA_BITS` and
+  `encode_exact`, `decode_exact`, `encode_delta_exact`, `decode_delta_exact`, defaulting to the
+  shared form. The derive sends a ranged `f32` as its 32 bits, compares floats by `to_bits` in
+  exact deltas (a last-bit change or `-0.0` is a change), and reaches nested types and enum
+  variants through their exact calls. Each of the registry's codec functions is a pair, shared
+  and exact (so the plugin code-pin table gains no rows); the exact one is used only for a
+  snapshot-stream component with the flag and an exact form (`ExactSizes`).
+- **The wire, version 6.** The plan expected the owned bit to ride each snapshot entry; it rides
+  only `Spawn` and `Ownership`. So every full body starts with an `exact` bit, a delta inherits
+  its baseline's, and the client stores it with each state (`StateRef`, `Staged`, sink
+  `Record`/`SinkValue::exact`). A baseline whose exactness differs from the target (the owner
+  changed) is not used: the entity goes as full state.
+- **The server.** A second `StateHistory` holds exact encodings for owner-exact components on
+  entities with an `Owner`; it is filled in the same gather, mirrored on spawn and despawn, and
+  re-encoded on an owner change. A send to the owner substitutes them (`filtered`); the judge,
+  the resent loop and dormancy take the newer of the two histories' changed ticks for an owner.
+  Spawns, `EventState`, the full-state oracle and replay records stay quantised; an owner gets
+  exact values from its next snapshot.
+- **Prediction (NETC-12's rules).** The derive now requires `#[replicated(owner_exact)]` on a
+  type with a quantised predicted field and takes tolerances below the step. A game that predicts
+  entities it does not own keeps tolerances at least the step for them (documented).
+- **Gameplay.** `NetPawn`, `NetAimStance`, `NetWeapon` and `NetProjectile` are `owner_exact` and
+  store exact values: `on_grid`, `PROJECTILE_POSITION_RANGE`, `PROJECTILE_VELOCITY_RANGE`,
+  `BLOOM_RANGE` and `RECOIL_RANGE` are gone. GAME-13's scenes still show no rollbacks on a clean
+  link. ACHT-11's motion record reads the mirror, which is now the step's exact pose.
+- **Tests.** `tests/owner_exact.rs`: the owner's sink gets bit-exact values and every other
+  client the quantised encoding byte for byte, on a clean link and through loss and an owner
+  change; the registry reads the flag. `net_codec_derive.rs`: exact round trips and deltas for
+  structs, nested types and enums, last-bit and signed-zero changes. Mirror tests check the
+  owner gets the value exact and others the grid.
+- **Re-pinned on purpose:** both empty hashes and the golden schema, the wire digests in
+  `tests/deltas.rs` (old values in comments), the bandwidth goldens, the replay golden and fuzz
+  seeds, the duel capture golden in `euc_netcode`, the gameplay registry's schema hashes, and the
+  anti-cheat scenes' end positions, which leave the 2^-10 m grid.
 
 ### REPL-26 Hide with the parent (`NetRelevancyParent`)
 

@@ -715,9 +715,11 @@ fn export_writes_hashes_as_hex_strings() {
 
 /// The encoding version and both hashes of the golden set. Changing any of them is a protocol
 /// change: bump `SCHEMA_ENCODING` when the encoding changes, and bless the golden file.
-const GOLDEN_ENCODING: u16 = 2;
-const GOLDEN_SCHEMA_HASH: u64 = 0x5f4d_4646_54a5_c365;
-const GOLDEN_CLASS_TABLE_HASH: u64 = 0x9616_7566_35c0_7350;
+/// REPL-25 moved the encoding to 3 (the `owner_exact` flag and exact codec sizes); before it,
+/// 2 with `0x5f4d_4646_54a5_c365` and `0x9616_7566_35c0_7350`.
+const GOLDEN_ENCODING: u16 = 3;
+const GOLDEN_SCHEMA_HASH: u64 = 0x3bda_25d9_3992_b33c;
+const GOLDEN_CLASS_TABLE_HASH: u64 = 0x52df_c90e_9dd3_c74d;
 
 /// Compares parsed JSON, whose objects compare without order. `EUC_BLESS=1` rewrites the file.
 #[test]
