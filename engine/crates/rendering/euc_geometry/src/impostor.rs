@@ -398,7 +398,7 @@ const IMPOSTOR_CASTERS: &str = "geometry.impostors.casters";
 /// feature's depth-only pipeline over GPU scene slots (the stages its shadow views draw with,
 /// GEOM-22 and GEOM-24) and each uploaded impostor's parameters and atlases. Group 0 is a view's
 /// uniforms (the renderer's view layout), group 1 the GPU scene, group 2
-/// [`Self::bind_group`]. A draw is non-instanced: six vertices a caster, from six times its
+/// [`Self::bind`]. A draw is non-instanced: six vertices a caster, from six times its
 /// first entry. Published each frame by the impostor feature while it draws impostor shadows.
 #[derive(Clone)]
 pub struct ImpostorCasterKit {
@@ -419,7 +419,7 @@ impl ImpostorCasterKit {
     }
 
     /// [`Self::pipeline`] over placement records rather than GPU scene slots: what
-    /// [`Impostors::group_casters`] draws with. Group 2 is [`Self::bind_group`] with a buffer of
+    /// [`Impostors::group_casters`] draws with. Group 2 is [`Self::bind`] with a buffer of
     /// the CPU path's 48-byte placement records.
     pub fn placement_pipeline(&self) -> PipelineHandle {
         self.placement_pipeline
