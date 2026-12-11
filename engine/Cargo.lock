@@ -2123,6 +2123,7 @@ dependencies = [
  "euc_agent_surface",
  "euc_asset_format",
  "euc_asset_pipeline",
+ "euc_diagnostics",
  "euc_ecs",
  "euc_io",
  "euc_kernel",

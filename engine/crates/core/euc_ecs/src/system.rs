@@ -879,6 +879,16 @@ pub struct Commands<'w, 's> {
     _world: PhantomData<&'w ()>,
 }
 
+impl<'w, 's> Commands<'w, 's> {
+    /// Commands that queue on `buffer`: a public hook's (ECS-17).
+    pub(crate) fn over(buffer: &'s mut CommandBuffer) -> Self {
+        Self {
+            buffer,
+            _world: PhantomData,
+        }
+    }
+}
+
 impl Commands<'_, '_> {
     pub fn push(&mut self, op: impl FnOnce(&mut World) + Send + 'static) {
         self.buffer.push(op);

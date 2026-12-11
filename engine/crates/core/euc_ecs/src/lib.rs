@@ -17,6 +17,7 @@ mod chunk;
 mod guid;
 mod guid_mint;
 mod hierarchy;
+mod hooks;
 mod query;
 mod removals;
 mod rollback;
@@ -29,6 +30,7 @@ pub use agent_surface::{ComponentType, EcsSurface};
 pub use guid::EntityGuid;
 use guid::{ComponentHooks, HookVerdict};
 pub use guid_mint::{GuidMinter, GuidMinterState};
+pub use hooks::HookContext;
 pub use query::{
     Access, Added, Changed, ChunkView, QueryData, QueryFilter, QueryIter, QueryState,
     ReadOnlyQueryData, With, Without,
@@ -245,6 +247,28 @@ pub trait Component: Send + Sync + 'static {
     /// `World::map_parallel` then fail to build for it. The check runs when the code is
     /// monomorphised, so `cargo build` and `cargo test` report it and `cargo check` does not.
     const MUTABLE: bool = true;
+
+    /// True for a type whose public hooks run (ECS-17). Without it the four hook functions
+    /// below are never called, whatever they hold, and `insert` and `remove` pay nothing for
+    /// hooks (the check is settled at compile time). Hooks are infallible, see the world
+    /// read-only and make structural changes through their [`HookContext::commands`], which
+    /// apply once the `insert`, `remove` or `despawn` that ran them returns. A hooked type
+    /// cannot go in a [`RollbackSet`]. The module spec's Component hooks section gives the order.
+    const HOOKED: bool = false;
+
+    /// After a value is stored on an entity that did not hold one, before `on_insert`.
+    fn on_add(_ctx: HookContext<'_>) {}
+
+    /// After every store through `insert`, a replace included.
+    fn on_insert(_ctx: HookContext<'_>) {}
+
+    /// Before a stored value is replaced or removed (a despawn included), while it is still
+    /// stored.
+    fn on_replace(_ctx: HookContext<'_>) {}
+
+    /// Before a value leaves the entity (a remove or a despawn), after `on_replace`, while it
+    /// is still stored.
+    fn on_remove(_ctx: HookContext<'_>) {}
 }
 
 /// A post-monomorphisation check that `T` may be written in place.
@@ -509,6 +533,10 @@ pub struct CommandBuffer {
 impl CommandBuffer {
     pub fn new() -> Self {
         Self { ops: Vec::new() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
     }
 
     pub fn push(&mut self, op: impl FnOnce(&mut World) + Send + 'static) {
@@ -888,6 +916,13 @@ pub struct World {
     /// The component hook table, in registration order. Only immutable types are hooked, so
     /// `insert` and `remove` of a mutable component never read it.
     hooks: Vec<(TypeId, ComponentHooks)>,
+    /// What public hooks queued, applied after the operation that ran them (ECS-17).
+    hook_commands: CommandBuffer,
+    /// Set while [`World::flush_hook_commands`] applies them, so nested operations leave the
+    /// queue to it.
+    flushing_hooks: bool,
+    /// Set while a snapshot restore inserts: public hooks do not run.
+    hooks_muted: bool,
     /// Removal records (ECS-19), from the first `track_removals`; `None` costs one branch per
     /// remove and despawn.
     removals: Option<Box<removals::RemovalLog>>,
@@ -937,6 +972,9 @@ impl World {
             archetype_epoch: 0,
             guids: BTreeMap::new(),
             hooks: Vec::new(),
+            hook_commands: CommandBuffer::new(),
+            flushing_hooks: false,
+            hooks_muted: false,
             removals: None,
             rollback_scratch: rollback::Scratch::default(),
             removal_capacity: removals::clamp_capacity(desc.removal_log_capacity),
@@ -1140,6 +1178,13 @@ impl World {
     pub fn despawn(&mut self, entity: Entity) -> Result<(), EcsError> {
         // A despawn frees a slot, which would move the ids already reserved.
         self.flush_reserved();
+        let outcome = self.despawn_cascade(entity);
+        // After the whole cascade, so no hook's commands run in the middle of it (ECS-17).
+        self.flush_hook_commands();
+        outcome
+    }
+
+    fn despawn_cascade(&mut self, entity: Entity) -> Result<(), EcsError> {
         self.ensure_alive(entity)?;
         let kids = self
             .get::<Children>(entity)
@@ -1155,7 +1200,7 @@ impl World {
         self.live -= 1;
         for kid in kids {
             if self.is_alive(kid) {
-                let _ = self.despawn(kid);
+                let _ = self.despawn_cascade(kid);
             }
         }
         self.remove_from_storage(entity);
@@ -1167,9 +1212,14 @@ impl World {
         // Only an immutable type can be hooked (`World::hook`), so for every mutable component
         // this branch is gone at compile time and its insert pays nothing for hooks.
         if !T::MUTABLE
+            && !T::HOOKED
             && let Some(hook) = self.hook_for(TypeId::of::<T>())
         {
             return self.insert_hooked(entity, component, hook);
+        }
+        // Likewise gone at compile time for a type without public hooks (ECS-17).
+        if T::HOOKED {
+            return self.insert_public(entity, component);
         }
         self.insert_inner(entity, component)
     }
@@ -1206,6 +1256,9 @@ impl World {
         // `Children` is the engine's: the hierarchy changes through `ChildOf` (ECS-16).
         if !T::MUTABLE && TypeId::of::<T>() == TypeId::of::<Children>() {
             return Err(EcsError::EngineMaintained("Children"));
+        }
+        if T::HOOKED {
+            return self.remove_public::<T>(entity);
         }
         self.remove_inner::<T>(entity)
     }
@@ -2052,10 +2105,8 @@ impl World {
         self.restore_entity_state(snap.generations, snap.alive, snap.free)?;
         self.restore_guids(guids)?;
         self.restore_child_of(links)?;
-        for apply in staged {
-            apply(self)?;
-        }
-        Ok(())
+        // A restore runs no public hooks (ECS-17).
+        self.with_hooks_muted(|world| staged.into_iter().try_for_each(|apply| apply(world)))
     }
 
     /// Like [`Self::restore_ron`], but a column whose name no registered component has is
@@ -2095,10 +2146,9 @@ impl World {
             self.restore_child_of(links)?;
             restored += 1;
         }
-        for apply in staged {
-            apply(self)?;
-            restored += 1;
-        }
+        restored += staged.len();
+        // A restore runs no public hooks (ECS-17).
+        self.with_hooks_muted(|world| staged.into_iter().try_for_each(|apply| apply(world)))?;
         Ok((restored, skipped))
     }
 

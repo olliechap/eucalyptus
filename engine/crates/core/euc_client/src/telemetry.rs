@@ -34,14 +34,11 @@ pub fn open_telemetry(
         }
         None => engine_events(),
     };
-    // Packaging stamps the build id; a session id only has to differ between runs.
+    // The installed manifest's release id, as crash reports carry (PKG-14); 0 for a run with
+    // none. A session id only has to differ between runs.
+    let build = BuildId(crate::client::running_release().map_or(0, |release| release.0));
     let session = SessionId(now_ns() ^ run_salt().rotate_left(32));
-    TelemetryClient::new(
-        registry,
-        telemetry_settings(settings),
-        BuildId::default(),
-        session,
-    )
+    TelemetryClient::new(registry, telemetry_settings(settings), build, session)
 }
 
 /// What tells this run's session id from another started at the same moment: the process id, or
