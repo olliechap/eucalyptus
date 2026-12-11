@@ -66,7 +66,9 @@
 
 **Done (misplaced provenance trailers, AGENT-17, done).** `read_trailers` reports a block of `Task:`, `Harness:` and `Gates:` lines in a paragraph before the message's last (at least two of the keys, every line a trailer) as misplaced, so `xtask provenance verify` fails it instead of reporting "no provenance". The agent guidance puts the trailers in the last paragraph with `Co-Authored-By`.
 
-**Still to do.** The merge queue, post-merge rollback, and the orchestrator writing provenance trailers itself (they are read and checked, not written). A rule that every commit carries trailers waits for a person. Links to a task from collaboration (studio) changelist review, in the studio's repository. Content agents for terrain, foliage, splines and procgen, when the world editor has those tools. This crate does not call a model or use the network; a harness it starts does, in the person's own terminal (README D13).
+**Built (terrain, foliage and procgen content agents, AGENT-11, review).** `CONTENT_AGENTS` has three more briefs, `terrain`, `foliage` and `procgen` (`euc_agents/prompts/`), filed and served as MCP prompts the same way as the first three. The world editor's terrain, foliage, spline and procgen commands are the studio's (its WED-07), and their command ids are not known in this repository, so each brief has the agent find them first with `surface_search` and `surface_describe` on `editor`, and stop with a task note when the studio serves none. Before staging, an agent tries a shape or a scatter rule in a throwaway headless session (`terrain_setup`, `terrain_stroke`, `terrain_sample`, `terrain_foliage_preview`, `terrain_capture_debug_view`), or reads and previews procgen graphs with the read-only `procgen_*` tools; the procgen brief never edits graph files. Every change is still an `editor_invoke` under the run `task-<id>`, checked with `editor_cmd_world_editor_validate`, for the person to accept or reject. Provisional on: the studio's WED-07 serving those commands; a spline brief waits for them too.
+
+**Still to do.** The merge queue, post-merge rollback, and the orchestrator writing provenance trailers itself (they are read and checked, not written). A rule that every commit carries trailers waits for a person. Links to a task from collaboration (studio) changelist review, in the studio's repository. A content agent for splines, and the terrain, foliage and procgen briefs checked against the world editor's commands once the studio serves them (WED-07). This crate does not call a model or use the network; a harness it starts does, in the person's own terminal (README D13).
 
 ## Purpose and scope
 
@@ -204,13 +206,16 @@ The engine does not see the harness's model calls.
 
 A content agent is a brief, not a program: any harness's model follows it through the
 `editor_*` tools a person's open studio serves (editor-shell (studio)).
-v1 has three, in `CONTENT_AGENTS`:
+v1 has six, in `CONTENT_AGENTS` (the last three from AGENT-11):
 
 | Agent | Suggests | Main tools |
 |---|---|---|
 | `placement` | Where props, furniture, cover and set pieces go | `world_editor.find`, `.measure`, `.place` with `mode: surface`, `.transform`, `.align` |
 | `dressing` | Small props that make a space look used | `world_editor.place` on surfaces, with `parent` and varied turn and scale |
 | `lighting` | Lights for a mood, and changes to the lights there | `world_editor.find` with components, `.place` with `point_light`, `spot_light` or `sun`, `world.edit` on `Light`, `.capture` with `hour` |
+| `terrain` | Ground shape and surface layers: hills, banks, paths, rock and sand | The world editor's terrain commands (found with `surface_search`); a throwaway session's `terrain_stroke`, `terrain_sample` and `terrain_capture_debug_view` to try a shape |
+| `foliage` | Trees, bushes and grass placed or cleared | The world editor's foliage commands; a throwaway session's `terrain_foliage_preview` to try a scatter rule |
+| `procgen` | Generated content for an area from the project's graphs | `procgen_graph_get`, `procgen_preview`, `procgen_result` and `procgen_explain` to pick values and a seed; the world editor's procgen commands to stage the bake |
 
 The person types an ask on the Agents page; the task carries it, the open level (`area`) and the
 selected actors, then the brief. Each brief has the agent call `editor_status` first and stop

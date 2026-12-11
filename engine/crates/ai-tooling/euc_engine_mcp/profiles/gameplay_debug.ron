@@ -1,0 +1,7 @@
+// Gameplay in a headless session: what moves, collides, animates, thinks and reacts to input.
+ToolProfile(
+    id: "gameplay_debug",
+    summary: "Debug gameplay in a headless session: ECS, physics, input, animation, AI, scripts and UI.",
+    include: ["engine_*", "session_*", "ecs_*", "kernel_*", "physics_*", "input_*", "anim_*", "ai_*", "gameplay_*", "narrative_*", "script_*", "ui_*", "resource_*", "tasks_*"],
+    exclude: ["kernel_set_tick_rate"],
+)

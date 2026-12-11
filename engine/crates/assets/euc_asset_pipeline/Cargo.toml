@@ -95,6 +95,7 @@ euc_ddc = { workspace = true }
 # Cooks sounds to EAM1 media: PCM16, IMA ADPCM and, with `opus`, Opus with the 48 kHz resampler
 # (APIPE-08).
 euc_audio_codec = { workspace = true }
+euc_compress = { workspace = true }
 euc_physics_format = { workspace = true }
 euc_io = { workspace = true }
 euc_kernel = { workspace = true }
