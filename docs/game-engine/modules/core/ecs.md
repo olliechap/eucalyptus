@@ -46,6 +46,8 @@
 
 **Done (ECS-10, done).** Rollback column snapshots: `RollbackSet::builder().with::<T>()` (a `Copy`, mutable component; an immutable one fails to build), an optional `scope::<M>()` marker, and `bind(&World)`, which resolves each type's `ComponentId`, refuses an unregistered type or two scopes, and orders the set by `ComponentId`. `World::capture_columns` and `capture_columns_into` copy the set's values on the live entities holding the marker (or every live entity) into a `ColumnSnapshot`, typed and with no `Value`, serde or new `unsafe`; `capture_columns_into` reuses a snapshot's buffers, so a prediction ring allocates nothing in steady state, and a scoped capture costs time and memory in proportion to what it captures (`ColumnSnapshot::memory_bytes`), as does a scoped restore. `World::restore_columns` puts the values back on the captured entities still alive with the captured generation and changes nothing else: no spawn, despawn or revive, and no change to the allocator, the hierarchy, the guid index, components outside the set or entities outside the capture. It returns `ColumnRestore { restored, dead }`, refuses another world's or an unfilled snapshot before any change, and runs with reservations pending. Its writes are changes, its removals are recorded, and a value-only restore allocates nothing. `snapshot_column` and `restore_column` stay for RON tools. `ColumnSnapshot::rebind(from, to)` (NETC-16, done) moves one captured entity's values to another without allocating, so a restore writes them to `to` and skips `from` (in an unscoped snapshot `from` stays alive but uncaptured, and a restore leaves it alone); netcode uses it to give an adopted spawn its copy's history. Whole-world rollback is ECS-23.
 
+**Built (ECS-23, review).** Whole-world rollback for a world that holds only the deterministic simulation. `WorldRollbackSet::builder()` lists the component types (`with::<T: Clone>()`; `EntityGuid`, `ChildOf` and `Children` always), resources (`resource::<R: Clone>()`) and events (`event::<E: Clone>()`) that are simulation state, and `bind(&World)` refuses an unregistered type. `World::capture_world` and `capture_world_into` copy the allocator (generations, alive bits, the free list in its order), every archetype in creation order with its rows in order and their added ticks, every sparse set in dense order, the archetype edges, the guid index, and the listed resources and both queues of the listed events, through `clone_from` into a reused `WorldSnapshot`, so a ring allocates nothing in steady state; a capture refuses a world whose live entities hold a component type the set does not list. `World::restore_world` checks first (this world's filled snapshot, no reservations or deferred operations pending) and then cannot fail: it gives back that layout exactly, dropping archetypes made after the capture, so a world that rolled back and re-simulated iterates, checksums and hands out ids as one that never mispredicted. It rebuilds the guid index through the hook table's `reset` when it differs, runs no hook, marks every restored row changed and keeps its added tick, clears the removal log, and returns `WorldRestore { allocator_changed, archetypes_dropped }`. `World::timeline()` is bumped by every restore that changes the allocator (this one and the RON and binary restores), so holders of cached `Entity` values know to drop them; module rule 3 holds within one timeline. Resources and events the set does not list, and `GuidMinter`, are not restored. `bench_world_rollback_8` (one restore and eight ticks with captures, on a 2,000-entity P1-scale fixture) measured 0.31 ms and `bench_world_capture_p1` 0.008 ms on a cloud container. `RollbackSession` itself is NETC-09.
+
 **Done (systems between two anchors, NETC-13, done).** `World::add_system_between(after, before, desc, system)` orders a system after one system and before another; `ordered` now keeps both edges. Netcode's server runs its prediction systems between physics' `sync_in` and `step`, and between `step` and `sync_out`.
 
 **Done (restore decodes first, ECS-31, done).** A restore decodes every row before it changes the world, so a damaged snapshot leaves the world as it was.
@@ -106,7 +108,7 @@ through one uniform, reflectable model.
 12. **Standard schedules**: `Startup`, `PreTick`, `Tick` (fixed), `PostTick`, `Extract` (copy to render/audio/UI), `Frame` (variable), `Shutdown`.
 13. **Relations and hierarchy**: `ChildOf(Entity)` relation with maintained `Children` component, typed relations (`Relation<R>`), cascading despawn rules.
 14. **Multiple worlds**: independent `World` instances (client, server, editor, preview) with a `WorldId`; cross-world entity mapping helper for PIE and listen servers.
-15. **Snapshots**: `WorldSnapshot` capture/restore of chosen components via reflection, fast binary path for tests, replays and editor PIE. Rollback column snapshots (`RollbackSet`, `ColumnSnapshot`, ECS-10) restore values only, on the captured entities still alive, and whole-world rollback is ECS-23. A world snapshot restores entity ids exactly, so an `Entity` inside it is never remapped. Persistent formats (saves, level sources, prefabs) map entity references through `EntityGuid` at their own boundary (ECS-21). A snapshot also carries the free list when it is not ascending. The built-in `ChildOf` column keeps its rows as 16 hex digits of the parent's bits; components holding `Entity` use its agent id.
+15. **Snapshots**: RON and `MSNP` capture/restore of chosen components via reflection, fast binary path for tests, replays and editor PIE. Rollback column snapshots (`RollbackSet`, `ColumnSnapshot`, ECS-10) restore values only, on the captured entities still alive. Whole-world rollback (`WorldRollbackSet`, `WorldSnapshot`, ECS-23) restores the whole simulation world exactly, its table layout and row order included, for `RollbackSession`. A world snapshot restores entity ids exactly, so an `Entity` inside it is never remapped. Persistent formats (saves, level sources, prefabs) map entity references through `EntityGuid` at their own boundary (ECS-21). A snapshot also carries the free list when it is not ascending. The built-in `ChildOf` column keeps its rows as 16 hex digits of the parent's bits; components holding `Entity` use its agent id.
 16. **Deterministic mode**: stable system order, stable entity iteration order, no work stealing across order-sensitive boundaries, seeded RNG resources.
 17. **Diagnostics**: per-system timing spans, archetype/entity counts metrics, system graph export (DOT/JSON), conflict explanations.
 18. **Agent surface**: query entities, read/write components through reflection, spawn from templates, step schedules, dump the system graph.
@@ -347,11 +349,18 @@ impl World {
     pub fn reflect_component(&self, entity: Entity, type_id: ComponentId) -> Option<&dyn Reflect>;
     pub fn apply_patch(&mut self, entity: Entity, patch: &Patch) -> Result<(), EcsError>;
 
-    /// Rollback column snapshots (ECS-10); whole-world rollback is ECS-23.
+    /// Rollback column snapshots (ECS-10).
     pub fn capture_columns(&self, set: &RollbackSet) -> Result<ColumnSnapshot, EcsError>;
     pub fn capture_columns_into(&self, set: &RollbackSet, snap: &mut ColumnSnapshot)
         -> Result<(), EcsError>;
     pub fn restore_columns(&mut self, snap: &ColumnSnapshot) -> Result<ColumnRestore, EcsError>;
+    /// Whole-world rollback (ECS-23).
+    pub fn capture_world(&self, set: &WorldRollbackSet) -> Result<WorldSnapshot, EcsError>;
+    pub fn capture_world_into(&self, set: &WorldRollbackSet, snap: &mut WorldSnapshot)
+        -> Result<(), EcsError>;
+    pub fn restore_world(&mut self, snap: &WorldSnapshot) -> Result<WorldRestore, EcsError>;
+    /// Bumped by every restore that changes the allocator.
+    pub fn timeline(&self) -> u64;
     pub fn shrink_to_fit(&mut self);
 }
 
@@ -503,7 +512,7 @@ fn integrate_velocity(
 | [reflection](reflection.md) | `Reflect`, `TypeRegistry`, `Patch`, binary serializer | `ComponentId` ↔ `TypeInfo` mapping; component registration feeds the type registry |
 | [diagnostics](diagnostics.md) | `tracing` spans, `Metrics`, `BudgetMonitor` | Per-system timings, entity/archetype counts |
 | [replication](../networking/replication.md) | — | `Changed<T>` ticks, `Replicated` component metadata via reflection, deterministic entity mapping hooks |
-| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | — | Fast component snapshot/restore of selected columns (a `RollbackSet` with a scope marker, ECS-10) for rollback |
+| [prediction-lag-compensation](../networking/prediction-lag-compensation.md) | — | Fast component snapshot/restore of selected columns (a `RollbackSet` with a scope marker, ECS-10) for rollback; whole-world capture and restore (`WorldRollbackSet`, ECS-23) for `RollbackSession` |
 | [renderer](../rendering/renderer.md), [audio-engine](../audio/audio-engine.md), [ui-runtime](../gameplay/ui-runtime.md) | — | `Extract` schedule with read-only main-world access |
 | [world-partition](../world/world-partition.md) | — | Bulk spawn/despawn of cell contents via batched commands (`spawn_batch`); `EntityGuid` for cell source files and patch logs |
 | [scripting](../gameplay/scripting.md) | — | Dynamic (reflection-based) queries and component access; state preservation across hot reload via snapshots |
@@ -537,6 +546,8 @@ in `euc_ecs/benches` and run as perf gates in CI on a fixed runner class.
 | Restore selected predicted columns (2k entities × 4 comps) for rollback | ≤ 0.1 ms | 0.2 ms | `bench_rollback_restore` |
 | Capture a rollback set, 10k entities × 8 components, into a reused snapshot | ≤ 0.25 ms | 0.5 ms | `bench_rollback_capture_10k_x8` |
 | Restore a rollback set, 10k entities × 8 components, every value changed and 1% gaining or losing one | ≤ 1.0 ms | 2.0 ms | `bench_rollback_restore_10k_x8` |
+| Whole-world rollback of a P1-scale world (2k entities): one restore, then 8 ticks with a capture before each | ≤ 1.0 ms | 2.0 ms | `bench_world_rollback_8` |
+| Capture a P1-scale world (2k entities) into a reused whole-world snapshot | ≤ 0.05 ms | 0.1 ms | `bench_world_capture_p1` |
 | Memory overhead per entity (excluding component data) | ≤ 24 B | 32 B | `ecs.memory` metric |
 | Flagship world scale | 2M live entities client-side, 500k server shard | — | soak test |
 
@@ -625,7 +636,7 @@ v3 (P7) adds: flagship-scale soak (2M entities, 1 hour, no budget violations), r
 
 1. A system never runs concurrently with a system whose access conflicts with it.
 2. Structural changes (spawn/despawn/insert/remove) only happen at sync points.
-3. `Entity` handles are never reused with the same generation.
+3. `Entity` handles are never reused with the same generation within one timeline; a whole-world restore can re-issue an id from a rolled-back future, and bumps `World::timeline` when it changes the allocator (ECS-23).
 4. Command application order is deterministic: system order, then submission order.
 5. No allocation on the iteration hot path; command buffers use frame allocators.
 6. No third-party ECS type appears in the public API.

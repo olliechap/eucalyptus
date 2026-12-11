@@ -408,7 +408,7 @@ and deterministic (fighting, arcade, sports, the P1 game if it adds online play)
 
 - All players' inputs are exchanged (peer-to-peer or relayed through a server that forwards and
   checksums). Each client simulates every tick with predicted remote inputs (repeat last), saves a
-  full world snapshot per tick (ECS `WorldSnapshot`, deterministic mode on), and on receiving a
+  full world snapshot per tick (ECS `WorldSnapshot` from `World::capture_world_into` with a `WorldRollbackSet`, ECS-23; deterministic mode on), and on receiving a
   real remote input for a past tick restores that snapshot and re-simulates.
 - Input delay 1–3 frames trades latency for fewer rollbacks; rollback window ≤ 8 frames.
 - Requires the ECS deterministic executor and `euc_math` deterministic float mode; state checksums
