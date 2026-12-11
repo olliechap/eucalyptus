@@ -317,7 +317,7 @@ impl ConfigCache {
         doc.entries
             .iter()
             .filter(|e| e.region.as_deref().is_none_or(|r| r == region))
-            .filter(|e| e.build_min.is_none_or(|b| build.0 >= b))
+            .filter(|e| e.build_min.is_none_or(|b| build.0 >= u128::from(b)))
             .filter(|e| {
                 e.rollout_percent >= 100
                     || account.is_some_and(|a| rollout_bucket(a, &e.cvar) < e.rollout_percent)

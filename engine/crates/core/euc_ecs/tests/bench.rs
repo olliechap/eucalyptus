@@ -13,8 +13,8 @@
 //! and the memory-per-entity metric (an `ecs.memory` metric, not a benchmark).
 
 use euc_ecs::{
-    ColumnSnapshot, Component, Entity, ExecutorMode, QueryState, Res, RollbackSet, SpawnCommands,
-    World, WorldDesc,
+    ChildOf, ColumnSnapshot, Component, Entity, EntityGuid, ExecutorMode, QueryState, Res,
+    RollbackSet, SpawnCommands, World, WorldDesc, WorldRollbackSet, WorldSnapshot,
 };
 use euc_kernel::{JobSystem, Stopwatch};
 use euc_math::{Rng, StreamId};
@@ -395,6 +395,78 @@ fn timed_on<S>(
     record(bench, "ms", &samples);
 }
 
+/// The P1-scale rollback world (ECS-23): 2,000 characters with six components, 1 in 20 a
+/// parent of two of them and 1 in 10 holding a guid, a `Tick` schedule that moves them and
+/// steps their animation, and the set of everything it holds.
+fn p1_world() -> (World, WorldRollbackSet, Vec<Entity>) {
+    let mut world = characters(2_000);
+    let entities: Vec<Entity> = world.entities().collect();
+    for (index, entity) in entities.iter().enumerate() {
+        if index % 20 == 0 {
+            world.insert(entities[index + 1], ChildOf(*entity)).unwrap();
+            world.insert(entities[index + 2], ChildOf(*entity)).unwrap();
+        }
+        if index % 10 == 0 {
+            world
+                .assign_guid(*entity, EntityGuid(index as u64 + 1))
+                .unwrap();
+        }
+    }
+    world.add_fn_system(p1_move).unwrap();
+    world.add_fn_system(p1_animate).unwrap();
+    let set = WorldRollbackSet::builder()
+        .with::<Pos>()
+        .with::<Vel>()
+        .with::<Health>()
+        .with::<Facing>()
+        .with::<Team>()
+        .with::<Anim>()
+        .bind(&world)
+        .unwrap();
+    (world, set, entities)
+}
+
+fn p1_move(mut movers: euc_ecs::Query<(&mut Pos, &Vel)>) {
+    for (pos, vel) in movers.iter_mut() {
+        pos.0[0] += vel.0[0] * 0.016;
+        pos.0[2] += vel.0[2] * 0.016;
+    }
+}
+
+fn p1_animate(mut anims: euc_ecs::Query<(&mut Anim, &Facing)>) {
+    for (anim, facing) in anims.iter_mut() {
+        anim.1 += 0.016 + facing.0 * 0.001;
+    }
+}
+
+/// A mispredicted window over the P1 world: every value changed, a few entities despawned and
+/// as many spawned.
+fn p1_mispredict(world: &mut World, entities: &[Entity]) {
+    mispredict(world, entities, 1.0);
+    let spawned: Vec<Entity> = world
+        .entities()
+        .filter(|entity| entity.index() as usize >= entities.len())
+        .collect();
+    for entity in spawned {
+        world.despawn(entity).unwrap();
+    }
+    for index in 0..8 {
+        let entity = world.spawn();
+        character(world, entity, index);
+    }
+}
+
+/// One rollback: restore the oldest frame, then re-simulate eight, capturing before each.
+fn p1_rollback_8(world: &mut World, set: &WorldRollbackSet, ring: &mut [WorldSnapshot]) {
+    let (oldest, rest) = ring.split_first_mut().expect("a ring of nine");
+    world.restore_world(oldest).unwrap();
+    world.run_schedule();
+    for snap in rest.iter_mut().take(8) {
+        world.capture_world_into(set, snap).unwrap();
+        world.run_schedule();
+    }
+}
+
 // ---------- the parallel iteration fixture ----------
 
 macro_rules! shards {
@@ -538,6 +610,14 @@ fn fixtures_run_in_smoke_mode() {
     let scoped = snap.entities().to_vec();
     mispredict_scoped(&mut world, &scoped);
     assert_eq!(world.restore_columns(&snap).unwrap().restored, 16);
+
+    let (mut world, set, entities) = p1_world();
+    let mut ring: Vec<WorldSnapshot> = (0..9).map(|_| world.capture_world(&set).unwrap()).collect();
+    let before = world.snapshot_ron().unwrap();
+    p1_mispredict(&mut world, &entities);
+    p1_rollback_8(&mut world, &set, &mut ring);
+    world.restore_world(&ring[0]).unwrap();
+    assert_eq!(world.snapshot_ron().unwrap(), before);
 
     let mut world = churning(SMOKE);
     world.run_fixed_ticks(3);
@@ -769,4 +849,34 @@ fn bench_rollback_capture_scoped() {
     measure("euc_ecs::bench_rollback_capture_scoped", || {
         world.capture_columns_into(&set, &mut snap).unwrap()
     });
+}
+
+#[test]
+#[ignore = "a benchmark"]
+fn bench_world_capture_p1() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
+    let (world, set, _) = p1_world();
+    let mut snap = world.capture_world(&set).unwrap();
+    measure("euc_ecs::bench_world_capture_p1", || {
+        world.capture_world_into(&set, &mut snap).unwrap()
+    });
+}
+
+/// The work of the prediction spec's `bench_rollback_8` without the session around it: one
+/// whole-world restore, then eight `Tick` runs with a capture before each.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_world_rollback_8() {
+    // Alone in this process for the whole bench (VER-26).
+    let _alone = euc_verify_harness::bench::exclusive();
+    let (world, set, entities) = p1_world();
+    let ring: Vec<WorldSnapshot> = (0..9).map(|_| world.capture_world(&set).unwrap()).collect();
+    let mut state = (world, ring);
+    timed_on(
+        "euc_ecs::bench_world_rollback_8",
+        &mut state,
+        |(world, _)| p1_mispredict(world, &entities),
+        |(world, ring)| p1_rollback_8(world, &set, ring),
+    );
 }

@@ -290,8 +290,9 @@ fn hostile_bytes_never_panic() {
         PhysicsSnapshot::from_bytes(&longer),
         Err(PhysicsError::SnapshotCorrupt(_))
     ));
+    // Version 2 (PHYS-06a) is read too; 3 is from a newer build.
     let mut newer = bytes.clone();
-    newer[4] = 2;
+    newer[4] = 3;
     assert_eq!(
         PhysicsSnapshot::from_bytes(&newer).err(),
         Some(PhysicsError::SnapshotMismatch)

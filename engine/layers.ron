@@ -283,6 +283,9 @@
         ("euc_diagnostics", "euc_kernel"),
         // Memory's and math's cvars, which neither can register itself (diagnostics spec, DIAG-D10).
         ("euc_diagnostics", "euc_reflect"),
+        // The one home-folder rule, `home_dirs` and `home_to_tilde`, for redaction (PLAT-35);
+        // diagnostics already reached platform through the kernel.
+        ("euc_diagnostics", "euc_platform"),
         // The mem_* agent surface, behind diagnostics' `tools` feature (DIAG-D10, MEMORY-D8, EMCP-D1).
         ("euc_diagnostics", "euc_agent_surface"),
         // The kernel_* agent surface, behind the kernel's `tools` feature (KERN-14, EMCP-D1, MCP-15).

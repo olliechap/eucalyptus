@@ -61,6 +61,8 @@ Chip songs play through the existing media path rather than a synth voice on the
 
 **Review (Opus in a browser, AUD-20).** A browser build decodes Opus with the browser's WebCodecs `AudioDecoder`, behind `euc_audio_codec`'s `opus` feature (libopus natively), so a game keeps one cooked sound format. WebCodecs answers on later frames: a stream keeps it a ring ahead of the mixer, and a refill that finds nothing decoded yet leaves the stream open; if frames come too late the stream under-runs and counts it, as a slow native refill does. Resident Opus is decoded whole at load across frames (`AudioEngine::pending_decodes`), and a voice posted before it is in waits at its start. A browser without WebCodecs refuses Opus with `NO_WEBCODECS`, the rest plays, and the client says why on the console. In Chrome the decode matches libopus to 141 dB. Browser Opus decode comes from the browser's own decoder, not this build's libopus 1.6.1, so it is not bit-identical to native and may differ between browsers and browser versions (Chrome 158 measured 141.6 dB SNR, worst sample 1.2e-7). Audio goldens and the determinism double run are native only, and nothing that feeds simulation may read decoded Opus samples: audio output is presentation, not simulation state.
 
+**Review (browser Opus hardening, AUD-22).** `WebCodecs::reset` builds the new `AudioDecoder` before it closes the old one; if building fails, the old one is closed and that reset and every later call (`submit`, `collect`, `reset`) report the failure, never "used off the thread" from a stale id (`a_reset_whose_new_decoder_fails_reports_that_failure_after`, a wasm test on a stand-in decoder, so it runs in node). Threads: a stream's WebCodecs decoder lives in a per-thread table, so every refill of an Opus stream must run on the thread that opened the stream. Today's browser build has one thread and its job pool runs jobs inline (KERN-32), so it holds; a threaded browser build (KERN-33) must keep Opus refills on that thread, for example by running `euc.audio.stream_decode` jobs for WebCodecs streams on the page's main thread. Memory: see the web line under Memory.
+
 **Still to do.** Measured HRTF sets (SOFA, partitioned convolution) and the Ambisonics bed for voices outside the budget; reserved voice slots for threat cues; portal propagation and the other occlusion tiers (`snd.propagation` stays off the live list); the music system (`MusicState`), a live chip voice that lets effects take over music channels, streaming from disk through io-streaming, Opus decode-on-load and multichannel Opus, a fuzz target over Opus media, a pure-Rust or WebCodecs Opus decoder for the web, per-locale dialogue banks, microphone capture, `snd.debug_view`, and asset-pipeline import of banks. The latency marker measures to the end of the device buffer as the engine sees it, not with a hardware loopback. The device thread runs without raised priority. The lock-free queue has unit tests but no Miri or loom run. cpal is 0.18, not the 0.15 the spec names.
 
 ## Purpose and scope
@@ -232,6 +234,14 @@ drives vertical layering. Music streams from disk with 2 s look-ahead.
 Resident SFX banks budget 256 MB on console (ADPCM/Opus mix), streaming buffers 32 MB, HRTF and IR
 data 16 MB, DSP state 8 MB. Allocated through `euc_memory` with `MemTag::Audio`; the RT thread
 uses only pre-allocated pools.
+
+Web (AUD-22): during a whole-media WebCodecs decode (resident Opus decoded at load), the
+browser's queue of `EncodedAudioChunk`s and the decoder's inbox together briefly hold up to about
+twice the media's decoded size outside `snd.memory_budget_mb`: the chunks live in JS and the inbox
+fills faster than the stream drains it. The decoded size is bounded by
+`euc_audio_codec::MAX_WHOLE_DECODE_SAMPLES`, so the worst case is about twice that many samples.
+Only the decoded media itself is charged. A streamed Opus
+voice holds at most its ring's lead in flight, so it stays within its charged ring.
 
 ## Public API sketch
 
