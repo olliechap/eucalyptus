@@ -2041,7 +2041,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | POST-24 | todo |
+| P4w | S | POST-24 | review |
 
 **Goal.** Filed by the #932 review (`reviews/p4m-pr932-review.md`, F1). POST-24's
 `nearer_beside` keeps the history (with a forced clip) beside a nearer edge it finds in the ring
@@ -2055,6 +2055,21 @@ frame's value, with the bound measured and set here. The existing TAA ghost and 
 hold.
 
 **Spec.** [post-upscaling.md](../../modules/rendering/post-upscaling.md) (TAA), POST-24.
+
+**Review.** `taa_does_not_trail_a_slowly_moving_solid_edge` (euc_post's GPU tests): a light box
+1 by 2 m at 8 m slides right over a dark wall at 10.5 m, 1 render pixel a frame for 8 frames and
+then 2, at TAA 1 and TAAU 0.67, from frame 4. Each pose is also drawn alone without TAA at 4x and
+box-filtered to the output as the reference. Errors are a share of the box's contrast with the
+wall, over the box's middle rows.
+- The band revealed this frame (the reference's box share fell by more than half): largest 0.175
+  at TAA 1 and 0.269 at TAAU 0.67, means 0.048 and 0.053. Bounds 0.23 and 0.35.
+- Behind it, revealed one or two frames before: 0.013 and 0.010, bound 0.02. Nothing trails:
+  `nearer_beside` keeps the history beside the moving edge for a frame, and the clip and the
+  depth test settle the wall after it.
+- No resolve code changed, so the existing TAA ghost, flicker and FLIP bounds hold as they were.
+
+Still open:
+- Person check: the three bounds (each the lavapipe measurement plus about 30%).
 
 ### POST-26 One masked-card golden for both history formats
 

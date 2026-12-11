@@ -3860,3 +3860,142 @@ fn an_undrawn_view_frees_posts_state() {
     assert!(rig.post.view_stack(ViewId(0)).is_some());
     assert_eq!(rig.r.device().take_validation_errors(), Vec::new());
 }
+
+/// POST-25: a nearer, light box sliding right over a dark wall, 1 render pixel a frame for
+/// [`SLIDE_FRAMES`] frames and then 2. POST-24's `nearer_beside` keeps the history beside a
+/// nearer edge, which is the case of the wall this edge reveals. Renders the slide at `scale`
+/// with TAA, and a 4x supersampled reference of each pose without it, and returns the largest
+/// and the mean error over the revealed band, as a share of the box's contrast with the wall, and
+/// the largest error behind it, where the wall was revealed one or two frames before. A pixel is
+/// in the band when the reference's box share fell by more than half this frame.
+fn revealed_band_error(scale: f32) -> Option<(f32, f32, f32)> {
+    const WALL: f32 = 0.05;
+    const LIGHT: f32 = 0.8;
+    let size = Vec3::new(1.0, 2.0, 0.2);
+    let build = |rig: &mut Rig| {
+        rig.add_box(Vec3::new(0.0, 0.0, -10.5), Vec3::new(60.0, 60.0, 1.0), WALL);
+        rig.add_box(Vec3::new(-2.5, 0.0, -8.0), size, LIGHT)
+    };
+    let pose = |rig: &mut Rig, cube: InstanceId, frame: u32, pixels: u32| -> View {
+        // One render pixel at the box's depth.
+        let p = view().projection_matrix();
+        let step = 2.0 * 8.0 / (p.at(0, 0) * SIZE as f32 * scale);
+        let moved = if frame <= SLIDE_FRAMES {
+            frame as f32
+        } else {
+            SLIDE_FRAMES as f32 + 2.0 * (frame - SLIDE_FRAMES) as f32
+        };
+        let x = -2.5 + f64::from(moved * step);
+        rig.r
+            .scene_mut()
+            .set_transform(cube, at(x, 0.0, -8.0), Quat::IDENTITY, size)
+            .expect("box");
+        View::perspective(ViewId(0), at(0.0, 0.0, 0.0), 1.0, pixels, pixels)
+            .looking_at(at(0.0, 0.0, -1.0))
+    };
+    let frames = SLIDE_FRAMES * 2 + 1;
+
+    // The exposure that keeps the box well under white.
+    let mut rig = Rig::new(false, quiet())?;
+    let cube = build(&mut rig);
+    let v = pose(&mut rig, cube, 0, SIZE);
+    rig.render_view(&v, 1, 1.0 / 60.0);
+    let brightest = rig
+        .read(Stage::PreUpscale)
+        .iter()
+        .map(|p| p[1])
+        .fold(0.0f32, f32::max);
+    let ev = ev100_from_luminance(brightest * 2.0);
+
+    // The references: each pose alone, supersampled and box-filtered to `SIZE`.
+    let ss = 4;
+    let mut references = Vec::new();
+    for frame in 0..frames {
+        let mut rig = Rig::new(false, manual(ev))?;
+        let cube = build(&mut rig);
+        let v = pose(&mut rig, cube, frame, SIZE * ss);
+        rig.render_view(&v, 1, 1.0 / 60.0);
+        let big = rig
+            .post
+            .read_capture(rig.r.device(), ViewId(0), Stage::Final)
+            .expect("capture")
+            .to_f32()
+            .expect("texels");
+        let mut small = vec![0.0f32; (SIZE * SIZE) as usize];
+        for (i, p) in big.iter().enumerate() {
+            let (x, y) = (i as u32 % (SIZE * ss) / ss, i as u32 / (SIZE * ss) / ss);
+            small[(y * SIZE + x) as usize] += decode(*p)[1] / (ss * ss) as f32;
+        }
+        references.push(small);
+    }
+    let (wall, light) = {
+        let r = &references[0];
+        let wall = r[(32 * SIZE + 60) as usize];
+        let light = r.iter().copied().fold(0.0f32, f32::max);
+        (wall, light)
+    };
+    assert!(light - wall > 0.05, "wall {wall} box {light}");
+    let share = |g: f32| (g - wall) / (light - wall);
+
+    let mut stack = manual(ev);
+    stack.taa.enabled = true;
+    stack.upscale.scale = scale;
+    let mut rig = Rig::new(false, stack)?;
+    let cube = build(&mut rig);
+    let (mut most, mut sum, mut count, mut trail) = (0.0f32, 0.0f32, 0u32, 0.0f32);
+    for frame in 0..frames {
+        let v = pose(&mut rig, cube, frame, SIZE);
+        rig.render_view(&v, 1, 1.0 / 60.0);
+        if frame < 4 {
+            continue;
+        }
+        let out = rig.read(Stage::Final);
+        let now = &references[frame as usize];
+        let (before, earlier) = (
+            &references[frame as usize - 1],
+            &references[frame as usize - 3],
+        );
+        // The box's middle rows, clear of its top and bottom edges.
+        for y in 26..38 {
+            for x in 0..SIZE {
+                let i = (y * SIZE + x) as usize;
+                let error = (share(decode(out[i])[1]) - share(now[i])).abs();
+                if share(before[i]) - share(now[i]) > 0.5 {
+                    most = most.max(error);
+                    sum += error;
+                    count += 1;
+                } else if share(earlier[i]) - share(now[i]) > 0.5 {
+                    trail = trail.max(error);
+                }
+            }
+        }
+    }
+    assert!(count >= SLIDE_FRAMES, "the band was found: {count} pixels");
+    Some((most, sum / count as f32, trail))
+}
+
+#[test]
+fn taa_does_not_trail_a_slowly_moving_solid_edge() {
+    for (scale, bound) in [(1.0, SLIDE_BAND_TAA), (0.67, SLIDE_BAND_TAAU)] {
+        let Some((most, mean, trail)) = revealed_band_error(scale) else {
+            return;
+        };
+        eprintln!(
+            "slide at {scale}: revealed band error largest {most}, mean {mean}; behind it {trail}"
+        );
+        assert!(most <= bound, "scale {scale}: {most}");
+        // Nothing trails: a frame or two later the wall is settled.
+        assert!(trail <= SLIDE_TRAIL, "scale {scale}: {trail}");
+    }
+}
+
+/// Frames the box moves 1 render pixel a frame before it moves 2.
+const SLIDE_FRAMES: u32 = 8;
+// Measured on lavapipe (POST-25), as errors of a pixel against the supersampled reference, as a
+// share of the box's contrast with the wall. The band the edge revealed this frame: largest 0.175
+// at TAA 1 and 0.269 at TAAU 0.67 (means 0.048 and 0.053), the jitter and reconstruction of an
+// edge one pixel away, not history. Behind it, revealed one or two frames before: 0.013 and
+// 0.010, so nothing trails. Each bound is the measurement plus about 30%, for a person to approve.
+const SLIDE_BAND_TAA: f32 = 0.23;
+const SLIDE_BAND_TAAU: f32 = 0.35;
+const SLIDE_TRAIL: f32 = 0.02;
