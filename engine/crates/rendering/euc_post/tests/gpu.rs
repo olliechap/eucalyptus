@@ -3716,7 +3716,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
     let data = device
         .create_buffer_init(
             &BufferDesc::new(
-                &format!("{label} data"),
+                format!("{label} data"),
                 size,
                 BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
             ),
