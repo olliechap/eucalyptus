@@ -1678,7 +1678,7 @@ the engine's settings files pass.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-27 | todo |
+| P4w | S | PLAT-27 | review |
 
 **Goal.** Filed by `reviews/done-sweep/opencode-ruling.md` F1, from PLAT-27's retro-review
 (`reviews/retro-opencode-PLAT-27.md` N1, N2, N3 and N5). A browser build always starts its
@@ -1703,6 +1703,26 @@ the logic can be pure Rust; for the glue, a wasm test if ci's `wasm tests` runne
 IndexedDB, otherwise a person check carried to VER-23.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
+
+**Built (review).**
+- `open_web_storage` sets a timer (`OPEN_TIMEOUT_MS`, 10 s, in `storage_web_files.rs`); the
+  first of `success`, `error`, `blocked` and the timer decides the open (`OpenRace`). When the
+  timer wins, `done` gets `LocalStorage { reason }`; a later `success`, or a load that finishes
+  after it, closes the database and starts nothing.
+- `blocked` is an error naming another tab. On `versionchange` the database is closed; after
+  that or its `close` event, `Indexed::close` warns once, journals what is in flight, and each
+  later write goes straight to local storage (`closed`), for the next start to move in.
+- At start, one warning names the `euc:` entries that do not decode (`undecodable`); they are
+  left in place.
+- The journal-generation question, decided here: the window is stated in `storage.rs`'s promise
+  (a crash after a newer transaction commits but before its `complete` event runs brings back the
+  older journal value), not closed. Closing it needs a generation stored with each value and
+  journal entry, and a format change for saves already in browsers.
+- The local-storage codec moved to `storage_web_files.rs`, so it is tested natively.
+- Tests, native: undecodable entries are named; the open is decided once; writes after a close
+  all reach the journal and the next start moves them in. The browser glue has no wasm test
+  (ci's runner is node, with no IndexedDB): a person check carried to VER-23 (a slow, blocked
+  and upgraded open in Chrome).
 
 ### PLAT-35 One home-folder rule for platform and diagnostics, with both Windows forms
 
