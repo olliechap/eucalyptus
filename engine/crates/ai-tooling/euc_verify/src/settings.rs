@@ -177,6 +177,9 @@ mod tests {
             (key == HARDWARE_IMAGE_MEAN_MAX).then_some(SettingValue::Float(0.05))
         });
         assert_eq!(hardware.hardware_image_mean_max, 0.05);
-        assert_eq!(hardware.image_mean_max, VerifySettings::default().image_mean_max);
+        assert_eq!(
+            hardware.image_mean_max,
+            VerifySettings::default().image_mean_max
+        );
     }
 }
