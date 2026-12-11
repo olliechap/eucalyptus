@@ -3927,7 +3927,9 @@ Person check (carried to VER-23): on a phone browser, load a 3D game's release w
 packages, confirm the log names the ETC2 package, and measure the load time and memory against
 the same page with only the BC package. Until APIPE-50c, impostor atlases and virtual-texture
 pages in `web-client-etc2` stay RGBA8 (HDR pages RGBA16F), so the measured memory is not the
-variant's final figure; record whether the test game uses either.
+variant's final figure; record whether the test game uses either. From APIPE-50c they are ETC2
+and EAC (HDR pages RGB9E5 where BC6H would hold them), so a measurement made after it merges is
+the variant's final figure.
 
 Tests: `etc2_quality_beside_bc7_balanced`; `bench_etc2_4k` and `measure_bc7_cpu_decode_2k`
 (ignored); the renderer's tests above; `the_page_picks_the_first_package_the_adapter_can_load`;
@@ -3968,7 +3970,15 @@ compression byte for `Etc2` moved from 2 to 3, so only that target's impostor ke
 plane whose family the device lacks is decoded to RGBA8 on the CPU (`decode_plane_level`, with
 `euc_asset_format`'s decoders) instead of failing; this also replaces the old refusal of a BC
 impostor on a device without BC. The shader reads the normal plane's x and y only, so EAC RG11
-needs no shader change.
+needs no shader change. The decode runs in `ImpostorFeature::prepare` (through `upload`), on the
+render thread, for every newly registered impostor, as the texture upload's CPU path does: a
+degrade path for a package picked wrongly for the adapter. Its transient memory is one plane's
+RGBA8 mip chain at a time, about 4/3 x 4 x atlas_px^2 bytes (about 21 MiB at the default 2048
+atlas; `MAX_ATLAS_PX` bounds it), and its GPU memory is what an `Uncompressed` cook of the same
+impostor holds, four times the block planes. Measured (`measure_impostor_cpu_decode`, ignored,
+release, one thread): a 2048 impostor's three planes with every level decode in 0.149 s from
+ETC2 and EAC and 0.263 s from BC7 and BC5. Moving the decode onto the job pool is a follow-up if
+HLOD streaming registers many impostors at once.
 
 Virtual textures. `VtPageFormat` appends `Etc2Rgba8Unorm` (7), `Etc2Rgba8Srgb` (8),
 `EacRg11Unorm` (9) and `Rgb9e5Ufloat` (10), append only with no `VT_VERSION` change.
@@ -3992,15 +4002,20 @@ an impostor cooked to ETC2 draws as the uncompressed one within IoU 0.999 and a 
 cook: albedo 51.8 dB, alpha 55.2 dB, surface 49.5 dB at level 0, normals within 9 of 255, inside
 the BC7 test's bounds.
 
-Tests: `etc2_planes_round_trip` and the plane checks in `validate_names_what_is_wrong`
+Tests (with the PR #1023 review's additions): `etc2_planes_round_trip` and the plane checks in `validate_names_what_is_wrong`
 (`euc_geometry_format`); `etc2_cooks_stay_close_to_plain_ones` (`block_cooks_stay_close_to_plain_ones`
 generalised); `compressed_impostors_draw_on_a_device_with_or_without_their_family`
 (`euc_geometry`); `each_usage_cooks_its_page_format` with `web-client-etc2`;
 `the_twin_samples_block_pages_as_decoded` and `gpu_block_pages_match_the_twin` with the four new
-formats; `the_web_client_etc2_cooks_etc2_and_keeps_every_other_targets_key` unchanged.
+formats; `gpu_without_etc2_transcodes_to_the_same_image` (a device with ETC2 withheld transcodes
+and samples as the twin and the default device); the impostor test's case with ETC2 withheld; the
+fuzz seeds for ETC2, EAC RG11 and RGB9E5 cooks (`euc_renderer_vt`) and an ETC2 impostor
+(`euc_geometry_format`); `measure_impostor_cpu_decode` (ignored); `the_web_client_etc2_cooks_etc2_and_keeps_every_other_targets_key` unchanged.
 
 Person check: on a device with `texture-compression-etc2`, run
-`gpu_block_pages_match_the_twin` and `compressed_impostors_draw_on_a_device_with_or_without_their_family`
-and confirm they take the native path (`transcodes()` false for the ETC2 formats; the log line's
-`native true`). On lavapipe only the transcode path has run.
+`gpu_block_pages_match_the_twin`, `gpu_without_etc2_transcodes_to_the_same_image` and
+`compressed_impostors_draw_on_a_device_with_or_without_their_family`, and confirm both paths run:
+the default device holds the ETC2 formats as they are (`transcodes()` false, the log's `native
+true`, "which transcodes: false"), while the device with ETC2 withheld decodes and samples the
+same. On lavapipe only the transcode path has run.
 

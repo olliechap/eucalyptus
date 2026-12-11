@@ -1064,3 +1064,53 @@ fn gpu_without_bc_transcodes_to_the_same_image() {
     assert!(with.take_validation_errors().is_empty());
     assert!(without.take_validation_errors().is_empty());
 }
+
+/// APIPE-50c: a device with ETC2 withheld holds ETC2 and EAC pages as RGBA8, transcoding each as
+/// it lands, and samples as the twin and as the default device (which holds them as they are
+/// where it has ETC2; lavapipe has none, so there both transcode).
+#[test]
+fn gpu_without_etc2_transcodes_to_the_same_image() {
+    let Some(with) = Device::headless_for_test() else {
+        return;
+    };
+    let Some(without) = Device::for_test(Device::headless_with(&DeviceDesc {
+        etc2_textures: false,
+        ..DeviceDesc::for_test()
+    })) else {
+        return;
+    };
+    assert!(!without.caps().texture_compression_etc2);
+    for format in [
+        VtPageFormat::Etc2Rgba8Srgb,
+        VtPageFormat::Etc2Rgba8Unorm,
+        VtPageFormat::EacRg11Unorm,
+    ] {
+        let cooked = block_cook(format);
+        let (system, gpu, atlas, id) = stream_quarter(&without, settings(), cooked.clone());
+        assert!(gpu.transcodes());
+        assert_eq!(gpu.atlas_page_format(), format.uncompressed());
+        assert_eq!(system.atlas_format(), format.uncompressed());
+        assert_eq!(gpu.transcoded(), system.stats().uploaded_total);
+        let queries = block_queries();
+        let got = probe(&without, &gpu, id, &queries);
+        let want: Vec<[f32; 4]> = queries
+            .iter()
+            .map(|q| sample_lod(&system, &atlas, id, [q[0], q[1]], q[2]))
+            .collect();
+        let twin = worst_difference(format, &got, &want);
+        let (_, other_gpu, _, other_id) = stream_quarter(&with, settings(), cooked);
+        let native = other_gpu.transcodes();
+        let other = probe(&with, &other_gpu, other_id, &queries);
+        let devices = worst_difference(format, &got, &other);
+        println!(
+            "{format:?} transcoded: {twin} from the twin, {devices} from the default device \
+             (which transcodes: {native})"
+        );
+        assert!(
+            twin <= 2.0 / 255.0 && devices <= 2.0 / 255.0,
+            "{format:?}: {twin} {devices}"
+        );
+    }
+    assert!(with.take_validation_errors().is_empty());
+    assert!(without.take_validation_errors().is_empty());
+}

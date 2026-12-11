@@ -2108,9 +2108,9 @@ fn compressed_impostors_draw_on_a_device_with_or_without_their_family() {
     let mesh = slab([0.9, 0.5, 0.3]);
     let plain = bake(&mesh, ImpostorLayout::Sphere);
     let view = View::perspective(ViewId(0), WorldPos::ORIGIN, 0.4, SIZE, SIZE);
-    // ETC2 on the default device (lavapipe has none, so its decode path), and BC on a device
-    // made without BC; where a device has the family, the same test takes the native upload.
-    for (etc2, without) in [(true, false), (false, true)] {
+    // ETC2 on the default device (native where it has ETC2; lavapipe has none, so decoded),
+    // ETC2 on a device made without ETC2 (always decoded), and BC on a device made without BC.
+    for (etc2, without) in [(true, false), (true, true), (false, true)] {
         let desc = DeviceDesc {
             compressed_textures: !(without && !etc2),
             etc2_textures: !(without && etc2),
@@ -2138,5 +2138,58 @@ fn compressed_impostors_draw_on_a_device_with_or_without_their_family() {
         assert!(iou >= 0.97, "IoU {iou}");
         assert!(diff <= 4.0, "mean difference {diff}");
         assert_eq!(rig.counter("impostor.uploads"), 2);
+    }
+}
+
+/// APIPE-50c: the CPU decode's cost on the render thread for an impostor at the default 2048
+/// atlas: three planes, every level, as `decode_plane_level` runs on upload when the device
+/// lacks the planes' family. Run it by hand optimised:
+/// `cargo test --release -p euc_geometry --test impostor measure_impostor_cpu_decode -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement: run it with --release -- --ignored"]
+#[allow(clippy::disallowed_methods)] // Times the decode on the wall clock; not sim code.
+fn measure_impostor_cpu_decode() {
+    use euc_geometry::impostor::decode_plane_level;
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut levels = Vec::new();
+    let mut px = 2048u32;
+    while px >= 4 {
+        let bytes: Vec<u8> = (0..(px / 4) * (px / 4) * 2)
+            .flat_map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed.to_le_bytes()
+            })
+            .collect();
+        levels.push((px, bytes));
+        px /= 2;
+    }
+    for (name, planes) in [
+        (
+            "ETC2",
+            [
+                PlaneFormat::Etc2Rgba8,
+                PlaneFormat::EacRg11,
+                PlaneFormat::Etc2Rgba8,
+            ],
+        ),
+        ("BC", [PlaneFormat::Bc7, PlaneFormat::Bc5, PlaneFormat::Bc7]),
+    ] {
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            for format in planes {
+                for (px, bytes) in &levels {
+                    std::hint::black_box(decode_plane_level(format, *px, bytes));
+                }
+            }
+            times.push(started.elapsed().as_secs_f64());
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "{name} impostor, 2048 atlas, three planes: decode median {:.3} s",
+            times[1]
+        );
     }
 }

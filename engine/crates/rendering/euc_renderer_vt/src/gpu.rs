@@ -48,8 +48,9 @@ pub fn atlas_format(format: VtPageFormat) -> Format {
 /// What an atlas of `format` pages holds on `device`: the format itself, or, for a block
 /// format whose compression family the device lacks (an adapter without BC, or a device asked
 /// for none), its uncompressed format, which each page is transcoded to as it lands (REND-40).
-/// The family is checked against its own caps flag (APIPE-50 C4); pages are BC or uncompressed
-/// today, as `web-client-etc2` cooks its pages uncompressed.
+/// The family is checked against its own caps flag (APIPE-50 C4): BC pages need BC, and
+/// `web-client-etc2`'s ETC2 and EAC pages need ETC2 (APIPE-50c). RGB9E5 is core and always held
+/// as it is.
 pub fn atlas_page_format(device: &Device, format: VtPageFormat) -> VtPageFormat {
     if !device.caps().supports(atlas_format(format)) {
         format.uncompressed()
