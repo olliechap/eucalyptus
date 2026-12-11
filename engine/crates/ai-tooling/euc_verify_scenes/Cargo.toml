@@ -27,10 +27,16 @@ euc_kernel = { workspace = true }
 euc_math = { workspace = true }
 euc_netcode = { workspace = true }
 euc_physics = { workspace = true }
-euc_replication = { workspace = true }
+# REPL-47's snapshot digests, which the soak compares across processes (VER-34).
+euc_replication = { workspace = true, features = ["tools"] }
 euc_transport = { workspace = true }
 # The UDP session's stdin and stdout lines (MCP-23, PR 2 layering addendum L1).
 serde_json = { workspace = true }
+
+# The page's clock in a browser build of the soak's client role (VER-34): std's `Instant::now`
+# panics on wasm32.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time = { workspace = true }
 
 [features]
 # Tests only (MCP-23, #440 review F3): records each UDP session key the OS gives, so a test can

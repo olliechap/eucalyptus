@@ -16,7 +16,12 @@
 //! - **Bounded.** Every list has a cap: a free-running child must not grow without end.
 
 use std::collections::BTreeMap;
+// std's `Instant::now` panics in a browser build; the soak's browser client (VER-34) keeps its
+// record with the page's clock.
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
 
 use euc_anticheat::{AntiCheatHandle, Severity, SubjectId};
 use euc_ecs::{Entity, With, World};
@@ -76,6 +81,9 @@ wire_struct! {
         pub synthesized_at: Vec<u64>,
         /// Every verdict on this client's shots: (shot sequence, server tick).
         pub verdicts: Vec<(u32, u64)>,
+        /// REPL-47's snapshot digests the server sampled for this client in the window:
+        /// `[tick, piece, digest, entities]` (VER-34), at most [`MAX_DIGESTS`].
+        pub digests: Vec<[u64; 4]>,
         pub relevant_entities: u32,
         pub snapshot_bytes_per_s: u32,
         pub by_class: Vec<(String, u32)>,
@@ -265,6 +273,9 @@ pub struct ServerTrack {
     end: Option<ServerRecord>,
     shots: ServerShotRecorder,
     review: Option<super::review_trace::ReviewTrace>,
+    /// Each client's sampled digests in the window, and the newest tick taken.
+    digests: Vec<Vec<[u64; 4]>>,
+    digest_newest: Vec<Option<u64>>,
 }
 
 /// The connection client index `i` holds on the server: client id `i + 1`.
@@ -364,6 +375,8 @@ impl ServerTrack {
                 clients,
                 euc_gameplay_net::harness::HZ,
             ),
+            digests: vec![Vec::new(); clients],
+            digest_newest: vec![None; clients],
         }
     }
 
@@ -373,6 +386,7 @@ impl ServerTrack {
 
     /// Starts the window.
     pub fn begin(&mut self, part: &ServerPart) {
+        lock(&part.replication).set_digest_sampler(Some(DIGEST_SAMPLER));
         let conns = conns(part, self.clients);
         let mut world = lock(&part.world);
         self.shots.begin(&mut world);
@@ -393,6 +407,18 @@ impl ServerTrack {
     /// time.
     pub fn tick(&mut self, part: &ServerPart, tick: u64, tick_us: u32) {
         let conns = conns(part, self.clients);
+        if self.measuring {
+            let replication = lock(&part.replication);
+            for (i, conn) in conns.iter().enumerate() {
+                if let Some(conn) = conn {
+                    take_digests(
+                        replication.snapshot_digests(*conn),
+                        &mut self.digests[i],
+                        &mut self.digest_newest[i],
+                    );
+                }
+            }
+        }
         let client_of = |conn: ConnectionId| conns.iter().position(|c| *c == Some(conn));
         if let Some((handle, _)) = &self.anticheat {
             for event in handle.take_events() {
@@ -632,6 +658,7 @@ impl ServerTrack {
             row.verdicts = self.verdicts[i].iter().map(|(s, t)| (*s, *t)).collect();
             row.synthesized_at = self.synthesized_at[i].clone();
             row.path = self.shots.log(i);
+            row.digests = self.digests[i].clone();
         }
         record.anticheat = self.counts.clone();
         if let Some((handle, _)) = &self.anticheat {
@@ -969,6 +996,9 @@ wire_struct! {
         pub prediction: PredictionRow,
         /// The input messages it sent (NETC-25, reported).
         pub sends: ClientSendLog,
+        /// REPL-47's digests of the snapshots it decoded at sampled ticks in the window:
+        /// `[tick, piece, digest, entities]` (VER-34), at most [`MAX_DIGESTS`].
+        pub digests: Vec<[u64; 4]>,
     }
 }
 
@@ -1051,6 +1081,8 @@ pub struct ClientTrack {
     prediction: PredictionWatch,
     sends: ClientSendRecorder,
     up_lost0: Option<u64>,
+    digests: Vec<[u64; 4]>,
+    digest_newest: Option<u64>,
 }
 
 impl ClientTrack {
@@ -1076,6 +1108,8 @@ impl ClientTrack {
             prediction: PredictionWatch::default(),
             sends: ClientSendRecorder::default(),
             up_lost0: None,
+            digests: Vec::new(),
+            digest_newest: None,
         }
     }
 
@@ -1087,6 +1121,7 @@ impl ClientTrack {
     /// partners keep one phase across processes, and an on-screen jump over `snap_m` counts as a
     /// visible snap.
     pub fn begin(&mut self, client: &Client, script_start: u64, snap_m: f64) {
+        lock(&client.replication).set_digest_sampler(Some(DIGEST_SAMPLER));
         *lock(&client.start) = Some(script_start);
         self.snap_m = snap_m;
         self.t0 = client_counters(client);
@@ -1104,6 +1139,13 @@ impl ClientTrack {
     /// After every one of its ticks. The weapon record is drained here: the soak reads the
     /// ticks its prediction ran this tick, re-simulated ones included.
     pub fn tick(&mut self, client: &Client) {
+        if self.measuring {
+            take_digests(
+                lock(&client.replication).snapshot_digests(),
+                &mut self.digests,
+                &mut self.digest_newest,
+            );
+        }
         let weapons = std::mem::take(&mut *lock(&client.weapons));
         self.sends
             .tick(&client.netcode, link_up(client), Some(endpoint_now_us()));
@@ -1256,6 +1298,7 @@ impl ClientTrack {
         let end = self.end_frame.unwrap_or(self.frame);
         let mut record = self.record.clone();
         record.prediction = self.prediction.row().clone();
+        record.digests = self.digests.clone();
         record.shots = pair_shots(
             &self.fired,
             end,
@@ -1430,7 +1473,36 @@ pub fn from_lines<T: Wire>(lines: &[Value]) -> Option<T> {
 /// The long lists of a [`ServerRecord`]: one client a line, and the windows.
 pub const SERVER_LISTS: [&str; 2] = ["clients", "windows"];
 /// The long lists of a [`ClientRecord`].
-pub const CLIENT_LISTS: [&str; 3] = ["shots", "corrected_m", "seconds"];
+pub const CLIENT_LISTS: [&str; 4] = ["shots", "corrected_m", "seconds", "digests"];
+
+/// The most digests a side keeps for one client (VER-34): an hour at one sample a second, two
+/// messages a sample.
+pub const MAX_DIGESTS: usize = 7200;
+
+/// Every side samples REPL-47's snapshot digests once a second in the window (VER-34).
+pub const DIGEST_SAMPLER: euc_replication::DigestSampler =
+    euc_replication::DigestSampler { every_ticks: 60 };
+
+/// Moves the digests in `ring` newer than `newest` into `into`, as `[tick, piece, digest,
+/// entities]`, up to [`MAX_DIGESTS`]. A tick's pieces are sampled in one flush, so they arrive
+/// together and none is taken twice.
+fn take_digests<'a>(
+    ring: impl Iterator<Item = &'a euc_replication::SnapshotDigest>,
+    into: &mut Vec<[u64; 4]>,
+    newest: &mut Option<u64>,
+) {
+    let mut seen = *newest;
+    for d in ring {
+        if newest.is_some_and(|n| d.tick <= n) {
+            continue;
+        }
+        if into.len() < MAX_DIGESTS {
+            into.push([d.tick, d.piece, d.digest, u64::from(d.entities)]);
+        }
+        seen = Some(seen.map_or(d.tick, |s| s.max(d.tick)));
+    }
+    *newest = seen;
+}
 
 /// The wall clock, for a client's per-wall-second rows (C9). Nothing simulated reads it: the
 /// rows only say how the session looked from outside, second by second.
