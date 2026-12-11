@@ -1588,7 +1588,7 @@ No Windows raw keyboard in any case (PLAT-19's ruling).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PLAT-19 | review |
+| P4m | S | PLAT-19 | done |
 
 **Goal.** Found while building PLAT-19. When `RawInput`'s ring is full, `make_room_in` merges or
 drops motion first, but once only edges are left PLAT-D9 drops the oldest event, which can be a
@@ -1612,7 +1612,7 @@ The raw thread's own ring and backlog already keep every press (PLAT-05, PLAT-10
 - `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it` is replaced by that test, and
   `a_full_ring_merges_motion_and_keeps_key_order` still passes.
 
-**Built (review).** Growth, not taps: a tap would still lose the time between press and
+**Built.** Growth, not taps: a tap would still lose the time between press and
 release, and growth loses nothing.
 - `make_room_in` takes `Edges`: the pad thread's backlog passes `Drop` (unchanged, PLAT-10); the
   game's ring passes `Keep`, and step 4 then removes nothing and returns `Room::OnlyEdges`.
@@ -1643,9 +1643,9 @@ release, and growth loses nothing.
     where they asserted a drop;
   - `a_full_ring_merges_motion_and_keeps_key_order` passes unchanged.
 
-Provisional on: PLAT-19 (review).
-
 **Spec.** [platform.md](../../modules/core/platform.md) (input, PLAT-D9).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 10: MARK (retro read done here); record `reviews/done-sweep/PLAT-32.md`; built in #949 (4fba11d0); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`. Retro read in the ruling (no PR review named #949).
 
 ### PLAT-33 `plat.crash_handler`'s default is an option the engine has
 
