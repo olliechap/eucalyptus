@@ -145,7 +145,7 @@
         (file: "crates/build-ops/euc_telemetry/src/ingest.rs", item: "IngestConfig::with_clock", class: "host-only", reason: "the telemetry ingest service's clock, set by its host"),
         (file: "crates/build-ops/euc_telemetry/src/ingest.rs", item: "Shared.clock", class: "host-only", reason: "the telemetry ingest service's clock, set by its host"),
         (file: "crates/build-ops/euc_telemetry/src/lib.rs", item: "TelemetryClient::tick", class: "call-only", reason: "called during the call; nothing kept"),
-        (file: "crates/build-ops/euc_telemetry/src/server_host.rs", item: "DedicatedServerHost::run", class: "host-only", reason: "the dedicated server binary's entry point"),
+        (file: "crates/core/euc_server/src/lib.rs", item: "DedicatedServerHost::run", class: "host-only", reason: "the dedicated server binary's entry point"),
         (file: "crates/build-ops/euc_telemetry/src/upload.rs", item: "Uploader.transport", class: "host-only", reason: "the telemetry uploader's transport, set by the host"),
         (file: "crates/build-ops/euc_telemetry/src/upload.rs", item: "Uploader::new", class: "host-only", reason: "the telemetry uploader's transport, set by the host"),
         (file: "crates/core/euc_client/src/client.rs", item: "Client.settings_listeners", class: "host-only", reason: "set by the game binary on its Client; a plugin gets only the world"),
