@@ -2385,10 +2385,40 @@ image. `cargo run -p xtask -- ci` passes. post-upscaling.md's Implementation sta
 where this fixture hit it. Nothing hides the symptom downstream (no clamp in tonemap alone that
 leaves Inf in history). The pinned test fails without the fix.
 
-**Built.** Step 1 on the page: the device reports `rg11b10_renderable` and `float32_filterable` as native lavapipe does, so the history is `Rg11b10Ufloat` on both and the ruling's lead does not hold; the neutral tonemapper draws the same teal, a 40 000 lux sun draws the red box right and a 20 000 lux sun the highlight; a readback of `scene.hdr` before post found the highlight's blue NaN at (293..295, 122..125) of the render rectangle. Natively, post fed +Inf red drew teal (quiet stack) and black (TAA). Two fixes: post's entry rule (`hdr_finite` on every colour read, every history format) and the lighting resolve's store (`lit_store` on `scene.hdr` and `lighting.gi_source`, in `euc_lighting` under this id). With both, the page's red box draws (200,106,96) and the highlight's check point (183,201,232), its core within 3 of native, and no channel of `scene.hdr` is non-finite. `KNOWN_BAD` is empty. Tests: `the_hdr_entry_rule_matches_its_cpu_twin`, `a_channel_past_a_half_float_keeps_its_hue` (pinned: fails without the rule), `bright_and_non_finite_hdr_keeps_its_hue_through_post` (both history formats, web profile, history, aux, bloom mips and composite read back), `the_resolve_store_rule_sends_inf_and_nan_to_halves` (pinned: fails without it) and `the_resolve_stores_only_what_a_half_float_holds`. Native goldens did not move. Evidence: `ci-logs/p4w-large/post30/`.
+**Built.** Step 1 on the page: the device reports `rg11b10_renderable` and `float32_filterable` as native lavapipe does, so the history is `Rg11b10Ufloat` on both and the ruling's lead does not hold; the neutral tonemapper draws the same teal, a 40 000 lux sun draws the red box right and a 20 000 lux sun the highlight; a readback of `scene.hdr` before post found the highlight's blue NaN at (293..295, 122..125) of the render rectangle. Natively, post fed +Inf red drew teal (quiet stack) and black (TAA). The red box's cause (corrected by `reviews/p4w-pr1037-review.md`, Finding A): `scene.hdr`'s red peaks at 26 176, so the lighting store never overflowed there; `post.bloom.0`, an additively blended Rgba16Float, saturates past 65504, which SwiftShader stores as +Inf. The entry rule covers it on every read, but a bloom level can still hold +Inf on such a device, and the test's non-finite scans cannot see that on lavapipe, which stores 65504; POST-31 keeps the bloom chain within half range. Two fixes: post's entry rule (`hdr_finite` on every colour read, every history format) and the lighting resolve's store (`lit_store` on `scene.hdr` and `lighting.gi_source`, in `euc_lighting` under this id). With both, the page's red box draws (200,106,96) and the highlight's check point (183,201,232), its core within 3 of native, and no channel of `scene.hdr` is non-finite. `KNOWN_BAD` is empty. Tests: `the_hdr_entry_rule_matches_its_cpu_twin`, `a_channel_past_a_half_float_keeps_its_hue` (pinned: fails without the rule), `bright_and_non_finite_hdr_keeps_its_hue_through_post` (both history formats, web profile, history, aux, bloom mips and composite read back), `the_resolve_store_rule_sends_inf_and_nan_to_halves` (pinned: fails without it) and `the_resolve_stores_only_what_a_half_float_holds`. Native goldens did not move. Only the pinned compute test guards the lighting fix: with the post rule alone the highlight draws (186,203,224) against native (181,199,232), blue off by 8, within the smoke's tolerance, so the 3D smoke would not catch a regression of the lighting store. Evidence: `ci-logs/p4w-large/post30/`.
 
 ## Module rules for implementers
 
 1. Every GPU effect has a CPU reference and a GPU test against it.
 2. Competitive rules are enforced in code; settings cannot bypass them.
 3. Accessibility thresholds are approved by a person, never by an agent.
+
+### POST-31 Bloom's chain stays within half-float range
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | POST-30 | todo |
+
+**Goal.** Filed by `reviews/p4w-pr1037-review.md` (condition C3). Bloom's up passes fill
+`post.bloom.0` and the other Rgba16Float levels by additive blending, so a bright field (a red of
+about 26 000, the 3D web fixture's sunlit face) saturates a level past 65504. A device that stores
+overflow as +Inf (SwiftShader, and IEEE-conforming GPUs) then holds +Inf in the level. POST-30's
+entry rule makes every read of it defined, but the level itself should hold only finite halves.
+Afterwards, no bloom level holds a value past the largest finite half float on any device.
+
+**Read first.** POST-30 and its Built paragraph; the review's Finding A; `euc_post/src/shaders.rs`
+(`BLOOM_WGSL`, `COMPOSITE_WGSL`, `HDR_FINITE_WGSL`); the bloom section of post-upscaling.md.
+
+**Change.** `euc_post`. For example, accumulate in exposed units, or make the up pass a
+non-blended pass that adds and clamps before the store. The choice and its cost go in the PR.
+
+**Done when.**
+- A test drives a field bright enough to saturate a bloom level and reads every level back,
+  asserting each value is finite and at most 65504. It fails without the change on an adapter
+  that stores overflow as +Inf, or, where no such adapter is available browser-free, it checks
+  the pre-store value the shader computes (the PR says which).
+- The bloom output for in-range input does not move: the existing bloom tests and native goldens
+  pass unchanged, or any moved golden is explained in the PR.
+- `bright_and_non_finite_hdr_keeps_its_hue_through_post` still passes on both history formats.
+
+**Spec.** [Post and upscaling](../../modules/rendering/post-upscaling.md), bloom.
