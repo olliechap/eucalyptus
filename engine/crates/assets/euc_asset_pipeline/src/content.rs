@@ -1202,10 +1202,10 @@ fn uncooked_as(texture: &TextureIr, known: Option<TextureUsage>) -> CookedTextur
 }
 
 /// A cooked texture's top level as an image: 8-bit RGBA (block formats decoded), or float
-/// for RGBA16F and BC6H.
+/// for RGBA16F, BC6H and RGB9E5; sRGB where the format is.
 pub(crate) fn texture_ir(cooked: &CookedTexture) -> Result<TextureIr, AssetError> {
     let (pixels, srgb) = match cooked.format {
-        TextureFormat::Rgba16F | TextureFormat::Bc6h => (
+        TextureFormat::Rgba16F | TextureFormat::Bc6h | TextureFormat::Rgb9e5 => (
             Pixels::RgbaF32(
                 cooked
                     .level_rgba16f(0)?
@@ -1217,10 +1217,7 @@ pub(crate) fn texture_ir(cooked: &CookedTexture) -> Result<TextureIr, AssetError
             ),
             false,
         ),
-        format => (
-            Pixels::Rgba8(cooked.level_rgba8(0)?),
-            matches!(format, TextureFormat::Rgba8Srgb | TextureFormat::Bc7Srgb),
-        ),
+        format => (Pixels::Rgba8(cooked.level_rgba8(0)?), format.is_srgb()),
     };
     Ok(TextureIr {
         name: cooked.name.clone(),
@@ -1294,6 +1291,30 @@ impl SoundMedia {
 #[cfg(all(test, mesh))]
 mod tests {
     use super::*;
+
+    /// PR #1015 review C2: every cooked format reads back as an image, float for the HDR
+    /// formats and sRGB exactly where the format is.
+    #[test]
+    fn texture_ir_reads_every_format() {
+        for format in TextureFormat::ALL {
+            let cooked = CookedTexture {
+                name: "t".into(),
+                format,
+                usage: crate::TextureUsage::Linear,
+                width: 4,
+                height: 4,
+                mips: vec![vec![0; format.level_bytes(4, 4).unwrap()]],
+            };
+            let ir = texture_ir(&cooked).unwrap_or_else(|e| panic!("{format:?}: {e}"));
+            let hdr = matches!(
+                format,
+                TextureFormat::Rgba16F | TextureFormat::Bc6h | TextureFormat::Rgb9e5
+            );
+            assert_eq!(matches!(ir.pixels, Pixels::RgbaF32(_)), hdr, "{format:?}");
+            assert_eq!(ir.srgb, format.is_srgb(), "{format:?}");
+            assert_eq!((ir.width, ir.height), (4, 4));
+        }
+    }
 
     /// APIPE-36: the OBJ import's `.mtl` read through the IO service stops at its bound. The file
     /// is 64 GiB and sparse, so reading it whole would not finish.

@@ -963,7 +963,8 @@
                   "editor",
                   "pc-client",
                   "pc-server",
-                  "web-client"
+                  "web-client",
+                  "web-client-etc2"
                 ]
               }
             },

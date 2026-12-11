@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use ed25519_dalek::Signer;
 use euc_asset_db::AssetId;
-use euc_io::package::{HEADER_SIZE, MIN_RANGE_CHUNK};
+use euc_io::package::{PackageHeader, FLAG_BLOCK_LEAVES, HEADER_SIZE, MIN_RANGE_CHUNK};
 use euc_io::ranged::{RangeFetcher, RangedBytes, RangedLimits};
 use euc_io::{
     sign_package, Io, IoConfig, IoError, IoPriority, IoRequest, LoadingScope, PackageAsset,
@@ -34,9 +34,15 @@ const FAR: AssetId = AssetId(3);
 
 /// A package in 64 KiB range chunks: a multi-block zstd asset, a small one and a raw one.
 fn package() -> Vec<u8> {
+    package_with(false)
+}
+
+/// [`package`], with the block hash table when `leaves` (IO-22).
+fn package_with(leaves: bool) -> Vec<u8> {
     let mut writer = PackageWriter::new(3, 0);
     writer.set_zstd_level(3).unwrap();
     writer.set_range_chunk(MIN_RANGE_CHUNK).unwrap();
+    writer.set_block_leaves(leaves);
     for (id, path, len) in [
         (MULTI, "multi.bin", 300_000),
         (SMALL, "small.bin", 500),
@@ -276,34 +282,183 @@ impl PackageSigner for TestKey {
     }
 }
 
-/// A ranged reader cannot check the Merkle root, and the signed tables hold only a 32-bit
-/// non-cryptographic hash a block, so a verified ranged mount refuses until IO-22 signs per-block
-/// hashes (`reviews/p4w-pr969-review.md` R1), signed package or not.
-#[test]
-#[cfg_attr(miri, ignore)]
-fn a_verified_ranged_mount_refuses_until_blocks_have_signed_hashes() {
-    let dir = std::env::temp_dir().join(format!("euc-io-ranged-{}", std::process::id()));
+fn test_key() -> TestKey {
+    TestKey(ed25519_dalek::SigningKey::from_bytes(&[9; 32]))
+}
+
+/// `file`, signed with `key`.
+fn signed(file: &[u8], key: &TestKey) -> Vec<u8> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "euc-io-ranged-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("signed.mpak");
-    std::fs::write(&path, package()).unwrap();
-    let key = TestKey(ed25519_dalek::SigningKey::from_bytes(&[9; 32]));
-    let verifying = VerifyingKey::from_bytes(key.public_key()).unwrap();
-    sign_package(&path, &key).unwrap();
+    std::fs::write(&path, file).unwrap();
+    sign_package(&path, key).unwrap();
     let file = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+    file
+}
 
-    let (bytes, later) = ranged(&file);
+fn header_of(file: &[u8]) -> PackageHeader {
+    PackageHeader::read(&file[..HEADER_SIZE as usize]).unwrap()
+}
+
+/// The header's flags are bytes 6..8, its Merkle root bytes 62..94.
+const FLAGS_AT: usize = 6;
+const ROOT_AT: usize = 62;
+
+/// Where a package's block hash table starts: right after the block table.
+fn leaves_off(file: &[u8]) -> usize {
+    let header = header_of(file);
+    (header.block_off + u64::from(header.block_count) * 24) as usize
+}
+
+/// The verified mount refuses before anything is fetched, and says why.
+fn refused(file: &[u8], key: &VerifyingKey) -> String {
+    let (bytes, later) = ranged(file);
     let error = Vfs::new()
-        .mount_package_ranged_verified(Arc::clone(&bytes), &verifying)
+        .mount_package_ranged_verified(bytes, key)
         .unwrap_err()
         .to_string();
-    assert!(
-        error.contains("ranged verified mount needs per-block signed hashes"),
-        "{error}"
-    );
-    assert!(later.take().is_empty(), "nothing fetched");
-    // Unverified, it mounts.
-    Vfs::new().mount_package_ranged(bytes).unwrap();
+    assert!(later.take().is_empty(), "nothing fetched: {error}");
+    error
+}
+
+/// IO-22: a signed package with its block hash table mounts verified over HTTP: the signature
+/// is checked from the tables already held, before anything is fetched, and every asset then
+/// reads through range fetches.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_signed_package_with_leaves_mounts_verified_over_http() {
+    let key = test_key();
+    let trusted = VerifyingKey::from_bytes(key.public_key()).unwrap();
+    let file = signed(&package_with(true), &key);
+    let (bytes, later) = ranged(&file);
+    let vfs = Arc::new(Vfs::new());
+    vfs.mount_package_ranged_verified(Arc::clone(&bytes), &trusted)
+        .unwrap();
+    assert!(later.take().is_empty(), "nothing fetched to mount");
+    let io = inline_io(vfs);
+    for (id, len) in [(MULTI, 300_000), (SMALL, 500), (FAR, 150_000)] {
+        read_through(&io, &bytes, &later, &file, id);
+        let scope = LoadingScope::begin("test");
+        let read = io.request(IoRequest::asset(id, 0, IoPriority::Visible));
+        assert_eq!(read.wait(&scope).unwrap(), content(len, id.0 as u8));
+    }
+
+    // Another key's signature is refused.
+    let other = VerifyingKey::from_bytes(
+        TestKey(ed25519_dalek::SigningKey::from_bytes(&[4; 32])).public_key(),
+    )
+    .unwrap();
+    let error = refused(&file, &other);
+    assert!(error.contains("signature does not match"), "{error}");
+}
+
+/// IO-22 C6, C11: no downgrade. A verified mount over HTTP refuses an unsigned package, a
+/// signed one without leaves ("re-cook"), and one whose leaves, root or flag were changed.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_verified_ranged_mount_refuses_a_package_it_cannot_check() {
+    let key = test_key();
+    let trusted = VerifyingKey::from_bytes(key.public_key()).unwrap();
+    let error = refused(&package_with(true), &trusted);
+    assert!(error.contains("not signed"), "{error}");
+    // Signed before IO-22, or cooked without leaves: re-cook.
+    let old = signed(&package(), &key);
+    let error = refused(&old, &trusted);
+    assert!(error.contains("re-cook it for web-client"), "{error}");
+    // Unverified, both mount.
+    Vfs::new().mount_package_ranged(ranged(&old).0).unwrap();
+    Vfs::new()
+        .mount_package_ranged(ranged(&package_with(true)).0)
+        .unwrap();
+
+    let file = signed(&package_with(true), &key);
+    let at = leaves_off(&file);
+    // A changed leaf no longer hashes to the root.
+    let mut leaf = file.clone();
+    leaf[at + 33] ^= 1;
+    let error = refused(&leaf, &trusted);
+    assert!(error.contains("does not match the Merkle root"), "{error}");
+    // The leaf and the root changed together: the signature covers both.
+    let header = header_of(&leaf);
+    let mut root = euc_asset_db::ContentHash::hasher();
+    root.field(b"euc.mpak merkle v1");
+    root.update(&leaf[at..at + header.block_count as usize * 32]);
+    leaf[ROOT_AT..ROOT_AT + 32].copy_from_slice(&root.finish().0);
+    assert_eq!(header_of(&leaf).merkle_root, root_of(&leaf, at));
+    let error = refused(&leaf, &trusted);
+    assert!(error.contains("signature does not match"), "{error}");
+    // Bit 3 cleared: the verified mount refuses it, and its signature no longer matches.
+    let mut cleared = file.clone();
+    cleared[FLAGS_AT] &= !(FLAG_BLOCK_LEAVES as u8);
+    assert_eq!(header_of(&cleared).flags & FLAG_BLOCK_LEAVES, 0);
+    let error = refused(&cleared, &trusted);
+    assert!(error.contains("re-cook"), "{error}");
+    let whole = euc_io::PackageReader::from_bytes("t", cleared, euc_io::VerifyMode::Never).unwrap();
+    assert!(euc_io::verify_package_signature(&whole, &trusted).is_err());
+}
+
+fn root_of(file: &[u8], at: usize) -> [u8; 32] {
+    let mut root = euc_asset_db::ContentHash::hasher();
+    root.field(b"euc.mpak merkle v1");
+    root.update(&file[at..at + header_of(file).block_count as usize * 32]);
+    root.finish().0
+}
+
+/// IO-22 C11: in an unsigned package with leaves, a block changed with its 32-bit hash
+/// rewritten to match still opens (its leaf is unchanged) and passes the 32-bit check, but
+/// fails its leaf on every read: the chunk is dropped and fetched again, and checked again.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_block_that_passes_its_xxh3_but_not_its_leaf_is_refused_and_fetched_again() {
+    let good = package_with(true);
+    let whole =
+        euc_io::PackageReader::from_bytes("all", good.clone(), euc_io::VerifyMode::Never).unwrap();
+    let span = whole.level_span(FAR, 0).unwrap();
+    let index = whole
+        .blocks()
+        .iter()
+        .position(|block| block.offset == span.start)
+        .unwrap();
+    let block = whole.blocks()[index];
+    let mut forged = good.clone();
+    forged[block.offset as usize + 10] ^= 0x10;
+    let stored = &forged[block.offset as usize..(block.offset + u64::from(block.csize)) as usize];
+    let hash = xxh3_32(stored);
+    let hash_at = header_of(&good).block_off as usize + index * 24 + 20;
+    forged[hash_at..hash_at + 4].copy_from_slice(&hash.to_le_bytes());
+
+    let (bytes, later) = ranged(&forged);
+    let vfs = Arc::new(Vfs::new());
+    vfs.mount_package_ranged(Arc::clone(&bytes)).unwrap();
+    let io = inline_io(vfs);
+    let scope = LoadingScope::begin("test");
+    for _ in 0..2 {
+        let read = io.request(IoRequest::asset(FAR, 0, IoPriority::Visible));
+        assert_ne!(deliver(&bytes, &later, &forged), 0, "fetched (again)");
+        io.pump();
+        let err = read.wait(&scope).unwrap_err();
+        assert!(
+            matches!(err, IoError::Corrupt { block, .. } if block == index as u32),
+            "{err}"
+        );
+    }
+    // The other assets read.
+    for id in [MULTI, SMALL] {
+        read_through(&io, &bytes, &later, &forged, id);
+    }
+}
+
+/// The 32-bit block hash the package format stores: xxh3-64's low half.
+fn xxh3_32(bytes: &[u8]) -> u32 {
+    xxhash_rust::xxh3::xxh3_64(bytes) as u32
 }
 
 /// The package's length comes from the server, so one the tables do not bear out is refused

@@ -29,8 +29,14 @@
 //! each page as it lands ([`decode_page`]). [`VirtualTextureFeature`] keeps one atlas per page
 //! format.
 //!
-//! Not built yet: the gate on reference hardware (REND-43) and runtime-composed pages
-//! (REND-44).
+//! Runtime textures (REND-44): [`VirtualTextureSystem::create_runtime`] adds a texture whose
+//! pages a [`VtPageProducer`] composes on the GPU into the slots the system assigns, at most
+//! `r.vt.max_composed_per_frame` a frame; [`VirtualTextureSystem::invalidate`] has a region
+//! composed again, and the stamp queue ([`VirtualTextureSystem::stamp`],
+//! [`VtPageProducer::accept_stamps`]) carries persistent marks from vfx to the producers whose
+//! area they land on.
+//!
+//! Not built yet: the gate on reference hardware (REND-43).
 
 #![forbid(unsafe_code)]
 
@@ -45,6 +51,7 @@ mod io;
 mod layout;
 mod material;
 mod prefetch;
+mod runtime;
 mod shader;
 mod system;
 mod table;
@@ -70,15 +77,19 @@ pub use layout::{
 };
 pub use material::{TestPlane, VtTestMaterial};
 pub use prefetch::{PrefetchId, PrefetchStatus, VtPrefetch, VtRegion};
+pub use runtime::{
+    VirtualTextureDesc, VtCompose, VtComposeContext, VtPageProducer, VtPageRequest, VtStamp,
+    VtWorldArea, DEFAULT_MAX_COMPOSED_PER_FRAME,
+};
 pub use shader::{VtFeedbackHeader, VtParams, VT_FEEDBACK_WGSL, VT_RESIDENCY_WGSL, VT_WGSL};
 pub use system::{
     weight_bias, AtlasResize, PageArrival, PageSource, PageUpload, TableUpload,
     VirtualTextureSystem, VtFrame, VtSettings, VtStats, ANISOTROPY, ATLAS_SIZE,
-    FAR_DEADLINE_FRAMES, FEEDBACK_SCALE, LATENCY_BUCKETS, MAX_REQUESTS_IN_FLIGHT,
-    MAX_UPLOADS_PER_FRAME, MAX_WEIGHT_MIPS, NEAR_DEADLINE_FRAMES, NEAR_MIPS, PAGE_SIZE,
-    PREFETCH_ATLAS_DIVISOR, PREFETCH_HOLD_FRAMES, PREFETCH_MAX_IN_FLIGHT, PREFETCH_PROTECT_FRAMES,
-    PRESSURE_CRITICAL_PCT, PRESSURE_HARD_PCT, PRESSURE_RECOVER_FRAMES, PRESSURE_SOFT_PCT,
-    RETRY_FRAMES, STALE_FRAMES, TEXTURE_BUDGET_PCT,
+    FAR_DEADLINE_FRAMES, FEEDBACK_SCALE, LATENCY_BUCKETS, MAX_COMPOSED_PER_FRAME,
+    MAX_REQUESTS_IN_FLIGHT, MAX_UPLOADS_PER_FRAME, MAX_WEIGHT_MIPS, NEAR_DEADLINE_FRAMES,
+    NEAR_MIPS, PAGE_SIZE, PREFETCH_ATLAS_DIVISOR, PREFETCH_HOLD_FRAMES, PREFETCH_MAX_IN_FLIGHT,
+    PREFETCH_PROTECT_FRAMES, PRESSURE_CRITICAL_PCT, PRESSURE_HARD_PCT, PRESSURE_RECOVER_FRAMES,
+    PRESSURE_SOFT_PCT, RETRY_FRAMES, STALE_FRAMES, TEXTURE_BUDGET_PCT,
 };
 pub use table::{pack_entry, DirtyRect, PageTable, TableEntry, ENTRY_VALID};
 

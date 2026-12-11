@@ -878,9 +878,24 @@ fn the_gpu_matches_the_twin() {
             px_off += 1;
         }
     }
+    // Each uniform tile's change statistics (LGT-46): the frames since its last change exactly,
+    // the mean and the relative variance within 1%.
+    let tiles = gpu.read_tiles(&device).unwrap();
+    assert_eq!(tiles.len(), twin.tiles().len());
+    let mut tiles_off = 0;
+    for (i, (a, b)) in tiles.iter().zip(twin.tiles()).enumerate() {
+        assert_eq!(a[2], b[2], "tile {i}: {a:?} {b:?}");
+        if (a[0] - b[0]).abs() > 0.01 * b[0].abs().max(1.0)
+            || (a[1] - b[1]).abs() > 0.01 * b[1].abs().max(1e-4)
+        {
+            tiles_off += 1;
+        }
+    }
     eprintln!(
-        "{placed} probes; texels {off} of {texels} apart; SH {sh_off} apart; pixels {px_off} of {pixels} apart"
+        "{placed} probes; texels {off} of {texels} apart; SH {sh_off} apart; pixels {px_off} of {pixels} apart; tiles {tiles_off} of {} apart",
+        tiles.len()
     );
+    assert!(tiles_off * 100 <= tiles.len().max(100), "{tiles_off}");
     assert!(placed > 40);
     assert!(off * 100 <= texels, "{off} of {texels}");
     assert!(sh_off * 100 <= placed.max(100), "{sh_off} of {placed}");

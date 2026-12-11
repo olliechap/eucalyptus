@@ -5,9 +5,11 @@
 //!   so edges get crisper without ringing past the display range. It works on the exposed colour
 //!   squeezed into 0..1 by `x / (1 + x)` ([`sharpen_proxy`]), close enough to the display image
 //!   for the same weights, so the grade is read once a pixel ([`cas_sharpen_hdr`]).
-//! - Colour-vision filters as one 3x3 matrix in linear display RGB: a correction (daltonisation:
-//!   the colour a person with that vision cannot tell apart is shifted into channels they can) at
-//!   a strength, then an optional simulation for checking content.
+//! - Colour-vision filters in linear display RGB: a correction (daltonisation: the colour a
+//!   person with that vision cannot tell apart is shifted into channels they can) at a strength,
+//!   then an optional simulation at a severity for checking content, folded into one 3x3 matrix
+//!   per simulation plane (Brettel's tritan has two), then a hue-preserving range step
+//!   ([`fit_range`]) in place of a per-channel clamp.
 //! - The flash limiter: the mean displayed luminance may rise by at most a share per sixtieth of
 //!   a second, and never by more than that share in one frame, and once the last second holds
 //!   the most flashes allowed a
@@ -26,6 +28,8 @@ pub const COLORBLIND_FILTER: &str = "r.post.colorblind_filter";
 pub const COLORBLIND_STRENGTH: &str = "r.post.colorblind_strength";
 /// `r.post.colorblind_simulation`: shows the image as a kind of colour vision sees it.
 pub const COLORBLIND_SIMULATION: &str = "r.post.colorblind_simulation";
+/// `r.post.colorblind_simulation_severity`: how severe the simulated vision is, 0.1 to 1.
+pub const COLORBLIND_SIMULATION_SEVERITY: &str = "r.post.colorblind_simulation_severity";
 
 /// The most the mean displayed luminance may rise in a sixtieth of a second
 /// ([`FLASH_RISE_REFERENCE_HZ`]), as a share, with the flash limiter on. A frame may rise by
@@ -73,21 +77,14 @@ impl ColorVision {
         })
     }
 
-    /// The simulation matrix in linear RGB (Machado, Oliveira and Fernandes 2009, full
-    /// severity), or the identity when off.
-    pub fn simulation(self) -> Mat3 {
+    /// Machado, Oliveira and Fernandes (2009)'s simulation matrix at full severity, in linear
+    /// RGB, or the identity when off. The correction is built on it (kept by the 2026-12-08
+    /// ruling); the tritan simulation itself is Brettel's ([`ColorVision::simulation`]).
+    pub fn machado(self) -> Mat3 {
         match self {
             ColorVision::Off => IDENTITY,
-            ColorVision::Protan => [
-                [0.152_286, 1.052_583, -0.204_868],
-                [0.114_503, 0.786_281, 0.099_216],
-                [-0.003_882, -0.048_116, 1.051_998],
-            ],
-            ColorVision::Deutan => [
-                [0.367_322, 0.860_646, -0.227_968],
-                [0.280_085, 0.672_501, 0.047_413],
-                [-0.011_820, 0.042_940, 0.968_881],
-            ],
+            ColorVision::Protan => MACHADO_PROTAN[10],
+            ColorVision::Deutan => MACHADO_DEUTAN[10],
             ColorVision::Tritan => [
                 [1.255_528, -0.076_749, -0.178_779],
                 [-0.078_411, 0.930_809, 0.147_602],
@@ -96,9 +93,44 @@ impl ColorVision {
         }
     }
 
+    /// The simulation of this vision at `severity` (0 to 1; 1 is dichromacy, 0 the identity).
+    ///
+    /// Protan and deutan use Machado's published severity matrices, interpolated linearly
+    /// between the 0.1 steps. Tritan uses Brettel, Viénot and Mollon (1997), two half-planes
+    /// with a per-pixel choice ([`brettel_tritan`]), mixed with the identity by `severity`:
+    /// POST-28's check found Machado's tritan matrix visibly off Brettel's (see
+    /// `tritan_machado_and_brettel_disagree_visibly`).
+    pub fn simulation(self, severity: f32) -> Simulation {
+        let s = if severity.is_nan() {
+            1.0
+        } else {
+            severity.clamp(0.0, 1.0)
+        };
+        let table = match self {
+            ColorVision::Off => return Simulation::linear(IDENTITY),
+            ColorVision::Protan => &MACHADO_PROTAN,
+            ColorVision::Deutan => &MACHADO_DEUTAN,
+            ColorVision::Tritan => {
+                let b = brettel_tritan();
+                return Simulation {
+                    planes: b.planes.map(|m| lerp(IDENTITY, m, s)),
+                    separation: b.separation,
+                };
+            }
+        };
+        let at = s * 10.0;
+        let low = (at.floor() as usize).min(9);
+        Simulation::linear(lerp(table[low], table[low + 1], at - low as f32))
+    }
+
     /// The daltonisation correction at `strength` (0 to 1): the colour lost to this vision
-    /// (the original minus its simulation) is moved into the channels it can see, then mixed
-    /// with the original by `strength`.
+    /// (the original minus Machado's full-severity simulation) is moved into the channels it
+    /// can see, then mixed with the original by `strength`.
+    ///
+    /// The protan and deutan shift, lost red into green and blue at 0.7, is the
+    /// error-modification matrix of Fidaner, Lin and Ozguven (2005). The tritan shift, lost
+    /// blue into red and green at 0.7, is the engine's own analogue; nothing published is cited
+    /// for it.
     pub fn correction(self, strength: f32) -> Mat3 {
         let shift: Mat3 = match self {
             ColorVision::Off => return IDENTITY,
@@ -107,10 +139,291 @@ impl ColorVision {
             }
             ColorVision::Tritan => [[1.0, 0.0, 0.7], [0.0, 1.0, 0.7], [0.0, 0.0, 0.0]],
         };
-        let lost = sub(IDENTITY, self.simulation());
+        let lost = sub(IDENTITY, self.machado());
         let full = add(IDENTITY, mul(shift, lost));
         let s = strength.clamp(0.0, 1.0);
         lerp(IDENTITY, full, s)
+    }
+}
+
+/// Machado, Oliveira and Fernandes (2009), protanomaly, at severity 0, 0.1, ... 1: the
+/// authors' published table, in linear RGB, row-major.
+const MACHADO_PROTAN: [Mat3; 11] = [
+    [
+        [1.000_000, 0.000_000, 0.000_000],
+        [0.000_000, 1.000_000, 0.000_000],
+        [0.000_000, 0.000_000, 1.000_000],
+    ],
+    [
+        [0.856_167, 0.182_038, -0.038_205],
+        [0.029_342, 0.955_115, 0.015_544],
+        [-0.002_880, -0.001_563, 1.004_443],
+    ],
+    [
+        [0.734_766, 0.334_872, -0.069_637],
+        [0.051_840, 0.919_198, 0.028_963],
+        [-0.004_928, -0.004_209, 1.009_137],
+    ],
+    [
+        [0.630_323, 0.465_641, -0.095_964],
+        [0.069_181, 0.890_046, 0.040_773],
+        [-0.006_308, -0.007_724, 1.014_032],
+    ],
+    [
+        [0.539_009, 0.579_343, -0.118_352],
+        [0.082_546, 0.866_121, 0.051_332],
+        [-0.007_136, -0.011_959, 1.019_095],
+    ],
+    [
+        [0.458_064, 0.679_578, -0.137_642],
+        [0.092_785, 0.846_313, 0.060_902],
+        [-0.007_494, -0.016_807, 1.024_301],
+    ],
+    [
+        [0.385_450, 0.769_005, -0.154_455],
+        [0.100_526, 0.829_802, 0.069_673],
+        [-0.007_442, -0.022_190, 1.029_632],
+    ],
+    [
+        [0.319_627, 0.849_633, -0.169_261],
+        [0.106_241, 0.815_969, 0.077_790],
+        [-0.007_025, -0.028_051, 1.035_076],
+    ],
+    [
+        [0.259_411, 0.923_008, -0.182_420],
+        [0.110_296, 0.804_340, 0.085_364],
+        [-0.006_276, -0.034_346, 1.040_622],
+    ],
+    [
+        [0.203_876, 0.990_338, -0.194_214],
+        [0.112_975, 0.794_542, 0.092_483],
+        [-0.005_222, -0.041_043, 1.046_265],
+    ],
+    [
+        [0.152_286, 1.052_583, -0.204_868],
+        [0.114_503, 0.786_281, 0.099_216],
+        [-0.003_882, -0.048_116, 1.051_998],
+    ],
+];
+/// Machado, Oliveira and Fernandes (2009), deuteranomaly, at severity 0, 0.1, ... 1: the
+/// authors' published table, in linear RGB, row-major.
+const MACHADO_DEUTAN: [Mat3; 11] = [
+    [
+        [1.000_000, 0.000_000, 0.000_000],
+        [0.000_000, 1.000_000, 0.000_000],
+        [0.000_000, 0.000_000, 1.000_000],
+    ],
+    [
+        [0.866_435, 0.177_704, -0.044_139],
+        [0.049_567, 0.939_063, 0.011_370],
+        [-0.003_453, 0.007_233, 0.996_220],
+    ],
+    [
+        [0.760_729, 0.319_078, -0.079_807],
+        [0.090_568, 0.889_315, 0.020_117],
+        [-0.006_027, 0.013_325, 0.992_702],
+    ],
+    [
+        [0.675_425, 0.433_850, -0.109_275],
+        [0.125_303, 0.847_755, 0.026_942],
+        [-0.007_950, 0.018_572, 0.989_378],
+    ],
+    [
+        [0.605_511, 0.528_560, -0.134_071],
+        [0.155_318, 0.812_366, 0.032_316],
+        [-0.009_376, 0.023_176, 0.986_200],
+    ],
+    [
+        [0.547_494, 0.607_765, -0.155_259],
+        [0.181_692, 0.781_742, 0.036_566],
+        [-0.010_410, 0.027_275, 0.983_136],
+    ],
+    [
+        [0.498_864, 0.674_741, -0.173_604],
+        [0.205_199, 0.754_872, 0.039_929],
+        [-0.011_131, 0.030_969, 0.980_162],
+    ],
+    [
+        [0.457_771, 0.731_899, -0.189_670],
+        [0.226_409, 0.731_012, 0.042_579],
+        [-0.011_595, 0.034_333, 0.977_261],
+    ],
+    [
+        [0.422_823, 0.781_057, -0.203_881],
+        [0.245_752, 0.709_602, 0.044_646],
+        [-0.011_843, 0.037_423, 0.974_421],
+    ],
+    [
+        [0.392_952, 0.823_610, -0.216_562],
+        [0.263_559, 0.690_210, 0.046_232],
+        [-0.011_910, 0.040_281, 0.971_630],
+    ],
+    [
+        [0.367_322, 0.860_646, -0.227_968],
+        [0.280_085, 0.672_501, 0.047_413],
+        [-0.011_820, 0.042_940, 0.968_881],
+    ],
+];
+
+/// A colour-vision simulation: one of two matrices per pixel, `planes[0]` where
+/// `dot(separation, rgb) >= 0` and `planes[1]` elsewhere. Machado's simulations are one matrix
+/// (both planes the same, separation zero); Brettel's tritan has two.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Simulation {
+    pub planes: [Mat3; 2],
+    pub separation: [f32; 3],
+}
+
+impl Simulation {
+    /// One matrix for every pixel.
+    pub fn linear(m: Mat3) -> Self {
+        Self {
+            planes: [m, m],
+            separation: [0.0; 3],
+        }
+    }
+
+    /// Simulates a linear RGB colour.
+    pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
+        apply(&self.planes[self.plane(c)], c)
+    }
+
+    /// The plane `c` falls on: 0 or 1.
+    pub fn plane(&self, c: [f32; 3]) -> usize {
+        usize::from(dot(self.separation, c) < 0.0)
+    }
+}
+
+/// Linear sRGB to CIE XYZ (IEC 61966-2-1, D65).
+const SRGB_TO_XYZ: Mat3 = [
+    [0.4124, 0.3576, 0.1805],
+    [0.2126, 0.7152, 0.0722],
+    [0.0193, 0.1192, 0.9505],
+];
+/// CIE XYZ to cone responses (Hunt-Pointer-Estevez).
+const XYZ_TO_LMS: Mat3 = [
+    [0.4002, 0.7076, -0.0808],
+    [-0.2263, 1.1653, 0.0457],
+    [0.0, 0.0, 0.9182],
+];
+/// The CIE 1931 2° colour matching functions at 485 nm and 660 nm, the wavelengths a
+/// tritanope sees as an observer with normal vision does (Brettel, Viénot and Mollon 1997).
+const XYZ_485NM: [f32; 3] = [0.05795, 0.1693, 0.6162];
+const XYZ_660NM: [f32; 3] = [0.1649, 0.061, 0.0];
+
+/// Brettel, Viénot and Mollon (1997)'s tritan simulation in linear RGB: a colour's S-cone
+/// response is replaced so it lies on the half-plane through white and 485 nm, where its M:L
+/// ratio is above white's, or the half-plane through white and 660 nm. Cone responses are
+/// Hunt-Pointer-Estevez, scaled so white is (1, 1, 1); built from the published constants
+/// above each time it is asked for.
+pub fn brettel_tritan() -> Simulation {
+    // Cone responses scaled so linear RGB white gives (1, 1, 1).
+    let raw = mul(XYZ_TO_LMS, SRGB_TO_XYZ);
+    let white = apply(&raw, [1.0; 3]);
+    let scale = |v: [f32; 3]| [v[0] / white[0], v[1] / white[1], v[2] / white[2]];
+    let to_lms = [
+        scale(col(&raw, 0)),
+        scale(col(&raw, 1)),
+        scale(col(&raw, 2)),
+    ];
+    let to_lms = transpose(to_lms);
+    let to_rgb = inverse(to_lms);
+    let e = [1.0f32; 3];
+    let plane = |xyz: [f32; 3]| {
+        let a = scale(apply(&XYZ_TO_LMS, xyz));
+        let n = cross(e, a);
+        // S' = -(n.L L + n.M M) / n.S, L and M kept.
+        let project: Mat3 = [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-n[0] / n[2], -n[1] / n[2], 0.0],
+        ];
+        mul(to_rgb, mul(project, to_lms))
+    };
+    Simulation {
+        planes: [plane(XYZ_485NM), plane(XYZ_660NM)],
+        // M - L in cone space (white's M:L is 1): at or above 0 takes the 485 nm plane.
+        separation: sub3(to_lms[1], to_lms[0]),
+    }
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn col(m: &Mat3, j: usize) -> [f32; 3] {
+    [m[0][j], m[1][j], m[2][j]]
+}
+
+fn transpose(m: Mat3) -> Mat3 {
+    [col(&m, 0), col(&m, 1), col(&m, 2)]
+}
+
+fn inverse(m: Mat3) -> Mat3 {
+    let c0 = cross(m[1], m[2]);
+    let c1 = cross(m[2], m[0]);
+    let c2 = cross(m[0], m[1]);
+    let det = dot(m[0], c0);
+    transpose([c0, c1, c2]).map(|row| row.map(|v| v / det))
+}
+
+/// The hue-preserving range step after the colour-vision filter (POST-28), on the CPU as the
+/// tonemap pass does it: when a channel is below 0, the colour is mixed towards its Rec.709
+/// luminance just enough that its least channel is 0 (to black when the luminance is not above
+/// 0); then, when a channel is above 1, the colour is scaled by 1 over its largest channel.
+/// Mixing towards its own luminance keeps a colour's luminance and moves it straight towards
+/// grey; scaling keeps its chromaticity. Colours already in 0..1 are unchanged.
+pub fn fit_range(c: [f32; 3]) -> [f32; 3] {
+    let mut c = c;
+    let lo = c[0].min(c[1]).min(c[2]);
+    if lo < 0.0 {
+        let l = dot(c, crate::color::LUMA);
+        if l <= 0.0 {
+            return [0.0; 3];
+        }
+        let t = -lo / (l - lo);
+        c = c.map(|v| v + (l - v) * t);
+    }
+    let hi = c[0].max(c[1]).max(c[2]);
+    if hi > 1.0 {
+        c = c.map(|v| v / hi);
+    }
+    c.map(|v| v.max(0.0))
+}
+
+/// The colour-vision filter the tonemap pass applies: the correction, then the simulation,
+/// folded into one matrix per simulation plane, then [`fit_range`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColorFilter {
+    /// The simulation's planes, each times the correction.
+    pub planes: [Mat3; 2],
+    /// The simulation's separation, in the colour before correction: `separation × correction`.
+    pub separation: [f32; 3],
+}
+
+impl ColorFilter {
+    /// Filters a linear display RGB colour, as the GPU does.
+    pub fn apply(&self, c: [f32; 3]) -> [f32; 3] {
+        let plane = usize::from(dot(self.separation, c) < 0.0);
+        fit_range(apply(&self.planes[plane], c))
+    }
+
+    /// The filter's colour before [`fit_range`].
+    pub fn unfitted(&self, c: [f32; 3]) -> [f32; 3] {
+        let plane = usize::from(dot(self.separation, c) < 0.0);
+        apply(&self.planes[plane], c)
     }
 }
 
@@ -154,7 +467,8 @@ fn lerp(a: Mat3, b: Mat3, t: f32) -> Mat3 {
     let mut out = a;
     for i in 0..3 {
         for j in 0..3 {
-            out[i][j] = a[i][j] + (b[i][j] - a[i][j]) * t;
+            // Exact at both ends: `t` 0 gives `a`, 1 gives `b`.
+            out[i][j] = a[i][j] * (1.0 - t) + b[i][j] * t;
         }
     }
     out
@@ -178,6 +492,8 @@ pub struct AccessSettings {
     pub filter: ColorVision,
     pub filter_strength: f32,
     pub simulation: ColorVision,
+    /// How severe the simulated vision is, 0.1 (mild anomaly) to 1 (dichromacy).
+    pub simulation_severity: f32,
 }
 
 impl Default for AccessSettings {
@@ -188,17 +504,21 @@ impl Default for AccessSettings {
             filter: ColorVision::Off,
             filter_strength: 1.0,
             simulation: ColorVision::Off,
+            simulation_severity: 1.0,
         }
     }
 }
 
 impl AccessSettings {
-    /// The one matrix the GPU applies: the correction, then the simulation.
-    pub fn filter_matrix(&self) -> Mat3 {
-        mul(
-            self.simulation.simulation(),
-            self.filter.correction(self.filter_strength),
-        )
+    /// The filter the GPU applies: the correction, then the simulation, then the range step.
+    pub fn color_filter(&self) -> ColorFilter {
+        let correction = self.filter.correction(self.filter_strength);
+        let sim = self.simulation.simulation(self.simulation_severity);
+        let sep = sim.separation;
+        ColorFilter {
+            planes: sim.planes.map(|m| mul(m, correction)),
+            separation: [0, 1, 2].map(|j| dot(sep, col(&correction, j))),
+        }
     }
 
     /// Whether the matrix does anything.
@@ -233,6 +553,13 @@ impl AccessSettings {
                 .and_then(|v| crate::bounds::clamp(COLORBLIND_STRENGTH, v))
                 .is_some_and(|v| {
                     self.filter_strength = v;
+                    true
+                }),
+            COLORBLIND_SIMULATION_SEVERITY => value
+                .as_f64()
+                .and_then(|v| crate::bounds::clamp(COLORBLIND_SIMULATION_SEVERITY, v))
+                .is_some_and(|v| {
+                    self.simulation_severity = v;
                     true
                 }),
             COLORBLIND_SIMULATION => value
@@ -449,10 +776,10 @@ mod tests {
     fn colour_filters_are_identity_off_and_separate_red_from_green_for_protan() {
         let off = AccessSettings::default();
         assert!(!off.filters());
-        assert_eq!(off.filter_matrix(), IDENTITY);
+        assert_eq!(off.color_filter().planes, [IDENTITY; 2]);
         let red = [0.8, 0.1, 0.1];
         let green = [0.3, 0.45, 0.1];
-        let sim = ColorVision::Protan.simulation();
+        let sim = ColorVision::Protan.machado();
         let gap =
             |a: [f32; 3], b: [f32; 3]| a.iter().zip(&b).map(|(x, y)| (x - y).abs()).sum::<f32>();
         let before = gap(apply(&sim, red), apply(&sim, green));
@@ -478,6 +805,240 @@ mod tests {
             (ColorVision::Tritan, 0.5, 1.0)
         );
         assert!(!s.apply_setting(COLORBLIND_FILTER, &SettingValue::Text("x".into())));
+    }
+
+    /// Oklab (Ottosson 2020) of a linear RGB colour; negative channels keep their sign.
+    fn oklab(c: [f32; 3]) -> [f32; 3] {
+        let lms = apply(
+            &[
+                [0.412_221_46, 0.536_332_55, 0.051_445_995],
+                [0.211_903_5, 0.680_699_5, 0.107_396_96],
+                [0.088_302_46, 0.281_718_85, 0.629_978_7],
+            ],
+            c,
+        )
+        .map(f32::cbrt);
+        apply(
+            &[
+                [0.210_454_26, 0.793_617_8, -0.004_072_047],
+                [1.977_998_5, -2.428_592_2, 0.450_593_7],
+                [0.025_904_037, 0.782_771_77, -0.808_675_77],
+            ],
+            lms,
+        )
+    }
+
+    /// Oklab hue in degrees and chroma.
+    fn hue(c: [f32; 3]) -> (f32, f32) {
+        let [_, a, b] = oklab(c);
+        (b.atan2(a).to_degrees(), a.hypot(b))
+    }
+
+    fn hue_gap(a: f32, b: f32) -> f32 {
+        let d = (a - b).rem_euclid(360.0);
+        d.min(360.0 - d)
+    }
+
+    const PRIMARIES: [[f32; 3]; 6] = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 1.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 1.0, 0.0],
+    ];
+
+    /// The most the range step may move a colour's Oklab hue, in degrees. Mixing towards grey in
+    /// linear RGB is a straight line there, not in Oklab, so the hue bends a little.
+    const RANGE_HUE_BOUND_DEG: f32 = 6.0;
+
+    #[test]
+    fn the_range_step_keeps_the_hue_the_correction_makes() {
+        let mut worst_fit = 0.0f32;
+        let mut worst_clamp = 0.0f32;
+        for vision in [
+            ColorVision::Protan,
+            ColorVision::Deutan,
+            ColorVision::Tritan,
+        ] {
+            let m = vision.correction(1.0);
+            for c in PRIMARIES {
+                let raw = apply(&m, c);
+                let fit = fit_range(raw);
+                assert!(fit.iter().all(|v| (0.0..=1.0).contains(v)), "{fit:?}");
+                let (h, chroma) = hue(raw);
+                if chroma < 0.02 {
+                    continue;
+                }
+                let gap = hue_gap(h, hue(fit).0);
+                assert!(
+                    gap <= RANGE_HUE_BOUND_DEG,
+                    "{vision:?} {c:?}: {raw:?} -> {fit:?}, hue moved {gap}°"
+                );
+                worst_fit = worst_fit.max(gap);
+                worst_clamp = worst_clamp.max(hue_gap(h, hue(raw.map(|v| v.clamp(0.0, 1.0))).0));
+            }
+        }
+        eprintln!("hue moved by the range step at most {worst_fit}°, by a clamp {worst_clamp}°");
+        assert!(worst_clamp > 2.0 * worst_fit, "the clamp was the worse");
+        // Greys stay grey, colours in range are untouched, and the mix keeps luminance.
+        for v in [0.0, 0.18, 0.5, 1.0] {
+            for vision in [
+                ColorVision::Protan,
+                ColorVision::Deutan,
+                ColorVision::Tritan,
+            ] {
+                let g = fit_range(apply(&vision.correction(1.0), [v; 3]));
+                assert!(g.iter().all(|x| (x - v).abs() < 1e-3), "{vision:?} {g:?}");
+            }
+        }
+        assert_eq!(fit_range([0.2, 0.5, 0.9]), [0.2, 0.5, 0.9]);
+        let below = [0.6, 0.4, -0.3];
+        let fit = fit_range(below);
+        let luma = |c: [f32; 3]| dot(c, crate::color::LUMA);
+        assert!(
+            (luma(fit) - luma(below)).abs() < 1e-6 && fit[2].abs() < 1e-6,
+            "{fit:?}"
+        );
+        assert_eq!(fit_range([2.0, 1.0, 0.5]), [1.0, 0.5, 0.25]);
+        assert_eq!(fit_range([-1.0, -1.0, 0.5]), [0.0; 3], "no light left");
+    }
+
+    #[test]
+    fn severity_runs_from_the_identity_to_full_dichromacy() {
+        for vision in [ColorVision::Protan, ColorVision::Deutan] {
+            let full = vision.simulation(1.0);
+            assert_eq!(
+                full,
+                Simulation::linear(vision.machado()),
+                "severity 1 is today's"
+            );
+            assert_eq!(vision.simulation(0.0), Simulation::linear(IDENTITY));
+            // Between the 0.1 steps the table is interpolated.
+            let table = match vision {
+                ColorVision::Protan => &MACHADO_PROTAN,
+                _ => &MACHADO_DEUTAN,
+            };
+            let half = vision.simulation(0.55).planes[0];
+            let want = lerp(table[5], table[6], 0.5);
+            for (r, w) in half.iter().zip(&want) {
+                for (a, b) in r.iter().zip(w) {
+                    assert!((a - b).abs() < 1e-5, "{half:?} vs {want:?}");
+                }
+            }
+            assert_eq!(vision.simulation(0.5).planes[0], table[5]);
+            // Every published matrix keeps grey grey: its rows sum to 1.
+            for m in table {
+                for row in m {
+                    assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-5, "{row:?}");
+                }
+            }
+        }
+        assert_eq!(ColorVision::Tritan.simulation(1.0), brettel_tritan());
+        let none = ColorVision::Tritan.simulation(0.0);
+        assert_eq!(none.planes, [IDENTITY; 2]);
+        assert_eq!(
+            ColorVision::Off.simulation(0.3),
+            Simulation::linear(IDENTITY)
+        );
+        let mut s = AccessSettings::default();
+        assert_eq!(s.simulation_severity, 1.0);
+        assert!(s.apply_setting(COLORBLIND_SIMULATION_SEVERITY, &SettingValue::Float(0.0)));
+        assert_eq!(s.simulation_severity, 0.1, "clamped to the setting's range");
+    }
+
+    /// Clip 2 of the accessibility packet (blue against purple, yellow against pink), with the
+    /// primaries and the browns and oranges of clip 1.
+    const TRITAN_CLIPS: [(&str, [f32; 3]); 10] = [
+        ("blue", [0.05, 0.1, 0.9]),
+        ("purple", [0.4, 0.05, 0.8]),
+        ("yellow", [0.9, 0.85, 0.05]),
+        ("pink", [0.95, 0.4, 0.6]),
+        ("red", [1.0, 0.0, 0.0]),
+        ("green", [0.0, 1.0, 0.0]),
+        ("orange", [1.0, 0.4, 0.05]),
+        ("brown", [0.3, 0.15, 0.05]),
+        ("cyan", [0.0, 1.0, 1.0]),
+        ("magenta", [1.0, 0.0, 1.0]),
+    ];
+
+    /// POST-28 (c): Machado's tritan simulation against Brettel, Viénot and Mollon (1997).
+    /// A tritanope sees two hues (the two half-planes), and Brettel's output keeps to them;
+    /// Machado's tritan matrix has a determinant of 0.24, so it keeps a third dimension, and
+    /// its yellow, purple, green and magenta land 25° to 50° of Oklab hue away from Brettel's,
+    /// a visible difference. So the tritan simulation is Brettel's.
+    #[test]
+    fn tritan_machado_and_brettel_disagree_visibly() {
+        let brettel = brettel_tritan();
+        let machado = ColorVision::Tritan.machado();
+        // Both keep white and grey.
+        for v in [0.25, 1.0] {
+            let g = brettel.apply([v; 3]);
+            assert!(g.iter().all(|x| (x - v).abs() < 1e-4), "{g:?}");
+        }
+        // Each Brettel plane is flat: it loses one dimension.
+        for m in brettel.planes {
+            let det = dot(m[0], cross(m[1], m[2]));
+            assert!(det.abs() < 1e-4, "{det}");
+        }
+        let det = dot(machado[0], cross(machado[1], machado[2]));
+        assert!((det - 0.2356).abs() < 1e-3, "{det}");
+        let mut brettel_hues = Vec::new();
+        let mut worst = (0.0f32, "");
+        for (name, c) in TRITAN_CLIPS {
+            let b = brettel.apply(c).map(|v| v.max(0.0));
+            let m = apply(&machado, c).map(|v| v.max(0.0));
+            let (lb, lm) = (oklab(b), oklab(m));
+            let d = ((lb[0] - lm[0]).powi(2) + (lb[1] - lm[1]).powi(2) + (lb[2] - lm[2]).powi(2))
+                .sqrt();
+            eprintln!(
+                "{name:8} Machado {m:?} Brettel {b:?}: Oklab ΔE {d:.3}, hue {:.0}° vs {:.0}°",
+                hue(m).0,
+                hue(b).0
+            );
+            if d > worst.0 {
+                worst = (d, name);
+            }
+            brettel_hues.push(hue(b).0);
+        }
+        // An Oklab difference of 0.02 is about one just-noticeable step; the worst is five.
+        assert!(worst.0 > 0.1, "{worst:?}");
+        // Brettel's hues fall into two groups, one per half-plane, about 150° apart.
+        let near = |h: f32, at: f32| hue_gap(h, at) < 10.0;
+        assert!(
+            brettel_hues
+                .iter()
+                .all(|h| near(*h, 12.0) || near(*h, -138.0)),
+            "{brettel_hues:?}"
+        );
+        let purple = hue(apply(&machado, TRITAN_CLIPS[1].1)).0;
+        assert!(
+            !near(purple, 12.0) && !near(purple, -138.0),
+            "Machado: {purple}"
+        );
+    }
+
+    #[test]
+    fn the_filter_folds_the_correction_into_each_plane() {
+        let s = AccessSettings {
+            filter: ColorVision::Protan,
+            simulation: ColorVision::Tritan,
+            ..AccessSettings::default()
+        };
+        let f = s.color_filter();
+        let corr = ColorVision::Protan.correction(1.0);
+        let sim = brettel_tritan();
+        for (_, c) in TRITAN_CLIPS {
+            let want = fit_range(sim.apply(apply(&corr, c)));
+            let got = f.apply(c);
+            for (g, w) in got.iter().zip(&want) {
+                assert!((g - w).abs() < 1e-5, "{c:?}: {got:?} vs {want:?}");
+            }
+        }
+        assert_eq!(
+            AccessSettings::default().color_filter().planes,
+            [IDENTITY; 2]
+        );
     }
 
     const AT_60: f32 = 1.0 / 60.0;

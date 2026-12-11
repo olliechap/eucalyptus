@@ -1056,6 +1056,7 @@ dependencies = [
  "euc_asset_db",
  "euc_asset_format",
  "euc_audio_codec",
+ "euc_compress",
  "euc_ddc",
  "euc_ddc_remote",
  "euc_geometry_build",
@@ -2165,6 +2166,7 @@ dependencies = [
  "euc_compress",
  "euc_io",
  "euc_kernel",
+ "euc_math",
  "euc_memory",
  "euc_reflect",
  "euc_renderer",
@@ -2395,12 +2397,16 @@ name = "euc_terrain_render"
 version = "0.1.0"
 dependencies = [
  "euc_ecs",
+ "euc_env_render",
  "euc_geometry",
  "euc_geometry_build",
  "euc_geometry_format",
+ "euc_kernel",
  "euc_lighting",
  "euc_materials",
  "euc_math",
+ "euc_memory",
+ "euc_post",
  "euc_reflect",
  "euc_renderer",
  "euc_rhi",
@@ -2408,6 +2414,7 @@ dependencies = [
  "euc_terrain_cook",
  "euc_verify",
  "euc_verify_harness",
+ "euc_vfx",
  "euc_world",
 ]
 

@@ -13,11 +13,11 @@ use euc_renderer::{
     RenderGraph, TextureRead, View, GBUFFER_DEPTH, GBUFFER_IDS, GBUFFER_NORMAL,
 };
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, ColorAttachment,
-    ColorTarget, CompareFunction, CullMode, DepthAttachment, DepthState, Device, Format,
-    GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc, PipelineHandle, RasterState,
-    RenderPassDesc, Sampler, SamplerDesc, SamplerKind, ShaderLibrary, ShaderStages, StoreOp,
-    Texture, TextureUsage, VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
+    BindGroupLayout, BindingResource, BindingType, Buffer, ColorAttachment, ColorTarget,
+    CompareFunction, CullMode, DepthAttachment, DepthState, Device, Format, GraphicsPipelineDesc,
+    IndexFormat, LoadOp, PipelineDesc, PipelineHandle, RasterState, RenderPassDesc, Sampler,
+    SamplerDesc, SamplerKind, ShaderLibrary, ShaderStages, StoreOp, Texture, TextureUsage,
+    VertexAttribute, VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
 use crate::gpu::layout;
@@ -801,13 +801,11 @@ pub(crate) fn add_pass(
                     ctx.encoder.set_scissor(0, 0, w, h);
                 }
                 ctx.encoder.set_pipeline(gpu.pipeline);
-                ctx.encoder.bind_transient(
+                ctx.bind_sequential(
                     0,
-                    &BindGroupDesc::sequential(
-                        "lighting.lightmap_view",
-                        view_layout,
-                        vec![BindingResource::buffer(view_uniforms)],
-                    ),
+                    "lighting.lightmap_view",
+                    view_layout,
+                    [BindingResource::buffer(view_uniforms)],
                 );
                 ctx.encoder.set_bind_group(1, scene_group);
                 ctx.encoder.set_vertex_buffer(0, vertices, 0);
@@ -817,24 +815,22 @@ pub(crate) fn add_pass(
                     if bound != Some(r.index) {
                         let [irradiance, direction, shadow, irradiance_b, direction_b, shadow_b] =
                             textures[r.index as usize];
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             2,
-                            &BindGroupDesc::sequential(
-                                "lighting.lightmap",
-                                gpu.layout,
-                                vec![
-                                    BindingResource::buffer(buffer),
-                                    BindingResource::Texture(normal),
-                                    BindingResource::Texture(ids),
-                                    BindingResource::Texture(irradiance),
-                                    BindingResource::Texture(direction),
-                                    BindingResource::Texture(shadow),
-                                    BindingResource::Sampler(gpu.sampler),
-                                    BindingResource::Texture(irradiance_b),
-                                    BindingResource::Texture(direction_b),
-                                    BindingResource::Texture(shadow_b),
-                                ],
-                            ),
+                            "lighting.lightmap",
+                            gpu.layout,
+                            [
+                                BindingResource::buffer(buffer),
+                                BindingResource::Texture(normal),
+                                BindingResource::Texture(ids),
+                                BindingResource::Texture(irradiance),
+                                BindingResource::Texture(direction),
+                                BindingResource::Texture(shadow),
+                                BindingResource::Sampler(gpu.sampler),
+                                BindingResource::Texture(irradiance_b),
+                                BindingResource::Texture(direction_b),
+                                BindingResource::Texture(shadow_b),
+                            ],
                         );
                         bound = Some(r.index);
                     }
