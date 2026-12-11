@@ -40,13 +40,26 @@
 
 #[cfg(feature = "tools")]
 mod agent_surface;
+mod arena;
 pub mod code_pin;
+mod deque;
 mod latency;
 pub mod pie;
 mod scope;
 mod server;
 mod settings;
 mod states;
+mod sync;
+
+/// The v2 pool's lock-free parts (KERN-11a): a fixed-capacity Chase-Lev deque of job tokens
+/// and the job record arena. Not API: nothing outside the kernel may use them, and nothing in
+/// the kernel does yet (KERN-11b moves the pool onto them). They are reachable here only so
+/// the kernel's own loom models (`tests/loom_*.rs`) and its allocation test can drive them.
+#[doc(hidden)]
+pub mod pool_parts {
+    pub use crate::arena::{Arena, LocalFree, RecordState, CHUNK};
+    pub use crate::deque::{Deque, Steal, Token};
+}
 
 #[cfg(feature = "tools")]
 pub use agent_surface::{KernelSurface, SessionKernel};
