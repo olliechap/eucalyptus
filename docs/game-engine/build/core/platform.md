@@ -1527,7 +1527,7 @@ security person check under the delegation); the raw keyboard reader moved to PL
 - *Found: the game's ring can drop a key edge.* When the ring is full and holds no motion to
   merge or drop, PLAT-D9 drops its oldest event, which can be a key or button press or release;
   a lost release leaves a key held down. `a_full_ring_of_key_edges_drops_the_oldest_and_counts_it`
-  pinned that rule, and PLAT-32 (review) now keeps every edge.
+  pinned that rule, and PLAT-32 (done) now keeps every edge.
 - *Windows (ruling Q2).* No raw keyboard on Windows: `RIDEV_INPUTSINK` (and
   `RIDEV_EXINPUTSINK`) delivers keys typed into other apps, and a message-only window has no
   foreground-only registration. The module spec's design item 5 now says so.

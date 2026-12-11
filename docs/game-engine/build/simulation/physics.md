@@ -2744,8 +2744,8 @@ ignored without a word.
 **Still open.** `install(world)` still gives a world with no `SimJobs` the shared Normal pool,
 whatever app the game runs, and does no mode check. The step ignores its jobs today, so nothing
 differs yet. A backstop refusal where netcode's plugins already check the world's physics, and
-a decision on requiring an app at the next API break, are filed as PHYS-47 (the backstop is at
-review there).
+a decision on requiring an app at the next API break, are filed as PHYS-47 (the backstop is
+done there).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 21: MARK; record `reviews/done-sweep/PHYS-46.md`; built in #981 (f0cc145a); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
 
