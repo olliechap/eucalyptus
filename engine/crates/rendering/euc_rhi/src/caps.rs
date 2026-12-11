@@ -172,6 +172,11 @@ pub struct DeviceCaps {
     /// Line polygon mode, used by wireframe debug views.
     pub wireframe: bool,
     pub texture_compression_bc: bool,
+    /// ETC2 and EAC formats (`texture-compression-etc2`; APIPE-50b).
+    pub texture_compression_etc2: bool,
+    /// ASTC LDR formats (`texture-compression-astc`). Reported only: no format uses it yet,
+    /// and the web page logs it beside the other two when it picks a package.
+    pub texture_compression_astc: bool,
     pub float32_filterable: bool,
     /// `Rg11b10Ufloat` can be a colour target. Optional on WebGPU; post keeps its TAA colour
     /// history in it where it can, and in `Rgba16Float` where it cannot (POST-23).
@@ -190,6 +195,16 @@ pub struct DeviceCaps {
 }
 
 impl DeviceCaps {
+    /// Whether the device creates and samples `format`: its compression family's flag, or
+    /// true for a format every device has.
+    pub fn supports(&self, format: crate::Format) -> bool {
+        match format.compression() {
+            None => true,
+            Some(crate::TextureCompression::Bc) => self.texture_compression_bc,
+            Some(crate::TextureCompression::Etc2) => self.texture_compression_etc2,
+        }
+    }
+
     /// True when culling can run on the GPU and drive indirect draws.
     pub fn gpu_driven(&self) -> bool {
         self.compute && self.indirect_first_instance
@@ -245,6 +260,8 @@ impl DeviceCaps {
             },
             wireframe: has(wgpu::Features::POLYGON_MODE_LINE),
             texture_compression_bc: has(wgpu::Features::TEXTURE_COMPRESSION_BC),
+            texture_compression_etc2: has(wgpu::Features::TEXTURE_COMPRESSION_ETC2),
+            texture_compression_astc: has(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
             float32_filterable: has(wgpu::Features::FLOAT32_FILTERABLE),
             rg11b10_renderable: has(wgpu::Features::RG11B10UFLOAT_RENDERABLE),
             shader_depth_loads: backend != wgpu::Backend::Gl,
@@ -281,6 +298,8 @@ impl DeviceCaps {
         out.number("push_constant_bytes", self.push_constant_bytes as f64);
         out.flag("wireframe", self.wireframe);
         out.flag("texture_compression_bc", self.texture_compression_bc);
+        out.flag("texture_compression_etc2", self.texture_compression_etc2);
+        out.flag("texture_compression_astc", self.texture_compression_astc);
         out.flag("float32_filterable", self.float32_filterable);
         out.flag("rg11b10_renderable", self.rg11b10_renderable);
         out.flag("shader_depth_loads", self.shader_depth_loads);

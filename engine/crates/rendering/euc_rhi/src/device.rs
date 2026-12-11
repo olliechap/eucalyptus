@@ -22,8 +22,8 @@ use crate::readback::{self, ReadbackRing, ReadbackStats, RingSlice};
 use crate::staging::{self, StagingDesc, StagingRing};
 use crate::types::{
     AddressMode, BufferDesc, BufferUsage, FilterMode, Format, FormatClass, MemoryLocation,
-    SamplerDesc, TextureAspect, TextureDesc, TextureDimension, TextureUsage, TextureViewDesc,
-    ViewDimension,
+    SamplerDesc, TextureAspect, TextureCompression, TextureDesc, TextureDimension, TextureUsage,
+    TextureViewDesc, ViewDimension,
 };
 use crate::validation::{ErrorLog, RhiValidationError, ValidationKind};
 use crate::RhiError;
@@ -109,6 +109,8 @@ pub struct DeviceDesc {
     /// Asks for BC texture compression when the adapter has it. False makes a device that
     /// refuses BC formats as an adapter without them does, to test a decode fallback.
     pub compressed_textures: bool,
+    /// The same for ETC2 and EAC (`texture-compression-etc2`; APIPE-50b).
+    pub etc2_textures: bool,
     /// The `.mpso` file pipelines persist in between runs (RHI-05, `rhi.pso_cache_path`). `None`
     /// keeps them in memory only.
     pub pso_cache: Option<std::path::PathBuf>,
@@ -146,6 +148,7 @@ impl Default for DeviceDesc {
             label: "euc_rhi".into(),
             max_frames_in_flight: 2,
             compressed_textures: true,
+            etc2_textures: true,
             pso_cache: None,
             staging: StagingDesc::default(),
             web_profile: false,
@@ -349,6 +352,8 @@ fn wanted_features() -> wgpu::Features {
         | wgpu::Features::IMMEDIATES
         | wgpu::Features::POLYGON_MODE_LINE
         | wgpu::Features::TEXTURE_COMPRESSION_BC
+        | wgpu::Features::TEXTURE_COMPRESSION_ETC2
+        | wgpu::Features::TEXTURE_COMPRESSION_ASTC
         | wgpu::Features::FLOAT32_FILTERABLE
         | wgpu::Features::TEXTURE_BINDING_ARRAY
         | wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY
@@ -423,6 +428,9 @@ async fn request_device(
     let mut features = adapter.features() & wanted_features();
     if !desc.compressed_textures {
         features.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    }
+    if !desc.etc2_textures {
+        features.remove(wgpu::Features::TEXTURE_COMPRESSION_ETC2);
     }
     let web = desc.web_profile && !cfg!(target_arch = "wasm32");
     let (features, limits) = profile(
@@ -1857,8 +1865,14 @@ impl Device {
                 TextureDesc::full_mip_count(w, h)
             )));
         }
-        if desc.format.is_compressed() && !self.shared.caps.texture_compression_bc {
-            return Err(RhiError::Unsupported("BC texture compression"));
+        match desc.format.compression() {
+            Some(TextureCompression::Bc) if !self.shared.caps.texture_compression_bc => {
+                return Err(RhiError::Unsupported("BC texture compression"));
+            }
+            Some(TextureCompression::Etc2) if !self.shared.caps.texture_compression_etc2 => {
+                return Err(RhiError::Unsupported("ETC2 texture compression"));
+            }
+            _ => {}
         }
         let layers = u32::from(desc.array_layers.max(1));
         let (dimension, depth) = match desc.dimension {

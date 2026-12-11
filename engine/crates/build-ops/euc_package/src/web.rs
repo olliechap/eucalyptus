@@ -31,6 +31,14 @@ pub const MODULE_FILE: &str = "game.js";
 pub const WASM_FILE: &str = "game_bg.wasm";
 /// The cook's package `xtask web --content` copies beside the page.
 pub const CONTENT_FILE: &str = "content.mpak";
+/// The `web-client-etc2` cook's package `xtask web --content-etc2` copies beside the page, for
+/// adapters without BC (APIPE-50b).
+pub const CONTENT_ETC2_FILE: &str = "content-etc2.mpak";
+/// The `<meta name>` under which a page with more than one package lists them in order of
+/// preference, each with the WebGPU features it needs (APIPE-50 C8): entries separated by `;`,
+/// each a URL then its features separated by spaces. The browser client takes the first entry
+/// whose features the adapter has; the last needs none.
+pub const CONTENT_VARIANTS_META: &str = "euc-content-variants";
 /// wasm-bindgen's folder of inline JavaScript, imported by the module by relative path.
 pub const SNIPPETS_DIR: &str = "snippets";
 /// The program `pack_web` runs for `wasm-opt`, unless this variable names another.
@@ -312,6 +320,14 @@ fn pack_web_with(
     let module = read(MODULE_FILE).ok_or_else(|| missing(&request.site, MODULE_FILE))?;
     let wasm = read(WASM_FILE).ok_or_else(|| missing(&request.site, WASM_FILE))?;
     let content = read(CONTENT_FILE);
+    let content_etc2 = read(CONTENT_ETC2_FILE);
+    if content_etc2.is_some() && content.is_none() {
+        return Err(PackageError::Invalid(format!(
+            "{} has {CONTENT_ETC2_FILE} without {CONTENT_FILE}: the BC package is the fallback \
+             every adapter can load",
+            request.site.display()
+        )));
+    }
 
     let (wasm, wasm_opt) = match request.wasm_opt {
         WasmOpt::Skip => (wasm, WasmOptOutcome::Skipped),
@@ -346,6 +362,20 @@ fn pack_web_with(
             &format!("<meta name=\"{CONTENT_META}\" content=\"{name}\">\n</head>"),
         )?;
     }
+    let etc2_name = content_etc2
+        .as_ref()
+        .map(|bytes| hashed_name(CONTENT_ETC2_FILE, bytes));
+    if let (Some(bc), Some(etc2)) = (&content_name, &etc2_name) {
+        page = replace_once(
+            page.as_bytes(),
+            PAGE_FILE,
+            "</head>",
+            &format!(
+                "<meta name=\"{CONTENT_VARIANTS_META}\" content=\"{}\">\n</head>",
+                content_variants(bc, etc2)
+            ),
+        )?;
+    }
 
     // (release path, site path, bytes, hashed)
     let mut files: Vec<(String, String, Vec<u8>, bool)> = vec![
@@ -367,6 +397,9 @@ fn pack_web_with(
     ];
     if let (Some(name), Some(bytes)) = (content_name, content) {
         files.push((name, CONTENT_FILE.into(), bytes, true));
+    }
+    if let (Some(name), Some(bytes)) = (etc2_name, content_etc2) {
+        files.push((name, CONTENT_ETC2_FILE.into(), bytes, true));
     }
     for (path, bytes) in &site {
         if path.starts_with(&format!("{SNIPPETS_DIR}/")) {
@@ -424,6 +457,13 @@ fn pack_web_with(
     })
 }
 
+/// The page's ordered package list (APIPE-50 C8): BC where the adapter has it, ETC2 where it
+/// has that, else the BC package decoded on the CPU. A later `web-client-astc` is one more
+/// entry ahead of ETC2.
+pub fn content_variants(bc: &str, etc2: &str) -> String {
+    format!("{bc} texture-compression-bc; {etc2} texture-compression-etc2; {bc}")
+}
+
 fn missing(site: &Path, name: &str) -> PackageError {
     PackageError::MissingFile(format!(
         "{} (the folder `xtask web` writes holds {PAGE_FILE}, {MODULE_FILE} and {WASM_FILE})",
@@ -447,14 +487,21 @@ fn read_site(site: &Path) -> Result<BTreeMap<String, Vec<u8>>, PackageError> {
             let kind = entry
                 .file_type()
                 .map_err(|err| PackageError::io(&path, err))?;
-            let top_level = [PAGE_FILE, MODULE_FILE, WASM_FILE, CONTENT_FILE];
+            let top_level = [
+                PAGE_FILE,
+                MODULE_FILE,
+                WASM_FILE,
+                CONTENT_FILE,
+                CONTENT_ETC2_FILE,
+            ];
             let allowed = rel.starts_with(&format!("{SNIPPETS_DIR}/"))
                 || (prefix.is_empty()
                     && (top_level.contains(&rel.as_str()) || rel == SNIPPETS_DIR));
             if kind.is_symlink() || !allowed {
                 return Err(PackageError::UnexpectedFile(format!(
                     "{} (a web build's folder holds only {PAGE_FILE}, {MODULE_FILE}, {WASM_FILE}, \
-                     {CONTENT_FILE} and {SNIPPETS_DIR}/, without links: build it with `xtask web`)",
+                     {CONTENT_FILE}, {CONTENT_ETC2_FILE} and {SNIPPETS_DIR}/, without links: \
+                     build it with `xtask web`)",
                     path.display()
                 )));
             }
@@ -702,12 +749,50 @@ mod tests {
         for name in [MODULE_FILE, WASM_FILE, CONTENT_FILE] {
             assert!(!files.contains_key(name), "{name}");
         }
+        assert!(
+            !page.contains(CONTENT_VARIANTS_META),
+            "one package lists no variants"
+        );
         // Without a package the page names none.
         let site = self::site("page-bare", 64, false);
         let out = temp("page-bare-out");
         pack_web(&request(site, 16), &out).unwrap();
         let page = std::fs::read_to_string(out.join(PAGE_FILE)).unwrap();
         assert!(!page.contains(CONTENT_META), "{page}");
+    }
+
+    /// APIPE-50b: with the ETC2 package beside the BC one, both ship hashed and the page lists
+    /// them in order of preference; an ETC2 package without the BC fallback is refused.
+    #[test]
+    fn an_etc2_package_is_listed_after_bc_with_bc_as_the_fallback() {
+        let site = site("variants", 64, true);
+        std::fs::write(site.join(CONTENT_ETC2_FILE), vec![9u8; 2048]).unwrap();
+        let out = temp("variants-out");
+        let release = pack_web(&request(site.clone(), 16), &out).unwrap();
+        let path = |from: &str| {
+            release
+                .files
+                .iter()
+                .find(|f| f.from == from)
+                .unwrap()
+                .path
+                .clone()
+        };
+        let (bc, etc2) = (path(CONTENT_FILE), path(CONTENT_ETC2_FILE));
+        assert_eq!(etc2, hashed_name(CONTENT_ETC2_FILE, &[9u8; 2048]));
+        let page = std::fs::read_to_string(out.join(PAGE_FILE)).unwrap();
+        assert!(
+            page.contains(&format!(
+                "<meta name=\"{CONTENT_VARIANTS_META}\" content=\"{bc} texture-compression-bc; \
+             {etc2} texture-compression-etc2; {bc}\">"
+            )),
+            "{page}"
+        );
+        assert!(page.contains(&format!("<meta name=\"{CONTENT_META}\" content=\"{bc}\">")));
+        let site = self::site("variants-alone", 64, false);
+        std::fs::write(site.join(CONTENT_ETC2_FILE), vec![9u8; 16]).unwrap();
+        let err = pack_web(&request(site, 16), &temp("variants-alone-out")).unwrap_err();
+        assert!(err.to_string().contains("fallback"), "{err}");
     }
 
     #[test]

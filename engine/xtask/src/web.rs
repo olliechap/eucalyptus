@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--package <release dir>] [--serve [port]] [--smoke [shot.png]]\n       cargo run -p xtask -- web --smoke [shot.png] [--package]   (the engine's 2D fixture)";
+pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--content-etc2 <content.mpak>] [--package <release dir>] [--serve [port]] [--smoke [shot.png]]\n       cargo run -p xtask -- web --smoke [shot.png] [--package]   (the engine's 2D fixture)";
 
 /// The port `--serve` listens on when none is given.
 pub const DEFAULT_PORT: u16 = 8000;
@@ -26,6 +26,9 @@ pub struct Args {
     pub out: PathBuf,
     pub bin: Option<String>,
     pub content: Option<PathBuf>,
+    /// The `web-client-etc2` cook's package, shipped beside `content` for adapters without BC
+    /// (APIPE-50b); the page picks one by the adapter's features.
+    pub content_etc2: Option<PathBuf>,
     /// The loopback port to serve the folder on once it is built.
     pub serve: Option<u16>,
     /// Where `--smoke` saves its screenshot: the build is played in headless Chromium (VER-31).
@@ -56,6 +59,9 @@ impl Args {
                 "--out" => dir = Some(PathBuf::from(value(&mut args, &arg)?)),
                 "--bin" => out.bin = Some(value(&mut args, &arg)?),
                 "--content" => out.content = Some(PathBuf::from(value(&mut args, &arg)?)),
+                "--content-etc2" => {
+                    out.content_etc2 = Some(PathBuf::from(value(&mut args, &arg)?));
+                }
                 "--serve" => {
                     let port = match args.peek() {
                         Some(next) if !next.starts_with('-') => {
@@ -132,6 +138,8 @@ pub const FIXTURE: &str = "xtask/fixtures/web_2d/Cargo.toml";
 pub const FIXTURE_GOLDEN: &str = "xtask/fixtures/web_2d/golden.png";
 /// The content package's name beside the page, which a browser client fetches (IO-16).
 const PACKAGE: &str = "content.mpak";
+/// Where `--content-etc2` puts the ETC2 package (`euc_package::web::CONTENT_ETC2_FILE`).
+const PACKAGE_ETC2: &str = "content-etc2.mpak";
 /// The fixture's texture in its package: one row of 16-pixel colour cells.
 const FIXTURE_CELLS: &str = "fixture/cells.png";
 /// The fixture's cells, left to right: the four quadrants, then the marker before and after the
@@ -308,6 +316,17 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
         let to = args.out.join(PACKAGE);
         fs::copy(content, &to).map_err(|err| format!("{}: {err}", content.display()))?;
         names.push(PACKAGE);
+    }
+    if let Some(content) = &args.content_etc2 {
+        if args.content.is_none() {
+            return Err(
+                "--content-etc2 needs --content: the BC package is the fallback every adapter loads"
+                    .into(),
+            );
+        }
+        let to = args.out.join(PACKAGE_ETC2);
+        fs::copy(content, &to).map_err(|err| format!("{}: {err}", content.display()))?;
+        names.push(PACKAGE_ETC2);
     }
     let files = names
         .into_iter()
@@ -2279,6 +2298,10 @@ mod tests {
         assert!(args("--out web").is_err());
         assert!(args("--manifest-path g/Cargo.toml --out web --serve nine").is_err());
         assert!(args("--manifest-path g/Cargo.toml --out web --upload").is_err());
+        let parsed =
+            args("--manifest-path g/Cargo.toml --out web --content a.mpak --content-etc2 b.mpak")
+                .unwrap();
+        assert_eq!(parsed.content_etc2, Some(PathBuf::from("b.mpak")));
     }
 
     /// MCP-34: starter-check's web build runs in its target folder and never prompts.
