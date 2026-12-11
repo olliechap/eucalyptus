@@ -2521,12 +2521,14 @@ impl RenderFeature for LightingFeature {
         Self::NAME
     }
 
-    /// Frees what a gone view still holds (REND-46): its stage captures and lighting volume
-    /// grid. Its buffers and shadow maps go two frames after it was last built already.
+    /// Frees what a gone view holds (REND-46): its buffers and shadow maps, denoiser
+    /// parameters, stage captures and lighting volume grid. The renderer's one grace
+    /// ([`euc_renderer::VIEW_KEEP_FRAMES`]) governs all of them (REND-50).
     fn forget_view(&mut self, device: &Device, view: ViewId) {
         if let Some(state) = self.views.remove(&view) {
             state.destroy(device);
         }
+        self.denoiser.forget_view(device, view);
         let mut s = self.shared.lock();
         s.captured.retain(|(id, _), (texture, _)| {
             let keep = *id != view;
@@ -3205,23 +3207,10 @@ impl RenderFeature for LightingFeature {
             s.probe_pages.cells = s.probe_cells.len() as u32;
             self.lightmap_frame.skipped
         };
-        let keep_after = ctx.frame.saturating_sub(2);
-        let stale: Vec<ViewId> = self
-            .views
-            .iter()
-            .filter(|(_, v)| v.last_frame < keep_after)
-            .map(|(id, _)| *id)
-            .collect();
+        // A gone view's state is freed in `forget_view`, after the renderer's one grace
+        // (REND-50).
+        self.denoiser.begin_frame();
         let mut s = self.shared.lock();
-        for id in stale {
-            if let Some(state) = self.views.remove(&id) {
-                state.destroy(device);
-            }
-            s.froxels.remove(&id);
-            s.forward_views.remove(&id);
-            s.view_captures.remove(&id);
-        }
-        self.denoiser.retain_since(ctx, keep_after);
         s.sun = self.directional.first().map(SunState::from_light);
         // Translucent surfaces are lit by the same sun and sky as the opaque scene (REND-07).
         let (sky_up, sky_down) = s.ecs_sky.or(s.sky).unwrap_or(([0.0; 3], [0.0; 3]));

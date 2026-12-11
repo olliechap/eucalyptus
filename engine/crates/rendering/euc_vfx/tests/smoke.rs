@@ -1157,12 +1157,59 @@ fn a_dropped_view_frees_its_smoke_buffer() {
     s.spawn(sphere(WorldPos::ORIGIN, 1.5, 0.95), WorldPos::ORIGIN);
     s.run_to(0, 8);
     assert_eq!(s.rig.vfx.smoke_buffer_views(), vec![ViewId(0)]);
-    // The same camera as another view: the first is gone after a few frames.
+    // The same camera as another view: the first is gone once the renderer's grace
+    // (`VIEW_KEEP_FRAMES`) has passed (REND-50), and kept through it.
     let mut other = outside_view();
     other.id = ViewId(1);
     s.rig.view = other;
-    for k in 9..14 {
+    let grace = euc_renderer::VIEW_KEEP_FRAMES as u32;
+    for k in 9..9 + grace {
         s.rig.frame(k);
     }
+    assert_eq!(s.rig.vfx.smoke_buffer_views(), vec![ViewId(0), ViewId(1)]);
+    s.rig.frame(9 + grace);
     assert_eq!(s.rig.vfx.smoke_buffer_views(), vec![ViewId(1)]);
+}
+
+#[test]
+fn a_view_drawn_every_eighth_frame_keeps_its_smoke_buffers() {
+    // REND-50: a view drawn round-robin within the renderer's grace keeps its smoke composite
+    // and fog-media buffers, where a two-frame grace rebuilt them every cycle.
+    let Some(mut s) = Session::new(outside_view(), -4.0, SMOKE) else {
+        return;
+    };
+    s.spawn(sphere(WorldPos::ORIGIN, 1.5, 0.95), WorldPos::ORIGIN);
+    let first = outside_view();
+    let mut second = outside_view();
+    second.id = ViewId(1);
+    let grace = euc_renderer::VIEW_KEEP_FRAMES as u32;
+    let mut k = 0;
+    let mut cycle = |s: &mut Session| {
+        for i in 0..grace {
+            s.rig.view = if i == 0 {
+                second.clone()
+            } else {
+                first.clone()
+            };
+            s.rig.frame(k);
+            k += 1;
+        }
+    };
+    let created = |s: &Session| {
+        let m = s.rig.r.device().memory_report();
+        (m.textures_created, m.buffers_created)
+    };
+    for _ in 0..2 {
+        cycle(&mut s);
+    }
+    let made = created(&s);
+    for round in 0..3 {
+        cycle(&mut s);
+        assert_eq!(
+            s.rig.vfx.smoke_buffer_views(),
+            vec![ViewId(0), ViewId(1)],
+            "round {round}"
+        );
+        assert_eq!(created(&s), made, "round {round}: nothing new was made");
+    }
 }

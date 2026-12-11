@@ -18,6 +18,7 @@ test-scene = []
 tools = [
     "dep:euc_agent_surface",
     "dep:euc_asset_pipeline",
+    "dep:euc_diagnostics",
     "dep:serde_json",
     "test-scene",
 ]
@@ -28,6 +29,8 @@ euc_agent_surface = { workspace = true, optional = true }
 euc_asset_format = { workspace = true }
 # PNG encoding for the agent surface's captures, in tools builds only (APIPE-21).
 euc_asset_pipeline = { workspace = true, optional = true, features = ["import"] }
+# The running release id a capture's sidecar names (PKG-14). Tools only.
+euc_diagnostics = { workspace = true, optional = true }
 euc_ecs = { workspace = true }
 euc_kernel = { workspace = true }
 euc_math = { workspace = true }

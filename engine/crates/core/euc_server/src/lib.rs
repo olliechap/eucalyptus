@@ -1,4 +1,5 @@
-//! The engine's dedicated-server host (KERN-35), with the `net` feature.
+//! The engine's dedicated-server host (KERN-35, moved here by KERN-38): the server mirror of
+//! `euc_client`, owned by the runtime-kernel spec.
 //!
 //! [`DedicatedServerHost`] runs a dedicated server on the kernel's server tick loop
 //! ([`App::run_server`], KERN-10): a headless [`App`] in [`AppMode::Server`] with the server's
@@ -8,11 +9,12 @@
 //! [`SessionId::for_this_run`], never an online session id, and a [`ServerNetTelemetry`] stepped
 //! once a tick right after the endpoint's poll, with what that poll produced.
 //!
-//! It lives in telemetry because a host that owns a `TelemetryClient` must sit at or above
-//! telemetry's layer (5), and telemetry is the only crate there a dedicated server may link: the
-//! game client is a client crate, and a crate of its own would be a new row in `layers.ron`. With
-//! the `net` feature, telemetry already links transport and netcode, and netcode links the
-//! kernel, the ECS, input and replication, so the host adds no package to a server's build.
+//! This crate holds engine-side dedicated-server hosting only
+//! (`reviews/kern38-euc-server-shape-ruling.md`, change 10). Protocol, replication and netcode
+//! logic stay in their modules; game rules stay in the game's plugin crate; no game content or
+//! names go here. It sits at layer 5, beside telemetry (a peer edge: it opens the server's
+//! `TelemetryClient`), not at layer 6, because it ships; side "server", so no client links it.
+//! Each new layer-5 dependency comes back for its own `layers.ron` review.
 //!
 //! The game brings what is its own: the bound endpoint (with its key and channel layout; the host
 //! makes no key and reads no token), the server's world with physics in `StepMode::Full`, its
@@ -36,7 +38,7 @@ use euc_replication::{
 };
 use euc_transport::{Endpoint, NetClock, TransportEvents, TransportPlugin};
 
-use crate::{
+use euc_telemetry::{
     seconds_since, BuildId, EventRegistry, ServerNetTelemetry, SessionId, TelemetryClient,
     TelemetrySettings,
 };

@@ -30,6 +30,13 @@ prost = { workspace = true }
 thiserror = { workspace = true }
 # Join keys, session keys and their transient copies are wiped once used (ONLN-20).
 zeroize = { workspace = true }
+# Call deadlines on a clock a browser build has (ONLN-26): std's own natively.
+web-time = { workspace = true }
+
+# The browser's `fetch` transport (ONLN-26), reached through js_sys by name.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }
 
 # The gRPC-Web transport's sockets: TLS through euc_tls, not built for WebAssembly, so a web build
 # links no rustls or ring (ONLN-11).
@@ -43,9 +50,17 @@ serde_json = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
-[dev-dependencies]
-# The rcgen test server, and the owner pattern on kernel jobs (ONLN-11).
+# The rcgen test server (ONLN-11): its tests run natively only.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 euc_tls = { workspace = true, features = ["client", "server"] }
+
+# The browser tests (ONLN-26), on a stand-in fetch in node.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-futures = { workspace = true }
+wasm-bindgen-test = { workspace = true }
+
+[dev-dependencies]
+# The owner pattern on kernel jobs (ONLN-11).
 euc_kernel = { workspace = true }
 euc_memory = { workspace = true }
 
