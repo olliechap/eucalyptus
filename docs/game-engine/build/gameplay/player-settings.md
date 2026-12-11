@@ -674,7 +674,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | SET-14 | review |
+| P4w | S | SET-14 | done |
 
 **Goal.** Filed by the #933 post-merge review (`reviews/p4-pr933-postmerge-review.md`, M1, M2,
 L1 to L3). Player settings, with the client.
@@ -703,7 +703,7 @@ unranked; the batch-span timing ranks a GPU whose passes each read under 100 µs
 
 **Spec.** [player-settings.md](../../modules/gameplay/player-settings.md), [rhi.md](../../modules/rendering/rhi.md).
 
-**Built (review).**
+**Built.**
 - M1: `TimedPassProbe` submits the warm-up and then the timed passes in batches of
   `PROBE_PASSES_PER_SUBMIT` (2), one submit a poll; `most_passes_in_a_submit` reports the most.
 - M2: `SettingsStore::quality_edits` counts preset and tiered-row sets and resets this session;
@@ -721,6 +721,8 @@ unranked; the batch-span timing ranks a GPU whose passes each read under 100 µs
   `the_probe_submits_its_passes_two_at_a_time` and
   `a_batch_span_times_passes_shorter_than_the_quantum`. Run on lavapipe with
   `EUC_REQUIRE_GPU=1`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 3: MARK; built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); the protected `euc_rhi` change approved as architect there; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). Every dependency is `done`.
 
 ## Module rules for implementers
 
