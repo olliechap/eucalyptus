@@ -3713,13 +3713,20 @@ shared-exponent rules with exact steps only (`rgb9e5_encode`, `rgb9e5_decode`, `
 older reader refuses them as "unknown format", no `MTEX_VERSION` bump), and gains `family()`
 (`Uncompressed`, `Bc`, `Etc2`), `is_srgb()`, `block_extent()` and `block_bytes()`; `level_bytes`
 and `decode_blocks` follow each format's own geometry with no wildcard arm, and
-`level_rgba8`/`level_rgba16f` read every format, so `Content::texture` and the renderer's CPU
-path take them. In `euc_asset_pipeline`: `etc2` encodes ETC2 RGB8 by searching all five modes
+`level_rgba8`/`level_rgba16f` read every format, so the renderer's CPU path takes them, and
+`Content::texture` reads RGB9E5 as float (as BC6H) and sets `srgb` from `is_srgb()`
+(`texture_ir_reads_every_format`). In `euc_asset_pipeline`: `etc2` encodes ETC2 RGB8 by searching all five modes
 with integer error sums and integer rounding in a fixed order (each mode's result is scored by
 the format crate's decoder, so what is chosen is what is read), EAC alpha and EAC R11
-(`etc2_rgb_encode_block`, `eac_encode_block`, `eac11_encode_block`). The step is `Strict`: the
-encoders have no float step, and the level's conversion to 8 and 11 bits uses only correctly
-rounded steps. `Compression::Etc2` (a new value, so every older target's fingerprint is unchanged)
+(`etc2_rgb_encode_block`, `eac_encode_block`, `eac11_encode_block`). The ETC2 and EAC encoders
+are integer only. Colour textures share the cook's sRGB stage with BC7 (`srgb_decode` and
+`srgb_encode` call the platform's `powf`, a libm transcendental), so their bytes are as portable
+as BC7 sRGB's and no more; APIPE-51 makes that stage exact. Linear, normal and HDR levels use only
+correctly rounded steps. The encoders' bytes are pinned; since `TEXTURE_PROCESSOR_VERSION` does
+not move for them (C5), a change to ETC2, EAC or RGB9E5 bytes adds a source key input under
+`Compression::Etc2` only, as `bc7-quality` is added only under `Block`, so it moves this target's
+keys alone. RGB9E5's mantissas round half up exactly (`x - floor(x)`, which is exact), per the
+PR #1015 review. `Compression::Etc2` (a new value, so every older target's fingerprint is unchanged)
 cooks colour to ETC2 RGB8 sRGB, or ETC2 RGBA8 sRGB with EAC alpha when any stored alpha is not
 255; linear to the same unorm; normal maps to EAC RG11 from 11-bit values of the float level; HDR
 that BC6H holds to RGB9E5; `data` and `pixel` images and HDR that BC6H cannot hold are unchanged.
@@ -3748,11 +3755,35 @@ the target's fingerprint, which names the target. Tests: `etc` unit tests;
 `etc2_cooks_each_usage_to_its_format_within_its_bound`, `etc2_cooks_hdr_to_rgb9e5`,
 `rgb9e5_round_trip_error_bound`, `etc2_format_goldens` (`tests/golden/etc2_rgba8_srgb.mtex`,
 `eac_rg11.mtex`, `rgb9e5_gradients.mtex`); `format_wire_bytes_are_append_only` and
-`level_sizes_follow_each_formats_blocks`; and
+`level_sizes_follow_each_formats_blocks`; `rgb9e5_rounds_a_value_just_under_half_a_step_down`;
+the renderer's `etc2_formats_take_the_cpu_path` (ETC2 sRGB, EAC RG11 and RGB9E5 uploaded through
+the CPU path and sampled as decoded); and
 `the_web_client_etc2_cooks_etc2_and_keeps_every_other_targets_key`, which pins the fingerprints
 and keys of `editor`, `pc-client`, `pc-server` and `web-client`.
 
-Person check: the three new golden files and the pinned encoder hashes (ruling C2).
+Person checks: the three new golden files and the pinned encoder hashes (ruling C2), approved
+in `reviews/p4w-pr1015-review.md` (delegated).
+
+### APIPE-51 An exact sRGB stage for colour textures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** Filed by the PR #1015 review (condition 4). The texture cook's sRGB stage
+(`srgb_decode` and `srgb_encode` in `euc_asset_pipeline/src/raster.rs`) calls the platform's
+`powf`, a libm transcendental that PIPE-D3's strict cook determinism and the APIPE-50 ruling (C2)
+exclude, so every colour texture's bytes (BC7 sRGB, ETC2 sRGB, RGBA8 sRGB) depend on the host's
+libm. Replace it with an exact stage: a 256-entry decode table and an encode by threshold search
+over the same table, so the result is the same on every host. It moves colour textures' bytes and
+keys on every target, so it lands with a `TEXTURE_PROCESSOR_VERSION` bump.
+
+**Done when.** No `powf` remains in the texture cook; a test pins the table and checks the encode
+inverts the decode on every 8-bit value; the BC7 and ETC2 goldens are re-blessed with a person's
+check; `cargo run -p xtask -- ci`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (determinism rules,
+PIPE-D3).
 
 ### APIPE-50b The ETC2 web package on the GPU, the page's choice and measurements
 

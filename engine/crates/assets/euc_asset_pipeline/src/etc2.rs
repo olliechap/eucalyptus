@@ -854,12 +854,7 @@ mod tests {
                 .collect()
         });
         assert_eq!(one, threads);
-        assert_eq!(
-            fnv(&one),
-            ETC2_GOLDEN,
-            "ETC2 bytes changed ({:#x})",
-            fnv(&one)
-        );
+        assert_eq!(fnv(&one), ETC2_GOLDEN, "{BYTES_CHANGED} ({:#x})", fnv(&one));
     }
 
     #[test]
@@ -878,11 +873,17 @@ mod tests {
         assert_eq!(
             (fnv(&alpha), fnv(&r11)),
             EAC_GOLDEN,
-            "EAC bytes changed ({:#x}, {:#x})",
+            "{BYTES_CHANGED} ({:#x}, {:#x})",
             fnv(&alpha),
             fnv(&r11)
         );
     }
+
+    /// `TEXTURE_PROCESSOR_VERSION` does not move for an ETC2-only change (APIPE-50 C5), so a
+    /// change to these bytes must add an input to the source key under `Compression::Etc2`
+    /// only, as `bc7-quality` is added under `Block`, or `web-client-etc2` serves stale cache.
+    const BYTES_CHANGED: &str = "ETC2/EAC encoder bytes changed: add an Etc2-only source key \
+                                 input (see BYTES_CHANGED) so web-client-etc2 recooks";
 
     const ETC2_GOLDEN: u64 = 0x70a5_4fd0_2140_4359;
     const EAC_GOLDEN: (u64, u64) = (0x20fc_6a57_0104_0213, 0xc4f4_46ab_bdc7_a9b5);

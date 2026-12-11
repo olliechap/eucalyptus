@@ -4304,6 +4304,7 @@ fn the_web_client_etc2_cooks_etc2_and_keeps_every_other_targets_key() {
 
 /// The keys of `editor`, `pc-client`, `pc-server` and `web-client`, as they were before
 /// `web-client-etc2` (APIPE-50 C5).
+#[cfg(all(mesh, opus_encode))]
 const PINNED_TARGET_KEYS: [u64; 4] = [
     0xfa68_a78f_b883_6752,
     0x8347_e74c_a2d5_a4b3,

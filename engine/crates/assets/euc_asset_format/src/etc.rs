@@ -301,18 +301,37 @@ pub fn rgb9e5_encode(rgb: [f32; 3]) -> u32 {
     };
     let mut exp = floor_log2.max(-16) + 1 + 15;
     let quantum = |exp: i32| pow2(exp - 15 - 9);
-    let maxs = (max / quantum(exp) + 0.5).floor();
+    // `v / q` is exact (q is a power of two) and so is `x - floor(x)`, so these round half up
+    // in real arithmetic, as the rule says; adding 0.5 first could round in f32.
+    let round = |x: f32| {
+        let whole = x.floor();
+        if x - whole >= 0.5 {
+            whole + 1.0
+        } else {
+            whole
+        }
+    };
+    let maxs = round(max / quantum(exp));
     if maxs >= 512.0 {
         exp += 1;
     }
     let q = quantum(exp);
-    let m = c.map(|v| ((v / q + 0.5).floor() as u32).min(511));
+    let m = c.map(|v| (round(v / q) as u32).min(511));
     (exp as u32) << 27 | m[2] << 18 | m[1] << 9 | m[0]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PR #1015 review C3: a value just under a half step rounds down, as floor(x + 1/2) does
+    /// in real arithmetic; `(x + 0.5).floor()` in f32 gave 1 here.
+    #[test]
+    fn rgb9e5_rounds_a_value_just_under_half_a_step_down() {
+        let texel = rgb9e5_encode([1.0, f32::from_bits(0x3aff_ffff), 0.0]);
+        assert_eq!(texel >> 9 & 511, 0, "{texel:#x}");
+        assert_eq!(texel & 511, 256);
+    }
 
     fn block(fields: &[(u32, u32, u64)]) -> [u8; 8] {
         let mut b = 0u64;

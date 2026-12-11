@@ -65,7 +65,8 @@ pub enum TextureFamily {
 }
 
 impl TextureFormat {
-    pub(crate) const ALL: [TextureFormat; 13] = [
+    /// Every format, in wire order: a format's wire byte is its index.
+    pub const ALL: [TextureFormat; 13] = [
         TextureFormat::Rgba8,
         TextureFormat::Rgba8Srgb,
         TextureFormat::Bc7,
