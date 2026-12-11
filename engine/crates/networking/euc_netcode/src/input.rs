@@ -23,7 +23,7 @@ use crate::{NetcodeError, MAX_WIRE_TICK};
 /// The most frames one message carries from this sender (`netcode.input_redundancy`'s top).
 pub const MAX_SENT_FRAMES: usize = 12;
 /// Room for the most a message can hold: 15 frames of the largest legal schema with every field
-/// at its widest is about 860 bytes.
+/// at its widest is about 925 bytes, with the widest aim-assist net ids (ACHT-21).
 pub const MAX_INPUT_MESSAGE_BYTES: usize = 1200;
 /// The most bytes a message is sent with (NETC-55): what one unreliable datagram carries at the
 /// lowest `net.mtu_floor` (1000), so every connection can send it. Since every carried frame
@@ -758,7 +758,7 @@ mod tests {
         f.view.pitch = s * 1.3;
         f.aim_assist.yaw = s * 0.01;
         f.aim_assist.pitch = -s * 0.01;
-        f.aim_assist.target = Some((tick % 7) as u8);
+        f.aim_assist.target = Some((tick % 7) as u32);
         f.quantized(schema)
     }
 

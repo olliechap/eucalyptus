@@ -415,7 +415,7 @@ pub fn aim_assist_step(
         delta: AimAssistDelta {
             yaw: yaw.clamp(-AIM_ASSIST_MAX_RAD, AIM_ASSIST_MAX_RAD),
             pitch: pitch.clamp(-AIM_ASSIST_MAX_RAD, AIM_ASSIST_MAX_RAD),
-            target: Some(index as u8),
+            target: Some(target.net_id),
         },
     }
 }
@@ -569,7 +569,8 @@ pub struct AimAssistAudit {
     pub settings: AimAssistSettings,
     /// The held target before this tick.
     pub previous: Option<u32>,
-    /// The net id of the target the delta's index names.
+    /// The net id of the target the delta names (the delta's own `target` since
+    /// `INPUT_FRAME_VERSION` 3).
     pub target_net_id: Option<u32>,
     pub delta: AimAssistDelta,
 }
@@ -788,11 +789,12 @@ mod tests {
         // 10% closer is not enough to switch.
         let near = [target(1, 3.0, 0.0), target(2, 2.7, 0.0)];
         let d = aim_assist(&settings, &mut state, &input, &near);
-        assert_eq!((state.target, d.target), (Some(1), Some(0)));
+        // The frame names the target by its net id (INPUT_FRAME_VERSION 3), not its index.
+        assert_eq!((state.target, d.target), (Some(1), Some(1)));
         // Half the distance is.
         let nearer = [target(1, 3.0, 0.0), target(2, 1.5, 0.0)];
         let d = aim_assist(&settings, &mut state, &input, &nearer);
-        assert_eq!((state.target, d.target), (Some(2), Some(1)));
+        assert_eq!((state.target, d.target), (Some(2), Some(2)));
         // A target that hides is dropped.
         let mut hidden = nearer;
         hidden[1].visible = false;

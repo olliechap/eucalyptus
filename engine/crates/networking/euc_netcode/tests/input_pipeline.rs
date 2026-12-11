@@ -1007,7 +1007,9 @@ fn worst_case_message_fits_the_mtu_floor() {
         f.aim_assist = AimAssistDelta {
             yaw: 0.04,
             pitch: -0.04,
-            target: Some(255),
+            // The widest net id (INPUT_FRAME_VERSION 3), and not the frame before's, so it is
+            // sent whole.
+            target: Some(u32::MAX - (i % 2) as u32),
         };
         f.flags = InputFrameFlags(0xf & !InputFrameFlags::SYNTHESIZED);
         // The largest view lag the wire carries, and a frame full of the largest claims.
