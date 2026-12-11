@@ -117,6 +117,7 @@ members = [
     "crates/build-ops/euc_package",
     "crates/build-ops/euc_keycopy",
     "crates/core/euc_client",
+    "crates/core/euc_server",
 ]
 
 [workspace.package]
@@ -241,6 +242,7 @@ euc_keycopy = { path = "crates/build-ops/euc_keycopy" }
 # `default-features = false` against a line that keeps them); a game that wants them writes
 # `features = ["default"]` (MCP-18).
 euc_client = { path = "crates/core/euc_client", default-features = false }
+euc_server = { path = "crates/core/euc_server", default-features = false }
 
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

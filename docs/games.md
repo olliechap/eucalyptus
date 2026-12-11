@@ -287,7 +287,7 @@ after the endpoint's poll, with what that poll produced:
   `telemetry.perf_hz` with netcode's `PredictionStats` and `InterpolationClock`, and the
   disconnect; the reporter checks consent itself. Call `NetReporter::session` on online session
   start and end.
-- **Dedicated server.** `euc_telemetry::DedicatedServerHost` (telemetry's `server_host` feature, which turns on `net`; KERN-38 moves it into a server-host crate of its own) runs the
+- **Dedicated server.** `euc_server::DedicatedServerHost` (the `euc_server` crate, side `server`; KERN-38: the old `euc_telemetry::DedicatedServerHost` path and telemetry's `server_host` feature are gone, so depend on `euc_server` at the same `rev` as your other engine crates) runs the
   server on the kernel's server tick loop with its endpoint, replication's and netcode's server
   plugins and its local seats. It opens the server's `TelemetryClient` under the operator's
   `telemetry.*` configuration with `SessionId::for_this_run()`, never the online session id, and

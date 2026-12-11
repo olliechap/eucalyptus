@@ -262,6 +262,11 @@
         // The game client, owned by runtime-kernel: it assembles L0 to L4 and calls packaging's
         // first-launch warm-up (runtime-kernel spec, "Game client").
         "euc_client": 5,
+        // The engine's dedicated-server host, owned by runtime-kernel: the server's headless app,
+        // transport, replication and netcode server plugins, local seats and world schedule on the
+        // server tick loop, and the server's telemetry (KERN-38; reviews/kern38-euc-server-shape-ruling.md).
+        // Side "server", the mirror of euc_client: no client links it. L5, not L6, because it ships.
+        "euc_server": 5,
         "euc_agents": 6,
         "euc_engine_mcp": 6,
         // The typed client (MCP-08): generated from the catalogue; it depends on no euc_* crate
@@ -540,6 +545,9 @@
         // The game client forwards player settings' commits to telemetry (telemetry-liveops build
         // spec, TELE-02).
         ("euc_client", "euc_telemetry"),
+        // The dedicated-server host opens the server's TelemetryClient and steps ServerNetTelemetry
+        // (KERN-35, KERN-38). euc_telemetry never depends on euc_server.
+        ("euc_server", "euc_telemetry"),
         // The game client moves player settings' roaming document to and from the account's
         // profile bytes, so neither euc_settings nor euc_online depends on the other
         // (player-settings build spec, SET-05).

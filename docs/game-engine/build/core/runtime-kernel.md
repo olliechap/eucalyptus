@@ -2096,7 +2096,7 @@ events").
 **Built.** Provisional on: TELE-23 (done). Both hosts own their driver and step it once a tick, after the endpoint's poll, with what that poll produced.
 - **Client, `euc_client::NetClientLoop`** (new `net` feature, on by default: the default client already links transport through `online` and physics through `world`, so it adds netcode and replication; without default features the client links no networking crate, as `xtask check-server`'s lean row requires). `NetClientLoop::connect(NetClientDesc, source)` takes a bound client endpoint and the connect token from online services, connects on transport's clock, and runs transport's plugin, replication's client, netcode's client and the client world's schedule (`CLIENT_SCHEDULE`) on a headless `App` of its own. `frame(dt, &TelemetryClient)` runs one frame, then steps its `ClientNetTelemetry` with that frame's poll, netcode's `PredictionStats` (through `NetcodeClient::inspect`) and the world's `InterpolationClock`. `quit` disconnects with `Closed`, flushes, polls once more so the driver reports `net.disconnect`, and shuts the app down; `Drop` closes an unquit connection without reporting.
 - **Dedicated server, `euc_telemetry::DedicatedServerHost`** (telemetry's `server_host` feature, which turns on `net`; `net` now also names its kernel, ECS, input and replication edges; netcode already linked them, so a server's build gains no package). `DedicatedServerHost::new(DedicatedServerDesc)` builds an `AppMode::Server` app with the game's bound server endpoint, replication's `DedicatedServer` plugin, netcode's server plugin, `local_seats` opened in its `LocalSeats`, and the world schedule (`SERVER_SCHEDULE`); `run` is `App::run_server`, `step_ticks` is `App::step_net_ticks`. Its `TelemetryClient` is opened from `ServerTelemetryDesc` (operator settings, registry, build) with `SessionId::for_this_run()`, which the desc cannot set, and a `ServerNetTelemetry` is stepped in `NetReceive` at order 5 (`SERVER_TELEMETRY`), after `transport.poll` (0) and before replication (10) and netcode (20).
-- **Where the server host lives.** In `euc_telemetry`: a host that owns a `TelemetryClient` sits at or above telemetry's layer (5); `euc_client` is a client crate that links winit and the renderer, which a dedicated server must not; and a crate of its own (for example `euc_server` at layer 6) is a new `layers.ron` row, a protected change. Telemetry with `net` is the one existing crate the layers and `check-server` allow.
+- **Where the server host lives.** In `euc_telemetry`: a host that owns a `TelemetryClient` sits at or above telemetry's layer (5); `euc_client` is a client crate that links winit and the renderer, which a dedicated server must not; and a crate of its own (for example `euc_server` at layer 5, not 6 as first written: L6 never ships; corrected by `reviews/kern38-euc-server-shape-ruling.md`) is a new `layers.ron` row, a protected change. Telemetry with `net` is the one existing crate the layers and `check-server` allow.
 - **Security.** Neither host makes a key or reads a token's contents: the game binds the endpoint with its own key and the client passes the token it was given to `Endpoint::connect`. Only the existing transport token and crypto paths are used. The tests mint their token with `TokenMinter` from keys derived from fixed strings, as the netcode and TELE-23 tests do, on loopback only.
 - **Tests.** `euc_client/tests/net_hosts.rs` (`required-features = ["net"]`, so the workspace's tests run it): a server host with two local seats and a client loop over transport's in-memory loopback, 300 ticks at 60 Hz with telemetry on. The client sends `net.connect` (handshake measured, MTU), `net.stats` and `net.prediction` at 1 Hz with the expected props, and on quit at 4 s `net.disconnect` with reason `closed`; the server sends `net.server` five times with the expected props, `bots` 2, connections 0, 1, 1, 1, 0, one connect, one disconnect and no timeout; no address, port, client id or token is in any event. With consent off, or `telemetry.upload` off, neither keeps any. The server host also runs ten ticks on `App::run_server` with a `ManualLoopClock`, keeping one `net.server` whose session is `SessionId::for_this_run()`.
 - **Docs.** `docs/games.md` "Network telemetry" says the engine's hosts step the drivers; the runtime kernel's and telemetry's Implementation status and `progress.md` are updated. `xtask/src/server.rs`'s lean-row comment now says the client's default `net` feature turns telemetry's `net` on.
@@ -2166,7 +2166,7 @@ a spawned job and a scoped job tagged `MemTag::Audio` that allocate show in
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | KERN-35 | todo |
+| P4w | M | KERN-35 | review |
 
 **Goal.** Filed by the #932 ruling on M1 (`reviews/p4m-pr932-review-sec.md`). KERN-35 put the
 engine's dedicated-server host (`DedicatedServerHost`) in `euc_telemetry`, behind its
@@ -2188,6 +2188,30 @@ pass; `cargo run -p xtask -- ci` passes.
 **Review.** The `layers.ron` row (architect). Networking code gets a person's review.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (server tick loop), KERN-35.
+
+**Built (review).** Shape ruled before code: `reviews/kern38-euc-server-shape-ruling.md`
+(architect, delegated; APPROVED WITH CHANGES, changes 1 to 10 followed).
+- `engine/crates/core/euc_server`: side `server`, `ships = true`, `unsafe_code = "forbid"`,
+  `disallowed_methods`/`disallowed_types` denied; telemetry with `net` (no default features), an
+  `https` feature on by default (`euc_telemetry/https`); kernel, ECS, input, netcode, replication
+  and transport as plain dependencies. `server_host.rs` moved whole (`git mv`) to its `lib.rs`;
+  public names, callback names and orders and `SessionId::for_this_run()` are unchanged; only the
+  paths change. The crate doc says it holds engine-side hosting only.
+- `layers.ron`: `"euc_server": 5` after `euc_client`, and the peer `("euc_server",
+  "euc_telemetry")`, in the ruling's wording; no other change.
+- `euc_telemetry`: no `server_host` feature, module or re-export (no shim); `net` is transport and
+  netcode only (kernel, ECS, input and replication were the host's).
+- `xtask check-server`: `SERVER_BUILDS` replaces the two `server_host` rows with
+  `("euc_server", &[])`; both telemetry `net` rows stay. `ci/code-pins/allow.ron`'s
+  `DedicatedServerHost::run` row moved to `crates/core/euc_server/src/lib.rs`, still `host-only`.
+- Tests: `euc_server/tests/server_loop.rs` (the host on `App::run_server` with a manual clock,
+  moved from `net_hosts.rs`, no `required-features`); `euc_client`'s `net_hosts.rs` takes
+  `euc_server` as a dev-dependency; the KERN-35 event goldens pass unchanged.
+- Docs: README §5 and §6, the runtime-kernel spec (Crate(s), "Dedicated server", Integration
+  points, Implementation status), the telemetry spec's Integration points, `docs/games.md`,
+  `progress.md`, build-system.md's `server_host` note, KERN-35's "layer 6" corrected.
+- Not done (protected, optional per the ruling): `ci/pre-merge.ron`'s "clippy telemetry net"
+  comment and `ci/profiles.ron`'s `server-ship` packages.
 
 ### KERN-39 A browser-build check of the client's default `net`
 
@@ -2220,24 +2244,43 @@ async runtimes or compiling on wasm32.
 - `cargo check -p euc_client --no-default-features --features world --target wasm32-unknown-unknown` passes.
 - Filed for TRAN-34 (noted there): the wasm32 compile check of this row, with getrandom's `js`/`wasm_js` features for ring and the transport.
 
-### KERN-40 Partial telemetry consent through the networked hosts
+### KERN-40 Crash-only telemetry consent through the networked hosts
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | KERN-35 | todo |
+| P4w | S | KERN-35 | review |
 
-**Goal.** Filed by the #932 review (`reviews/p4m-pr932-review-sec.md`, L3). KERN-35's
-`net_hosts.rs` covers full consent, consent off and upload off through both hosts. Partial
-consent is covered only at the driver level (TELE-23): Session allowed, Perf not.
+**Goal.** Filed by the #932 review (`reviews/p4m-pr932-review-sec.md`, L3), restated by the
+KERN-40 ruling (`reviews/kern40-consent-ruling.md`, Decision Maker, delegated under Ollie's
+standing instruction). KERN-35's `net_hosts.rs` covers full consent, consent off and upload off
+through both hosts. The engine's one partial level is `Consent::Crashes`: Crash allowed, Session
+and Perf not. L3 assumed another partial state that `Consent` does not have, and that the driver
+level covered it; the driver-level test for partial consent is TELE-23's
+`nothing_is_kept_without_full_consent`, which covers `Crashes`. A consent-off test cannot catch a
+host gate written as "anything allowed" (`allows_crashes()`, `!allows_nothing()`) instead of the
+event's class, because at `None` all of them say no; at `Crashes` they differ.
 
-**Tests.** Through both hosts over loopback, with Session allowed and Perf not:
-- the client keeps `net.connect` and `net.disconnect`, and no `net.stats` or `net.prediction`;
-- the server keeps what its `net.server` class allows.
+**Tests.** `with_crash_consent_the_hosts_keep_only_crashes` in `euc_client/tests/net_hosts.rs`:
+the session through both hosts over loopback with `consent: Consent::Crashes, upload: true` on
+both sides, after asserting it connected:
+- the client keeps no `net.connect`, `net.disconnect`, `net.stats` or `net.prediction`, and the
+  server no `net.server`; neither keeps an event whose class is not `Crash`;
+- positive control: one `crash` event emitted through each side's own `TelemetryClient` is kept,
+  exactly that one, on each side; the leak-needle check runs over what was kept.
 
-**Done when.** The test passes; `cargo test -p euc_client` passes.
+**Done when.** The test passes; `cargo test -p euc_client` passes. Mutation check (recorded in
+the review, not committed): the client's Session gate or the server's Perf gate swapped for
+`allows_crashes()` or `!allows_nothing()` fails the new test while the consent-off test passes.
 
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) ("Network and
-session events"), KERN-35.
+session events"), KERN-35; TELE-24 and TELE-25 (filed by the same ruling).
+
+**Built (review).** `with_crash_consent_the_hosts_keep_only_crashes` as above. The sink refuses
+an event its consent does not cover, so a wrong host gate alone would still keep nothing; the
+test therefore also holds each side's `SinkStats::refused` at 0 (the hosts never build an event
+their consent does not cover). Mutations in `euc_telemetry`'s `net.rs`: every Session gate as
+`allows_crashes()` fails it with refused (2, 0); every Perf gate as `!allows_nothing()` fails it
+with (6, 5); the consent-off test passes under both.
 
 ### KERN-41 An app on a shared pool gets the pool it asked for
 

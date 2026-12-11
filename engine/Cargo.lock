@@ -1236,6 +1236,7 @@ dependencies = [
  "euc_renderer",
  "euc_replication",
  "euc_rhi",
+ "euc_server",
  "euc_settings",
  "euc_telemetry",
  "euc_transport",
@@ -2283,6 +2284,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "euc_server"
+version = "0.1.0"
+dependencies = [
+ "euc_ecs",
+ "euc_input",
+ "euc_kernel",
+ "euc_netcode",
+ "euc_physics",
+ "euc_replication",
+ "euc_telemetry",
+ "euc_transport",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "euc_settings"
 version = "0.1.0"
 dependencies = [
@@ -2310,12 +2327,8 @@ dependencies = [
  "ed25519-dalek",
  "euc_compress",
  "euc_diagnostics",
- "euc_ecs",
- "euc_input",
- "euc_kernel",
  "euc_netcode",
  "euc_reflect",
- "euc_replication",
  "euc_tls",
  "euc_transport",
  "euc_verify_harness",

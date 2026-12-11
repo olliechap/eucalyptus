@@ -126,16 +126,17 @@ euc_gameplay_net = { workspace = true, features = ["tools"] }
 euc_math = { workspace = true }
 euc_physics = { workspace = true }
 euc_replication = { workspace = true }
-# net_hosts.rs runs telemetry's dedicated-server host (its `server_host` feature, KERN-35) and
-# reads the hosts' kept events as JSON.
-euc_telemetry = { workspace = true, default-features = false, features = ["server_host"] }
+# net_hosts.rs runs the engine's dedicated-server host (KERN-35, in euc_server since KERN-38)
+# and reads the hosts' kept events as JSON. A client's tests may start a server; the client
+# itself never links euc_server.
+euc_server = { workspace = true }
 serde_json = { workspace = true }
 # look.rs compares a masked card with a PNG golden by FLIP (KERN-28).
 euc_verify = { workspace = true }
 # page_ready.rs runs the client's features under a page's rules (`Device::simulate_page`, REND-47).
 euc_rhi = { workspace = true, features = ["test-support"] }
 
-# The networked loop and telemetry's dedicated-server host over loopback (KERN-35).
+# The networked loop and the dedicated-server host (euc_server) over loopback (KERN-35, KERN-38).
 [[test]]
 name = "net_hosts"
 required-features = ["net"]
