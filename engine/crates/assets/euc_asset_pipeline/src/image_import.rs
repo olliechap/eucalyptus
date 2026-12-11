@@ -70,7 +70,7 @@ pub(crate) fn ktx2_level_bytes(bytes: &[u8]) -> u64 {
 }
 
 /// Without the `import` feature no KTX2 decodes, so none holds anything.
-#[cfg(not(import))]
+#[cfg(all(mesh, not(import)))]
 pub(crate) fn ktx2_level_bytes(_bytes: &[u8]) -> u64 {
     0
 }
