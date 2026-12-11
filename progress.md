@@ -1525,6 +1525,7 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - stored results are read by range, files are per kind, live stores are locked against sweeps, and text pages always advance (MCP-31, done).
 - a started sync-lane call is waited for up to `mcp.sync_claimed_timeout_ms`, then reported as claimed with its outcome unknown, under its own error code `outcome_unknown` (audit outcome `unknown`); integer bounds are integers in the catalogue (MCP-33, done).
 - The browser smoke's golden is approved and stored in the protected `goldens/web/web_2d.png`; a missing golden fails the step (VER-36, done).
+- The browser smoke's golden is compared on a hardware adapter at its size within limits of its own, `verify.golden.hardware_image_*` (VER-43, review; a person's Windows and macOS runs pending).
 - `xtask starter-check <id> --web` cooks the starter's content as a game made from it would, builds it with `xtask web --content` and plays it in headless Chromium with the browser smoke (MCP-34, done).
 
 **To do**

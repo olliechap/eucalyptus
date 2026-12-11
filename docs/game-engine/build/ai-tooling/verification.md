@@ -3474,7 +3474,7 @@ on a render feature the targets file does not list; the step runs in 10 minutes 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-40 | doing |
+| P4w | S | VER-40 | review |
 
 **Goal.** Filed by the #907 review (`reviews/p4w-pr907-review.md` K1). On Ollie's Windows run the
 fixture's canvas was about 936 wide rather than 960, and its height differed between the WebGPU and
@@ -3494,8 +3494,19 @@ size mismatch is gone: the full ci at REND-48's head compares the fixture's gold
 at the pinned size, mean 0 (`ci-logs/p4w/rend48-ci-f5962730.log`). Left:
 - Why the canvas is 936 wide on Windows, unless a person drops that question now that the viewport
   is pinned.
-- The golden compare on hardware adapters, with a threshold of their own.
 - A person's Windows and macOS runs.
+
+The golden compare on hardware adapters is built: `golden_verdict` compares a named hardware
+adapter's WebGL2 shot at the golden's size, off Linux or on Linux under `EUC_SMOKE_CHROME_ARGS`,
+within limits of its own, `verify.golden.hardware_image_mean_max` (0.02) and
+`verify.golden.hardware_image_p99_max` (0.2), through `euc-verify flip --hardware`, and the log
+names the adapter and the limits. SwiftShader keeps the golden's own limits on any OS, so R1's
+software-only rule is retired. The two values are twice the software ones, a guess for flat
+axis-aligned quads, provisional until a person's runs measure a GPU; raising them needs a person.
+The decision tests (`the_golden_compares_swiftshader_and_a_hardware_adapter_at_its_size_with_their_own_limits`
+and `on_linux_only_the_override_lets_a_hardware_or_unnamed_adapter_skip`) cover the compared
+hardware adapter. The 936-wide canvas on Windows and the person's runs are left for a person; ci
+here has no hardware adapter. Status review on that basis.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, VER-40.
 

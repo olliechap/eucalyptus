@@ -12,6 +12,11 @@ pub const PERF_P_VALUE: &str = "verify.perf_p_value";
 pub const FLAKE_RETRIES: &str = "verify.flake_retries";
 pub const IMAGE_MEAN_MAX: &str = "verify.golden.image_mean_max";
 pub const IMAGE_P99_MAX: &str = "verify.golden.image_p99_max";
+/// The web smoke's golden on a hardware adapter (VER-43): the fixture was taken on SwiftShader,
+/// so a GPU's rasteriser and blending get limits of their own. `euc-verify flip --hardware` uses
+/// them.
+pub const HARDWARE_IMAGE_MEAN_MAX: &str = "verify.golden.hardware_image_mean_max";
+pub const HARDWARE_IMAGE_P99_MAX: &str = "verify.golden.hardware_image_p99_max";
 pub const DETERMINISM_SMOKE_TICKS: &str = "verify.determinism_smoke_ticks";
 /// Ticks each trace covers in the determinism step's comparison across builds (VER-14). `xtask`
 /// reads it from the project's settings for the trace tests it runs.
@@ -54,6 +59,11 @@ pub struct VerifySettings {
     pub image_mean_max: f64,
     /// 99th-percentile perceptual difference an image golden accepts.
     pub image_p99_max: f64,
+    /// Mean perceptual difference the web smoke's golden accepts from a hardware adapter (VER-43).
+    pub hardware_image_mean_max: f64,
+    /// 99th-percentile perceptual difference the web smoke's golden accepts from a hardware
+    /// adapter (VER-43).
+    pub hardware_image_p99_max: f64,
     /// Ticks of the determinism smoke run.
     pub determinism_smoke_ticks: u64,
     /// Ticks each trace covers when two builds are compared (VER-14).
@@ -83,6 +93,8 @@ impl Default for VerifySettings {
             flake_retries: 2,
             image_mean_max: 0.01,
             image_p99_max: 0.1,
+            hardware_image_mean_max: 0.02,
+            hardware_image_p99_max: 0.2,
             determinism_smoke_ticks: 1000,
             cross_build_ticks: 600,
             scenario_step_ticks: 60,
@@ -114,6 +126,8 @@ impl VerifySettings {
             flake_retries: whole(FLAKE_RETRIES, d.flake_retries.into()) as u32,
             image_mean_max: number(IMAGE_MEAN_MAX, d.image_mean_max),
             image_p99_max: number(IMAGE_P99_MAX, d.image_p99_max),
+            hardware_image_mean_max: number(HARDWARE_IMAGE_MEAN_MAX, d.hardware_image_mean_max),
+            hardware_image_p99_max: number(HARDWARE_IMAGE_P99_MAX, d.hardware_image_p99_max),
             determinism_smoke_ticks: whole(DETERMINISM_SMOKE_TICKS, d.determinism_smoke_ticks),
             cross_build_ticks: whole(CROSS_BUILD_TICKS, d.cross_build_ticks).max(1),
             scenario_step_ticks: whole(SCENARIO_STEP_TICKS, d.scenario_step_ticks).max(1),
@@ -158,5 +172,11 @@ mod tests {
             (key == FLAKE_RETRIES).then_some(SettingValue::Int(0))
         });
         assert_eq!(tighter.flake_retries, 0);
+        // VER-43: the hardware limits are their own keys, not the software golden's.
+        let hardware = VerifySettings::from_lookup(&|key| {
+            (key == HARDWARE_IMAGE_MEAN_MAX).then_some(SettingValue::Float(0.05))
+        });
+        assert_eq!(hardware.hardware_image_mean_max, 0.05);
+        assert_eq!(hardware.image_mean_max, VerifySettings::default().image_mean_max);
     }
 }

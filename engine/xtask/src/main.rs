@@ -1843,7 +1843,7 @@ fn web(args: Vec<String>) {
 }
 
 /// Compares the fixture's smoke screenshot with its golden by FLIP at the verify settings'
-/// thresholds (`euc-verify flip`). The golden is approved (VER-36), so a missing one fails and
+/// thresholds (`euc-verify flip`), a hardware adapter's at the hardware ones (VER-43). The golden is approved (VER-36), so a missing one fails and
 /// names its path.
 fn web_smoke_golden(root: &std::path::Path, shot: &std::path::Path, adapter: Option<&str>) {
     let golden = root.join(web::FIXTURE_GOLDEN);
@@ -1859,14 +1859,14 @@ fn web_smoke_golden(root: &std::path::Path, shot: &std::path::Path, adapter: Opt
             std::process::exit(1);
         })
     };
-    match web::golden_verdict(
+    let limits = match web::golden_verdict(
         adapter,
         size(shot),
         size(&golden),
         cfg!(target_os = "linux"),
         web::smoke_switches_overridden(),
     ) {
-        web::GoldenVerdict::Compare => {}
+        web::GoldenVerdict::Compare(limits) => limits,
         web::GoldenVerdict::Skip(why) => {
             println!("web smoke: {why}");
             return;
@@ -1875,21 +1875,30 @@ fn web_smoke_golden(root: &std::path::Path, shot: &std::path::Path, adapter: Opt
             eprintln!("web smoke: {why}");
             std::process::exit(1);
         }
-    }
+    };
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let passed = std::process::Command::new(cargo)
-        .args([
-            "run",
-            "-q",
-            "-p",
-            "euc_verify",
-            "--bin",
-            "euc-verify",
-            "--",
-            "flip",
-        ])
-        .arg(&golden)
-        .arg(shot)
+    let mut flip = std::process::Command::new(cargo);
+    flip.args([
+        "run",
+        "-q",
+        "-p",
+        "euc_verify",
+        "--bin",
+        "euc-verify",
+        "--",
+        "flip",
+    ])
+    .arg(&golden)
+    .arg(shot);
+    if limits == web::GoldenLimits::Hardware {
+        // The golden is SwiftShader's; a GPU is held to limits of its own (VER-43).
+        println!(
+            "web smoke: the golden compared on {} within the hardware limits (verify.golden.hardware_image_*)",
+            adapter.unwrap_or_default().trim_start_matches("euc: gpu adapter ").trim()
+        );
+        flip.arg("--hardware");
+    }
+    let passed = flip
         .current_dir(root)
         .status()
         .is_ok_and(|status| status.success());
