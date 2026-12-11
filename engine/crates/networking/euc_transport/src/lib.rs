@@ -80,12 +80,17 @@ mod packet_log;
 mod plugin;
 mod pmtu;
 mod pool;
+#[cfg(not(target_arch = "wasm32"))]
 mod server_io;
 mod sim;
 mod stats;
 mod time;
 mod token;
 mod used_tokens;
+#[cfg(target_arch = "wasm32")]
+mod web;
+#[cfg(all(test, target_arch = "wasm32"))]
+mod web_tests;
 pub mod wire;
 
 #[cfg(feature = "tools")]
@@ -101,7 +106,8 @@ pub use codec_plan::{
 #[cfg(feature = "tools")]
 pub use config::ALLOW_INSECURE_KEY;
 pub use config::{
-    resolve_io_threads, IoBackend, TransportConfig, DSCP_EF, MAX_IO_THREADS, TRANSPORT_SETTINGS,
+    resolve_io_threads, web_transport_config, IoBackend, TransportConfig, DSCP_EF, MAX_IO_THREADS,
+    MIN_WEB_DATAGRAM, TRANSPORT_SETTINGS,
 };
 pub use connection::{
     AckState, Connection, ConnectionId, ConnectionState, DisconnectReason, MessageId, Packet,
@@ -542,7 +548,9 @@ macro_rules! assert_delta_bits {
         };
     )+};
 }
-pub use io::{ConditionedIo, DatagramIo, LoopbackIo, LoopbackNet, SocketInfo, UdpIo};
+#[cfg(not(target_arch = "wasm32"))]
+pub use io::UdpIo;
+pub use io::{ConditionedIo, DatagramIo, LoopbackIo, LoopbackNet, SocketInfo};
 pub use limiter::SourceLimiter;
 pub use packet_log::{
     dissect, logged_messages, LoggedMessage, PacketDir, PacketLog, PacketLogDump, PacketLogEntry,
@@ -550,6 +558,7 @@ pub use packet_log::{
     PACKET_LOG_MAX_ENTRIES, PACKET_LOG_VERSION, PACKET_LOG_WINDOW_US,
 };
 pub use plugin::{NetClock, TransportPlugin, TRANSPORT_PLUGIN};
+#[cfg(not(target_arch = "wasm32"))]
 pub use server_io::{io_slots, ServerUdpIo, IO_DRAIN_HZ, IO_SLOTS, MAX_IO_SLOTS};
 pub use sim::{
     JitterModel, LinkModel, LinkSim, LinkStats, LossModel, NetConditioner, Outage, PROFILES,
@@ -559,6 +568,11 @@ pub use time::NetInstant;
 pub use token::{
     ClientId, ConnectToken, ConnectTokenPublic, PrivateToken, TokenMinter, TokenParams,
     MAX_SERVER_ADDRS, PRIVATE_TOKEN_BYTES, USER_DATA_BYTES,
+};
+#[cfg(target_arch = "wasm32")]
+pub use web::{
+    web_transport_available, WebSessionState, WebTransportIo, WEB_INBOX_DATAGRAMS,
+    WEB_OPENING_DATAGRAMS,
 };
 
 /// Endpoint and IO errors.

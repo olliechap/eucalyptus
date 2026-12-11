@@ -40,6 +40,12 @@ thiserror = { workspace = true }
 # The parsed key's DER wiped once ring holds the key (ONLN-20).
 zeroize = { workspace = true, optional = true }
 
+# ring on wasm32-unknown-unknown (TRAN-34): its getrandom 0.2 takes randomness from the page's
+# crypto.getRandomValues. Building ring's C for wasm32 needs clang with the wasm32 target
+# (CONTRIBUTING.md).
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+ring = { workspace = true, optional = true, features = ["wasm32_unknown_unknown_js"] }
+
 [dev-dependencies]
 euc_tls = { path = ".", features = ["client", "server", "aead", "tokio"] }
 tokio = { workspace = true, features = ["io-util"] }

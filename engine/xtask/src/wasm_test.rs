@@ -11,9 +11,16 @@ use std::process::{Command, Stdio};
 pub const TARGET: &str = "wasm32-unknown-unknown";
 
 /// The crates whose library tests run on wasm32.
-pub const CRATES: &[&str] = &["euc_kernel", "euc_memory", "euc_rhi", "euc_audio_codec"];
+pub const CRATES: &[&str] = &[
+    "euc_kernel",
+    "euc_memory",
+    "euc_rhi",
+    "euc_audio_codec",
+    "euc_transport",
+];
 
-/// Tests that must run and pass on wasm32: KERN-32's, MEM-18's, RHI-34's and AUD-20's. Others may
+/// Tests that must run and pass on wasm32: KERN-32's, MEM-18's, RHI-34's, AUD-20's (and
+/// AUD-22's) and TRAN-34's. Others may
 /// run beside them. Node has no WebCodecs, so AUD-20's checks the refusal there; its decode test
 /// runs here too and checks the decode only in a browser that has WebCodecs.
 pub const REQUIRED: &[&str] = &[
@@ -32,6 +39,9 @@ pub const REQUIRED: &[&str] = &[
     "web_tests::a_page_without_webcodecs_refuses_opus",
     "web_tests::webcodecs_decodes_the_cooked_packets_as_libopus_does",
     "web_tests::a_reset_whose_new_decoder_fails_reports_that_failure_after",
+    "web_tests::a_page_without_web_transport_refuses_the_session",
+    "web_tests::datagrams_travel_through_the_session",
+    "web_tests::a_refused_or_ended_session_is_closed",
 ];
 
 /// What the step needs that this machine lacks, or `None`: node, the wasm32 target and the

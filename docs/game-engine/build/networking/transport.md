@@ -2206,7 +2206,7 @@ and closes in time with 0, at the first round trip and at the end.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | PLAT-24 | todo |
+| P4w | L | PLAT-24 | review |
 
 **Scope.** In a browser the transport's socket is a WebTransport session (`web-sys`): unreliable
 datagrams carry the same packets UDP does today, so channels, reliability, encryption and
@@ -2232,6 +2232,14 @@ This WP makes that build compile. It adds a wasm32 `cargo check` of
 `euc_client --no-default-features --features world,online,net` to the pre-merge pipeline
 (`ci/pre-merge.ron`, protected: qa-lead), and drops the `docs/games.md` note that browser builds
 turn `online` and `net` off.
+
+**Built.** `WebTransportIo` and `Endpoint::web_transport` on wasm32, `web_transport_config` on every
+target, the AEAD through ring's `wasm32_unknown_unknown_js`, getrandom's `wasm_js`, three required
+wasm tests and a native one; `ci/pre-merge.ron` gained "clippy 3d net client wasm32" (a clippy,
+which also compiles, rather than a `cargo check`); `CONTRIBUTING.md` and `docs/games.md` updated.
+`js_sys` by name, not `web-sys`, since `wasm-bindgen-futures` would put tokio in the lock entry
+`check-server` reads. The Chrome rules for pinned certificates (ECDSA P-256, 14 days) are TRAN-35's,
+where the development gateway makes its certificate. See the spec's Implementation status.
 
 **Spec.** [transport.md](../../modules/networking/transport.md); [web-play.md](../../web-play.md) ("Online").
 

@@ -2464,9 +2464,13 @@ dependencies = [
  "euc_transport_macros",
  "euc_verify_harness",
  "getrandom 0.4.3",
+ "js-sys",
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
@@ -3021,8 +3025,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "wasi",
+ "wasm-bindgen",
 ]
 
 [[package]]

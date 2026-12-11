@@ -21,7 +21,7 @@ use euc_reflect::settings::SessionValues;
 use euc_reflect::settings::SettingValue;
 
 use crate::channel::ChannelLayout;
-use crate::config::{IoBackend, TransportConfig};
+use crate::config::TransportConfig;
 use crate::connection::{
     response_ack_off, Connection, ConnectionId, ConnectionInit, ConnectionState, DisconnectReason,
     Keys, MessageId, ReceivedMessage, MAX_PACKETS_PER_FLUSH,
@@ -29,10 +29,13 @@ use crate::connection::{
 use crate::crypto::{xopen, xseal, Direction, Key, PacketKey, TAG_BYTES};
 use crate::limiter::SourceLimiter;
 // The TRAN-14 tests below name these, as they did before the limiter moved (ONLN-15).
-use crate::io::{ConditionedIo, DatagramIo, LoopbackNet, SocketInfo, UdpIo};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::io::UdpIo;
+use crate::io::{ConditionedIo, DatagramIo, LoopbackNet, SocketInfo};
 use crate::metrics::{self, TRANSPORT_METRICS};
 use crate::packet_log::{PacketLogDump, CLOSED_LOGS_KEPT, PACKET_LOG_WINDOW_US};
 use crate::pool::FreeList;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::server_io::ServerUdpIo;
 use crate::sim::NetConditioner;
 use crate::token::{
@@ -372,9 +375,10 @@ impl Endpoint {
     /// its IO: [`ServerUdpIo`] for batched (the default), with `net.io_threads`,
     /// `net.socket_buffer_kb` and `net.dscp`, or one [`UdpIo`] for portable. A client always
     /// binds one [`UdpIo`] with the OS's defaults.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn bind_udp(desc: EndpointDesc, addr: SocketAddr) -> Result<Self, TransportError> {
         let io: Box<dyn DatagramIo> = match desc.config.io_backend.resolve(desc.role)? {
-            IoBackend::Batched => Box::new(ServerUdpIo::bind(addr, &desc.config)?),
+            crate::config::IoBackend::Batched => Box::new(ServerUdpIo::bind(addr, &desc.config)?),
             _ => Box::new(UdpIo::bind(addr)?),
         };
         Self::new(desc, io)

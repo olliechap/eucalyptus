@@ -214,9 +214,12 @@ cook that would write Opus fails with one that names the feature and the setting
 
 `cargo run -p xtask -- web` builds a game for `wasm32-unknown-unknown` ([web play](game-engine/web-play.md)).
 A browser build turns off the client's `https` and `opus` features: the page does TLS, and
-libopus has no wasm32 build. Until the WebTransport client and gateway land (TRAN-34, TRAN-35), it
-also turns off `online` and `net`. Both link the UDP transport, which does not compile for
-wasm32 (KERN-39). So a browser client keeps at most `world`.
+libopus has no wasm32 build. `online` and `net` compile for wasm32 since TRAN-34: in a browser
+the transport's socket is a WebTransport session's datagrams (`WebTransportIo::open` to a gateway
+URL, then `Endpoint::web_transport` once its state is `Open`), and there is no UDP. Playing online
+from a page also needs the WebTransport gateway in front of the dedicated server (TRAN-35) and the
+online services' `fetch` driver (ONLN-26); until they land, keep `online` and `net` off in a
+browser build unless you run your own gateway.
 
 Cargo merges every entry for one dependency into one, whatever target it is under, so a
 wasm32-only entry with `default-features = false` beside a normal entry with defaults still gets
@@ -235,9 +238,8 @@ With Cargo's version 2 resolver (edition 2021 and later), the second entry's fea
 only in a native build.
 
 A 2D game's browser build keeps none of them. `xtask check-server` resolves the browser client
-with `world`, `online` and `net` on, and checks it links no TLS and no async runtime. That check
-is a resolve, not a compile, so a build with `online` or `net` still fails to compile until
-TRAN-34.
+with `world`, `online` and `net` on, and checks it links no TLS and no async runtime, and the
+pre-merge pipeline compiles that build for wasm32 ("clippy 3d net client wasm32", TRAN-34).
 
 ## Screenshots after play
 
