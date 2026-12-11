@@ -116,7 +116,13 @@ pub struct CookTarget {
 }
 
 impl CookTarget {
-    pub const PRESETS: [&'static str; 4] = ["editor", "pc-client", "pc-server", "web-client"];
+    pub const PRESETS: [&'static str; 5] = [
+        "editor",
+        "pc-client",
+        "pc-server",
+        "web-client",
+        "web-client-etc2",
+    ];
 
     /// Fast cooks for the studio: uncompressed textures.
     pub fn editor() -> Self {
@@ -168,17 +174,31 @@ impl CookTarget {
         }
     }
 
+    /// A game in a browser on an adapter without `texture-compression-bc` (phones, ARM
+    /// Chromebooks; APIPE-50, reviews/apipe50-encoder-ruling.md): ETC2 for colour and linear
+    /// textures, EAC RG11 for normal maps and RGB9E5 for HDR, laid out in range chunks as
+    /// `web-client` is. The page picks this package where the adapter has
+    /// `texture-compression-etc2` and not BC.
+    pub fn web_client_etc2() -> Self {
+        Self {
+            name: "web-client-etc2".into(),
+            compression: Compression::Etc2,
+            ..Self::web_client()
+        }
+    }
+
     pub fn preset(name: &str) -> Option<Self> {
         match name {
             "editor" => Some(Self::editor()),
             "pc-client" => Some(Self::pc_client()),
             "pc-server" => Some(Self::pc_server()),
             "web-client" => Some(Self::web_client()),
+            "web-client-etc2" => Some(Self::web_client_etc2()),
             _ => None,
         }
     }
 
-    fn fingerprint(&self) -> Vec<u8> {
+    pub(crate) fn fingerprint(&self) -> Vec<u8> {
         // Range chunks name themselves only when on, so every other target keeps its key.
         let chunks = if self.range_chunks {
             "|range-chunks"
@@ -1950,6 +1970,27 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                     ctx.target.mips,
                     &ctx.texture_options(),
                 )?;
+                // The variant's HDR cost, raw and as the package stores it (APIPE-50 C6). Only
+                // this target reports it, so every other target's records stay as they were.
+                if ctx.target.compression == Compression::Etc2
+                    && matches!(
+                        cooked.format,
+                        euc_asset_format::TextureFormat::Rgb9e5
+                            | euc_asset_format::TextureFormat::Rgba16F
+                    )
+                {
+                    let raw: Vec<u8> = cooked.mips.concat();
+                    let mut packed = Vec::new();
+                    euc_compress::compress_zstd(
+                        &raw,
+                        IoSettings::default().zstd_level,
+                        None,
+                        &mut packed,
+                    )
+                    .map_err(|e| AssetError::Cook(e.to_string()))?;
+                    metrics.push((metrics::HDR_BYTES.into(), raw.len() as f64));
+                    metrics.push((metrics::HDR_ZSTD_BYTES.into(), packed.len() as f64));
+                }
                 outputs.push(Output::main(
                     job.id,
                     types::TEXTURE,

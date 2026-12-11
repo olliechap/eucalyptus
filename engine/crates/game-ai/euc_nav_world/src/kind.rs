@@ -9,13 +9,22 @@
 //! `CellMemory` row and goes with the arena when the cell unloads. A store the arena refuses
 //! fails the cell. A data layer switched on after its cell is active has no arena, so its
 //! tiles stay on the heap.
+//!
+//! NAV-20: what the kind stores in a cell's arena is counted to it in the world's memory
+//! report (`WorldPartition::memory_report`), and what it keeps on the heap (tiles staged with
+//! no arena, and every tile's off-mesh links) is charged to `MemTag::WorldNav` (`World.Nav`,
+//! under `World`) for as long as it keeps them. A charge the budget refuses fails the load,
+//! as a refused arena store does. [`NavMemory`] reads both.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use euc_ecs::{Resource, World};
+use euc_memory::{MemTag, MemorySystem};
 use euc_nav::{NavError, NavMesh, NavTile, NavTileKey};
-use euc_world::{Activation, CellId, CellPayloadKind, CellStaging, DataLayerId, WorldError};
+use euc_world::{
+    Activation, CellId, CellPayloadKind, CellStaging, DataLayerId, WorldError, WorldMemory,
+};
 
 use crate::{NavCellData, NavCellLayout};
 
@@ -65,6 +74,32 @@ impl StreamedNavMesh {
     }
 }
 
+/// Navigation's resident CPU memory (NAV-20): the navigation spec's "Resident nav memory"
+/// budget row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NavMemory {
+    /// What the `"nav"` kind staged in live cells' arenas, charged to the arenas' tag
+    /// (`MemTag::World`).
+    pub arena_bytes: u64,
+    /// What navigation keeps on the heap, charged to `MemTag::WorldNav`.
+    pub heap_bytes: u64,
+}
+
+impl NavMemory {
+    /// The row now, from a world's memory report (`WorldPartition::memory_report`) and the
+    /// tag's reservation.
+    pub fn read(report: &WorldMemory) -> NavMemory {
+        NavMemory {
+            arena_bytes: report.staged_bytes(NAV_KIND),
+            heap_bytes: MemorySystem::reserved_bytes(MemTag::WorldNav),
+        }
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        self.arena_bytes + self.heap_bytes
+    }
+}
+
 /// One payload's tiles: a cell's base tiles, or those of one data layer.
 #[derive(Debug)]
 struct TileSet {
@@ -72,6 +107,16 @@ struct TileSet {
     tiles: Vec<Arc<NavTile>>,
     /// Whether the set's tiles should be in the mesh.
     active: bool,
+    /// What the tiles keep on the heap, charged to `MemTag::WorldNav` until the set drops.
+    heap_bytes: u64,
+}
+
+impl Drop for TileSet {
+    fn drop(&mut self) {
+        if self.heap_bytes > 0 {
+            MemorySystem::release(MemTag::WorldNav, self.heap_bytes);
+        }
+    }
 }
 
 /// The `"nav"` payload kind: cooked [`NavCellData`] payloads whose tiles are in the world's
@@ -248,14 +293,27 @@ impl CellPayloadKind for NavTileKind {
                 .tiles
                 .into_iter()
                 .map(|tile| {
-                    tile.into_arena(arena).map_err(|err| {
+                    let tile = tile.into_arena(arena).map_err(|err| {
                         WorldError::Budget(format!(
                             "cell {cell} could not stage its nav tiles in its arena: {err}"
                         ))
-                    })
+                    })?;
+                    // NAV-20: counted to the kind in the world's memory report.
+                    staging.count_stored(tile.arena_bytes());
+                    Ok(tile)
                 })
-                .collect::<Result<Vec<_>, _>>()?,
+                .collect::<Result<Vec<_>, WorldError>>()?,
         };
+        // NAV-20: what stays on the heap is charged before it is kept, so a refusal keeps
+        // nothing.
+        let heap_bytes: u64 = tiles.iter().map(NavTile::heap_bytes).sum();
+        if heap_bytes > 0 {
+            MemorySystem::try_reserve(MemTag::WorldNav, heap_bytes).map_err(|err| {
+                WorldError::Budget(format!(
+                    "cell {cell} could not keep {heap_bytes} bytes of nav tiles on the heap: {err}"
+                ))
+            })?;
+        }
         let sets = self.cells.entry(cell).or_default();
         // A payload loaded again for the same layer takes the place of the first, and
         // keeps its place in the mesh until the next activation swaps the tiles.
@@ -268,6 +326,7 @@ impl CellPayloadKind for NavTileKind {
             layer,
             tiles: tiles.into_iter().map(Arc::new).collect(),
             active,
+            heap_bytes,
         });
         Ok(())
     }

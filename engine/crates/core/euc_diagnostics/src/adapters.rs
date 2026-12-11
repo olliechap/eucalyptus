@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::{MetricDesc, Metrics};
 
 /// Each fixed tag's reserved-bytes gauge, by tag id (MEM-13 added the tags after `Tools`).
-const TAG_GAUGES: [(MemTag, &str); 24] = [
+const TAG_GAUGES: [(MemTag, &str); 25] = [
     (MemTag::Untagged, "euc.mem.untagged.reserved_bytes"),
     (MemTag::Kernel, "euc.mem.kernel.reserved_bytes"),
     (MemTag::Ecs, "euc.mem.ecs.reserved_bytes"),
@@ -39,6 +39,7 @@ const TAG_GAUGES: [(MemTag, &str); 24] = [
     (MemTag::Script, "euc.mem.script.reserved_bytes"),
     (MemTag::Ui, "euc.mem.ui.reserved_bytes"),
     (MemTag::WorldTerrain, "euc.mem.world_terrain.reserved_bytes"),
+    (MemTag::WorldNav, "euc.mem.world_nav.reserved_bytes"),
 ];
 
 /// The wasm module's linear memory, set only in a browser build (MEM-18).
@@ -46,7 +47,7 @@ const LINEAR_GAUGE: &str = "euc.mem.linear_bytes";
 
 /// The `euc.mem.*` gauges: totals over every budgeted tag, each fixed tag's reserved bytes,
 /// the counting allocator's figures and, in a browser, the wasm module's linear memory.
-pub const MEM_METRICS: [MetricDesc; 31] = [
+pub const MEM_METRICS: [MetricDesc; 32] = [
     MetricDesc::gauge(
         "euc.mem.reserved_bytes",
         "bytes",
@@ -93,6 +94,11 @@ pub const MEM_METRICS: [MetricDesc; 31] = [
         TAG_GAUGES[23].1,
         "bytes",
         "Reserved, terrain outside cell arenas",
+    ),
+    MetricDesc::gauge(
+        TAG_GAUGES[24].1,
+        "bytes",
+        "Reserved, navigation outside cell arenas",
     ),
     MetricDesc::gauge(
         "euc.mem.alloc.live_bytes",

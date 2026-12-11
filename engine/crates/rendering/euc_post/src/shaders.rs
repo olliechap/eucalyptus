@@ -22,10 +22,15 @@ struct PostParams {
     // Sharpen strength, flash limiter's most rise per sixtieth of a second (0 off), 1 to apply
     // the colour filter, the flash limiter's smallest change counted as half a flash.
     access: vec4<f32>,
-    // The colour-vision filter matrix, by rows (w unused).
+    // The colour-vision filter (`access::ColorFilter`): the first plane's matrix by rows, with
+    // the separation in w (a colour with `dot(separation, rgb) < 0` takes the second plane),
+    // then the second plane's matrix by rows (w unused).
     filter0: vec4<f32>,
     filter1: vec4<f32>,
     filter2: vec4<f32>,
+    filter3: vec4<f32>,
+    filter4: vec4<f32>,
+    filter5: vec4<f32>,
     // Depth of field: focus distance in metres, the circle of confusion at infinity and its
     // cap (diameters, in shares of the view height), gather rings.
     dof: vec4<f32>,
@@ -888,6 +893,25 @@ fn grade_proxy(y: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(lut_tex, lin, enc * params.tone.x + params.tone.y, 0.0).rgb;
 }
 
+// The range step after the colour-vision filter (`access::fit_range`): below 0, mix towards the
+// colour's Rec.709 luminance until the least channel is 0; above 1, scale by 1 over the largest.
+fn fit_range(c: vec3<f32>) -> vec3<f32> {
+    var out = c;
+    let lo = min(out.r, min(out.g, out.b));
+    if (lo < 0.0) {
+        let l = dot(out, LUMA);
+        if (l <= 0.0) {
+            return vec3<f32>(0.0);
+        }
+        out = out + (vec3<f32>(l) - out) * (-lo / (l - lo));
+    }
+    let hi = max(out.r, max(out.g, out.b));
+    if (hi > 1.0) {
+        out = out / hi;
+    }
+    return max(out, vec3<f32>(0.0));
+}
+
 @fragment
 fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let p = vec2<i32>(pos.xy);
@@ -911,13 +935,23 @@ fn fs_tonemap(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         y = clamp((y + wgt * (n + s + e + w)) / (vec3<f32>(1.0) + 4.0 * wgt), vec3<f32>(0.0), vec3<f32>(1.0));
     }
     var out = grade_proxy(y);
-    // The colour-vision correction and simulation, one matrix.
+    // The colour-vision correction and simulation, one matrix per simulation plane, then the
+    // hue-preserving range step (`access::ColorFilter::apply`).
     if (params.access.z > 0.5) {
-        out = clamp(vec3<f32>(
+        let sep = vec3<f32>(params.filter0.w, params.filter1.w, params.filter2.w);
+        var f = vec3<f32>(
             dot(params.filter0.xyz, out),
             dot(params.filter1.xyz, out),
             dot(params.filter2.xyz, out),
-        ), vec3<f32>(0.0), vec3<f32>(1.0));
+        );
+        if (dot(sep, out) < 0.0) {
+            f = vec3<f32>(
+                dot(params.filter3.xyz, out),
+                dot(params.filter4.xyz, out),
+                dot(params.filter5.xyz, out),
+            );
+        }
+        out = fit_range(f);
     }
     // Film grain (`effects::apply_grain`): strongest in the midtones, none at black or white.
     if (params.lens0.w > 0.0) {

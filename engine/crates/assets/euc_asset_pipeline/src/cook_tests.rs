@@ -4169,6 +4169,149 @@ fn the_web_client_cooks_bc_and_opus_in_range_chunks() {
     assert_ne!(pc.header().build_id, header.build_id);
 }
 
+/// APIPE-50a: `web-client-etc2` cooks ETC2 and EAC RG11 textures in range chunks as
+/// `web-client` does, and the four older targets keep the keys they had (ruling C5), so adding
+/// the target recooks nothing. Measured for C5: none of its artifacts reach `web-client`'s
+/// cache entries, since every artifact's key holds the target's fingerprint, which names it.
+#[cfg(all(mesh, opus_encode))]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn the_web_client_etc2_cooks_etc2_and_keeps_every_other_targets_key() {
+    use crate::content::{Content, ContentSource};
+    use euc_io::package::{PackageReader, VerifyMode};
+    let pinned = [
+        (
+            "editor",
+            "editor|pc|high|editor|Uncompressed|true|true|true",
+        ),
+        ("pc-client", "pc-client|pc|high|client|Block|true|true|true"),
+        (
+            "pc-server",
+            "pc-server|pc|high|server|Uncompressed|true|false|false",
+        ),
+        (
+            "web-client",
+            "web-client|web|high|client|Block|true|true|true|range-chunks",
+        ),
+        (
+            "web-client-etc2",
+            "web-client-etc2|web|high|client|Etc2|true|true|true|range-chunks",
+        ),
+    ];
+    assert_eq!(CookTarget::PRESETS.len(), pinned.len());
+    for (name, fingerprint) in pinned {
+        let target = CookTarget::preset(name).unwrap();
+        assert_eq!(
+            String::from_utf8(target.fingerprint()).unwrap(),
+            fingerprint
+        );
+        assert_eq!(
+            target.key(),
+            euc_asset_db::CookTargetKey(ContentHash::of(fingerprint.as_bytes()).prefix_u64())
+        );
+    }
+    let keys = [
+        CookTarget::editor().key().0,
+        CookTarget::pc_client().key().0,
+        CookTarget::pc_server().key().0,
+        CookTarget::web_client().key().0,
+    ];
+    assert_eq!(keys, PINNED_TARGET_KEYS, "{keys:#x?}");
+
+    let project = Project::new("web-client-etc2");
+    let texels: Vec<u8> = (0..64 * 64)
+        .flat_map(|i| [(i * 5) as u8, 255 - (i * 3) as u8, (i * 7) as u8, 255])
+        .collect();
+    project.write("textures/wall.png", &encode_png(64, 64, &texels).unwrap());
+    project.write("textures/wall_n.png", &encode_png(64, 64, &texels).unwrap());
+    let sky: Vec<f32> = (0..64 * 64)
+        .flat_map(|i| [i as f32 * 0.01, 2.0, 0.5, 1.0])
+        .collect();
+    project.write(
+        "sky/glow.exr",
+        &crate::encode_exr(64, 64, &sky, true).unwrap(),
+    );
+    project.write("sounds/wind.wav", &tone_wav(96_000, 48_000, 2, false));
+    audio_meta(&project, "sounds/wind.wav", &[("codec", text("opus"))]);
+    let settings = PipelineSettings {
+        local_parallelism: 2,
+        hot_reload_debounce_ms: 0,
+        ddc_local_max_gb: 1,
+        web_range_chunk_kb: 64,
+        ..PipelineSettings::default()
+    };
+    let cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+    let out = project.0.join("out");
+    let mut db = project.db();
+    let web = cooker
+        .cook(
+            &mut db,
+            &CookTarget::web_client(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(web.errors().is_empty(), "{:?}", web.errors());
+    let report = cooker
+        .cook(
+            &mut db,
+            &CookTarget::web_client_etc2(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    assert_eq!(report.ddc.hits, 0, "{:?}", report.ddc);
+    let dir = out.join("web-client-etc2");
+    let reader = PackageReader::open(&dir.join(crate::PACKAGE_FILE), VerifyMode::Always).unwrap();
+    assert_eq!(reader.header().range_chunks(), Some(64 * 1024));
+    assert_eq!(reader.header().platform, euc_io::package::type_code("web"));
+    let package = Content::open(ContentSource::at(&dir)).unwrap();
+    for (path, format) in [
+        ("textures/wall.png", TextureFormat::Etc2Rgb8Srgb),
+        ("textures/wall_n.png", TextureFormat::EacRg11),
+        ("sky/glow.exr", TextureFormat::Rgb9e5),
+    ] {
+        assert_eq!(
+            package.cooked_texture(path).unwrap().format,
+            format,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        cooked_format(&report, "sounds/wind.wav").codec,
+        euc_audio_codec::MediaCodec::Opus
+    );
+    // The report gives the HDR texture's bytes, raw and after zstd (ruling C6); `web-client`
+    // reports neither.
+    let hdr = |report: &crate::CookReport| {
+        let sky = report
+            .sources
+            .iter()
+            .find(|s| s.path == "sky/glow.exr")
+            .unwrap();
+        [
+            euc_asset_db::metrics::HDR_BYTES,
+            euc_asset_db::metrics::HDR_ZSTD_BYTES,
+        ]
+        .map(|k| sky.metrics.get(k).cloned())
+    };
+    let [raw, packed] = hdr(&report);
+    eprintln!("web-client-etc2 HDR bytes: raw {raw:?}, zstd {packed:?}");
+    assert!(raw.is_some() && packed.is_some());
+    assert_eq!(hdr(&web), [None, None]);
+}
+
+/// The keys of `editor`, `pc-client`, `pc-server` and `web-client`, as they were before
+/// `web-client-etc2` (APIPE-50 C5).
+#[cfg(all(mesh, opus_encode))]
+const PINNED_TARGET_KEYS: [u64; 4] = [
+    0xfa68_a78f_b883_6752,
+    0x8347_e74c_a2d5_a4b3,
+    0xd9de_e177_d0d2_30ab,
+    0x36cc_0ef7_713e_caa3,
+];
+
 #[test]
 fn the_web_range_chunk_setting_is_whole_4_kib_units_in_range() {
     for (saved, read) in [

@@ -179,6 +179,12 @@ pub struct MpakRoot {
     pub path: String,
     pub root: Digest,
     pub signed: bool,
+    /// The bytes before the package's data: its header and tables (io-streaming's
+    /// `PackageHeader::table_len`). A patch fetches them in its `Boot` phase, so a client can
+    /// read the new package's tables before its data arrives (PKG-06). Absent from manifests
+    /// written before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_len: Option<u64>,
 }
 
 /// A `.mpak` package and where it mounts.
@@ -399,6 +405,13 @@ impl PackageManifest {
         for root in &self.mpak_roots {
             if !self.mpaks.iter().any(|mpak| mpak.path == root.path) {
                 return invalid(format!("{}: a Merkle root for no listed mpak", root.path));
+            }
+            if let Some(table_len) = root.table_len
+                && self
+                    .file(&root.path)
+                    .is_none_or(|file| table_len > file.size)
+            {
+                return invalid(format!("{}: its tables run past the file", root.path));
             }
         }
         if let Some(registry) = self.registry
@@ -629,6 +642,7 @@ pub(crate) mod tests {
             path: "content/missing.mpak".into(),
             root: Digest::ZERO,
             signed: false,
+            table_len: None,
         });
         assert!(manifest.validate().is_err());
     }

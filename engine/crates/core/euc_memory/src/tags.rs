@@ -1,7 +1,7 @@
 //! Memory tags: the engine's fixed tags, and the dynamic tags plugins and games register at
 //! startup, each with a name and an optional parent (MEM-13).
 //!
-//! A tag is one byte. Ids 0 to 63 are the engine's ([`MemTag::FIXED`] uses 0 to 23), and 64 to
+//! A tag is one byte. Ids 0 to 63 are the engine's ([`MemTag::FIXED`] uses 0 to 24), and 64 to
 //! 255 are dynamic, handed out by [`MemTag::register`] until [`MemorySystem::seal`]. A dynamic
 //! tag's name and parent sit in a `OnceLock` per id, so reading them takes no lock and never
 //! allocates; registering takes the registry's mutex, which is never held with the budget lock.
@@ -45,7 +45,7 @@ impl std::fmt::Display for TagError {
 impl std::error::Error for TagError {}
 
 /// The fixed tags' names and parents, by id.
-const FIXED: [(&str, Option<MemTag>); 24] = [
+const FIXED: [(&str, Option<MemTag>); 25] = [
     ("Untagged", None),
     ("Kernel", None),
     ("Ecs", None),
@@ -70,6 +70,7 @@ const FIXED: [(&str, Option<MemTag>); 24] = [
     ("Script", None),
     ("Ui", None),
     ("World.Terrain", Some(MemTag::World)),
+    ("World.Nav", Some(MemTag::World)),
 ];
 
 #[derive(Clone, Copy)]
@@ -121,12 +122,16 @@ impl MemTag {
     /// (TERR-33). What terrain stages in a cell's arena is charged to the arena's tag and
     /// reported by payload kind; this tag holds the rest, so its budget row reads both.
     pub const WorldTerrain: Self = Self(23);
+    /// `World.Nav`, under [`MemTag::World`]: navigation's CPU data kept outside cell arenas
+    /// (NAV-20): tiles staged with no arena and every tile's off-mesh links. What navigation
+    /// stages in a cell's arena is charged to the arena's tag and reported by payload kind.
+    pub const WorldNav: Self = Self(24);
 
     /// Every fixed tag, by id.
-    pub const FIXED: [MemTag; 24] = {
-        let mut tags = [MemTag(0); 24];
+    pub const FIXED: [MemTag; 25] = {
+        let mut tags = [MemTag(0); 25];
         let mut id = 0;
-        while id < 24 {
+        while id < 25 {
             tags[id] = MemTag(id as u8);
             id += 1;
         }
@@ -260,6 +265,10 @@ mod tests {
         assert_eq!(MemTag::WorldTerrain.name(), "World.Terrain");
         assert_eq!(MemTag::WorldTerrain.parent(), Some(MemTag::World));
         assert_eq!(MemTag::by_name("World.Terrain"), Some(MemTag::WorldTerrain));
+        assert_eq!(MemTag::WorldNav.id(), 24);
+        assert_eq!(MemTag::WorldNav.name(), "World.Nav");
+        assert_eq!(MemTag::WorldNav.parent(), Some(MemTag::World));
+        assert_eq!(MemTag::by_name("World.Nav"), Some(MemTag::WorldNav));
         assert_eq!(MemTag::Renderer.parent(), None);
         assert_eq!(MemTag(40).name(), "Dynamic");
         assert_eq!(MemTag(250).parent(), None);

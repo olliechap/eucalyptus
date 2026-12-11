@@ -302,13 +302,34 @@ written for them.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | todo |
+| P4 | M | — | review |
 
 **Scope.** New content agent briefs and task templates that work through the world editor's terrain,
 foliage, spline and procgen tools, staging their suggestion as one run for a person to accept. Those
 tools are the studio's (its WED-07, in the studio's repository); this WP starts once they exist.
 
 **Spec.** [Content agents](../../modules/ai-tooling/agent-orchestration.md#content-agents).
+
+**Expanded (2026-12-10).** The studio's repository is not readable from here, so the world
+editor's command ids are not known. The briefs are written so they do not need them: each has
+the agent find the studio's commands with `surface_search` and `surface_describe` on `editor`,
+and stop with a task note when the studio serves none; it tries shapes and scatter rules in a
+throwaway headless session with the engine's own `terrain_*` tools, and reads and previews
+graphs with the read-only `procgen_*` tools, before staging through `editor_invoke` under
+`task-<id>`. `terrain`, `foliage` and `procgen` join `CONTENT_AGENTS`, so the studio's Agents
+page and the MCP prompts list them with no other change. A spline brief waits for WED-07.
+
+**Tests.** `content::tests`: every brief names the shared studio tools; the three new briefs
+search for their commands, stop without them, and name only tools this server serves;
+`euc_engine_mcp`'s prompt list.
+
+**Done when.** `cargo test -p euc_agents -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Built (review).** As expanded above. Provisional on: the studio's WED-07 (not in this
+repository). Still open:
+- Person check: once the studio serves WED-07, run each brief against an open level and adjust
+  the briefs to its command ids.
+- A spline content agent.
 
 ### AGENT-12 Telemetry and verification intake
 

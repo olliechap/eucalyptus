@@ -415,12 +415,53 @@ oversubscribe one adapter.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | MCP-07 | todo |
+| P4 | M | MCP-07 | review |
 
 **Scope.** Resource subscriptions for long runs, spec, symbol and decision search over
 `euc_knowledge`'s index, tool profiles.
 
-**Spec.** [Evolution path](../../modules/ai-tooling/engine-mcp.md#evolution-path) v2.
+**Spec.** [Evolution path](../../modules/ai-tooling/engine-mcp.md#evolution-path) v2;
+[Discovery at catalogue scale](../../modules/ai-tooling/engine-mcp.md#discovery-at-catalogue-scale);
+What to build items 6, 14 and 18; Everything needed (the initial profile set); the Agent surface
+table (`surface.profiles`).
+
+**Expanded (2026-12-10, against `main` at `27d5596`).** Three parts, all in this module's crates.
+
+- *Subscriptions.* The resources that change on a long run are the tasks on the board: a person
+  adds a note, sends the task back or approves it while an agent works. Serve each task as
+  `euc://tasks/<id>` (its JSON as `tasks_get` reads it), list the template, answer
+  `resources/subscribe` and `resources/unsubscribe`, and send
+  `notifications/resources/updated` once per change. Stored results (`euc://result/...`) never
+  change, so subscribing to one is refused. Only stdio can send messages of its own (HTTP's
+  `GET /mcp` is 405, MCP-04), so HTTP sessions say `subscribe: false`. Session component
+  feeds (the Evolution path's state subscriptions) stay for a later WP.
+- *Search.* `euc_knowledge::search`: spec sections of the module and build specs, design
+  decision rows, and `pub` items of the crates' `src/`, read lexically; `engine_spec_search`,
+  `engine_decision_search` and `engine_symbol_search` on `#[agent_tool]`, paged, every query
+  word required, deterministic order (README D13).
+- *Profiles.* `ToolProfile` and `Registry::with_profiles`/`use_profile`/`listed_tools` in
+  `euc_agent_surface`, the discovery tool `surface_profiles`, the seven profiles of Everything
+  needed compiled into the server, a project's own in `tools/profiles/*.ron`, and a client's
+  pick in `initialize` `_meta` (`eucalyptus/profile`) or `serve --profile`. A profile shapes
+  `tools/list` only; grants and tokens decide what runs.
+
+**Tests.** `euc_knowledge` `search::tests` (sections outside code fences, every-word matching,
+decision ids, `pub` items, the engine checkout's own index); `euc_engine_mcp` `engine::tests::
+searches_find_specs_decisions_and_symbols`, `subscriptions::tests`, `mcp::tests::
+subscribed_tasks_send_updates` and `a_profile_in_initialize_narrows_the_tool_list`,
+`profiles::tests`, `tests::every_built_in_profile_names_served_tools`; `euc_agent_surface`
+`profile::tests` and `registry::tests::profiles_narrow_the_listed_tools`.
+
+**Done when.** `cargo test -p euc_knowledge -p euc_agent_surface -p euc_engine_mcp
+-p euc_engine_mcp_client`; `cargo test -p euc_verify --test doc_freshness --test
+surface_contract`; `cargo run -p xtask -- ci`.
+
+**Built (review).** As expanded above. `catalogue.json` regenerated (three `engine_*_search`
+tools and `surface_profiles`). Still open:
+- A profile carried in a capability token, so the orchestrator attaches one per task (the
+  module spec's "for that token"); `profiles` in the catalogue export; the
+  `bench_list_profile` budget row (no bench added, so no baseline change).
+- Session state subscriptions (component change feeds) and server-sent events over HTTP.
 
 ### MCP-13 Fleet-scale sessions
 

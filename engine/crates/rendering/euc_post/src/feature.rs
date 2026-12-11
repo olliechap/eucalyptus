@@ -131,7 +131,7 @@ const TAA_LOCK_FORMAT: Format = Format::Rg16Float;
 /// [`TAA_AUX`]'s format: a view distance and the packed history length and lock (POST-23).
 const TAA_AUX_FORMAT: Format = Format::Rg16Float;
 
-const PARAMS_BYTES: u64 = 272;
+const PARAMS_BYTES: u64 = 320;
 /// `GradeParams` in the bake shader: seven `vec4`s.
 const GRADE_PARAMS_BYTES: u64 = 112;
 /// Pixels a side of a motion blur tile (`TILE` in the shader).
@@ -737,10 +737,11 @@ impl PostFeature {
             PostDebug::History => 1.0,
         };
         let a = &s.access;
-        let m = a.filter_matrix();
+        let f = a.color_filter();
+        let (m, n, sep) = (f.planes[0], f.planes[1], f.separation);
         let (dof, blur, lens) = (&s.dof, &s.motion_blur, &s.lens);
         let on = |flag: bool, value: f32| if flag { value.max(0.0) } else { 0.0 };
-        let values: [f32; 68] = [
+        let values: [f32; 80] = [
             HISTOGRAM_MIN_EV,
             1.0 / (HISTOGRAM_MAX_EV - HISTOGRAM_MIN_EV),
             e.metering.code() as f32,
@@ -776,14 +777,26 @@ impl PostFeature {
             m[0][0],
             m[0][1],
             m[0][2],
-            0.0,
+            sep[0],
             m[1][0],
             m[1][1],
             m[1][2],
-            0.0,
+            sep[1],
             m[2][0],
             m[2][1],
             m[2][2],
+            sep[2],
+            n[0][0],
+            n[0][1],
+            n[0][2],
+            0.0,
+            n[1][0],
+            n[1][1],
+            n[1][2],
+            0.0,
+            n[2][0],
+            n[2][1],
+            n[2][2],
             0.0,
             dof.focus_distance_m.max(0.01),
             dof.coc_at_infinity(),
