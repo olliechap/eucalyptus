@@ -31,6 +31,7 @@ pub const REQUIRED: &[&str] = &[
     "profile::tests::the_web_profile_fits_a_tab",
     "web_tests::a_page_without_webcodecs_refuses_opus",
     "web_tests::webcodecs_decodes_the_cooked_packets_as_libopus_does",
+    "web_tests::a_reset_whose_new_decoder_fails_reports_that_failure_after",
 ];
 
 /// What the step needs that this machine lacks, or `None`: node, the wasm32 target and the

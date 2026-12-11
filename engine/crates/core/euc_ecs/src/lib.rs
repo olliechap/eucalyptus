@@ -21,6 +21,7 @@ mod hooks;
 mod query;
 mod removals;
 mod rollback;
+mod schedule;
 mod storage;
 mod system;
 
@@ -36,9 +37,11 @@ pub use query::{
 };
 pub use removals::Removal;
 pub use rollback::{ColumnRestore, ColumnSnapshot, RollbackSet, RollbackSetBuilder};
+pub use schedule::{Ambiguity, OrderTarget, ScheduleReport, SetConfig, SystemSet};
+use schedule::{Anchor, SetEntry};
 pub use system::{
-    Commands, EventReader, EventWriter, IntoSystem, Local, Pool, Prepared, Query, Res, ResMut,
-    RunInfo, SpawnCommands, System, SystemParam,
+    Commands, EventReader, EventWriter, Fetching, IntoSystem, Local, Pool, Prepared, Query, Res,
+    ResMut, RunInfo, SpawnCommands, System, SystemParam,
 };
 
 use std::any::{Any, TypeId};
@@ -686,51 +689,70 @@ fn run_prepared<'a>(
     slots: &'a mut [WaveSlot],
     jobs: Option<&euc_kernel::JobSystem>,
 ) {
-    let mut pool = system::Pool::new(world);
+    let mut parts = system::PoolParts::new(world);
     // One slot per system for its prepared run, from a list the world keeps (ECS-35).
-    let mut prepared = pool.prepared_slots(slots.len());
-    // Each system is prepared just before its job is spawned (ECS-33). The claims are disjoint
-    // (the planner put only non-conflicting systems in the wave), so a system that already runs
-    // never sees a later system's claim.
-    let mut runs = slots
-        .iter_mut()
-        .zip(prepared.iter_mut())
-        .map(|(slot, place)| {
-            *place = Some(
-                slot.body
-                    .prepare(&mut pool, slot.tick)
-                    .expect("a parallel wave holds only function systems"),
-            );
-            (slot, place)
-        });
-    match jobs {
-        Some(jobs) => jobs.scope(|scope| {
-            for (slot, place) in runs.by_ref() {
-                let desc = euc_kernel::JobDesc {
-                    name: slot.name,
-                    priority: euc_kernel::TaskPriority::Normal,
-                    tag: MemTag::Ecs,
-                };
-                // Never boxed, and nothing in it is: the capture (the slot, which holds the
-                // system, and its prepared run's place) fits the kernel's inline job slot,
-                // checked at compile time (KERN-34, ECS-35).
-                scope.spawn_inline(desc, move || run_timed(slot, place));
+    let mut prepared: Vec<Option<system::Prepared<'_, '_>>> =
+        query::recycle(parts.prepared_slots());
+    prepared.resize_with(slots.len(), || None);
+    {
+        let mut pool = system::Pool::new(&parts);
+        {
+            // Each system is prepared just before its job is spawned (ECS-33). The claims are
+            // disjoint (the planner put only non-conflicting systems in the wave, and the
+            // pool's counts check it), so a system that already runs never sees a later
+            // system's claim.
+            let mut runs = slots
+                .iter_mut()
+                .zip(prepared.iter_mut())
+                .map(|(slot, place)| {
+                    *place = Some(
+                        slot.body
+                            .prepare(&mut pool, slot.tick)
+                            .expect("a parallel wave holds only function systems"),
+                    );
+                    (slot, place)
+                });
+            match jobs {
+                Some(jobs) => jobs.scope(|scope| {
+                    for (slot, place) in runs.by_ref() {
+                        let desc = euc_kernel::JobDesc {
+                            name: slot.name,
+                            priority: euc_kernel::TaskPriority::Normal,
+                            tag: MemTag::Ecs,
+                        };
+                        // Never boxed, and nothing in it is: the capture (the slot, which holds
+                        // the system, and its prepared run's place) fits the kernel's inline
+                        // job slot, checked at compile time (KERN-34, ECS-35).
+                        scope.spawn_inline(desc, move || run_timed(slot, place));
+                    }
+                }),
+                None => {
+                    for (slot, place) in runs {
+                        run_timed(slot, place);
+                    }
+                }
             }
-        }),
-        None => {
-            for (slot, place) in runs {
-                run_timed(slot, place);
+        }
+        // Each finished run's claim goes back to the pool, then its lists to its system
+        // (ECS-12c). The wave ends here anyway, so nothing claims after it yet; the ready-queue
+        // executor (ECS-12d) gives each back as its system finishes.
+        for (slot, place) in slots.iter_mut().zip(prepared.iter_mut()) {
+            if let Some(mut run) = place.take() {
+                pool.give_back(&mut run);
+                slot.body.close(run);
             }
         }
     }
-    pool.keep_prepared_slots(prepared);
+    let back = query::recycle(prepared);
+    parts.keep_prepared_slots(back);
 }
 
-/// Runs a wave slot's system with its prepared parameters, timing it.
-fn run_timed(slot: &mut WaveSlot, place: &mut Option<system::Prepared<'_>>) {
+/// Runs a wave slot's system with its prepared parameters, timing it, and puts the finished
+/// run's claim back in its place for the pool.
+fn run_timed<'p, 'w>(slot: &mut WaveSlot, place: &mut Option<system::Prepared<'p, 'w>>) {
     let prepared = place.take().expect("prepared before its job was spawned");
     let start = euc_kernel::Stopwatch::start();
-    named_panic(slot.name, || slot.body.run_prepared(prepared));
+    *place = Some(named_panic(slot.name, || slot.body.run_prepared(prepared)));
     slot.nanos = start.elapsed().as_nanos();
     slot.done = true;
 }
@@ -780,18 +802,13 @@ enum SyncItem {
 }
 type RunIf = Box<dyn Fn(&World) -> bool + Send>;
 
-/// Where an added system is ordered: before or after a named system.
-#[derive(Clone, Copy)]
-pub(crate) enum Anchor {
-    Before(&'static str),
-    After(&'static str),
-}
-
 struct SystemEntry {
     desc: SystemDesc,
     label: ScheduleLabel,
-    before: Option<&'static str>,
-    after: Option<&'static str>,
+    /// Where it is ordered: before or after systems and sets, any number (ECS-12a).
+    anchors: Vec<Anchor>,
+    /// The sets it was added in with [`System::in_set`].
+    sets: Vec<SystemSet>,
     run_if: Option<RunIf>,
     body: Body,
     /// A function system's parameter access; `None` for systems that take the world.
@@ -861,6 +878,12 @@ pub struct World {
     registry: Vec<CompReg>,
     resources: BTreeMap<TypeId, Box<dyn Any + Send + Sync>>,
     systems: Vec<SystemEntry>,
+    /// Every set a schedule names, with its configuration (ECS-12a).
+    set_entries: Vec<SetEntry>,
+    /// [`World::add_to_set`]'s memberships by system name, resolved at plan time.
+    memberships: Vec<(ScheduleLabel, &'static str, SystemSet)>,
+    /// Pairs [`World::allow_ambiguity`] declared, each name pair sorted.
+    allowed_ambiguities: Vec<(&'static str, &'static str)>,
     deferred: Vec<WorldOp>,
     events: EventQueues,
     codecs: Vec<Codec>,
@@ -929,6 +952,9 @@ impl World {
             registry: Vec::new(),
             resources: BTreeMap::new(),
             systems: Vec::new(),
+            set_entries: Vec::new(),
+            memberships: Vec::new(),
+            allowed_ambiguities: Vec::new(),
             deferred: Vec::new(),
             events: EventQueues::default(),
             codecs: Vec::new(),
@@ -1541,7 +1567,7 @@ impl World {
         self.push_system(
             desc,
             ScheduleLabel::Tick,
-            None,
+            (Vec::new(), Vec::new()),
             None,
             Body::Legacy(Box::new(system)),
             None,
@@ -1558,7 +1584,10 @@ impl World {
         self.push_system(
             desc,
             ScheduleLabel::Tick,
-            Some(Anchor::Before(before)),
+            (
+                vec![Anchor::Before(OrderTarget::System(before))],
+                Vec::new(),
+            ),
             None,
             Body::Legacy(Box::new(system)),
             None,
@@ -1576,7 +1605,7 @@ impl World {
         self.push_system(
             desc,
             ScheduleLabel::Tick,
-            Some(Anchor::After(after)),
+            (vec![Anchor::After(OrderTarget::System(after))], Vec::new()),
             None,
             Body::Legacy(Box::new(system)),
             None,
@@ -1593,18 +1622,20 @@ impl World {
         desc: SystemDesc,
         system: impl FnMut(&mut World) + Send + 'static,
     ) {
-        self.schedule_version += 1;
-        self.systems.push(SystemEntry {
-            desc: self.interners.desc(desc),
-            label: ScheduleLabel::Tick,
-            before: Some((self.interners.name)(before)),
-            after: Some((self.interners.name)(after)),
-            run_if: None,
-            body: Body::Legacy(Box::new(system)),
-            access: None,
-            boxed: false,
-            nanos: 0,
-        });
+        self.push_system(
+            desc,
+            ScheduleLabel::Tick,
+            (
+                vec![
+                    Anchor::Before(OrderTarget::System(before)),
+                    Anchor::After(OrderTarget::System(after)),
+                ],
+                Vec::new(),
+            ),
+            None,
+            Body::Legacy(Box::new(system)),
+            None,
+        );
     }
 
     pub fn add_scheduled_system(
@@ -1616,7 +1647,7 @@ impl World {
         self.push_system(
             desc,
             label,
-            None,
+            (Vec::new(), Vec::new()),
             None,
             Body::Legacy(Box::new(system)),
             None,
@@ -1632,7 +1663,7 @@ impl World {
         self.push_system(
             desc,
             ScheduleLabel::Tick,
-            None,
+            (Vec::new(), Vec::new()),
             Some(Box::new(when)),
             Body::Legacy(Box::new(system)),
             None,
@@ -1662,7 +1693,7 @@ impl World {
                 writes: &[],
             },
             label,
-            system.anchor,
+            (system.anchors, system.sets),
             None,
             Body::Boxed(system.body),
             system.access,
@@ -2182,24 +2213,26 @@ impl World {
             .collect()
     }
 
+    /// The `Tick` schedule as JSON: each system with what it reads and writes and its sets,
+    /// the waves, every conflicting pair, and the schedule report's ambiguities, anchors that
+    /// name nothing and order cycles (ECS-12a).
     pub fn system_graph_json(&self) -> String {
-        let order = self.ordered(ScheduleLabel::Tick);
-        let waves = self.pack(&order, self.executor);
+        let graph = self.schedule_graph(ScheduleLabel::Tick);
+        let order = graph.order();
+        let waves = self.pack(&graph, &order, self.executor);
         let mut systems = String::from("[");
-        for (index, system) in self
-            .systems
-            .iter()
-            .filter(|system| system.label == ScheduleLabel::Tick)
-            .enumerate()
-        {
-            if index > 0 {
+        for (at, index) in graph.systems.iter().enumerate() {
+            let system = &self.systems[*index];
+            if at > 0 {
                 systems.push(',');
             }
+            let sets: Vec<&str> = self.sets_of(*index).iter().map(|set| set.name()).collect();
             systems.push_str(&format!(
-                "{{\"name\":\"{}\",\"reads\":{},\"writes\":{}}}",
+                "{{\"name\":\"{}\",\"reads\":{},\"writes\":{},\"sets\":{}}}",
                 system.desc.name,
                 json_list(system.desc.reads),
-                json_list(system.desc.writes)
+                json_list(system.desc.writes),
+                json_list(&sets)
             ));
         }
         systems.push(']');
@@ -2223,11 +2256,64 @@ impl World {
             conflicts.push_str(&format!("[\"{left}\",\"{right}\"]"));
         }
         conflicts.push(']');
-        format!("{{\"systems\":{systems},\"waves\":{wave_json},\"conflicts\":{conflicts}}}")
+        let report = self.schedule_report(ScheduleLabel::Tick);
+        let ambiguities: Vec<String> = report
+            .ambiguities
+            .iter()
+            .map(|pair| {
+                format!(
+                    "{{\"first\":\"{}\",\"second\":\"{}\",\"on\":{}}}",
+                    pair.first,
+                    pair.second,
+                    json_list(&pair.on)
+                )
+            })
+            .collect();
+        let unresolved: Vec<String> = report
+            .unresolved
+            .iter()
+            .map(|(from, target)| match target {
+                OrderTarget::System(name) => {
+                    format!("{{\"from\":\"{from}\",\"system\":\"{name}\"}}")
+                }
+                OrderTarget::Set(set) => {
+                    format!("{{\"from\":\"{from}\",\"set\":\"{}\"}}", set.name())
+                }
+            })
+            .collect();
+        let cycles: Vec<String> = report.cycles.iter().map(|cycle| json_list(cycle)).collect();
+        format!(
+            "{{\"systems\":{systems},\"waves\":{wave_json},\"conflicts\":{conflicts},\"ambiguities\":[{}],\"unresolved\":[{}],\"cycles\":[{}]}}",
+            ambiguities.join(","),
+            unresolved.join(","),
+            cycles.join(",")
+        )
     }
 
+    /// Conflicting pairs as edges, with each `Tick` set drawn as a cluster of its members.
     pub fn system_graph_dot(&self) -> String {
         let mut out = String::from("digraph systems {\n");
+        let mut clusters: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (index, system) in self.systems.iter().enumerate() {
+            if system.label != ScheduleLabel::Tick {
+                continue;
+            }
+            for set in self.sets_of(index) {
+                clusters
+                    .entry(set.name())
+                    .or_default()
+                    .push(system.desc.name);
+            }
+        }
+        for (set, members) in &clusters {
+            out.push_str(&format!(
+                "  subgraph \"cluster_{set}\" {{\n    label=\"{set}\";\n"
+            ));
+            for member in members {
+                out.push_str(&format!("    \"{member}\";\n"));
+            }
+            out.push_str("  }\n");
+        }
         for (left, right) in self.conflicts() {
             out.push_str(&format!("  \"{left}\" -> \"{right}\";\n"));
         }
@@ -2249,25 +2335,36 @@ impl World {
         &mut self,
         desc: SystemDesc,
         label: ScheduleLabel,
-        anchor: Option<Anchor>,
+        (anchors, sets): (Vec<Anchor>, Vec<SystemSet>),
         run_if: Option<RunIf>,
         body: Body,
         access: Option<query::Access>,
     ) {
-        // The anchors and the access's type names are the world's own copies too: a library
-        // plugin's system names them from the library (SCRIPT-17).
+        // The anchors, sets and the access's type names are the world's own copies too: a
+        // library plugin's system names them from the library (SCRIPT-17).
         let interners = self.interners;
-        let (before, after) = match anchor {
-            Some(Anchor::Before(name)) => (Some((interners.name)(name)), None),
-            Some(Anchor::After(name)) => (None, Some((interners.name)(name))),
-            None => (None, None),
-        };
+        let anchors: Vec<Anchor> = anchors
+            .into_iter()
+            .map(|anchor| self.intern_anchor(anchor))
+            .collect();
+        let sets: Vec<SystemSet> = sets.into_iter().map(|set| self.intern_set(set)).collect();
+        // A set first named here gets its heap key before the system joins.
+        for set in &sets {
+            self.note_set(label, *set);
+        }
+        for anchor in &anchors {
+            if let Anchor::Before(OrderTarget::Set(set)) | Anchor::After(OrderTarget::Set(set)) =
+                anchor
+            {
+                self.note_set(label, *set);
+            }
+        }
         self.schedule_version += 1;
         self.systems.push(SystemEntry {
             desc: interners.desc(desc),
             label,
-            before,
-            after,
+            anchors,
+            sets,
             run_if,
             boxed: matches!(body, Body::Boxed(_)),
             body,
@@ -2301,8 +2398,9 @@ impl World {
 
     /// `label`'s order and waves in `mode`, planned from the systems as they stand.
     fn plan(&self, label: ScheduleLabel, mode: ExecutorMode) -> Plan {
-        let order = self.ordered(label);
-        let waves = self.pack(&order, mode);
+        let graph = self.schedule_graph(label);
+        let order = graph.order();
+        let waves = self.pack(&graph, &order, mode);
         let names = waves
             .iter()
             .map(|wave| {
@@ -2622,99 +2720,38 @@ impl World {
         true
     }
 
-    fn ordered(&self, label: ScheduleLabel) -> Vec<usize> {
-        let nodes: Vec<usize> = self
-            .systems
-            .iter()
-            .enumerate()
-            .filter(|(_, system)| system.label == label)
-            .map(|(index, _)| index)
-            .collect();
-        let mut indegree: BTreeMap<usize, usize> = nodes.iter().map(|index| (*index, 0)).collect();
-        let mut outgoing: BTreeMap<usize, Vec<usize>> =
-            nodes.iter().map(|index| (*index, Vec::new())).collect();
-        for (first, then) in self.order_edges(&nodes) {
-            outgoing.entry(first).or_default().push(then);
-            *indegree.entry(then).or_default() += 1;
-        }
-        let mut ready: Vec<usize> = nodes
-            .iter()
-            .copied()
-            .filter(|index| indegree[index] == 0)
-            .collect();
-        ready.sort_unstable();
-        let mut out = Vec::new();
-        while !ready.is_empty() {
-            let index = ready.remove(0);
-            out.push(index);
-            let nexts = outgoing.get(&index).cloned().unwrap_or_default();
-            for next in nexts {
-                let degree = indegree.get_mut(&next).expect("degree");
-                *degree -= 1;
-                if *degree == 0 {
-                    ready.push(next);
-                    ready.sort_unstable();
-                }
-            }
-        }
-        for index in nodes {
-            if !out.contains(&index) {
-                out.push(index);
-            }
-        }
-        out
-    }
-
-    /// The ordering edges among `nodes`, as (the system that runs first, the one after it): one
-    /// per anchor, two for a system added between two others.
-    fn order_edges(&self, nodes: &[usize]) -> Vec<(usize, usize)> {
-        let named = |name: &str| {
-            nodes
-                .iter()
-                .copied()
-                .find(|candidate| self.systems[*candidate].desc.name == name)
-        };
-        let mut edges = Vec::new();
-        for &index in nodes {
-            let system = &self.systems[index];
-            edges.extend(
-                [
-                    system
-                        .before
-                        .and_then(|name| named(name).map(|later| (index, later))),
-                    system
-                        .after
-                        .and_then(|name| named(name).map(|earlier| (earlier, index))),
-                ]
-                .into_iter()
-                .flatten(),
-            );
-        }
-        edges
-    }
-
     /// Waves for `order` (a topological order). Deterministic mode runs one system a wave.
     /// Parallel mode puts each system, in order, in the wave one past the latest wave that holds
     /// one of its ordering predecessors or a system before it in `order` whose access conflicts
     /// with it (ECS-32): never earlier, so a system never runs before what it must follow, and
     /// conflicting systems keep their order across waves, which makes the modes agree. A system
     /// that takes the whole world counts as conflicting with every earlier system.
-    fn pack(&self, order: &[usize], mode: ExecutorMode) -> Vec<Vec<usize>> {
+    fn pack(
+        &self,
+        graph: &schedule::Graph,
+        order: &[usize],
+        mode: ExecutorMode,
+    ) -> Vec<Vec<usize>> {
         if mode == ExecutorMode::Deterministic {
             return order.iter().copied().map(|index| vec![index]).collect();
         }
-        let mut predecessors: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for (first, then) in self.order_edges(order) {
-            predecessors.entry(then).or_default().push(first);
-        }
+        // For each placed node, the first wave its successors may take: one past a system's
+        // wave, and for a set's virtual node the latest of its predecessors' (ECS-12a), so an
+        // order through a set binds as a direct one does.
+        let mut floor: Vec<Option<usize>> = vec![None; graph.node_count()];
         let mut wave_of: BTreeMap<usize, usize> = BTreeMap::new();
         let mut waves: Vec<Vec<usize>> = Vec::new();
-        for (at, &index) in order.iter().enumerate() {
-            let after_predecessor = predecessors
-                .get(&index)
-                .into_iter()
-                .flatten()
-                .filter_map(|first| wave_of.get(first));
+        let mut at = 0;
+        for node in graph.placement() {
+            let after_predecessor = graph
+                .preds(node)
+                .iter()
+                .filter_map(|first| floor[*first])
+                .max();
+            let Some(index) = graph.system_of(node) else {
+                floor[node] = Some(after_predecessor.unwrap_or(0));
+                continue;
+            };
             // A system that takes the whole world (an `add_system*` or exclusive system) keeps
             // its schedule order against every earlier system: it may spawn or despawn at once,
             // which no declared name shows. Such a wave runs one system at a time anyway, so
@@ -2727,10 +2764,11 @@ impl World {
                         || !self.is_function_system(**other)
                         || self.pair_conflict(index, **other)
                 })
-                .filter_map(|other| wave_of.get(other));
+                .filter_map(|other| wave_of.get(other))
+                .map(|w| w + 1);
             let wave = after_predecessor
+                .into_iter()
                 .chain(after_conflict)
-                .map(|w| w + 1)
                 .max()
                 .unwrap_or(0);
             if wave == waves.len() {
@@ -2738,6 +2776,8 @@ impl World {
             }
             waves[wave].push(index);
             wave_of.insert(index, wave);
+            floor[node] = Some(wave + 1);
+            at += 1;
         }
         waves
     }

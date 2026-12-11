@@ -892,6 +892,13 @@ impl RenderFeature for TranslucencyFeature {
         Self::NAME
     }
 
+    /// Frees a gone view's sorted list, on the renderer's grace (REND-50).
+    fn forget_view(&mut self, device: &Device, view: ViewId) {
+        if let Some((buffer, _, _)) = self.lists.remove(&view) {
+            device.destroy_buffer(buffer);
+        }
+    }
+
     /// Blends translucent surfaces over the lit HDR, tested against the opaque depth.
     fn uses(&self) -> Vec<ResourceUse> {
         vec![
@@ -967,15 +974,7 @@ impl RenderFeature for TranslucencyFeature {
             (self.instances, self.fallback, self.culled, self.draws) = (0, 0, 0, 0);
             (self.queue_items, self.queue_sources, self.queue_spans) = (0, 0, 0);
             self.forward_lit.store(0, Ordering::Relaxed);
-            // Lists of views not built for two frames go.
-            let device = ctx.device;
-            self.lists.retain(|_, (buffer, _, used)| {
-                let keep = ctx.frame.saturating_sub(*used) <= 2;
-                if !keep {
-                    device.destroy_buffer(*buffer);
-                }
-                keep
-            });
+            // A gone view's list goes in `forget_view`, after the renderer's grace (REND-50).
         }
         let Some(gpu) = self.gpu else { return };
         // Without a pass the queue's items stay, and the renderer counts them as late.

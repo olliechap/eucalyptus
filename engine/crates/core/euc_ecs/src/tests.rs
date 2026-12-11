@@ -1683,6 +1683,60 @@ fn a_cached_plan_equals_a_fresh_replan() {
     }
 }
 
+/// ECS-12a: every set configuration, set membership and allowed ambiguity moves the schedule
+/// version on, so the next run's cached plan equals a fresh one and follows the new order.
+#[test]
+fn plan_cache_moves_on_set_changes() {
+    const FIRST: SystemSet = SystemSet::new("first");
+    const SECOND: SystemSet = SystemSet::new("second");
+    let mut world = World::new(WorldDesc::default());
+    let e = world.spawn();
+    world.insert(e, Position(0.0)).unwrap();
+    world.insert(e, Velocity(0.0)).unwrap();
+    world
+        .add_fn_system(plan_pos.into_system().in_set(SECOND))
+        .unwrap();
+    world.add_fn_system(plan_vel).unwrap();
+    world.add_fn_system(plan_read_pos).unwrap();
+    let check = |world: &mut World| -> Vec<Vec<&'static str>> {
+        let mut plans = Vec::new();
+        for mode in [ExecutorMode::Parallel, ExecutorMode::Deterministic] {
+            world.set_executor(mode);
+            world.run_schedule();
+            assert_eq!(world.plans_held(ScheduleLabel::Tick, mode), 1, "{mode:?}");
+            let [cached, fresh] = world.plan_against_fresh(ScheduleLabel::Tick, mode);
+            assert_eq!(cached, fresh, "{mode:?}");
+            plans.push(world.last_plan().iter().flatten().copied().collect());
+        }
+        plans
+    };
+    let before = check(&mut world);
+    assert_eq!(before[1], vec!["plan_pos", "plan_vel", "plan_read_pos"]);
+    let mut version = world.schedule_version;
+    let mut moved = |world: &World| {
+        assert!(world.schedule_version > version, "the version moved on");
+        version = world.schedule_version;
+    };
+    world.add_to_set(ScheduleLabel::Tick, "plan_vel", FIRST);
+    moved(&world);
+    world
+        .configure_set(ScheduleLabel::Tick, FIRST)
+        .before(OrderTarget::Set(SECOND));
+    moved(&world);
+    // `plan_read_pos` is in no set and was added before FIRST first appeared, so it comes first.
+    let after = check(&mut world);
+    assert_eq!(after[1], vec!["plan_read_pos", "plan_vel", "plan_pos"]);
+    world
+        .configure_set(ScheduleLabel::Tick, SECOND)
+        .in_set(FIRST);
+    moved(&world);
+    // A cycle now (SECOND inside FIRST, FIRST before SECOND): the plan still equals a fresh one.
+    check(&mut world);
+    world.allow_ambiguity("plan_pos", "plan_read_pos");
+    moved(&world);
+    check(&mut world);
+}
+
 /// A world whose slot 0 is dead one generation before the last, so its next spawn takes the
 /// last generation (ECS-27).
 fn world_one_before_last_generation() -> World {

@@ -60,6 +60,9 @@
 
 **Built (a warm run allocates nothing, ECS-35, done).** A warm schedule run makes 0 allocations, in a parallel wave on every pool mode and with no pool, and one system at a time; `tests/wave_alloc.rs` pins 0, with `boxed_spawns` 0. With no `unsafe`: each query keeps its matched archetypes and the positions of the columns its claim takes in its `QueryState`, extended as archetypes are matched, so a claim never scans a table; the pool's lists live in the world, each query's claim lists and sparse `&mut T` slot buffers in its state, and each system's prepared run in lists it owns, all kept empty between runs and reused through an in-place `collect` of an empty `Vec` (a std implementation detail, commented beside `recycle`; the pinned counts notice if it stops holding). A run is two steps: `SystemParam::claim` takes the run's columns and resources from the wave's pool into a `Prepared` on the scheduling thread, and `SystemParam::fetch` builds the parameter from it on the system's job, so the job captures only the wave slot (which holds the system) and its prepared run's place, inline, with `spawn_inline`'s compile-time check, and nothing is boxed. This changes the public `SystemParam` trait (`fetch` takes a `Prepared`, `claim` is new). A system's query iteration now allocates nothing on any thread, even the first time a worker runs it (`tests/param_iter_alloc.rs`).
 
+**Built (system sets and the schedule report, ECS-12a, review).** Planning moved to `src/schedule.rs`. `SystemSet` is a named label (`SystemSet::new(&'static str)`, the name copied through the world's interner like system names), `OrderTarget` names a system or a set, and a system has any number of anchors and sets: `System::in_set`, `before_set` and `after_set`, and `before` and `after` now add an anchor rather than replace the one anchor. `World::configure_set(label, set)` returns a `SetConfig` with `before`, `after` and `in_set`; `World::add_to_set(label, name, set)` puts a system of either kind in a set by name, resolved at plan time; `World::allow_ambiguity(a, b)` silences a pair. Each is a schedule change that moves `schedule_version` on, so a cached plan (ECS-33) never outlives it. The graph has one node per system and a start and an end node per set; Kahn's algorithm runs over it with a binary heap keyed by insertion index (a set's nodes by the system count when the set first appeared), so planning is `O((V + E) log V)` and a schedule with no sets plans exactly the old order (`tests/sets.rs` and `euc_gameplay/tests/schedule_order.rs` compare it with a copy of the old planner on random anchors, the headless fixture and the gameplay world). The wave rule (ECS-32) reads the new edges, a set's nodes passing on the latest wave before them. `World::schedule_report(label)` returns a `ScheduleReport`: `ambiguities` (conflicting pairs with no path either way, found from an index of readers and writers per accessed name and one reachability bitset row per node, so only conflicting pairs are examined), `unresolved` (anchors naming no system, or a set with no members and no configuration, and `add_to_set` naming no system) and `cycles` (the strongly connected components Kahn's algorithm leaves, by name; their systems still run after the rest, in insertion order). A run never computes the report. `World::planned_order(label)` gives a schedule's order without running it. `system_graph_json` (and `ecs_schedule`) gains each system's `sets` and the report's `ambiguities`, `unresolved` and `cycles`; `system_graph_dot` draws sets as clusters.
+**Built (claims given back to the pool, ECS-12c, review).** A run's parameters borrow their claim instead of taking it: each column, sparse set and resource of a run's pool sits behind its own `std::sync::RwLock`, `SystemParam::claim` records which parts a system takes and how (read, write, or the ticks alone) and holds them in the pool's per-part count on the scheduling thread, and `SystemParam::fetch` builds the parameter on the system's job from leases (the lock guards) that end with the run. `Pool::give_back` releases a finished run's counts: a written part is free again, and a read part is free for a writer once its last reader has given it back, so a later system that conflicts with it can claim the same parts from the same pool (what the ready-queue executor, ECS-12d, needs). The counts are what keep claims disjoint and give the existing panics at claim time, so no lock is ever contended. Still no `unsafe`, and a warm run still allocates nothing (`tests/wave_alloc.rs`, `tests/param_iter_alloc.rs` pin 0). `SystemParam::fetch` now takes a `Fetching` cursor over the run's claim and leases and returns `Item<'s, 's>`; `claim` no longer takes a `RunInfo`. Waves still end before the next starts, so nothing schedules differently yet.
+
 **Still to do.** `Relation<R>`. Component hooks from a derive (`euc_ecs_macros` is not built, so a type sets `HOOKED` by hand); `ecs.removal_log_capacity` is not live: worlds take it through `WorldDesc`, and nothing builds worlds from a game's resolved settings yet; generations wrap after 2^32 reuses of one slot (`wrapping_add(1).max(1)` reuses generation 1), which breaks "never reused with the same generation" for a slot reused at a high rate over long uptime; the pass that clamps very old change stamps (Change detection) is not built, so a stamp untouched for more than 2^31 change ticks can wrap and be reported as changed; `ComponentId` is per world (registration order), not process-wide as the Multiple worlds paragraph says, so consumers resolve ids per world by name; the cook-time guid uniqueness check (world cook). The binary snapshot is uncompressed; zstd is now decided (IO-05) and reachable through `euc_compress` if snapshots need it. The benchmarks (ECS-08) are in `tests/bench.rs` rather than `benches/`: the nightly perf gate runs the ignored `bench_*` tests in release and judges them against `verify/baselines/`, and their fixtures (1M simple entities, characters, high churn) run at 10,000 entities in `cargo test`. They have not run on the console-baseline machine. On a cloud container, iteration, spawn and snapshot are well past their hard limits (1M-entity iteration about 17 ms against 0.6 ms, spawning 100k about 600 ms against 6 ms, a 100k snapshot about 215 ms against 8 ms, because the snapshot is RON). `bench_change_ticks` is not measured, because there is no untracked mutable path to compare with, and parallel iteration is measured as 14 systems in one wave, because queries have no parallel iterator yet. Miri is not published for toolchain 1.99.0, so it was not run.
 
 ## Purpose and scope
@@ -243,6 +246,18 @@ flowchart LR
   (Deterministic stops at the panicking system, while Parallel finishes its wave-mates, whose
   commands are kept), so a schedule run that panicked counts as a failed run, and the two modes
   are only promised to match on runs that did not panic.
+- **Sets** (ECS-12a): a system joins any number of named sets (`System::in_set`,
+  `World::add_to_set` by name), and a set is ordered before or after systems and sets and
+  nested in another (`World::configure_set`). A set is a start and an end node in the graph, so
+  ordering two sets costs two edges, not one per pair of members. A schedule with no sets plans
+  the order it planned before sets. `World::schedule_report` lists every **ambiguity** (two
+  systems that conflict with no order between them, direct or through sets, so insertion order
+  decides), every anchor that names nothing, and every order cycle; `World::allow_ambiguity`
+  silences a pair. Function systems are judged by their parameters; a system that takes the
+  whole world (`add_system*` or an exclusive system) by the names it declares in `reads` and
+  `writes`, not as conflicting with everything, since that would report every pair it is in.
+  The report goes to agents through `ecs_schedule`. It is a report only: ambiguities and cycles
+  become errors in Deterministic mode in ECS-12e.
 - **Fixed-step schedules**: `Tick` runs 0..N times per frame driven by `TickClock` from the
   kernel (accumulator pattern, max catch-up of 4 ticks before slowing time).
 - **Deterministic mode** forces ambiguities to be errors, iterates archetypes in creation order and
@@ -419,6 +434,10 @@ impl Schedule {
     pub fn new(label: impl ScheduleLabel) -> Schedule;
     pub fn add_systems<M>(&mut self, systems: impl IntoSystemConfigs<M>) -> &mut Self;
     pub fn configure_sets(&mut self, sets: impl IntoSystemSetConfigs) -> &mut Self;
+    // Built (ECS-12a) on `World`, not a `Schedule` object: sets are named labels
+    // (`SystemSet::new("gameplay.simulate")`), configured per schedule with
+    // `World::configure_set(label, set).before(..).after(..).in_set(parent)`, and
+    // `World::schedule_report(label)` lists ambiguities, anchors that name nothing and cycles.
     pub fn set_executor(&mut self, kind: ExecutorKind) -> &mut Self; // Parallel, SingleThreaded, Deterministic
     pub fn graph(&self) -> ScheduleGraphReport;                       // for diagnostics and agents
 }
@@ -429,7 +448,7 @@ pub enum CoreSchedule { Startup, PreTick, Tick, PostTick, Extract, Frame, Shutdo
 // Ordering and conditions (builder style):
 //   app.add_systems(CoreSchedule::Tick,
 //       (apply_input, move_characters.after(apply_input), fire_weapons)
-//           .in_set(GameplaySet::Simulate)
+//           .in_set(SystemSet::new("gameplay.simulate"))
 //           .run_if(in_state(MatchState::Live)));
 
 // ---------- Relations ----------
