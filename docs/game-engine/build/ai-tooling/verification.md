@@ -2904,13 +2904,16 @@ The golden moved to VER-49 (`reviews/ver32-webgpu-bug-ruling.md`); bright region
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | VER-32, KERN-32, MEM-18, PLAT-26, AUD-20, APIPE-38, PKG-24 | todo |
+| P4w | S | VER-32, KERN-32, MEM-18, PLAT-26, AUD-20, APIPE-38, PKG-24, VER-52 | todo |
 
 **Scope.** A person's check on real hardware: the P3a phase game's web build in desktop Chrome on
 the reference machine, with frame times, memory and load time recorded against the targets in
 [web-play.md](../../web-play.md). Its result decides whether threads (KERN-33) come next.
 
 **Spec.** [web-play.md](../../web-play.md) ("Targets").
+
+Still open:
+- Person check: VER-33: on the reference machine (a person names it; the player-settings reference GPU is an RTX 4070 Laptop, SET-02), on mains power, in desktop Google Chrome stable, run `cargo run -p xtask -- web-budget <the P3a phase game's web release folder>` (headed, WebGPU, canvas 1920×1080, the page's default quality; 3 cold and 3 warm runs) at a recorded engine commit and game commit. Put the report folder in `ci-logs/p4w/ver33-<machine>-<engine sha>/` and record here: the fingerprint line; first frame (cold median and warm median; bytes before first frame); frame time (median and p95 of rAF intervals, main-thread time per frame, and which limit binds); tab memory peak (renderer, and the GPU process beside it); compressed bytes in total; each against web-play.md's Targets. Also record whether bright sunlit surfaces draw right (reviews/ver32-webgpu-bug-ruling.md Q2) and, for VER-20's WPART-34 line, the largest cell's arena use if the report has it. Also record the MEM-18 N2 and PLAT-26 N2 notes, from the report (reviews/done-sweep/retro-MEM-18.md, retro-PLAT-26.md). Each miss files a WP. The KERN-33 input (threads or not) goes to a person (reviews/ver33-tooling-scope-ruling.md).
 
 ### VER-34 Browser and native clients in one session
 
@@ -3474,7 +3477,7 @@ on a render feature the targets file does not list; the step runs in 10 minutes 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-40 | doing |
+| P4w | S | VER-40 | review |
 
 **Goal.** Filed by the #907 review (`reviews/p4w-pr907-review.md` K1). On Ollie's Windows run the
 fixture's canvas was about 936 wide rather than 960, and its height differed between the WebGPU and
@@ -3494,8 +3497,22 @@ size mismatch is gone: the full ci at REND-48's head compares the fixture's gold
 at the pinned size, mean 0 (`ci-logs/p4w/rend48-ci-f5962730.log`). Left:
 - Why the canvas is 936 wide on Windows, unless a person drops that question now that the viewport
   is pinned.
-- The golden compare on hardware adapters, with a threshold of their own.
 - A person's Windows and macOS runs.
+
+The golden compare on hardware adapters is built: `golden_verdict` compares a named hardware
+adapter's WebGL2 shot at the golden's size, off Linux or on Linux under `EUC_SMOKE_CHROME_ARGS`,
+within limits of its own, `verify.golden.hardware_image_mean_max` (0.02) and
+`verify.golden.hardware_image_p99_max` (0.2), through `euc-verify flip --hardware`, and the log
+names the adapter and the limits. SwiftShader keeps the golden's own limits on any OS, so R1's
+software-only rule is retired. The two values are twice the software ones, a guess for flat
+axis-aligned quads, provisional until a person's runs measure a GPU; raising them needs a person.
+The decision tests (`the_golden_compares_swiftshader_and_a_hardware_adapter_at_its_size_with_their_own_limits`
+and `on_linux_only_the_override_lets_a_hardware_or_unnamed_adapter_skip`) cover the compared
+hardware adapter. The 936-wide canvas on Windows and the person's runs are left for a person; ci
+here has no hardware adapter. Status review on that basis.
+
+Still open:
+- Person check: VER-43: approve verify.golden.hardware_image_mean_max (0.02) and verify.golden.hardware_image_p99_max (0.2) from the FLIP mean and p99 of the Windows and macOS hardware runs at the pinned 960×540; set each from the worst run with margin, not as twice the software limits (reviews/ver33-tooling-scope-ruling.md).
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-31, VER-40.
 
@@ -3808,3 +3825,92 @@ it and its test, and `--update` adds exactly that test; with the plant removed, 
 step stays under its budget. `cargo run -p xtask -- ci` passes.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the web storage step), VER-42, VER-46.
+
+### VER-52 `xtask web-budget`: a web build's load, frame, memory and download figures in Chrome
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | L | VER-31, PKG-24, VER-32 | todo |
+
+- Provisional on: VER-32 (review), per the ruling.
+
+**Goal.** Filed by `reviews/ver33-tooling-scope-ruling.md`. `cargo run -p xtask -- web-budget
+<site>` (or `--url <https URL>`) plays a web build in desktop Chrome over the DevTools protocol on a
+throttled link. It records first frame, frame times, main-thread time per frame, memory and
+compressed download, over cold and warm loads and repeat runs, with the machine's fingerprint. It
+prints each figure against web-play.md's Targets, read from the `verify.web.*` settings, and saves a
+report. It never gates. VER-33's person run uses it.
+
+**Read first.** The ruling above; web-play.md ("Targets", "Checking it"); VER-31, VER-32, VER-40
+and VER-43; `xtask/src/cdp.rs`; `xtask/src/web.rs` (`serve`, `answer`, `byte_range`,
+`precompressed`, `check_precompressed`); `xtask/src/cross_build.rs` (`TICKS_KEY`, how xtask
+resolves a verify setting); `euc_verify/src/settings.rs`; `euc_client/src/web.rs` (`started`) and
+`run.rs` (REND-47).
+
+**Change.**
+- `xtask/src/web_budget.rs` (new) and `main.rs` (the subcommand).
+- `cdp.rs`: a hardware launch, headed, with no SwiftShader, unsafe-WebGPU, vsync or frame-rate
+  flags, and network conditions.
+- `web.rs`: a range answer reads only its range; a budget mode sends hashed release files
+  cacheable and immutable, and the page `no-cache`.
+- `euc_client/src/web.rs`: `started()` marks `euc:first-frame` once, in every build.
+- `euc_verify/src/settings.rs`: the `verify.web.*` key constants.
+- `verification.settings.ron`.
+- The verification module spec: a "Web budgets" heading and Implementation status.
+- The client spec's Implementation status.
+- web-play.md: Targets names the keys; no number changes.
+- progress.md: the verification and client rows.
+
+**Steps.** As the ruling's Q2 and Q3 set out:
+- Find Chrome stable first; Playwright's Chromium only with `--allow-chromium`.
+- Headed by default; `--headless` only for the software self-check.
+- Canvas pinned to 1920×1080 at a device scale of 1 unless `--native-size`.
+- Throttle before navigation.
+- 3 cold runs (a fresh profile each) and 3 warm runs (a reload in the same profile).
+- A settle period, then a measured window: rAF intervals, rAF callback time,
+  `Performance.getMetrics` deltas, and the display refresh measured first.
+- The page visible and focused throughout, or the run is invalid.
+- Memory sampled each second (wasm, JS heap, renderer and GPU process footprints, with their
+  source).
+- Download from `Network.loadingFinished`, split at first frame and by kind.
+- The console's `euc:` lines kept, and one screenshot.
+- The report as `euc.web_budget.v1` in `<target>/web-budget/<UTC stamp>/` (`--out` overrides).
+- `--targets 3d|2d`, default 3d.
+- On a software adapter, figures are "not judged".
+- Exit non-zero only when the run itself failed: no first frame within the start limit, a page
+  error, a `gl` backend under `--targets 3d`, or a hidden page. Never on a missed target.
+
+**Tests.** Synthetic and deterministic. No timing assertions, no network beyond loopback (rule 11).
+- `frame_statistics_from_known_intervals`: median, p95, p99, worst frame, and the share over the
+  target.
+- `first_frame_bytes_split_at_the_mark`: from synthetic Network events.
+- `figures_are_judged_against_the_settings_targets`: with a project `config/verification.ron`
+  overriding a key.
+- `a_software_adapter_is_not_judged`.
+- `a_hidden_page_invalidates_the_run`.
+- `a_gl_backend_fails_a_3d_run`.
+- `the_report_matches_its_schema`.
+- `a_range_answer_reads_only_its_range`: a file larger than the range; the bytes and
+  `Content-Range` are right, and the server never reads past the range.
+- `budget_mode_sends_hashed_files_immutable_and_the_page_no_cache`.
+- `started_marks_the_first_frame_once`: in `xtask wasm-test`.
+
+**Settings.** The `verify.web.*` rows in the ruling's Q4, `live: true`, read by xtask through
+`euc_knowledge` with their constants in `euc_verify/src/settings.rs`.
+
+**Done when.**
+- The tests pass.
+- `cargo run -p xtask -- check-settings` passes.
+- `cargo run -p xtask -- ci` passes.
+- `ci-logs/p4w/ver52-*.log` holds one headless SwiftShader run of the 2D fixture and one of
+  VER-32's 3D fixture (`--runs 1 --warm 0`), each with its report folder.
+- The docs listed under Change are updated.
+
+**Review.**
+- Nothing gates on a figure.
+- No target number is written outside `verification.settings.ron`.
+- The mark is in release builds and fires once.
+- The hardware launch adds no SwiftShader or unsafe flags.
+- No game's name or content is in the engine or its tests.
+- The range fix is covered by a test.
+- Main-thread time and process memory are present, not stubbed.

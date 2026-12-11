@@ -564,3 +564,150 @@ fn open_ground_ratio(name: &str, setup: &Setup, size: u32) {
     // Measured 1.000; the bound is that over 1.003, tighter than 0.995.
     assert!(ratio >= 0.997, "{name}: {ratio}");
 }
+
+/// POST-30: the resolve stores only what a half float holds. A floor lit far past 65504 nits
+/// (a sunlit specular core on the 3D web smoke) is stored as 65504, not as +Inf as SwiftShader
+/// stores an over-range half, in both the lit HDR and the GI source the reflection and GI
+/// filters read; so nothing over-range or non-finite comes back through the next frame's
+/// indirect light, and every channel keeps its order.
+#[test]
+fn the_resolve_stores_only_what_a_half_float_holds() {
+    let setup = Setup {
+        // 2e7 lux straight down on a 0.5 grey floor: about 3.2 million nits.
+        sun: Some(LightDesc::directional(Vec3::new(0.0, -1.0, 0.0), 2.0e7)),
+        eye: Vec3::new(0.0, 3.0, 0.5),
+        ..contact_scene()
+    };
+    let Some(mut rig) = Rig::new(&setup, base_settings(), 32, None) else {
+        return;
+    };
+    for _ in 0..4 {
+        rig.render();
+    }
+    for name in [euc_lighting::LIT_HDR, euc_lighting::GI_SOURCE] {
+        let texels = rig.read(name).expect(name);
+        let mut at_top = 0;
+        for (i, c) in texels.iter().enumerate() {
+            for v in &c[..3] {
+                assert!(
+                    v.is_finite() && v.abs() <= 65504.0,
+                    "{name}: texel {i} holds {c:?}"
+                );
+            }
+            at_top += usize::from(c[..3].contains(&65504.0));
+        }
+        assert!(
+            at_top > texels.len() / 4,
+            "{name}: only {at_top} texels at 65504"
+        );
+    }
+}
+
+/// POST-30, pinned to the cause: the resolve's store rule itself, on the GPU. lavapipe already
+/// stores an over-range half as 65504, so the test above cannot fail there; this one runs the
+/// rule on a storage buffer of f32s, where +Inf and NaN survive, and checks each comes out as a
+/// value a half float holds: NaN as 0, an infinity or anything past 65504 as 65504 with its
+/// sign, the rest unchanged. The resolve's source must start with it and return through it.
+#[test]
+fn the_resolve_store_rule_sends_inf_and_nan_to_halves() {
+    use euc_rhi::{
+        BindGroupDesc, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
+        BufferDesc, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device, PipelineDesc,
+        ShaderLibrary, ShaderStages,
+    };
+    let shaders = euc_lighting::shaders::RESOLVE_WGSL;
+    assert!(shaders.contains("return ResolveOut(lit_store(sky), lit_store(sky));"));
+    assert!(shaders.contains(
+        "return ResolveOut(lit_store(vec4<f32>(hdr, 1.0)), lit_store(vec4<f32>(gi, 1.0)));"
+    ));
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let values = [
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        1.0e7,
+        65504.0,
+        65519.0,
+        1234.5,
+        0.0,
+        -2.0,
+        f32::MAX,
+    ];
+    let want = [
+        65504.0, -65504.0, 0.0, 65504.0, 65504.0, 65504.0, 1234.5, 0.0, -2.0, 65504.0,
+    ];
+    let source = format!(
+        "{}
+@group(0) @binding(0) var<storage, read_write> data: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
+    data[id.x] = lit_store(data[id.x]);
+}}
+",
+        euc_lighting::shaders::LIT_STORE_WGSL
+    );
+    let layout = device
+        .create_bind_group_layout(&BindGroupLayoutDesc::new(
+            "lit store",
+            vec![BindGroupLayoutEntry::new(
+                0,
+                ShaderStages::COMPUTE,
+                BindingType::STORAGE_RW,
+            )],
+        ))
+        .unwrap();
+    let library = ShaderLibrary::new();
+    let pipeline = device.pipeline_cache().get_or_create_blocking(
+        &PipelineDesc::Compute(ComputePipelineDesc {
+            label: "lit store".into(),
+            shader: library.stage(&source, "main"),
+            layouts: vec![layout],
+            push_constant_bytes: 0,
+        }),
+        &library,
+    );
+    let bytes: Vec<u8> = values
+        .iter()
+        .flat_map(|v| [*v, *v, *v, 1.0])
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let size = bytes.len() as u64;
+    let data = device
+        .create_buffer_init(
+            &BufferDesc::new(
+                "lit store data",
+                size,
+                BufferUsage::STORAGE | BufferUsage::COPY_SRC | BufferUsage::COPY_DST,
+            ),
+            &bytes,
+        )
+        .unwrap();
+    let group = device
+        .create_bind_group(&BindGroupDesc::sequential(
+            "lit store",
+            layout,
+            vec![BindingResource::buffer(data)],
+        ))
+        .unwrap();
+    device.submit_with("lit store", |encoder| {
+        encoder.begin_compute_pass(&ComputePassDesc::new("lit store"));
+        encoder.set_pipeline(pipeline);
+        encoder.set_bind_group(0, group);
+        encoder.dispatch(values.len() as u32, 1, 1);
+        encoder.end_compute_pass();
+    });
+    let out: Vec<f32> = device
+        .read_buffer(data, 0, size)
+        .unwrap()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    for (i, (v, w)) in values.iter().zip(want).enumerate() {
+        let got = &out[i * 4..i * 4 + 4];
+        assert_eq!(got, [w, w, w, 1.0], "{v}: {got:?}");
+    }
+}

@@ -465,10 +465,16 @@ mod tests {
                 None => assert_eq!(*point, Point::Right),
             }
         }
-        assert!(verdict
-            .lines()
-            .iter()
-            .any(|l| l.contains("known bad until POST-30")));
+        for (name, wp) in KNOWN_BAD {
+            let line = format!("known bad until {wp}");
+            assert!(
+                verdict
+                    .lines()
+                    .iter()
+                    .any(|l| l.starts_with(name) && l.contains(&line)),
+                "{name}"
+            );
+        }
     }
 
     #[test]
