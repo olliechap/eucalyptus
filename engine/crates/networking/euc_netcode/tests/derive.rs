@@ -13,7 +13,7 @@ const VEL_STEP: f32 = 0.01;
 
 /// `tests/prediction.rs`'s pawn, derived.
 #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
-#[replicated(stream = snapshot, condition = All)]
+#[replicated(stream = snapshot, condition = All, owner_exact)]
 #[predicted(pose)]
 struct Derived {
     #[net(range = -512.0..=512.0, precision = 0.001)]

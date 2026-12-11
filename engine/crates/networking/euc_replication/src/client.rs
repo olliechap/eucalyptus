@@ -1031,7 +1031,7 @@ impl ReplicationClient {
                 continue;
             }
             let old = std::mem::replace(&mut record.route, new);
-            let (tick, bits) = (record.tick, record.bits);
+            let (tick, bits, exact) = (record.tick, record.bits, record.exact);
             let bytes = std::mem::take(&mut record.bytes);
             if let Some(s) = old {
                 self.sinks.sinks[usize::from(s)].remove(
@@ -1047,7 +1047,7 @@ impl ReplicationClient {
                 Ok(())
             } else {
                 self.hand(
-                    world, entity, tick, c, bits, &bytes, new, true, owned, report,
+                    world, entity, tick, c, bits, &bytes, exact, new, true, owned, report,
                 )
             };
             if let Some(record) = self.sinks.records.get_mut(&(net, id)) {
@@ -1071,6 +1071,7 @@ impl ReplicationClient {
         c: &RegisteredComponent,
         bits: u32,
         bytes: &[u8],
+        exact: bool,
         owned: bool,
         report: &mut ApplyReport,
     ) -> Result<(), ReplicationError> {
@@ -1086,7 +1087,8 @@ impl ReplicationClient {
                     return Ok(());
                 }
                 let first = record.route != route;
-                let changed = first || record.bits != bits || record.bytes != bytes;
+                let changed =
+                    first || record.exact != exact || record.bits != bits || record.bytes != bytes;
                 if !changed && tick == record.tick {
                     // The same state again (a `Spawn` and the snapshot of its tick): handed once.
                     return Ok(());
@@ -1095,6 +1097,7 @@ impl ReplicationClient {
                 record.tick = tick;
                 if changed {
                     record.bits = bits;
+                    record.exact = exact;
                     record.bytes.clear();
                     record.bytes.extend_from_slice(bytes);
                 }
@@ -1108,6 +1111,7 @@ impl ReplicationClient {
                         tick,
                         bits,
                         bytes: bytes.to_vec(),
+                        exact,
                     },
                 );
                 (true, None)
@@ -1124,7 +1128,7 @@ impl ReplicationClient {
             }
         }
         self.hand(
-            world, entity, tick, c, bits, bytes, route, changed, owned, report,
+            world, entity, tick, c, bits, bytes, exact, route, changed, owned, report,
         )?;
         if changed {
             self.notice(id, entity, net, tick, false);
@@ -1143,30 +1147,32 @@ impl ReplicationClient {
         c: &RegisteredComponent,
         bits: u32,
         bytes: &[u8],
+        exact: bool,
         route: Option<u8>,
         changed: bool,
         owned: bool,
         report: &mut ApplyReport,
     ) -> Result<(), ReplicationError> {
+        let codec = c.codec(exact);
         match route {
             None => {
-                if (c.apply)(world, entity, &mut BitReader::new(bytes), &mut self.scratch)? {
+                if (codec.apply)(world, entity, &mut BitReader::new(bytes), &mut self.scratch)? {
                     report.updated += 1;
                 }
             }
             Some(s) => {
                 // Presence is replication's; the value is the sink's.
                 if !(c.has)(world, entity) {
-                    (c.decode_insert)(world, entity, &mut BitReader::new(bytes))?;
+                    (codec.decode_insert)(world, entity, &mut BitReader::new(bytes))?;
                     report.updated += 1;
                 }
                 let sink = &mut self.sinks.sinks[usize::from(s)];
-                (c.decode_with)(&mut BitReader::new(bytes), &mut |value| {
+                (codec.decode_with)(&mut BitReader::new(bytes), &mut |value| {
                     sink.receive(
                         world,
                         entity,
                         tick,
-                        SinkValue::new(value, c, bits, bytes, changed, owned),
+                        SinkValue::new(value, c, bits, bytes, changed, owned, exact),
                     );
                 })?;
                 report.routed += 1;
@@ -1617,7 +1623,9 @@ impl ReplicationClient {
                     let mut buf = std::mem::take(&mut self.value_buf);
                     buf.clear();
                     let delivered = (c.read_value)(r, &mut buf).and_then(|bits| {
-                        self.deliver(world, net, entity, tick, c, bits, &buf, owned, report)
+                        self.deliver(
+                            world, net, entity, tick, c, bits, &buf, false, owned, report,
+                        )
                     });
                     self.value_buf = buf;
                     delivered?;
@@ -1782,7 +1790,9 @@ impl ReplicationClient {
                         let mut buf = std::mem::take(&mut self.value_buf);
                         buf.clear();
                         let delivered = (c.read_value)(&mut r, &mut buf).and_then(|bits| {
-                            self.deliver(world, net, entity, tick, c, bits, &buf, owned, report)
+                            self.deliver(
+                                world, net, entity, tick, c, bits, &buf, false, owned, report,
+                            )
                         });
                         self.value_buf = buf;
                         delivered?;
@@ -1818,24 +1828,26 @@ impl ReplicationClient {
                 return Err(protocol("a snapshot entity index at or above 2^21"));
             }
             let first = out.comps.len() as u32;
-            let held = if e.offset == 0 {
-                self.read_list(r, out, None)?;
-                true
+            let (held, exact) = if e.offset == 0 {
+                let exact = r.read_bool()?;
+                self.read_list(r, out, None, exact)?;
+                (true, exact)
             } else {
                 match self.history.get(e.net, tick - e.offset) {
                     Some(base) => {
                         self.read_delta(base, r, out)?;
-                        true
+                        (true, base.exact)
                     }
                     None => {
                         wire::skip_bits(r, e.len)?;
-                        false
+                        (false, false)
                     }
                 }
             };
             out.entities.push(history::Staged {
                 net: e.net,
                 full: e.offset == 0,
+                exact,
                 state: held.then(|| (first, out.comps.len() as u32 - first)),
             });
             Ok(())
@@ -1868,6 +1880,7 @@ impl ReplicationClient {
         r: &mut BitReader<'_>,
         out: &mut Decoded,
         not_in: Option<StateRef<'_>>,
+        exact: bool,
     ) -> Result<(), ReplicationError> {
         let registered = self.streams.len();
         let n = read_component_count(r, registered)?;
@@ -1886,7 +1899,7 @@ impl ReplicationClient {
             }
             let c = self.snapshot_component(id)?;
             let start = out.bytes.len();
-            let bits = (c.read_value)(r, &mut out.bytes)?;
+            let bits = (c.codec(exact).read_value)(r, &mut out.bytes)?;
             out.comps.push(Comp::appended(id, bits, start, &out.bytes));
             prev = Some(id.index());
         }
@@ -1915,13 +1928,13 @@ impl ReplicationClient {
             }
             if r.read_bool()? {
                 let c = self.snapshot_component(id)?;
-                let bits = (c.delta_decode)(bytes, r, &mut out.bytes)?;
+                let bits = (c.codec(base.exact).delta_decode)(bytes, r, &mut out.bytes)?;
                 out.comps.push(Comp::appended(id, bits, start, &out.bytes));
             }
         }
         if r.read_bool()? {
             let added = out.comps.len();
-            self.read_list(r, out, Some(base))?;
+            self.read_list(r, out, Some(base), base.exact)?;
             if out.comps.len() == added {
                 return Err(protocol("an empty list of additions"));
             }
@@ -2038,18 +2051,24 @@ impl ReplicationClient {
                 break;
             }
             let held = state.get(c.net_id);
+            let exact = state.exact && c.owner_exact();
             if self.sinks.tracked(c.net_id) {
                 match held {
-                    Some((bits, bytes)) => {
-                        self.deliver(world, net, entity, tick, c, bits, bytes, owned, report)?
-                    }
+                    Some((bits, bytes)) => self.deliver(
+                        world, net, entity, tick, c, bits, bytes, exact, owned, report,
+                    )?,
                     None => self.remove_tracked(world, net, entity, tick, c, report)?,
                 }
                 continue;
             }
             match held {
                 Some((_, bytes)) => {
-                    if (c.apply)(world, entity, &mut BitReader::new(bytes), &mut self.scratch)? {
+                    if (c.codec(exact).apply)(
+                        world,
+                        entity,
+                        &mut BitReader::new(bytes),
+                        &mut self.scratch,
+                    )? {
                         report.updated += 1;
                         self.notice(c.net_id, entity, net, tick, false);
                     }

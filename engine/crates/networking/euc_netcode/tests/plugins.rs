@@ -48,7 +48,7 @@ const DT: f64 = 1.0 / 60.0;
 const SPEED: f32 = 4.0;
 
 #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
-#[replicated(stream = snapshot, condition = All)]
+#[replicated(stream = snapshot, condition = All, owner_exact)]
 #[predicted(pose)]
 struct PawnState {
     #[net(range = -512.0..=512.0, precision = 0.001)]
@@ -110,7 +110,7 @@ impl Interpolated for PawnState {
 /// A grenade (NETC-20): a predicted spawn with a dynamic body under gravity, thrown by a
 /// predicted pawn under a key on both sides. Its state is read back from its body after the step.
 #[derive(Reflect, NetCodec, Replicated, PredictedComponent, Clone, Copy, Debug, PartialEq)]
-#[replicated(stream = snapshot, condition = All)]
+#[replicated(stream = snapshot, condition = All, owner_exact)]
 #[predicted(pose)]
 struct Grenade {
     #[net(range = -512.0..=512.0, precision = 0.001)]

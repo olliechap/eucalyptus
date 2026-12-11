@@ -651,6 +651,33 @@ pub trait NetCodec: Sized + PartialEq + Clone {
         let _ = (base, target, w);
         Err(BitError::OutOfRange)
     }
+
+    /// Whether [`NetCodec::encode_exact`] writes other bits than [`NetCodec::encode`]: set by
+    /// the derive when a sent field is a ranged `f32`, or a type whose own codec has an exact
+    /// form (REPL-25). Hand-written impls keep one encoding.
+    const EXACT: bool = false;
+    /// The most bits [`NetCodec::encode_exact`] writes.
+    const MAX_EXACT_BITS: u32 = Self::MAX_BITS;
+    /// The most bits [`NetCodec::encode_delta_exact`] writes.
+    const MAX_EXACT_DELTA_BITS: u32 = Self::MAX_DELTA_BITS;
+    /// The exact codec (REPL-25), which replication sends an entity's owner: the derive writes a
+    /// ranged `f32` as its 32 raw bits and every other field as `encode` does, so the value
+    /// arrives bit for bit. The default is [`NetCodec::encode`].
+    fn encode_exact(&self, w: &mut BitWriter<'_>) -> Result<(), BitError> {
+        self.encode(w)
+    }
+    /// Reads what [`NetCodec::encode_exact`] writes.
+    fn decode_exact(r: &mut BitReader<'_>) -> Result<Self, BitError> {
+        Self::decode(r)
+    }
+    /// [`NetCodec::encode_delta`] in the exact codec; a ranged `f32` changes when its bits do.
+    fn encode_delta_exact(&self, base: &Self, w: &mut BitWriter<'_>) -> Result<(), BitError> {
+        self.encode_delta(base, w)
+    }
+    /// Reads what [`NetCodec::encode_delta_exact`] writes.
+    fn decode_delta_exact(base: &Self, r: &mut BitReader<'_>) -> Result<Self, BitError> {
+        Self::decode_delta(base, r)
+    }
 }
 
 /// The word constants and bitwise delta of a full-width primitive.

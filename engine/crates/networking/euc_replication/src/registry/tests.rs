@@ -617,7 +617,7 @@ fn the_encoding_is_the_documented_bytes() {
 
     let mut c = Vec::new();
     field(&mut c, b"euc.replication.classes");
-    c.extend_from_slice(&2u16.to_le_bytes());
+    c.extend_from_slice(&3u16.to_le_bytes());
     c.extend_from_slice(&1u32.to_le_bytes());
     field(&mut c, b"pawn");
     for v in [150.0f32, 1.0, 1.0, 60.0, 2.0] {
@@ -629,7 +629,7 @@ fn the_encoding_is_the_documented_bytes() {
     // `Priority`: "game::Comp", snapshot, All, 2.5, no cap, no profile, one u16 in 0..=100.
     let mut s = Vec::new();
     field(&mut s, b"euc.replication.schema");
-    s.extend_from_slice(&2u16.to_le_bytes());
+    s.extend_from_slice(&3u16.to_le_bytes());
     s.extend_from_slice(&1u32.to_le_bytes());
     field(&mut s, b"game::Comp");
     s.push(0);
@@ -639,6 +639,9 @@ fn the_encoding_is_the_documented_bytes() {
     field(&mut s, b"");
     s.extend_from_slice(&<shapes::A as NetCodec>::MAX_BITS.to_le_bytes());
     s.extend_from_slice(&<shapes::A as NetCodec>::MAX_DELTA_BITS.to_le_bytes());
+    // Not `owner_exact`, so no exact codec (version 3).
+    s.push(0);
+    s.push(0);
     s.push(0);
     s.extend_from_slice(&1u32.to_le_bytes());
     s.extend_from_slice(&1u32.to_le_bytes());
@@ -653,7 +656,7 @@ fn the_encoding_is_the_documented_bytes() {
     // An empty table is the domain, the version and two zero counts.
     let mut e = Vec::new();
     field(&mut e, b"euc.replication.schema");
-    e.extend_from_slice(&2u16.to_le_bytes());
+    e.extend_from_slice(&3u16.to_le_bytes());
     e.extend_from_slice(&0u32.to_le_bytes());
     e.extend_from_slice(&0u32.to_le_bytes());
     let empty = ReplicationRegistry::builder()
@@ -662,12 +665,13 @@ fn the_encoding_is_the_documented_bytes() {
     assert_eq!(empty.schema_hash(), hash(&e));
 }
 
-/// The empty registry's hashes under encoding version 2 (REPL-05); version 1's were recomputed
-/// in the REPL-02 review (N3).
+/// The empty registry's hashes under encoding version 3 (REPL-25); version 2's (REPL-05) were
+/// 0x35b7_7be6_0a4b_e5ac and 0x2d68_33f1_e1b0_3e66, and version 1's were recomputed in the
+/// REPL-02 review (N3).
 #[test]
 fn the_empty_registry_hashes_are_pinned() {
-    const EMPTY_SCHEMA_HASH: u64 = 0x35b7_7be6_0a4b_e5ac;
-    const EMPTY_CLASS_TABLE_HASH: u64 = 0x2d68_33f1_e1b0_3e66;
+    const EMPTY_SCHEMA_HASH: u64 = 0xbe9f_d8d0_1e6a_221b;
+    const EMPTY_CLASS_TABLE_HASH: u64 = 0x7522_2dcc_332f_61a2;
     let empty = ReplicationRegistry::builder()
         .finish(&mut World::new(WorldDesc::default()))
         .unwrap();
