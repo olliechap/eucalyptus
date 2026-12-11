@@ -967,6 +967,10 @@ impl PackageReader {
         let table_bytes = tables
             [header.toc_off as usize..(header.toc_off + extents.tables_len) as usize]
             .to_vec();
+        // The block hash table sits in the tables too (IO-22), checked against the root.
+        let leaves = tables
+            [extents.leaves_off as usize..(extents.leaves_off + extents.leaves_len) as usize]
+            .to_vec();
         let names = tables
             [header.names_off as usize..(header.names_off + header.names_len) as usize]
             .to_vec();
@@ -980,6 +984,7 @@ impl PackageReader {
             len,
             header,
             &table_bytes,
+            &leaves,
             &names,
             &dicts,
             VerifyMode::Never,
