@@ -841,12 +841,6 @@
             reason: "refused (not_found): a focusable node matching `#start` not found. Call ui_dump to see the nodes, their #ids and which take focus.",
         ),
         (
-            tool: "vfx_capture",
-            example: "No arguments",
-            code: "failed",
-            reason: "refused (failed): this machine has no GPU adapter, so there is nothing to render",
-        ),
-        (
             tool: "vfx_spawn",
             example: "A spark burst",
             code: "not_found",
