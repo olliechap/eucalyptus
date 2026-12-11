@@ -1544,7 +1544,8 @@ fn stroke_tile(tile: &mut SourceTile, op: BrushOp, dabs: &[Dab]) {
     };
     let samples: usize = dabs
         .iter()
-        .map(|(_, [i0, i1, j0, j1])| (i1 - i0 + 1) * (j1 - j0 + 1))
+        // A brush narrower than a sample can reach none: `span` then gives `i0 > i1`.
+        .map(|(_, [i0, i1, j0, j1])| (i1 + 1).saturating_sub(*i0) * (j1 + 1).saturating_sub(*j0))
         .sum();
     let threads = if samples >= PARALLEL_SAMPLES {
         std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_STROKE_THREADS))
