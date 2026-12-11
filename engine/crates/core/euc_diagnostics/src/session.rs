@@ -791,53 +791,19 @@ fn value_names_private(value: &str, extra: &[String]) -> bool {
 ///   non-ASCII; or `local@[address literal]`, redacted whole. A quoted local part
 ///   (`"jo doe"@example.com`) is not caught.
 ///
-/// Before those passes, a URL's userinfo goes (DIAG-15): see [`redact_url_userinfo`].
+/// Before those passes, URL and DSN credentials go (DIAG-15, DIAG-16): see
+/// [`redact_url_userinfo`].
 fn redact_shapes(value: &str) -> String {
     redact_emails(&redact_ipv4(&redact_ipv6(&redact_url_userinfo(value))))
 }
 
-/// `value` with the userinfo of every `scheme://userinfo@host` in it replaced by `<redacted>`,
-/// the rule engine-mcp's audit applies (MCP-25): a scheme is a letter, then letters, digits,
-/// `+`, `-` or `.`, right before `://`, matched in any case; the authority runs to the first
-/// `/`, `?`, `#` or whitespace, and the userinfo to its last `@` (RFC 3986). So
-/// `https://user:pw@host/x` is written `https://<redacted>@host/x`, while a URL with no
-/// userinfo, an `@` in its path or query, and text with no scheme (`user@host:path`) are left
-/// to the address passes. Each `://` looks back only to the `:` before it and forward only to
-/// the next `/`, so the pass is linear in the value's length.
+/// `value` with the credentials of every URL and DSN in it replaced by `<redacted>`, by
+/// `euc_redact`'s one rule, which the engine tools' audit uses too (DIAG-16, MCP-25): a URL's
+/// userinfo (its scheme trimmed to its first letter, and past an authority a raw `/`, `?`, `#` or
+/// Unicode whitespace in the password cut short), and a scheme-less `user:password@host`. The
+/// host is kept for the address passes. Linear in the value's length.
 fn redact_url_userinfo(value: &str) -> String {
-    let b = value.as_bytes();
-    let scheme = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.');
-    let mut out = String::with_capacity(value.len());
-    // The end of the value already copied to `out`.
-    let mut copied = 0;
-    let mut search = 0;
-    while let Some(found) = value[search..].find("://") {
-        let at = search + found;
-        let authority = at + 3;
-        search = authority;
-        let mut start = at;
-        while start > copied && scheme(b[start - 1]) {
-            start -= 1;
-        }
-        if start == at || !b[start].is_ascii_alphabetic() {
-            continue;
-        }
-        let len = value[authority..]
-            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
-            .unwrap_or(b.len() - authority);
-        let Some(userinfo) = b[authority..authority + len]
-            .iter()
-            .rposition(|&c| c == b'@')
-        else {
-            continue;
-        };
-        out.push_str(&value[copied..authority]);
-        out.push_str(REDACTED);
-        copied = authority + userinfo;
-        search = copied;
-    }
-    out.push_str(&value[copied..]);
-    out
+    euc_redact::redact_url_userinfo(value, REDACTED).into_owned()
 }
 
 /// Free text reduced to its shape before it leaves the device (PLAT-30): every `home` folder
@@ -1675,6 +1641,23 @@ pub(crate) mod tests {
                 "Db { url: \"pg://<redacted>@h\" }",
             ),
             ("https://ö:ü@h.test", "https://<redacted>@h.test"),
+            // DIAG-16, on dotless hosts where the email pass does not help
+            // (reviews/p4m-pr966-review-sec.md, R1 to R4).
+            ("-https://u:p@db", "-https://<redacted>@db"),
+            ("1http://x@y", "1http://<redacted>@y"),
+            (
+                "postgres://app:Xy/9+k=@db:5432/app",
+                "postgres://<redacted>@db:5432/app",
+            ),
+            ("https://u:p?w@db/x", "https://<redacted>@db/x"),
+            ("https://u:p#w@db/x", "https://<redacted>@db/x"),
+            ("https://u:p\u{a0}@db", "https://<redacted>@db"),
+            (
+                "app:pw@tcp(127.0.0.1:3306)/db",
+                "<redacted>@tcp(<redacted>)/db",
+            ),
+            ("user:pw@db", "<redacted>@db"),
+            ("smtp:u:p@mail", "<redacted>@mail"),
         ];
         for (value, shown) in redacted {
             assert_eq!(redact_shapes(value), shown, "{value}");
@@ -1691,7 +1674,9 @@ pub(crate) mod tests {
             ("user@host:path", "user@host:path"),
             ("jo@example.com", "<redacted>"),
             ("://x@y", "://x@y"),
-            ("1http://x@y", "1http://x@y"),
+            ("http://h:8080/a@b", "http://h:8080/a@b"),
+            ("https://x.test/@me", "https://x.test/@me"),
+            ("mailto:jo@example.com", "mailto:<redacted>"),
             ("a://", "a://"),
             ("ö://x@y", "ö://x@y"),
             ("", ""),
@@ -1699,6 +1684,20 @@ pub(crate) mod tests {
             assert_eq!(redact_url_userinfo(value), value, "{value}");
             assert_eq!(redact_shapes(value), shown, "{value}");
         }
+    }
+
+    #[test]
+    fn a_crash_message_writes_no_dsn_credentials() {
+        // A crash message leaves the device (PLAT-30, TELE-14): the shapes DIAG-16 widened the
+        // rule for go there too.
+        let text = redact_text(
+            "panicked: connect -https://u:pw1@db failed; pg://app:Xy/9+k=@db; app:pw2@tcp(db)/x",
+            &[],
+        );
+        assert_eq!(
+            text,
+            "panicked: connect -https://<redacted>@db failed; pg://<redacted>@db; <redacted>@tcp(db)/x"
+        );
     }
 
     #[test]
@@ -1713,6 +1712,8 @@ pub(crate) mod tests {
             format!("a://{}", "b:".repeat(n)),
             format!("a://{}@", ":".repeat(n)).repeat(4),
             "x://@".repeat(n),
+            // The review's slowest shape (reviews/p4m-pr966-review-sec.md, N1).
+            "x://u@".repeat(n),
         ];
         for value in values {
             let out = redact_url_userinfo(&value);
@@ -1740,6 +1741,9 @@ pub(crate) mod tests {
             ("db", "postgres://admin:not-a-pw@db:5432/app"),
             ("hook", "https://only-a-user@hooks.example/x"),
             ("page", "https://example.com/a@b?q=1"),
+            // DIAG-16: a password with a raw `/`, and a scheme-less DSN, on dotless hosts.
+            ("dsn", "postgres://app:not/a+pw=@db:5432/app"),
+            ("mysql", "app:also-not-a-pw@tcp(db:3306)/app"),
             ("reply", "sent to jo@example.com"),
         ];
         log.push(
@@ -1757,11 +1761,20 @@ pub(crate) mod tests {
             "db=postgres://<redacted>@db:5432/app ",
             "hook=https://<redacted>@hooks.example/x ",
             "page=https://example.com/a@b?q=1 ",
+            "dsn=postgres://<redacted>@db:5432/app ",
+            "mysql=<redacted>@tcp(db:3306)/app ",
             "reply=sent to <redacted>}",
         ] {
             assert!(text.contains(shown), "{shown} in {text}");
         }
-        for private in ["admin", "not-a-pw", "only-a-user", "jo@"] {
+        for private in [
+            "admin",
+            "not-a-pw",
+            "only-a-user",
+            "jo@",
+            "not/a+pw",
+            "also-not-a-pw",
+        ] {
             assert!(!text.contains(private), "{private} in {text}");
         }
         let _ = std::fs::remove_dir_all(&root);

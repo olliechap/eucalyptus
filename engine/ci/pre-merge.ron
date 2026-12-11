@@ -144,7 +144,7 @@
         // out: euc_client, euc_audio, euc_audio_codec, euc_asset_pipeline and euc_telemetry,
         // whose dev-dependencies (Opus through cmake, getrandom 0.2) do not build for wasm32;
         // "clippy 2d client wasm32" checks their libraries.
-        (name: "clippy browser crates wasm32", step: Cargo(["clippy", "--target", "wasm32-unknown-unknown", "--all-targets", "-p", "euc_asset_db", "-p", "euc_asset_format", "-p", "euc_audio_types", "-p", "euc_compress", "-p", "euc_ddc", "-p", "euc_diagnostics", "-p", "euc_ecs", "-p", "euc_input", "-p", "euc_io", "-p", "euc_kernel", "-p", "euc_math", "-p", "euc_memory", "-p", "euc_physics_format", "-p", "euc_platform", "-p", "euc_reflect", "-p", "euc_reflect_macros", "-p", "euc_renderer", "-p", "euc_rhi", "-p", "euc_settings", "-p", "euc_ui", "-p", "euc_ui_core", "--", "-D", "warnings"])),
+        (name: "clippy browser crates wasm32", step: Cargo(["clippy", "--target", "wasm32-unknown-unknown", "--all-targets", "-p", "euc_asset_db", "-p", "euc_asset_format", "-p", "euc_audio_types", "-p", "euc_compress", "-p", "euc_ddc", "-p", "euc_diagnostics", "-p", "euc_ecs", "-p", "euc_input", "-p", "euc_io", "-p", "euc_kernel", "-p", "euc_math", "-p", "euc_memory", "-p", "euc_physics_format", "-p", "euc_platform", "-p", "euc_reflect", "-p", "euc_reflect_macros", "-p", "euc_redact", "-p", "euc_renderer", "-p", "euc_rhi", "-p", "euc_settings", "-p", "euc_ui", "-p", "euc_ui_core", "--", "-D", "warnings"])),
         // The wasm-only tests (KERN-32's, MEM-18's) run in node by the pinned
         // wasm-bindgen-test-runner; a missing node, target or runner fails it unless
         // `--allow-missing wasm-test`, and the last line then names the skip (BUILD-33).

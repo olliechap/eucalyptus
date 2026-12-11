@@ -703,7 +703,7 @@ the `:` before it, and forward only to the next `/`, so the pass is linear.
   pass unchanged.
 
 **Still open** (security review of #966, `reviews/p4m-pr966-review-sec.md`, C1; none is a
-regression, and DIAG-16 widens the rule once for both copies). On a dotless host, where the email
+regression, and DIAG-16 widens the rule once for both copies; built by DIAG-16, review). On a dotless host, where the email
 pass does not help, these are still written as they are:
 - R1: a scheme run glued to a `-`, `.`, `+` or digit (`-https://u:p@db`), which is skipped
   whole instead of trimmed to its first letter (MCP-25 does the same).
@@ -719,7 +719,7 @@ pass does not help, these are still written as they are:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | DIAG-15 | todo |
+| P4m | S | DIAG-15 | review |
 
 **Goal.** Filed by the security review of #966 (`reviews/p4m-pr966-review-sec.md`). DIAG-15 and
 MCP-25 each implement RFC 3986's userinfo rule, and both miss credentials a log or crash message
@@ -744,6 +744,40 @@ non-empty `y`) has `x:y` redacted. Keep `http://h:8080/a@b`, `https://x.test/@me
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture log, redaction); the
 engine-mcp audit (MCP-25).
+
+**Built (review).** `euc_redact` (`engine/crates/core/euc_redact`, L0, no `euc_*` dependency,
+`side = "shared"`) holds the one `redact_url_userinfo(text, marker) -> Cow<str>`, borrowed when
+nothing is found. `euc_diagnostics` (`redact_shapes`, so the capture log and `redact_text`'s crash
+messages) and `euc_agent_surface`'s audit (`redact_urls`, under `host`) call it with their own
+markers (`<redacted>`, `REDACTED`); both copies are gone. Two peer edges in `engine/layers.ron`,
+`(euc_diagnostics, euc_redact)` and `(euc_agent_surface, euc_redact)`, the second optional under
+`host`; the crate is in the pre-merge wasm32 clippy step beside `euc_diagnostics`. The rule:
+(1) the scheme run before `://` is trimmed to its first letter (R1); (2) when the RFC authority
+holds no `@`, its text after the first `:` (after a bracketed host's `]`) is not a port, and the
+token past it (to ASCII whitespace, a control character, `"`, `<`, `>`, `` ` `` or the next `://`)
+holds an `@`, the userinfo runs to that token's last `@` (R2, and R3, since Unicode whitespace
+does not end a token); (3) a token with no `://` whose first `:` comes before its first `@`, with
+text between, has everything up to its last `@` redacted (R4), except `mailto:`, which the email
+pass keeps taking as before. `http://h:8080/a@b`, `http://[::1]/a@b`, `https://x.test/@me` and
+`user@host:path` are kept. Linear: every scan is bounded by the authority, the token or the next
+`://`. Tests: `euc_redact`'s `rfc_userinfo_is_redacted_as_before`,
+`a_scheme_glued_to_other_bytes_is_trimmed_to_its_first_letter`,
+`a_password_that_cuts_the_authority_short_is_redacted`, `a_schemeless_user_and_password_is_redacted`,
+`nothing_found_borrows_the_text` and `the_pass_is_linear` (13 shapes of about 8 MiB, the review's
+`x://u@` among them); in diagnostics, `url_userinfo_is_redacted_before_the_address_passes` (R1 to
+R4 through every address pass), `a_capture_log_writes_no_url_credentials` (a base64 DSN and a
+scheme-less one in a written capture), `a_crash_message_writes_no_dsn_credentials` and
+`the_userinfo_pass_is_linear` (with N1's `x://u@` shape); in the audit,
+`url_userinfo_is_redacted_wherever_it_is` (the same shapes, and a scheme-less one in an audit
+entry's arguments). `1http://x@y`, kept before, is now redacted, so both callers' expectations
+changed for it.
+
+**Still open.** The `engine/layers.ron` edges need the architect's approval (protected). Kept by
+the rule: a password that is all digits before a raw `/` (`https://u:12/34@db` reads as a port);
+a password holding both a raw `/`, `?` or `#` and a raw `@` past the token's end; a quoted or
+whitespace-split DSN. Over-hidden, on the safe side: an `x:y@` token whose `@` is not a
+credential's (`npm:pkg@1.2.3`), and a broken URL's last `@` in later text of the same token. Log
+messages are still not shape-redacted (DIAG-13's design, N2).
 
 ### DIAG-17 A plugin library starts no second profiler and can be unmapped
 

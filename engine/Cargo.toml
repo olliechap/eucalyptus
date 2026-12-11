@@ -13,6 +13,7 @@ members = [
     "crates/core/euc_reflect_macros",
     "crates/core/euc_kernel",
     "crates/core/euc_diagnostics",
+    "crates/core/euc_redact",
     "crates/core/euc_ecs",
     "crates/assets/euc_asset_db",
     "crates/assets/euc_io",
@@ -136,6 +137,7 @@ euc_reflect = { path = "crates/core/euc_reflect" }
 euc_reflect_macros = { path = "crates/core/euc_reflect_macros" }
 euc_kernel = { path = "crates/core/euc_kernel" }
 euc_diagnostics = { path = "crates/core/euc_diagnostics" }
+euc_redact = { path = "crates/core/euc_redact" }
 euc_ecs = { path = "crates/core/euc_ecs" }
 euc_asset_db = { path = "crates/assets/euc_asset_db" }
 euc_io = { path = "crates/assets/euc_io" }

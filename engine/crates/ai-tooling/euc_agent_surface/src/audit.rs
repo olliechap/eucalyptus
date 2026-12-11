@@ -119,48 +119,16 @@ fn redact_value(value: &mut Value) {
     }
 }
 
-/// `text` with the userinfo of every `scheme://userinfo@host` URL in it replaced by
-/// [`REDACTED`], or `None` when it has none. The scheme is matched in any case; the authority
-/// runs to the first `/`, `?`, `#` or whitespace, and the userinfo to its last `@`, as in
-/// RFC 3986.
+/// `text` with the credentials of every URL and DSN in it replaced by [`REDACTED`], or `None`
+/// when it has none: `euc_redact`'s one rule, which the capture log and crash messages use too
+/// (DIAG-16). A URL's userinfo goes, even when a raw `/`, `?` or `#` in its password cuts the
+/// authority short or its scheme is glued to other text, and so does a scheme-less
+/// `user:password@host`; the host is kept.
 pub fn redact_urls(text: &str) -> Option<String> {
-    let mut out = String::new();
-    // The end of the text already copied to `out`.
-    let mut copied = 0;
-    let mut search = 0;
-    while let Some(found) = text[search..].find("://") {
-        let at = search + found;
-        let authority_start = at + 3;
-        search = authority_start;
-        // A scheme: a letter, then letters, digits, `+`, `-` or `.`, right before `://`.
-        let scheme_start = text[..at]
-            .char_indices()
-            .rev()
-            .take_while(|&(_, c)| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-            .last()
-            .map(|(i, _)| i);
-        let Some(scheme_start) = scheme_start else {
-            continue;
-        };
-        if !text[scheme_start..].starts_with(|c: char| c.is_ascii_alphabetic()) {
-            continue;
-        }
-        let rest = &text[authority_start..];
-        let authority_len = rest
-            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
-            .unwrap_or(rest.len());
-        let Some(userinfo_len) = rest[..authority_len].rfind('@') else {
-            continue;
-        };
-        out.push_str(&text[copied..authority_start]);
-        out.push_str(REDACTED);
-        copied = authority_start + userinfo_len;
-        search = copied;
+    match euc_redact::redact_url_userinfo(text, REDACTED) {
+        std::borrow::Cow::Owned(clean) => Some(clean),
+        std::borrow::Cow::Borrowed(_) => None,
     }
-    (copied > 0).then(|| {
-        out.push_str(&text[copied..]);
-        out
-    })
 }
 
 /// A segment's first line.
@@ -807,13 +775,32 @@ mod tests {
             redact_urls("clone https://t@h/a then file:///tmp/x and http://u:p@h2").as_deref(),
             Some("clone https://REDACTED@h/a then file:///tmp/x and http://REDACTED@h2")
         );
-        // No userinfo, an `@` past the authority, no scheme: unchanged.
+        // The shapes the capture log's rule widened for (DIAG-16, R1 to R4 of
+        // reviews/p4m-pr966-review-sec.md): one rule for both logs.
+        for (text, shown) in [
+            ("-https://u:p@db", "-https://REDACTED@db"),
+            ("1http://x@y", "1http://REDACTED@y"),
+            (
+                "postgres://app:Xy/9+k=@db:5432/app",
+                "postgres://REDACTED@db:5432/app",
+            ),
+            ("https://u:p#w@db/x", "https://REDACTED@db/x"),
+            ("https://u:p\u{3000}@db", "https://REDACTED@db"),
+            (
+                "app:pw@tcp(127.0.0.1:3306)/db",
+                "REDACTED@tcp(127.0.0.1:3306)/db",
+            ),
+        ] {
+            assert_eq!(redact_urls(text).as_deref(), Some(shown), "{text}");
+        }
+        // No userinfo, an `@` past the authority or a port, no scheme: unchanged.
         for clean in [
             "https://example.com/e",
             "https://example.com/a@b",
+            "http://h:8080/a@b",
+            "https://x.test/@me",
             "user@host:path",
             "://x@y",
-            "1http://x@y",
             "",
         ] {
             assert_eq!(redact_urls(clean), None, "{clean}");
@@ -821,11 +808,11 @@ mod tests {
         let entry = AuditEntry::new(
             "c",
             "t",
-            &serde_json::json!({ "a": ["https://k@h/x", 1], "b": { "c": "ssh://u:p@h" }, "d": "plain" }),
+            &serde_json::json!({ "a": ["https://k@h/x", 1], "b": { "c": "ssh://u:p@h" }, "d": "plain", "e": "u:p/w@h" }),
         );
         assert_eq!(
             entry.args,
-            serde_json::json!({ "a": ["https://REDACTED@h/x", 1], "b": { "c": "ssh://REDACTED@h" }, "d": "plain" })
+            serde_json::json!({ "a": ["https://REDACTED@h/x", 1], "b": { "c": "ssh://REDACTED@h" }, "d": "plain", "e": "REDACTED@h" })
         );
     }
 
