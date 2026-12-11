@@ -151,6 +151,7 @@
         (file: "crates/core/euc_client/src/client.rs", item: "Client.settings_listeners", class: "host-only", reason: "set by the game binary on its Client; a plugin gets only the world"),
         (file: "crates/core/euc_client/src/client.rs", item: "Client::on_settings_applied", class: "host-only", reason: "set by the game binary on its Client; a plugin gets only the world"),
         (file: "crates/core/euc_client/src/client.rs", item: "Client::shot", class: "call-only", reason: "called during the call; nothing kept"),
+        (file: "crates/core/euc_client/src/content.rs", item: "fn pick_content_variant", class: "call-only", reason: "calls the feature test during the call; nothing kept (APIPE-50b)"),
         (file: "crates/core/euc_client/src/content.rs", item: "fn content_source_from", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/core/euc_client/src/input.rs", item: "Input::new", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/core/euc_client/src/lobby.rs", item: "fn lobby_members", class: "call-only", reason: "maps the lobby during the call"),
