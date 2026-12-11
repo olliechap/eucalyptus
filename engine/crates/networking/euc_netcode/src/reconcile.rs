@@ -1784,7 +1784,11 @@ impl PredictionClient {
                 // A rollback for teleports alone is not a correction (NETC-41).
                 let counted =
                     spawn_from.is_some() || wrong.iter().any(|(e, _)| !teleported.contains(e));
-                self.rollback(world, inputs, from, newest, &wrong, counted, &mut report);
+                let rollbacks = report.rollbacks;
+                self.rollback(world, inputs, from, newest, &wrong, &mut report);
+                if !counted {
+                    report.rollbacks = rollbacks;
+                }
             }
         }
         snapped.extend(wrong.iter().map(|(e, _)| *e));
@@ -1865,7 +1869,6 @@ impl PredictionClient {
         from: u64,
         newest: u64,
         wrong: &[(Entity, u64)],
-        counted: bool,
         report: &mut ReconcileReport,
     ) {
         Self::rewind_spawns(world, from);
@@ -1887,9 +1890,7 @@ impl PredictionClient {
             self.capture(world, t);
         }
         Self::finish_spawns(world);
-        if counted {
-            report.rollbacks += 1;
-        }
+        report.rollbacks += 1;
         report.ticks_resimulated += (newest - from) as u32;
     }
 
