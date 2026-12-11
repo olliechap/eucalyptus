@@ -77,7 +77,7 @@ pub const OVER_LIMIT_LOG_EVERY: Duration = Duration::from_secs(60);
 ///
 /// Capacity: the default 1,024 connections serve at most 256 clients that each open the SDK's
 /// 4 connections.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServeLimits {
     /// The most connections open at once. One past it is accepted and closed at once, before
     /// a byte is read, so it costs no handler and no buffer.
@@ -104,6 +104,10 @@ pub struct ServeLimits {
     pub max_connections_per_source: usize,
     /// A TLS handshake not finished by then is closed and its slots come back (ONLN-18).
     pub tls_handshake_timeout: Duration,
+    /// The game's web origins, whose pages may call the services from a browser
+    /// (`online.web_origins`, ONLN-26): [`crate::cors`]. Empty by default, so browser access
+    /// is off.
+    pub web_origins: crate::cors::WebOrigins,
 }
 
 impl ServeLimits {
@@ -157,6 +161,7 @@ impl Default for ServeLimits {
             idle_timeout: Duration::from_secs(60),
             max_connections_per_source: 256,
             tls_handshake_timeout: Duration::from_secs(10),
+            web_origins: crate::cors::WebOrigins::none(),
         }
     }
 }
@@ -853,6 +858,8 @@ async fn serve(
         .timeout(limits.call_timeout)
         .max_connection_age(limits.max_connection_age)
         .accept_http1(true)
+        // Outside gRPC-Web, so it answers a browser's preflight (ONLN-26).
+        .layer(crate::cors::CorsLayer::new(limits.web_origins.clone()))
         .layer(tonic_web::GrpcWebLayer::new())
         .add_service(accounts(store.clone(), clock.clone(), platforms))
         .add_service(parties(store.clone(), clock.clone()))
@@ -952,7 +959,7 @@ mod tests {
         }
         assert!(ServeLimits {
             max_connections_per_source: 1025,
-            ..d
+            ..d.clone()
         }
         .check()
         .is_err());

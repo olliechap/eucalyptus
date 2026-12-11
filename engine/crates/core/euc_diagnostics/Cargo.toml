@@ -25,6 +25,9 @@ web-time = { workspace = true }
 euc_agent_surface = { workspace = true, optional = true }
 gimli = { workspace = true, optional = true }
 euc_kernel = { workspace = true }
+# The home-folder rule (`home_dirs`, `home_to_tilde`) is platform's (PLAT-35); kernel already
+# links platform.
+euc_platform = { workspace = true }
 euc_memory = { workspace = true }
 # The `mem.*` and `math.*` cvars, read on memory's and math's behalf (DIAG-03).
 euc_reflect = { workspace = true }

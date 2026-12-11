@@ -76,7 +76,8 @@ A page has no file system. A 2D game's cooked package is small enough to fetch w
 game starts and mount from memory (IO-16). A 3D game's is not: its reads go to an IO backend that
 issues HTTP range requests and completes on later frames (IO-17), with the package laid out for
 that (APIPE-38). The package's signature check runs either way. Not yet met over HTTP: a
-package read in range chunks mounts unverified until its blocks have signed hashes (IO-22),
+package read in range chunks can be checked block by block against its signature (IO-22,
+review), but `Content` has no trusted key yet, so it mounts unverified,
 and its fetched chunks stay in memory until IO-21, which must land before a 3D web game whose
 package is over about 1 GiB ships.
 
@@ -133,7 +134,8 @@ A person re-reads these; the plan does not edit them.
 - **`transport.md`'s Open question on browser clients** and **`online-services.md`'s on region
   ping from a web build**: answered by the online step, which Ollie accepted on 2026-12-01.
 - **Threads**: KERN-33 waits for a decision after VER-33. Ollie confirmed that order on 2026-12-01.
-- **New crates** for the gateway (`quinn`, `h3`, a WebTransport extension): decided when added.
+- **New crates** for the gateway: decided (delegated review, 2026-12-11): `wtransport` 0.7 with
+  ring, in the `euc_webtransport_gw` service crate only (`reviews/tran35-crate-ruling.md`; TRAN-35).
 
 ## Order of work
 

@@ -112,6 +112,8 @@ anti-cheat restarts its warm-up when it grows.
 
 **Still to do.** Everything else below: the rest of hit registration, and rollback mode. Clock sync and the input buffer read no settings yet (callers and `NetcodeConfig` pass `ClockSyncConfig`, `InputBufferConfig` and the sender's base redundancy); the input message's interp delay and hit claims come with NETC-05 and NETC-06 as later message versions; each datagram's own receive time is TRAN-15's on the batched backend (listen servers on `UdpIo` keep whole-tick margins), and 128 Hz waits for the tick-rate handshake.
 
+**Server teleports (NETC-41 and NETC-26, review).** The server stamps a networked entity's replicated `NetTeleport { seq, tick }` when it moves it outside its step: a respawn, or `euc_gameplay_net::mark_teleport` (`reviews/netc41-netc26-plan.md`). The owner's reconcile takes a state whose `seq` changed as a teleport, not a misprediction: written and re-simulated (or written in place outside the history) with no correction, rollback or snap counted (`PredictionStats::teleports`), and drawn as a cut (offsets zeroed, `PreviousTransform::snap`). Remote entities' interpolation buffers cut at the stamp's tick and never blend across it, and physics' `DrawnCuts` count, read by `drawn_snaps`, makes a camera following one cut.
+
 **Dropped server ticks (NETC-54, review).** A server stalled past `kernel.max_catchup_ticks` runs the catch-up and drops the rest, so its tick falls behind its clients' estimate by the ticks dropped and every client's lead grows by them at once. The timing report (layout version 3) ends with `server_ticks_dropped`, the server kernel's `TickClock::dropped_ticks` as a wrapping `u16` (a varuint, 3 bytes at most; the worst report is 49 of the owner slot's 64 bytes). `ClockSync` reads it as a difference from the previous report (the first is a baseline) and, when it moved, holds the predicted tick for the ticks dropped, at once and whatever the margins say, but never below the lead target: a client whose own frames stalled with the server dropped its own ticks too. A pending hold is lengthened and a pending forward resync brought back by the same ticks. These holds count in `holds()` and `server_drop_holds()`, not in `resyncs()`; `server_ticks_dropped()` counts the drops heard. Before it, the margins took seconds of dilation to bring the lead back, and in NETC-45's stall with one long server frame the states stayed older than the ring past a skip window and every client snapped (`a_host_stall_that_drops_server_ticks_does_not_snap` in `euc_verify_bots`, which now passes). Choice of fix for review: the count in the report and a hold, as the WP's scope proposed.
 
 **Deterministic maths (NETC-53, done).** The server's shot-origin tolerance squares by multiplication, and the client's error decay calls `euc_math::det::pow`, so `xtask check-det-math` lists nothing pending in `euc_netcode`.
@@ -410,7 +412,7 @@ and deterministic (fighting, arcade, sports, the P1 game if it adds online play)
 
 - All players' inputs are exchanged (peer-to-peer or relayed through a server that forwards and
   checksums). Each client simulates every tick with predicted remote inputs (repeat last), saves a
-  full world snapshot per tick (ECS `WorldSnapshot`, deterministic mode on), and on receiving a
+  full world snapshot per tick (ECS `WorldSnapshot` from `World::capture_world_into` with a `WorldRollbackSet`, ECS-23; deterministic mode on), and on receiving a
   real remote input for a past tick restores that snapshot and re-simulates.
 - Input delay 1–3 frames trades latency for fewer rollbacks; rollback window ≤ 8 frames.
 - Requires the ECS deterministic executor and `euc_math` deterministic float mode; state checksums
@@ -460,8 +462,8 @@ pub trait Interpolated: Replicated + Clone {
 }
 
 /// System set containing every system allowed to run in prediction and re-simulation.
-#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct PredictionSet;
+/// A named set (ECS-12a: sets are named labels, so a plugin library's sets survive its unload).
+pub const PREDICTION_SET: SystemSet = SystemSet::new("netcode.prediction");
 
 /// Resource visible to systems during re-simulation (e.g. to suppress one-shot cosmetics).
 #[derive(Resource, Clone, Copy, Debug)]
@@ -724,7 +726,7 @@ fn move_character(
         if ctx.first_time_predicted { /* footstep audio only on first prediction */ }
     }
 }
-// app.add_systems(CoreSchedule::Tick, move_character.in_set(PredictionSet));
+// world.add_fn_system(move_character.into_system().in_set(PREDICTION_SET));
 ```
 
 ## Data formats and schemas

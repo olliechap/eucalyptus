@@ -64,6 +64,16 @@ pub const FLAG_RANGE_CHUNKS: u16 = 4;
 /// The smallest and largest range chunk: one largest block, and 64 MiB.
 pub const MIN_RANGE_CHUNK: u32 = MAX_BLOCK;
 pub const MAX_RANGE_CHUNK: u32 = 64 * 1024 * 1024;
+/// Header flag: a block hash table follows the block table: each block's 32-byte blake3 over
+/// its stored bytes, the leaves the Merkle root is made from (IO-22). Its place is fixed, right
+/// after the block table, so no header field names it, and the signature covers it as it covers
+/// every table. Informational: a reader that ignores it reads the package as before.
+pub const FLAG_BLOCK_LEAVES: u16 = 8;
+/// The bytes of one block's leaf in the block hash table.
+pub const LEAF_ENTRY: u64 = 32;
+/// The Merkle root's domain tag: the root is `blake3(field(MERKLE_TAG) || leaf 0 || ... ||
+/// leaf n-1)`, each leaf the blake3 of a block's stored bytes.
+const MERKLE_TAG: &[u8] = b"euc.mpak merkle v1";
 /// Header flag bits 8 to 15 name features a reader must understand to mount the package; bits
 /// 0 to 7 are informational and ignored when unknown. No required feature is defined yet.
 pub const REQUIRED_FLAGS: u16 = 0xff00;
@@ -349,6 +359,8 @@ pub struct PackageWriter {
     dictionaries: BTreeMap<String, Vec<u8>>,
     /// Range chunk size, or 0 for none ([`FLAG_RANGE_CHUNKS`]).
     range_chunk: u32,
+    /// Write the block hash table ([`FLAG_BLOCK_LEAVES`], IO-22).
+    block_leaves: bool,
 }
 
 impl PackageWriter {
@@ -394,6 +406,17 @@ impl PackageWriter {
 
     pub fn range_chunk(&self) -> u32 {
         self.range_chunk
+    }
+
+    /// Writes the block hash table after the block table ([`FLAG_BLOCK_LEAVES`], IO-22): each
+    /// block's blake3, signed with the tables, so a reader that never holds the whole package
+    /// can check each block it reads. The `web-client` cook turns it on.
+    pub fn set_block_leaves(&mut self, on: bool) {
+        self.block_leaves = on;
+    }
+
+    pub fn block_leaves(&self) -> bool {
+        self.block_leaves
     }
 
     /// Compresses the blocks of every asset of `type_name` with `dictionary`: a trained zstd
@@ -507,7 +530,12 @@ impl PackageWriter {
         let toc_off = HEADER_SIZE;
         let sub_off = toc_off + u64::from(asset_count) * TOC_ENTRY;
         let block_off = sub_off + u64::from(sub_count) * SUB_ENTRY;
-        let names_off = block_off + u64::from(block_count) * BLOCK_ENTRY;
+        let leaves_len = if self.block_leaves {
+            u64::from(block_count) * LEAF_ENTRY
+        } else {
+            0
+        };
+        let names_off = block_off + u64::from(block_count) * BLOCK_ENTRY + leaves_len;
         let dict_off = names_off + names.len() as u64;
         let dict_bytes_off = dict_off + dictionaries.len() as u64 * DICT_ENTRY;
         let mut dict_table = Vec::with_capacity(dictionaries.len() * DICT_ENTRY as usize);
@@ -541,7 +569,8 @@ impl PackageWriter {
         let mut data: Vec<u8> = Vec::new();
         let mut blocks: Vec<BlockEntry> = Vec::with_capacity(block_count as usize);
         let mut leaves = ContentHash::hasher();
-        leaves.field(b"euc.mpak merkle v1");
+        leaves.field(MERKLE_TAG);
+        let mut leaf_table = Vec::with_capacity(leaves_len as usize);
         // (asset id, level) -> (first block, block count, size)
         let mut placed: BTreeMap<(AssetId, u8), (u32, u32, u64)> = BTreeMap::new();
         for (_, mip, _, id, index) in &order {
@@ -573,7 +602,11 @@ impl PackageWriter {
                     codec_flags: 0,
                     hash: block_hash(kept),
                 });
-                leaves.update(&ContentHash::of(kept).0);
+                let leaf = ContentHash::of(kept).0;
+                leaves.update(&leaf);
+                if self.block_leaves {
+                    leaf_table.extend_from_slice(&leaf);
+                }
                 data.extend_from_slice(kept);
             }
             placed.insert(
@@ -618,11 +651,17 @@ impl PackageWriter {
         }
         let header = PackageHeader {
             version: VERSION,
-            flags: if range_chunk > 0 {
-                FLAG_PATHS | FLAG_RANGE_CHUNKS
-            } else {
-                FLAG_PATHS
-            },
+            flags: FLAG_PATHS
+                | if range_chunk > 0 {
+                    FLAG_RANGE_CHUNKS
+                } else {
+                    0
+                }
+                | if self.block_leaves {
+                    FLAG_BLOCK_LEAVES
+                } else {
+                    0
+                },
             asset_count,
             sub_count,
             block_count,
@@ -644,6 +683,7 @@ impl PackageWriter {
         out.extend(toc);
         out.extend(subs);
         out.extend(block_table);
+        out.extend(leaf_table);
         out.extend(names);
         out.extend(dict_table);
         out.extend(dict_data);
@@ -798,6 +838,12 @@ pub struct PackageReader {
     dictionaries: Vec<DecoderDict>,
     /// Decoders kept between reads, so steady-state decoding reuses their contexts.
     decoders: Mutex<Vec<BlockDecoder>>,
+    /// Each block's blake3, from the block hash table ([`FLAG_BLOCK_LEAVES`]), checked against
+    /// the Merkle root at open.
+    leaves: Option<Vec<[u8; 32]>>,
+    /// Every read checks its blocks' blake3 against their leaves, whatever `io.verify_blocks`
+    /// and the first-read bit say: a package with leaves (IO-22).
+    leaf_reads: bool,
 }
 
 impl std::fmt::Debug for PackageReader {
@@ -840,6 +886,7 @@ impl PackageReader {
         let header = PackageHeader::parse(&read_at(0, HEADER_SIZE)?)?;
         let extents = Extents::check(&header, len, &name)?;
         let tables = read_at(header.toc_off, extents.tables_len)?;
+        let leaves = read_at(extents.leaves_off, extents.leaves_len)?;
         let names = read_at(header.names_off, header.names_len)?;
         let dicts = match extents.dicts_len {
             0 => Vec::new(),
@@ -851,6 +898,7 @@ impl PackageReader {
             len,
             header,
             &tables,
+            &leaves,
             &names,
             &dicts,
             verify,
@@ -873,6 +921,9 @@ impl PackageReader {
         let extents = Extents::check(&header, len, name)?;
         let tables =
             bytes[header.toc_off as usize..(header.toc_off + extents.tables_len) as usize].to_vec();
+        let leaves = bytes
+            [extents.leaves_off as usize..(extents.leaves_off + extents.leaves_len) as usize]
+            .to_vec();
         let names = bytes
             [header.names_off as usize..(header.names_off + header.names_len) as usize]
             .to_vec();
@@ -886,9 +937,57 @@ impl PackageReader {
             len,
             header,
             &tables,
+            &leaves,
             &names,
             &dicts,
             verify,
+        )
+    }
+
+    /// Reads only the tables of a package `len` bytes long: `tables` is its first bytes, at
+    /// least up to [`PackageHeader::table_len`]. Lookups and spans work ([`Self::level_span`]);
+    /// any read of an asset's data fails, since its blocks are not here. A patcher uses it to
+    /// find where a new package keeps the assets it wants first before the rest has arrived
+    /// (PKG-06).
+    pub fn from_tables(name: &str, len: u64, tables: Vec<u8>) -> Result<Self, IoError> {
+        if (tables.len() as u64) < HEADER_SIZE {
+            return Err(IoError::Package(format!("{name}: shorter than its header")));
+        }
+        let header = PackageHeader::parse(&tables[..HEADER_SIZE as usize])?;
+        let extents = Extents::check(&header, len, name)?;
+        if (tables.len() as u64) < header.table_len() {
+            return Err(IoError::Package(format!(
+                "{name}: its tables end at {}, and {} bytes are given",
+                header.table_len(),
+                tables.len()
+            )));
+        }
+        let mut tables = tables;
+        tables.truncate(header.table_len() as usize);
+        let table_bytes = tables
+            [header.toc_off as usize..(header.toc_off + extents.tables_len) as usize]
+            .to_vec();
+        // The block hash table sits in the tables too (IO-22), checked against the root.
+        let leaves = tables
+            [extents.leaves_off as usize..(extents.leaves_off + extents.leaves_len) as usize]
+            .to_vec();
+        let names = tables
+            [header.names_off as usize..(header.names_off + header.names_len) as usize]
+            .to_vec();
+        let dicts = match extents.dicts_len {
+            0 => Vec::new(),
+            n => tables[header.dict_off as usize..(header.dict_off + n) as usize].to_vec(),
+        };
+        Self::build(
+            name.to_string(),
+            Source::Memory(tables.into()),
+            len,
+            header,
+            &table_bytes,
+            &leaves,
+            &names,
+            &dicts,
+            VerifyMode::Never,
         )
     }
 
@@ -903,6 +1002,7 @@ impl PackageReader {
         let header = bytes.header().clone();
         let extents = Extents::check(&header, len, &name)?;
         let tables = bytes.bytes_at(header.toc_off, extents.tables_len)?;
+        let leaves = bytes.bytes_at(extents.leaves_off, extents.leaves_len)?;
         let names = bytes.bytes_at(header.names_off, header.names_len)?;
         let dicts = match extents.dicts_len {
             0 => Vec::new(),
@@ -914,6 +1014,7 @@ impl PackageReader {
             len,
             header,
             &tables,
+            &leaves,
             &names,
             &dicts,
             VerifyMode::Always,
@@ -935,11 +1036,31 @@ impl PackageReader {
         len: u64,
         header: PackageHeader,
         tables: &[u8],
+        leaf_bytes: &[u8],
         names: &[u8],
         dicts: &[u8],
         verify: VerifyMode,
     ) -> Result<Self, IoError> {
         let bad = |what: String| IoError::Package(format!("{name}: {what}"));
+        // The block hash table, checked against the root before anything else is read (IO-22):
+        // with a signature over the root, every leaf is then signed too. For an unsigned
+        // package this proves only that the table and the root agree.
+        let leaves: Option<Vec<[u8; 32]>> = if header.flags & FLAG_BLOCK_LEAVES != 0 {
+            if leaf_bytes.len() as u64 != u64::from(header.block_count) * LEAF_ENTRY {
+                return Err(bad("the block hash table is short".into()));
+            }
+            let mut root = ContentHash::hasher();
+            root.field(MERKLE_TAG);
+            root.update(leaf_bytes);
+            if root.finish().0 != header.merkle_root {
+                return Err(bad(
+                    "the block hash table does not match the Merkle root".into()
+                ));
+            }
+            Some(leaf_bytes.as_chunks::<32>().0.to_vec())
+        } else {
+            None
+        };
         let v1 = header.version == 1;
         let mut r = Cursor::new(tables);
         let mut toc = Vec::with_capacity(header.asset_count as usize);
@@ -1073,7 +1194,12 @@ impl PackageReader {
             paths.resize(toc.len(), None);
         }
         let verified = (0..blocks.len()).map(|_| AtomicBool::new(false)).collect();
+        // With leaves, every read checks its block against its leaf (IO-22), from the flag
+        // alone: over HTTP that is what makes a signed package's blocks authentic.
+        let leaf_reads = leaves.is_some();
         Ok(Self {
+            leaves,
+            leaf_reads,
             name,
             source,
             len,
@@ -1376,19 +1502,32 @@ impl PackageReader {
             VerifyMode::Always => true,
             VerifyMode::FirstRead => !self.verified[index as usize].load(Ordering::Acquire),
         };
+        let bad = || {
+            if let Source::Ranged(ranged) = &self.source {
+                // A bad fetch: drop its chunks, so a later read fetches and checks them again.
+                let block = self.blocks[index as usize];
+                ranged.forget(block.offset, u64::from(block.csize));
+            }
+            IoError::Corrupt {
+                package: self.name.clone(),
+                block: index,
+            }
+        };
         if check {
             if block_hash(&bytes) != self.blocks[index as usize].hash {
-                if let Source::Ranged(ranged) = &self.source {
-                    // A bad fetch: drop its chunks, so a later read fetches and checks them again.
-                    let block = self.blocks[index as usize];
-                    ranged.forget(block.offset, u64::from(block.csize));
-                }
-                return Err(IoError::Corrupt {
-                    package: self.name.clone(),
-                    block: index,
-                });
+                return Err(bad());
             }
-            self.verified[index as usize].store(true, Ordering::Release);
+            if !self.leaf_reads {
+                self.verified[index as usize].store(true, Ordering::Release);
+            }
+        }
+        // The signed leaf, on every read and on these very bytes, before anything decodes
+        // them (IO-22): the cheaper xxh3 above runs first.
+        if self.leaf_reads {
+            let leaf = self.leaves.as_ref().map(|leaves| leaves[index as usize]);
+            if leaf != Some(ContentHash::of(&bytes).0) {
+                return Err(bad());
+            }
         }
         Ok(bytes)
     }
@@ -1403,18 +1542,29 @@ impl PackageReader {
         &self.blocks
     }
 
+    /// Each block's blake3 from the block hash table, when the package has one (IO-22).
+    pub fn block_leaves(&self) -> Option<&[[u8; 32]]> {
+        self.leaves.as_deref()
+    }
+
     /// Checks every block hash and the blake3 root (`io.verify_package`). Hashes cover the
     /// stored bytes, so nothing is decompressed.
     pub fn verify_all(&self) -> Result<PackageCheck, IoError> {
         let mut check = PackageCheck::default();
         let mut leaves = ContentHash::hasher();
-        leaves.field(b"euc.mpak merkle v1");
+        leaves.field(MERKLE_TAG);
         for index in 0..self.blocks.len() as u32 {
             let bytes = self.raw_block(index)?;
-            if block_hash(&bytes) != self.blocks[index as usize].hash {
+            let leaf = ContentHash::of(&bytes).0;
+            // With a block hash table, each block against its leaf too (IO-22).
+            let leaf_bad = self
+                .leaves
+                .as_ref()
+                .is_some_and(|table| table[index as usize] != leaf);
+            if block_hash(&bytes) != self.blocks[index as usize].hash || leaf_bad {
                 check.bad_blocks.push(index);
             }
-            leaves.update(&ContentHash::of(&bytes).0);
+            leaves.update(&leaf);
         }
         check.merkle_ok = leaves.finish().0 == self.header.merkle_root;
         Ok(check)
@@ -1424,6 +1574,10 @@ impl PackageReader {
 /// Table extents checked against the file length.
 struct Extents {
     tables_len: u64,
+    /// The block hash table ([`FLAG_BLOCK_LEAVES`]): right after the block table, 32 bytes a
+    /// block; 0 bytes without the flag.
+    leaves_off: u64,
+    leaves_len: u64,
     /// The dictionary table and the dictionaries' bytes, from `dict_off` to the data.
     dicts_len: u64,
 }
@@ -1441,6 +1595,17 @@ impl Extents {
             return Err(bad("table offsets do not follow each other"));
         }
         let tables_end = header.block_off + block_len;
+        let leaves_len = if header.flags & FLAG_BLOCK_LEAVES != 0 {
+            if header.version < 2 {
+                return Err(bad("a block hash table in a version 1 package"));
+            }
+            u64::from(header.block_count) * LEAF_ENTRY
+        } else {
+            0
+        };
+        let leaves_end = tables_end
+            .checked_add(leaves_len)
+            .ok_or_else(|| bad("the block hash table overflows"))?;
         let names_end = header
             .names_off
             .checked_add(header.names_len)
@@ -1450,6 +1615,9 @@ impl Extents {
         }
         if header.names_off < tables_end || header.data_off < names_end {
             return Err(bad("tables overlap"));
+        }
+        if leaves_end > header.names_off {
+            return Err(bad("the block hash table runs into the path table"));
         }
         let dicts_len = if header.dict_count == 0 {
             // Version 1 never read the field; version 2 writes 0 with no dictionaries.
@@ -1479,6 +1647,8 @@ impl Extents {
         }
         Ok(Self {
             tables_len: tables_end - header.toc_off,
+            leaves_off: tables_end,
+            leaves_len,
             dicts_len,
         })
     }
@@ -1887,6 +2057,32 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_over_only_the_tables_finds_spans_and_reads_no_data() {
+        let bytes = pack(sample());
+        let whole = PackageReader::from_bytes("t.mpak", bytes.clone(), VerifyMode::Always).unwrap();
+        let table_len = whole.header().table_len() as usize;
+        let len = bytes.len() as u64;
+        let tables =
+            PackageReader::from_tables("t.mpak", len, bytes[..table_len].to_vec()).unwrap();
+        assert_eq!(tables.len_bytes(), len);
+        assert_eq!(tables.asset_count(), 3);
+        assert_eq!(tables.lookup_path("c.bin"), Some(AssetId(3)));
+        for level in 0..2 {
+            assert_eq!(
+                tables.level_span(AssetId(3), level).unwrap(),
+                whole.level_span(AssetId(3), level).unwrap()
+            );
+        }
+        assert!(tables.read_level(AssetId(3), 1).is_err(), "no data is here");
+        // Extra bytes past the tables are dropped; too few are refused.
+        assert!(PackageReader::from_tables("t.mpak", len, bytes.clone()).is_ok());
+        assert!(
+            PackageReader::from_tables("t.mpak", len, bytes[..table_len - 1].to_vec()).is_err()
+        );
+        assert!(PackageReader::from_tables("t.mpak", 10, bytes[..table_len].to_vec()).is_err());
+    }
+
+    #[test]
     #[cfg_attr(miri, ignore)]
     fn a_cancel_stops_the_decode_before_its_next_block() {
         let mut writer = PackageWriter::new(7, 1);
@@ -2149,6 +2345,257 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    /// A package with the block hash table (IO-22), its zstd blocks compressible.
+    fn pack_leaves(assets: Vec<PackageAsset>) -> Vec<u8> {
+        let mut writer = PackageWriter::new(7, 1);
+        writer.set_zstd_level(3).unwrap();
+        writer.set_block_leaves(true);
+        for asset in assets {
+            writer.add(asset).unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    fn reheader(bytes: &[u8], change: impl FnOnce(&mut PackageHeader)) -> Vec<u8> {
+        let mut header = PackageHeader::read(&bytes[..HEADER_SIZE as usize]).unwrap();
+        change(&mut header);
+        let mut out = header.to_bytes();
+        out.extend_from_slice(&bytes[HEADER_SIZE as usize..]);
+        out
+    }
+
+    fn open_error(bytes: Vec<u8>) -> String {
+        match PackageReader::from_bytes("t", bytes, VerifyMode::Never) {
+            Ok(_) => panic!("opened"),
+            Err(err) => err.to_string(),
+        }
+    }
+
+    /// C10: a package without leaves keeps the bytes it had before IO-22.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_package_without_leaves_keeps_its_bytes() {
+        let bytes = pack(sample());
+        assert_eq!(
+            ContentHash::of(&bytes).to_string(),
+            "b3:d7bb4b9f66f9c7330cfc8438496605e75a63b61ce7b687ee50250d9c5867bdc6",
+        );
+        let reader = PackageReader::from_bytes("t", bytes, VerifyMode::Always).unwrap();
+        assert!(reader.block_leaves().is_none());
+    }
+
+    /// IO-22: the leaves sit right after the block table, hash to the Merkle root, and a reader
+    /// opens and reads the package; a leaf that does not is refused at open.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_block_hash_table_sits_after_the_block_table_and_makes_the_root() {
+        let bytes = pack_leaves(sample());
+        let reader = PackageReader::from_bytes("t", bytes.clone(), VerifyMode::Always).unwrap();
+        let header = reader.header().clone();
+        assert_ne!(header.flags & FLAG_BLOCK_LEAVES, 0);
+        let leaves_off = header.block_off + u64::from(header.block_count) * BLOCK_ENTRY;
+        assert_eq!(
+            header.names_off,
+            leaves_off + u64::from(header.block_count) * LEAF_ENTRY
+        );
+        let leaves = reader.block_leaves().unwrap();
+        assert_eq!(leaves.len(), header.block_count as usize);
+        for (index, block) in reader.blocks().iter().enumerate() {
+            let stored =
+                &bytes[block.offset as usize..(block.offset + u64::from(block.csize)) as usize];
+            assert_eq!(leaves[index], ContentHash::of(stored).0);
+        }
+        assert!(reader.verify_all().unwrap().ok());
+        assert_eq!(reader.read_level(AssetId(1), 0).unwrap(), b"hello");
+        assert_eq!(reader.read_level(AssetId(3), 1).unwrap().len(), 200_000);
+        // The same assets without leaves make the same root: the root does not change.
+        let plain = PackageReader::from_bytes("t", pack(sample()), VerifyMode::Never).unwrap();
+        let mut zstd = PackageWriter::new(7, 1);
+        zstd.set_zstd_level(3).unwrap();
+        for asset in sample() {
+            zstd.add(asset).unwrap();
+        }
+        let zstd =
+            PackageReader::from_bytes("t", zstd.finish().unwrap(), VerifyMode::Never).unwrap();
+        assert_eq!(zstd.header().merkle_root, header.merkle_root);
+        assert!(plain.block_leaves().is_none());
+
+        // A changed leaf no longer makes the root.
+        let mut bad = bytes.clone();
+        bad[leaves_off as usize + 40] ^= 1;
+        assert!(open_error(bad).contains("the block hash table does not match the Merkle root"));
+    }
+
+    /// C2: a hostile block hash table is refused before it is read.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn hostile_block_hash_tables_are_refused() {
+        let good = pack_leaves(sample());
+        let header = PackageHeader::read(&good[..HEADER_SIZE as usize]).unwrap();
+        let leaves_off = header.block_off + u64::from(header.block_count) * BLOCK_ENTRY;
+        // The flag on version 1.
+        let error = open_error(reheader(&good, |h| h.version = 1));
+        assert!(error.contains("version 1"), "{error}");
+        // The path table starting inside the leaves.
+        let error = open_error(reheader(&good, |h| h.names_off = leaves_off + 16));
+        assert!(error.contains("block hash table runs into"), "{error}");
+        // The path table far past the end.
+        assert!(PackageReader::from_bytes(
+            "t",
+            reheader(&good, |h| h.names_off = u64::MAX - 8),
+            VerifyMode::Never
+        )
+        .is_err());
+        // More blocks than the tables hold leaves for: the leaves would run past the path
+        // table and the data.
+        assert!(PackageReader::from_bytes(
+            "t",
+            reheader(&good, |h| h.block_count += 1000),
+            VerifyMode::Never
+        )
+        .is_err());
+        assert!(PackageReader::from_bytes(
+            "t",
+            reheader(&good, |h| h.block_count = u32::MAX),
+            VerifyMode::Never
+        )
+        .is_err());
+        // The flag set on a package that has no leaves: the path table is where the leaves
+        // would be, so it is refused, and its signature would not match anyway.
+        let error = open_error(reheader(&pack(sample()), |h| h.flags |= FLAG_BLOCK_LEAVES));
+        assert!(error.contains("block hash table"), "{error}");
+        // No blocks at all: the root is the tag alone, and it opens.
+        let empty = PackageWriter::new(1, 0);
+        let mut empty = empty;
+        empty.set_block_leaves(true);
+        let empty = empty.finish().unwrap();
+        let reader = PackageReader::from_bytes("t", empty, VerifyMode::Always).unwrap();
+        assert_eq!(reader.header().block_count, 0);
+        assert_eq!(reader.block_leaves().unwrap().len(), 0);
+    }
+
+    /// C11: a block changed with its xxh3 rewritten to match passes the 32-bit check, so the
+    /// leaf is what refuses it, before the zstd decoder runs; `verify_all` names it too.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_block_whose_xxh3_was_rewritten_fails_its_leaf_before_it_decodes() {
+        let good = pack_leaves(sample());
+        let reader = PackageReader::from_bytes("t", good.clone(), VerifyMode::Never).unwrap();
+        let (index, block) = reader
+            .blocks()
+            .iter()
+            .enumerate()
+            .find(|(_, block)| block.codec == Codec::Zstd as u8)
+            .map(|(index, block)| (index, *block))
+            .expect("a zstd block");
+        let header = reader.header().clone();
+        let mut bad = good.clone();
+        // The zstd frame's magic: a decoder would fail on it with a decode error.
+        bad[block.offset as usize] ^= 0xff;
+        let stored =
+            bad[block.offset as usize..(block.offset + u64::from(block.csize)) as usize].to_vec();
+        let stored = stored.as_slice();
+        let hash_at = (header.block_off + index as u64 * BLOCK_ENTRY + 20) as usize;
+        let rewritten = block_hash(stored).to_le_bytes();
+        bad[hash_at..hash_at + 4].copy_from_slice(&rewritten);
+        for mode in [VerifyMode::Never, VerifyMode::FirstRead, VerifyMode::Always] {
+            let reader = PackageReader::from_bytes("t", bad.clone(), mode).unwrap();
+            assert_eq!(
+                reader.blocks()[index].hash,
+                block_hash(stored),
+                "xxh3 matches"
+            );
+            let err = reader.read_level(AssetId(3), 1).unwrap_err();
+            assert!(
+                matches!(err, IoError::Corrupt { block, .. } if block == index as u32),
+                "{mode:?}: {err}"
+            );
+            // Every read, not the first only.
+            assert!(matches!(
+                reader.read_level(AssetId(3), 1),
+                Err(IoError::Corrupt { .. })
+            ));
+            let check = reader.verify_all().unwrap();
+            assert_eq!(check.bad_blocks, vec![index as u32]);
+        }
+        // The leaf refuses the stored bytes, before any decoder sees them: the stored read
+        // (what the decoder is then given) fails...
+        for mode in [VerifyMode::Never, VerifyMode::FirstRead, VerifyMode::Always] {
+            let reader = PackageReader::from_bytes("t", bad.clone(), mode).unwrap();
+            for _ in 0..3 {
+                assert!(matches!(
+                    reader.stored_block(index as u32),
+                    Err(IoError::Corrupt { .. })
+                ));
+            }
+        }
+        // ...where without leaves the same forgery passes the 32-bit check and is handed on to
+        // be decoded.
+        let plain = older_reader(&bad);
+        assert_eq!(&*plain.stored_block(index as u32).unwrap(), stored);
+    }
+
+    /// C11: a reader that does not know bit 3, as a build before IO-22 reads, reads every asset
+    /// of a package with leaves: every offset it uses is in the header.
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn a_reader_that_ignores_the_leaves_flag_reads_the_package() {
+        // Signed, so the older reader's signature check runs over the same message.
+        struct Key(ed25519_dalek::SigningKey);
+        impl crate::PackageSigner for Key {
+            fn public_key(&self) -> [u8; 32] {
+                self.0.verifying_key().to_bytes()
+            }
+            fn sign(&self, message: &[u8]) -> [u8; 64] {
+                use ed25519_dalek::Signer;
+                self.0.sign(message).to_bytes()
+            }
+        }
+        let key = Key(ed25519_dalek::SigningKey::from_bytes(&[5; 32]));
+        let dir = std::env::temp_dir().join(format!("euc_io_leaves_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("leaves.mpak");
+        std::fs::write(&path, pack_leaves(sample())).unwrap();
+        crate::sign_package(&path, &key).unwrap();
+        let good = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let trusted = crate::VerifyingKey::from_bytes(key.public_key()).unwrap();
+        let reader = older_reader(&good);
+        crate::verify_package_signature(&reader, &trusted).unwrap();
+        use crate::PackageSigner;
+        assert!(reader.block_leaves().is_none());
+        assert_ne!(reader.header().flags & FLAG_BLOCK_LEAVES, 0, "kept as read");
+        assert_eq!(reader.read_level(AssetId(1), 0).unwrap(), b"hello");
+        assert_eq!(reader.read_level(AssetId(2), 0).unwrap(), b"");
+        assert_eq!(reader.read_level(AssetId(3), 0).unwrap(), b"coarse");
+        assert_eq!(reader.read_level(AssetId(3), 1).unwrap().len(), 200_000);
+        assert!(reader.verify_all().unwrap().ok());
+    }
+
+    /// A reader built as a build before IO-22 builds one: bit 3 unknown, so no leaves are
+    /// parsed, and the header kept as read.
+    fn older_reader(bytes: &[u8]) -> PackageReader {
+        let header = PackageHeader::read(&bytes[..HEADER_SIZE as usize]).unwrap();
+        let mut masked = header.clone();
+        masked.flags &= !FLAG_BLOCK_LEAVES;
+        let extents = Extents::check(&masked, bytes.len() as u64, "t").unwrap();
+        let at = |off: u64, len: u64| bytes[off as usize..(off + len) as usize].to_vec();
+        let mut reader = PackageReader::build(
+            "t".into(),
+            Source::Memory(bytes.to_vec().into()),
+            bytes.len() as u64,
+            masked,
+            &at(header.toc_off, extents.tables_len),
+            &[],
+            &at(header.names_off, header.names_len),
+            &at(header.dict_off, extents.dicts_len),
+            VerifyMode::Always,
+        )
+        .unwrap();
+        reader.header = header;
+        reader
     }
 
     #[test]

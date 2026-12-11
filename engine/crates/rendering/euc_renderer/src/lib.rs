@@ -42,7 +42,9 @@ pub mod visbuffer;
 pub use agent_surface::{
     RenderDebugView, RenderSurface, MAX_CAPTURE_SIZE, MAX_TIMING_FRAMES, UNBUILT_DEBUG_VIEWS,
 };
-pub use bind_cache::{BindCacheStats, BindGroupCache, BIND_GROUP_KEEP_FRAMES, MAX_CACHED_ENTRIES};
+pub use bind_cache::{
+    BindCacheStats, BindGroupCache, Recorder, BIND_GROUP_KEEP_FRAMES, MAX_CACHED_ENTRIES,
+};
 pub use canvas::{
     canvas_to_window, canvas_viewport, cycle_palette, light_at, soft_disc_rgba, window_to_canvas,
     BitmapFont, Canvas2d, Canvas2dFeature, CanvasBlend, CanvasFont, CanvasFrame, CanvasGrade,

@@ -605,12 +605,36 @@ Person check:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TILE-02 | todo |
+| P4 | M | TILE-02 | review |
 
 **Scope.** `tilemap_*` tools to read and paint layers with contract tests, and a tile paint tool in the
 world editor.
 
 **Spec.** What to build item 7.
+
+**Expanded (2026-12-10, against `main` at `27d5596`).** Engine side only: the world editor's
+paint tool is the studio's and is filed there. `euc_tilemap` gains a `tools` feature (optional
+`euc_agent_surface` without `host`, and `serde_json`; build README rule 12) holding
+`TilemapSurface` in `src/agent_surface.rs`, registered by `euc_engine_mcp`. No map file
+convention existed, so the tools set one: a cooked map is a `TileMapAsset` as RON in a
+`.tilemap.ron` file under the project root, named by its path. Tools: `tilemap_list`,
+`tilemap_info`, `tilemap_read` (a rectangle of a tile or value layer, at most 4,096 cells),
+`tilemap_paint` (`asset.write`; cells or a fill, at most 65,536, whole-map validation before an
+atomic write, the changed cells returned as they were for undo, `dry_run`) and
+`tilemap_validate`. Paths stay under the root.
+
+**Tests.** `src/agent_surface_tests.rs`: the contract of every tool, list/info/validate,
+paths kept in the project, reads with empty cells as `null` and clipped rectangles, the read cap,
+paint and paint-back restoring the map, fills and value layers, a refused paint leaving the file
+byte for byte, and `asset.write` required; `euc_engine_mcp`'s `tests/contract.rs` over every
+served tool.
+
+**Done when.** `cargo test -p euc_tilemap --features tools`; `cargo test -p euc_engine_mcp
+--test contract`; `cargo run -p xtask -- ci`.
+
+**Built (review).** As expanded above. Still open:
+- The world editor's tile paint tool (studio).
+- Object editing on the agent surface (the tools read object layers' names and counts only).
 
 ### TILE-05 Chunked streamed layers
 

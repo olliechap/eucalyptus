@@ -58,19 +58,25 @@ deny = [
     { crate = "symphonia-codec-aac", reason = "APIPE-08: AAC is not imported" },
     { crate = "parry3d", wrappers = ["rapier3d", "euc_physics_cook"], reason = "PHYS-04: parry3d is used directly only by euc_physics_cook; euc_physics reaches it through rapier3d" },
     { crate = "rapier3d", wrappers = ["euc_physics"], reason = "PHYS-D9: rapier3d is wrapped by euc_physics only" },
-    { crate = "socket2", wrappers = ["euc_platform", "tokio", "tonic"], reason = "PLAT-06: socket options only, inside euc_platform's open_udp; tokio and tonic only inside euc_online_svc; the no-async-runtime check keeps them out of clients and servers" },
+    { crate = "socket2", wrappers = ["euc_platform", "tokio", "tonic", "wtransport", "quinn", "quinn-udp"], reason = "PLAT-06: socket options only, inside euc_platform's open_udp; tokio and tonic only inside euc_online_svc and the gateway; the no-async-runtime check keeps them out of clients and servers" },
     { crate = "tonic", wrappers = ["euc_online_svc", "tonic-prost", "tonic-web"], reason = "ONLN-02: gRPC only in the services" },
     { crate = "axum", wrappers = ["euc_online_svc", "tonic"], reason = "ONLN-02: health and metrics HTTP only in the services (delegated review 2026-11-02)" },
     { crate = "tonic-web", wrappers = ["euc_online_svc"], reason = "ONLN-02: gRPC-Web serving only in the services (delegated review 2026-11-02)" },
     { crate = "font8x8", wrappers = ["euc_renderer"], reason = "REND-22: the canvas's built-in debug font" },
-    { crate = "ring", wrappers = ["euc_tls", "rcgen", "rustls", "rustls-webpki"], reason = "TRAN-11: packet AEAD only through euc_tls" },
-    { crate = "rustls", wrappers = ["euc_tls", "quinn-proto", "rustls-platform-verifier", "tokio-rustls"], reason = "TELE-03: TLS only through euc_tls (delegated review 2026-11-01)" },
+    { crate = "ring", wrappers = ["euc_tls", "rcgen", "rustls", "rustls-webpki", "quinn-proto"], reason = "TRAN-11: packet AEAD only through euc_tls" },
+    { crate = "rustls", wrappers = ["euc_tls", "quinn-proto", "rustls-platform-verifier", "tokio-rustls", "quinn", "wtransport"], reason = "TELE-03: TLS only through euc_tls (delegated review 2026-11-01)" },
     { crate = "rustls-platform-verifier", wrappers = ["euc_tls"], reason = "TELE-03: certificate checks only in euc_tls" },
     { crate = "rcgen", wrappers = ["euc_tls"], reason = "TELE-03: self-signed certificates only in euc_tls" },
     { crate = "tokio-rustls", wrappers = ["euc_tls"], reason = "ONLN-18: async TLS only through euc_tls's tokio feature" },
     { crate = "aws-lc-rs", reason = "TELE-03: the ring provider is chosen; switching is a reviewed change" },
     { crate = "aws-lc-sys", reason = "TELE-03: the ring provider is chosen; switching is a reviewed change" },
     { crate = "prost", wrappers = ["euc_online", "euc_online_svc", "tonic-prost", "prost-build", "prost-reflect", "prost-types", "protox"], reason = "ONLN-01: protobuf wire types live in euc_online; the generators are xtask-only" },
+    { crate = "wtransport", wrappers = ["euc_webtransport_gw"], reason = "TRAN-35: WebTransport only in the gateway service (delegated review 2026-12-11, reviews/tran35-crate-ruling.md)" },
+    { crate = "wtransport-proto", wrappers = ["wtransport"], reason = "TRAN-35" },
+    { crate = "quinn", wrappers = ["wtransport"], reason = "TRAN-35: quinn's tokio front end only inside the gateway service; the engine drives quinn-proto itself (TRAN-05)" },
+    { crate = "quinn-proto", wrappers = ["quinn"], reason = "TRAN-35; TRAN-05 adds euc_transport_quic" },
+    { crate = "quinn-udp", wrappers = ["quinn"], reason = "TRAN-35" },
+    { crate = "rustls-native-certs", wrappers = ["rustls-platform-verifier", "wtransport"], reason = "TRAN-35: the OS trust store only through euc_tls's verifier; wtransport's client path is unused" },
     { crate = "sdl3-sys", wrappers = ["euc_platform"], reason = "PLAT-10: desktop gamepads only, inside euc_platform (delegated review 2026-11-01)" },
     { crate = "sdl3-src", wrappers = ["sdl3-sys"], reason = "PLAT-10: SDL is built from source by sdl3-sys" },
 ]
@@ -111,6 +117,22 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 [[bans.features]]
 crate = "rustls"
 deny = ["aws_lc_rs", "aws-lc-rs", "fips", "prefer-post-quantum"]
+
+# WebTransport (TRAN-35; reviews/tran35-crate-ruling.md, C5): wtransport with ring and its quinn
+# front end only, never its self-signed identity or aws-lc-rs; quinn and quinn-proto with no
+# aws-lc-rs, platform verifier, other runtimes, qlog or log.
+[[bans.features]]
+crate = "wtransport"
+allow = ["ring", "quinn"]
+exact = true
+
+[[bans.features]]
+crate = "quinn"
+deny = ["aws-lc-rs", "aws-lc-rs-fips", "rustls-aws-lc-rs", "rustls-aws-lc-rs-fips", "platform-verifier", "runtime-async-std", "runtime-smol", "async-io", "async-std", "smol", "qlog", "log", "__rustls-post-quantum-test"]
+
+[[bans.features]]
+crate = "quinn-proto"
+deny = ["aws-lc-rs", "aws-lc-rs-fips", "rustls-aws-lc-rs", "rustls-aws-lc-rs-fips", "platform-verifier", "qlog", "log", "rustls-log"]
 
 # Async TLS (ONLN-18; reviews/onln18-plan-review.md, C1): no aws-lc-rs, no FIPS mode, no 0-RTT
 # early data, and no `log` dependency (the services log through tracing).
