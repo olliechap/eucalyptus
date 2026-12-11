@@ -31,6 +31,17 @@ euc_geometry_build = { workspace = true }
 euc_geometry_format = { workspace = true }
 euc_terrain_cook = { workspace = true }
 euc_verify_harness = { workspace = true }
+# The steady frame with the shipped 3D features on (REND-53): the sky and fog, particles, post,
+# and the allocator and profiler zones that count its allocations.
+euc_env_render = { workspace = true }
+euc_kernel = { workspace = true }
+euc_memory = { workspace = true }
+euc_post = { workspace = true }
+euc_vfx = { workspace = true }
+
+[[test]]
+name = "bench_frame_features"
+harness = false
 
 [lints.rust]
 unsafe_code = "forbid"

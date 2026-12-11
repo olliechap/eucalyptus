@@ -153,8 +153,16 @@ impl VtGpu {
                 side,
                 side,
                 atlas_format(format),
-                // Copied from when the atlas resizes.
-                TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
+                // Copied from when the atlas resizes; an uncompressed atlas is also drawn into
+                // by runtime textures' producers (REND-44).
+                if format.is_block() {
+                    TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC
+                } else {
+                    TextureUsage::SAMPLED
+                        | TextureUsage::COPY_DST
+                        | TextureUsage::COPY_SRC
+                        | TextureUsage::COLOR_TARGET
+                },
             ))
             .map_err(rhi)
     }

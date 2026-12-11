@@ -27,7 +27,7 @@ use euc_renderer::{
 };
 use euc_renderer_vt::VT_FEEDBACK;
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindingResource, ColorTarget, Device, Format, GpuTimestamp,
+    BindGroupLayout, BindingResource, ColorTarget, Device, Format, GpuTimestamp,
     GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, RhiError, StoreOp, TextureRegion,
     TimestampPool,
 };
@@ -464,29 +464,25 @@ impl MaterialFeature {
                                     continue;
                                 };
                                 ctx.encoder.set_pipeline(pipeline);
-                                ctx.encoder.bind_transient(
+                                ctx.bind_sequential(
                                     0,
-                                    &BindGroupDesc::sequential(
-                                        "renderer.view",
-                                        view_layout,
-                                        vec![BindingResource::buffer(view)],
-                                    ),
+                                    "renderer.view",
+                                    view_layout,
+                                    [BindingResource::buffer(view)],
                                 );
                                 ctx.encoder.set_bind_group(1, scene_group);
-                                ctx.encoder.bind_transient(
+                                ctx.bind_sequential(
                                     2,
-                                    &BindGroupDesc::sequential(
-                                        "materials.vis_resolve",
-                                        vis_layout,
-                                        vec![
-                                            BindingResource::buffer(clusters),
-                                            BindingResource::buffer(mesh_buffers[0]),
-                                            BindingResource::buffer(mesh_buffers[1]),
-                                            BindingResource::buffer(mesh_buffers[2]),
-                                            BindingResource::Texture(ids),
-                                            BindingResource::buffer(tiles),
-                                        ],
-                                    ),
+                                    "materials.vis_resolve",
+                                    vis_layout,
+                                    [
+                                        BindingResource::buffer(clusters),
+                                        BindingResource::buffer(mesh_buffers[0]),
+                                        BindingResource::buffer(mesh_buffers[1]),
+                                        BindingResource::buffer(mesh_buffers[2]),
+                                        BindingResource::Texture(ids),
+                                        BindingResource::buffer(tiles),
+                                    ],
                                 );
                                 ctx.encoder.set_bind_group(3, item.bind_group);
                                 ctx.encoder.draw_indirect(
@@ -578,28 +574,24 @@ impl MaterialFeature {
                     if !ctx.begin_render_pass() {
                         return;
                     }
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "renderer.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view)],
-                        ),
+                        "renderer.view",
+                        view_layout,
+                        [BindingResource::buffer(view)],
                     );
                     ctx.encoder.set_bind_group(1, scene_group);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         2,
-                        &BindGroupDesc::sequential(
-                            "materials.decal",
-                            decal_layout,
-                            vec![
-                                BindingResource::buffer(buffers.records),
-                                BindingResource::buffer(buffers.order),
-                                BindingResource::Texture(depth),
-                                BindingResource::Texture(normal),
-                                BindingResource::Texture(ids),
-                            ],
-                        ),
+                        "materials.decal",
+                        decal_layout,
+                        [
+                            BindingResource::buffer(buffers.records),
+                            BindingResource::buffer(buffers.order),
+                            BindingResource::Texture(depth),
+                            BindingResource::Texture(normal),
+                            BindingResource::Texture(ids),
+                        ],
                     );
                     for run in &runs {
                         ctx.encoder.set_pipeline(run.pipeline);
@@ -667,27 +659,23 @@ impl MaterialFeature {
                         return;
                     }
                     ctx.encoder.set_pipeline(merge);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "renderer.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view)],
-                        ),
+                        "renderer.view",
+                        view_layout,
+                        [BindingResource::buffer(view)],
                     );
                     ctx.encoder.set_bind_group(1, scene_group);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         2,
-                        &BindGroupDesc::sequential(
-                            "materials.decal_merge",
-                            merge_layout,
-                            vec![
-                                BindingResource::Texture(src),
-                                BindingResource::Texture(normal),
-                                BindingResource::Texture(surface),
-                                BindingResource::Texture(emissive),
-                            ],
-                        ),
+                        "materials.decal_merge",
+                        merge_layout,
+                        [
+                            BindingResource::Texture(src),
+                            BindingResource::Texture(normal),
+                            BindingResource::Texture(surface),
+                            BindingResource::Texture(emissive),
+                        ],
                     );
                     ctx.encoder.draw(3, 1, 0, 0);
                     ctx.end_render_pass();

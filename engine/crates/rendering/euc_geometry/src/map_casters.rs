@@ -12,7 +12,8 @@
 use std::sync::Arc;
 
 use euc_math::{Vec3, WorldPos};
-use euc_rhi::{BindGroup, BindGroupDesc, Buffer, CommandEncoder};
+use euc_renderer::PassContext;
+use euc_rhi::{BindGroup, BindGroupLayout, BindingResource, Buffer};
 
 /// The shadow maps of one view, as a feature casting into them sees them.
 #[derive(Clone, Copy, Debug)]
@@ -38,13 +39,17 @@ pub fn sphere_in_planes(planes: &[[f32; 4]; 6], center: Vec3, radius: f32) -> bo
 }
 
 /// What a [`MapCasterDraws`] records one map's draws with, inside that map's depth-only render
-/// pass (`Depth32Float`, reverse-Z, cleared to 0). The pipeline is the caller's to set.
-pub struct MapCasterPass<'a> {
-    pub encoder: &'a mut CommandEncoder,
+/// pass (`Depth32Float`, reverse-Z, cleared to 0). The pipeline is the caller's to set; groups
+/// bind through the pass's kept bind groups ([`PassContext::bind`], REND-53).
+pub struct MapCasterPass<'a, 'p> {
+    /// The map's pass: its encoder, and the bind groups kept across frames.
+    pub ctx: &'a mut PassContext<'p>,
     /// The map, as an index into [`CasterMaps::planes`].
     pub map: usize,
-    /// Group 0: the map's view uniforms (the renderer's view layout).
-    pub view: &'a BindGroupDesc,
+    /// Group 0's layout: the renderer's view layout.
+    pub view_layout: BindGroupLayout,
+    /// Group 0's one entry: the map's view uniforms.
+    pub view: BindingResource,
     /// Group 1: the GPU scene.
     pub scene: BindGroup,
     /// A storage buffer holding what [`MapCasters::cast`] appended, at the offsets it appended
@@ -52,12 +57,24 @@ pub struct MapCasterPass<'a> {
     pub data: Buffer,
 }
 
+impl MapCasterPass<'_, '_> {
+    /// Binds the map's view uniforms at group `index`.
+    pub fn bind_view(&mut self, index: u32) {
+        self.ctx.bind_sequential(
+            index,
+            "shadow.caster_view",
+            self.view_layout,
+            [self.view.clone()],
+        );
+    }
+}
+
 /// One view's casters of a feature, culled against its maps.
 pub trait MapCasterDraws: Send + Sync {
     /// Casters drawn, summed over every map.
     fn casters(&self) -> u32;
     /// Records map `pass.map`'s draws.
-    fn record(&self, pass: &mut MapCasterPass<'_>);
+    fn record(&self, pass: &mut MapCasterPass<'_, '_>);
     /// Render graph buffers the draws read as vertices, such as [`crate::SKINNED`], which a
     /// compute pass writes earlier in the frame (CHAR-21). The map's pass declares a vertex read
     /// of each one the graph has, so it runs after the writer and behind its barrier. None by
