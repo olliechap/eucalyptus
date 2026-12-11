@@ -340,9 +340,10 @@ fn full_history_used(client: &Client) -> bool {
 
 // Measured on lavapipe, 2026-12-11 (POST-26): the Rgba16Float run's FLIP mean against
 // `masked_card.png`, the compact history's golden, is 0.0142 (p99 0.044, max 0.048), and the
-// compact run's is 0. The gap is rounding noise of the compact history, not a lag. The bound is
-// the measurement times 1.3, rounded up at two significant figures
-// (reviews/post26-golden-ruling.md C2); re-measure it when either history path moves (C9).
+// compact run's is 0. The gap is rounding noise of the compact history (6 and 5 mantissa
+// bits); any lag is under 0.1 code. The bound is the measurement times 1.3, rounded up at two
+// significant figures (reviews/post26-golden-ruling.md C2); re-measure it when either history
+// path moves (C9).
 const MASKED_CARD_FULL_HISTORY_FLIP: f32 = 0.019;
 
 /// From below, a one-sided card shows only the sky through it; a double-sided one draws its
