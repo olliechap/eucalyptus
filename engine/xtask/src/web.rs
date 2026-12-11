@@ -927,11 +927,22 @@ fn smoke_extra_switches() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// What the fixture's golden does with a smoke run's WebGL2 shot (VER-31; the #907 review's R1).
+/// The limits a golden compare uses (VER-43): the golden was taken on SwiftShader, so a hardware
+/// adapter's shot is held to `verify.golden.hardware_image_*` instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoldenLimits {
+    /// `verify.golden.image_*`, the golden's own adapter.
+    Software,
+    /// `verify.golden.hardware_image_*` (`euc-verify flip --hardware`).
+    Hardware,
+}
+
+/// What the fixture's golden does with a smoke run's WebGL2 shot (VER-31; the #907 review's R1;
+/// VER-43).
 #[derive(Debug, PartialEq, Eq)]
 pub enum GoldenVerdict {
-    /// SwiftShader at the golden's size: compare by FLIP.
-    Compare,
+    /// A shot at the golden's size from a named adapter: compare by FLIP within these limits.
+    Compare(GoldenLimits),
     /// Not comparable, and not a failure: the reason, for one log line.
     Skip(String),
     /// SwiftShader on Linux at another size: the golden's own platform changed.
@@ -956,13 +967,16 @@ fn software_adapter(adapter: &str) -> bool {
     adapter.contains("SwiftShader") && adapter.contains("(cpu")
 }
 
-/// The golden came from SwiftShader on Linux at its own size, which is where ci runs, so only
-/// such a shot is compared. On Linux a SwiftShader shot of another size fails, and so does a
-/// missing or hardware adapter line, unless [`SMOKE_SWITCHES_VAR`] chose the switches (`overridden`;
-/// the #907 review's E2): ci's default switches always give SwiftShader there, so anything else
-/// means the run changed under the golden. Anything else (a hardware adapter off Linux or under
-/// the override, or SwiftShader at another size off Linux, where the page's canvas is not the
-/// golden's size) is skipped with a line naming the adapter and size.
+/// The golden came from SwiftShader on Linux at its own size, which is where ci runs. Such a shot
+/// is compared within the golden's limits, and so is SwiftShader at that size on any OS. On Linux a
+/// SwiftShader shot of another size fails, and so does a missing or hardware adapter line, unless
+/// [`SMOKE_SWITCHES_VAR`] chose the switches (`overridden`; the #907 review's E2): ci's default
+/// switches always give SwiftShader there, so anything else means the run changed under the
+/// golden. A named hardware adapter at the golden's size off Linux, or on Linux under the
+/// override, is compared within the hardware limits (VER-43; the fixture is flat axis-aligned
+/// quads, so a GPU should come close). Anything else (an unnamed adapter, or a shot of another
+/// size off Linux, where the page's canvas is not the golden's size) is skipped with a line naming
+/// the adapter and size.
 pub fn golden_verdict(
     adapter: Option<&str>,
     shot: (u32, u32),
@@ -976,7 +990,7 @@ pub fn golden_verdict(
     let software = adapter.is_some_and(software_adapter);
     let size = |(w, h): (u32, u32)| format!("{w}x{h}");
     if software && shot == golden {
-        return GoldenVerdict::Compare;
+        return GoldenVerdict::Compare(GoldenLimits::Software);
     }
     if software && linux {
         return GoldenVerdict::Fail(format!(
@@ -989,6 +1003,9 @@ pub fn golden_verdict(
         return GoldenVerdict::Fail(format!(
             "the WebGL2 run drew on {name}, not SwiftShader, on Linux with the default switches, so the golden cannot be compared; set {SMOKE_SWITCHES_VAR} to run on another adapter on purpose"
         ));
+    }
+    if adapter.is_some() && !software && shot == golden {
+        return GoldenVerdict::Compare(GoldenLimits::Hardware);
     }
     GoldenVerdict::Skip(format!(
         "golden not compared: the WebGL2 run drew on {name}, {}; the golden is SwiftShader's at {} (Linux)",
@@ -2539,17 +2556,22 @@ mod tests {
         assert!(engine.join(super::FIXTURE_GOLDEN).is_file());
     }
 
-    /// R1 of the #907 review: the golden compares only SwiftShader at its own size.
+    /// R1 of the #907 review, and VER-43: SwiftShader at the golden's size is compared within the
+    /// golden's limits, a named hardware adapter at that size off Linux within the hardware ones.
     #[test]
-    fn the_golden_compares_only_swiftshader_at_its_size() {
-        use super::{golden_verdict, GoldenVerdict};
+    fn the_golden_compares_swiftshader_and_a_hardware_adapter_at_its_size_with_their_own_limits() {
+        use super::{golden_verdict, GoldenLimits, GoldenVerdict};
         // The adapter lines of the Linux ci logs and of Ollie's Windows run.
         let swiftshader = "euc: gpu adapter ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver) (cpu,  WebGL 2.0 (OpenGL ES 3.0 Chromium))";
         let d3d11 = "euc: gpu adapter ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11) (integrated, WebGL 2.0 (OpenGL ES 3.0 Chromium))";
         let golden = (960, 340);
         assert_eq!(
             golden_verdict(Some(swiftshader), golden, golden, true, false),
-            GoldenVerdict::Compare
+            GoldenVerdict::Compare(GoldenLimits::Software)
+        );
+        assert_eq!(
+            golden_verdict(Some(swiftshader), golden, golden, false, false),
+            GoldenVerdict::Compare(GoldenLimits::Software)
         );
         assert!(matches!(
             golden_verdict(Some(swiftshader), (936, 442), golden, true, false),
@@ -2563,11 +2585,16 @@ mod tests {
             golden_verdict(Some(swiftshader), (936, 442), golden, false, false),
             GoldenVerdict::Skip(_)
         ));
-        // Off Linux a hardware adapter at the golden's size is still not compared.
-        assert!(matches!(
+        // Off Linux a hardware adapter at the golden's size is compared within the hardware
+        // limits (VER-43), with or without the override.
+        assert_eq!(
             golden_verdict(Some(d3d11), golden, golden, false, false),
-            GoldenVerdict::Skip(_)
-        ));
+            GoldenVerdict::Compare(GoldenLimits::Hardware)
+        );
+        assert_eq!(
+            golden_verdict(Some(d3d11), golden, golden, false, true),
+            GoldenVerdict::Compare(GoldenLimits::Hardware)
+        );
         assert!(matches!(
             golden_verdict(None, golden, golden, false, false),
             GoldenVerdict::Skip(_)
@@ -2578,7 +2605,7 @@ mod tests {
     /// missing or hardware adapter line fails, unless EUC_SMOKE_CHROME_ARGS chose the switches.
     #[test]
     fn on_linux_only_the_override_lets_a_hardware_or_unnamed_adapter_skip() {
-        use super::{golden_verdict, GoldenVerdict, SMOKE_SWITCHES_VAR};
+        use super::{golden_verdict, GoldenLimits, GoldenVerdict, SMOKE_SWITCHES_VAR};
         let vulkan = "euc: gpu adapter ANGLE (NVIDIA, Vulkan 1.3.277 (NVIDIA GeForce RTX 3060), NVIDIA) (discrete, WebGL 2.0 (OpenGL ES 3.0 Chromium))";
         let golden = (960, 340);
         assert!(matches!(
@@ -2589,6 +2616,12 @@ mod tests {
             golden_verdict(None, golden, golden, true, false),
             GoldenVerdict::Fail(why) if why.contains("an adapter it did not name")
         ));
+        // Under the override a hardware adapter at the golden's size is compared within the
+        // hardware limits (VER-43); at another size it is skipped.
+        assert_eq!(
+            golden_verdict(Some(vulkan), golden, golden, true, true),
+            GoldenVerdict::Compare(GoldenLimits::Hardware)
+        );
         assert!(matches!(
             golden_verdict(Some(vulkan), (1024, 512), golden, true, true),
             GoldenVerdict::Skip(why) if why.contains("RTX 3060") && why.contains("1024x512")
