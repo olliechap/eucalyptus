@@ -1349,6 +1349,7 @@ dependencies = [
  "euc_kernel",
  "euc_knowledge",
  "euc_lighting",
+ "euc_lighting_bake",
  "euc_materials",
  "euc_math",
  "euc_memory",
@@ -1702,6 +1703,7 @@ dependencies = [
 name = "euc_lighting_bake"
 version = "0.1.0"
 dependencies = [
+ "euc_agent_surface",
  "euc_asset_db",
  "euc_asset_format",
  "euc_asset_pipeline",
@@ -1719,6 +1721,7 @@ dependencies = [
  "euc_world",
  "euc_world_cook",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

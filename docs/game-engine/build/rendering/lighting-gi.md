@@ -6243,7 +6243,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-22 | todo |
+| P4 | S | LGT-22 | review |
 
 **Scope (outline).** The agent surface's `light.bake` (`{cells: [CellId], quality}` to a job
 id, `asset.write`): starts LGT-22's cell bake of the session's cooked world in the cook farm,
@@ -6256,6 +6256,13 @@ bytes `eucalyptus-cook light bake` gives.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Agent surface,
 `light.bake`).
+
+**Built (review).** `euc_lighting`: `LightBaker`, `light_bake_input` and `LightSurface::with_baker`, which offers `light_bake` (`asset.write`) beside the `light_*` tools (one namespace, so the bake comes from the crate above through a trait, as terrain's GPU capture does). `euc_lighting_bake` (`tools` feature): `ProjectBaker` over a project root, and `BakeQuality` with `cook_light_bake_at`, which `cook_light_bake` calls with `Project`, so the command's bytes are unchanged. `euc_engine_mcp` depends on `euc_lighting_bake` with `tools` (layer 3 below 6; no new edge in `layers.ron`) and registers the light surface with the baker. Input: `{world, bake, cells?, quality?, out?, payloads?}`, every path relative to the project and refused when it leaves it; output per cell its probe volumes, lightmaps, captures, steps, cache hits and double-cook mismatches, and the totals. Tests (`tests/light_command.rs`, `light_bake_tool`, with `--features tools`): `one_cell_gives_the_bytes_the_command_gives` (the gate: the command in one project and the tool in another, two caches, the same two files; a second tool run reads both steps from the cache), `a_quality_preset_sets_rays_and_samples`, `light_bake_needs_asset_write_and_stays_in_the_project`.
+
+Deviations from the outline, for the reviewer:
+- **No job id and no cook farm.** The engine server has no job queue and the asset pipeline no cook farm (asset-pipeline "Still to do"), so `light_bake` bakes to the end and returns the report. A bake of many cells at `high` can take minutes; the job form waits for job plumbing.
+- **The world is a cooked folder in the project, not "the session's cooked world":** a session holds no cooked world. The tool takes the same `world` and `bake` inputs the command takes.
+- **Presets** (rays a probe, samples a lightmap texel, samples a capture texel): `preview` 128/16/8, `standard` 1,024/256/64 (the bake's defaults), `high` 4,096/1,024/256, and `project` (the default) which changes nothing. Each preset is a different cache key, as any settings change is.
 
 ### LGT-36 Run-time blending between baked time keys
 

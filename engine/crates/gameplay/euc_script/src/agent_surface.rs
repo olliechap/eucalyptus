@@ -14,14 +14,18 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
+use crate::agent_call::CallTool;
 use crate::{
     DiagnosticSite, GraphCompiler, GraphDiagnostic, GraphProgram, RustEmit, ScriptApi, ScriptGraph,
     ScriptHost, ScriptModuleId, Severity, EMIT_VERSION, GRAPH_EXTENSION,
 };
+use euc_agent_surface::session::{session_arg, SessionAccess};
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
 };
+use euc_reflect::TypeRegistry;
 use serde_json::{json, Value};
 
 /// Deepest folder nesting `script_errors` searches.
@@ -44,6 +48,8 @@ pub struct ScriptSurface {
     programs: Vec<(String, String, GraphProgram)>,
     /// Whether `script_emit_rust` is offered.
     emit_tool: bool,
+    /// The sessions and registry `script_call` works on, when it is offered.
+    call_tool: Option<CallTool>,
 }
 
 impl ScriptSurface {
@@ -54,7 +60,21 @@ impl ScriptSurface {
             loaded: BTreeMap::new(),
             programs: Vec::new(),
             emit_tool: false,
+            call_tool: None,
         }
+    }
+
+    /// Also offers `script_call` (SCRIPT-19): calls a `#[script_api(call)]` function in one of
+    /// `sessions`, with the session's `World` lent as context. The function is looked up in the
+    /// session's own registry, an `Arc<TypeRegistry>` part a game's session holds, or else in
+    /// `registry`.
+    pub fn with_call_tool(
+        mut self,
+        sessions: Arc<dyn SessionAccess>,
+        registry: Arc<TypeRegistry>,
+    ) -> Self {
+        self.call_tool = Some(CallTool { sessions, registry });
+        self
     }
 
     /// Also offers `script_emit_rust`: a compiled graph as the Rust module the graph back end
@@ -414,6 +434,32 @@ impl AgentSurface for ScriptSurface {
             .example("Reload a graph", serde_json::json!({"graph": "content/scripts/door.mgraph"}))
             .input(graph),
         ];
+        if self.call_tool.is_some() {
+            tools.push(
+                ToolDesc::new(
+                    "script_call",
+                    "Call a script API function",
+                    "Calls a function of the script API marked `call` in a headless session, with the session's world lent as its host context. Name it by path (or a unique last segment) or by id, as schema_read lists them; pass its arguments as an object keyed by parameter name or an array in order, each built by the parameter's type (a struct from an object, an enum from its variant name or {variant, payload}). Returns the result as JSON, or ok false with the call error. Internal functions are refused unless the session's `script.call.allow_internal` setting is on.",
+                    Permission::WorldWrite,
+                )
+                .example(
+                    "Read the wind at a point",
+                    json!({"session": "s1", "function": "euc_weather::wind::speed", "args": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}, "altitude_m": 10.0}}),
+                )
+                .output(json!({"type": "object", "properties": {"function": {"type": "string"}, "id": {"type": "string"}, "signature": {"type": "string"}, "ok": {"type": "boolean"}, "result": {}, "error": {"type": "object"}}, "required": ["function", "id", "signature", "ok"]}))
+                .input(json!({
+                    "type": "object",
+                    "properties": {
+                        "session": session_arg(),
+                        "function": { "type": "string", "minLength": 1, "description": "The function's path, or the last segment of exactly one path." },
+                        "id": { "type": "string", "minLength": 1, "description": "The function's id, 16 hex digits, as schema_read lists it." },
+                        "args": { "type": ["object", "array"], "description": "The arguments: an object keyed by parameter name, or an array in parameter order." }
+                    },
+                    "required": ["session"],
+                    "additionalProperties": false
+                })),
+            );
+        }
         if self.emit_tool {
             tools.push(
                 ToolDesc::new(
@@ -449,6 +495,10 @@ impl AgentSurface for ScriptSurface {
             "script_errors" => self.errors(args),
             "script_reload" => self.reload(args),
             "script_emit_rust" if self.emit_tool => self.emit_rust(args),
+            "script_call" => match &self.call_tool {
+                Some(call) => call.call(args),
+                None => Err(ToolError::failed("`script_call` is not offered here")),
+            },
             _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
         }
         .map(ToolOutput::new)
