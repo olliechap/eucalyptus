@@ -38,6 +38,10 @@ pub fn atlas_format(format: VtPageFormat) -> Format {
         VtPageFormat::Bc7Srgb => Format::Bc7RgbaUnormSrgb,
         VtPageFormat::Bc5Unorm => Format::Bc5RgUnorm,
         VtPageFormat::Bc6hUfloat => Format::Bc6hRgbUfloat,
+        VtPageFormat::Etc2Rgba8Unorm => Format::Etc2Rgba8Unorm,
+        VtPageFormat::Etc2Rgba8Srgb => Format::Etc2Rgba8UnormSrgb,
+        VtPageFormat::EacRg11Unorm => Format::EacRg11Unorm,
+        VtPageFormat::Rgb9e5Ufloat => Format::Rgb9e5Ufloat,
     }
 }
 
@@ -156,8 +160,9 @@ impl VtGpu {
                 side,
                 atlas_format(format),
                 // Copied from when the atlas resizes; an uncompressed atlas is also drawn into
-                // by runtime textures' producers (REND-44).
-                if format.is_block() {
+                // by runtime textures' producers (REND-44). RGB9E5 cannot be rendered to
+                // (APIPE-50c), so its atlas, as a block one, is only copied into.
+                if format.is_block() || format == VtPageFormat::Rgb9e5Ufloat {
                     TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC
                 } else {
                     TextureUsage::SAMPLED

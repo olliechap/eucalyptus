@@ -406,7 +406,7 @@ impl VtParams {
     pub fn new(id: VirtualTextureId, header: &VtHeader, settings: &VtSettings) -> Self {
         let l = header.layout;
         // Kept in the format a device without BC holds (REND-40).
-        let fallback = crate::twin::decode(header.format.uncompressed(), &header.fallback);
+        let fallback = crate::twin::decode_fallback(header);
         Self {
             size: [l.width, l.height],
             page_texels: l.page_texels,

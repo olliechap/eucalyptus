@@ -1685,6 +1685,10 @@ fn source_key_at(ctx: &Ctx, job: &Job, anim_version: u32) -> CacheKey {
             )
             .as_bytes(),
         );
+        // An `Etc2` target's pages became ETC2 and RGB9E5 with APIPE-50c; only its keys move.
+        if ctx.target.compression == Compression::Etc2 {
+            key = key.input("virtual-texture-etc2", b"pages");
+        }
     }
     key.finish()
 }

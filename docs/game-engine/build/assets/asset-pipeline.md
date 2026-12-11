@@ -3789,7 +3789,7 @@ PIPE-D3).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | APIPE-51 | todo |
+| P4w | L | APIPE-51, APIPE-50b | todo |
 
 **Goal.** Filed by the PR #1022 review (condition 3). The texture cook's 4K budget (1.5 s target,
 4 s hard limit on 16 cores) is likely missed by `bench_etc2_4k`: only block encoding runs on the
@@ -3800,8 +3800,9 @@ job pool, and mip filtering, the sRGB stage and level assembly run on one thread
 stage, level assembly) on the job pool, the same bytes on any worker count; (b) the ETC2 search's
 cost (`etc2_rgb_encode_block` decodes and scores every candidate, eight distances for each T/H
 seed, plus a refit), keeping its quality as a floor; (c) a 16-core or `taskset` scaling record for
-both `bench_bc7_4k` and `bench_etc2_4k`. The milestone and size are placeholders the plan check
-requires (P4, M); a person sets them.
+both `bench_bc7_4k` and `bench_etc2_4k`. Milestone, size and dependencies:
+`reviews/apipe52-sizing-ruling.md` (it may split into (a) with BC7's half of (c), and (b) with
+ETC2's half, each M).
 
 **Done when.** Both benches' scaling records project within the 1.5 s target on 16 cores (or the
 reference run shows it), every texture's bytes are unchanged on any worker count, and
@@ -3937,7 +3938,7 @@ package writes no list; `xtask`'s argument test for `--content-etc2`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | APIPE-50b | todo |
+| P4w | M | APIPE-50b | review |
 
 **Goal.** Split from APIPE-50b (ruling C4). In `web-client-etc2` the impostor cook and the
 virtual-texture cook keep their atlases and pages uncompressed, so a 3D web game's impostors and
@@ -3953,4 +3954,53 @@ device has it, as they are; `cargo run -p xtask -- ci`.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md);
 [renderer.md](../../modules/rendering/renderer.md) (virtual texturing).
+
+**Built (review).** Size M by `reviews/apipe52-sizing-ruling.md` (ruling 2). Provisional on:
+APIPE-50b (`review`).
+
+Impostors. `euc_geometry_format`'s `PlaneFormat` appends `Etc2Rgba8` (3) and `EacRg11` (4), 16
+bytes a 4x4 block as BC7 and BC5 (append only; an older reader refuses them as an unknown plane
+format, so `IMPOSTOR_VERSION` stays 1); albedo and surface take `Etc2Rgba8`, normals `EacRg11`.
+`impostor_cook` compresses under `Compression::Etc2` as under `Block`: ETC2 RGBA8 with EAC alpha
+for albedo and surface, EAC RG11 (eleven bits from the plane's eight) for normals. The recipe's
+compression byte for `Etc2` moved from 2 to 3, so only that target's impostor keys moved.
+`euc_geometry`'s upload maps the new planes to `Etc2Rgba8Unorm[Srgb]` and `EacRg11Unorm`, and a
+plane whose family the device lacks is decoded to RGBA8 on the CPU (`decode_plane_level`, with
+`euc_asset_format`'s decoders) instead of failing; this also replaces the old refusal of a BC
+impostor on a device without BC. The shader reads the normal plane's x and y only, so EAC RG11
+needs no shader change.
+
+Virtual textures. `VtPageFormat` appends `Etc2Rgba8Unorm` (7), `Etc2Rgba8Srgb` (8),
+`EacRg11Unorm` (9) and `Rgb9e5Ufloat` (10), append only with no `VT_VERSION` change.
+`vt_page_format` under `Etc2` cooks colour to ETC2 RGBA8 sRGB, linear to ETC2 RGBA8, normals to
+EAC RG11 and HDR that BC6H would hold to RGB9E5 (4 bytes a texel, half of RGBA16F); HDR with alpha
+or negative values keeps RGBA16F. ETC2 pages are RGBA8 with EAC alpha even when opaque, so every
+block page is 16 bytes a block and the atlas arithmetic is unchanged. `decode_page` transcodes the
+ETC2 family on a device without ETC2 (EAC RG11 rounded to eight bits); `is_etc2()` names the
+family. In `euc_renderer_vt`, `atlas_format` maps the new formats; `atlas_page_format` already
+checked `caps.supports`, so a device without ETC2 holds RGBA8 atlases and transcodes as pages
+land, as REND-40 does for BC. RGB9E5 is core in WebGPU and never transcoded, but cannot be
+rendered to, so its atlas is only copied into, and a runtime virtual texture in RGB9E5 is
+refused. A header's fallback for every HDR format, RGB9E5 included, is four halves
+(`twin::decode_fallback`). The cook adds a `virtual-texture-etc2` key input under `Etc2` only,
+so every other target keeps its virtual-texture keys.
+
+Measured on lavapipe (no ETC2, so the transcode path): the GPU sample against the twin within
+0.0012 (ETC2 sRGB), 0.0022 (ETC2 linear), 0.0020 (EAC RG11) and 1.1e-7 (RGB9E5, relative);
+an impostor cooked to ETC2 draws as the uncompressed one within IoU 0.999 and a mean of 0.27 of
+255, and a BC impostor on a device without BC within 0.14. ETC2 impostor planes against the plain
+cook: albedo 51.8 dB, alpha 55.2 dB, surface 49.5 dB at level 0, normals within 9 of 255, inside
+the BC7 test's bounds.
+
+Tests: `etc2_planes_round_trip` and the plane checks in `validate_names_what_is_wrong`
+(`euc_geometry_format`); `etc2_cooks_stay_close_to_plain_ones` (`block_cooks_stay_close_to_plain_ones`
+generalised); `compressed_impostors_draw_on_a_device_with_or_without_their_family`
+(`euc_geometry`); `each_usage_cooks_its_page_format` with `web-client-etc2`;
+`the_twin_samples_block_pages_as_decoded` and `gpu_block_pages_match_the_twin` with the four new
+formats; `the_web_client_etc2_cooks_etc2_and_keeps_every_other_targets_key` unchanged.
+
+Person check: on a device with `texture-compression-etc2`, run
+`gpu_block_pages_match_the_twin` and `compressed_impostors_draw_on_a_device_with_or_without_their_family`
+and confirm they take the native path (`transcodes()` false for the ETC2 formats; the log line's
+`native true`). On lavapipe only the transcode path has run.
 

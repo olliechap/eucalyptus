@@ -974,9 +974,18 @@ fn gpu_block_pages_match_the_twin() {
         VtPageFormat::Bc5Unorm,
         VtPageFormat::Bc6hUfloat,
         VtPageFormat::Rgba16Float,
+        // APIPE-50c: transcoded where the device has no ETC2 (lavapipe), held as they are
+        // where it has; RGB9E5 is core, so never transcoded.
+        VtPageFormat::Etc2Rgba8Srgb,
+        VtPageFormat::Etc2Rgba8Unorm,
+        VtPageFormat::EacRg11Unorm,
+        VtPageFormat::Rgb9e5Ufloat,
     ] {
         let (system, gpu, atlas, id) = stream_quarter(&device, settings(), block_cook(format));
-        assert_eq!(gpu.transcodes(), format.is_block() && !bc);
+        let family = device
+            .caps()
+            .supports(euc_renderer_vt::atlas_format(format));
+        assert_eq!(gpu.transcodes(), format.is_block() && !family);
         assert!(system.stats().resident > 1);
         let queries = block_queries();
         let got = probe(&device, &gpu, id, &queries);

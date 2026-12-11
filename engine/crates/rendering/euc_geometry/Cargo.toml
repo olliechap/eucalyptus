@@ -13,6 +13,9 @@ ships = true
 [dependencies]
 # The cooked impostor format, drawn by `impostor` (GEOM-16).
 euc_geometry_format = { workspace = true }
+# The block decoders an impostor's planes take on a device without their compression family
+# (APIPE-50c).
+euc_asset_format = { workspace = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
@@ -26,6 +29,8 @@ euc_verify_harness = { workspace = true }
 # The cluster mesh's rendered quality gate (GEOM-14): the builder and FLIP.
 euc_geometry_build = { workspace = true }
 euc_verify = { workspace = true }
+# The block encoders, to compress a baked impostor's planes as the cook does (APIPE-50c).
+euc_asset_pipeline = { workspace = true, default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"
