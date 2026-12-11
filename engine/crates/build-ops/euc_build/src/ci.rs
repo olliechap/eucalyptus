@@ -749,6 +749,7 @@ mod tests {
                 "clippy gameplay world saves",
                 "build the session child",
                 "test",
+                "foliage forest_dense gate",
                 "test with debug info",
                 "clippy memory without leak sampling",
                 "test transport without tools",
