@@ -3768,7 +3768,7 @@ in `reviews/p4w-pr1015-review.md` (delegated).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** Filed by the PR #1015 review (condition 4). The texture cook's sRGB stage
 (`srgb_decode` and `srgb_encode` in `euc_asset_pipeline/src/raster.rs`) calls the platform's
@@ -3784,6 +3784,25 @@ check; `cargo run -p xtask -- ci`.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (determinism rules,
 PIPE-D3).
+
+**Built (review).** `raster.rs`'s `srgb_decode` reads `SRGB_DECODE_BITS`, the linear value of each
+of the 256 codes, and `srgb_encode` counts the `SRGB_ENCODE_THRESHOLD_BITS` at or below its input
+(the 255 linear values at the half-codes, `s = (k + 0.5) / 255`), so a value at a boundary takes
+the code above as rounding half away from zero did, below 0 and NaN give 0, and above 1 gives 255.
+Both tables are the transfer function evaluated to 60 decimal digits and correctly rounded to
+f32, checked in as bit patterns. No `powf` remains in the texture cook. `TEXTURE_PROCESSOR_VERSION`
+is 7, so every texture re-cooks once; the two pinned key tests are re-pinned.
+
+`srgb_tables_hold` checks each entry against an f64 evaluation to within one f32 step, the encode
+inverting the decode on every code, the encode rising with its input, the edge values, and a hash
+of the tables. Against the `powf` stage on this host (release, x86-64): the decode differs in the
+last bit on 214 of the 256 codes, and the encode on 237 of the 1,065,353,217 f32 values in 0..=1;
+every code still round-trips. So a colour texture's mips can move by one code where an average
+sits on a boundary. The BC7 and ETC2 goldens (`etc2_format_goldens`, the BC7 determinism hashes)
+did not change, so there was nothing to re-bless.
+
+Tests: `srgb_tables_hold`; the re-pinned `a_png_key_is_pinned_and_sheets_key_on_their_own_input`
+and `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default`.
 
 ### APIPE-52 The 4K texture cook within its budget
 

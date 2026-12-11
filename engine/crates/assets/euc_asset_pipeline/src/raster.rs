@@ -209,26 +209,95 @@ pub fn linear_to_srgb8(rgba: &[f32]) -> Vec<u8> {
         .collect()
 }
 
-/// Linear 0..1 to an sRGB byte.
+/// Linear 0..1 to an sRGB byte: the code whose interval holds `v`, found among
+/// [`SRGB_ENCODE_THRESHOLD_BITS`], so it is the same on every host (APIPE-51; it was the
+/// platform's `powf`). A value at a threshold takes the code above, as rounding half away from
+/// zero did; below 0 (and NaN) is 0 and above 1 is 255.
 pub fn srgb_encode(v: f32) -> u8 {
-    let v = v.clamp(0.0, 1.0);
-    let s = if v <= 0.003_130_8 {
-        v * 12.92
-    } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
-    };
-    (s * 255.0).round() as u8
+    SRGB_ENCODE_THRESHOLD_BITS.partition_point(|&t| f32::from_bits(t) <= v) as u8
 }
 
-/// An sRGB byte to linear 0..1.
+/// An sRGB byte to linear 0..1, from [`SRGB_DECODE_BITS`] (APIPE-51).
 pub fn srgb_decode(v: u8) -> f32 {
-    let s = f32::from(v) / 255.0;
-    if s <= 0.040_45 {
-        s / 12.92
-    } else {
-        ((s + 0.055) / 1.055).powf(2.4)
-    }
+    f32::from_bits(SRGB_DECODE_BITS[usize::from(v)])
 }
+
+// The sRGB transfer function's values, each correctly rounded to f32 from a 60-digit decimal
+// evaluation (`s / 12.92` at or below 0.04045, else `((s + 0.055) / 1.055)^2.4`), checked in
+// so the cook calls no libm transcendental (APIPE-51, PIPE-D3). `srgb_tables_hold` checks them
+// against an f64 evaluation and pins their hash.
+
+/// The linear value of each sRGB code `k`, at `s = k / 255`.
+pub const SRGB_DECODE_BITS: [u32; 256] = [
+    0x00000000, 0x399f22b4, 0x3a1f22b4, 0x3a6eb40e, 0x3a9f22b4, 0x3ac6eb61, 0x3aeeb40e, 0x3b0b3e5d,
+    0x3b1f22b4, 0x3b33070a, 0x3b46eb61, 0x3b5b518e, 0x3b70f18f, 0x3b83e1c6, 0x3b8fe616, 0x3b9c87fd,
+    0x3ba9c9b6, 0x3bb7ad6f, 0x3bc6354a, 0x3bd56360, 0x3be539c1, 0x3bf5ba71, 0x3c0373b6, 0x3c0c6153,
+    0x3c15a705, 0x3c1f45be, 0x3c293e6b, 0x3c3391f7, 0x3c3e4149, 0x3c494d44, 0x3c54b6c9, 0x3c607eb4,
+    0x3c6ca5df, 0x3c792d22, 0x3c830aa9, 0x3c89af9f, 0x3c9085dc, 0x3c978dc6, 0x3c9ec7c2, 0x3ca63433,
+    0x3cadd37d, 0x3cb5a602, 0x3cbdac21, 0x3cc5e63a, 0x3cce54ac, 0x3cd6f7d5, 0x3cdfd010, 0x3ce8ddba,
+    0x3cf2212d, 0x3cfb9ac3, 0x3d02a56a, 0x3d0798dd, 0x3d0ca7e6, 0x3d11d2af, 0x3d171964, 0x3d1c7c30,
+    0x3d21fb3c, 0x3d2796b2, 0x3d2d4ebb, 0x3d332381, 0x3d39152b, 0x3d3f23e4, 0x3d454fd2, 0x3d4b991d,
+    0x3d51ffec, 0x3d588468, 0x3d5f26b6, 0x3d65e6fd, 0x3d6cc563, 0x3d73c20e, 0x3d7add24, 0x3d810b65,
+    0x3d84b793, 0x3d88732e, 0x3d8c3e48, 0x3d9018f4, 0x3d940344, 0x3d97fd49, 0x3d9c0715, 0x3da020ba,
+    0x3da44a4a, 0x3da883d6, 0x3daccd6f, 0x3db12727, 0x3db5910f, 0x3dba0b38, 0x3dbe95b3, 0x3dc33090,
+    0x3dc7dbe0, 0x3dcc97b4, 0x3dd1641d, 0x3dd6412b, 0x3ddb2eee, 0x3de02d76, 0x3de53cd4, 0x3dea5d18,
+    0x3def8e51, 0x3df4d090, 0x3dfa23e5, 0x3dff885e, 0x3e027f06, 0x3e05427f, 0x3e080ea2, 0x3e0ae377,
+    0x3e0dc104, 0x3e10a753, 0x3e13966a, 0x3e168e51, 0x3e198f0f, 0x3e1c98ac, 0x3e1fab30, 0x3e22c6a1,
+    0x3e25eb07, 0x3e29186a, 0x3e2c4ed0, 0x3e2f8e42, 0x3e32d6c5, 0x3e362862, 0x3e39831f, 0x3e3ce703,
+    0x3e405417, 0x3e43ca60, 0x3e4749e6, 0x3e4ad2af, 0x3e4e64c3, 0x3e520029, 0x3e55a4e7, 0x3e595305,
+    0x3e5d0a89, 0x3e60cb7a, 0x3e6495df, 0x3e6869be, 0x3e6c471f, 0x3e702e07, 0x3e741e7e, 0x3e78188b,
+    0x3e7c1c33, 0x3e8014bf, 0x3e822039, 0x3e84308b, 0x3e8645b8, 0x3e885fc3, 0x3e8a7eb0, 0x3e8ca281,
+    0x3e8ecb3b, 0x3e90f8df, 0x3e932b72, 0x3e9562f6, 0x3e979f6f, 0x3e99e0e0, 0x3e9c274c, 0x3e9e72b6,
+    0x3ea0c321, 0x3ea31890, 0x3ea57307, 0x3ea7d288, 0x3eaa3716, 0x3eaca0b6, 0x3eaf0f68, 0x3eb18332,
+    0x3eb3fc15, 0x3eb67a14, 0x3eb8fd34, 0x3ebb8576, 0x3ebe12de, 0x3ec0a56e, 0x3ec33d2a, 0x3ec5da14,
+    0x3ec87c30, 0x3ecb2380, 0x3ecdd008, 0x3ed081ca, 0x3ed338c9, 0x3ed5f508, 0x3ed8b68a, 0x3edb7d52,
+    0x3ede4963, 0x3ee11abf, 0x3ee3f169, 0x3ee6cd65, 0x3ee9aeb5, 0x3eec955b, 0x3eef815c, 0x3ef272b8,
+    0x3ef56974, 0x3ef86593, 0x3efb6716, 0x3efe6e00, 0x3f00bd2b, 0x3f02460c, 0x3f03d1a5, 0x3f055ff7,
+    0x3f06f104, 0x3f0884cd, 0x3f0a1b54, 0x3f0bb499, 0x3f0d509f, 0x3f0eef65, 0x3f1090ef, 0x3f12353d,
+    0x3f13dc50, 0x3f15862a, 0x3f1732cc, 0x3f18e237, 0x3f1a946e, 0x3f1c4970, 0x3f1e0140, 0x3f1fbbde,
+    0x3f21794d, 0x3f23398c, 0x3f24fc9f, 0x3f26c285, 0x3f288b41, 0x3f2a56d2, 0x3f2c253c, 0x3f2df67f,
+    0x3f2fca9c, 0x3f31a194, 0x3f337b6a, 0x3f35581d, 0x3f3737b0, 0x3f391a24, 0x3f3aff7a, 0x3f3ce7b2,
+    0x3f3ed2cf, 0x3f40c0d2, 0x3f42b1bc, 0x3f44a58e, 0x3f469c49, 0x3f4895ef, 0x3f4a9280, 0x3f4c91ff,
+    0x3f4e946c, 0x3f5099c9, 0x3f52a216, 0x3f54ad56, 0x3f56bb88, 0x3f58ccaf, 0x3f5ae0cc, 0x3f5cf7df,
+    0x3f5f11ea, 0x3f612eef, 0x3f634eee, 0x3f6571e9, 0x3f6797e0, 0x3f69c0d5, 0x3f6becca, 0x3f6e1bbf,
+    0x3f704db5, 0x3f7282ae, 0x3f74baab, 0x3f76f5ae, 0x3f7933b6, 0x3f7b74c6, 0x3f7db8de, 0x3f800000,
+];
+
+/// The linear value at each boundary between codes `k` and `k + 1`, at `s = (k + 0.5) / 255`.
+pub const SRGB_ENCODE_THRESHOLD_BITS: [u32; 255] = [
+    0x391f22b4, 0x39eeb40e, 0x3a46eb61, 0x3a8b3e5d, 0x3ab3070a, 0x3adacfb7, 0x3b014c32, 0x3b153089,
+    0x3b2914df, 0x3b3cf935, 0x3b50f2d0, 0x3b65fb9a, 0x3b7c3403, 0x3b89d05f, 0x3b962333, 0x3ba314bd,
+    0x3bb0a730, 0x3bbedcb6, 0x3bcdb76d, 0x3bdd3967, 0x3bed64af, 0x3bfe3b45, 0x3c07df91, 0x3c10f91a,
+    0x3c1a6b31, 0x3c2436c7, 0x3c2e5cc7, 0x3c38de19, 0x3c43bba4, 0x3c4ef648, 0x3c5a8ee4, 0x3c668654,
+    0x3c72dd70, 0x3c7f950f, 0x3c865702, 0x3c8d148e, 0x3c940395, 0x3c9b247b, 0x3ca277a6, 0x3ca9fd77,
+    0x3cb1b652, 0x3cb9a298, 0x3cc1c2a8, 0x3cca16e2, 0x3cd29fa4, 0x3cdb5d4a, 0x3ce45031, 0x3ced78b4,
+    0x3cf6d72e, 0x3d0035fb, 0x3d051bb4, 0x3d0a1cec, 0x3d0f39d0, 0x3d14728a, 0x3d19c745, 0x3d1f382b,
+    0x3d24c567, 0x3d2a6f21, 0x3d303584, 0x3d3618b7, 0x3d3c18e3, 0x3d423631, 0x3d4870c9, 0x3d4ec8d2,
+    0x3d553e72, 0x3d5bd1d2, 0x3d628318, 0x3d69526a, 0x3d703fee, 0x3d774bca, 0x3d7e7623, 0x3d82df90,
+    0x3d869372, 0x3d8a56ca, 0x3d8e29ab, 0x3d920c26, 0x3d95fe4e, 0x3d9a0035, 0x3d9e11eb, 0x3da23384,
+    0x3da6650f, 0x3daaa6a0, 0x3daef847, 0x3db35a14, 0x3db7cc1b, 0x3dbc4e6a, 0x3dc0e114, 0x3dc58428,
+    0x3dca37b9, 0x3dcefbd5, 0x3dd3d08e, 0x3dd8b5f5, 0x3dddac18, 0x3de2b309, 0x3de7cad8, 0x3decf395,
+    0x3df22d4f, 0x3df77817, 0x3dfcd3fc, 0x3e012087, 0x3e03dfae, 0x3e06a77b, 0x3e0977f6, 0x3e0c5126,
+    0x3e0f3313, 0x3e121dc5, 0x3e151143, 0x3e180d95, 0x3e1b12c1, 0x3e1e20d1, 0x3e2137ca, 0x3e2457b5,
+    0x3e278099, 0x3e2ab27c, 0x3e2ded67, 0x3e313160, 0x3e347e70, 0x3e37d49c, 0x3e3b33ec, 0x3e3e9c67,
+    0x3e420e14, 0x3e4588fb, 0x3e490d21, 0x3e4c9a8f, 0x3e50314b, 0x3e53d15d, 0x3e577aca, 0x3e5b2d9a,
+    0x3e5ee9d3, 0x3e62af7d, 0x3e667e9f, 0x3e6a573e, 0x3e6e3961, 0x3e722510, 0x3e761a52, 0x3e7a192b,
+    0x3e7e21a4, 0x3e8119e1, 0x3e8327c7, 0x3e853a86, 0x3e875221, 0x3e896e9d, 0x3e8b8ffc, 0x3e8db641,
+    0x3e8fe16f, 0x3e92118b, 0x3e944696, 0x3e968094, 0x3e98bf89, 0x3e9b0377, 0x3e9d4c61, 0x3e9f9a4b,
+    0x3ea1ed38, 0x3ea4452a, 0x3ea6a226, 0x3ea9042d, 0x3eab6b44, 0x3eadd76c, 0x3eb048aa, 0x3eb2bf00,
+    0x3eb53a71, 0x3eb7bb00, 0x3eba40b0, 0x3ebccb85, 0x3ebf5b80, 0x3ec1f0a6, 0x3ec48af9, 0x3ec72a7c,
+    0x3ec9cf32, 0x3ecc791d, 0x3ecf2842, 0x3ed1dca2, 0x3ed49640, 0x3ed75521, 0x3eda1945, 0x3edce2b1,
+    0x3edfb167, 0x3ee2856a, 0x3ee55ebd, 0x3ee83d62, 0x3eeb215d, 0x3eee0ab0, 0x3ef0f95e, 0x3ef3ed6a,
+    0x3ef6e6d7, 0x3ef9e5a7, 0x3efce9de, 0x3efff37d, 0x3f018144, 0x3f030b81, 0x3f049877, 0x3f062826,
+    0x3f07ba91, 0x3f094fb9, 0x3f0ae79f, 0x3f0c8244, 0x3f0e1faa, 0x3f0fbfd2, 0x3f1162bd, 0x3f13086d,
+    0x3f14b0e4, 0x3f165c22, 0x3f180a28, 0x3f19baf9, 0x3f1b6e95, 0x3f1d24fe, 0x3f1ede35, 0x3f209a3b,
+    0x3f225912, 0x3f241abb, 0x3f25df37, 0x3f27a688, 0x3f2970af, 0x3f2b3dac, 0x3f2d0d82, 0x3f2ee032,
+    0x3f30b5bd, 0x3f328e23, 0x3f346968, 0x3f36478b, 0x3f38288e, 0x3f3a0c73, 0x3f3bf339, 0x3f3ddce4,
+    0x3f3fc974, 0x3f41b8ea, 0x3f43ab48, 0x3f45a08e, 0x3f4798be, 0x3f4993da, 0x3f4b91e2, 0x3f4d92d8,
+    0x3f4f96bd, 0x3f519d91, 0x3f53a758, 0x3f55b410, 0x3f57c3bd, 0x3f59d65f, 0x3f5bebf6, 0x3f5e0486,
+    0x3f60200d, 0x3f623e8f, 0x3f64600c, 0x3f668485, 0x3f68abfb, 0x3f6ad670, 0x3f6d03e4, 0x3f6f345a,
+    0x3f7167d1, 0x3f739e4c, 0x3f75d7cc, 0x3f781451, 0x3f7a53dd, 0x3f7c9671, 0x3f7edc0e,
+];
 
 /// The most decoded bytes all the images embedded in one scene may add up to (APIPE-24): 2 GiB,
 /// so 32 embedded 4K textures at 8-bit RGBA fit, or 8 at float RGBA (16 bytes a pixel). A glTF
@@ -323,6 +392,62 @@ impl ImageBudget {
 #[cfg(all(test, import))]
 mod tests {
     use super::*;
+
+    /// APIPE-51: the sRGB tables are the transfer function correctly rounded (checked against an
+    /// f64 evaluation to within one f32 step, since the f64 `powf` is itself not exact), the
+    /// encode inverts the decode on every code and rises with its input, and the tables'
+    /// bytes are pinned.
+    #[test]
+    fn srgb_tables_hold() {
+        let f64_decode = |s: f64| {
+            if s <= 0.040_45 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let near = |bits: u32, want: f64| {
+            let got = f32::from_bits(bits);
+            let step = f64::from(f32::from_bits(bits + 1) - got);
+            (f64::from(got) - want).abs() <= step
+        };
+        for (k, &bits) in SRGB_DECODE_BITS.iter().enumerate() {
+            assert!(near(bits, f64_decode(k as f64 / 255.0)), "decode {k}");
+        }
+        for (k, &bits) in SRGB_ENCODE_THRESHOLD_BITS.iter().enumerate() {
+            assert!(
+                near(bits, f64_decode((k as f64 + 0.5) / 255.0)),
+                "threshold {k}"
+            );
+        }
+        for code in 0..=255u8 {
+            assert_eq!(srgb_encode(srgb_decode(code)), code);
+        }
+        let mut last = 0;
+        for i in 0..=100_000 {
+            let code = srgb_encode(i as f32 / 100_000.0);
+            assert!(code >= last);
+            last = code;
+        }
+        assert_eq!(
+            (srgb_encode(-1.0), srgb_encode(f32::NAN), srgb_encode(2.0)),
+            (0, 0, 255)
+        );
+        assert_eq!(srgb_decode(0), 0.0);
+        assert_eq!(srgb_decode(255), 1.0);
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for bits in SRGB_DECODE_BITS.iter().chain(&SRGB_ENCODE_THRESHOLD_BITS) {
+            for byte in bits.to_le_bytes() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        assert_eq!(
+            hash, SRGB_TABLES_HASH,
+            "the sRGB tables changed: {hash:#018x}"
+        );
+    }
+
+    const SRGB_TABLES_HASH: u64 = 0x0ad9_0fda_e923_d79a;
 
     #[test]
     fn exr_half_and_float_round_trip() {

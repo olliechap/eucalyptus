@@ -3198,10 +3198,10 @@ fn a_png_key_is_pinned_and_sheets_key_on_their_own_input() {
     let target = CookTarget::editor();
     let png = cooker.source_key_hex(&db, &target, "chars/hero.png");
     let sheet = cooker.source_key_hex(&db, &target, "chars/hero.sheet.json");
-    // Re-pinned with TEXTURE_PROCESSOR_VERSION 6 (APIPE-40): every source keys on it.
+    // Re-pinned with TEXTURE_PROCESSOR_VERSION 7 (APIPE-51): every source keys on it.
     assert_eq!(
         png,
-        "d5e45397269444aec30be098e76d4d496b06077b195632f03b25566e7ec785a8"
+        "9f5b945f48da961c152a11788fe3bfe0d3d19608fc2acd50c291a466892b573b"
     );
     assert_ne!(
         sheet,
@@ -3699,17 +3699,17 @@ fn png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default() {
     assert_eq!(
         keys,
         [
-            "648d766c81751f9e3731b04cd58083686ccda9b550a85ad66aa3937daa9232ac",
+            "3f2292cf5bfa023e596e62618fb28aafe80e1c9721123ae94942fd1bb9a64e00",
             // The scene's key moved when it began keying on its own `anim-processor` input
             // (APIPE-48); the PNG's and the sound's did not.
-            "c153b8143d45475e3c08fa65fdb67662e75089c7f74978c8681f06c3091f2918",
+            "4cde4f13be201080d3795712a3d0280a33898be61d2dcaa3e235d41d5fee3afa",
             // The sound's key moved once with the codec fingerprint's PCM16 scale (APIPE-34).
             // All three moved with TEXTURE_PROCESSOR_VERSION 4 (LGT-33): every source keys on
             // every processor's version, and again with version 5 (APIPE-14, multi-mode BC7)
             // and version 6 (APIPE-40, BC6H nudges more modes).
             // A build without `opus` keys sounds on no Opus maths fingerprint (APIPE-41).
             if cfg!(opus_encode) {
-                "f982db619526ad6f6e2e43001636b1390d7ec63c87555109893737054bac1a39"
+                "90dd029fd2b8dad0a322b7ca284ef9f1b08568568246bebc735430a544e51b41"
             } else {
                 "69d70290e9f617cd242e304a4e2719bf12c85231babb456af5a186d246cc2910"
             },
