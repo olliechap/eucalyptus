@@ -1066,34 +1066,46 @@ buffers and 5 of its own:
 - With the old order restored, the test fails at "the old buffer is kept".
 - `cargo test -p euc_geometry --lib --test culling` passes on lavapipe with `EUC_REQUIRE_GPU=1`.
 
-### GEOM-30 The cull's draw buffers fit a 128 MiB storage binding
+### GEOM-30 The cull's per-view draw lists within the storage binding
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | TERR-34 | todo |
+| P4w | M | TERR-34, GEOM-28 | todo |
 
-**Goal.** Filed by TERR-34 (provisional until the Decision Maker's ruling on it). The cull binds
-its per-view draw arguments whole: `DRAW_BINS` (8) × `DRAW_ARGS_STRIDE` (20 B) a scene slot.
-At `forest_dense`'s 2,138,724 slots that is 342,195,840 bytes, and wgpu refuses the
-`geometry.cull` and `geometry.batch` bind groups past lavapipe's and WebGPU's 134,217,728-byte
-binding. `render` still returns `Ok` and nothing is drawn, so the failure is silent. After this
-WP every buffer the cull and the batcher bind fits the adapter's storage binding at any scene
-size the scene's own tables fit, and a frame that cannot draw says so.
+**Goal.** Filed by `reviews/terr34-scope-ruling.md` (C8): admitted means drawable. For every
+capacity `GpuScene` admits on a device (REND-48's `data_limit`), every buffer the cull, the late
+cull, the batcher, the shadow fade bins and the debug view bind per view fits
+`max_storage_buffer_binding_size` and `max_buffer_size`. Today the draw arguments are bound whole,
+`DRAW_BINS` (8) × `DRAW_ARGS_STRIDE` (20 B) a scene slot: at `forest_dense`'s 2,138,724 slots
+that is 342,195,840 B against lavapipe's and WebGPU's 134,217,728 B. At 128 MiB the main view
+stops at 838,860 slots, a shadow view with fade bins (10 bins) at 671,088 and the debug view
+(16 bins) at 419,430; the visible lists (8 × 4 B) at 4,194,304. Since TERR-34 the cull's
+`prepare` refuses such a frame by name (`check_draw_lists`).
 
-**Scope.** Size the draw-argument, visible-list and batch buffers to the binding: for example
-one binding a bin, or arguments a batch rather than a slot, with the CPU twin kept equal.
-Where a buffer still cannot fit, `render` returns an error that names the buffer and the limit
-rather than drawing nothing.
+**Scope.** The mechanism is this WP's to choose and state in Built. The architect's preference:
+draw-argument storage that scales with draws rather than instances (bins × batch keys; the
+batcher already emits one draw per geometry and LOD), and visible lists as one capacity-long list
+partitioned by bin rather than eight capacity-long ones. Binding per-bin ranges is acceptable
+where it is simpler. Keep geometry's module rule 1 (a CPU twin and a property test for every GPU
+culling path), stay within GEOM-28's 8 storage buffers per stage under the web profile, and add
+no per-instance CPU work per frame. TERR-34's `check_draw_lists` stays as a backstop that no
+admitted scene reaches.
 
-**Tests.** The ignored `forest_dense_whole_world` draws on lavapipe in release
-(`s.visible > 0`), and its "not drawn" branch is removed; the cull's CPU-twin property tests
-hold; a debug test with a scene past the binding at a small `max_storage_buffer_binding_size`
-draws, or errors by name.
+**Tests.**
+- A property test that, at the largest capacity the scene admits under a 128 MiB limit, computes
+  every per-view binding and checks that it fits.
+- `check_draw_lists` is unreachable for any admitted scene.
+- The `forest_dense` gate's refusal branch is deleted and the gate draws on lavapipe in ci
+  (`visible > 0`, `draws <= 15`, an empty validation log).
+- The gate also passes under `EUC_RHI_WEB_PROFILE=1`, or the Built paragraph says why that run
+  is not possible.
 
-**Done when.** The tests above pass; `cargo run -p xtask -- ci` passes, its "foliage
-forest_dense gate" step drawing on lavapipe.
+**Done when.** The tests above pass; `cargo run -p xtask -- ci` prints `drawn` at the
+"foliage forest_dense gate" step; the geometry spec's Implementation status and `progress.md`
+say the per-view lists are bounded. TERR-18 can then be marked.
 
-**Spec.** [geometry.md](../../modules/rendering/geometry.md); TERR-34, TERR-18.
+**Spec.** [geometry.md](../../modules/rendering/geometry.md); TERR-34, TERR-18,
+`reviews/terr34-scope-ruling.md`.
 
 ## Module rules for implementers
 

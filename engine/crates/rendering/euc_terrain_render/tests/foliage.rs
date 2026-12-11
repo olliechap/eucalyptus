@@ -23,8 +23,8 @@ use euc_geometry_format::impostor::{Impostor, ImpostorLayout};
 use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
-    FrameInput, GeometryId, Mat4Ext, MaterialId, MeshData, RenderError, RenderFeature, RenderWorld,
-    Renderer, RendererDesc, RendererSettings, View, ViewId, ViewKind, DRAW_ARGS_STRIDE, DRAW_BINS,
+    FrameInput, GeometryId, Mat4Ext, MaterialId, MeshData, RenderFeature, RenderWorld, Renderer,
+    RendererDesc, RendererSettings, View, ViewId, ViewKind, DRAW_ARGS_STRIDE, DRAW_BINS,
 };
 use euc_rhi::Device;
 use euc_terrain::{FoliageCellData, FoliageInstanceId, FoliageInstances};
@@ -711,52 +711,60 @@ fn forest_dense_whole_world() {
     let spawned = started.elapsed();
     let c = rig.counters();
     let compact = rig.r.scene().compact_len();
-    println!(
+    let counts = format!(
         "forest_dense({FOREST_DENSE_CELLS_PER_SIDE}): {total} instances in {} cells, {} batches, \
-         {compact} compact, {} switching to impostors; first frame {spawned:?}",
-        c.cells, c.batches, c.impostor_instances,
+         {compact} compact, full_layout {}, {} switching to impostors; first frame {spawned:?}",
+        c.cells, c.batches, c.full_layout, c.impostor_instances,
     );
+    println!("{counts}");
+    // The counts and the compact layout first, whichever way the frame went.
     assert!(total >= 2_000_000, "{total}");
     assert_eq!(c.spawn_failures, 0);
     assert_eq!(c.instances as usize, total);
     assert_eq!(rig.r.scene().len() as usize, total);
-    // TERR-34: every instance in the compact static layout, so the scene fits a 128 MiB
-    // storage binding (lavapipe's and WebGPU's).
+    // TERR-34: every instance in the compact static layout, so the scene's tables fit a
+    // 128 MiB storage binding (lavapipe's and WebGPU's).
     assert_eq!(c.full_layout, 0);
     assert_eq!(compact as usize, total);
     assert_eq!(rig.r.scene().static_cell_count() as u64, c.cells);
-    let limit = rig.r.device().caps().max_storage_buffer_binding_size;
-    match frame {
-        Ok(_) => {}
-        // An adapter whose storage binding cannot hold even the compact scene: say which limit.
-        Err(RenderError::SceneTooLarge { tables, limit }) => {
-            panic!("the compact scene needs {tables:?}, over the adapter's {limit}-byte binding")
-        }
-        Err(e) => panic!("forest_dense did not draw (storage binding limit {limit}): {e}"),
-    }
-    // The cull's draw arguments, `DRAW_BINS` a slot of the scene's capacity, bound whole: past
-    // the adapter's binding (lavapipe's and WebGPU's 128 MiB) the cull's bind groups are
-    // refused and nothing is drawn. That limit is geometry's (GEOM-30), not the scene's.
-    let draw_args = u64::from(rig.r.scene().capacity()) * u64::from(DRAW_BINS) * DRAW_ARGS_STRIDE;
+    // The cull binds its draw arguments whole, `DRAW_BINS` a slot of the scene's capacity. Two
+    // outcomes only: past the device's limit the frame fails naming it (the cull's prepare,
+    // TERR-34), and within it the frame draws.
+    let caps = rig.r.device().caps();
+    let (limit_name, limit) = if caps.max_buffer_size < caps.max_storage_buffer_binding_size {
+        ("max_buffer_size", caps.max_buffer_size)
+    } else {
+        (
+            "max_storage_buffer_binding_size",
+            caps.max_storage_buffer_binding_size,
+        )
+    };
+    let need = u64::from(rig.r.scene().capacity()) * u64::from(DRAW_BINS) * DRAW_ARGS_STRIDE;
     let errors = rig.r.device().take_validation_errors();
-    if draw_args > limit {
-        println!(
-            "not drawn: the cull's draw arguments need a {draw_args}-byte binding, the adapter \
-             allows {limit} (GEOM-30)"
-        );
+    if need > limit {
+        // Removed by GEOM-30: forest_dense must draw on lavapipe.
+        let err = match frame {
+            Ok(_) => {
+                panic!("{counts}: drawn without error past {limit_name} {limit} B (need {need} B)")
+            }
+            Err(e) => e.to_string(),
+        };
         assert!(
-            !errors.is_empty()
-                && errors
-                    .iter()
-                    .all(|e| e.message.contains(&draw_args.to_string())
-                        && e.message.contains("buffer_binding_size")),
-            "the refusal is the cull's draw-argument binding: {errors:?}"
+            err.contains("geometry.draw_args")
+                && err.contains(&format!("{need} B"))
+                && err.contains(&format!("{limit_name} {limit} B")),
+            "{err}"
         );
+        assert_eq!(errors, Vec::new(), "nothing reached the backend");
+        println!("refused: geometry.draw_args {need} B > {limit_name} {limit} B");
         return;
+    }
+    if let Err(e) = frame {
+        panic!("{counts}: not drawn within {limit_name} {limit} B (need {need} B): {e}");
     }
     assert_eq!(errors, Vec::new());
     let s = rig.stats.read(rig.r.device(), view.id).expect("stats");
-    println!("cull {s:?}");
+    println!("drawn: cull {s:?}");
     assert!(s.visible > 0 && s.draws <= 5 * 3, "{s:?}");
 }
 
