@@ -4698,7 +4698,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | REND-46, ENV-29 | todo |
+| P4w | M | REND-46, ENV-29 | review |
 
 **Goal.** Filed by the #929 review (`reviews/p4m-pr929-review.md` F1, REND-46). REND-46 frees a
 view's state once the renderer has not drawn it for `VIEW_KEEP_FRAMES` (8) frames, but some

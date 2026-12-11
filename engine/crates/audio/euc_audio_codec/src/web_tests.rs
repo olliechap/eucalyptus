@@ -117,3 +117,104 @@ async fn webcodecs_decodes_the_cooked_packets_as_libopus_does() {
         assert!(snr >= FLOOR_DB, "seek to {target}: {snr:.1} dB");
     }
 }
+
+/// Puts a stand-in `AudioDecoder` and `EncodedAudioChunk` on the page for one test and
+/// restores the page's own after: the decoder accepts every call, and refuses to be built while
+/// `globalThis.eucFailDecoder` is set.
+struct StandIn {
+    own: Vec<(&'static str, JsValue)>,
+}
+
+const STAND_INS: [(&str, &str); 2] = [
+    (
+        "AudioDecoder",
+        "return class { \
+            constructor(init) { \
+                if (globalThis.eucFailDecoder) { throw new Error('no decoder for you'); } \
+                this.init = init; \
+            } \
+            configure() {} \
+            decode() {} \
+            close() {} \
+        };",
+    ),
+    (
+        "EncodedAudioChunk",
+        "return class { constructor(init) { this.init = init; } };",
+    ),
+];
+
+impl StandIn {
+    fn install() -> Self {
+        let global = js_sys::global();
+        let own = STAND_INS
+            .iter()
+            .map(|(name, source)| {
+                let key = JsValue::from_str(name);
+                let own = js_sys::Reflect::get(&global, &key).expect("reads the global");
+                let class = js_sys::Function::new_no_args(source)
+                    .call0(&JsValue::NULL)
+                    .expect("makes the class");
+                js_sys::Reflect::set(&global, &key, &class).expect("sets the global");
+                (*name, own)
+            })
+            .collect();
+        Self { own }
+    }
+
+    fn fail(&self, fail: bool) {
+        js_sys::Reflect::set(
+            &js_sys::global(),
+            &JsValue::from_str("eucFailDecoder"),
+            &JsValue::from(fail),
+        )
+        .expect("sets the flag");
+    }
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        self.fail(false);
+        let global = js_sys::global();
+        for (name, own) in &self.own {
+            let key = JsValue::from_str(name);
+            if own.is_undefined() {
+                js_sys::Reflect::delete_property(&global.clone().into(), &key)
+                    .expect("removes the global");
+            } else {
+                js_sys::Reflect::set(&global, &key, own).expect("restores the global");
+            }
+        }
+    }
+}
+
+/// AUD-22: a reset whose new decoder cannot be built reports that failure on that call and on
+/// every later one, never "used off the thread" from the closed decoder's id; a reset that can
+/// build keeps working.
+#[wasm_bindgen_test]
+fn a_reset_whose_new_decoder_fails_reports_that_failure_after() {
+    use std::collections::VecDeque;
+
+    use crate::PacketDecoder;
+
+    let stand_in = StandIn::install();
+    let mut decoder = crate::WebCodecs::new(2).expect("builds on the stand-in");
+    decoder.reset().expect("a reset that can build");
+    decoder.submit(0, &[0xfc, 0xff, 0xfe]).expect("submits");
+    stand_in.fail(true);
+    let err = decoder.reset().unwrap_err();
+    assert!(err.0.contains("no decoder for you"), "{}", err.0);
+    stand_in.fail(false);
+    let mut out = VecDeque::new();
+    for later in [
+        decoder.submit(1, &[0xfc, 0xff, 0xfe]),
+        decoder.collect(&mut out),
+        decoder.reset(),
+    ] {
+        let err = later.unwrap_err();
+        assert!(err.0.contains("no decoder for you"), "{}", err.0);
+        assert!(!err.0.contains("off the thread"), "{}", err.0);
+    }
+    drop(decoder);
+    drop(stand_in);
+}

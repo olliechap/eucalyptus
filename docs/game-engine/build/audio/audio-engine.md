@@ -772,7 +772,7 @@ VER-23 for other browsers and as a guard.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | AUD-20 | todo |
+| P4w | S | AUD-20 | review |
 
 **Goal.** Filed by AUD-20's review (`reviews/p4w-pr953-review.md`, N1 to N3). Three items in the
 WebCodecs path:
