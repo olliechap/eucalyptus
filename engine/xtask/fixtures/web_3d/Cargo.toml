@@ -19,7 +19,7 @@ euc_lighting = { workspace = true }
 euc_materials = { workspace = true }
 euc_math = { workspace = true }
 euc_platform = { workspace = true }
-euc_renderer = { workspace = true, features = ["test-scene"] }
+euc_renderer = { workspace = true }
 
 [lib]
 path = "src/lib.rs"

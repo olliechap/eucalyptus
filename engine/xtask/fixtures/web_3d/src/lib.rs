@@ -43,6 +43,55 @@ fn sun_direction() -> Vec3 {
     Vec3::new(-e.cos() * a.sin(), -e.sin(), e.cos() * a.cos())
 }
 
+/// A UV sphere, the same as `euc_renderer::test_scene::uv_sphere` (whose feature is test-only,
+/// so a game's normal dependency may not turn it on): outward winding, no degenerate triangles.
+fn uv_sphere(radius: f32, rings: u32, segments: u32) -> MeshData {
+    let (rings, segments) = (rings.max(2), segments.max(3));
+    let mut mesh = MeshData::default();
+    for i in 0..=rings {
+        let theta = std::f32::consts::PI * i as f32 / rings as f32;
+        for j in 0..=segments {
+            let phi = std::f32::consts::TAU * j as f32 / segments as f32;
+            let n = Vec3::new(
+                theta.sin() * phi.cos(),
+                theta.cos(),
+                theta.sin() * phi.sin(),
+            );
+            mesh.positions
+                .push([n.x * radius, n.y * radius, n.z * radius]);
+            mesh.normals.push([n.x, n.y, n.z]);
+            mesh.uvs
+                .push([j as f32 / segments as f32, i as f32 / rings as f32]);
+        }
+    }
+    let row = segments + 1;
+    let p = |k: u32| {
+        let v = mesh.positions[k as usize];
+        Vec3::new(v[0], v[1], v[2])
+    };
+    let mut indices = Vec::new();
+    for i in 0..rings {
+        for j in 0..segments {
+            let a = i * row + j;
+            let (b, c, d) = (a + row, a + row + 1, a + 1);
+            for tri in [[a, b, c], [a, c, d]] {
+                let (p0, p1, p2) = (p(tri[0]), p(tri[1]), p(tri[2]));
+                let n = (p1 - p0).cross(p2 - p0);
+                if n.length() < 1e-9 {
+                    continue;
+                }
+                if n.dot(p0 + p1 + p2) < 0.0 {
+                    indices.extend([tri[0], tri[2], tri[1]]);
+                } else {
+                    indices.extend(tri);
+                }
+            }
+        }
+    }
+    mesh.indices = indices;
+    mesh
+}
+
 fn at(v: Vec3) -> WorldPos {
     WorldPos(DVec3::new(f64::from(v.x), f64::from(v.y), f64::from(v.z)))
 }
@@ -136,7 +185,7 @@ impl Fixture {
             meshes.single(handle).map_err(|e| e.to_string())
         };
         let cube = single(&MeshData::cube(0.5))?;
-        let sphere = single(&euc_renderer::test_scene::uv_sphere(0.6, 16, 32))?;
+        let sphere = single(&uv_sphere(0.6, 16, 32))?;
         let mut material = |name: &str, color: [f32; 4], metallic: f32, roughness: f32| {
             let data = PbrMaterialData {
                 name: format!("web_smoke_3d.{name}"),
