@@ -222,9 +222,11 @@ pub struct TickReport {
     pub seat: u32,
 }
 
-/// The server's anti-cheat: validators, the event rate limit and the case book. Not a plugin
-/// yet: until ACHT-10 moves it into the server loop, the game calls [`Self::tick`] from a `Tick`
-/// system after netcode has put the tick's frames in `ServerInputs`.
+/// The server's anti-cheat: validators, the event rate limit and the case book. On the server
+/// loop's path (ACHT-10) [`crate::AntiCheatServerPlugin`] owns it in its own state, outside the
+/// world, and ticks it; a game that runs without the plugin may still insert it as a resource and
+/// call [`Self::tick`] from a `Tick` system after netcode has put the tick's frames in
+/// `ServerInputs`.
 pub struct AntiCheatServer {
     match_id: MatchId,
     tick_rate: u32,
