@@ -20,29 +20,108 @@
 use std::any::{Any, TypeId};
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::query::{
-    recycle, Access, ClaimBuffers, Claimed, Offer, QueryData, QueryFilter, QueryIter,
+    recycle, Access, ClaimBuffers, Claimed, ColRef, Offer, QueryData, QueryFilter, QueryIter,
     ReadOnlyQueryData,
 };
+use crate::schedule::{Anchor, OrderTarget, SystemSet};
+use crate::storage::Column;
 use crate::{
-    Anchor, CommandBuffer, Component, EcsError, Entity, EntityReserver, Event, EventQueues,
-    Location, QueryState, Resource, World, WorldOp,
+    CommandBuffer, Component, EcsError, Entity, EntityReserver, Event, EventQueues, Location,
+    QueryState, Resource, World, WorldOp,
 };
 
-/// One run's view of the world, which parameters claim their parts from.
-pub struct Pool<'w> {
+/// One run's world, split into the parts systems claim (ECS-03), and shared by every job of
+/// the run. Each column and resource sits behind its own lock, so a part one system has given
+/// back can be claimed again by a later system in the same run (ECS-12c); the claim counts
+/// ([`Pool`]) are what keep claims disjoint, so no lock is ever contended.
+pub(crate) struct PoolParts<'w> {
     /// Per archetype: its entities and the range of its columns in `columns`.
     archetypes: Vec<(&'w [Entity], std::ops::Range<usize>)>,
-    columns: Vec<Offer<'w>>,
-    sparse: Vec<Offer<'w>>,
+    columns: Vec<Part<'w>>,
+    sparse: Vec<Part<'w>>,
     sparse_types: &'w [TypeId],
-    resources: Vec<(TypeId, Option<ResSlot<'w>>)>,
+    resources: Vec<(TypeId, ResPart<'w>)>,
     events: &'w EventQueues,
     index: EntityIndex<'w>,
     reserver: EntityReserver<'w>,
-    /// Where the lists above go back to when the pool is dropped (ECS-35).
+    /// Where the lists above go back to when the parts are dropped (ECS-35).
     buffers: &'w mut PoolBuffers,
+}
+
+/// A pooled column: the column behind its lock, with what every claim may read.
+pub(crate) struct Part<'w> {
+    ty: TypeId,
+    /// A sparse set's index; `None` for a table column.
+    index: Option<&'w [u32]>,
+    changed: &'w [AtomicU32],
+    added: &'w [u32],
+    column: RwLock<&'w mut dyn Column>,
+    hold: Hold,
+}
+
+/// A pooled resource behind its lock.
+pub(crate) struct ResPart<'w> {
+    value: RwLock<&'w mut (dyn Any + Send + Sync)>,
+    hold: Hold,
+}
+
+/// Who holds a pooled part: 0 nobody, [`Hold::WRITER`] one writer, otherwise that many
+/// readers. Claims and give-backs run on the scheduling thread (it has `&mut Pool`), so the
+/// count is only ever read and written there: `Relaxed` suffices, and the job that later
+/// locks the part is ordered after the claim by the job spawn.
+#[derive(Default)]
+struct Hold(AtomicU32);
+
+impl Hold {
+    const WRITER: u32 = u32::MAX;
+
+    fn get(&self) -> u32 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn set(&self, value: u32) {
+        self.0.store(value, Ordering::Relaxed);
+    }
+
+    /// Takes the part for writing; panics, as the planner's guarantee failing, while anyone
+    /// holds it.
+    fn write(&self, system: &str, kind: &str, what: &str) {
+        if self.get() != 0 {
+            panic!("system {system} writes {kind}{what} while another system holds it");
+        }
+        self.set(Self::WRITER);
+    }
+
+    /// Takes the part for reading; panics while a writer holds it.
+    fn read(&self, system: &str, kind: &str, what: &str) {
+        let held = self.get();
+        if held == Self::WRITER {
+            panic!("system {system} reads {kind}{what} while another system writes it");
+        }
+        self.set(held + 1);
+    }
+
+    /// Gives a claim back: a writer's, or one reader's.
+    fn release(&self, mode: Mode) {
+        match mode {
+            Mode::Write => self.set(0),
+            Mode::Read => self.set(self.get().saturating_sub(1)),
+            Mode::Ticks => {}
+        }
+    }
+}
+
+/// How a claim holds a pooled part.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Mode {
+    /// The ticks (and a sparse set's index) only; the column stays free.
+    Ticks,
+    Read,
+    Write,
 }
 
 /// A pool's lists between runs, empty and holding their allocations, kept in the world so a
@@ -51,16 +130,11 @@ pub struct Pool<'w> {
 #[derive(Default)]
 pub(crate) struct PoolBuffers {
     archetypes: Vec<(&'static [Entity], std::ops::Range<usize>)>,
-    columns: Vec<Offer<'static>>,
-    sparse: Vec<Offer<'static>>,
-    resources: Vec<(TypeId, Option<ResSlot<'static>>)>,
+    columns: Vec<Part<'static>>,
+    sparse: Vec<Part<'static>>,
+    resources: Vec<(TypeId, ResPart<'static>)>,
     /// A parallel wave's per-system slots for its prepared runs.
-    prepared: Vec<Option<Prepared<'static>>>,
-}
-
-enum ResSlot<'w> {
-    Shared(&'w (dyn Any + Send + Sync)),
-    Unique(&'w mut (dyn Any + Send + Sync)),
+    prepared: Vec<Option<Prepared<'static, 'static>>>,
 }
 
 /// Where each live entity is, for [`Query::get`].
@@ -84,7 +158,7 @@ impl EntityIndex<'_> {
     }
 }
 
-impl<'w> Pool<'w> {
+impl<'w> PoolParts<'w> {
     pub(crate) fn new(world: &'w mut World) -> Self {
         let World {
             archetypes,
@@ -121,21 +195,39 @@ impl<'w> Pool<'w> {
                     changed,
                     added,
                 } = slot;
-                columns.push(Offer::table(*ty, &mut **column, changed, added));
+                columns.push(Part {
+                    ty: *ty,
+                    index: None,
+                    changed,
+                    added,
+                    column: RwLock::new(&mut **column),
+                    hold: Hold::default(),
+                });
             }
             tables.push((entities, start..columns.len()));
         }
         let mut sets = recycle(std::mem::take(&mut pool_buffers.sparse));
         sets.extend(sparse.iter_mut().map(|(ty, set)| {
             let (index, column, changed, added) = set.parts_mut();
-            Offer::sparse(*ty, index, column, changed, added)
+            Part {
+                ty: *ty,
+                index: Some(index),
+                changed,
+                added,
+                column: RwLock::new(column),
+                hold: Hold::default(),
+            }
         }));
         let mut slots = recycle(std::mem::take(&mut pool_buffers.resources));
-        slots.extend(
-            resources
-                .iter_mut()
-                .map(|(ty, value)| (*ty, Some(ResSlot::Unique(&mut **value)))),
-        );
+        slots.extend(resources.iter_mut().map(|(ty, value)| {
+            (
+                *ty,
+                ResPart {
+                    value: RwLock::new(&mut **value),
+                    hold: Hold::default(),
+                },
+            )
+        }));
         Self {
             archetypes: tables,
             columns,
@@ -153,80 +245,21 @@ impl<'w> Pool<'w> {
         }
     }
 
-    /// `n` empty slots for a parallel wave's prepared runs, from the world's spare list.
-    pub(crate) fn prepared_slots(&mut self, n: usize) -> Vec<Option<Prepared<'w>>> {
-        let mut slots = recycle(std::mem::take(&mut self.buffers.prepared));
-        slots.resize_with(n, || None);
-        slots
+    /// The world's spare list for a parallel wave's prepared runs, empty. It comes typed
+    /// `'static`, so the caller [`recycle`]s it to its pool's lifetimes, then sizes it.
+    pub(crate) fn prepared_slots(&mut self) -> Vec<Option<Prepared<'static, 'static>>> {
+        std::mem::take(&mut self.buffers.prepared)
     }
 
     /// Gives [`Self::prepared_slots`]' list back for the next wave.
-    pub(crate) fn keep_prepared_slots(&mut self, slots: Vec<Option<Prepared<'w>>>) {
+    pub(crate) fn keep_prepared_slots(&mut self, slots: Vec<Option<Prepared<'static, 'static>>>) {
         self.buffers.prepared = recycle(slots);
     }
 
-    /// The columns a query's claim plan names (see `QueryState::claim_plan`) and the sparse
-    /// sets `access` needs, in lists taken from `spare` (ECS-35).
-    fn claim(
-        &mut self,
-        (matched, counts, positions): (&[usize], &[usize], &[usize]),
-        spare: ClaimBuffers,
-        access: &Access,
-        system: &str,
-    ) -> Claimed<'w> {
-        let mut claimed = spare.open(self.sparse_types);
-        claimed.archetypes.reserve(matched.len());
-        claimed.columns.reserve(positions.len());
-        let mut positions = positions.iter();
-        for (&index, &count) in matched.iter().zip(counts) {
-            let (entities, range) = self.archetypes[index].clone();
-            let start = claimed.columns.len();
-            for &position in positions.by_ref().take(count) {
-                let column = &mut self.columns[range.start + position];
-                claimed.columns.extend(column.claim(access, system));
-            }
-            claimed
-                .archetypes
-                .push((index, entities, claimed.columns.len() - start));
-        }
-        claimed.sparse.extend(
-            self.sparse
-                .iter_mut()
-                .filter_map(|set| set.claim(access, system)),
-        );
-        let sets = claimed.sparse.len();
-        claimed.slots.resize_with(sets, Vec::new);
-        claimed
-    }
-
-    fn resource<T: Resource>(&mut self, system: &str) -> &'w (dyn Any + Send + Sync) {
-        let slot = self.resource_slot::<T>(system);
-        let value: &'w (dyn Any + Send + Sync) = match slot.take() {
-            Some(ResSlot::Shared(value)) => value,
-            Some(ResSlot::Unique(value)) => value,
-            None => panic!(
-                "system {system} reads resource {} while another system writes it",
-                std::any::type_name::<T>()
-            ),
-        };
-        *slot = Some(ResSlot::Shared(value));
-        value
-    }
-
-    fn resource_mut<T: Resource>(&mut self, system: &str) -> &'w mut (dyn Any + Send + Sync) {
-        match self.resource_slot::<T>(system).take() {
-            Some(ResSlot::Unique(value)) => value,
-            _ => panic!(
-                "system {system} writes resource {} while another system holds it",
-                std::any::type_name::<T>()
-            ),
-        }
-    }
-
-    fn resource_slot<T: Resource>(&mut self, system: &str) -> &mut Option<ResSlot<'w>> {
+    fn resource_position<T: Resource>(&self, system: &str) -> usize {
         let ty = TypeId::of::<T>();
         match self.resources.binary_search_by_key(&ty, |(id, _)| *id) {
-            Ok(position) => &mut self.resources[position].1,
+            Ok(position) => position,
             Err(_) => panic!(
                 "system {system} needs resource {}, which the world does not have",
                 std::any::type_name::<T>()
@@ -235,13 +268,115 @@ impl<'w> Pool<'w> {
     }
 }
 
-impl Drop for Pool<'_> {
+impl Drop for PoolParts<'_> {
     /// The lists go back to the world, empty, for the next run (ECS-35).
     fn drop(&mut self) {
         self.buffers.archetypes = recycle(std::mem::take(&mut self.archetypes));
         self.buffers.columns = recycle(std::mem::take(&mut self.columns));
         self.buffers.sparse = recycle(std::mem::take(&mut self.sparse));
         self.buffers.resources = recycle(std::mem::take(&mut self.resources));
+    }
+}
+
+/// The scheduling thread's handle on one run's [`PoolParts`]: parameters claim from it, and a
+/// finished system's claim goes back to it ([`Pool::give_back`], ECS-12c), so a later system
+/// that conflicts with it can claim the same parts in the same run.
+pub struct Pool<'p, 'w> {
+    parts: &'p PoolParts<'w>,
+}
+
+impl<'p, 'w> Pool<'p, 'w> {
+    pub(crate) fn new(parts: &'p PoolParts<'w>) -> Self {
+        Self { parts }
+    }
+
+    /// Records the columns a query's claim plan names (see `QueryState::claim_plan`) and the
+    /// sparse sets `access` needs into `prepared`, holding each in the pool.
+    fn claim(
+        &mut self,
+        (matched, counts, positions): (&[usize], &[usize], &[usize]),
+        access: &Access,
+        prepared: &mut Prepared<'p, 'w>,
+    ) {
+        let system = prepared.info.system;
+        let parts = self.parts;
+        let (archs, cols, sets) = (
+            prepared.archs.len(),
+            prepared.columns.len(),
+            prepared.sparse.len(),
+        );
+        prepared.archs.reserve(matched.len());
+        prepared.columns.reserve(positions.len());
+        let mut positions = positions.iter();
+        for (&index, &count) in matched.iter().zip(counts) {
+            let range = parts.archetypes[index].1.clone();
+            let start = prepared.columns.len();
+            for &position in positions.by_ref().take(count) {
+                let at = range.start + position;
+                if let Some(mode) = claim_part(&parts.columns[at], access, system) {
+                    prepared.columns.push((at, mode));
+                }
+            }
+            prepared.archs.push((index, prepared.columns.len() - start));
+        }
+        for (at, part) in parts.sparse.iter().enumerate() {
+            if let Some(mode) = claim_part(part, access, system) {
+                prepared.sparse.push((at, mode));
+            }
+        }
+        prepared.queries.push(QueryClaim {
+            archs: prepared.archs.len() - archs,
+            columns: prepared.columns.len() - cols,
+            sparse: prepared.sparse.len() - sets,
+        });
+    }
+
+    fn claim_resource<T: Resource>(&mut self, mode: Mode, prepared: &mut Prepared<'p, 'w>) {
+        let system = prepared.info.system;
+        let at = self.parts.resource_position::<T>(system);
+        let hold = &self.parts.resources[at].1.hold;
+        let name = std::any::type_name::<T>();
+        match mode {
+            Mode::Write => hold.write(system, "resource ", name),
+            _ => hold.read(system, "resource ", name),
+        }
+        prepared.resources.push((at, mode));
+    }
+
+    /// Gives a finished run's claims back (ECS-12c): a writer's part is free again, and a
+    /// shared part is free for a writer once its last reader has given it back. The run's
+    /// leases ended with the run, so only the counts change here.
+    pub(crate) fn give_back(&mut self, prepared: &mut Prepared<'p, 'w>) {
+        let parts = self.parts;
+        for &(at, mode) in &prepared.columns {
+            parts.columns[at].hold.release(mode);
+        }
+        for &(at, mode) in &prepared.sparse {
+            parts.sparse[at].hold.release(mode);
+        }
+        for &(at, mode) in &prepared.resources {
+            parts.resources[at].1.hold.release(mode);
+        }
+        prepared.given_back = true;
+    }
+}
+
+/// What a system with `access` takes from a pooled column: the column itself when it writes
+/// the type, a share of it when it reads it, the ticks alone for a filter (and a sparse set's
+/// index, which `With` and `Without` read). `None` when it needs nothing. Panics when the
+/// column is held in a way the claim cannot share, which the planner rules out.
+fn claim_part(part: &Part<'_>, access: &Access, system: &str) -> Option<Mode> {
+    let ty = part.ty;
+    if access.writes_type(ty) {
+        part.hold.write(system, "", access.name_of(ty));
+        Some(Mode::Write)
+    } else if access.reads_data(ty) {
+        part.hold.read(system, "", access.name_of(ty));
+        Some(Mode::Read)
+    } else if access.reads_ticks(ty) || part.index.is_some() {
+        Some(Mode::Ticks)
+    } else {
+        None
     }
 }
 
@@ -253,39 +388,54 @@ pub struct RunInfo {
     pub tick: u32,
 }
 
-/// One run of a function system, claimed from the pool and not yet run (ECS-35): each query's
-/// columns and each resource, in parameter order, and what every parameter may read. A
-/// parallel wave claims each system's on the scheduling thread, then the system's job builds
-/// its parameters from it, so nothing typed or boxed crosses to the job.
-pub struct Prepared<'w> {
-    queries: Vec<Option<Claimed<'w>>>,
-    resources: Vec<Option<ResSlot<'w>>>,
-    next_query: usize,
-    next_resource: usize,
-    index: EntityIndex<'w>,
-    events: &'w EventQueues,
-    reserver: EntityReserver<'w>,
-    info: RunInfo,
+/// One query's share of a [`Prepared`] run's lists.
+#[derive(Clone, Copy)]
+struct QueryClaim {
+    archs: usize,
+    columns: usize,
+    sparse: usize,
 }
 
-/// A system's [`Prepared`] lists between runs, empty and holding their allocations (ECS-35).
+/// One run of a function system, claimed from the pool and not yet run (ECS-35): each query's
+/// archetypes, columns and sparse sets and each resource, in parameter order, by their places
+/// in the pool, and how each is held. A parallel wave claims each system's on the scheduling
+/// thread; the system's job then locks those parts, builds its parameters from them and runs
+/// it. After the run the claims stay recorded here until [`Pool::give_back`] (ECS-12c).
+pub struct Prepared<'p, 'w> {
+    pool: &'p PoolParts<'w>,
+    queries: Vec<QueryClaim>,
+    /// Per claimed archetype: its index in the world and how many claimed columns follow.
+    archs: Vec<(usize, usize)>,
+    columns: Vec<(usize, Mode)>,
+    sparse: Vec<(usize, Mode)>,
+    resources: Vec<(usize, Mode)>,
+    info: RunInfo,
+    given_back: bool,
+}
+
+/// A system's [`Prepared`] lists between runs, empty and holding their allocations (ECS-35),
+/// and the place its run's leases are kept in while it runs.
 #[derive(Default)]
 pub(crate) struct PreparedBuffers {
-    queries: Vec<Option<Claimed<'static>>>,
-    resources: Vec<Option<ResSlot<'static>>>,
+    queries: Vec<QueryClaim>,
+    archs: Vec<(usize, usize)>,
+    columns: Vec<(usize, Mode)>,
+    sparse: Vec<(usize, Mode)>,
+    resources: Vec<(usize, Mode)>,
+    leases: Vec<LeaseSpace>,
 }
 
-impl<'w> Prepared<'w> {
-    fn new(pool: &Pool<'w>, spare: PreparedBuffers, info: RunInfo) -> Self {
+impl<'p, 'w> Prepared<'p, 'w> {
+    fn new(pool: &Pool<'p, 'w>, spare: &mut PreparedBuffers, info: RunInfo) -> Self {
         Self {
-            queries: recycle(spare.queries),
-            resources: recycle(spare.resources),
-            next_query: 0,
-            next_resource: 0,
-            index: pool.index,
-            events: pool.events,
-            reserver: pool.reserver,
+            pool: pool.parts,
+            queries: recycle(std::mem::take(&mut spare.queries)),
+            archs: recycle(std::mem::take(&mut spare.archs)),
+            columns: recycle(std::mem::take(&mut spare.columns)),
+            sparse: recycle(std::mem::take(&mut spare.sparse)),
+            resources: recycle(std::mem::take(&mut spare.resources)),
             info,
+            given_back: false,
         }
     }
 
@@ -295,28 +445,191 @@ impl<'w> Prepared<'w> {
     }
 
     /// Empties the lists and gives them back to the system.
-    fn close(self) -> PreparedBuffers {
-        PreparedBuffers {
-            queries: recycle(self.queries),
-            resources: recycle(self.resources),
+    fn close(self, spare: &mut PreparedBuffers) {
+        debug_assert!(
+            self.given_back,
+            "a run's claims go back to the pool before it closes"
+        );
+        spare.queries = recycle(self.queries);
+        spare.archs = recycle(self.archs);
+        spare.columns = recycle(self.columns);
+        spare.sparse = recycle(self.sparse);
+        spare.resources = recycle(self.resources);
+    }
+
+    /// On the system's job: locks every part this run claimed to read or write, in claim
+    /// order, into `leases`. The pool's counts already made the claims disjoint, so no lock is
+    /// contended; a contended one is the planner's guarantee failing and panics.
+    fn lease(&self, leases: &mut Vec<Lease<'p, 'w>>) {
+        let pool = self.pool;
+        let mut take = |part: &'p Part<'w>, mode: Mode| match mode {
+            Mode::Ticks => {}
+            Mode::Read => leases.push(Lease::Read(
+                part.column
+                    .try_read()
+                    .expect("a pooled column held for reading is free"),
+            )),
+            Mode::Write => leases.push(Lease::Write(
+                part.column
+                    .try_write()
+                    .expect("a pooled column held for writing is free"),
+            )),
+        };
+        let mut columns = self.columns.iter();
+        let mut sparse = self.sparse.iter();
+        for query in &self.queries {
+            for &(at, mode) in columns.by_ref().take(query.columns) {
+                take(&pool.columns[at], mode);
+            }
+            for &(at, mode) in sparse.by_ref().take(query.sparse) {
+                take(&pool.sparse[at], mode);
+            }
+        }
+        for &(at, mode) in &self.resources {
+            let value = &pool.resources[at].1.value;
+            leases.push(match mode {
+                Mode::Write => Lease::WriteRes(
+                    value
+                        .try_write()
+                        .expect("a pooled resource held for writing is free"),
+                ),
+                _ => Lease::ReadRes(
+                    value
+                        .try_read()
+                        .expect("a pooled resource held for reading is free"),
+                ),
+            });
+        }
+    }
+}
+
+/// A run's hold on one pooled part, on the system's job, for as long as the run lasts.
+pub(crate) enum Lease<'p, 'w> {
+    Read(RwLockReadGuard<'p, &'w mut dyn Column>),
+    Write(RwLockWriteGuard<'p, &'w mut dyn Column>),
+    ReadRes(RwLockReadGuard<'p, &'w mut (dyn Any + Send + Sync)>),
+    WriteRes(RwLockWriteGuard<'p, &'w mut (dyn Any + Send + Sync)>),
+}
+
+/// The bytes of a [`Lease`], so a system can keep its lease list's allocation between runs:
+/// a lock guard is not `Send`, and a system is (it moves to its job). Only an empty list is
+/// ever kept, and [`recycle`] checks the two layouts agree.
+type LeaseSpace = [usize; LEASE_WORDS];
+const LEASE_WORDS: usize =
+    std::mem::size_of::<Lease<'static, 'static>>() / std::mem::size_of::<usize>();
+
+/// What [`SystemParam::fetch`] builds parameters from: the run's [`Prepared`] claim and its
+/// leases, walked in parameter order. Each parameter borrows its part for the run (`'s`) and
+/// no longer, so once the run ends nothing of it is left to use, and the claim goes back to
+/// the pool (ECS-12c).
+pub struct Fetching<'s, 'p, 'w> {
+    prepared: &'s Prepared<'p, 'w>,
+    leases: std::slice::IterMut<'s, Lease<'p, 'w>>,
+    next_query: usize,
+    next_arch: usize,
+    next_column: usize,
+    next_sparse: usize,
+}
+
+impl<'s, 'p, 'w> Fetching<'s, 'p, 'w> {
+    fn new(prepared: &'s Prepared<'p, 'w>, leases: &'s mut [Lease<'p, 'w>]) -> Self {
+        Self {
+            prepared,
+            leases: leases.iter_mut(),
+            next_query: 0,
+            next_arch: 0,
+            next_column: 0,
+            next_sparse: 0,
         }
     }
 
-    fn take_query(&mut self) -> Claimed<'w> {
-        let claimed = self.queries[self.next_query]
-            .take()
-            .expect("each query fetches the claim it made");
+    /// The next query's claim, as a [`Claimed`] view in `spare`'s lists.
+    fn query(&mut self, spare: ClaimBuffers) -> Claimed<'s> {
+        let pool: &'s PoolParts<'w> = self.prepared.pool;
+        let claim = self.prepared.queries[self.next_query];
         self.next_query += 1;
+        let mut claimed = spare.open(pool.sparse_types);
+        let archs = &self.prepared.archs[self.next_arch..self.next_arch + claim.archs];
+        self.next_arch += claim.archs;
+        claimed.archetypes.reserve(archs.len());
+        claimed.archetypes.extend(
+            archs
+                .iter()
+                .map(|&(index, count)| (index, pool.archetypes[index].0, count)),
+        );
+        let columns = &self.prepared.columns[self.next_column..self.next_column + claim.columns];
+        self.next_column += claim.columns;
+        claimed.columns.reserve(columns.len());
+        for &(at, mode) in columns {
+            let column = self.column(mode);
+            claimed.columns.push(view(&pool.columns[at], column));
+        }
+        let sparse = &self.prepared.sparse[self.next_sparse..self.next_sparse + claim.sparse];
+        self.next_sparse += claim.sparse;
+        for &(at, mode) in sparse {
+            let column = self.column(mode);
+            claimed.sparse.push(view(&pool.sparse[at], column));
+        }
+        let sets = claimed.sparse.len();
+        claimed.slots.resize_with(sets, Vec::new);
         claimed
     }
 
-    fn take_resource(&mut self) -> ResSlot<'w> {
-        let slot = self.resources[self.next_resource]
-            .take()
-            .expect("each resource parameter fetches the claim it made");
-        self.next_resource += 1;
-        slot
+    /// The column the next lease lends, for a claim held in `mode`.
+    fn column(&mut self, mode: Mode) -> Option<ColRef<'s>> {
+        match mode {
+            Mode::Ticks => None,
+            Mode::Read => match self.leases.next() {
+                Some(Lease::Read(guard)) => Some(ColRef::Shared(&***guard)),
+                _ => unreachable!("leases follow the claims"),
+            },
+            Mode::Write => match self.leases.next() {
+                Some(Lease::Write(guard)) => Some(ColRef::Unique(&mut ***guard)),
+                _ => unreachable!("leases follow the claims"),
+            },
+        }
     }
+
+    fn resource<T: Resource>(&mut self) -> &'s T {
+        match self.leases.next() {
+            Some(Lease::ReadRes(guard)) => {
+                let value: &'s (dyn Any + Send + Sync) = &***guard;
+                value
+                    .downcast_ref()
+                    .expect("resource stored under its type")
+            }
+            _ => unreachable!("leases follow the claims"),
+        }
+    }
+
+    fn resource_mut<T: Resource>(&mut self) -> &'s mut T {
+        match self.leases.next() {
+            Some(Lease::WriteRes(guard)) => {
+                let value: &'s mut (dyn Any + Send + Sync) = &mut ***guard;
+                value
+                    .downcast_mut()
+                    .expect("resource stored under its type")
+            }
+            _ => unreachable!("leases follow the claims"),
+        }
+    }
+
+    fn index(&self) -> EntityIndex<'s> {
+        self.prepared.pool.index
+    }
+
+    fn events(&self) -> &'s EventQueues {
+        self.prepared.pool.events
+    }
+
+    fn reserver(&self) -> EntityReserver<'s> {
+        self.prepared.pool.reserver
+    }
+}
+
+/// A claimed part as an [`Offer`] for a query's iteration.
+fn view<'s>(part: &'s Part<'_>, column: Option<ColRef<'s>>) -> Offer<'s> {
+    Offer::view(part.ty, part.index, column, part.changed, part.added)
 }
 
 /// A function system's parameter: it declares its access, claims its part of the pool each run
@@ -324,8 +637,10 @@ impl<'w> Prepared<'w> {
 ///
 /// The run is in two steps (ECS-35), so a parallel wave hands each job only the system and its
 /// [`Prepared`] claim, with nothing boxed: [`Self::claim`] on the scheduling thread, in wave
-/// order, takes this run's columns and resources from the wave's shared pool; [`Self::fetch`],
-/// on the job, builds the parameter from them, in the same parameter order.
+/// order, records this run's columns and resources and holds them in the wave's shared pool;
+/// [`Self::fetch`], on the job, borrows them for the run, in the same parameter order. The
+/// parameter only borrows its claim (ECS-12c): when the run ends the claim is still the
+/// [`Prepared`] run's, and goes back to the pool.
 pub trait SystemParam {
     /// Kept between runs (a query's matches, a command buffer, a `Local`).
     type State: Send + 'static;
@@ -336,21 +651,20 @@ pub trait SystemParam {
     fn access(access: &mut Access);
     /// Before the pool is made: refresh anything that reads the whole world.
     fn update(_state: &mut Self::State, _world: &World) {}
-    /// Takes this run's part of `pool` into `prepared`. A parameter that needs nothing from the
-    /// pool claims nothing.
-    fn claim<'w>(
+    /// Records this run's part of `pool` in `prepared`. A parameter that needs nothing from
+    /// the pool claims nothing.
+    fn claim<'p, 'w>(
         _state: &mut Self::State,
-        _pool: &mut Pool<'w>,
-        _prepared: &mut Prepared<'w>,
-        _info: &RunInfo,
+        _pool: &mut Pool<'p, 'w>,
+        _prepared: &mut Prepared<'p, 'w>,
     ) {
     }
-    /// Builds the parameter from what [`Self::claim`] took.
-    fn fetch<'w, 's>(
+    /// Builds the parameter from what [`Self::claim`] took, borrowed for the run (`'s`).
+    fn fetch<'s>(
         state: &'s mut Self::State,
-        prepared: &mut Prepared<'w>,
+        fetching: &mut Fetching<'s, '_, '_>,
         info: &RunInfo,
-    ) -> Self::Item<'w, 's>;
+    ) -> Self::Item<'s, 's>;
     /// At the sync point, in system order: apply what the run buffered.
     fn apply(_state: &mut Self::State, _world: &mut World) {}
     /// The run panicked: drop what it buffered, so half a run never applies (ECS-26).
@@ -441,28 +755,26 @@ where
         state.refresh(world);
     }
 
-    fn claim<'w>(
+    fn claim<'p, 'w>(
         state: &mut QueryState<D, F>,
-        pool: &mut Pool<'w>,
-        prepared: &mut Prepared<'w>,
-        info: &RunInfo,
+        pool: &mut Pool<'p, 'w>,
+        prepared: &mut Prepared<'p, 'w>,
     ) {
-        let spare = std::mem::take(state.spare());
-        let claimed = pool.claim(state.claim_plan(), spare, state.access(), info.system);
-        prepared.queries.push(Some(claimed));
+        pool.claim(state.claim_plan(), state.access(), prepared);
     }
 
-    fn fetch<'w, 's>(
+    fn fetch<'s>(
         state: &'s mut QueryState<D, F>,
-        prepared: &mut Prepared<'w>,
+        fetching: &mut Fetching<'s, '_, '_>,
         info: &RunInfo,
-    ) -> Query<'w, 's, D, F> {
+    ) -> Query<'s, 's, D, F> {
         let since = state.last_run();
         state.set_last_run(info.tick);
+        let claimed = fetching.query(std::mem::take(state.spare()));
         Query {
-            claimed: prepared.take_query(),
+            claimed,
             home: state.spare(),
-            index: prepared.index,
+            index: fetching.index(),
             tick: info.tick,
             since,
             _state: PhantomData,
@@ -493,19 +805,13 @@ impl<T: Resource> SystemParam for Res<'_, T> {
         access.read_resource::<T>();
     }
 
-    fn claim<'w>(_: &mut (), pool: &mut Pool<'w>, prepared: &mut Prepared<'w>, info: &RunInfo) {
-        let value = pool.resource::<T>(info.system);
-        prepared.resources.push(Some(ResSlot::Shared(value)));
+    fn claim<'p, 'w>(_: &mut (), pool: &mut Pool<'p, 'w>, prepared: &mut Prepared<'p, 'w>) {
+        pool.claim_resource::<T>(Mode::Read, prepared);
     }
 
-    fn fetch<'w>(_: &mut (), prepared: &mut Prepared<'w>, _: &RunInfo) -> Res<'w, T> {
-        let ResSlot::Shared(value) = prepared.take_resource() else {
-            unreachable!("`Res` claims a shared slot");
-        };
+    fn fetch<'s>(_: &'s mut (), fetching: &mut Fetching<'s, '_, '_>, _: &RunInfo) -> Res<'s, T> {
         Res {
-            value: value
-                .downcast_ref()
-                .expect("resource stored under its type"),
+            value: fetching.resource::<T>(),
         }
     }
 }
@@ -537,19 +843,13 @@ impl<T: Resource> SystemParam for ResMut<'_, T> {
         access.write_resource::<T>();
     }
 
-    fn claim<'w>(_: &mut (), pool: &mut Pool<'w>, prepared: &mut Prepared<'w>, info: &RunInfo) {
-        let value = pool.resource_mut::<T>(info.system);
-        prepared.resources.push(Some(ResSlot::Unique(value)));
+    fn claim<'p, 'w>(_: &mut (), pool: &mut Pool<'p, 'w>, prepared: &mut Prepared<'p, 'w>) {
+        pool.claim_resource::<T>(Mode::Write, prepared);
     }
 
-    fn fetch<'w>(_: &mut (), prepared: &mut Prepared<'w>, _: &RunInfo) -> ResMut<'w, T> {
-        let ResSlot::Unique(value) = prepared.take_resource() else {
-            unreachable!("`ResMut` claims a unique slot");
-        };
+    fn fetch<'s>(_: &'s mut (), fetching: &mut Fetching<'s, '_, '_>, _: &RunInfo) -> ResMut<'s, T> {
         ResMut {
-            value: value
-                .downcast_mut()
-                .expect("resource stored under its type"),
+            value: fetching.resource_mut::<T>(),
         }
     }
 }
@@ -604,11 +904,11 @@ impl SystemParam for Commands<'_, '_> {
 
     fn access(_: &mut Access) {}
 
-    fn fetch<'w, 's>(
+    fn fetch<'s>(
         state: &'s mut CommandBuffer,
-        _: &mut Prepared<'w>,
+        _: &mut Fetching<'s, '_, '_>,
         _: &RunInfo,
-    ) -> Commands<'w, 's> {
+    ) -> Commands<'s, 's> {
         Commands {
             buffer: state,
             _world: PhantomData,
@@ -688,17 +988,17 @@ impl SystemParam for SpawnCommands<'_, '_> {
         access.write_resource::<EntityAllocator>();
     }
 
-    fn fetch<'w, 's>(
+    fn fetch<'s>(
         state: &'s mut CommandBuffer,
-        prepared: &mut Prepared<'w>,
+        fetching: &mut Fetching<'s, '_, '_>,
         _: &RunInfo,
-    ) -> SpawnCommands<'w, 's> {
+    ) -> SpawnCommands<'s, 's> {
         SpawnCommands {
             commands: Commands {
                 buffer: state,
                 _world: PhantomData,
             },
-            reserver: prepared.reserver,
+            reserver: fetching.reserver(),
         }
     }
 
@@ -738,9 +1038,13 @@ impl<T: Event> SystemParam for EventReader<'_, T> {
 
     fn access(_: &mut Access) {}
 
-    fn fetch<'w>(_: &mut (), prepared: &mut Prepared<'w>, _: &RunInfo) -> EventReader<'w, T> {
+    fn fetch<'s>(
+        _: &'s mut (),
+        fetching: &mut Fetching<'s, '_, '_>,
+        _: &RunInfo,
+    ) -> EventReader<'s, T> {
         EventReader {
-            events: prepared.events,
+            events: fetching.events(),
             _type: PhantomData,
         }
     }
@@ -767,9 +1071,9 @@ impl<T: Event> SystemParam for EventWriter<'_, T> {
 
     fn access(_: &mut Access) {}
 
-    fn fetch<'w, 's>(
+    fn fetch<'s>(
         state: &'s mut Vec<T>,
-        _: &mut Prepared<'w>,
+        _: &mut Fetching<'s, '_, '_>,
         _: &RunInfo,
     ) -> EventWriter<'s, T> {
         EventWriter { queue: state }
@@ -828,7 +1132,7 @@ impl<T: Default + Send + 'static> SystemParam for Local<'_, T> {
 
     fn access(_: &mut Access) {}
 
-    fn fetch<'w, 's>(state: &'s mut T, _: &mut Prepared<'w>, _: &RunInfo) -> Local<'s, T> {
+    fn fetch<'s>(state: &'s mut T, _: &mut Fetching<'s, '_, '_>, _: &RunInfo) -> Local<'s, T> {
         Local { value: state }
     }
 }
@@ -855,23 +1159,22 @@ macro_rules! tuple_param {
                 $($name::update($name, world);)*
             }
 
-            fn claim<'w>(
+            fn claim<'p, 'w>(
                 state: &mut Self::State,
-                pool: &mut Pool<'w>,
-                prepared: &mut Prepared<'w>,
-                info: &RunInfo,
+                pool: &mut Pool<'p, 'w>,
+                prepared: &mut Prepared<'p, 'w>,
             ) {
                 let ($($name,)*) = state;
-                $($name::claim($name, pool, prepared, info);)*
+                $($name::claim($name, pool, prepared);)*
             }
 
-            fn fetch<'w, 's>(
+            fn fetch<'s>(
                 state: &'s mut Self::State,
-                prepared: &mut Prepared<'w>,
+                fetching: &mut Fetching<'s, '_, '_>,
                 info: &RunInfo,
-            ) -> Self::Item<'w, 's> {
+            ) -> Self::Item<'s, 's> {
                 let ($($name,)*) = state;
-                ($($name::fetch($name, prepared, info),)*)
+                ($($name::fetch($name, fetching, info),)*)
             }
 
             fn apply(state: &mut Self::State, world: &mut World) {
@@ -914,13 +1217,22 @@ pub(crate) trait RunSystem: Send {
     fn update(&mut self, _world: &World) {}
     /// A parallel wave's second step, on the scheduling thread: claim this run's parameters
     /// from the wave's shared pool. `None` for a system that needs the whole world.
-    fn prepare<'w>(&mut self, _pool: &mut Pool<'w>, _tick: u32) -> Option<Prepared<'w>> {
+    fn prepare<'p, 'w>(
+        &mut self,
+        _pool: &mut Pool<'p, 'w>,
+        _tick: u32,
+    ) -> Option<Prepared<'p, 'w>> {
         None
     }
-    /// The third step, on the system's job: build the parameters from what [`Self::prepare`]
-    /// claimed and run the system with them. Nothing is boxed: the job holds the system and
-    /// its prepared slot (ECS-35).
-    fn run_prepared(&mut self, _prepared: Prepared<'_>) {
+    /// The third step, on the system's job: lock what [`Self::prepare`] claimed, build the
+    /// parameters from it and run the system with them, then hand the claim back for
+    /// [`Pool::give_back`] (ECS-12c). Nothing is boxed: the job holds the system and its
+    /// prepared slot (ECS-35).
+    fn run_prepared<'p, 'w>(&mut self, _prepared: Prepared<'p, 'w>) -> Prepared<'p, 'w> {
+        unreachable!("only a function system prepares a run");
+    }
+    /// The last step, after [`Pool::give_back`]: the run's lists go back to the system.
+    fn close(&mut self, _prepared: Prepared<'_, '_>) {
         unreachable!("only a function system prepares a run");
     }
     fn apply(&mut self, world: &mut World);
@@ -957,7 +1269,8 @@ impl<Func: FnMut(&mut World) + Send> RunSystem for ExclusiveSystem<Func> {
 pub struct System {
     pub(crate) name: &'static str,
     pub(crate) access: Option<Access>,
-    pub(crate) anchor: Option<Anchor>,
+    pub(crate) anchors: Vec<Anchor>,
+    pub(crate) sets: Vec<SystemSet>,
     pub(crate) body: Box<dyn RunSystem>,
 }
 
@@ -977,15 +1290,35 @@ impl System {
         self
     }
 
-    /// Runs before the system named `name`.
+    /// Runs before the system named `name`. Each call adds an anchor (ECS-12a).
     pub fn before(mut self, name: &'static str) -> Self {
-        self.anchor = Some(Anchor::Before(name));
+        self.anchors.push(Anchor::Before(OrderTarget::System(name)));
         self
     }
 
-    /// Runs after the system named `name`.
+    /// Runs after the system named `name`. Each call adds an anchor (ECS-12a).
     pub fn after(mut self, name: &'static str) -> Self {
-        self.anchor = Some(Anchor::After(name));
+        self.anchors.push(Anchor::After(OrderTarget::System(name)));
+        self
+    }
+
+    /// Puts the system in `set`; it may be in any number of sets.
+    pub fn in_set(mut self, set: SystemSet) -> Self {
+        if !self.sets.contains(&set) {
+            self.sets.push(set);
+        }
+        self
+    }
+
+    /// Runs before every member of `set`.
+    pub fn before_set(mut self, set: SystemSet) -> Self {
+        self.anchors.push(Anchor::Before(OrderTarget::Set(set)));
+        self
+    }
+
+    /// Runs after every member of `set`.
+    pub fn after_set(mut self, set: SystemSet) -> Self {
+        self.anchors.push(Anchor::After(OrderTarget::Set(set)));
         self
     }
 
@@ -1025,7 +1358,8 @@ where
         System {
             name: short_name(std::any::type_name::<Func>()),
             access: None,
-            anchor: None,
+            anchors: Vec::new(),
+            sets: Vec::new(),
             body: Box::new(ExclusiveSystem { func: self }),
         }
     }
@@ -1056,9 +1390,12 @@ macro_rules! function_system {
 
             fn run(&mut self, world: &mut World, tick: u32) {
                 RunSystem::update(self, world);
-                let mut pool = Pool::new(world);
+                let parts = PoolParts::new(world);
+                let mut pool = Pool::new(&parts);
                 if let Some(prepared) = self.prepare(&mut pool, tick) {
-                    self.run_prepared(prepared);
+                    let mut prepared = self.run_prepared(prepared);
+                    pool.give_back(&mut prepared);
+                    RunSystem::close(self, prepared);
                 }
             }
 
@@ -1067,26 +1404,42 @@ macro_rules! function_system {
                 <($($name,)*) as SystemParam>::update(state, world);
             }
 
-            fn prepare<'w>(&mut self, pool: &mut Pool<'w>, tick: u32) -> Option<Prepared<'w>> {
+            fn prepare<'p, 'w>(
+                &mut self,
+                pool: &mut Pool<'p, 'w>,
+                tick: u32,
+            ) -> Option<Prepared<'p, 'w>> {
                 let state = self.state.as_mut().expect("initialised when added");
                 let info = RunInfo { system: self.name, tick };
-                let mut prepared = Prepared::new(pool, std::mem::take(&mut self.spare), info);
-                <($($name,)*) as SystemParam>::claim(state, pool, &mut prepared, &info);
+                let mut prepared = Prepared::new(pool, &mut self.spare, info);
+                <($($name,)*) as SystemParam>::claim(state, pool, &mut prepared);
                 Some(prepared)
             }
 
-            fn run_prepared(&mut self, mut prepared: Prepared<'_>) {
+            fn run_prepared<'p, 'w>(&mut self, prepared: Prepared<'p, 'w>) -> Prepared<'p, 'w> {
                 let state = self.state.as_mut().expect("initialised when added");
                 let info = prepared.info();
-                let ($($name,)*) =
-                    <($($name,)*) as SystemParam>::fetch(state, &mut prepared, &info);
-                // Calls through `&mut Func` so the higher-ranked bound picks the item types.
-                #[allow(clippy::too_many_arguments)]
-                fn call<$($name),*>(mut func: impl FnMut($($name),*), $($name: $name),*) {
-                    func($($name),*);
+                let mut leases: Vec<Lease<'p, 'w>> =
+                    recycle(std::mem::take(&mut self.spare.leases));
+                prepared.lease(&mut leases);
+                {
+                    let mut fetching = Fetching::new(&prepared, &mut leases);
+                    let ($($name,)*) =
+                        <($($name,)*) as SystemParam>::fetch(state, &mut fetching, &info);
+                    // Calls through `&mut Func` so the higher-ranked bound picks the item types.
+                    #[allow(clippy::too_many_arguments)]
+                    fn call<$($name),*>(mut func: impl FnMut($($name),*), $($name: $name),*) {
+                        func($($name),*);
+                    }
+                    call(&mut self.func, $($name),*);
                 }
-                call(&mut self.func, $($name),*);
-                self.spare = prepared.close();
+                // Unlocks every part: the parameters, which borrowed them, are gone.
+                self.spare.leases = recycle(leases);
+                prepared
+            }
+
+            fn close(&mut self, prepared: Prepared<'_, '_>) {
+                prepared.close(&mut self.spare);
             }
 
             fn apply(&mut self, world: &mut World) {
@@ -1120,7 +1473,8 @@ macro_rules! function_system {
                 System {
                     name,
                     access: Some(access),
-                    anchor: None,
+                    anchors: Vec::new(),
+                    sets: Vec::new(),
                     body: Box::new(FunctionSystem::<Func, ($($name,)*)> {
                         func: self,
                         name,
@@ -1143,3 +1497,122 @@ function_system!(P0, P1, P2, P3, P4, P5);
 function_system!(P0, P1, P2, P3, P4, P5, P6);
 function_system!(P0, P1, P2, P3, P4, P5, P6, P7);
 function_system!(P0, P1, P2, P3, P4, P5, P6, P7, P8);
+
+#[cfg(test)]
+mod tests {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Pos(i32);
+    impl Component for Pos {}
+
+    #[derive(Default)]
+    struct Score(i32);
+    impl Resource for Score {}
+
+    fn bump(mut positions: Query<&mut Pos>, mut score: ResMut<Score>) {
+        for pos in positions.iter_mut() {
+            pos.0 += 1;
+            score.0 += 1;
+        }
+    }
+
+    fn look(positions: Query<&Pos>, score: Res<Score>) {
+        assert_eq!(positions.iter().count() as i32, score.0.max(2));
+    }
+
+    fn world() -> World {
+        let mut world = World::new(crate::WorldDesc::default());
+        world.insert_resource(Score(0));
+        for x in 0..2 {
+            let entity = world.spawn();
+            world.insert(entity, Pos(x)).unwrap();
+        }
+        world
+    }
+
+    /// A system body, initialised and refreshed against `world`, as a wave holds it.
+    fn body<M>(world: &mut World, system: impl IntoSystem<M>) -> Box<dyn RunSystem> {
+        let mut body = system.into_system().body;
+        body.init(world);
+        body.update(world);
+        body
+    }
+
+    #[test]
+    fn a_given_back_column_is_claimed_again_in_one_pool() {
+        let mut world = world();
+        let mut first = body(&mut world, bump);
+        let mut second = body(&mut world, bump);
+        {
+            let parts = PoolParts::new(&mut world);
+            let mut pool = Pool::new(&parts);
+            let claimed = first.prepare(&mut pool, 1).unwrap();
+            let mut ran = first.run_prepared(claimed);
+            pool.give_back(&mut ran);
+            first.close(ran);
+            // The same columns and resource, written again from the same pool.
+            let claimed = second.prepare(&mut pool, 2).unwrap();
+            let mut ran = second.run_prepared(claimed);
+            pool.give_back(&mut ran);
+            second.close(ran);
+        }
+        let mut query = world.query::<&Pos>();
+        let mut values: Vec<i32> = query.iter(&world).map(|p| p.0).collect();
+        values.sort_unstable();
+        assert_eq!(values, [2, 3]);
+        assert_eq!(world.resource::<Score>().unwrap().0, 4);
+    }
+
+    #[test]
+    fn a_shared_claim_blocks_a_writer_until_returned() {
+        let mut world = world();
+        let mut readers = [body(&mut world, look), body(&mut world, look)];
+        let mut writer = body(&mut world, bump);
+        {
+            let parts = PoolParts::new(&mut world);
+            let mut pool = Pool::new(&parts);
+            let mut runs: Vec<_> = readers
+                .iter_mut()
+                .map(|reader| reader.prepare(&mut pool, 1).unwrap())
+                .collect();
+            runs = runs
+                .into_iter()
+                .zip(readers.iter_mut())
+                .map(|(run, reader)| reader.run_prepared(run))
+                .collect();
+            // Both readers still hold the column: a writer is refused.
+            let refused = catch_unwind(AssertUnwindSafe(|| {
+                writer.prepare(&mut pool, 2).map(|_| ())
+            }));
+            let message = refused.expect_err("a writer is refused while readers hold");
+            let message = message
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                message.contains("while another system holds it"),
+                "{message}"
+            );
+            // The refused claim took nothing; give one reader back: still refused.
+            let mut first = runs.remove(0);
+            pool.give_back(&mut first);
+            readers[0].close(first);
+            assert!(catch_unwind(AssertUnwindSafe(|| {
+                writer.prepare(&mut pool, 2).map(|_| ())
+            }))
+            .is_err());
+            // The last reader gives it back: the writer claims and runs.
+            let mut last = runs.remove(0);
+            pool.give_back(&mut last);
+            readers[1].close(last);
+            let claimed = writer.prepare(&mut pool, 3).unwrap();
+            let mut ran = writer.run_prepared(claimed);
+            pool.give_back(&mut ran);
+            writer.close(ran);
+        }
+        assert_eq!(world.resource::<Score>().unwrap().0, 2);
+    }
+}

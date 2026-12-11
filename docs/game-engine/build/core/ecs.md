@@ -828,24 +828,451 @@ Still open:
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-20): `reviews/done-sweep/batch9-ruling-a.md` A2, with its reference-runner bench carried to VER-20 and the qa-lead's sign-off (delegated) for the `bench_changed_since` baseline row; record `reviews/done-sweep/ECS-11.md`, on `main` 144e6e2c (`ci-logs/kern03-unwind-ci-cff5ffe.log`, #513's merged head cff5ffed, whose engine and verify trees equal main's, "ci ok"). Every dependency is `done`.
 
-### ECS-12 v2 scheduler
+### The v2 scheduler, split (was ECS-12)
+
+ECS-12 (P4, XL, depends on ECS-04 and ECS-06) was split on 2026-12-10 into five packages, in
+order: ECS-12a (the schedule graph: system sets, ordering through sets, and the ambiguity report
+agents read), ECS-12b (a run restricted to one set, which netcode's `PredictionSet` waits for),
+ECS-12c (a finished system gives its claim back to the run's pool, so a later conflicting system
+can take it in the same run), ECS-12d (the ready-queue executor) and ECS-12e (ambiguities and
+order cycles are errors in Deterministic mode). ECS-13 now depends on ECS-12a, the access and
+ordering model relations extend; it needs no executor work.
+
+What the split found in the code (`euc_ecs/src/lib.rs` at the time of the split):
+
+- **Ordering.** `World::ordered` is Kahn's algorithm over the anchors (`before`, `after`, one each,
+  two for `add_system_between`), ties broken by insertion index, with an `O(n²)` ready list.
+  An anchor that names no system is ignored, and a cycle's systems are appended in insertion
+  order. Neither is reported.
+- **Conflicts.** Two systems that conflict and have no order between them are ordered by
+  insertion, silently. That is deterministic for a given registration order, but plugin order
+  decides it, which is what the module spec calls an ambiguity. Nothing reports one; `conflicts()`
+  lists every conflicting pair, ordered or not.
+- **Execution.** `pack` (ECS-32) builds waves; `run_wave` runs a wave of function systems at once
+  from one `Pool` split off the world (no `unsafe`), and the next wave starts only when the whole
+  wave has finished. A system's claim is consumed by its parameters, so a later system that
+  conflicts with it can only run in a later wave, from a later pool.
+- **What runs in parallel today.** Of the engine's systems outside `euc_ecs`, 88 registration
+  calls use `add_system*` (they take the whole world) and one uses `add_fn_system`, so an engine
+  world runs one system at a time whatever the executor. The v2 executor speeds up worlds built
+  from function systems; moving engine systems to function systems is each module's own work and
+  is not in this split.
+- **Deterministic executor.** Parallel mode already leaves the world Deterministic mode leaves,
+  at any worker count and finish order (ECS-04, ECS-26, ECS-32 and VER-30's Shuffle runs). The
+  outline's "deterministic executor whose output is independent of worker count" is therefore
+  the ready-queue executor itself, held to the same tests (ECS-12d); Deterministic mode stays the
+  single-threaded reference and is where ambiguities become errors (ECS-12e).
+- **Kernel.** The ready queue needs only what the pool has now: jobs that spawn more jobs on their
+  own scope, `spawn_inline` (KERN-34) and the four priority lanes. KERN-11's deques, aging and
+  parking make it faster but are not a dependency.
+
+Not in this split: command sync points inside a run (today a run has one sync point, at its end;
+the module spec's diagram shows more), `par_iter` (What to build item 7), run conditions on
+function systems, and the `Schedule` object of the API sketch: the v2 API stays on `World`, as
+today's does.
+
+**Ruled by Ollie on 2026-12-10** (PR #985, each on the recommended option):
+- **Sets are named labels** (`SystemSet::new("name")`), like system names and anchors, so they
+  stay valid when a plugin library unloads; not `#[derive(SystemSet)]` types. The module spec's
+  API sketch and the netcode spec's `PredictionSet` are updated to match when ECS-12a lands.
+- **Ambiguities are reported everywhere and refused in Deterministic mode only after the engine's
+  own are fixed** (ECS-12e), not at once.
+- **Deterministic mode stays single-threaded** as the reference; Parallel mode, held to the same
+  world at any worker count, is the deterministic parallel executor.
+
+### ECS-12a Schedule graph: system sets, set ordering and the ambiguity report
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XL | ECS-04, ECS-06 | todo |
+| P4 | L | ECS-04, ECS-06 | review |
 
-**Scope.** DAG builder with explicit sets, ambiguity detection reported to agents, a ready-queue
-executor that starts a system when its inputs are free (not wave by wave), and a deterministic
-executor whose output is independent of worker count. Split into two WPs (DAG and ambiguity; ready
-queue) when expanded.
+**Goal.** Systems can belong to named sets, and sets can be ordered before or after systems and
+other sets and nested in each other. The planner builds one graph per schedule in time linear in
+systems plus edges, and reports, to code and to agents, every pair of conflicting systems with no
+order between them (an ambiguity), every anchor that names nothing and every order cycle. A
+schedule with no sets plans exactly the order it plans today.
 
-**Spec.** [Scheduling](../../modules/core/ecs.md#scheduling), task slicing step 9.
+**Read first.** Module spec [Scheduling](../../modules/core/ecs.md#scheduling), Public API sketch
+("Systems and schedules"), Data formats ("Schedule graph export"), [Agent surface](../../modules/core/ecs.md#agent-surface)
+(`ecs.schedule_graph`) and the Evolution path's 10-year note (O(systems) to build, machine-readable
+conflict explanations). Prediction-lag-compensation spec item 7 (`PredictionSet`). Code:
+`euc_ecs/src/lib.rs` `push_system`, `add_system_between`, `ordered`, `order_edges`, `pack`,
+`pair_conflict`, `conflicts`, `Plan`, `take_plan`, `system_graph_json`, `system_graph_dot`;
+`src/system.rs` `System` (`before`, `after`, `named`) and `query::Access::conflict_with`;
+`src/agent_surface.rs` (`ecs_schedule`); `tests/waves.rs`.
+
+**Change.** `src/schedule.rs` (new: sets, the graph, the report); `src/lib.rs` (`ordered` and
+`order_edges` move into it; `SystemEntry` keeps a list of anchors and of sets); `src/system.rs`;
+`src/agent_surface.rs`; `tests/sets.rs` (new); the module spec's Implementation status and
+Scheduling section, and `progress.md`'s ECS row.
+
+**API.**
+
+```rust
+/// A named group of systems. Named by text, as systems and anchors are, so a plugin library's
+/// sets survive its unload (SCRIPT-15, SCRIPT-23 intern the name).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct SystemSet(&'static str);
+impl SystemSet {
+    pub const fn new(name: &'static str) -> SystemSet;
+    pub fn name(self) -> &'static str;
+}
+
+/// One end of an ordering edge.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OrderTarget { System(&'static str), Set(SystemSet) }
+
+impl System {
+    pub fn in_set(self, set: SystemSet) -> Self;           // any number of sets
+    pub fn before_set(self, set: SystemSet) -> Self;
+    pub fn after_set(self, set: SystemSet) -> Self;
+    // `before` and `after` now add an anchor rather than replace the one anchor.
+}
+
+pub struct SetConfig<'w> { /* world, label, set */ }
+impl SetConfig<'_> {
+    pub fn before(self, target: OrderTarget) -> Self;
+    pub fn after(self, target: OrderTarget) -> Self;
+    pub fn in_set(self, parent: SystemSet) -> Self;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ambiguity {
+    pub schedule: ScheduleLabel,
+    pub first: &'static str,          // the one insertion order runs first
+    pub second: &'static str,
+    pub on: Vec<&'static str>,        // the component, resource or declared names they share
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScheduleReport {
+    pub ambiguities: Vec<Ambiguity>,
+    pub unresolved: Vec<(&'static str, OrderTarget)>,   // an anchor that names nothing
+    pub cycles: Vec<Vec<&'static str>>,
+}
+
+impl World {
+    pub fn configure_set(&mut self, label: ScheduleLabel, set: SystemSet) -> SetConfig<'_>;
+    /// Puts a system already added (of either kind) in a set, by name.
+    pub fn add_to_set(&mut self, label: ScheduleLabel, system: &'static str, set: SystemSet);
+    /// Declares that the order between two systems does not matter; their pair is not reported.
+    pub fn allow_ambiguity(&mut self, a: &'static str, b: &'static str);
+    pub fn schedule_report(&self, label: ScheduleLabel) -> ScheduleReport;
+}
+```
+
+**Steps.**
+1. Move ordering into `schedule.rs`. A set is two virtual nodes (its start and its end); a member
+   sits between them, `set before X` is an edge from the set's end, a nested set sits between its
+   parent's ends. Edges stay `O(members)`, never `O(|A|·|B|)`.
+2. Kahn's algorithm over the systems and virtual nodes with a binary heap keyed by insertion index
+   (virtual nodes by the insertion index of their set's first configuration), so planning is
+   `O((V + E) log V)`, and a graph with no sets gives today's order exactly.
+3. Ambiguities: for each pair that `pair_conflict` reports, check reachability in the edge graph
+   (one bitset row per system, filled in topological order: `O(V·E/64)`); a conflicting pair with
+   no path either way and not allowed is an ambiguity. Index conflicts by what is accessed (one
+   list of readers and writers per component, resource or declared name) so the pairs examined
+   are the conflicting ones, not all `n²`. Systems that take the whole world (`add_system*`,
+   exclusive) are reported by their declared `reads` and `writes`, not as conflicting with
+   everything: that is what their author declared, and anything else would report every pair.
+4. Cycles: the systems left when Kahn's algorithm stops, grouped by strongly connected component.
+   The run keeps today's fallback (they run after the rest, in insertion order); ECS-12e makes
+   them an error in Deterministic mode.
+5. The plan cache (ECS-33) moves on with `schedule_version`, which every set configuration, set
+   membership and `allow_ambiguity` bumps. `pack` and the wave rule (ECS-32) are unchanged; they
+   read the new edges.
+6. `system_graph_json` gains `sets` (per system, its sets), `ambiguities`, `unresolved` and
+   `cycles`, keeping its present keys; `system_graph_dot` draws sets as clusters. The
+   `ecs_schedule` tool's output schema and description gain the new keys; bump the tool's version
+   if the agent-surface rules require it for added output keys.
+
+**Tests** (`tests/sets.rs` unless named).
+- `no_sets_plan_matches_the_old_order`: on the headless fixture's schedule, on a 500-system
+  generated schedule with random anchors, and on every engine world the test can build cheaply
+  (the `euc_gameplay` sample world), the order equals a copy of the old `ordered` kept in the test.
+- `set_before_set_orders_every_member`, `nested_sets_inherit_order`, `a_system_in_two_sets`.
+- `ambiguity_is_reported_once_per_pair` (two writers of one resource, unordered; then ordered, and
+  then allowed: gone each time); `ordered_through_a_set_is_not_ambiguous`.
+- `whole_world_systems_report_by_declared_names`.
+- `unresolved_anchor_is_reported`, `cycle_is_reported_and_the_run_still_runs`.
+- `plan_cache_moves_on_set_changes` (extend ECS-33's plan-cache test).
+- `ecs_schedule_reports_ambiguities` in `agent_surface.rs`'s tests.
+- `bench_plan_5000_systems` (ignored, release): planning time and the pairs examined are logged;
+  doubling the systems at a fixed density must not quadruple either.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ecs --all-features`; `cargo test -p euc_engine_mcp` (the
+catalogue); `cargo run -p xtask -- ci`. `tests/wave_alloc.rs` still pins 0.
+
+**Review.** Old order unchanged for set-free schedules (the test copies the old code, not a
+re-derivation). No per-run cost added: everything here happens at plan time. The ambiguity rule
+for whole-world systems is the declared names, and the docs say so.
+
+**Built (review).**
+- **Where.** `src/schedule.rs` (new) holds `SystemSet`, `OrderTarget`, `SetConfig`, `Ambiguity`, `ScheduleReport`, the graph and the report; `World::ordered` and `order_edges` are gone. `SystemEntry` keeps `anchors: Vec<Anchor>` and `sets`; `push_system` takes them as one `(anchors, sets)` argument (clippy's argument limit). `System::before` and `after` now add an anchor.
+- **Graph.** One node per system, a start and an end node per set (every set a schedule names gets an entry when it first appears, keyed by the system count then), and a start-to-end edge per set so an empty set still passes order on. Set lookups are by `BTreeMap`. Kahn's algorithm with a `BinaryHeap` keyed `(insertion index, system before set node, node)`.
+- **Waves.** `pack` walks the graph's placement order: a set node takes the latest floor of its predecessors, a system the latest of those and of ECS-32's conflict rule. A set-free graph gives the old waves.
+- **Report.** Conflicts are indexed by `(space, name)`: a function system's component reads, filter reads and writes and resource reads and writes; a whole-world system's declared `reads` and `writes` in both spaces (so an exclusive function system, which declares none, is never reported). Reachability is one bitset row per node over the reached nodes in reverse order; pairs with a system a cycle left are skipped (the cycle is reported). Cycles are Tarjan's strongly connected components of the nodes Kahn's algorithm left, with more than one node or a self-edge, named in node order (a set's two nodes named once).
+- **Reading of the WP.** `add_to_set` is resolved by name at plan time, to the first system with the name, like an anchor; one naming no system is reported in `unresolved` as (that name, the set). A set target names nothing while the set has no member, no nested set and no `configure_set`. `allow_ambiguity` applies in every schedule. The `ecs_schedule` tool stays at version 1: its new output keys are additions, and tool versions are not sent to clients yet (MCP-01). `World::planned_order(label)` is public (a schedule's order without a run); `system_anchors` and `schedule_report_examined` are `#[doc(hidden)]` for the tests and the bench.
+- **Ruling applied.** The module spec's API sketch and the netcode spec's `PredictionSet` sketch now use a named `SystemSet` (`PREDICTION_SET`); netcode's code is not moved (ECS-12b).
+- **Tests.** `tests/sets.rs`: `no_sets_plan_matches_the_old_order` (the headless fixture's three function systems, four 500-system schedules with random `before`, `after` and `between` anchors, some naming nothing, and a cycle, each against a copy of the old `ordered`), `set_before_set_orders_every_member` (both executors and the waves), `nested_sets_inherit_order`, `a_system_in_two_sets`, `ambiguity_is_reported_once_per_pair`, `ordered_through_a_set_is_not_ambiguous`, `whole_world_systems_report_by_declared_names`, `unresolved_anchor_is_reported`, `cycle_is_reported_and_the_run_still_runs`, and the ignored `bench_plan_5000_systems` (release, best of three: 2,500 systems 14.2 ms and 11,250 pairs, 5,000 systems 24.8 ms and 22,500 pairs, in a container shared with other builds). `euc_gameplay/tests/schedule_order.rs`: the physics, gameplay and animation world, animation installed first and last, every schedule against the same copy. `src/tests.rs` `plan_cache_moves_on_set_changes`; `agent_surface.rs` `ecs_schedule_reports_ambiguities`. `catalogue.json` regenerated.
+- **Checks run.** `cargo fmt --all`; `cargo clippy -p euc_ecs --all-targets --all-features -- -D warnings` and `-p euc_gameplay --tests`; `cargo test -p euc_ecs --all-features` (18 targets, all pass, `wave_alloc` still pins 0); `cargo test -p euc_gameplay --test schedule_order`; `cargo test -p euc_engine_mcp --lib` (105) and `--test contract` (6). Not run here: the other `euc_engine_mcp` test targets and `euc_engine_mcp_client`'s `catalogue` test (the container ran out of disk with four builds at once; the catalogue was written by `eucalyptus-mcp catalogue` itself), and `cargo run -p xtask -- ci`.
+
+### ECS-12b Run one system set
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ECS-12a | todo |
+
+**Goal.** A caller runs only the members of one set (with its nested sets) of a schedule, in the
+order and with the sync rules a full run gives them, so netcode can move its `PredictionSystems`
+list onto a `PredictionSet` (the NETC-03 note at the top of this spec). Moving netcode is not part
+of this WP.
+
+**Read first.** ECS-12a; prediction-lag-compensation spec items 7 and 9 and "Integration points"
+(ecs); the NETC expansion ruling quoted in its build spec (a set-restricted run "with the same
+API"); `execute`, `execute_plan`, the plan cache.
+
+**Change.** `src/lib.rs`, `src/schedule.rs`; `tests/sets.rs`.
+
+**API.**
+
+```rust
+impl World {
+    /// Runs `set`'s members in `label`, in the order a full run gives them, at the world's
+    /// executor mode, with one sync point at the end. Does not advance the change tick for
+    /// `Tick` (the caller's re-simulation owns the tick); events flip as after a full run.
+    pub fn run_set(&mut self, label: ScheduleLabel, set: SystemSet);
+}
+```
+
+**Steps.** The plan cache keys on `(label, mode, Option<SystemSet>)`. A restricted plan is the full
+order filtered to members, packed with the same rule, so a member never runs before a member it
+follows in the full run. Whether events flip after a restricted run is checked against what
+re-simulation needs (prediction spec item 9); if it should not, say so in the PR and take the
+flag as a parameter rather than guessing.
+
+**Tests.** `run_set_runs_only_members_in_full_order`; `run_set_matches_full_run_on_members`
+(snapshot of members' components after a restricted run equals a full run's where non-members
+touch nothing); `run_set_allocates_nothing_warm` (in `tests/wave_alloc.rs`); both modes agree.
+
+**Settings.** None. **Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
+
+**Review.** No second ordering code path: the restricted order is the full order filtered.
+
+### ECS-12c A finished system gives its claim back to the run's pool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-04, ECS-06 | review |
+
+**Goal.** A function system's parameters borrow from its `Prepared` claim instead of consuming it,
+so when its run ends the claim (its columns, sparse sets and resources) goes back to the pool it
+came from, and a later system that conflicts with it can claim the same columns from the same
+pool. Still no `unsafe`, and a warm run still allocates nothing. Nothing schedules differently yet;
+this is what ECS-12d needs.
+
+**Read first.** ECS-35's Built paragraph; `src/system.rs` `Pool`, `Offer`, `ResSlot`, `Prepared`,
+`Claimed`, `SystemParam` (`claim`, `fetch`), `FunctionSystem::run_prepared`; `lib.rs`
+`run_prepared`, `run_timed`; `tests/wave_alloc.rs`, `tests/param_iter_alloc.rs`.
+
+**Change.** `src/system.rs`, `src/query.rs` (the claim's lifetime on `Query`), `src/lib.rs`.
+
+**API.** `SystemParam::fetch` takes `&'p mut Prepared<'w>` and returns `Self::Item<'p>` (a reborrow)
+instead of moving the claim out; `Pool` gains crate-private `give_back(&mut self, Prepared<'w>)`.
+`Offer` and `ResSlot` count shared claims, so a shared claim given back lets a writer claim after
+the last reader returns. This changes the public `SystemParam` trait again (as ECS-35 did); the
+system parameter types and user-written systems do not change.
+
+**Steps.**
+1. Make `fetch` reborrow; `run_prepared` returns the `Prepared` (with its claims) instead of closing
+   it, and the caller gives it back to the pool, then closes it into the system's spare lists.
+2. Shared offers keep a reader count; `claim` refuses a unique claim while readers are out, with
+   the existing panic naming both systems (this is the planner's guarantee failing, as today).
+3. `run_wave` gives each finished system's claim back (no behaviour change: the wave ends anyway).
+
+**Tests.** `a_given_back_column_is_claimed_again_in_one_pool` (unit test in `system.rs`: claim,
+give back, claim mutably again from the same pool); `a_shared_claim_blocks_a_writer_until_returned`;
+`wave_alloc.rs` and `param_iter_alloc.rs` still pin 0; every existing `euc_ecs` test passes.
+
+**Settings.** None. **Done when.** `cargo test -p euc_ecs --all-features`;
+`cargo run -p xtask -- miri` (the chunk tests); `cargo run -p xtask -- ci`.
+
+**Review.** No `unsafe` and no lifetime transmute; the borrow checker, not a runtime flag, keeps a
+given-back claim from being used by the system that gave it back.
+
+**Built (review).**
+- **Why a lock per part.** The WP's API (shared claims as `&'w` borrows moved out of the pool)
+  cannot give a column back for a writer once readers have had it, in safe Rust: a `&'w`
+  handed to a reader can never be turned back into the `&'w mut` the writer needs. So each
+  column, sparse set and resource of a run's pool (`PoolParts`, split off the world as `Pool`
+  was) sits behind a `std::sync::RwLock`, and a run holds its parts through lock guards
+  (`Lease`) taken on the system's job and dropped when the run ends. The guards are not
+  `Send`, so they are taken on the job, never on the scheduling thread.
+- **Claims and give-back.** `Pool<'p, 'w>` is the scheduling thread's handle on the parts.
+  `SystemParam::claim` records which parts a system takes and how (`Mode`: read, write, or
+  the ticks and a sparse index alone) in its `Prepared<'p, 'w>` and holds each in the part's
+  count (0, `u32::MAX` for a writer, or the readers), refusing a conflicting claim with the
+  existing panics ("writes X while another system holds it", "reads X while another system
+  writes it"). `Pool::give_back(&mut Prepared)` (crate-private) releases the counts:
+  a written part is free again, a read part is free for a writer after its last reader.
+  `run_prepared` returns the `Prepared`; `run_wave` (`run_prepared` in `lib.rs`) gives each
+  finished run back and then closes its lists into the system (`RunSystem::close`).
+  The counts are what keep claims disjoint, so the locks are never contended
+  (`try_read`/`try_write`, a failure is the planner's guarantee failing and panics).
+- **Fetch borrows.** `SystemParam::fetch<'s>(state: &'s mut State, fetching: &mut
+  Fetching<'s, '_, '_>, info: &RunInfo) -> Item<'s, 's>`: `Fetching` (exported) walks the
+  run's claim and leases in parameter order, and every parameter borrows its part for the run
+  and no longer, so the borrow checker keeps a given-back claim from being used. `claim` no
+  longer takes a `RunInfo` (the `Prepared` carries it). The parameter types and user systems
+  are unchanged. A `Query` builds its claim's view (`Claimed`) from the leases into the lists
+  it keeps, as before.
+- **Allocations.** The lease list's allocation is kept by the system between runs as
+  `[usize; N]` words of the guard's size (`LeaseSpace`), since a guard is not `Send`;
+  `recycle` checks the layouts agree. `tests/wave_alloc.rs` and `tests/param_iter_alloc.rs`
+  still pin 0 in every pool mode. `bench_schedule_500_systems` (release, cloud container):
+  median 260 ns a system.
+- **Tests.** `system::tests::a_given_back_column_is_claimed_again_in_one_pool` (two writers
+  of one column and one resource, one after the other, from one pool) and
+  `a_shared_claim_blocks_a_writer_until_returned` (two readers hold; a writer is refused, still
+  refused after one gives back, and claims and runs after the last); both fail with
+  `give_back`'s release made a no-op (logged in the PR). Every `euc_ecs` test passes with
+  `--all-features`. Miri is not published for toolchain 1.99.0, so the chunk tests' Miri run
+  was not made.
+- **Differences from the WP.** The lock per part (above) is a runtime mechanism the WP's Review
+  line did not expect; it is uncontended and only serves the borrow, while the borrow checker
+  still ends each parameter with its run. `fetch` takes a `Fetching` cursor rather than
+  `&mut Prepared`, so a tuple's parameters can borrow disjoint parts of one run.
+
+### ECS-12d The ready-queue executor
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | ECS-12a, ECS-12c | todo |
+
+**Goal.** In `ExecutorMode::Parallel` a function system starts as soon as every system it must
+follow has finished (its ordering predecessors and the earlier systems it conflicts with, the
+ECS-32 rule as edges), not when the whole wave before it has finished. Systems run at their own
+`TaskPriority`. The world it leaves is the world Deterministic mode leaves, at any worker count
+and any finish order, and a warm run allocates nothing.
+
+**Read first.** Module spec Scheduling (the ready queue, priorities, sync order, panics); ECS-04,
+ECS-26, ECS-32, ECS-33, ECS-35 above; kernel `Scope::spawn_inline` (KERN-34) and the rule that a
+job may spawn more jobs on its own scope; `lib.rs` `execute_plan`, `run_wave`, `run_prepared`,
+`WaveSlot`, `RunLists`, `keep_pending`; `tests/waves.rs`, `spawn_order.rs`, `wave_alloc.rs`,
+`parallel.rs`, `headless.rs`; `euc_verify/tests/determinism.rs` (T5).
+
+**Change.** `src/executor.rs` (new), `src/lib.rs` (`execute_plan` calls it), `src/system.rs`
+(`System::priority`); the tests below; the module spec's Scheduling and Implementation status and
+`progress.md`'s ECS row.
+
+**API.**
+
+```rust
+impl System { pub fn priority(self, priority: euc_kernel::TaskPriority) -> Self; } // default Normal
+```
+
+**Steps.**
+1. **Segments.** The plan cuts its order at every system that takes the whole world (they already
+   follow every earlier system, ECS-32 B1); run conditions sit only on those systems today
+   (`add_system_when`), so they are read with the whole world, as now. A segment is a run of function systems; whole-world
+   systems run alone between segments, on the calling thread, as now.
+2. **Edges.** At plan time each segment gets, per system, a predecessor count and a successor list
+   (one flat array plus offsets, kept in the `Plan`): an ordering edge, or an earlier system in the
+   order that conflicts with it. Keep the transitive reduction optional; correctness needs only
+   that every such pair is ordered.
+3. **Ticks.** Each system's change tick is fixed before the segment starts, in schedule order, as
+   `run_wave` assigns them today, so finish order never changes a stamp.
+4. **Run.** One `Pool` per segment, one shared state behind a `std::sync::Mutex` (no `unsafe`): the
+   counters, the pool, and each system's slot (body and prepared run). Systems with no
+   predecessors are claimed and spawned in schedule order. A job takes its slot out under the lock,
+   runs unlocked, then under the lock gives its claim back (ECS-12c), puts its slot back, decrements
+   its successors and claims and spawns those that reach zero, in schedule order, on the same
+   scope. The capture is a scope reference, a state reference and an index, so `spawn_inline`
+   holds it. With no job system the same loop runs on the calling thread in schedule order.
+5. **Sync and panics.** Unchanged rules: the sync point applies in schedule order (`ran` sorted as
+   now); a panicking system's buffer is dropped and the ones that finished keep theirs (ECS-26);
+   systems that never became ready do not run, and their bodies are back in place before the panic
+   leaves. Every body is restored from the state, whatever panicked.
+6. **Lists.** The counters, slots and successor cursors live in `RunLists`, reused, so the warm run
+   stays at 0 allocations; the mutex is built in place.
+7. `last_plan` keeps reporting waves (the ECS-32 packing), which stay the diagnostic view; the
+   executor no longer runs by them. The module spec's Scheduling section says so.
+
+**Tests.**
+- `a_ready_system_starts_before_its_wave_mates_finish` (`tests/ready.rs`): A and B have no order;
+  C follows only A. A barrier shared by B and C passes only if C starts while B still runs; fails
+  with a message after 5 s, never hangs. Fails on the wave executor.
+- `ready_queue_matches_deterministic` on the headless fixture and a generated 200-system schedule
+  with random access and anchors, at 1, 2 and 8 workers and on `EcsJobs::Shuffle` seeds 1 to 8:
+  same snapshot hash and change ticks as Deterministic mode.
+- `waves.rs`, `spawn_order.rs` (T1 to T7) and `euc_verify`'s T5 pass unchanged; ECS-26's panic tests
+  (T6) pass, with any count that legitimately changes explained in the PR.
+- `wave_alloc.rs`: a warm ready-queue run allocates 0 with `boxed_spawns` 0, on every pool mode and
+  with no pool.
+- `priorities_reach_the_kernel` (a `Critical` system's job carries `TaskPriority::Critical`,
+  through the kernel's job tags test hook).
+- `bench_schedule_500_systems` before and after, in release; the module spec's rows (1.5 µs per
+  system, 0.5 ms for 500 empty systems) still hold.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ecs --all-features` 20 times in a row (as ECS-04); `cargo test -p
+euc_verify --test determinism`; `cargo run -p xtask -- ci`.
+
+**Review.** The riskiest WP in the split: the reviewer reads the whole executor. The planner's
+edges, not timing, decide what may overlap; a test that fails on the wave executor proves the
+ready queue is real; no `unsafe`, no allocation, no lock held while a system runs.
+
+### ECS-12e Ambiguities and cycles are errors in Deterministic mode
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-12a | todo |
+
+**Goal.** As the module spec's Scheduling section and the `ecs.deterministic` setting say, a world
+in `ExecutorMode::Deterministic` refuses to run a schedule with an unallowed ambiguity or an order
+cycle, naming every pair or cycle. The engine's own schedules have none, so its tests and replays
+keep running.
+
+**Read first.** ECS-12a's report; module spec Scheduling ("Deterministic mode forces ambiguities to
+be errors"); `ecs.settings.ron` (`ecs.deterministic`); the engine worlds that run Deterministic mode
+(`grep -rn "ExecutorMode::Deterministic" engine/crates`).
+
+**Change.** `src/lib.rs` (`execute` checks the plan's report once per plan, not per run);
+`EcsError::Ambiguous` and `EcsError::OrderCycle`; `World::check_schedule`; anchors and
+`allow_ambiguity` calls in the engine crates whose systems ECS-12a reports, each with a one-line
+comment saying why that order; the module spec's Implementation status and `progress.md`.
+
+**API.**
+
+```rust
+impl World { pub fn check_schedule(&self, label: ScheduleLabel) -> Result<(), EcsError>; }
+// A Deterministic run of a schedule that fails check_schedule panics with the error's text.
+```
+
+**Steps.** First, list every ambiguity ECS-12a reports across the engine's own worlds and tests (the
+PR carries the list). Resolve each by an explicit order where the order matters and
+`allow_ambiguity` where it does not. Then turn on the refusal. A game whose world breaks gets the
+names in the panic and the same report from `ecs_schedule`.
+
+**Tests.** `deterministic_refuses_an_ambiguity`, `deterministic_refuses_a_cycle`,
+`parallel_still_runs_an_ambiguity` (reported, not refused); `engine_worlds_have_no_ambiguity`
+(builds each engine world a test can build and asserts an empty report).
+
+**Settings.** None; `ecs.deterministic` stays without `live: true` (no world reads it yet).
+
+**Done when.** `cargo test --workspace` (every engine world still runs); `cargo run -p xtask -- ci`.
+
+**Review.** Each resolved ambiguity's order was the insertion order it replaces, so no determinism
+golden moves; a moved golden is a finding.
 
 ### ECS-13 `Relation<R>` and hierarchy v2
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | ECS-12 | todo |
+| P5 | L | ECS-12a | todo |
 
 **Scope.** Typed relations with maintained reverse indices, wildcard queries over relation targets,
 and cascading despawn rules per relation.
