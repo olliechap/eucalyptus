@@ -23,6 +23,27 @@ fn no_keys_give_the_defaults() {
     assert_eq!(d.priority.to_bits(), 1.0f32.to_bits());
     assert_eq!(d.max_hz, None);
     assert_eq!(d.profile, None);
+    assert!(!d.owner_exact);
+}
+
+#[test]
+fn owner_exact_is_a_bare_flag() {
+    assert!(rep(&[("owner_exact", None)]).unwrap().owner_exact);
+    assert_eq!(
+        rep(&[("owner_exact", Some("true"))]),
+        Err(AttrError::FlagWithValue { key: "owner_exact" })
+    );
+    assert_eq!(
+        rep(&[("owner_exact", None), ("owner_exact", None)]),
+        Err(AttrError::DuplicateKey {
+            attr: Attr::Replicated,
+            key: "owner_exact"
+        })
+    );
+    assert_eq!(
+        token_kind_error("owner_exact").to_string(),
+        "`owner_exact` takes no value; write `owner_exact` alone"
+    );
 }
 
 #[test]
@@ -43,6 +64,7 @@ fn every_key_reads_its_values() {
             priority: 2.5,
             max_hz: Some(60),
             profile: Some("pawn_2"),
+            owner_exact: false,
         }
     );
     for (text, condition) in [
@@ -141,7 +163,7 @@ fn unknown_duplicate_bare_and_channel_keys_are_refused() {
     assert_eq!(
         message(rep(&[("rate", Some("1"))])),
         "unknown `replicated` key `rate`; the keys are `stream`, `condition`, `priority`, \
-         `max_hz` and `profile`"
+         `max_hz`, `profile` and `owner_exact`"
     );
     assert_eq!(
         message(rep(&[("channel", Some("snapshot"))])),

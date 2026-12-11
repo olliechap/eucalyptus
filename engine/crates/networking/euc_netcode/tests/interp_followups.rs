@@ -27,7 +27,7 @@ const SPEED: f32 = 6.0;
 #[derive(
     Reflect, NetCodec, Replicated, PredictedComponent, Interpolated, Clone, Copy, Debug, PartialEq,
 )]
-#[replicated(stream = snapshot, condition = All)]
+#[replicated(stream = snapshot, condition = All, owner_exact)]
 #[predicted(pose)]
 #[interpolated(pose)]
 pub struct Mover {

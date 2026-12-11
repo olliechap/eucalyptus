@@ -1506,93 +1506,115 @@ fn with_the_handshake_seed_off_the_payloads_are_as_before_tran_24() {
 /// code changed. `with_tran33_off_the_payloads_are_as_before_tran_33` reproduces the digests
 /// before it with `set_response_ack_off`, and prints all eight combinations with TRAN-31's
 /// two switches.
+///
+/// REPL-25 changed every digest on purpose, and only through the wire: version 6 in the
+/// `Hello`, the schema and class table hashes of encoding version 3, and one exact flag before
+/// every full body (unset in these runs, which have no `owner_exact` component). The switch
+/// proofs below are re-pinned under the new wire with the same switches; each constant's value
+/// before REPL-25 is in the comment above it, and the equalities between them are as before.
+// Before REPL-25: [0xea54_8fdc_c877_0d8f, 0x7372_6369_1f70_e7ba, 0x4c82_effb_ee01_d820].
 const PINNED: [u64; 3] = [
-    0xea54_8fdc_c877_0d8f,
-    0x7372_6369_1f70_e7ba,
-    0x4c82_effb_ee01_d820,
+    0x6fe1_b5e8_b448_9369,
+    0x7f0d_4e55_5ff1_c9fa,
+    0xcbfe_61d1_c8a6_aec4,
 ];
 /// The digests with REPL-33's rule off.
+// Before REPL-25: [0xfa23_4f92_80a6_5b7d, 0x7372_6369_1f70_e7ba, 0x474c_0b4f_24be_6f6a].
 const RULE_OFF: [u64; 3] = [
-    0xfa23_4f92_80a6_5b7d,
-    0x7372_6369_1f70_e7ba,
-    0x474c_0b4f_24be_6f6a,
+    0xba05_19ea_538b_745e,
+    0x7f0d_4e55_5ff1_c9fa,
+    0x92f5_d33b_95af_f25c,
 ];
 /// `PINNED` and `RULE_OFF` before TRAN-33 (TRAN-31's pins).
+// Before REPL-25: [0xea54_8fdc_c877_0d8f, 0x7372_6369_1f70_e7ba, 0xd03c_1f94_94cf_4875].
 const BEFORE_TRAN_33: [u64; 3] = [
-    0xea54_8fdc_c877_0d8f,
-    0x7372_6369_1f70_e7ba,
-    0xd03c_1f94_94cf_4875,
+    0x6fe1_b5e8_b448_9369,
+    0x7f0d_4e55_5ff1_c9fa,
+    0xd9c0_c468_def6_ffb6,
 ];
+// Before REPL-25: [0xfa23_4f92_80a6_5b7d, 0x7372_6369_1f70_e7ba, 0xb21d_7a5f_09ac_678e].
 const RULE_OFF_BEFORE_TRAN_33: [u64; 3] = [
-    0xfa23_4f92_80a6_5b7d,
-    0x7372_6369_1f70_e7ba,
-    0xb21d_7a5f_09ac_678e,
+    0xba05_19ea_538b_745e,
+    0x7f0d_4e55_5ff1_c9fa,
+    0xb6c8_1b5f_ea09_c94b,
 ];
 /// `PINNED` and `RULE_OFF` before TRAN-31 (J10's pins).
+// Before REPL-25: [0xe4f1_51b4_8f32_6acb, 0xd9e0_1dd8_39c5_78f2, 0xc630_9a66_a36c_8fab].
 const BEFORE_TRAN_31: [u64; 3] = [
-    0xe4f1_51b4_8f32_6acb,
-    0xd9e0_1dd8_39c5_78f2,
-    0xc630_9a66_a36c_8fab,
+    0x177f_69e3_2b6c_e797,
+    0xeb16_86eb_34cc_f229,
+    0x5b62_c4da_f716_e32a,
 ];
+// Before REPL-25: [0x4a42_fa2c_c997_288b, 0xd9e0_1dd8_39c5_78f2, 0xcf4d_2195_cc03_8c9c].
 const RULE_OFF_BEFORE_TRAN_31: [u64; 3] = [
-    0x4a42_fa2c_c997_288b,
-    0xd9e0_1dd8_39c5_78f2,
-    0xcf4d_2195_cc03_8c9c,
+    0xcbb8_3792_c173_8c2b,
+    0xeb16_86eb_34cc_f229,
+    0xf5c4_c6a7_ff22_7f21,
 ];
 /// `PINNED` and `RULE_OFF` before J10 (J9's pins).
+// Before REPL-25: [0x8441_c880_e123_f94f, 0x6852_21d5_49c9_2df3, 0xece2_de37_8400_51a9].
 const BEFORE_J10: [u64; 3] = [
-    0x8441_c880_e123_f94f,
-    0x6852_21d5_49c9_2df3,
-    0xece2_de37_8400_51a9,
+    0x0163_953f_015c_bd73,
+    0x2eab_1b23_a26e_a60e,
+    0xcdc0_b72d_e556_8d63,
 ];
+// Before REPL-25: [0x788f_e052_3906_0531, 0x6852_21d5_49c9_2df3, 0xa0a9_c12e_e9ef_ac37].
 const RULE_OFF_BEFORE_J10: [u64; 3] = [
-    0x788f_e052_3906_0531,
-    0x6852_21d5_49c9_2df3,
-    0xa0a9_c12e_e9ef_ac37,
+    0x4265_970a_7eec_84cc,
+    0x2eab_1b23_a26e_a60e,
+    0x7258_38f1_87ee_829e,
 ];
 /// `PINNED` and `RULE_OFF` before J9 (TRAN-26's pins, which TRAN-25 kept).
+// Before REPL-25: [0x0699_a52d_4541_74f1, 0x435e_ee40_bd3a_ec59, 0x9883_d80c_0c65_935a].
 const BEFORE_J9: [u64; 3] = [
-    0x0699_a52d_4541_74f1,
-    0x435e_ee40_bd3a_ec59,
-    0x9883_d80c_0c65_935a,
+    0x3118_6222_d5ac_b4a7,
+    0x3f53_e5ad_120e_3bf2,
+    0x52b9_1e16_949a_f6fb,
 ];
+// Before REPL-25: [0x55ce_301a_7647_e43b, 0x435e_ee40_bd3a_ec59, 0xaa98_75d4_5e1a_e2f7].
 const RULE_OFF_BEFORE_J9: [u64; 3] = [
-    0x55ce_301a_7647_e43b,
-    0x435e_ee40_bd3a_ec59,
-    0xaa98_75d4_5e1a_e2f7,
+    0x2bf5_e701_a549_a866,
+    0x3f53_e5ad_120e_3bf2,
+    0x4000_7402_7d03_42ca,
 ];
 /// `PINNED` and `RULE_OFF` before TRAN-26 (TRAN-24's pins).
+// Before REPL-25: [0x5488_081c_12e7_499a, 0x4787_b3ec_974c_2f64, 0x8a5d_7443_66d5_7320].
 const BEFORE_TRAN_26: [u64; 3] = [
-    0x5488_081c_12e7_499a,
-    0x4787_b3ec_974c_2f64,
-    0x8a5d_7443_66d5_7320,
+    0xe2ae_93f4_50ed_8a0e,
+    0xe182_589b_dcba_18d6,
+    0x7042_29be_09e7_fad0,
 ];
+// Before REPL-25: [0xedfb_9ca8_eba4_0d8f, 0x4787_b3ec_974c_2f64, 0x052b_1ecf_60e1_b113].
 const RULE_OFF_BEFORE_TRAN_26: [u64; 3] = [
-    0xedfb_9ca8_eba4_0d8f,
-    0x4787_b3ec_974c_2f64,
-    0x052b_1ecf_60e1_b113,
+    0xddc2_5b19_6642_564d,
+    0xe182_589b_dcba_18d6,
+    0xfde6_01c4_ba39_f964,
 ];
 /// `PINNED` and `RULE_OFF` before TRAN-24.
+// Before REPL-25: [0xbba7_d785_f270_3014, 0x62df_53be_b4c9_61d6, 0x3be4_0fd1_9c4f_a46d].
 const BEFORE_TRAN_24: [u64; 3] = [
-    0xbba7_d785_f270_3014,
-    0x62df_53be_b4c9_61d6,
-    0x3be4_0fd1_9c4f_a46d,
+    0x62aa_8b60_e350_1233,
+    0x27f4_eb09_ead9_28dc,
+    0x78bf_4397_3906_9b96,
 ];
+// Before REPL-25: [0xba07_fb47_7ce0_4f3e, 0x62df_53be_b4c9_61d6, 0xcb40_738e_668f_b8d0].
 const RULE_OFF_BEFORE_TRAN_24: [u64; 3] = [
-    0xba07_fb47_7ce0_4f3e,
-    0x62df_53be_b4c9_61d6,
-    0xcb40_738e_668f_b8d0,
+    0xdb19_0a03_87bf_a008,
+    0x27f4_eb09_ead9_28dc,
+    0x7773_39ba_0f62_6ec2,
 ];
 /// `PINNED` and `RULE_OFF` before TRAN-21 (REPL-10's first pins).
+// Before REPL-25: [0x392b_26a0_f44f_726b, 0x62df_53be_b4c9_61d6, 0xa266_c4da_89e8_8a53].
 const BEFORE_TRAN_21: [u64; 3] = [
-    0x392b_26a0_f44f_726b,
-    0x62df_53be_b4c9_61d6,
-    0xa266_c4da_89e8_8a53,
+    0x5472_a700_637e_feeb,
+    0x27f4_eb09_ead9_28dc,
+    0x62ef_8fff_6d4a_7961,
 ];
+// Before REPL-25: [0xba07_fb47_7ce0_4f3e, 0x62df_53be_b4c9_61d6, 0x7ca2_7327_bc08_afc8].
 const RULE_OFF_BEFORE_TRAN_21: [u64; 3] = [
-    0xba07_fb47_7ce0_4f3e,
-    0x62df_53be_b4c9_61d6,
-    0x7ca2_7327_bc08_afc8,
+    0xdb19_0a03_87bf_a008,
+    0x27f4_eb09_ead9_28dc,
+    0xfa36_d63f_ffb0_9493,
 ];
 // Before REPL-10 (TRAN-21's pins): [0x5841_ff42_7f62_819d, 0x5698_1fa0_6e7b_8098,
 // 0x3944_e9a6_be87_9a21]; with the rule off [0xa6a5_9b26_e2b4_9d3d, 0x5698_1fa0_6e7b_8098,

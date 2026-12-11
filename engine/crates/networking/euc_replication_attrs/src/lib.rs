@@ -14,6 +14,7 @@
 //! | `priority` | a number from 0.01 to 100 | 1.0 |
 //! | `max_hz` | a whole number from 1 to 128 | none |
 //! | `profile` | a string holding `[a-z][a-z0-9_]*`, at most 32 bytes | none |
+//! | `owner_exact` | none: a bare flag (REPL-25) | off |
 //!
 //! `channel` is refused and kept free for a later transport-channel override. Custom conditions
 //! arrive with REPL-17. The ranges are strict on purpose: widening one later breaks nobody.
@@ -37,15 +38,18 @@ pub enum ReplicatedKey {
     Priority,
     MaxHz,
     Profile,
+    /// A bare flag: the entity's owner gets the component's exact codec (REPL-25).
+    OwnerExact,
 }
 
 impl ReplicatedKey {
-    pub const ALL: [ReplicatedKey; 5] = [
+    pub const ALL: [ReplicatedKey; 6] = [
         Self::Stream,
         Self::Condition,
         Self::Priority,
         Self::MaxHz,
         Self::Profile,
+        Self::OwnerExact,
     ];
 
     pub fn name(self) -> &'static str {
@@ -55,6 +59,7 @@ impl ReplicatedKey {
             Self::Priority => "priority",
             Self::MaxHz => "max_hz",
             Self::Profile => "profile",
+            Self::OwnerExact => "owner_exact",
         }
     }
 
@@ -64,6 +69,7 @@ impl ReplicatedKey {
             Self::Stream | Self::Condition => ValueKind::Word,
             Self::Priority | Self::MaxHz => ValueKind::Number,
             Self::Profile => ValueKind::Str,
+            Self::OwnerExact => ValueKind::Flag,
         }
     }
 
@@ -82,6 +88,8 @@ pub enum ValueKind {
     Number,
     /// A string literal, such as `"pawn"`.
     Str,
+    /// No value: the key is written alone, such as `owner_exact`.
+    Flag,
 }
 
 /// The `replicated` key `name` names, or `None`. `channel` is not a key.
@@ -121,6 +129,8 @@ pub struct ReplicatedSpec<'a> {
     pub priority: f32,
     pub max_hz: Option<u16>,
     pub profile: Option<&'a str>,
+    /// `owner_exact`: the entity's owner gets the exact codec (REPL-25).
+    pub owner_exact: bool,
 }
 
 impl ReplicatedSpec<'_> {
@@ -131,6 +141,7 @@ impl ReplicatedSpec<'_> {
         priority: 1.0,
         max_hz: None,
         profile: None,
+        owner_exact: false,
     };
 }
 
@@ -205,7 +216,8 @@ pub enum AttrError {
     MaxPerSecondRequired,
 }
 
-const REPLICATED_KEYS: &str = "`stream`, `condition`, `priority`, `max_hz` and `profile`";
+const REPLICATED_KEYS: &str =
+    "`stream`, `condition`, `priority`, `max_hz`, `profile` and `owner_exact`";
 const RPC_ARGS: &str =
     "`to_server`, `to_client`, `multicast`, `reliable`, `unreliable` and `max_per_second`";
 const DIRECTIONS: &str = "`to_server`, `to_client` or `multicast`";
@@ -224,6 +236,7 @@ fn accepts(key: &str) -> &'static str {
              letter, at most 32 bytes"
         }
         "max_per_second" => "a whole number from 1 to 1000, such as `4`",
+        "owner_exact" => "no value; write `owner_exact` alone",
         _ => "nothing",
     }
 }
@@ -412,6 +425,13 @@ pub fn parse_replicated<'a>(
             });
         }
         seen |= key.bit();
+        if key == ReplicatedKey::OwnerExact {
+            if value.is_some() {
+                return Err(AttrError::FlagWithValue { key: key.name() });
+            }
+            spec.owner_exact = true;
+            continue;
+        }
         let text = value.ok_or(AttrError::MissingValue { key: key.name() })?;
         match key {
             ReplicatedKey::Stream => {
@@ -433,6 +453,7 @@ pub fn parse_replicated<'a>(
             ReplicatedKey::Priority => spec.priority = parse_priority(text)?,
             ReplicatedKey::MaxHz => spec.max_hz = Some(parse_whole("max_hz", text, 1, 128)?),
             ReplicatedKey::Profile => spec.profile = Some(parse_profile(text)?),
+            ReplicatedKey::OwnerExact => {}
         }
     }
     Ok(spec)

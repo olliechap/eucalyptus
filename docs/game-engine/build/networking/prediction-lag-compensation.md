@@ -1434,7 +1434,8 @@ namespaces (`euc_reflect_macros/src/foreign.rs`).
   no ambiguous call. Without `pose` both are `None`.
 - Enums compare by `==`, take no `#[predict]`, and refuse a quantised variant field.
 - The trap, documented: a field whose own type quantises inside its `NetCodec` has no step
-  the derive sees, so it compares by `==` and rolls back every tick until REPL-25.
+  the derive sees, so it compares by `==` and rolls back every tick until REPL-25. *(REPL-25,
+  review: with `#[replicated(owner_exact)]` the owner gets it exact.)*
 - Tests: NETC-03's scene (`tests/prediction.rs`) runs on the derived pawn. The derived pawn
   equals the hand-written `matches` (kept in `tests/derive.rs`) on 20,000 generated pairs, most
   at or near the tolerance edges; the pose calls delegate; reflection holds the attributes;

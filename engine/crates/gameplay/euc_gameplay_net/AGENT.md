@@ -11,8 +11,8 @@ Ruling: `reviews/game13-expansion-review.md` in the project files.
   transport, physics and input. `euc_gameplay`, `euc_gameplay_weapons` and `euc_gameplay_camera`
   never depend on it, and it never depends on the camera crate.
 - On a networked pawn the mirrors are the state; gameplay's components are caches. A field that
-  gates a branch is lossless; only pose and speed are quantised, and quantised mirrors are stored
-  on their codec grid (`on_grid`).
+  gates a branch is lossless; only pose and speed are quantised, for clients that do not own the
+  pawn. Quantised mirrors are `owner_exact` and store exact values (REPL-25).
 - No world-local handle or `Entity` goes on the wire.
 - A client never applies damage, reserve or inventory changes; its fire effects play only on a
   tick's first prediction and are confirmed or cancelled by key (`PredictedEffects`).

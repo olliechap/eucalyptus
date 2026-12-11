@@ -75,6 +75,7 @@ pub struct SinkValue<'a> {
     bytes: &'a [u8],
     changed: bool,
     owned: bool,
+    exact: bool,
 }
 
 impl<'a> SinkValue<'a> {
@@ -85,6 +86,7 @@ impl<'a> SinkValue<'a> {
         bytes: &'a [u8],
         changed: bool,
         owned: bool,
+        exact: bool,
     ) -> Self {
         Self {
             value,
@@ -93,7 +95,15 @@ impl<'a> SinkValue<'a> {
             bytes,
             changed,
             owned,
+            exact,
         }
+    }
+
+    /// Whether the value arrived in the exact codec, as the server sends an `owner_exact`
+    /// component to the entity's owner (REPL-25): [`Self::encoding`] is then the exact
+    /// encoding.
+    pub fn exact(&self) -> bool {
+        self.exact
     }
 
     /// The value as `T`; `None` when the component is not a `T`.
@@ -141,6 +151,8 @@ pub(crate) struct Record {
     pub tick: u64,
     pub bits: u32,
     pub bytes: Vec<u8>,
+    /// Whether `bytes` is the exact codec's encoding (REPL-25).
+    pub exact: bool,
 }
 
 /// The client's sinks, their routes and records.
