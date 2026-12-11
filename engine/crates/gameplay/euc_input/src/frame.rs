@@ -17,8 +17,13 @@
 //! | edges | 2 count + count x (6 button + 1 pressed + 8 sub-tick) |
 //! | axes | per axis 1 changed flag + its bits if changed |
 //! | view | 16 yaw (wrapping) + 15 pitch, absolute |
-//! | aim assist | 1 flag; if set 2 x 10 + 1 target flag + 8 target |
+//! | aim assist | 1 flag; if set 2 x 10 + 1 target flag; with a target, 1 bit "the previous frame's" or 0 then the net id as a varint |
 //! | device kind and flags | 2 + 4 |
+//!
+//! The target is the held target's net id (version 3; an index into the client's candidate list
+//! before), so the server matches it in its own list whatever order the game gives it there. A
+//! frame holding the target its previous frame named spends 2 bits on it; a new one up to 127
+//! spends 10, and the widest net id 42.
 //!
 //! Device kind 3 is a gamepad whose view came from its gyro ([`InputFrameFlags::GYRO_LOOK`]):
 //! the four wire flags stay as they were, and frames without gyro look keep their bytes.
@@ -40,8 +45,9 @@ pub const MAX_NET_AXES: usize = 16;
 pub const MAX_REDUNDANT_FRAMES: usize = 15;
 /// Aim assist per tick is clamped to this many radians on each angle.
 pub const AIM_ASSIST_MAX_RAD: f32 = 0.05;
-/// Bumped on any change to the wire layout; part of every schema hash.
-pub const INPUT_FRAME_VERSION: u16 = 2;
+/// Bumped on any change to the wire layout; part of every schema hash. 2: gyro look as device
+/// kind 3; 3: the aim-assist target as a net id (ACHT-21).
+pub const INPUT_FRAME_VERSION: u16 = 3;
 /// The name the input schema takes in a transport channel layout (INPUT-09): netcode adds
 /// `ChannelLayoutBuilder::schema(INPUT_SCHEMA_NAME, schema.hash())` to both ends, so a client
 /// whose actions differ from the server's is refused at connect with `LayoutMismatch`.
@@ -200,8 +206,9 @@ pub struct ViewAngles {
 pub struct AimAssistDelta {
     pub yaw: f32,
     pub pitch: f32,
-    /// Index of the target in the tick's candidate list, if one was chosen.
-    pub target: Option<u8>,
+    /// The net id ([`crate::AimTarget::net_id`]) of the target assist held this tick, if any.
+    /// A net id, not an index, so the server finds it in its own list in any order.
+    pub target: Option<u32>,
 }
 
 impl AimAssistDelta {
@@ -391,7 +398,11 @@ impl InputFrame {
             match self.aim_assist.target {
                 Some(t) => {
                     w.write_bits(1, 1)?;
-                    w.write_bits(u64::from(t), 8)?;
+                    let held = prev.is_some_and(|p| p.aim_assist.target == Some(t));
+                    w.write_bits(u64::from(held), 1)?;
+                    if !held {
+                        write_varuint(w, u64::from(t))?;
+                    }
                 }
                 None => w.write_bits(0, 1)?,
             }
@@ -474,7 +485,19 @@ impl InputFrame {
                 return Err(malformed("aim assist code out of range"));
             }
             let target = if r.read_bits(1)? == 1 {
-                Some(r.read_bits(8)? as u8)
+                if r.read_bits(1)? == 1 {
+                    match prev.and_then(|p| p.aim_assist.target) {
+                        Some(t) => Some(t),
+                        None => return Err(malformed("the previous frame held no target")),
+                    }
+                } else {
+                    let id = u32::try_from(read_varuint(r)?)
+                        .map_err(|_| malformed("aim target net id past u32"))?;
+                    if prev.is_some_and(|p| p.aim_assist.target == Some(id)) {
+                        return Err(malformed("the previous frame's target sent whole"));
+                    }
+                    Some(id)
+                }
             } else {
                 None
             };
@@ -677,8 +700,9 @@ mod tests {
         let schema =
             super::InputSchema::new(&["fire", "jump", "use"], &[("move_x", 8), ("move_y", 8)])
                 .unwrap();
-        // Version 2 (gyro look as device kind 3) moved it from 0x8363_f601_ab5d_c31f.
-        assert_eq!(schema.hash(), 0xc198_2d6b_8530_f85c);
+        // Version 2 (gyro look as device kind 3) moved it from 0x8363_f601_ab5d_c31f; version 3
+        // (ACHT-21: the aim-assist target as a net id, not an index) from 0xc198_2d6b_8530_f85c.
+        assert_eq!(schema.hash(), 0xb94f_d140_3cfd_d009);
     }
 
     #[test]
@@ -713,6 +737,119 @@ mod tests {
     use super::*;
     use euc_math::{Rng, StreamId};
 
+    /// ACHT-21: the aim-assist target travels as its net id. A frame that holds its previous
+    /// frame's target spends 2 bits on it; any other net id goes whole, up to `u32::MAX`; a
+    /// "previous" bit with no previous target, a net id past `u32`, and the previous frame's
+    /// target sent whole are refused.
+    #[test]
+    fn the_aim_target_travels_as_a_net_id() {
+        let schema = schema();
+        let bytes = |f: &InputFrame, prev: Option<&InputFrame>| {
+            let mut buf = [0u8; 64];
+            let mut w = BitWriter::new(&mut buf);
+            f.write(prev, &mut w, &schema).unwrap();
+            let used = w.bits_written();
+            (buf, used)
+        };
+        let mut a = InputFrame::new(10, 3);
+        a.device_kind = DeviceKind::Gamepad;
+        a.aim_assist = AimAssistDelta {
+            yaw: 0.01,
+            pitch: 0.0,
+            target: Some(70_000),
+        };
+        let mut b = a.clone();
+        b.tick = 11;
+        let mut none = b.clone();
+        none.aim_assist.target = None;
+        // Held: 2 bits for the target, where no target is 1.
+        let (_, held) = bytes(&b, Some(&a));
+        let (_, untargeted) = bytes(&none, Some(&a));
+        assert_eq!(held, untargeted + 1);
+        let (got, _) = round_trip(&b, Some(&a), &schema);
+        assert_eq!(got.aim_assist.target, Some(70_000));
+        // Another target goes whole: 70,000 is a three-group varint.
+        let mut c = b.clone();
+        c.tick = 12;
+        c.aim_assist.target = Some(69_999);
+        let (_, whole) = bytes(&c, Some(&b));
+        assert_eq!(whole, untargeted + 1 + 24);
+        for id in [0, 1, 127, 128, u32::MAX] {
+            let mut f = c.clone();
+            f.aim_assist.target = Some(id);
+            for prev in [None, Some(&b)] {
+                let (got, _) = round_trip(&f, prev, &schema);
+                assert_eq!(got, f.quantized(&schema), "{id} {:?}", prev.map(|p| p.tick));
+            }
+        }
+        // Malformed: hand-write a frame whose aim assist ends in the given target bits.
+        let forge = |target_bits: &dyn Fn(&mut BitWriter<'_>), prev: Option<&InputFrame>| {
+            let mut buf = [0u8; 64];
+            let mut w = BitWriter::new(&mut buf);
+            let mut head = none.clone();
+            head.aim_assist = AimAssistDelta::default();
+            // Everything up to the aim-assist flag, as `write` lays it out.
+            match prev {
+                Some(p) => w.write_bits(head.tick - p.tick, 2).unwrap(),
+                None => {
+                    w.write_bits(0, 2).unwrap();
+                    write_varuint(&mut w, head.tick).unwrap();
+                }
+            }
+            w.write_bits(0, 1).unwrap();
+            w.write_bits(0, 2).unwrap();
+            for _ in schema.axes() {
+                w.write_bits(0, 1).unwrap();
+            }
+            w.write_bits(yaw_encode(0.0), 16).unwrap();
+            w.write_bits(pitch_encode(0.0), 15).unwrap();
+            w.write_bits(1, 1).unwrap();
+            w.write_bits(aim_encode(0.01), 10).unwrap();
+            w.write_bits(aim_encode(0.0), 10).unwrap();
+            w.write_bits(1, 1).unwrap();
+            target_bits(&mut w);
+            w.write_bits(2, 2).unwrap();
+            w.write_bits(0, 4).unwrap();
+            let used = w.finish();
+            InputFrame::read(prev, &mut BitReader::new(&buf[..used]), &schema)
+        };
+        let mut plain = a.clone();
+        plain.aim_assist = AimAssistDelta::default();
+        plain.tick = 10;
+        // The forge itself is sound: a whole net id after no target reads.
+        let ok = forge(
+            &|w| {
+                w.write_bits(0, 1).unwrap();
+                write_varuint(w, 5).unwrap();
+            },
+            Some(&plain),
+        )
+        .unwrap();
+        assert_eq!(ok.aim_assist.target, Some(5));
+        // "The previous frame's", with none before it, or a previous frame holding none.
+        for prev in [None, Some(&plain)] {
+            assert!(forge(&|w| w.write_bits(1, 1).unwrap(), prev).is_err());
+        }
+        // A net id past u32.
+        assert!(forge(
+            &|w| {
+                w.write_bits(0, 1).unwrap();
+                write_varuint(w, u64::from(u32::MAX) + 1).unwrap();
+            },
+            None,
+        )
+        .is_err());
+        // The previous frame's target sent whole.
+        assert!(forge(
+            &|w| {
+                w.write_bits(0, 1).unwrap();
+                write_varuint(w, 70_000).unwrap();
+            },
+            Some(&a),
+        )
+        .is_err());
+    }
+
     fn schema() -> InputSchema {
         InputSchema::new(
             &["fire", "jump", "crouch", "use", "reload"],
@@ -746,7 +883,7 @@ mod tests {
             f.aim_assist = AimAssistDelta {
                 yaw: rng.f32() * 0.1 - 0.05,
                 pitch: rng.f32() * 0.1 - 0.05,
-                target: rng.chance(0.5).then(|| rng.next_u32() as u8),
+                target: rng.chance(0.5).then(|| rng.next_u32()),
             };
         }
         f.device_kind = [DeviceKind::Keyboard, DeviceKind::Mouse, DeviceKind::Gamepad]

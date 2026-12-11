@@ -758,7 +758,7 @@ mod tests {
         f.view.pitch = s * 1.3;
         f.aim_assist.yaw = s * 0.01;
         f.aim_assist.pitch = -s * 0.01;
-        f.aim_assist.target = Some((tick % 7) as u8);
+        f.aim_assist.target = Some((tick % 7) as u32);
         f.quantized(schema)
     }
 

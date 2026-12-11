@@ -3608,6 +3608,9 @@ fn a_capture_of_the_duel_matches_its_golden_and_holds_no_secret() {
     assert!(with_server > 100, "{with_server} of 120 ticks");
     // The record stream, decoded, against the golden (zstd's own bytes are not compared, so a
     // zstd update does not churn it). `EUC_BLESS=1` rewrites it.
+    // Re-pinned for INPUT_FRAME_VERSION 3 (ACHT-21, the aim-assist target as a net id): only the
+    // header's input schema hash moved, 0xeceac69b1278bb1b to 0x75e08daa1929b558; every record
+    // is the same.
     file.build = "golden".into();
     let dump = file.dump();
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/duel.mnetcap.txt");

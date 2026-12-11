@@ -78,6 +78,33 @@
             spec: "What runs on the tick",
         ),
         (
+            // ACHT-21: `AssistAuditConfig::declare_interval_s` on the server and
+            // `AssistDeclarer::new` on the client. Not live, as above.
+            key: "anticheat.assist_declare_interval_s",
+            name: "Aim assist declaration interval",
+            help: "The least time between two of a player's aim assist tier or gyro changes reaching the server. A change sooner waits on the client, and the server refuses one sooner, so a player cannot switch tiers between shots.",
+            section: "Validators",
+            kind: Float(min: 0.25, max: 10),
+            default: 1.0,
+            unit: "s",
+            scope: Game,
+            phase: 4,
+            spec: "What runs on the tick",
+        ),
+        (
+            // ACHT-21: `AssistAuditConfig::undeclared_grace_s`. Not live, as above.
+            key: "anticheat.assist_undeclared_grace_s",
+            name: "Aim assist declaration grace",
+            help: "How long a player may send aim-assisted input before their tier and gyro choice reach the server. Past it the connection is noted for review once; its assist is still checked against every tier the mode allows.",
+            section: "Validators",
+            kind: Float(min: 0.5, max: 30),
+            default: 2.0,
+            unit: "s",
+            scope: Game,
+            phase: 4,
+            spec: "What runs on the tick",
+        ),
+        (
             key: "anticheat.visibility_hysteresis_ms",
             name: "Visibility hold",
             help: "How long a target the client could see or hear stays visible to it after it moves out of sight, so it does not flicker.",

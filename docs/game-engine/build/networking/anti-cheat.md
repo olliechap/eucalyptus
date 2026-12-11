@@ -1155,7 +1155,7 @@ Detection changes get a person's review.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ACHT-18 | todo |
+| P4m | S | ACHT-18 | review |
 
 **Goal.** Filed by the #983 review (`reviews/p4m-pr983-review.md`, ruling 1 and condition 5).
 ACHT-18's auditor cannot see the player's tier, gyro toggle or held target, so it accepts any
@@ -1181,6 +1181,82 @@ server's, which names another target when the game orders the two lists differen
 visible in its stats, targets match by net id (or the contract is tested), `cargo test -p
 euc_anticheat -p euc_input`, and `cargo run -p xtask -- ci`. Detection changes get a person's
 review.
+
+**Built.**
+- **Targets by net id.** `AimAssistDelta::target` is the held target's net id (`Option<u32>`),
+  not an index into the client's candidate list. On the wire: the target flag, then 1 bit "the
+  previous frame's target" or 0 and the net id as a varint (7-bit groups and a continue bit),
+  so a held target costs 2 bits, a new one up to 127 costs 10 and the widest 42. A "previous"
+  bit with no previous target, a net id past `u32` and the previous frame's target sent whole
+  are malformed. `INPUT_FRAME_VERSION` is 3; the input spec's wire table says so. The auditor
+  takes the frame's net id as the held target, so the server's `ServerAimTargets` may order its
+  list as it likes.
+- **The tier declared.** `AimAssistDeclaration` (`src/declare.rs`), a reliable `ToServer` RPC
+  (`max_per_second = 4`, the most the shortest interval sends) carrying the first frame tick it
+  applies to, the tier (0 to 3, checked by the codec) and the gyro toggle; its validator refuses
+  a tick past the wire's. `register_assist_declaration` registers it; both ends call it. The
+  client's `AssistDeclarer`, one per session, sits before its `AimAssistRunner`: the first tick
+  of the session declares at once, a change no sooner than `anticheat.assist_declare_interval_s`
+  (default 1 s) after the last one, and the runner keeps the declared tier and toggle until the
+  change goes out, so every frame is computed at what the server was told. This is replication's
+  RPC path, the one anti-cheat already reads (`RpcRejections`): the auditor reads
+  `RpcInbox<AimAssistDeclaration>` each tick (a receipt tick it has read is not read again, for
+  frames that run several ticks), and `RpcInbox::push` is new in `euc_replication` for a host or
+  test that feeds the inbox itself, as `RpcRejections::record` is.
+- **The auditor at the declared tier.** A declaration comes into force at the first frame of its
+  tick, so a change arriving ahead of its frames, as the jitter buffer holds them, never
+  recomputes earlier frames at the new tier. With one in force, each sampled frame is recomputed
+  only at that tier (capped by the mode's `max_tier`) and toggle, the held target still none or
+  the one named; and a pad frame with no assist that the declared tier would have assisted is
+  sampled as well (`AssistAuditStats::owed`), so `Off` frames under a declared tier are seen. A
+  change of tier or toggle once in force, after the first, is counted in
+  `AssistAuditStats::tier_changes`, beside `declarations` and `declarations_refused`.
+- **Rate limit on the server.** A declaration whose first tick is sooner than the interval after
+  the last one taken, counted in the client's frame ticks so network clumping never trips it, or
+  one past 8 pending, is refused: `ASSIST_DECLARE_RATE` (code 14), `Info`.
+- **No declaration.** A connection sending assisted frames for
+  `anticheat.assist_undeclared_grace_s` (default 2 s) with none in force is `ASSIST_UNDECLARED`
+  (13), `Info`, once. Until it declares, its frames are recomputed at any tier the mode allows
+  and either toggle, as ACHT-18 did, and counted in `AssistAuditStats::undeclared`.
+- Settings `anticheat.assist_declare_interval_s` (0.25 to 10 s) and
+  `anticheat.assist_undeclared_grace_s` (0.5 to 30 s) in `anti-cheat.settings.ron`, without
+  `live: true`: no engine plugin registers the auditor yet; `AssistAuditConfig` and
+  `AssistDeclarer::new` take the values.
+
+**Tests** (`euc_anticheat` `tests/assist.rs` unless named):
+- `a_client_hopping_tiers_between_frames_is_caught_once_declared`: a client at Low then High,
+  and at Off then High, frame by frame under a High mode. Undeclared, every frame agrees, as
+  ACHT-18 accepted it; declared High, every hopped frame with a baseline differs (49 of 100) and
+  no High frame does, the Off frames as owed frames. With the declaration ignored it fails.
+- `a_declared_tier_change_mid_life_is_counted`: an honest player switches Standard to High at
+  tick 30; the declarer holds it to tick 61, the declaration arrives two ticks early, every
+  frame agrees, `declarations` 2 and `tier_changes` 1. Applying a declaration on receipt instead
+  of at its first tick fails it.
+- `the_target_matches_by_net_id_when_the_lists_are_ordered_differently`: the held-target sweep
+  with the server's list reversed; every frame agrees outright, none only by its target.
+- `declarations_are_rate_limited`: the client's declarer, with the player flipping tiers each
+  tick, sends at most one a second and changes the runner's tier only when it sends; on the
+  server, a declaration every ten ticks has 4 taken and 20 refused, each an `Info`.
+- `an_undeclared_client_is_reported_once`: one `ASSIST_UNDECLARED` at tick 121, and every frame
+  still checked at any tier.
+- `the_declaration_registers`.
+- Changed: the honest tests (`an_honest_pad_clients_sampled_frames_agree`, the counting client's
+  honest run and its draws, and the bench's honest case) now declare their tier as an honest
+  client does, so they recompute at that tier only; the bench's worst case stays undeclared, the
+  costlier path.
+- `euc_input`: `the_aim_target_travels_as_a_net_id` (the encoding, its sizes and its malformed
+  forms); `schema_hash_is_pinned` re-pinned for version 3, 0xc198_2d6b_8530_f85c to
+  0xb94f_d140_3cfd_d009; `targets_switch_only_past_the_margin` reads net ids.
+- `euc_netcode`: the duel capture's golden (`tests/golden/duel.mnetcap.txt`) re-pinned: only
+  its header's input schema hash moved, 0xeceac69b1278bb1b to 0x75e08daa1929b558;
+  `worst_case_message_fits_the_mtu_floor` sends the widest net id.
+
+**Still open.**
+- A client plugin that runs `AssistDeclarer` before the runner and sends the RPC, and the
+  auditor's registration (ACHT-18's Still open), with the two settings made live.
+- A declaration that arrives after its first frame was checked (a reliable resend behind loss
+  longer than the jitter buffer) leaves those frames checked at the old tier: `Info` only by
+  default, and measured with ACHT-18's honest-agreement soak.
 
 ### ACHT-19 The flood cap against honest clients
 
