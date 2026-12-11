@@ -4,7 +4,8 @@
 //! no keys: the harness mints sign-in tokens. Not part of the SDK's API.
 
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use crate::session::{MintConfig, NO_SUCH_SESSION, PRIVATE_SESSION_TICK_HZ};
 use crate::social::{

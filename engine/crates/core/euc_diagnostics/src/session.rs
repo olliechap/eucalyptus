@@ -538,11 +538,11 @@ impl CaptureSession {
             return (String::new(), 0, 0);
         };
         let records = log.since(seq);
-        let home = home_dir();
+        let homes = euc_platform::home_dirs();
         let mut kept: Vec<String> = Vec::new();
         let mut bytes = 0u64;
         for record in records.iter().rev().take(self.settings.log_lines as usize) {
-            let line = log_line(record, home.as_deref(), &self.private_fields);
+            let line = log_line(record, &homes, &self.private_fields);
             let cost = line.len() as u64 + 1;
             if bytes + cost > max_bytes {
                 break;
@@ -637,16 +637,6 @@ fn number(value: f64) -> String {
     } else {
         format!("{value}")
     }
-}
-
-/// The user's home folder, when the environment names one that is more than a root: what a
-/// capture's log and [`redact_text`] write as `~` on this device.
-pub fn home_dir() -> Option<String> {
-    ["HOME", "USERPROFILE"]
-        .iter()
-        .filter_map(|var| std::env::var(var).ok())
-        .map(|home| home.trim_end_matches(['/', '\\']).to_string())
-        .find(|home| home.len() > 1)
 }
 
 /// Field-name parts that mark a secret or personal data wherever they appear in the name, case
@@ -854,46 +844,8 @@ fn redact_url_userinfo(value: &str) -> String {
 /// in it written `~` (whole names only: `/home/jo` is not taken out of `/home/joan`), then every
 /// IP and email address replaced as the session upload does. A crash upload's message goes
 /// through it before it is cut to length, so a cut never leaves part of an address.
-pub fn redact_text(value: &str, home: Option<&str>) -> String {
-    redact_shapes(&home_to_tilde(value, home))
-}
-
-/// `value` with each `home` that stands as a whole folder name written `~`. On Windows the
-/// match ignores ASCII case. Platform's crash reports do the same pass when they are written.
-fn home_to_tilde(value: &str, home: Option<&str>) -> String {
-    let Some(home) = home.filter(|h| !h.is_empty()) else {
-        return value.to_string();
-    };
-    let same = |a: &str| {
-        if cfg!(windows) {
-            a.eq_ignore_ascii_case(home)
-        } else {
-            a == home
-        }
-    };
-    let mut out = String::with_capacity(value.len());
-    let mut last = 0;
-    let mut i = 0;
-    while i + home.len() <= value.len() {
-        let end = i + home.len();
-        if value.is_char_boundary(i)
-            && value.is_char_boundary(end)
-            && same(&value[i..end])
-            && value[end..]
-                .chars()
-                .next()
-                .is_none_or(|c| matches!(c, '/' | '\\' | '"' | '\'' | ' ' | ':' | ')' | ']'))
-        {
-            out.push_str(&value[last..i]);
-            out.push('~');
-            last = end;
-            i = end;
-        } else {
-            i += 1;
-        }
-    }
-    out.push_str(&value[last..]);
-    out
+pub fn redact_text(value: &str, homes: &[String]) -> String {
+    redact_shapes(&euc_platform::home_to_tilde(value, homes))
 }
 
 const REDACTED: &str = "<redacted>";
@@ -1139,13 +1091,11 @@ fn address_literal_end(b: &[u8], i: usize) -> Option<usize> {
 
 /// One record in the spec's log export form, on one line:
 /// `time_ms level target message {name=value …}`.
-fn log_line(record: &CapturedRecord, home: Option<&str>, extra: &[String]) -> String {
+fn log_line(record: &CapturedRecord, homes: &[String], extra: &[String]) -> String {
     let clean = |text: &str| {
-        let text = match home {
-            Some(home) => text.replace(home, "~"),
-            None => text.to_string(),
-        };
-        text.replace('\r', "\\r").replace('\n', "\\n")
+        euc_platform::home_to_tilde(text, homes)
+            .replace('\r', "\\r")
+            .replace('\n', "\\n")
     };
     let level = match record.level {
         LogLevel::Debug => "debug",
@@ -1501,7 +1451,7 @@ pub(crate) mod tests {
             ],
         };
         assert_eq!(
-            log_line(&record, None, &[]),
+            log_line(&record, &[], &[]),
             "9 info game.net hello {request=<redacted> frame=Frame { index: 4 }}"
         );
     }
@@ -1903,7 +1853,7 @@ pub(crate) mod tests {
                 ("frames".into(), "3".into()),
             ],
         };
-        let line = log_line(&record, Some("/home/someone"), &[]);
+        let line = log_line(&record, &["/home/someone".to_string()], &[]);
         assert_eq!(
             line,
             "5 info euc.online loaded ~/game/save.bin\\nnext {auth_token=<redacted> \
@@ -1971,7 +1921,7 @@ pub(crate) mod tests {
         };
         let extra = ["Store_Handle".to_ascii_lowercase()];
         // Each field follows a space, the first one the opening brace.
-        let line = log_line(&record, None, &extra).replace('{', " ");
+        let line = log_line(&record, &[], &extra).replace('{', " ");
         for name in private.iter().chain(&["store_handle"]) {
             assert!(
                 line.contains(&format!(" {name}=<redacted>")),
@@ -1982,7 +1932,7 @@ pub(crate) mod tests {
             assert!(line.contains(&format!(" {name}=v")), "{name}: {line}");
         }
         assert!(
-            log_line(&record, None, &[]).contains(" store_handle=v"),
+            log_line(&record, &[], &[]).contains(" store_handle=v"),
             "a game's part applies only when given"
         );
     }

@@ -389,10 +389,17 @@ impl AgentSurface for EcsSurface {
             ToolDesc::new(
                 "ecs_schedule",
                 "Show the schedule",
-                "Returns the session's tick systems with what each reads and writes, the conflict-free waves they run in, and the pairs that conflict.",
+                "Returns the session's tick systems with what each reads and writes and the sets each is in, the conflict-free waves they run in, the pairs that conflict, the ambiguities (conflicting pairs that nothing orders, so plugin order decides; a system that takes the whole world is judged by its declared reads and writes), the ordering anchors that name nothing, and the order cycles.",
                 Permission::WorldRead,
             )
-            .output(serde_json::json!({"type": "object", "properties": {"conflicts": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}, "systems": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "reads": {"type": "array", "items": {"type": "string"}}, "writes": {"type": "array", "items": {"type": "string"}}}}}, "waves": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}}, "required": ["conflicts", "systems", "waves"]}))
+            .output(serde_json::json!({"type": "object", "properties": {
+                "ambiguities": {"type": "array", "items": {"type": "object", "properties": {"first": {"type": "string"}, "on": {"type": "array", "items": {"type": "string"}}, "second": {"type": "string"}}, "required": ["first", "on", "second"]}},
+                "conflicts": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+                "cycles": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+                "systems": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "reads": {"type": "array", "items": {"type": "string"}}, "sets": {"type": "array", "items": {"type": "string"}}, "writes": {"type": "array", "items": {"type": "string"}}}}},
+                "unresolved": {"type": "array", "items": {"type": "object", "properties": {"from": {"type": "string"}, "set": {"type": "string"}, "system": {"type": "string"}}, "required": ["from"]}},
+                "waves": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}
+            }, "required": ["ambiguities", "conflicts", "cycles", "systems", "unresolved", "waves"]}))
             .example("The system schedule", serde_json::json!({"session": "s1"}))
             .input(json!({
                 "type": "object",
@@ -648,6 +655,37 @@ mod tests {
             .register(EcsSurface::new(host, components))
             .unwrap();
         registry
+    }
+
+    #[test]
+    fn ecs_schedule_reports_ambiguities() {
+        let mut world = World::new(WorldDesc::default());
+        let writes = |name: &'static str| crate::SystemDesc {
+            name,
+            reads: &[],
+            writes: &["Score"],
+        };
+        world.add_system_with(writes("score.a"), |_| {});
+        world.add_system_with(writes("score.b"), |_| {});
+        world.add_system_after("missing", writes("score.c"), |_| {});
+        world.allow_ambiguity("score.a", "score.c");
+        world.allow_ambiguity("score.b", "score.c");
+        let host: Arc<dyn SessionAccess> = Arc::new(Host(Mutex::new(world)));
+        let mut registry = Registry::new(Grants::all());
+        registry
+            .register(EcsSurface::new(host, Vec::new().into()))
+            .unwrap();
+        let schedule = call(&mut registry, "ecs_schedule", json!({ "session": "s1" })).unwrap();
+        assert_eq!(
+            schedule["ambiguities"],
+            json!([{ "first": "score.a", "second": "score.b", "on": ["Score"] }])
+        );
+        assert_eq!(
+            schedule["unresolved"],
+            json!([{ "from": "score.c", "system": "missing" }])
+        );
+        assert_eq!(schedule["cycles"], json!([]));
+        assert_eq!(schedule["systems"][0]["sets"], json!([]));
     }
 
     #[test]

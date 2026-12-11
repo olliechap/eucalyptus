@@ -134,9 +134,10 @@ pub struct CrashHook {
 impl CrashHook {
     /// Installs the panic hook and, on Unix, the signal handlers; on Windows, a vectored
     /// exception handler and a C runtime `SIGABRT` handler (PLAT-21). Reports go into `dir`, made
-    /// if missing, and carry `build_id` (16 hex digits from packaging, or `dev`). A second call
-    /// returns an error and changes nothing.
-    pub fn install(dir: PathBuf, build_id: &'static str) -> Result<Self, PlatformError> {
+    /// if missing, and carry `build_id`: the release id read from the installed manifest at
+    /// start (32 hex digits, PKG-14), or `dev`. A second call returns an error and changes
+    /// nothing.
+    pub fn install(dir: PathBuf, build_id: &str) -> Result<Self, PlatformError> {
         std::fs::create_dir_all(&dir).map_err(|err| PlatformError::io(&dir, err))?;
         let session = session_id();
         let state = State::new(&dir, build_id, &session);
@@ -761,7 +762,7 @@ fn panic_report(state: &State, info: &std::panic::PanicHookInfo<'_>) -> Vec<u8> 
         None => text,
     };
     // The player's home folder, which names their account, as `~` (PLAT-30).
-    let message = home_to_tilde(&message, home_dir().as_deref());
+    let message = home_to_tilde(&message, &home_dirs());
     let thread = std::thread::current()
         .name()
         .unwrap_or("unnamed")
@@ -798,19 +799,16 @@ pub(crate) fn write_hang_report(message: &str, frames: &[String]) -> Option<Path
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    let home = home_dir();
+    let home = home_dirs();
     let mut json = state.head().to_vec();
     json.extend_from_slice(b"\"Hang\",\"message\":");
-    json_str(
-        &mut json,
-        home_to_tilde(message, home.as_deref()).as_bytes(),
-    );
+    json_str(&mut json, home_to_tilde(message, &home).as_bytes());
     json.extend_from_slice(b",\"thread\":\"euc-watchdog\",\"frames\":[");
     for (i, frame) in frames.iter().enumerate() {
         if i > 0 {
             json.push(b',');
         }
-        json_str(&mut json, home_to_tilde(frame, home.as_deref()).as_bytes());
+        json_str(&mut json, home_to_tilde(frame, &home).as_bytes());
     }
     json.extend_from_slice(b"],\"tail\":[],\"time_unix_ms\":");
     json.extend_from_slice(time.to_string().as_bytes());
@@ -818,22 +816,86 @@ pub(crate) fn write_hang_report(message: &str, frames: &[String]) -> Option<Path
     write_new(&state.hang_files, &json)
 }
 
-/// The player's home folder, from `HOME` (or `USERPROFILE` on Windows), when it is set and
-/// not the root. Read when a report is written, never in a signal handler.
-pub fn home_dir() -> Option<String> {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    let home = std::env::var(var).ok()?;
-    let home = home.trim_end_matches(['/', '\\']);
-    (!home.is_empty()).then(|| home.to_string())
+/// The player's home folder in every form this process's environment names it (PLAT-35): what
+/// platform's crash reports and diagnostics' redaction write as `~`. Read when a report is
+/// written, never in a signal handler. See [`home_dirs_from`] for the rule.
+pub fn home_dirs() -> Vec<String> {
+    let home = std::env::var("HOME").ok();
+    let profile = std::env::var("USERPROFILE").ok();
+    home_dirs_from(cfg!(windows), home.as_deref(), profile.as_deref())
 }
 
-/// `text` with every `home` folder in it written `~` (PLAT-30): `<home>/x` becomes `~/x`, and
-/// `<home>` standing alone becomes `~`. A longer name that starts the same
-/// (`/home/jo` in `/home/joan/x`) is left alone. On Windows the match ignores ASCII case.
-pub fn home_to_tilde<'a>(text: &'a str, home: Option<&str>) -> std::borrow::Cow<'a, str> {
-    let Some(home) = home.filter(|h| !h.is_empty()) else {
-        return std::borrow::Cow::Borrowed(text);
+/// The home-folder rule, with the environment given (PLAT-35). Elsewhere: `HOME`. On Windows:
+/// `USERPROFILE`, then `HOME`, and each one's other spelling, so an MSYS or Git Bash `HOME` of
+/// `/c/Users/jo` also finds `C:\Users\jo` and a `USERPROFILE` of `C:\Users\jo` also finds
+/// `/c/Users/jo`. Trailing separators are dropped, a root or empty value is left out, and a
+/// form already listed (ASCII case aside on Windows) is not listed twice.
+pub fn home_dirs_from(windows: bool, home: Option<&str>, userprofile: Option<&str>) -> Vec<String> {
+    let named: Vec<&str> = if windows {
+        [userprofile, home].into_iter().flatten().collect()
+    } else {
+        home.into_iter().collect()
     };
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |form: String| {
+        let listed = out.iter().any(|have| {
+            if windows {
+                have.eq_ignore_ascii_case(&form)
+            } else {
+                *have == form
+            }
+        });
+        if !listed {
+            out.push(form);
+        }
+    };
+    for value in named {
+        let value = value.trim_end_matches(['/', '\\']);
+        // `C:` alone is a drive's root, as `/` is.
+        if value.is_empty() || (windows && value.len() == 2 && value.ends_with(':')) {
+            continue;
+        }
+        add(value.to_string());
+        if windows && let Some(other) = other_windows_form(value) {
+            add(other);
+        }
+    }
+    out
+}
+
+/// A Windows home folder's other spelling: `/c/Users/jo` (MSYS) for `C:\Users\jo` and the
+/// reverse. `None` for a value that is in neither form.
+fn other_windows_form(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    if bytes.len() > 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b'/' {
+        let drive = (bytes[1] as char).to_ascii_uppercase();
+        return Some(format!("{drive}:\\{}", value[3..].replace('/', "\\")));
+    }
+    if bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        return Some(format!("/{drive}/{}", value[3..].replace('\\', "/")));
+    }
+    None
+}
+
+/// `text` with every one of `homes` in it written `~` (PLAT-30): `<home>/x` becomes `~/x`, and
+/// `<home>` standing alone becomes `~`. A longer name that starts the same
+/// (`/home/jo` in `/home/joan/x`) is left alone. Where two homes start at the same place the
+/// longer is taken. On Windows the match ignores ASCII case.
+pub fn home_to_tilde<'a>(text: &'a str, homes: &[String]) -> std::borrow::Cow<'a, str> {
+    let mut homes: Vec<&str> = homes
+        .iter()
+        .map(String::as_str)
+        .filter(|h| !h.is_empty())
+        .collect();
+    if homes.is_empty() {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    homes.sort_by_key(|h| std::cmp::Reverse(h.len()));
     let same = |a: &str, b: &str| {
         if cfg!(windows) {
             a.eq_ignore_ascii_case(b)
@@ -841,28 +903,36 @@ pub fn home_to_tilde<'a>(text: &'a str, home: Option<&str>) -> std::borrow::Cow<
             a == b
         }
     };
+    let at = |i: usize| {
+        homes.iter().find_map(|home| {
+            let ends = i + home.len();
+            (ends <= text.len()
+                && text.is_char_boundary(i)
+                && text.is_char_boundary(ends)
+                && same(&text[i..ends], home)
+                && text[ends..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| matches!(c, '/' | '\\' | '"' | '\'' | ' ' | ':' | ')' | ']')))
+            .then_some(ends)
+        })
+    };
     let mut out = String::new();
     let mut last = 0;
     let mut i = 0;
-    while i + home.len() <= text.len() {
-        let ends = i + home.len();
-        if text.is_char_boundary(i)
-            && text.is_char_boundary(ends)
-            && same(&text[i..ends], home)
-            && text[ends..]
-                .chars()
-                .next()
-                .is_none_or(|c| matches!(c, '/' | '\\' | '"' | '\'' | ' ' | ':' | ')' | ']'))
-        {
+    let mut changed = false;
+    while i < text.len() {
+        if let Some(ends) = at(i) {
             out.push_str(&text[last..i]);
             out.push('~');
             last = ends;
             i = ends;
+            changed = true;
         } else {
             i += 1;
         }
     }
-    if last == 0 {
+    if !changed {
         return std::borrow::Cow::Borrowed(text);
     }
     out.push_str(&text[last..]);
@@ -1840,15 +1910,52 @@ mod tests {
     /// PLAT-30: home folders become `~`, whole names only.
     #[test]
     fn home_folders_become_a_tilde() {
-        let home = Some("/home/jo");
-        let tilde = |t| super::home_to_tilde(t, home).into_owned();
+        let home = ["/home/jo".to_string()];
+        let tilde = |t| super::home_to_tilde(t, &home).into_owned();
         assert_eq!(tilde("/home/jo/saves/a.sav"), "~/saves/a.sav");
         assert_eq!(tilde("at /home/jo"), "at ~");
         assert_eq!(tilde("\"/home/jo/x\" and /home/jo/y"), "\"~/x\" and ~/y");
         assert_eq!(tilde("/home/joan/x"), "/home/joan/x");
         assert_eq!(tilde("nothing here"), "nothing here");
-        assert_eq!(super::home_to_tilde("/home/jo/x", None), "/home/jo/x");
-        assert_eq!(super::home_to_tilde("/home/jo/x", Some("")), "/home/jo/x");
+        assert_eq!(super::home_to_tilde("/home/jo/x", &[]), "/home/jo/x");
+        assert_eq!(
+            super::home_to_tilde("/home/jo/x", &[String::new()]),
+            "/home/jo/x"
+        );
+    }
+
+    /// PLAT-35: one rule for every crate. Elsewhere only `HOME` counts; on Windows both
+    /// `USERPROFILE` and `HOME`, each in its drive and MSYS spellings, so a report naming either
+    /// form of the folder writes `~`. The rule is pure, so this runs on every host; reading the
+    /// real variables on a Windows runner is carried to VER-23.
+    #[test]
+    fn windows_reads_both_home_variables_in_both_forms() {
+        let from = super::home_dirs_from;
+        assert_eq!(
+            from(false, Some("/home/jo/"), Some("C:\\Users\\jo")),
+            ["/home/jo"]
+        );
+        assert!(from(false, Some("/"), None).is_empty());
+        assert!(from(false, None, None).is_empty());
+        // MSYS `HOME` alone still finds the drive form.
+        assert_eq!(
+            from(true, Some("/c/Users/jo"), None),
+            ["/c/Users/jo", "C:\\Users\\jo"]
+        );
+        // Both set, as under Git Bash: `USERPROFILE` first, no form twice.
+        let both = from(true, Some("/c/Users/jo"), Some("C:\\Users\\jo\\"));
+        assert_eq!(both, ["C:\\Users\\jo", "/c/Users/jo"]);
+        assert_eq!(
+            from(true, Some("C:\\Users\\Jo"), Some("c:\\users\\jo")),
+            ["c:\\users\\jo", "/c/users/jo"]
+        );
+        assert!(from(true, Some("C:\\"), Some("")).is_empty());
+        let report = "panicked at C:\\Users\\jo\\game\\src\\main.rs:3:1 \
+                      reading /c/Users/jo/saves/a.sav";
+        assert_eq!(
+            super::home_to_tilde(report, &both),
+            "panicked at ~\\game\\src\\main.rs:3:1 reading ~/saves/a.sav"
+        );
     }
 
     use super::*;

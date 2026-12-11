@@ -237,7 +237,8 @@ pub(crate) fn set_status(text: &str) {
 /// Starts the game with `start` once its content is in memory (IO-16). A page has no files, so
 /// a [`ContentSource::Package`] names the package's URL, relative to the page. A package in
 /// range chunks (the `web-client` cook) served with range requests is read over HTTP (IO-17):
-/// its tables, then `desc.start_content` with what it needs (or all of it, when that is empty),
+/// its tables, then `desc.start_content` with what it needs (or, when that is empty, the package from the start of
+/// its data, as much as `io.web_chunk_budget_mb` holds),
 /// and the game starts on [`ContentSource::Ranged`], fetching the rest as it is read. Any other
 /// package is fetched whole, its download shown on the loading line, and the game starts on
 /// [`ContentSource::Memory`] of its bytes, which `Content` checks as it checks a file. Without
@@ -259,7 +260,9 @@ where
         _ => return start(desc),
     };
     wasm_bindgen_futures::spawn_local(async move {
-        let source = match ranged_package(&url, &desc.start_content).await {
+        let limits =
+            euc_io::IoSettings::from_values(desc.settings.game_values.values()).ranged_limits();
+        let source = match ranged_package(&url, &desc.start_content, limits).await {
             Ok(Some(bytes)) => Ok(ContentSource::Ranged(bytes)),
             Ok(None) => fetch_package(&url).await.map(ContentSource::Memory),
             Err(e) => Err(e),
@@ -377,7 +380,11 @@ impl RangeFetcher for WebFetcher {
 /// The package at `url` read over HTTP once `start` and what it needs are in, with its progress
 /// on the loading line (IO-17); `Ok(None)` for a package without range chunks or a server
 /// without range requests, which is fetched whole.
-async fn ranged_package(url: &str, start: &[String]) -> Result<Option<Arc<RangedBytes>>, String> {
+async fn ranged_package(
+    url: &str,
+    start: &[String],
+    limits: euc_io::ranged::RangedLimits,
+) -> Result<Option<Arc<RangedBytes>>, String> {
     use euc_io::package::{PackageHeader, HEADER_SIZE};
     set_status("Loading content...");
     let Some((first, len)) = fetch_range(url, 0..HEADER_SIZE).await? else {
@@ -411,7 +418,8 @@ async fn ranged_package(url: &str, start: &[String]) -> Result<Option<Arc<Ranged
                 bytes: Arc::clone(&slot),
             }),
         )
-        .map_err(|e| format!("{url}: {e}"))?,
+        .map_err(|e| format!("{url}: {e}"))?
+        .with_limits(limits),
     );
     let _ = slot.set(Arc::downgrade(&bytes));
     let content = euc_asset_pipeline::Content::open(ContentSource::Ranged(Arc::clone(&bytes)))

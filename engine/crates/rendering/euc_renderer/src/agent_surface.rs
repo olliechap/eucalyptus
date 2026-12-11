@@ -339,7 +339,7 @@ impl AgentSurface for RenderSurface {
                     "frame": renderer.frame() - 1,
                     "jitter": [view.jitter[0], view.jitter[1]],
                     "exposure": 1.0,
-                    "build": option_env!("EUC_BUILD_ID").unwrap_or("dev"),
+                    "build": euc_diagnostics::release_id(),
                     "adapter": adapter(&device),
                     "format": "png",
                 });

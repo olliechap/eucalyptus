@@ -264,9 +264,24 @@ struct Admission {
     ip: IpBudget,
     confirmed: ConfirmedView,
     hasher: KeyedHash,
+    /// The trusted WebTransport gateways, canonical (TRAN-35). A source on one of them is one
+    /// browser session, so its unconfirmed budget keys on the exact source, not the IP every
+    /// relayed player shares (reviews/tran35-relay-framing-ruling.md C4). Nothing is parsed.
+    trusted: Arc<[IpAddr]>,
 }
 
 impl Admission {
+    /// The unconfirmed budget's key for `from`: its IP ([`ip_key`]), or for a trusted gateway's
+    /// session, its exact source under a tag of its own.
+    fn unconfirmed_key(&self, from: SocketAddr) -> u64 {
+        let ip = crate::relay::canonical_ip(from.ip());
+        if !self.trusted.is_empty() && self.trusted.contains(&ip) {
+            self.hasher.hash_one((7u8, ip, from.port()))
+        } else {
+            ip_key(&self.hasher, from.ip())
+        }
+    }
+
     /// A datagram from `from` at `at` against its source's budget: whether it goes on, and the
     /// source's keyed [`source_key`], which the confirmed set looks up too.
     fn source(&mut self, from: SocketAddr, at: Instant) -> (bool, u64) {
@@ -366,7 +381,8 @@ impl Inbox {
                         cap_shed += 1;
                         continue;
                     }
-                    if !admit.ip.admit(ip_key(&admit.hasher, from.ip()), read_at) {
+                    let ip = admit.unconfirmed_key(from);
+                    if !admit.ip.admit(ip, read_at) {
                         ip_shed += 1;
                         continue;
                     }
@@ -614,6 +630,18 @@ impl ServerUdpIo {
     /// [`resolve_io_threads`] of `net.io_threads`, `net.max_connections`, the CPU count and
     /// [`reuse_port_balances`], with `net.socket_buffer_kb` and `net.dscp` on every socket.
     pub fn bind(addr: SocketAddr, config: &TransportConfig) -> Result<Self, TransportError> {
+        Self::bind_with_gateways(addr, config, &[])
+    }
+
+    /// [`Self::bind`] for a server that trusts the WebTransport gateways `trusted` (loopback
+    /// only, [`crate::relay::trusted_gateway_list`]): each of their sources is one browser
+    /// session, and takes its own unconfirmed budget (TRAN-35).
+    pub fn bind_with_gateways(
+        addr: SocketAddr,
+        config: &TransportConfig,
+        trusted: &[IpAddr],
+    ) -> Result<Self, TransportError> {
+        let trusted = crate::relay::trusted_gateway_list(trusted)?;
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let threads = resolve_io_threads(
             config.io_threads,
@@ -632,18 +660,20 @@ impl ServerUdpIo {
             );
         }
         let inbox = io_slots(config, threads) - IO_BATCH;
-        Self::open(
+        Self::open_with(
             addr,
             threads,
             Some(config.socket_buffer),
             config.dscp,
             inbox,
             limits(config, inbox),
+            trusted.into(),
         )
     }
 
     /// `threads` sockets and IO threads, each inbox holding `inbox_slots` datagrams, each
     /// thread's budgets at `limits`.
+    #[cfg(test)]
     fn open(
         addr: SocketAddr,
         threads: usize,
@@ -651,6 +681,27 @@ impl ServerUdpIo {
         dscp: bool,
         inbox_slots: usize,
         limits: Limits,
+    ) -> Result<Self, TransportError> {
+        Self::open_with(
+            addr,
+            threads,
+            buffer,
+            dscp,
+            inbox_slots,
+            limits,
+            Arc::from([]),
+        )
+    }
+
+    /// [`Self::open`], trusting the gateways `trusted` (canonical).
+    fn open_with(
+        addr: SocketAddr,
+        threads: usize,
+        buffer: Option<usize>,
+        dscp: bool,
+        inbox_slots: usize,
+        limits: Limits,
+        trusted: Arc<[IpAddr]>,
     ) -> Result<Self, TransportError> {
         let threads = threads.max(1);
         let group = threads > 1;
@@ -726,6 +777,7 @@ impl ServerUdpIo {
             let (thread_socket, thread_inbox, stop) =
                 (socket.clone(), inbox.clone(), io.stop.clone());
             let (confirmed, hasher) = (io.confirmed.clone(), io.hasher.clone());
+            let trusted = Arc::clone(&trusted);
             io.running.fetch_add(1, Ordering::AcqRel);
             let running = Running(io.running.clone());
             // README §8.2: the server network IO threads are transport's own. std::thread until
@@ -740,6 +792,7 @@ impl ServerUdpIo {
                         ip: IpBudget::new(limits.ip.0, limits.ip.1),
                         confirmed: ConfirmedView::new(confirmed, limits.confirmed),
                         hasher,
+                        trusted,
                     };
                     io_thread(i, &thread_socket, &thread_inbox, &stop, work, admit);
                 },
@@ -1208,6 +1261,7 @@ mod tests {
                 limits.confirmed,
             ),
             hasher: KeyedHash::new(),
+            trusted: Arc::from([]),
         }
     }
 
@@ -1536,6 +1590,32 @@ mod tests {
             .shared
             .generation
             .fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// TRAN-35 (ruling C4): a trusted gateway's sources each key their own unconfirmed budget,
+    /// a mapped form of the gateway's address included; every other IP's sources share one.
+    #[test]
+    fn a_trusted_gateways_sessions_take_their_own_unconfirmed_budgets() {
+        let mut admit = admission(UNLIMITED);
+        admit.trusted = Arc::from(["127.0.0.13".parse::<IpAddr>().unwrap()]);
+        let at = |s: &str| s.parse::<SocketAddr>().unwrap();
+        let gw = admit.unconfirmed_key(at("127.0.0.13:5000"));
+        assert_ne!(gw, admit.unconfirmed_key(at("127.0.0.13:5001")));
+        assert_eq!(gw, admit.unconfirmed_key(at("[::ffff:127.0.0.13]:5000")));
+        assert_eq!(
+            admit.unconfirmed_key(at("127.0.0.1:5000")),
+            admit.unconfirmed_key(at("127.0.0.1:5001"))
+        );
+        assert_eq!(
+            admit.unconfirmed_key(at("127.0.0.1:5000")),
+            ip_key(&admit.hasher, at("127.0.0.1:1").ip())
+        );
+        // With no gateway trusted, the gateway's own sources share one budget too.
+        let plain = admission(UNLIMITED);
+        assert_eq!(
+            plain.unconfirmed_key(at("127.0.0.13:5000")),
+            plain.unconfirmed_key(at("127.0.0.13:5001"))
+        );
     }
 
     /// TRAN-18: IPv4 is keyed exactly, IPv6 by its /64 and an IPv4-mapped address as its IPv4.

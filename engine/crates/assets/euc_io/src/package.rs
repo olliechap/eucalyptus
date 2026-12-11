@@ -1218,17 +1218,29 @@ impl PackageReader {
             .checked_add(len)
             .filter(|end| *end <= sub.size)
             .ok_or_else(|| IoError::Package(format!("range past the end of {id}")))?;
-        let mut out = Vec::with_capacity(len as usize);
+        // The blocks holding the range, read together: over HTTP their chunks are asked for,
+        // kept and copied as one span (IO-21), so a range of many blocks is never dropped part
+        // way through.
+        let mut wanted = Vec::new();
         let mut at = 0u64;
         for index in sub.first_block..sub.first_block + sub.block_count {
             let size = u64::from(self.blocks[index as usize].usize);
             if at + size > offset && at < end {
-                let block = self.read_block(index)?;
-                let from = offset.saturating_sub(at) as usize;
-                let to = (end - at).min(size) as usize;
-                out.extend_from_slice(&block[from..to]);
+                wanted.push((index, at, size));
             }
             at += size;
+        }
+        let mut out = Vec::with_capacity(len as usize);
+        let Some(&(first, _, _)) = wanted.first() else {
+            return Ok(out);
+        };
+        let stored = self.stored_blocks(first, wanted.len() as u32)?;
+        for ((index, at, size), bytes) in wanted.into_iter().zip(&stored) {
+            let mut block = vec![0u8; size as usize];
+            self.decode_block(index, bytes, &mut block)?;
+            let from = offset.saturating_sub(at) as usize;
+            let to = (end - at).min(size) as usize;
+            out.extend_from_slice(&block[from..to]);
         }
         Ok(out)
     }
@@ -1278,20 +1290,6 @@ impl PackageReader {
         }
     }
 
-    /// A block's bytes, decompressed.
-    fn read_block(&self, index: u32) -> Result<Vec<u8>, IoError> {
-        let mut out = vec![0u8; self.blocks[index as usize].usize as usize];
-        self.read_block_into(index, &mut out)?;
-        Ok(out)
-    }
-
-    /// Reads block `index`, checks its stored bytes, and decompresses it into `out`, which is
-    /// exactly its decompressed size.
-    fn read_block_into(&self, index: u32, out: &mut [u8]) -> Result<(), IoError> {
-        let stored = self.stored_block(index)?;
-        self.decode_block(index, &stored, out)
-    }
-
     /// Decompresses block `index` from its checked stored bytes into `out`, which is exactly
     /// its decompressed size.
     fn decode_block(&self, index: u32, stored: &[u8], out: &mut [u8]) -> Result<(), IoError> {
@@ -1339,12 +1337,22 @@ impl PackageReader {
     fn stored_blocks(&self, first: u32, count: u32) -> Result<Vec<Cow<'_, [u8]>>, IoError> {
         let range = first..first + count;
         if let Source::Ranged(bytes) = &self.source {
-            // Ask for every chunk the blocks need at once, so one read fetches them together.
+            // Every chunk the blocks need is asked for at once, so one read fetches them
+            // together, and the span is copied under one lock once all are in (IO-21): no chunk
+            // of it is dropped between the check and the copy, whatever thread delivers.
             let start = self.blocks[first as usize].offset;
             let last = self.blocks[(first + count) as usize - 1];
-            bytes.ready(start, last.offset + u64::from(last.csize) - start)?;
+            let span = bytes.bytes_at(start, last.offset + u64::from(last.csize) - start)?;
+            return range
+                .map(|index| {
+                    let block = self.blocks[index as usize];
+                    let from = (block.offset - start) as usize;
+                    let stored = span[from..from + block.csize as usize].to_vec();
+                    self.check_block(index, Cow::Owned(stored))
+                })
+                .collect();
         }
-        if matches!(self.source, Source::Memory(_) | Source::Ranged(_)) || count < 2 {
+        if matches!(self.source, Source::Memory(_)) || count < 2 {
             return range.map(|index| self.stored_block(index)).collect();
         }
         let ranges: Vec<(u64, u64)> = range
