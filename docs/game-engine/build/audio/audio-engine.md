@@ -693,7 +693,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | AUD-19 | review |
+| P4w | L | AUD-19 | done |
 
 **Scope.** libopus needs a C toolchain and libc that `wasm32-unknown-unknown` lacks. Decode the
 cooked Opus packets with the browser's WebCodecs `AudioDecoder` (Chrome has it), behind
@@ -723,7 +723,7 @@ VER-23 for other browsers and as a guard.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (decoding); [web-play.md](../../web-play.md) ("Sound").
 
-**Built (review).**
+**Built.**
 - `euc_audio_codec`'s `opus` feature means libopus natively and WebCodecs on wasm32, so a game
   turns on one feature for every platform. On wasm32 `OpusStream` is `AsyncOpus<WebCodecs>`:
   `AsyncOpus` walks the same `EAM1` packets as the libopus stream (pre-skip, 16-packet seek
@@ -770,11 +770,13 @@ VER-23 for other browsers and as a guard.
   porcelain 0: together one full `xtask ci`. Main `7b1b145a` (#961) was merged in after it, under
   a targeted re-gate at the merged head (`ci-logs/p4w/aud20-regate.log`).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 1: MARK WITH CARRY (VER-23: other browsers and a browser-decode guard, already in its list); built in #953 (`2b9fd9dbc`), reviewed in `reviews/p4w-pr953-review.md` (its conditions met); its gate C1 the segmented gate at `16a49cb3` ruled 2026-12-09; the Chrome decode at the 120 dB floor in `ci-logs/p4w/aud20-chrome-120db.log`; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
+
 ### AUD-22 Browser Opus decoder hardening
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | AUD-20 | review |
+| P4w | S | AUD-20 | done |
 
 **Goal.** Filed by AUD-20's review (`reviews/p4w-pr953-review.md`, N1 to N3). Three items in the
 WebCodecs path:
@@ -794,7 +796,7 @@ item is either charged (a budget test) or written down.
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (decoding, memory).
 
-**Built.** Provisional on: AUD-20 (merged, `review`).
+**Built.** Provisional on: AUD-20 (`done`).
 - `WebCodecs::reset` (`euc_audio_codec` `webcodecs.rs`) checks the stream, then builds the new
   decoder before it touches the old one. On success the new one is swapped in and the old one
   closed; on failure the old one is closed and the failure is kept, so `submit`, `collect` and
@@ -807,6 +809,8 @@ item is either charged (a budget test) or written down.
   `AudioDecoder` in node through `xtask wasm-test`. With AUD-20's `reset` put back it fails
   ("used off the thread that made it").
 - Gate: `ci-logs/p4w-large/rend50-aud22-gate.log`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 2: MARK WITH CARRY (VER-23: AUD-20's browser seeks now also cover this reset); built in #1001 (`263d2f6c7`), reviewed in `reviews/p4w-pr1001-review.md` (its conditions met); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
 
 ### AUD-23 The runtime's whole decode: wasm callers and the budget first
 

@@ -100,10 +100,10 @@
   two designs tried and not shipped (each broke a gate): the creases' bent normal and the
   probes' clamped history (LGT-45, done).; the screen probes' history held by a per-tile change test,
   back texels mirrored so thin walls do not leak, and the history rounded to halves without
-  bias (LGT-46, review); the gather at the pixel's normal and the reference traced at 65,536
-  samples (LGT-47, review).
+  bias (LGT-46, done); the gather at the pixel's normal and the reference traced at 65,536
+  samples (LGT-47, done).
 - **Missing:** VSM and RT shadows, SDF GI's High golden at the spec's 0.05, the lamp's
-  4-frame response and the temporal row pixel by pixel (after LGT-46 and LGT-47), HWRT GI, ReSTIR,
+  4-frame response and the temporal row pixel by pixel (LGT-51), HWRT GI, ReSTIR,
   the path-traced reference, captures from
   cooked cells (LGT-27) and traced reflections, IES and tube lights, night-city
   aggregation, half-res GTAO, runtime probe relighting, most of the agent surface,
@@ -2522,7 +2522,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-45 | review |
+| P4 | M | LGT-45 | done |
 
 **Goal.** The temporal row and the lamp's 4 frames, by LGT-45's design: each probe tile's
 change statistics (mean, relative variance about a drift, frames since its last change) cap the
@@ -2628,11 +2628,13 @@ Still open:
 - Person check, answered by `reviews/pr1009-lgt47-ruling.md` (the qa-lead's approval): the
   tightened bounds and the reblessed goldens `sdf_gi_medium.png` and `sdf_gi_high.png`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 4: MARK; built in #1009 (`2d9e6c76`); goldens and bounds approved in `reviews/pr1009-lgt47-ruling.md` (its conditions met); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
+
 ### LGT-47 SDF GI's crease light for the High golden
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-45 | review |
+| P4 | M | LGT-45 | done |
 
 **Goal.** High's golden at FLIP 0.05: the creases were 120% to 185% of the reference, because
 the gather read the probes' SH at a bent normal that tilts a crease toward the open room and
@@ -2707,6 +2709,8 @@ Still open:
   measured between two traces (0.0093) in place of the blurred one.
 - Person check, answered by the same ruling: High's golden bound (0.091) over the spec's 0.05,
   until LGT-51.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 5: MARK; built in #1009 (`2d9e6c76`); the reference, its two-seed noise (0.0093) and High's bound approved in `reviews/pr1009-lgt47-ruling.md` (its conditions met); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
 
 ### LGT-48 The cook's BC6H nudge for run-time captures at Ultra
 
@@ -6243,7 +6247,7 @@ Architect sign-off (delegated, Decision Maker, 2026-11-29, standing instruction 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-22 | review |
+| P4 | S | LGT-22 | done |
 
 **Scope (outline).** The agent surface's `light.bake` (`{cells: [CellId], quality}` to a job
 id, `asset.write`): starts LGT-22's cell bake of the session's cooked world in the cook farm,
@@ -6257,12 +6261,14 @@ bytes `eucalyptus-cook light bake` gives.
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (Agent surface,
 `light.bake`).
 
-**Built (review).** `euc_lighting`: `LightBaker`, `light_bake_input` and `LightSurface::with_baker`, which offers `light_bake` (`asset.write`) beside the `light_*` tools (one namespace, so the bake comes from the crate above through a trait, as terrain's GPU capture does). `euc_lighting_bake` (`tools` feature): `ProjectBaker` over a project root, and `BakeQuality` with `cook_light_bake_at`, which `cook_light_bake` calls with `Project`, so the command's bytes are unchanged. `euc_engine_mcp` depends on `euc_lighting_bake` with `tools` (layer 3 below 6; no new edge in `layers.ron`) and registers the light surface with the baker. Input: `{world, bake, cells?, quality?, out?, payloads?}`, every path relative to the project and refused when it leaves it; output per cell its probe volumes, lightmaps, captures, steps, cache hits and double-cook mismatches, and the totals. Tests (`tests/light_command.rs`, `light_bake_tool`, with `--features tools`): `one_cell_gives_the_bytes_the_command_gives` (the gate: the command in one project and the tool in another, two caches, the same two files; a second tool run reads both steps from the cache), `a_quality_preset_sets_rays_and_samples`, `light_bake_needs_asset_write_and_stays_in_the_project`.
+**Built.** `euc_lighting`: `LightBaker`, `light_bake_input` and `LightSurface::with_baker`, which offers `light_bake` (`asset.write`) beside the `light_*` tools (one namespace, so the bake comes from the crate above through a trait, as terrain's GPU capture does). `euc_lighting_bake` (`tools` feature): `ProjectBaker` over a project root, and `BakeQuality` with `cook_light_bake_at`, which `cook_light_bake` calls with `Project`, so the command's bytes are unchanged. `euc_engine_mcp` depends on `euc_lighting_bake` with `tools` (layer 3 below 6; no new edge in `layers.ron`) and registers the light surface with the baker. Input: `{world, bake, cells?, quality?, out?, payloads?}`, every path relative to the project and refused when it leaves it; output per cell its probe volumes, lightmaps, captures, steps, cache hits and double-cook mismatches, and the totals. Tests (`tests/light_command.rs`, `light_bake_tool`, with `--features tools`): `one_cell_gives_the_bytes_the_command_gives` (the gate: the command in one project and the tool in another, two caches, the same two files; a second tool run reads both steps from the cache), `a_quality_preset_sets_rays_and_samples`, `light_bake_needs_asset_write_and_stays_in_the_project`.
 
 Deviations from the outline, for the reviewer:
 - **No job id and no cook farm.** The engine server has no job queue and the asset pipeline no cook farm (asset-pipeline "Still to do"), so `light_bake` bakes to the end and returns the report. A bake of many cells at `high` can take minutes; the job form waits for job plumbing.
 - **The world is a cooked folder in the project, not "the session's cooked world":** a session holds no cooked world. The tool takes the same `world` and `bake` inputs the command takes.
 - **Presets** (rays a probe, samples a lightmap texel, samples a capture texel): `preview` 128/16/8, `standard` 1,024/256/64 (the bake's defaults), `high` 4,096/1,024/256, and `project` (the default) which changes nothing. Each preset is a different cache key, as any settings change is.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 6: MARK; built in #992 (`cbff1f76`); retro read, its code-pin rows and verify files approved in this ruling; the job form noted in APIPE-10; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
 
 ### LGT-36 Run-time blending between baked time keys
 
@@ -7741,7 +7747,7 @@ Performance budgets), LGT-30.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-43, LGT-30 | review |
+| P4 | S | LGT-43, LGT-30 | done |
 
 **Goal.** Filed by LGT-43 (`reviews/done-sweep/batch53-ruling.md` B1). The surface cache
 captures a card through its materials' graphs only when `GiMeshDesc::gpu` names the renderer
@@ -7786,6 +7792,11 @@ capture, since it draws a scene mesh's parts as separate meshes, so a GI mesh's 
 the GPU twice; GI meshes stay registered while the client keeps the scene loaded, as its
 meshes and materials do.
 
+Still open:
+- The capture's second upload of a GI mesh's geometry (Deviations above): LGT-52.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-d-ruling.md` row 7: MARK WITH FILING (LGT-52); built in #1000 (`55733a13`); retro read in this ruling; on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run). Every dependency is `done`.
+
 ## Module rules for implementers
 
 1. Every GPU lighting path has a CPU oracle or the path-traced reference to test against.
@@ -7814,3 +7825,33 @@ when it is met; one that cannot be met is brought to a person with the figures.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md), "Testing and acceptance
 criteria"; LGT-46's and LGT-47's Built paragraphs.
+
+### LGT-52 A cooked GI mesh's capture shares the scene's mesh upload
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | LGT-50 | todo |
+
+**Goal.** Filed by the LGT-50 done ruling (`reviews/done-sweep/sweep-all-d-ruling.md` row 7).
+`Client::spawn_scene` draws a cooked scene mesh's parts as separate renderer meshes, so LGT-50
+uploads the whole mesh once more for the surface cache's GPU capture (`GiMeshDesc::gpu` names
+that second upload): every cooked GI mesh's geometry is on the GPU twice, a cost that grows with
+the world. Afterwards the capture reads geometry the client has already uploaded, and a cooked
+GI mesh costs no second copy.
+
+**Scope.** Either the capture names the parts' own meshes (a mesh and its material ranges per
+part, if card capture can draw several meshes into one card), or the client uploads a cooked
+scene mesh once with its index ranges and draws its parts from it; the PR says which and why,
+for the renderer and lighting owners. GI instance lifetimes are unchanged. Report GPU memory
+before and after for `gi_scene`'s box and for a scene of many static meshes. No cooked payload
+changes; if one must, its version moves.
+
+**Tests.** `euc_client/tests/gi_scene.rs` keeps its results (cards captured on the GPU with none
+pending, green over most texels and red over the rest), and asserts that registering the GI
+mesh uploads no mesh of its own (the device's labelled bytes, or the mesh pool's count).
+
+**Done when.** `cargo test -p euc_client --features world --test gi_scene` on lavapipe;
+`cargo run -p xtask -- check-plan`; `cargo run -p xtask -- ci`.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Global illumination"
+item 3); LGT-50's Built paragraph (Deviations).

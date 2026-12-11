@@ -100,21 +100,21 @@ in the surface target; `IsoGpuPasses::shadows_with` with shadow receivers and ke
 sun's view framed on the casters; ramp grain in the shade pass; and `IsoGpuPasses::light_pass`
 for darkness and pools of light.
 
-On the GPU path, the layers (ISO-23, review), matching the CPU per pixel on lavapipe:
+On the GPU path, the layers (ISO-23, done), matching the CPU per pixel on lavapipe:
 `IsoGpu::layered_frame` makes a frame whose texels carry their objects (anchors), with the
 under layer drawn by a peeling pass and the ground layer kept from the `GroundPaints` it drew
 (`IsoGpuLayers`, `IsoGpu::read_layers`); `IsoGpuLayerPasses` runs `reveal_anchors`, `cut_away`,
 the anchor-aware `draw_explore_mask` and `xray` as full-screen passes. Plain frames are
 unchanged.
 
-On the GPU path, the chunk cache's options (ISO-24, review), matching the CPU cache per pixel
+On the GPU path, the chunk cache's options (ISO-24, done), matching the CPU cache per pixel
 on lavapipe: `GpuChunkCache::with_layers` bakes layered rasters whose under and ground layers
 compose into a layered frame, the objects numbered again across chunks so `IsoGpuLayerPasses`
 works on a composed frame; `update_with_ground` bakes the ground pass with each chunk and
 `repaint_animated` recolours its water; swaying draws are baked one raster a sway and composed
 moved by the flutter step (`iso.flutter_fps` through `apply_setting`).
 
-On the GPU path, the chunk cache's decals and baked shadows (ISO-25, review), matching the CPU
+On the GPU path, the chunk cache's decals and baked shadows (ISO-25, done), matching the CPU
 cache per pixel on lavapipe: `GpuChunkCache::with_baked_shadows` bakes each chunk's shadows from
 its own and its neighbours' casters as a mark (bit 16 of a texel's fourth word) in every layer,
 which compose, the layer passes and the repaint carry, and `seed_light` turns into a light

@@ -1730,13 +1730,29 @@ IndexedDB, otherwise a person check carried to VER-23.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PLAT-30 | review |
+| P4 | S | PLAT-30 | done |
 
 **Goal.** Filed by the batch 47 done-sweep ruling (`reviews/done-sweep/batch47-ruling-b.md` B5), from #937's review (F2 and L1). Platform and diagnostics each have a `home_to_tilde` and a `home_dir`. Make one of each the source for both. On Windows read both `USERPROFILE` and `HOME`, so an MSYS `HOME` of the `/c/Users/<name>` form does not miss `C:\Users\<name>`.
 
 **Done when.** A test covers both forms on Windows (carried to VER-23 if no Windows runner has it); `cargo test -p euc_platform -p euc_diagnostics -p euc_telemetry`; `cargo run -p xtask -- ci`.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (crash handling), [diagnostics.md](../../modules/core/diagnostics.md).
+
+**Built.** In #990 (with BUILD-40). `euc_platform::home_dirs()` and the pure
+`home_dirs_from(windows, home, userprofile)` are the one rule: elsewhere `HOME`; on Windows
+`USERPROFILE`, then `HOME`, each also in its other spelling (`/c/Users/jo` and `C:\Users\jo`),
+trailing separators dropped, a root or empty value left out, and no form listed twice (ASCII
+case aside). `home_to_tilde(text, homes)` takes the list, longest match first, whole names only.
+Platform's crash and hang reports, diagnostics' `redact_text` and capture log (whole names
+only now), and through them telemetry's crash uploads use it; diagnostics' own `home_dir` and
+`home_to_tilde` are gone and it re-exports `home_dirs`. `engine/layers.ron` gains the peer
+`("euc_diagnostics", "euc_platform")`. Test: `crash::tests::windows_reads_both_home_variables_in_both_forms`.
+
+Still open:
+- Person check: PLAT-35: on Windows, the real `USERPROFILE` and `HOME`, carried to VER-23
+  (verification.md; sweep-all-b-ruling row 6).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 6: MARK WITH CARRY (VER-23: the real `HOME` and `USERPROFILE` on Windows); built in #990 (`e6254bda2`); the `layers.ron` peer `(euc_diagnostics, euc_platform)` approved (architect, delegated) and the crash-handler review given in the ruling; on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### PLAT-26 The page: canvas size, fullscreen, pointer lock and hidden tabs
 

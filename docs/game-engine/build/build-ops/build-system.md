@@ -1970,7 +1970,7 @@ BUILD-36.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | review |
+| P4 | XS | — | done |
 
 **Goal.** Filed by the batch 38 ruling (`reviews/done-sweep/batch38-ruling-a.md`, RHI-10a). The
 full ci at 356e91b5 printed "validation layer not installed" (L12200): the Vulkan backend's
@@ -1989,6 +1989,19 @@ layer (refused, and allowed with the flag), no driver (not required).
 
 **Done when.** `cargo run -p xtask -- ci` on a host with the package prints "Vulkan CTS runs on …,
 validation layer on" and ends `ci ok`.
+
+**Built.** `xtask/src/gpu.rs`: where `xtask ci` sets `EUC_REQUIRE_GPU=1` itself because a Vulkan
+driver is installed, `validation` needs `VK_LAYER_KHRONOS_validation` in the loader's explicit
+layer folders (`VK_LAYER_PATH`, `VK_ADD_LAYER_PATH`, the user's data folder, then the system
+folders), and ci stops before its first step naming `vulkan-validationlayers`, unless
+`--allow-missing vk-validation`, which `CiReport::skipped_checks` names on the last line.
+CONTRIBUTING lists the package. Unit tests of the decision in `gpu.rs`. Built in #990
+(`e6254bda2`).
+
+Still open: a caller that sets `EUC_REQUIRE_GPU=1` itself (every gate run on file) is not
+required to have the layer; filed as BUILD-44 (sweep-all-a1-ruling row 7, as BUILD-43 there).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 7: MARK WITH FILING (BUILD-44; BUILD-43 in the ruling, renumbered); built in #990 (`e6254bda2`); retro read in the ruling; the Vulkan CTS line ending `validation layer on` in `ci-logs/p4m/b19-cd1860b3-full-ci.log`; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). It has no dependency.
 
 ### BUILD-41 `xtask ci --restamp`: rule (d) as a command
 
@@ -2045,6 +2058,85 @@ run. Unknown step names fail.
 
 **Done when.** A test that `--from` runs exactly the named step and those after it, in order; a
 failed run's log lists the unrun steps; `cargo run -p xtask -- ci`.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
+
+### BUILD-43 The threaded web variant on a pinned nightly
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | BUILD-30, PKG-24 | blocked: VER-33 rule (reviews/kern33-threads-ruling.md) |
+
+**Goal.** `xtask web --threads` also builds the game's threaded variant into `threads/` beside the
+single-threaded build. The single-threaded build is unchanged and stays on Rust 1.99. The ruling is
+`reviews/kern33-threads-ruling.md` (Q1, Q3).
+
+- **The build.** The threaded variant is built with:
+  - `rustup run <NIGHTLY_TOOLCHAIN> cargo build --release --target wasm32-unknown-unknown
+    -Zbuild-std=std,panic_abort`;
+  - `RUSTFLAGS` with `-C target-feature=+atomics,+bulk-memory` and link arguments
+    `--shared-memory --import-memory --max-memory=<package.web_threads_max_memory_mb>` plus the TLS
+    exports wasm-bindgen needs;
+  - its own target folder (`target/web-threads`);
+  - wasm-bindgen at the version the game's lock pins (`--target web`).
+- **One pin.**
+  - Rename `MIRI_TOOLCHAIN` to `NIGHTLY_TOOLCHAIN`, still the one place the pin lives. It is used
+    by Miri and this build.
+  - Install the pin with `rust-src`.
+  - CONTRIBUTING.md names the pin, its version and the install line.
+  - Engine code uses no `#![feature]`: check it, for example with the layer check or a grep in
+    `xtask ci`.
+- **Missing toolchain.** A machine without the pin or `rust-src` skips the variant with a message.
+  It fails instead when `--threads` was asked for explicitly.
+- **Pre-merge step "clippy 3d client wasm32 threads".** An `Xtask` step: clippy on `euc_client`
+  with `world,online,net` for wasm32 with atomics and build-std on the pin. It uses the Miri step's
+  skip and fail rule:
+  - failed, when the pin is missing, if the change touches `cfg(target_feature = "atomics")` code,
+    `euc_kernel`'s or `euc_platform`'s web modules, `euc_rhi`'s wasm wrappers, or the pin;
+  - skipped and recorded otherwise.
+  `engine/ci/pre-merge.ron` is protected: a person signs the step in.
+- **Settings.** Declare in `packaging-deployment.settings.ron` (section "Web", scope Project,
+  phase 5, not live until read):
+  - `package.web_threads_max_memory_mb`: Int 64 to 4096, default 4096, unit "MB". It is the shared
+    memory's declared maximum.
+
+**Tests.**
+
+- Unit tests of the argument and `RUSTFLAGS` assembly, and of the pin and skip rules, in the style
+  of `miri_required`.
+- One evidence run in the PR: the 3D fixture built both ways, with the sizes of both `.wasm` files
+  in the Built paragraph.
+
+**Done when.**
+
+- `xtask web --threads` writes both variants.
+- The pre-merge step exists, signed by a person.
+- `docs/games.md` "Browser builds" says how to build the variant.
+
+**Spec.** [web-play.md](../../web-play.md) ("Threads", "Packaging and hosting"); AGENTS.md
+toolchain lines (add the browser-threads line from the ruling when this lands).
+
+### BUILD-44 ci needs the validation layer where the caller asks for the GPU too
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | BUILD-40 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 7 (BUILD-40), as BUILD-43 there;
+renumbered at marking, since `reviews/kern33-threads-ruling.md` took BUILD-43. BUILD-40 requires
+the Khronos validation layer only where `xtask ci` sets `EUC_REQUIRE_GPU=1` itself; a caller that
+sets it (every gate run on file: b9124849d's full ci printed "validation layer not installed" and
+passed; d8f65f61f's prints "EUC_REQUIRE_GPU=1 was set by the caller") is not checked, so the
+gate hosts BUILD-40 was filed for still run the Vulkan suite without the layer.
+
+**Scope.** Require the layer whenever GPU tests are required (`EUC_REQUIRE_GPU=1`, set by the
+caller or by ci) and a Vulkan driver is installed, with the same refusal and the same
+`--allow-missing vk-validation`; check that xtask's manifest search and the Vulkan CTS's own
+"validation layer on / not installed" agree on a host with and without the package.
+
+**Done when.** `gpu.rs` unit tests for the caller-set case (refused, allowed with the flag);
+`cargo run -p xtask -- ci` with `EUC_REQUIRE_GPU=1` set by the caller on a host with the package
+prints the CTS line ending "validation layer on" and ends `ci ok`.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
 

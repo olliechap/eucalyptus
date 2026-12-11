@@ -491,7 +491,7 @@ label selector are accepted as recorded above.
 - The services refuse a game server name they already allocated, so a server that says `Ready`
   again after `Allocated` cannot rejoin the pool (ONLN-19).
 - Replace the `alpine/kubectl` init step with an engine-built static copier packed `FROM
-  scratch` (PKG-16, review: `euc-keycopy` runs as the local cluster's init steps).
+  scratch` (PKG-16, done: `euc-keycopy` runs as the local cluster's init steps).
 - An image label in the selector, so a Fleet rollout cannot hand out a server on the old image
   under the new digest, and image names that do not point at `docker.io` (ONLN-24).
 - The expansion ruling's checks: the subjects that can get, list or watch gameservers, etcd
@@ -1130,7 +1130,7 @@ released and retried, and the session gets a fresh server.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ONLN-05 | review |
+| P4 | S | ONLN-05 | done |
 
 Filed from reviews/onln05-pr432-review.md (key handling, Follow-ups). Before any fleet beyond the
 local cluster. A key-handling change: it stops and asks under R1.7 before anything beyond what
@@ -1152,8 +1152,8 @@ sidecar paths leave no key copy in the buffers they return to their pools.
 **Built.** One commit in the group A PR. `zeroize` 1.9 (Apache-2.0 OR MIT, already in the lock
 through rustls-pki-types) is a workspace dependency used directly by `euc_online`,
 `euc_online_svc` and `euc_tls` (its `tokio` feature), like `blake3`: its types cross no public API.
-**Needs the qa-lead's sign-off**, and README §7.2's list of direct-use crates names only `blake3`
-today. Wiped: both keys on drop, the derivation material, a key file's read buffer; the annotation
+Signed off by the qa-lead and security (delegated, `reviews/p4-batch957-965-security.md` §1);
+README §7.2 names it beside `blake3`. Wiped: both keys on drop, the derivation material, a key file's read buffer; the annotation
 hex (one 64-byte allocation) and the allocation body's JSON value, the body written into a 4 KiB
 buffer that never grows; every request (`http1::request_with_body`, one buffer of exactly its
 length, holding the bearer header and the body); every reply (`ResponseReader::wiping`, a reply
@@ -1170,6 +1170,8 @@ watches for the key's hex at every wipe), `the_api_call_s_buffers_never_move`,
 `a_request_is_one_exact_buffer_and_a_wiping_reader_reads_the_same`. Not reached: copies inside
 rustls, tokio and ring, and `[u8; 32]` values copied on the stack. Outside scope, noted:
 `euc_tls`'s blocking `TlsServer` parses its key the old way.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 1: MARK; built in #963 (`22d5082cb`); `zeroize` 1.9 signed off as qa-lead and security in `reviews/p4-batch957-965-security.md` §1; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
 
 ### ONLN-21 First production sign-in platform
 
@@ -1287,7 +1289,7 @@ is refused without blocking.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24 | review |
+| P4w | M | PLAT-24 | done |
 
 **Scope.** The gRPC-Web transport (ONLN-11) has only its front in a browser build. Give it a
 `fetch` driver there, so sign-in, parties, matchmaking and profile roaming work from the page,
@@ -1313,11 +1315,13 @@ with the services' CORS rules for the game's web origin.
 - Not covered here: a real browser against the running services; VER-34's headless Chromium
   session is the first place that can exercise it.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 7: MARK; built in #1013 (`2fdd035b9`); the real-browser sign-in is in VER-34's scope; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
+
 ### ONLN-27 The blocking TLS server wipes its parsed key
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | ONLN-20 | review |
+| P4m | XS | ONLN-20 | done |
 
 **Goal.** Filed by `reviews/p4-batch957-965-security.md` (F1.1, ONLN-20's review). ONLN-20 wipes the parsed private key in
 `euc_tls`'s `load_pair` and in the services' async path, but the blocking `TlsServer`
@@ -1353,11 +1357,13 @@ SEC1-to-PKCS#8 wrap buffers for an `EC PRIVATE KEY`; and the caller's PEM. `Quic
 is wiped by rustls in the same way as the old `TlsServer` path; the gateway's unwiped read of its
 key file is TRAN-44.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 2: MARK (after ONLN-20); built in #1028 (`be57ba706`); reviewed in `reviews/p4m-pr1028-review.md` (its conditions 1 to 4 met); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
 ### ONLN-28 The client wipes its account token on the gRPC-Web path
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ONLN-20 | review |
+| P4m | S | ONLN-20 | done |
 
 **Goal.** Filed by `reviews/p4-batch957-965-security.md` (F1.2). `euc_online::grpc_web::encode_request` builds the
 `Bearer <hex>` header `String` and the request bytes holding the player's account token and
@@ -1393,11 +1399,13 @@ buffers; and, in a browser build, the JS strings and `Headers` the page holds.
 `std::fs::read` and never wipes it; `QuicServerTls::from_pem` to reuse `KeyDer`) and ONLN-30 (the
 client's stored account token and the Login request body).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 3: MARK (after ONLN-20); built in #1028 (`be57ba706`); reviewed in `reviews/p4m-pr1028-review.md` (its conditions 1 to 4 met); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
+
 ### ONLN-29 The allocation body cannot grow in a release build
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | ONLN-20 | review |
+| P4m | XS | ONLN-20 | done |
 
 **Goal.** Filed by `reviews/p4-batch957-965-security.md` (F1.3). `AgonesFleet::allocation_body` writes the body, which holds
 the session's join key, into a buffer of `MAX_ALLOCATION_BODY_BYTES`, but its "never grows" check
@@ -1421,6 +1429,8 @@ moved; the `debug_assert!` is gone. Tests (`fleet::tests`):
 the buffer moving; a 64-byte fleet is refused; a 17-byte, a 4096-byte, a quoted and an empty
 region are refused with no key written, through a test-only counter) and
 `the_fixed_buffer_refuses_to_grow`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 4: MARK (after ONLN-20); built in #1028 (`be57ba706`); reviewed in `reviews/p4m-pr1028-review.md` (its conditions 1 to 4 met); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### ONLN-30 The client wipes its stored account token and the Login request
 

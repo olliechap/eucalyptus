@@ -1039,7 +1039,7 @@ build spec REFL-17.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REFL-17 | review |
+| P4 | S | REFL-17 | done |
 
 **Scope.** Filed by REFL-17. A `script_call` tool in `euc_script`'s agent surface (beside the
 `script_*` tools SCRIPT-12 moved there) calls a function registered in a headless session's
@@ -1052,11 +1052,13 @@ as JSON or the `CallError`. Write access (`world.write`); only functions marked 
 [engine-mcp](../../modules/ai-tooling/engine-mcp.md) "Where module surfaces live"; reflection
 build spec REFL-17.
 
-**Built (review).** `euc_script` (`tools`): `src/agent_call.rs` (`script_call`'s lookup, the JSON to `Value` builder by `TypeInfo` and the call with the session's `World` in a `ContextSlot`) and `ScriptSurface::with_call_tool(sessions, registry)`; `euc_engine_mcp` builds its script surface with it over its sessions and `euc_script_engine_api::engine_registry()`. A session's own registry is an `Arc<TypeRegistry>` part, which wins over the surface's. A new `Session` setting, `script.call.allow_internal` (off, live), lets a session call `Internal` functions. Output: `{function, id, signature, ok, result}`, or `ok: false` with `error: {kind, message}` for a `CallError` (`Failed` for the function's own `Err`); argument problems are input errors naming the argument by JSON Pointer. Tests: `tests/script_call.rs` (by path, short name and id on each session's own world; structs, tuple structs, enums and options built by type and refusals naming the argument; a fallible function's error as the call error; not-`call` and `Internal` refused unless the session allows it; `world.write` needed and the tool offered only when asked; a session's registry wins). Catalogue, `docs/agents.md`, the spec's tool table (`script.call`) and the surface contract move with it.
+**Built.** `euc_script` (`tools`): `src/agent_call.rs` (`script_call`'s lookup, the JSON to `Value` builder by `TypeInfo` and the call with the session's `World` in a `ContextSlot`) and `ScriptSurface::with_call_tool(sessions, registry)`; `euc_engine_mcp` builds its script surface with it over its sessions and `euc_script_engine_api::engine_registry()`. A session's own registry is an `Arc<TypeRegistry>` part, which wins over the surface's. A new `Session` setting, `script.call.allow_internal` (off, live), lets a session call `Internal` functions. Output: `{function, id, signature, ok, result}`, or `ok: false` with `error: {kind, message}` for a `CallError` (`Failed` for the function's own `Err`); argument problems are input errors naming the argument by JSON Pointer. Tests: `tests/script_call.rs` (by path, short name and id on each session's own world; structs, tuple structs, enums and options built by type and refusals naming the argument; a fallible function's error as the call error; not-`call` and `Internal` refused unless the session allows it; `world.write` needed and the tool offered only when asked; a session's registry wins). Catalogue, `docs/agents.md`, the spec's tool table (`script.call`) and the surface contract move with it.
 
 Choices made here (no Open section is marked Decided):
 - **Only the `World` is lent.** Every engine function takes the world as its one context (SCRIPT-22); lending a resource by `TypeId` needs a type-erased resource borrow the ECS does not have, so another context type gets `MissingContext`.
 - **A session setting gates `Internal`**, as the WP's "unless the session allows" reads; it is `Session`-scoped, so it is never saved.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-b-ruling.md` row 14: MARK; built in #992 (`cbff1f764`); on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", every building PR an ancestor) and at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 ### SCRIPT-20 Rotation and transform pins
 

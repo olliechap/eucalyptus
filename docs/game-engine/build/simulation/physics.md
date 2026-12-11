@@ -631,7 +631,7 @@ recommended option):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-04, WPART-01 | review |
+| P4 | L | PHYS-04, WPART-01 | done |
 
 **Goal.** A `PhysicsWorld` built with a region grid divides space into square regions on x–z,
 each with a fixed `f64` origin at its centre and its own backend pipeline, bodies, colliders and
@@ -731,7 +731,7 @@ pub struct BodyState { /* … */ pub region: RegionId }  // translation stays re
 regions. A world without a grid makes no extra allocation per step and its goldens did not move.
 MPSN version 1 files still read.
 
-**Built (review).** `src/region.rs` (`RegionId`, `RegionGrid`, `SEAM_MARGIN_M`, the engine
+**Built.** `src/region.rs` (`RegionId`, `RegionGrid`, `SEAM_MARGIN_M`, the engine
 handle `Slots`) and `src/world/grid.rs` (the grid world). A grid world is an outer
 `PhysicsWorld` that keeps the engine handles, ECS links, tick and merged events, and holds a
 `BTreeMap<RegionId, PhysicsWorld>` of region worlds without a grid, each built from the world's
@@ -785,6 +785,8 @@ Differences from the WP:
 Left for later packages, as their WPs say: a grid world's `query()` holds no colliders and
 `rewind()` is `None` (PHYS-06d); `step_subset` on a grid world is `InvalidValue` and a body past
 its margin stays and is counted (PHYS-06e); `debug_draw` draws nothing on a grid world.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 13: MARK; built in #1008 (`0c34a8e34`); retro read in the ruling (no review named #1008); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-06b Static collider batches as prebuilt subtrees
 
@@ -1700,7 +1702,7 @@ direction: the push now points the shorter way, so a wrong-way pop no longer hap
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-24 | review |
+| P4 | S | PHYS-24 | done |
 
 **Goal.** `SceneQuery::sweep_projectile` reports a ball's hit where the ball touches the
 surface, to 0.1 mm along the normal and 0.1°. Today it is parry's shape cast of a ball
@@ -1729,7 +1731,7 @@ within about 1.5 cm of it (more at a glancing angle), so a fair hit is counted a
 face, from a start against a wall, could let a projectile reach a target behind cover thinner
 than about 1 cm. The reviewer judges at the WP's review whether that touches anti-cheat.
 
-**Built (review).** Provisional on: nothing.
+**Built.**
 - `ball_cast.rs`: a projectile's ball is a ray from its centre against the target grown by the
   ball's radius, solved in closed form in `f64` in the collider's own frame (its rotation
   normalised, `local_frame::rotate`): faces moved out by the radius where the foot is on the
@@ -1764,8 +1766,9 @@ than about 1 cm. The reviewer judges at the WP's review whether that touches ant
   judged against the wall's true face, and a muzzle against a wall reports the wall at 0, never
   past it.
 
-Still open:
-- Person check: whether the exact hit changes anything for anti-cheat (the paragraph above).
+Person check (anti-cheat): answered by `reviews/p4-batch957-965-security.md` §4 (approved; F4.1 filed as ACHT-20).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 14: MARK; built in #964 (`d8f578151`); its person check answered by the delegated security ruling; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-28 Overlaps against a height field
 
@@ -2019,7 +2022,7 @@ loopback soak equal to main's, and the reviewer's recheck before merge.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-30 | review |
+| P4 | M | PHYS-30 | done |
 
 **Goal.** A capsule's contact is exact below `CORE_EXACT_GAP` (3e-3 m) of core gap, on single
 shapes and composite parts alike, and a segment inside a solid gets a depenetration result
@@ -2061,7 +2064,7 @@ outside a spawn, it moves onto the gate.
 PHYS-24's tripwires and PHYS-29's shared-feature hash, and lists the hashes that move before
 the PR.
 
-**Built (review).** `local_frame/band.rs` (`band_contact`), called from `core_contact` (`query.rs`)
+**Built.** `local_frame/band.rs` (`band_contact`), called from `core_contact` (`query.rs`)
 whenever the query below it handed a flat-faced shape over to the whole capsule's query, which is
 exactly when a single shape's core is under `CORE_EXACT_GAP` or a composite's nearest part's is
 (`note_handover` at both handover sites; the test is the core's own distance there, not the
@@ -2116,7 +2119,9 @@ the shape's axes with the capsule's centre as origin, `+ − × ÷ sqrt` only.
   (or a scene-level union) and is left open. The full E8-style mutation set, the cost bench and a
   soak were not run; the band adds a thread-local write and read per `core_contact` on the hot path
   and runs only on a handover, and it allocates (its part lists), so it is outside the warm
-  allocation-free guarantee where it runs.
+  allocation-free guarantee where it runs. Filed as PHYS-48 with the band's allocations (sweep-all-c-ruling).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 15: MARK WITH FILING (PHYS-48); built in #948 (`f90a732b2`); D31's rows and the band's allocations filed as PHYS-48; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-32 A precise mode of the core contact query, with a certificate
 
@@ -2192,7 +2197,7 @@ fault token and is not in this WP (R33).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-32 | review |
+| P4 | S | PHYS-32 | done |
 
 **Goal.** Every caller whose correctness argument treats a core-query normal as the gradient of
 the gap, or the gap as a bound, either holds with the default normal's accuracy (θ ≤ √(2Δ/D))
@@ -2209,7 +2214,7 @@ list.
 **Done when.** The audit table is in the PR. Each moved caller has a test showing its bound
 holds with the certificate. `cargo run -p xtask -- ci`.
 
-**Built (the audit).** No caller needed moving: PHYS-25 PR B already put every swept query of
+**Built.** No caller needed moving: PHYS-25 PR B already put every swept query of
 the character on PHYS-32's precise mode, and no other caller in scope reads a core-query normal
 as a gradient or its gap as a bound. Read on `main` at this WP's base. θ below is the default
 normal's error, at most √(2Δ/D) (8.9e-4 rad measured on triangles, PHYS-32).
@@ -2231,6 +2236,8 @@ normal's error, at most √(2Δ/D) (8.9e-4 rad measured on triangles, PHYS-32).
 The default mode is unchanged, so no Class B token and no pin moves. Since no caller moved,
 there is no new test; the mover's existing mutants already catch a default normal read in a
 bound (41: slope from `n`; 44: a values-only line given `n` as its shift).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 16: MARK; built in #994 (`a9407c3c9`); retro read in the ruling (no review named #994); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
 
 
 ### PHYS-34 The precise query's cost: allocation-free, one tightness cap
@@ -2282,7 +2289,7 @@ paths as cut (N11).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PHYS-25 | review |
+| P4 | S | PHYS-25 | done |
 
 **Goal.** A character on a dense mesh floor (0.25 m triangles and finer) costs no more per tick
 than today's controller, with PHYS-25 PR B's mover. Filed by R77 of
@@ -2296,7 +2303,7 @@ mover's proof.
 **Done when.** Dense floors and row M meet R84(4)'s 2× of today's, measured as R76 says;
 `cargo run -p xtask -- ci`.
 
-**Built (review).** Provisional on: nothing.
+**Built.**
 - Measured first (main d82d9b5; the same figures under `phys35` in `ci-logs/phys35/cost-phys35.md`):
   on dense floors the mover made
   171 (0.25 m) and 771 (0.1 m) part-queries a pawn-tick, nearly all in the three downward probes
@@ -2334,6 +2341,8 @@ mover's proof.
   the whole `euc_physics` suite passes unchanged but `reused_samples_are_lower_bounds_along_a_later_advance`,
   which now runs with the cull on and off (with it, a wall out of reach is left unsampled, so
   fewer lines are reused: the floor is 50 on, 100 off).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 17: MARK; built in #964 (`d8f578151`); retro read in the ruling (no review named #964); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
 
 ### PHYS-36 Projectile sweep budget
 
@@ -2822,6 +2831,36 @@ fallback for app-less worlds only. Until then (a) holds.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 22: MARK (its Decision for a person stays open); record `reviews/done-sweep/PHYS-47.md`; built in #986 (f61dc70d); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`. The Decision for a person stays open.
 
+### PHYS-48 Two colliders flush at a seam, and the band without allocation
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | PHYS-31 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep-all-c-ruling.md` (PHYS-31). PHYS-31's Scope named
+D31's rows (two separate cuboid colliders flush at a seam and entered there,
+`ci-logs/phys29-d31-entered-flush-pair.log`) among the rows that must pass. Its Built note leaves
+them open: one collider's query cannot see its neighbour, so each collider pushes out of its own
+nearest face, which at the seam can be sideways into the neighbour. PHYS-31's band also allocates
+its part lists on the query path (`local_frame/band.rs`), so a band answer is outside the warm
+allocation-free guarantee.
+
+**Scope.**
+- A depenetration across colliders: a capsule entered at a seam between separate colliders gets
+  the push that clears every overlapping collider at once, never into a neighbour, as PHYS-31's
+  band does for one compound's parts. The plan says where it lives (the mover's depenetration
+  loop, or a scene-level union in `SceneQuery`) and goes to review before the code.
+- The band takes its part lists from fixed or per-thread buffers, so a warm band answer
+  allocates nothing.
+
+**Tests.** D31's rows (both seam orientations, −1e-5 to −r/2, at 0 and 500 m): never through,
+never into the neighbour, finite and deterministic. The allocation test reads 0 for a warm band
+answer. PHYS-31's rows and pins are unchanged.
+
+**Done when.** The tests above; `cargo test -p euc_physics`; `cargo run -p xtask -- ci`.
+
+**Spec.** [physics.md](../../modules/simulation/physics.md) (the core contact query); PHYS-31.
+
 ## Module rules for implementers
 
 1. Deterministic mode stays bit-identical across worker counts; every WP keeps the determinism tests.
@@ -2859,7 +2898,7 @@ caller of the API can. Off the P3b → P4 gate. Filed by the PHYS-04 done ruling
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-25 | review |
+| P4 | L | PHYS-25 | done |
 
 **Goal.** PHYS-25 PR B's mover meets R84's cost bars in the crowd scenes and at far origin with
 no named exception. Filed by R171 of `reviews/phys25-prb-measurement-plan-review.md`. P4 is the
@@ -2930,7 +2969,7 @@ bars; the mover's rows pass; `cargo run -p xtask -- ci`. An absolute bar is judg
 placement's gap is at or over the skin before its stop; that the steep skip's margin covers
 the `f32` inputs; that the `phys39` token gives main's moves.
 
-**Built (review).**
+**Built.**
 - Measured on one 4-core cloud host at load under 1, release, five runs a scene, paired with
   today's controller (`ci-logs/phys39/`). Before (the `phys39` token, same host and hour): six
   bars fail: the crowd of 16 at 0 m (mean 2.06×), at 1,000 m (mean 2.26×, p99 2.10×), stairs at
@@ -2942,7 +2981,7 @@ the `f32` inputs; that the `phys39` token gives main's moves.
   and 1.16 to 1.56×. The shipped `mover-cost`: 0 warm allocations in every scene and its
   absolute bars met.
 - Today's wall ran 9.0 to 9.5 µs on this host against a 6.1 to 6.5 µs reference, so the open
-  field's and wall's absolute bars (met: 4.6 and 9.0 to 9.6 µs) are not judged here (R181).
+  field's and wall's absolute bars (met: 4.6 and 9.0 to 9.6 µs) are not judged here (R181). Carried to VER-20 (sweep-all-c-ruling PHYS-39).
 - Part-queries a pawn-tick: the crowd of 16 at 0 m 9.51 → 7.12, at 1,000 m 11.39 → 9.43 (its
   start pass 2.28 → 0.42), stairs at 1,000 m 8.01 → 6.12.
 - Outputs: with the token every scene's feet and query counts equal main's. With PHYS-39 every
@@ -2953,3 +2992,5 @@ the `f32` inputs; that the `phys39` token gives main's moves.
   part state and the frame built for each candidate.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the character mover), PHYS-25.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-c-ruling.md` row 18: MARK WITH CARRY (VER-20); built in #1011 (`5f06a5e0c`); retro read in the ruling (no review named #1011); absolute bars carried to VER-20; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"), and at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok"). Every dependency is `done`.
