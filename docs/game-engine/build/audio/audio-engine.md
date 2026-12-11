@@ -876,7 +876,7 @@ without an echo mixes as before.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | AUD-24 | todo |
+| P4 | M | — | todo |
 
 **Goal.** Chip songs can use soft voices beside the pulse, wave and noise channels: a sine with
 glide and vibrato, a saw through a resonant low-pass, a triangle and a short woodblock, so a
@@ -891,12 +891,14 @@ section.
 
 ```rust
 pub enum SoftVoice { Sine, SawLowpass { cutoff_hz: f32, resonance: f32 }, Triangle, Woodblock }
-pub enum ChipEvent { /* as now */ Voice(SoftVoice), Glide(u8) }
+pub enum ChipEvent { /* as now */ Voice(SoftVoice) }
 ```
 
-**Steps.** A song may give a channel a soft voice; the sequencer's notes, vibrato and volume
-drive it as they drive the pulse channel; `Glide` slides between notes over the given ticks. The
-song format's version goes up by one and older songs load unchanged.
+**Steps.** A song may give a channel a soft voice; the sequencer's notes, vibrato, volume and
+the existing `PitchSlide` (the glide) drive it as they drive the pulse channel. The song format's
+version goes up by one, and the loader, which today refuses any version but the current one
+(`sequencer.rs`), accepts every version up to it, so older songs load unchanged. The style's
+echo comes from AUD-24 on the music bus, not from the chip.
 
 **Tests.** `each_voice_has_its_pitch` (zero crossings); `glide_reaches_the_target`;
 `old_songs_render_the_same` (hash).

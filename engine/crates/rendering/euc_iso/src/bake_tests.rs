@@ -399,7 +399,15 @@ fn reduced_motion_holds_the_flutter_still() {
         "{moving:?}"
     );
     let held = composed(true);
-    assert!(held.iter().all(|h| *h == moving[0]), "{held:?} {moving:?}");
+    // At rest: the frame of the same scene baked without a sway, whatever the phase.
+    let mut rest = ChunkCache::new(iso, CHUNK, 3.0, usize::MAX);
+    rest.update(&proj, VIEW, 0, |k, out| leafy(k, out, None));
+    let mut frame = IsoFrame::new(VIEW[0], VIEW[1]);
+    rest.compose(&mut frame, &proj);
+    let rest = hash(&frame);
+    assert!(held.iter().all(|h| *h == rest), "{held:?} {rest:#x}");
+    // Phase 1 sits off its rest position at step 0, so the clock's first frame is not at rest.
+    assert_ne!(moving[0], rest);
 }
 
 #[test]

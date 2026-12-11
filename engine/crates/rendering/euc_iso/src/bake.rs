@@ -539,13 +539,20 @@ impl ChunkCache {
         self.flutter_step
     }
 
-    /// Holds swaying scenery still at rest while `on` (ISO-28): the flutter step stays 0 until it
-    /// is turned off, and the next [`ChunkCache::set_flutter_time`] resumes from the clock.
+    /// Holds swaying scenery still at rest while `on` (ISO-28): every swaying texel composes at
+    /// its rest position (offset 0, whatever its phase), the flutter step stays 0 until it is
+    /// turned off, and the next [`ChunkCache::set_flutter_time`] resumes from the clock.
     pub fn set_reduced_motion(&mut self, on: bool) {
         self.reduced_motion = on;
         if on {
             self.flutter_step = 0;
         }
+    }
+
+    /// The step swaying texels move by, or `None` while reduced motion holds them at rest
+    /// (offset 0, whatever their phase).
+    pub(crate) fn sway_step(&self) -> Option<u32> {
+        (!self.reduced_motion).then_some(self.flutter_step)
     }
 
     /// Whether swaying scenery is held still ([`REDUCED_MOTION`]).
@@ -981,7 +988,7 @@ impl ChunkCache {
     /// sideways by [`sway_offset`] at the cache's flutter step.
     pub fn compose(&mut self, frame: &mut IsoFrame, proj: &IsoProjection) {
         self.touch();
-        let at = ComposeAt::new(frame, proj, self.flutter_step);
+        let at = ComposeAt::new(frame, proj, self.sway_step());
         let (top, under, ground) = frame.all_layers_mut();
         compose_rows(&self.baked, &at, 0, top, under, ground);
     }
@@ -1001,7 +1008,7 @@ impl ChunkCache {
         if width == 0 {
             return;
         }
-        let at = &ComposeAt::new(frame, proj, self.flutter_step);
+        let at = &ComposeAt::new(frame, proj, self.sway_step());
         let baked = &self.baked;
         match frame.all_layers_mut() {
             (top, None, None) => jobs.parallel_rows(width, BAND_ROWS, top, |row, t| {
@@ -1039,11 +1046,12 @@ struct ComposeAt {
     fw: i32,
     fh: i32,
     origin: [i32; 2],
-    step: u32,
+    /// The flutter step, or `None` to hold every swaying texel at rest (ISO-28).
+    step: Option<u32>,
 }
 
 impl ComposeAt {
-    fn new(frame: &IsoFrame, proj: &IsoProjection, step: u32) -> Self {
+    fn new(frame: &IsoFrame, proj: &IsoProjection, step: Option<u32>) -> Self {
         Self {
             width: frame.width() as usize,
             fw: frame.width() as i32,
@@ -1130,7 +1138,10 @@ fn compose_rows(
         let first = b.flutter.partition_point(|f| f.y < f_lo);
         let last = first + b.flutter[first..].partition_point(|f| f.y < f_hi);
         for f in &b.flutter[first..last] {
-            let x = bx + f.x + sway_offset(f.sway.phase, at.step, f.sway.amplitude);
+            let dx = at
+                .step
+                .map_or(0, |step| sway_offset(f.sway.phase, step, f.sway.amplitude));
+            let x = bx + f.x + dx;
             let y = by + f.y;
             if x < 0 || x >= at.fw {
                 continue;

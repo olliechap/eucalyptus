@@ -372,7 +372,10 @@ pub struct IsoShading {
     /// [`crate::EDGE_OUTLINES`]: [`IsoFrame::edges`] does nothing when off.
     pub edge_outlines: bool,
     /// [`DITHER_AMOUNT`] (ISO-26): the width, in ramp steps, of the band the dither blends
-    /// across, 0 to 1. A ramp's own [`Ramp::with_dither`] wins over it.
+    /// across, 0 to 1. A ramp's own [`Ramp::with_dither`] wins over it. Keep it a number:
+    /// shading reads NaN as 0, but a NaN never equals itself, so
+    /// [`ChunkCache::shade_baked`](crate::ChunkCache::shade_baked) would shade every chunk on
+    /// every call. `apply_setting` refuses one.
     pub dither_amount: f32,
 }
 

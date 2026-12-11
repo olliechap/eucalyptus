@@ -44,13 +44,19 @@ fn mix(mut z: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test;
 
-    #[test]
+    // On wasm32 these run in node through `xtask wasm-test`, where getrandom reaches
+    // `crypto.getRandomValues` as a page does.
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
     fn try_entropy_seed_works_on_this_platform() {
         try_entropy_seed().expect("the system's random source");
     }
 
-    #[test]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
     fn two_seeds_differ() {
         // 64 random bits twice: equal with probability 2^-64.
         assert_ne!(entropy_seed(), entropy_seed());

@@ -18,10 +18,11 @@ pub const CRATES: &[&str] = &[
     "euc_audio_codec",
     "euc_transport",
     "euc_online",
+    "euc_platform",
 ];
 
 /// Tests that must run and pass on wasm32: KERN-32's, MEM-18's, RHI-34's, AUD-20's (and
-/// AUD-22's), TRAN-34's and ONLN-26's. Others may
+/// AUD-22's), TRAN-34's, ONLN-26's and PLAT-36's. Others may
 /// run beside them. Node has no WebCodecs, so AUD-20's checks the refusal there; its decode test
 /// runs here too and checks the decode only in a browser that has WebCodecs.
 pub const REQUIRED: &[&str] = &[
@@ -51,6 +52,8 @@ pub const REQUIRED: &[&str] = &[
     "fetch::tests::cancel_and_drop_abort_the_fetches",
     "fetch::tests::late_calls_are_reaped_and_the_queue_is_capped",
     "fetch::tests::a_client_signs_in_and_reads_its_profile_over_fetch",
+    "entropy::tests::try_entropy_seed_works_on_this_platform",
+    "entropy::tests::two_seeds_differ",
 ];
 
 /// What the step needs that this machine lacks, or `None`: node, the wasm32 target and the

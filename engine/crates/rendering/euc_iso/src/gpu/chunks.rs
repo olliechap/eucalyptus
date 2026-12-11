@@ -934,15 +934,15 @@ impl GpuChunkCache {
     /// span (infinities the wrong way round for none).
     fn parts(&self, proj: &IsoProjection, view: [u32; 2]) -> (Vec<Part<'_>>, f32, f32) {
         let origin = floored(proj);
-        let step = self.layout.flutter_step();
+        let step = self.layout.sway_step();
         let mut parts = Vec::new();
         let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
         for b in self.baked.values() {
             let still = b.raster.iter().map(|r| (r, 0, true));
-            let swaying = b
-                .flutter
-                .iter()
-                .map(|(s, r)| (r, sway_offset(s.phase, step, s.amplitude), false));
+            let swaying = b.flutter.iter().map(|(s, r)| {
+                let dx = step.map_or(0, |step| sway_offset(s.phase, step, s.amplitude));
+                (r, dx, false)
+            });
             for (raster, dx, still) in still.chain(swaying) {
                 let rect = rect_in(raster, origin, dx);
                 if !lands(rect, view) {

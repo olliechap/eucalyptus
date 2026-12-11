@@ -2260,11 +2260,9 @@ cargo-deny.
 **Review.** No new crate; the function is not reachable from a sim crate's tick.
 
 **Built (review).** As above, in `entropy.rs`. Tests: `two_seeds_differ`,
-`try_entropy_seed_works_on_this_platform` and `two_fallback_seeds_differ`; the wasm32 build is
-checked by clippy, and the browser test is not written yet (still open).
-
-Still open:
-- A `wasm_bindgen_test` that calls `entropy_seed` in the browser.
+`try_entropy_seed_works_on_this_platform` and `two_fallback_seeds_differ`. The first two are
+also `wasm_bindgen_test`s: `euc_platform` joins `xtask wasm-test`'s crates and both are in its
+`REQUIRED` list, so they run on wasm32 in node, where getrandom reaches `crypto.getRandomValues`.
 
 ### PLAT-37 Touch as the pointer
 
@@ -2280,7 +2278,8 @@ to work by pointer, and which wrote its own page bridge for taps.
 **Read first.** `winit_input.rs`, `euc_client`'s `input.rs` and `cursor_canvas`; `euc_input`'s
 controls.
 
-**Change.** `euc_platform/src/winit_input.rs`, `euc_client/src/input.rs`.
+**Change.** `euc_platform/src/winit_input.rs`, `euc_client/src/input.rs`, and the canvas set up in
+`euc_client/src/web.rs` (or the page `xtask web` writes) for `touch-action: none`.
 
 **API.**
 

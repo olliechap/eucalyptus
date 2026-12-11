@@ -2162,9 +2162,10 @@ impl ChunkCache {
 4. The GPU's `fs_shade` reads the scene amount from the params and each ramp's amount and lowest
    step from two more words per ramp (`RAMP_WORDS` 23 to 25), with the same formula.
 
-**Tests.** `shade_tests.rs`: `amount_one_is_the_full_dither` (hash equal to today's golden);
-`amount_zero_picks_what_dither_off_picks`; `amount_narrows_the_band` (a level 0.2 of a step above
-a step takes the upper step at 0 of 16 pixels with amount 0.5, at 3 of 16 with amount 1);
+**Tests.** `round5_tests.rs`: `amount_one_is_the_full_dither` (the step counts ISO-03's test
+counts; the hash goldens hold); `amount_zero_picks_what_dither_off_picks`; `amount_narrows_the_band`
+(a level 0.4 of a step above a step takes the upper step at 6 of 16 pixels with amount 1, 5 of 16
+with 0.5 and none with 0.2);
 `a_ramps_amount_wins_over_the_scene`; `solid_never_takes_the_lowest_step`;
 `iso_dither_amount_applies`. `round4_tests.rs`: `baked_shading_with_an_offset_equals_shade_with`.
 GPU: `fs_shade` with an amount and a solid ramp matches the CPU within ISO-07d's tolerance
@@ -2175,7 +2176,9 @@ GPU: `fs_shade` with an amount and a solid ramp matches the CPU within ISO-07d's
 **Done when.** `cargo test -p euc_iso`, `cargo run -p xtask -- check-settings`, clippy and fmt.
 
 **Review.** The default draws the same texels as before (the existing goldens do not move). The
-PSO `iso.gpu.shade` is rebuilt from new text (a person check, as ISO-23's).
+PSO `iso.gpu.shade` is rebuilt from new text (a person check, as ISO-23's). The GPU agrees
+exactly on lavapipe; a GPU that fuses `0.5 + (t − 0.5) × amount` into one multiply-add may flip a
+pixel at an exact tie, which ISO-07d's tolerance covers.
 
 **Built (review).** As above. `dither_threshold` returns the Bayer threshold itself for an
 amount of 1 or more, so the default draws the same texels (the hash goldens hold), and `None` for
@@ -2263,7 +2266,9 @@ comment at the top of `iso.settings.ron` says so.
 **Built (review).** As above, plus `GpuChunkCache::reduced_motion`. `REDUCED_MOTION` is the
 player setting's key, re-exported; `iso.settings.ron`'s header says the module reads it. Tests:
 `reduced_motion_holds_the_flutter_still` and `reduced_motion_applies_from_the_setting` in
-`bake_tests.rs`; the GPU cache forwards to the same layout, so it has no test of its own.
+`bake_tests.rs` (held frames equal the scene baked without a sway: reduced motion composes every
+swaying texel at offset 0, whatever its phase, not at step 0);
+`the_gpu_cache_takes_reduced_motion_from_the_setting` in `gpu/chunks_tests.rs`.
 
 ### ISO-29 Scaled draws
 
@@ -2324,6 +2329,9 @@ that are not ramp texels), `passes.rs`, `gpu/passes.wgsl`.
 pub struct ShadowTint { pub flat: [f32; 3], pub ramps: Option<[f32; 3]> }
 impl Sun { pub fn with_tint(self, tint: ShadowTint) -> Self; } // Sun gains `pub tint: Option<ShadowTint>`
 ```
+
+`Sun` stays `Copy + PartialEq` (the baked-shading key compares it). A game that builds a `Sun`
+by struct literal adds `..Sun::default()`, as ISO-26 asked of `IsoShading`.
 
 **Steps.** With a tint, `shade` multiplies a shadowed flat texel's colour by `flat` once (the
 `SHADED` flag keeps a second shade from tinting it again). `ramps`, when set, multiplies a
@@ -2507,7 +2515,8 @@ impl IsoLights { pub fn with_grade(self, grade: SceneGrade) -> Self; }
 ```
 
 **Steps.** `IsoFrame::light` grades every drawn texel whose paint is not in `keep` before the
-pools add their light; pools then lift the graded colour toward the ungraded one in the existing
+pools add their light. The grade stacks after `IsoLights::ambient` (itself a per-channel
+multiply): ambient keeps darkening as today, and the grade adds the offset a multiply cannot; pools then lift the graded colour toward the ungraded one in the existing
 dithered bands. `add` is in bytes.
 
 **Tests.** `a_grade_maps_each_channel`; `kept_paints_are_not_graded`;

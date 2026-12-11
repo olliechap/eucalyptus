@@ -77,6 +77,10 @@ euc_platform = { path = ".", default-features = false, features = ["test-net", "
 euc_math = { workspace = true }
 # tests/crash.rs reads the reports back with diagnostics' own reader.
 euc_diagnostics = { workspace = true }
+# The browser test of entropy_seed (PLAT-36), run in node by `xtask wasm-test`.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = { workspace = true }
+
 [target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }
 
