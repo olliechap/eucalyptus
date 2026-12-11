@@ -19,7 +19,7 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 ///
 /// Whether `EUC_PHYSICS_BEFORE` (a comma list of `phys21`, `phys22`, `credit`, `facenoise`,
 /// `phys24`, `clip`, `rebase`, `triclip`, `hullshift`, `handover`, `phys25`, `phys30`, `phys26`, `phys31`,
-/// `phys27`, `phys35`) names
+/// `phys27`, `phys35`, `phys39`) names
 /// `change`: every thread then starts with that change switched off, so a whole test run shows
 /// the values main had before it (the pin proof's matrix). The switches below still set it per
 /// thread.
@@ -45,6 +45,12 @@ static ALLOWANCE_MAX_BITS: AtomicU32 = AtomicU32::new(0);
 ///
 /// PHYS-35's `phys35` gives the mover's advance and start pass every candidate part again, in
 /// collider-then-part order, with none left out by its reach bound.
+///
+/// PHYS-39's `phys39` puts the mover back as PHYS-35 left it: a capsule, ball or cuboid part of
+/// the precise query on GJK, no free support line for a capsule or ball, every advance on its
+/// own BVH query, and no placement on the start sample's bounds. Its exact-output changes (the
+/// one-line envelope test, the reach bound's shared swept box, the part state's face lines kept
+/// once) stay: they move no output and no count.
 fn before(change: &str) -> bool {
     std::env::var("EUC_PHYSICS_BEFORE").is_ok_and(|v| v.split(',').any(|c| c.trim() == change))
 }
@@ -75,6 +81,7 @@ thread_local! {
     static CLIP_OVERFLOW: Cell<u64> = const { Cell::new(0) };
     static MOVER_OFF: Cell<bool> = Cell::new(before("phys25"));
     static REACH_CULL_OFF: Cell<bool> = Cell::new(before("phys35"));
+    static PHYS39_OFF: Cell<bool> = Cell::new(before("phys39"));
     static EXACT_BALL_OFF: Cell<bool> = Cell::new(before("phys27"));
     static HULLSHIFT_OFF: Cell<bool> =
         Cell::new(before("phys24") || before("clip") || before("rebase") || before("hullshift"));
@@ -157,6 +164,16 @@ pub fn set_reach_cull_off(off: bool) -> bool {
 
 pub(crate) fn reach_cull_off() -> bool {
     REACH_CULL_OFF.with(Cell::get)
+}
+
+/// Turns PHYS-39 off on this thread (`true`), or back on: see `phys39` above. For the pins and
+/// the paired cost rows.
+pub fn set_phys39_off(off: bool) -> bool {
+    PHYS39_OFF.with(|c| c.replace(off))
+}
+
+pub(crate) fn phys39_off() -> bool {
+    PHYS39_OFF.with(Cell::get)
 }
 
 /// Restores projectile sweeps before PHYS-27 on this thread (`true`), or turns it back off: a

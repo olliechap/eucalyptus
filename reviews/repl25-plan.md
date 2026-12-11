@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | WP | REPL-25 (owner precision profile) |
-| Status | Plan for a person's review before code. The WP has no plan gate, but it is sized S and the code it needs is not: it changes the state history, the send path, the client's decode and gameplay's mirrors, and re-pins every wire digest. |
+| Status | Approved by Ollie on 2026-12-10 as written. |
 | Checked against | `main` at 22d5082 |
 
 ## What exists

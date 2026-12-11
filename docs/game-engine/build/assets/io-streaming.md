@@ -28,9 +28,15 @@
   Linux or positional reads elsewhere, chosen by `io.backend` (`auto` falls back with a log line
   where io_uring is refused); an IO thread submits all of a read's blocks at once.
 - **Missing:** dictionary training, LZ4, GPU decompression and DirectStorage (licence open),
-  the IOCP backend (IO-18), patch and DLC packages, drawing the overlay, streaming by distance.
-  Settings: 21 keys, 17 live (`io.gpu_decompress`, `io.residency_tick_ms`, `io.simulate_device`
+  the IOCP backend (IO-18), patch and DLC packages, drawing the overlay, mesh LODs cooked into
+  levels (IO-26) and the client streaming textures by distance (IO-27).
+  Settings: 26 keys, 22 live (`io.gpu_decompress`, `io.residency_tick_ms`, `io.simulate_device`
   and `io.overlay` are unread).
+- IO-06 (review): `streaming.rs` has `LevelStreamer`, which streams the finer levels of
+  multi-level assets in and out by distance, screen size, lookahead and the renderer's level
+  reports within each category's budget; residency scores by distance and keeps a floor. The
+  cook splits textures with mips above `cook.stream_tail_px` into a mip-tail level and one level
+  a larger mip (`MTXL`), and `Content::streamed_texture` reads only the tail.
 - IO-02 (done): adjacent byte ranges within `io.coalesce_gap_kb` share one device read, and
   prefetch reads are held to `io.prefetch_bandwidth_pct` beside more urgent reads.
 - IO-04 (done): read-only `io_stats`, `io_residency`, `io_misses`, `io_mounts` and `io_overlay`
@@ -172,10 +178,137 @@ on the project mount) and the review of the PR that marked them
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | IO-02, APIPE-01, REND-04 | todo |
+| P4 | L | IO-02, APIPE-01, REND-04 | review |
 
-**Scope.** Texture mips and mesh LODs stream in and out by screen size and distance, driven by the
-renderer's feedback; `Content` stops reading whole assets for streamed categories.
+**Goal.** Assets stored in several package levels stream their finer levels in and out by
+distance, screen size and the renderer's feedback, and the cook stores large textures that way.
+Level 0 (a texture's mip tail, a mesh's coarsest LOD) stays resident while the asset is held;
+each larger mip or finer LOD comes in when the asset needs it and goes when it no longer does
+or a nearer asset needs the room. `Content` stops reading whole assets for streamed textures:
+it reads the mip tail and hands the rest to the streamer. Expanded from the outline against
+`main` at `abbbbfe`.
+
+**Read first.** Module spec: Residency (the score formula), What to build items 12 and 13,
+Task slicing steps 8 and 11, Evolution path v2, the Known trap on partial levels. `euc_io`:
+`residency.rs`, `sched.rs` (`finish` admits a level to residency), `lib.rs` (`MountSource`,
+`Vfs`), `package.rs` (levels, coarse first, already in the format). `euc_asset_format`:
+`texture.rs` (`MTEX`). `euc_asset_pipeline`: `cook.rs` (`write_release` writes every artifact as
+one level), `content.rs` (`fetch_asset` reads level 0). `euc_geometry::select_lod` for the LOD
+pick by projected error.
+
+**Change.**
+- `euc_asset_format`: `texture_stream.rs`. A texture with mips above the tail splits into
+  package levels: level 0 is the mip tail, an ordinary `MTEX` record of every mip whose larger
+  side is at most the tail size; each finer level is an `MTXL` record (`TextureMipLevel`: mip
+  index, size, bytes) of one larger mip, next coarser first. `split_texture_levels`,
+  `CookedTexture::from_stream_levels` (any run of levels from 0 assembles into a texture whose
+  top mip is the finest level given, with every size and the chain checked),
+  `stream_level_sides`. A texture inside the tail stays one level of its own `MTEX` bytes.
+- `euc_asset_pipeline`: `cook.stream_tail_px` (default 128, 0 turns splitting off) in
+  `PipelineSettings`; `write_release` splits texture artifacts, and hashes the tail into the
+  build id only when something split, so packages without large textures keep their bytes and
+  ids. `Content::cooked_texture` and `Content::texture` read every level of a split texture at
+  once and assemble it; `Content::streamed_texture` reads level 0 only and returns a
+  `StreamedTexture` (id, tail, each level's size) whose `asset` is a streamer's input.
+- `euc_io`: `MountSource::asset_levels` and `Vfs::asset_levels` (each level's decoded size,
+  from the package's tables or a memory mount), `PackageReader::levels`. `streaming.rs`:
+  `LevelStreamer` with `StreamedAsset`, `StreamSource`, `StreamView`, `LevelEvent`,
+  `StreamSettings` and `texel_sizes`. `ResidencyManager` gets the spec's distance term
+  (`set_distance`, `distance_need`), a per-asset floor (`set_floor`), `remove_level` and
+  `take_evictions_of`.
+- Settings: `io.stream_detail_pct`, `io.stream_hysteresis_pct`, `io.stream_lookahead_ms`,
+  `io.stream_feedback_frames`, `io.stream_max_requests` (live, read into
+  `IoSettings::stream`); `cook.stream_tail_px` (live).
+- No new crate, dependency or layer edge; the `.mpak` format is unchanged (it already stores
+  levels).
+
+**API.**
+
+```rust
+// euc_io::streaming
+pub struct StreamedAsset { pub id: AssetId, pub category: StreamCategory, pub center: [f64; 3],
+                           pub radius: f32, pub detail_m: Vec<f32> }   // one per level, coarse first
+pub struct StreamSource { pub position: [f64; 3], pub velocity: [f32; 3] }
+pub struct StreamView { pub height_px: f32, pub proj_y: f32 }   // proj_y = 1 / tan(fov_y / 2)
+pub enum LevelEvent { Ready { id, level, bytes }, Dropped { id, level }, Failed { id, level, error } }
+impl LevelStreamer {
+    pub fn new(settings: StreamSettings) -> Self;
+    pub fn add(&mut self, io: &Io, asset: StreamedAsset) -> Result<(), IoError>;
+    pub fn remove(&mut self, io: &Io, id: AssetId) -> bool;
+    pub fn set_sources(&mut self, sources: &[StreamSource]);
+    pub fn set_view(&mut self, view: StreamView);
+    pub fn move_asset(&mut self, id: AssetId, center: [f64; 3]);
+    pub fn report_feedback(&mut self, id: AssetId, level: u8);
+    pub fn tick(&mut self, io: &Io) -> usize;
+    pub fn drain_events(&mut self) -> Vec<LevelEvent>;
+    pub fn level_state(&self, id: AssetId) -> Option<LevelState>;
+    pub fn stats(&self) -> StreamerStats;
+}
+pub fn levels_for(detail_m: &[f32], pixels_per_metre: f32, threshold_px: f32) -> u8;
+// euc_asset_format
+pub fn split_texture_levels(texture: &CookedTexture, tail_px: u32) -> Vec<Vec<u8>>;
+impl CookedTexture { pub fn from_stream_levels<B: AsRef<[u8]>>(levels: &[B]) -> Result<Self, FormatError>; }
+// euc_asset_pipeline
+impl Content { pub fn streamed_texture(&self, path: &str) -> Result<StreamedTexture, AssetError>; }
+```
+
+**Decisions made here** (the calls were delegated to the implementer, 2026-12-11).
+- **Level detail is one number a level.** A level's detail is the world size of one unit of it
+  in metres: a texel's width for a texture, the geometric error for a mesh LOD. An asset needs
+  the coarsest level whose detail covers at most `io.stream_detail_pct` of a pixel at its
+  distance, the same rule as `euc_geometry::select_lod`, so textures and meshes share one
+  streamer.
+- **Feedback is a level, not coverage.** The renderer reports the finest level a draw wanted
+  (`report_feedback`); it holds for `io.stream_feedback_frames` ticks and loads at `Visible`.
+  Distance alone loads at `Near`, lookahead alone at `Prefetch`.
+- **Levels hand over in order.** A consumer always holds levels `0..n`; a level read before its
+  coarser neighbour waits. A failed level stops the asset there until it is added again.
+- **Budget room before eviction.** The streamer asks for a level only when its category has
+  room (budget minus use minus reads in flight); otherwise the farthest asset in the category
+  that is farther than the asker gives up its finest level, and failing that the level waits.
+  Level 0 always loads; the residency floor keeps it through budget enforcement and memory
+  pressure.
+- **Mip tail 128 px.** Mips with larger side at most 128 stay together in level 0 (a 128 x 128
+  BC7 tail is under 22 KiB), so a far texture costs one small read and a near one at most one
+  read a level.
+- **Mesh LOD levels are split out (IO-26).** No cooked mesh has LODs today: the cook writes
+  one mesh a sub-asset and nothing generates LODs. The streamer takes any multi-level asset, and
+  IO-26 cooks mesh LODs into levels. Wiring the streamer into the client and renderer (texture
+  uploads from assembled levels, feedback from a draw) is IO-27.
+
+**Tests.** `euc_io/tests/streaming.rs`: `levels_follow_screen_size`,
+`levels_stream_in_coarse_first_and_out_by_distance`, `hysteresis_keeps_a_level_at_its_edge`,
+`renderer_feedback_holds_levels_for_its_frames`, `lookahead_prefetches_where_the_source_is_heading`,
+`a_full_budget_takes_the_farthest_assets_finest_levels`, `memory_pressure_keeps_every_tail`,
+`farther_assets_score_lower_in_residency`, `a_failed_level_stops_its_asset_there`,
+`an_asset_must_match_its_stored_levels`, `reads_in_flight_are_capped_most_urgent_first`;
+`residency::tests::floors_distance_and_levels_steer_eviction`; the settings test; in
+`euc_asset_format`, `a_split_texture_assembles_at_every_level`,
+`a_texture_inside_the_tail_is_one_level_of_its_own_bytes`, `broken_level_runs_are_refused`; in
+the cook, `large_textures_cook_into_mip_levels_that_stream` (cook, read whole, read the tail,
+stream the full mip in and out through `Content`'s IO service, and tail 0).
+
+**Done when.** `cargo test -p euc_io -p euc_asset_format -p euc_asset_pipeline`;
+`cargo run -p xtask -- ci`.
+
+**Review.** The residency invariant (use never passes a budget by more than one in-flight level)
+holds for the streamer's own reads; a floor never lets a category be emptied of level 0s by a
+hostile budget; `from_stream_levels` refuses every malformed run before it allocates past the
+cook's pixel limit.
+
+**Built (review).** As above. The streamer runs on one owner's thread, takes `&Io` each tick and
+never blocks: reads that finish at once (an inline service, a memory mount) hand over the same
+tick. Every ordering in it is by `BTreeMap` key, priority, distance bits and id, so a tick is
+the same on any run. A tick re-scores residency (`set_distance`) for every streamed asset, which
+is linear in assets; the spec's `bench_residency_1m` row is not measured here.
+
+Still open:
+- Carried to IO-26: mesh LODs cooked into package levels.
+- Carried to IO-27: the client and renderer use the streamer (upload a texture from its
+  assembled levels, report the level a draw sampled, remove assets with their cells).
+- Not built: screen coverage in the residency score (the spec's `w_s` term) beyond the
+  renderer's level reports; streamer rows in `io_residency`, the overlay and an `io.stream`
+  tool; the spec's 300 km/h soak, which needs IO-27 and a world.
 
 **Spec.** Task slicing steps 8 and 11; [Evolution path](../../modules/assets/io-streaming.md#evolution-path) v2.
 
@@ -1233,7 +1366,7 @@ wasm32 has at most 4 GiB of address space and Chrome caps a tab below that.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | IO-17 | todo |
+| P5 | M | IO-17 | review |
 
 **Goal.** Filed by the IO-17 review as a security ship-blocker (`reviews/p4w-pr969-review.md`
 R1). A signed package's signature covers its tables and Merkle root, but the root is a hash over
@@ -1253,7 +1386,87 @@ either way" is claimed as met.
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-17;
 `reviews/p4w-pr969-review.md` section 3.
 
-**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-17.
+**Built (review).** Under the security plan `reviews/io22-plan.md` and its ruling
+`reviews/io22-plan-ruling.md` (C1 to C14).
+- **Format.** The informational header flag bit 3, `FLAG_BLOCK_LEAVES`, says a block hash table
+  follows the block table: `block_count` 32-byte leaves, each the blake3 of a block's stored
+  bytes, at the fixed place `block_off + 24 × block_count`, with the path table right after it.
+  No header field is added, so a build before IO-22 reads such a package, and checks its
+  signature, as before. The Merkle root does not change: it is
+  `blake3(field("euc.mpak merkle v1") || leaf 0 || ... || leaf n-1)`.
+- **Parse.** The flag on v1, a table that runs into the path table, and counts that overflow
+  are refused before anything is read (`Extents::check`). `PackageReader::build` hashes the
+  leaves and refuses a table that does not make the header's root, for every package with the
+  flag, signed or not.
+- **Reads.** A reader with leaves checks each block's blake3 against its leaf on every read,
+  after the xxh3 and before anything decodes the same bytes, whatever `io.verify_blocks` and the
+  first-read bit say. A ranged block that fails drops its chunks, so the next read fetches it
+  again. `verify_all` compares each block with its leaf too.
+- **Mount.** `Vfs::mount_package_ranged_verified` refuses a package that is not signed or has no
+  leaves ("re-cook it for web-client"). Otherwise it checks the signature from the tables the
+  `RangedBytes` already holds and mounts; nothing is fetched first.
+- **Cook.** Only the `web-client` cook writes leaves (`PackageWriter::set_block_leaves`), and
+  only its build id gains a `block leaves` field. Every other package keeps its bytes (a fixed
+  hash in `a_package_without_leaves_keeps_its_bytes`, the same on main) and its build id.
+- **Tests.**
+  - `package.rs`: the table's place and root, hostile tables (C2), a block whose xxh3 was
+    rewritten failing its leaf before decode in every verify mode, and a reader that ignores
+    bit 3 reading every asset and passing its signature check.
+  - `tests/ranged.rs`: a signed package with leaves mounting verified and reading over HTTP
+    with nothing fetched to mount; refusals for unsigned, no leaves, a changed leaf, a changed
+    leaf and root, bit 3 cleared, and another key; a forged block with a matching xxh3 refused
+    and fetched again on every read.
+  - Mutants of the per-read check, the open check, the leaf refusal, the signature check, the
+    `verify_all` leaf comparison and a first-read-only leaf check each fail a test. Removing
+    the mount's own unsigned refusal changes nothing, since the signature check refuses an
+    unsigned package too.
+- **Not in this WP.** `Content` still mounts without a trusted key, so web-play.md's "the
+  signature check runs either way" is not met yet. The WPs the ruling's C13 asks for are below.
+
+### IO-23 The signed message covers every header byte
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | IO-03 | todo |
+
+**Scope.** Filed by the IO-22 ruling (`reviews/io22-plan-ruling.md` C13 i). The signed message
+hashes the header as `to_bytes` re-serialises it, so header bytes past the last field this build
+knows (198 to 4096) are not signed: harmless while nothing reads them, a trap for the next header
+field. Either hash the raw `0..4096` with the signature zeroed and `FLAG_SIGNED` set (the same
+message for every honest package, so existing signatures stay valid), or have `parse` refuse
+non-zero bytes past the last known field. Land it before any header field is added. The milestone is provisional (the
+plan needs one): a person sets it.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
+
+### IO-24 Pin the expected build and serve content at versioned URLs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | IO-22 | todo |
+
+**Scope.** Filed by the IO-22 ruling (C13 ii). A signature proves who made a package, not that it
+is the one this client expects: an older, validly signed package can be served in its place
+(rollback), and a CDN mid-deploy can mix chunks from two builds. The client pins the expected
+`build_id` or Merkle root baked into its wasm, and a web release serves content at versioned URLs.
+The milestone is provisional (the plan needs one): a person sets it.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), threat model.
+
+### IO-25 Block leaves in every signed cook, lazy verified file mounts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | IO-22 | todo |
+
+**Scope.** Filed by the IO-22 ruling (C13 iii). Every signed package carries the block hash
+table, not only `web-client` cooks, so a desktop or console verified mount checks blocks as it
+reads them instead of hashing the whole file at mount (`verify_all`); patch deltas and a
+DirectStorage path can use the leaves too. Decide the time-of-check to time-of-use gap of a local
+file read under `FirstRead`, which a local writer could swap after the first read. The milestone is provisional (the
+plan needs one): a person sets it.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), Data formats.
 
 ### IO-19 The io_uring ring keeps count of what a partial submit left
 
@@ -1291,6 +1504,37 @@ with the count kept, and both reads complete once the cap is lifted. Against the
 the first test fails with "the ring counts 0 SQEs unsubmitted; the kernel has 3". The parity,
 cancel and drop tests (`tests/read_queue.rs`) are unchanged and pass. Changes `unsafe`-adjacent
 code in `euc_platform`: a person reads it (module spec, Human review required).
+
+### IO-26 Mesh LODs cooked into package levels
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | IO-06 | todo |
+
+**Scope.** Filed by IO-06. A mesh whose `.meta` asks for LODs cooks them with the pipeline's
+`simplify_mesh` and stores them as package levels, coarsest first, each a whole cooked mesh with
+its geometric error, so `LevelStreamer` streams them as it streams texture mips and
+`Content` reads the finest whole. Decide the importer option, the error record and whether a
+mesh's collider and meshlets follow its LODs.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-06;
+[asset-pipeline.md](../../modules/assets/asset-pipeline.md).
+
+### IO-27 The client and renderer stream textures through the level streamer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | IO-06 | todo |
+
+**Scope.** Filed by IO-06. The client keeps a `LevelStreamer` over its content's IO service,
+fed by the camera and world partition's sources; a material's texture loads from
+`Content::streamed_texture`, uploads again from `CookedTexture::from_stream_levels` as levels
+arrive and drop, and reports the level its draws sampled (a mip computed per draw, or sampler
+feedback where the adapter has it) through `report_feedback`. Streamed assets leave with their
+cells. Measure the drive soak on the simulator.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-06;
+[renderer.md](../../modules/rendering/renderer.md).
 
 ## Module rules for implementers
 

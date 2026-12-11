@@ -368,6 +368,9 @@ pub struct Connection {
     pub(crate) id: ConnectionId,
     pub(crate) wire_id: u32,
     pub(crate) remote: SocketAddr,
+    /// The player's address: `remote`, or the address a trusted gateway's relay frame named
+    /// (TRAN-35). Bans, the handshake limiter and the used-token record key on it.
+    pub(crate) peer: SocketAddr,
     pub(crate) state: ConnectionState,
     pub(crate) client_id: ClientId,
     pub(crate) user_data: Box<[u8; USER_DATA_BYTES]>,
@@ -533,6 +536,7 @@ impl Connection {
             id: init.id,
             wire_id: init.wire_id,
             remote: init.remote,
+            peer: init.remote,
             state: init.state,
             client_id: init.client_id,
             user_data: init.user_data,
@@ -628,8 +632,16 @@ impl Connection {
         self.server_info
     }
 
+    /// Where this connection's datagrams go: the peer's socket, or for a relayed browser
+    /// player the gateway's port for the session.
     pub fn remote_addr(&self) -> SocketAddr {
         self.remote
+    }
+
+    /// The player's address: [`Self::remote_addr`], or for a player relayed by a trusted
+    /// WebTransport gateway, the address the gateway's frame named (TRAN-35).
+    pub fn peer_addr(&self) -> SocketAddr {
+        self.peer
     }
 
     /// The largest datagram this endpoint sends on the connection now: `net.mtu_floor`, raised

@@ -62,6 +62,7 @@ use euc_math::{Quat, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::deferred::{create_pipeline, gbuffer_uses};
 use euc_renderer::shaders::{SCENE_WGSL, VIEW_WGSL};
+use euc_renderer::PassContext;
 use euc_renderer::{
     BufferRead, BufferWrite, BuildContext, GeometryId, GpuScene, GraphBufferDesc, InsertionPoint,
     Mat4Ext, PassKind, PrepareContext, Projection, RenderError, RenderFeature, RenderGraph,
@@ -397,7 +398,7 @@ const IMPOSTOR_CASTERS: &str = "geometry.impostors.casters";
 /// feature's depth-only pipeline over GPU scene slots (the stages its shadow views draw with,
 /// GEOM-22 and GEOM-24) and each uploaded impostor's parameters and atlases. Group 0 is a view's
 /// uniforms (the renderer's view layout), group 1 the GPU scene, group 2
-/// [`Self::bind_group`]. A draw is non-instanced: six vertices a caster, from six times its
+/// [`Self::bind`]. A draw is non-instanced: six vertices a caster, from six times its
 /// first entry. Published each frame by the impostor feature while it draws impostor shadows.
 #[derive(Clone)]
 pub struct ImpostorCasterKit {
@@ -418,21 +419,31 @@ impl ImpostorCasterKit {
     }
 
     /// [`Self::pipeline`] over placement records rather than GPU scene slots: what
-    /// [`Impostors::group_casters`] draws with. Group 2 is [`Self::bind_group`] with a buffer of
+    /// [`Impostors::group_casters`] draws with. Group 2 is [`Self::bind`] with a buffer of
     /// the CPU path's 48-byte placement records.
     pub fn placement_pipeline(&self) -> PipelineHandle {
         self.placement_pipeline
     }
 
-    /// Group 2 of a draw of `impostor`'s casters: its parameters, atlases and sampler, then
-    /// `entries`, a storage buffer of draw entries (`euc_renderer::shaders::draw_entry(slot, 0, fade)`).
-    /// `None` when the impostor is not uploaded.
-    pub fn bind_group(&self, impostor: ImpostorId, entries: Buffer) -> Option<BindGroupDesc> {
-        let (textures, params) = self.impostors.get(&impostor)?;
-        Some(BindGroupDesc::sequential(
+    /// Binds group `index` of a draw of `impostor`'s casters through the pass's kept groups
+    /// (REND-53): its parameters, atlases and sampler, then `entries`, a storage buffer of draw
+    /// entries (`euc_renderer::shaders::draw_entry(slot, 0, fade)`). False, binding nothing,
+    /// when the impostor is not uploaded.
+    pub fn bind(
+        &self,
+        ctx: &mut PassContext<'_>,
+        index: u32,
+        impostor: ImpostorId,
+        entries: Buffer,
+    ) -> bool {
+        let Some((textures, params)) = self.impostors.get(&impostor) else {
+            return false;
+        };
+        ctx.bind_sequential(
+            index,
             IMPOSTOR_CASTERS,
             self.layout,
-            vec![
+            [
                 BindingResource::buffer(*params),
                 BindingResource::Texture(textures[0]),
                 BindingResource::Texture(textures[1]),
@@ -440,7 +451,8 @@ impl ImpostorCasterKit {
                 BindingResource::Sampler(self.sampler),
                 BindingResource::buffer(entries),
             ],
-        ))
+        );
+        true
     }
 }
 
@@ -870,17 +882,16 @@ impl MapCasterDraws for GroupDraws {
         self.casters
     }
 
-    fn record(&self, pass: &mut MapCasterPass<'_>) {
+    fn record(&self, pass: &mut MapCasterPass<'_, '_>) {
         let Some(runs) = self.runs.get(pass.map).filter(|r| !r.is_empty()) else {
             return;
         };
-        pass.encoder.set_pipeline(self.kit.placement_pipeline);
-        pass.encoder.bind_transient(0, pass.view);
-        pass.encoder.set_bind_group(1, pass.scene);
+        pass.ctx.encoder.set_pipeline(self.kit.placement_pipeline);
+        pass.bind_view(0);
+        pass.ctx.encoder.set_bind_group(1, pass.scene);
         for (impostor, first, count) in runs {
-            if let Some(group) = self.kit.bind_group(*impostor, pass.data) {
-                pass.encoder.bind_transient(2, &group);
-                pass.encoder.draw(6 * count, 1, 6 * first, 0);
+            if self.kit.bind(pass.ctx, 2, *impostor, pass.data) {
+                pass.ctx.encoder.draw(6 * count, 1, 6 * first, 0);
             }
         }
     }
@@ -2271,15 +2282,13 @@ impl ImpostorFeature {
                     ctx.encoder
                         .begin_compute_pass(&ComputePassDesc::new(IMPOSTOR_CULL_PASS));
                     ctx.encoder.set_pipeline(cull);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "geometry.view",
-                            view_layout,
-                            vec![BindingResource::buffer(view_buffer)],
-                        ),
+                        "geometry.view",
+                        view_layout,
+                        [BindingResource::buffer(view_buffer)],
                     );
-                    ctx.encoder.bind_transient(1, &group);
+                    ctx.bind_desc(1, &group);
                     let groups = entries.div_ceil(64).max(1);
                     let x = groups.min(ROW_WORKGROUPS);
                     ctx.encoder.dispatch(x, groups.div_ceil(x), 1);
@@ -2337,16 +2346,15 @@ impl ImpostorFeature {
     }
 
     fn upload(device: &Device, impostor: &Impostor) -> Result<GpuImpostor, String> {
-        let bc = device.caps().texture_compression_bc;
         let format = |plane: PlaneFormat, srgb: bool| match plane {
-            PlaneFormat::Rgba8 if srgb => Ok(Format::Rgba8UnormSrgb),
-            PlaneFormat::Rgba8 => Ok(Format::Rgba8Unorm),
-            PlaneFormat::Bc7 | PlaneFormat::Bc5 if !bc => {
-                Err("the adapter has no BC textures; cook the impostor uncompressed".to_string())
-            }
-            PlaneFormat::Bc7 if srgb => Ok(Format::Bc7RgbaUnormSrgb),
-            PlaneFormat::Bc7 => Ok(Format::Bc7RgbaUnorm),
-            PlaneFormat::Bc5 => Ok(Format::Bc5RgUnorm),
+            PlaneFormat::Rgba8 if srgb => Format::Rgba8UnormSrgb,
+            PlaneFormat::Rgba8 => Format::Rgba8Unorm,
+            PlaneFormat::Bc7 if srgb => Format::Bc7RgbaUnormSrgb,
+            PlaneFormat::Bc7 => Format::Bc7RgbaUnorm,
+            PlaneFormat::Bc5 => Format::Bc5RgUnorm,
+            PlaneFormat::Etc2Rgba8 if srgb => Format::Etc2Rgba8UnormSrgb,
+            PlaneFormat::Etc2Rgba8 => Format::Etc2Rgba8Unorm,
+            PlaneFormat::EacRg11 => Format::EacRg11Unorm,
         };
         let planes = [
             (&impostor.albedo, true, "albedo"),
@@ -2356,15 +2364,33 @@ impl ImpostorFeature {
         let mut textures = Vec::with_capacity(3);
         for (plane, srgb, name) in planes {
             let px = impostor.atlas_px(0);
+            let mut gpu_format = format(plane.format, srgb);
+            // A plane whose compression family the device lacks (BC on a phone browser, ETC2
+            // on a desktop one) is decoded to RGBA8 here, as the texture upload's CPU path
+            // does (APIPE-50c); the shader reads the same channels either way.
+            let decoded: Option<Vec<Vec<u8>>> = (!device.caps().supports(gpu_format)).then(|| {
+                gpu_format = format(PlaneFormat::Rgba8, srgb);
+                plane
+                    .levels
+                    .iter()
+                    .enumerate()
+                    .map(|(level, bytes)| {
+                        decode_plane_level(plane.format, impostor.atlas_px(level), bytes)
+                    })
+                    .collect()
+            });
             let desc = TextureDesc::d2(
                 format!("geometry.impostor.{name}"),
                 px,
                 px,
-                format(plane.format, srgb)?,
+                gpu_format,
                 TextureUsage::SAMPLED | TextureUsage::COPY_DST,
             )
             .with_mips(plane.levels.len() as u16);
-            let levels: Vec<&[u8]> = plane.levels.iter().map(Vec::as_slice).collect();
+            let levels: Vec<&[u8]> = match &decoded {
+                Some(levels) => levels.iter().map(Vec::as_slice).collect(),
+                None => plane.levels.iter().map(Vec::as_slice).collect(),
+            };
             let texture = device
                 .create_texture_with_levels(&desc, &levels)
                 .map_err(|e| e.to_string())?;
@@ -2762,7 +2788,7 @@ impl RenderFeature for ImpostorFeature {
                         };
                         if bound != Some(variant) {
                             ctx.encoder.set_pipeline(variant);
-                            ctx.encoder.bind_transient(0, &view_group);
+                            ctx.bind_desc(0, &view_group);
                             ctx.encoder.set_bind_group(1, scene_group);
                             bound = Some(variant);
                         }
@@ -2772,10 +2798,7 @@ impl RenderFeature for ImpostorFeature {
                                 first,
                                 count,
                             } => {
-                                ctx.encoder.bind_transient(
-                                    2,
-                                    &BindGroupDesc::sequential(IMPOSTOR_PASS, layout, resources),
-                                );
+                                ctx.bind_sequential(2, IMPOSTOR_PASS, layout, resources);
                                 ctx.encoder.draw(6 * count, 1, 6 * first, 0);
                             }
                             Draw::Pool {
@@ -2786,13 +2809,11 @@ impl RenderFeature for ImpostorFeature {
                                     continue;
                                 };
                                 resources.insert(5, BindingResource::buffer(visible));
-                                ctx.encoder.bind_transient(
+                                ctx.bind_sequential(
                                     2,
-                                    &BindGroupDesc::sequential(
-                                        "geometry.impostors.pool",
-                                        pool_layout,
-                                        resources,
-                                    ),
+                                    "geometry.impostors.pool",
+                                    pool_layout,
+                                    resources,
                                 );
                                 ctx.encoder
                                     .draw_indirect(args, u64::from(index) * ARGS_BYTES);
@@ -2805,10 +2826,7 @@ impl RenderFeature for ImpostorFeature {
                                     continue;
                                 };
                                 resources.push(BindingResource::buffer(handover));
-                                ctx.encoder.bind_transient(
-                                    2,
-                                    &BindGroupDesc::sequential(IMPOSTOR_PASS, layout, resources),
-                                );
+                                ctx.bind_sequential(2, IMPOSTOR_PASS, layout, resources);
                                 ctx.encoder
                                     .draw_indirect(handover, u64::from(index) * ARGS_BYTES);
                             }
@@ -2853,6 +2871,54 @@ impl RenderFeature for ImpostorFeature {
             ("impostor.gpu_overflow", c.gpu_overflow),
         ]
     }
+}
+
+/// A block level of an impostor plane `px` texels a side as RGBA8 (APIPE-50c): BC7 and ETC2
+/// RGBA8 as their texels, BC5 and EAC RG11 as x, y, 0, 255 (the shader reads x and y). Decoded
+/// with `euc_asset_format`'s decoders, which match the GPU's; a reserved BC7 mode decodes to
+/// zeros, as GPUs decode it. An `Rgba8` level comes back as it is.
+pub fn decode_plane_level(format: PlaneFormat, px: u32, bytes: &[u8]) -> Vec<u8> {
+    use euc_asset_format::bc::{bc4_decode_block, bc7_decode_block};
+    use euc_asset_format::etc::{
+        eac11_decode_block, eac11_to_u8, eac_decode_block, etc2_rgb_decode_block,
+    };
+    if !format.is_block() {
+        return bytes.to_vec();
+    }
+    let px = px as usize;
+    let blocks = px / 4;
+    let mut out = vec![0u8; px * px * 4];
+    for (b, block) in bytes.as_chunks::<16>().0.iter().enumerate() {
+        let (lo, hi): (&[u8; 8], &[u8; 8]) = (
+            block[..8].try_into().expect("8 bytes"),
+            block[8..].try_into().expect("8 bytes"),
+        );
+        let texels: [[u8; 4]; 16] = match format {
+            PlaneFormat::Bc7 => bc7_decode_block(block).unwrap_or([[0; 4]; 16]),
+            PlaneFormat::Bc5 => {
+                let (x, y) = (bc4_decode_block(lo), bc4_decode_block(hi));
+                std::array::from_fn(|i| [x[i], y[i], 0, 255])
+            }
+            PlaneFormat::Etc2Rgba8 => {
+                let (alpha, mut colour) = (eac_decode_block(lo), etc2_rgb_decode_block(hi));
+                for (t, a) in colour.iter_mut().zip(alpha) {
+                    t[3] = a;
+                }
+                colour
+            }
+            PlaneFormat::EacRg11 => {
+                let (x, y) = (eac11_decode_block(lo), eac11_decode_block(hi));
+                std::array::from_fn(|i| [eac11_to_u8(x[i]), eac11_to_u8(y[i]), 0, 255])
+            }
+            PlaneFormat::Rgba8 => unreachable!("not a block format"),
+        };
+        let (bx, by) = (b % blocks * 4, b / blocks * 4);
+        for (i, t) in texels.iter().enumerate() {
+            let at = ((by + i / 4) * px + bx + i % 4) * 4;
+            out[at..at + 4].copy_from_slice(t);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

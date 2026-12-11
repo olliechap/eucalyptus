@@ -457,3 +457,190 @@ fn a_remote_pawn_is_drawn_at_render_time() {
         "drawn behind the newest state while moving: {behind}"
     );
 }
+
+/// Client 0's prediction totals.
+fn prediction_stats(scene: &Scene) -> euc_netcode::PredictionStats {
+    scene.clients[0]
+        .netcode
+        .inspect(|p, _, _| p.stats().clone())
+        .unwrap()
+}
+
+/// NETC-41: the server respawns and then warps a predicted pawn under 1% loss. Its owner takes
+/// each as a teleport (its `NetTeleport` stamp changed): no correction, rollback or snap is
+/// counted for either, the pawn is drawn at the new place with no smoothing offset, and the
+/// next misprediction, a push the server does not mark, is still counted.
+#[test]
+fn server_teleports_are_accepted_not_corrected() {
+    let mut scene = Scene::new(
+        1,
+        Link {
+            latency_ms: 50.0,
+            loss: 0.01,
+        },
+        false,
+    );
+    scene.connect_and_own();
+    scene.frames(120);
+    let pawn = scene.pawns[0];
+    let before = prediction_stats(&scene);
+    let feet = |scene: &Scene| {
+        let w = scene.server_world.lock().unwrap();
+        w.get::<WorldTransform>(pawn).unwrap().position
+    };
+    // A respawn about 20 m away, at the open floor's far corner.
+    {
+        let at = feet(&scene);
+        let mut w = scene.server_world.lock().unwrap();
+        let point = euc_math::WorldPos(euc_math::DVec3::new(-16.0, at.0.y, 20.0));
+        w.insert(
+            pawn,
+            euc_gameplay::RespawnPoint {
+                position: point,
+                yaw: 0.0,
+                checkpoint: None,
+            },
+        )
+        .unwrap();
+        w.insert(pawn, euc_gameplay::RespawnRequest).unwrap();
+    }
+    scene.frames(90);
+    let after_respawn = feet(&scene);
+    // A marked warp 30 m along the floor.
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        let mut p = *w.get::<NetPawn>(pawn).unwrap();
+        p.x += 30.0;
+        w.insert(pawn, p).unwrap();
+        let mut t = *w.get::<WorldTransform>(pawn).unwrap();
+        t.position.0.x += 30.0;
+        w.insert(pawn, t).unwrap();
+        euc_gameplay_net::mark_teleport(&mut w, pawn);
+    }
+    scene.frames(90);
+    let after = prediction_stats(&scene);
+    assert_eq!(after.teleports - before.teleports, 2, "{after:?}");
+    assert_eq!(after.rollbacks, before.rollbacks, "{after:?}");
+    assert_eq!(after.snaps, before.snaps, "{after:?}");
+    assert!(
+        (feet(&scene).0.x - after_respawn.0.x) > 25.0,
+        "the warp moved the pawn: {after_respawn:?} then {:?}",
+        feet(&scene)
+    );
+    // The client's pawn is where the server's is, drawn with no offset left over.
+    {
+        let own = scene.own_pawn(0).unwrap();
+        let w = scene.clients[0].world.lock().unwrap();
+        let t = w.get::<WorldTransform>(own).unwrap();
+        assert!((t.position.0.x - feet(&scene).0.x).abs() < 1.0, "{t:?}");
+        if let Some(o) = w.get::<euc_netcode::NetVisualOffset>(own) {
+            assert!(o.translation.length() < 0.01, "{o:?}");
+        }
+    }
+    // An unmarked push is a misprediction, counted as one.
+    {
+        let mut w = scene.server_world.lock().unwrap();
+        let mut p = *w.get::<NetPawn>(pawn).unwrap();
+        p.x += 0.5;
+        w.insert(pawn, p).unwrap();
+    }
+    scene.frames(60);
+    let last = prediction_stats(&scene);
+    assert!(last.rollbacks > after.rollbacks, "{last:?}");
+    assert_eq!(last.teleports, after.teleports, "{last:?}");
+}
+
+/// NETC-26: another player's pawn respawns about 20 m away on a lossy link. Client 1 draws it
+/// by snapshot interpolation: no drawn frame lies between the two places (it is drawn at its old
+/// place until render time reaches the respawn, then at the new one), and a lagged rig
+/// following it cuts once.
+#[test]
+fn a_remote_teleport_is_drawn_as_a_cut() {
+    // Four frames a tick, so render time falls between states.
+    let mut scene = Scene::with(
+        2,
+        Link {
+            latency_ms: 50.0,
+            loss: 0.01,
+        },
+        false,
+        Setup {
+            frames_per_tick: 4,
+            ..Setup::pawn()
+        },
+    );
+    scene.connect_and_own();
+    scene.frames(120);
+    let pawn = scene.pawns[0];
+    let (remote, cam) = {
+        let mut w = scene.clients[1].world.lock().unwrap();
+        let remote = remote_pawn(&mut w);
+        let cam = w.spawn();
+        let mut rig = CameraRig {
+            target: Some(remote),
+            ..CameraRig::default()
+        };
+        rig.params.rotation_lag = 0.2;
+        w.insert(cam, rig).unwrap();
+        (remote, cam)
+    };
+    scene.frames(30);
+    let cuts = |scene: &Scene| {
+        let w = scene.clients[1].world.lock().unwrap();
+        w.get::<CameraRig>(cam).unwrap().cuts
+    };
+    let cuts_before = cuts(&scene);
+    let (old, new) = {
+        let mut w = scene.server_world.lock().unwrap();
+        let old = w.get::<WorldTransform>(pawn).unwrap().position.0;
+        let new = euc_math::DVec3::new(-16.0, old.y, 20.0);
+        w.insert(
+            pawn,
+            euc_gameplay::RespawnPoint {
+                position: euc_math::WorldPos(new),
+                yaw: 0.0,
+                checkpoint: None,
+            },
+        )
+        .unwrap();
+        w.insert(pawn, euc_gameplay::RespawnRequest).unwrap();
+        (old, new)
+    };
+    let flat =
+        |a: euc_math::DVec3, b: euc_math::DVec3| ((a.x - b.x).powi(2) + (a.z - b.z).powi(2)).sqrt();
+    assert!(flat(old, new) > 15.0);
+    // Frame to frame, the drawn pawn walks (well under a metre a frame) except for one jump
+    // the whole way across: no frame is drawn part way.
+    let drawn = |scene: &Scene| {
+        let w = scene.clients[1].world.lock().unwrap();
+        drawn_transform(&w, remote).unwrap().position.0
+    };
+    let mut last = drawn(&scene);
+    let (mut jumps, mut partial) = (0, Vec::new());
+    for f in 0..90 * 4 {
+        // One server tick in four client frames, client 1's checked after each of its own.
+        if f % 4 == 0 {
+            scene.server.step_frames(1, DT);
+            for _ in 0..4 {
+                scene.clients[0].app.step_frames(1, DT / 4.0);
+            }
+        }
+        scene.clients[1].app.step_frames(1, DT / 4.0);
+        let now = drawn(&scene);
+        let step = flat(last, now);
+        if step > 15.0 {
+            jumps += 1;
+            assert!(flat(now, new) < 2.0, "frame {f}: jumped to {now:?}");
+        } else if step > 1.0 {
+            partial.push((f, step));
+        }
+        last = now;
+    }
+    assert_eq!(jumps, 1, "drawn as one jump");
+    assert!(partial.is_empty(), "drawn part way: {partial:?}");
+    assert_eq!(
+        cuts(&scene).wrapping_sub(cuts_before),
+        1,
+        "the rig cut once"
+    );
+}

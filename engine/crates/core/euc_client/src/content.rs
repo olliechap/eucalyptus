@@ -33,6 +33,51 @@ fn page_package(named: Option<String>) -> PathBuf {
         .map_or_else(|| PathBuf::from(PACKAGE_FILE), PathBuf::from)
 }
 
+/// One entry of a web page's ordered package list (`<meta name="euc-content-variants">`,
+/// APIPE-50 C8): a package URL and the WebGPU features an adapter needs to load it as cooked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContentVariant {
+    pub url: String,
+    pub requires: Vec<String>,
+}
+
+/// The texture-compression features a page checks. An entry naming another feature is
+/// skipped, so a list a newer release wrote (`texture-compression-astc` first, say) still
+/// picks among the entries this client knows.
+pub const KNOWN_CONTENT_FEATURES: [&str; 3] = [
+    "texture-compression-bc",
+    "texture-compression-etc2",
+    "texture-compression-astc",
+];
+
+/// The package list in a page's `euc-content-variants` meta: entries separated by `;`, each a
+/// URL then its features separated by spaces. Empty entries are dropped.
+pub fn parse_content_variants(text: &str) -> Vec<ContentVariant> {
+    text.split(';')
+        .filter_map(|entry| {
+            let mut words = entry.split_whitespace();
+            let url = words.next()?.to_string();
+            Some(ContentVariant {
+                url,
+                requires: words.map(str::to_string).collect(),
+            })
+        })
+        .collect()
+}
+
+/// The first entry whose features the adapter has (`has`), skipping any that names a feature
+/// this client does not know; `None` when none fits.
+pub fn pick_content_variant(
+    variants: &[ContentVariant],
+    has: impl Fn(&str) -> bool,
+) -> Option<&ContentVariant> {
+    variants.iter().find(|v| {
+        v.requires
+            .iter()
+            .all(|f| KNOWN_CONTENT_FEATURES.contains(&f.as_str()) && has(f))
+    })
+}
+
 /// [`content_source`], with the environment read through `lookup`, so a test can give the
 /// variable without writing the process environment.
 pub fn content_source_from(
@@ -115,6 +160,59 @@ mod tests {
         std::fs::create_dir_all(root.join("bare")).unwrap();
         assert_eq!(packaged_content(&root.join("bare/game")), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// APIPE-50 C8: the page takes the first package whose features the adapter has, skips an
+    /// entry naming a feature it does not know, and falls back to the entry needing none.
+    #[test]
+    fn the_page_picks_the_first_package_the_adapter_can_load() {
+        let list = parse_content_variants(
+            "c.1.mpak texture-compression-bc; e.2.mpak texture-compression-etc2 ;; c.1.mpak",
+        );
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[1].url, "e.2.mpak");
+        assert_eq!(list[1].requires, ["texture-compression-etc2"]);
+        assert!(list[2].requires.is_empty());
+        let pick = |features: &[&str]| {
+            pick_content_variant(&list, |f| features.contains(&f)).map(|v| v.url.clone())
+        };
+        assert_eq!(
+            pick(&["texture-compression-bc"]).as_deref(),
+            Some("c.1.mpak")
+        );
+        assert_eq!(
+            pick(&["texture-compression-bc", "texture-compression-etc2"]).as_deref(),
+            Some("c.1.mpak"),
+            "BC first where both are there"
+        );
+        assert_eq!(
+            pick(&["texture-compression-etc2"]).as_deref(),
+            Some("e.2.mpak")
+        );
+        assert_eq!(
+            pick(&[]).as_deref(),
+            Some("c.1.mpak"),
+            "the CPU-decode fallback"
+        );
+        // A feature the page does not know is skipped, even when the adapter claims it.
+        let list = parse_content_variants(
+            "x.mpak texture-compression-new; a.mpak texture-compression-astc; c.mpak",
+        );
+        let pick = |features: &[&str]| {
+            pick_content_variant(&list, |f| features.contains(&f)).map(|v| v.url.clone())
+        };
+        assert_eq!(
+            pick(&["texture-compression-new", "texture-compression-astc"]).as_deref(),
+            Some("a.mpak")
+        );
+        assert_eq!(
+            pick(&["texture-compression-new"]).as_deref(),
+            Some("c.mpak")
+        );
+        assert_eq!(
+            pick_content_variant(&parse_content_variants(""), |_| true),
+            None
+        );
     }
 
     #[test]

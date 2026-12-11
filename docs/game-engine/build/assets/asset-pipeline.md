@@ -2610,7 +2610,7 @@ at most one block a chunk), `the_tables_and_a_levels_chunks_are_enough_to_read_i
   adapter without it every texture takes the CPU decode, which costs 4 times the memory for BC7
   and BC5 (to RGBA8) and 8 times for BC6H (to RGBA16F), a 2048 x 2048 BC7 texture with mips
   growing from about 5.6 MB to about 22 MB, plus decode time on the page's one thread. Mobile
-  browsers' adapters mostly offer ETC2 and ASTC rather than BC; APIPE-50 adds a package variant
+  browsers' adapters mostly offer ETC2 and ASTC rather than BC; APIPE-50a and APIPE-50b add a package variant
   for them.
 
 ### APIPE-39 BC7 `balanced` meets its 4K cook budget
@@ -3681,25 +3681,362 @@ Still open:
    `euc_compress`.
 5. No third-party files are committed as test fixtures; tests generate their own.
 
-### APIPE-50 A web package for adapters without BC
+### APIPE-50a An ETC2 web package: formats, codec and the target
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | APIPE-38 | todo |
+| P4w | M | APIPE-38 | review |
 
 **Goal.** Filed by APIPE-38's review (`reviews/p4w-pr967-review.md` C4). `web-client` cooks BC
 only, and an adapter without `texture-compression-bc` decodes every texture on the CPU at load: 4
 times the memory for BC7 and BC5, 8 times for BC6H, and decode time on the page's one thread.
-Mobile browsers' adapters mostly offer ETC2 and ASTC instead. Add a second texture family for
-web adapters without BC, ASTC (the spec's mobile encoder, astc-encoder) or ETC2, cooked as a
-separate package variant (for example `web-client-astc`) that the page picks at load from the
-adapter's features, so range reads fetch one family only. Measure it against the CPU decode
-(memory and load time on a phone). Required before any mobile-browser target. Whether Basis or
-KTX2 transcoding is allowed beyond mods is an Open question for a person, not decided here.
+The encoder ruling (`reviews/apipe50-encoder-ruling.md`, option (a), conditions C1 to C12) chose
+an in-house ETC2/EAC encoder and a separate `web-client-etc2` package for adapters without BC,
+with HDR as RGB9E5, shaped so a later `web-client-astc` adds no format break; ASTC waits for a
+measured reason. The ruling split the work: this WP is the format, the codec, RGB9E5, the target
+and the goldens (C1, C2, C3, C5, C6, C11 and C12's docs); APIPE-50b is the rest. Whether Basis or
+KTX2 transcoding is allowed beyond mods stays an Open question for a person.
 
-**Tests.** The variant cooks and its package is range-chunked as `web-client`'s; the page picks
-the variant from the adapter's features; on an adapter without BC the variant uploads as it is.
+**Tests.** Each ETC2 mode's bit layout round-trips through the decoder; the encoders' bytes are
+pinned and the same on any thread count; `web-client-etc2` cooks its formats in range chunks and
+every other target keeps its key; RGB9E5 is measured against BC6H's bound.
 
 **Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets);
 [web-play.md](../../web-play.md) ("Content").
+
+**Built (review).** Provisional on: APIPE-38 (merged, `review`); its open person checks carry
+forward. In `euc_asset_format`: `etc` decodes ETC2 RGB8 in all five modes (individual,
+differential, T, H, planar), EAC (8-bit alpha) and EAC R11, and packs and reads RGB9E5 by the
+shared-exponent rules with exact steps only (`rgb9e5_encode`, `rgb9e5_decode`, `RGB9E5_MAX`
+65408). `TextureFormat` appends `Etc2Rgb8`, `Etc2Rgb8Srgb`, `Etc2Rgba8`, `Etc2Rgba8Srgb`,
+`EacRg11` and `Rgb9e5` (wire bytes 7 to 12; the rule "append only" is written on the enum, an
+older reader refuses them as "unknown format", no `MTEX_VERSION` bump), and gains `family()`
+(`Uncompressed`, `Bc`, `Etc2`), `is_srgb()`, `block_extent()` and `block_bytes()`; `level_bytes`
+and `decode_blocks` follow each format's own geometry with no wildcard arm, and
+`level_rgba8`/`level_rgba16f` read every format, so the renderer's CPU path takes them, and
+`Content::texture` reads RGB9E5 as float (as BC6H) and sets `srgb` from `is_srgb()`
+(`texture_ir_reads_every_format`). In `euc_asset_pipeline`: `etc2` encodes ETC2 RGB8 by searching all five modes
+with integer error sums and integer rounding in a fixed order (each mode's result is scored by
+the format crate's decoder, so what is chosen is what is read), EAC alpha and EAC R11
+(`etc2_rgb_encode_block`, `eac_encode_block`, `eac11_encode_block`). The ETC2 and EAC encoders
+are integer only. Colour textures share the cook's sRGB stage with BC7 (`srgb_decode` and
+`srgb_encode` call the platform's `powf`, a libm transcendental), so their bytes are as portable
+as BC7 sRGB's and no more; APIPE-51 makes that stage exact. Linear, normal and HDR levels use only
+correctly rounded steps. The encoders' bytes are pinned; since `TEXTURE_PROCESSOR_VERSION` does
+not move for them (C5), a change to ETC2, EAC or RGB9E5 bytes adds a source key input under
+`Compression::Etc2` only, as `bc7-quality` is added only under `Block`, so it moves this target's
+keys alone. RGB9E5's mantissas round half up exactly (`x - floor(x)`, which is exact), per the
+PR #1015 review. `Compression::Etc2` (a new value, so every older target's fingerprint is unchanged)
+cooks colour to ETC2 RGB8 sRGB, or ETC2 RGBA8 sRGB with EAC alpha when any stored alpha is not
+255; linear to the same unorm; normal maps to EAC RG11 from 11-bit values of the float level; HDR
+that BC6H holds to RGB9E5; `data` and `pixel` images and HDR that BC6H cannot hold are unchanged.
+`CookTarget::web_client_etc2()` (`web-client-etc2`, platform `web`, range chunks) is the fifth
+preset. `TEXTURE_PROCESSOR_VERSION` did not move. A `web-client-etc2` HDR texture's record gives
+`hdr_bytes` and `hdr_zstd_bytes` (the levels raw and after zstd at the default `io.zstd_level`).
+Impostor atlases and virtual-texture pages in this target stay uncompressed until APIPE-50b. The
+renderer's `gpu_format` returns `None` for the new formats and `upload_cooked_texture` checks each
+family against its own caps flag, so ETC2, EAC and RGB9E5 always take the CPU path for now (to
+RGBA8, sRGB where the format is, and RGBA16F for RGB9E5): a package still loads on any adapter.
+
+Checked in the WebGPU specification (W3C, fetched 2026-12-11): `rgb9e5ufloat` is a core format
+(no feature) with sample types `"float"` and `"unfilterable-float"`, so it is filterable; the
+`texture-compression-astc` formats are `astc-*-unorm` and `astc-*-unorm-srgb` only, with no HDR
+ASTC.
+
+Measured here. On APIPE-14's generated 64 x 48 images, ETC2 RGB PSNR is 43.8 dB (smooth) and
+47.5 dB (independent channels), EAC alpha 48.7 and 53.5 dB, against BC7's bounds of 42 and 41 dB
+in `bc7_meets_its_error_bound`; EAC RG11 on a normal map's two channels 47.1 dB. RGB9E5 on
+`bc6h_round_trip_error_bound`'s gradients: mean 0.0015 and worst 0.0089 stops, against BC6H's
+0.0134 and 0.0695. C5's question: no artifact of `web-client-etc2` reaches `web-client`'s cache
+entries (0 hits after a `web-client` cook of the same project), since every artifact's key holds
+the target's fingerprint, which names the target. Tests: `etc` unit tests;
+`each_mode_round_trips_through_the_decoder`, `every_mode_is_marked_as_itself`,
+`etc2_encode_is_deterministic` and `eac_encode_is_deterministic` (hashes pinned, eight threads);
+`etc2_cooks_each_usage_to_its_format_within_its_bound`, `etc2_cooks_hdr_to_rgb9e5`,
+`rgb9e5_round_trip_error_bound`, `etc2_format_goldens` (`tests/golden/etc2_rgba8_srgb.mtex`,
+`eac_rg11.mtex`, `rgb9e5_gradients.mtex`); `format_wire_bytes_are_append_only` and
+`level_sizes_follow_each_formats_blocks`; `rgb9e5_rounds_a_value_just_under_half_a_step_down`;
+the renderer's `etc2_formats_take_the_cpu_path` (ETC2 sRGB, EAC RG11 and RGB9E5 uploaded through
+the CPU path and sampled as decoded); and
+`the_web_client_etc2_cooks_etc2_and_keeps_every_other_targets_key`, which pins the fingerprints
+and keys of `editor`, `pc-client`, `pc-server` and `web-client`.
+
+Person checks: the three new golden files and the pinned encoder hashes (ruling C2), approved
+in `reviews/p4w-pr1015-review.md` (delegated).
+
+### APIPE-51 An exact sRGB stage for colour textures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | review |
+
+**Goal.** Filed by the PR #1015 review (condition 4). The texture cook's sRGB stage
+(`srgb_decode` and `srgb_encode` in `euc_asset_pipeline/src/raster.rs`) calls the platform's
+`powf`, a libm transcendental that PIPE-D3's strict cook determinism and the APIPE-50 ruling (C2)
+exclude, so every colour texture's bytes (BC7 sRGB, ETC2 sRGB, RGBA8 sRGB) depend on the host's
+libm. Replace it with an exact stage: a 256-entry decode table and an encode by threshold search
+over the same table, so the result is the same on every host. It moves colour textures' bytes and
+keys on every target, so it lands with a `TEXTURE_PROCESSOR_VERSION` bump.
+
+**Done when.** No `powf` remains in the texture cook; a test pins the table and checks the encode
+inverts the decode on every 8-bit value; the BC7 and ETC2 goldens are re-blessed with a person's
+check; `cargo run -p xtask -- ci`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (determinism rules,
+PIPE-D3).
+
+**Built (review).** `raster.rs`'s `srgb_decode` reads `SRGB_DECODE_BITS`, the linear value of each
+of the 256 codes, and `srgb_encode` counts the `SRGB_ENCODE_THRESHOLD_BITS` at or below its input
+(the 255 linear values at the half-codes, `s = (k + 0.5) / 255`), so a value at a boundary takes
+the code above as rounding half away from zero did, below 0 and NaN give 0, and above 1 gives 255.
+Both tables are the transfer function evaluated to 60 decimal digits and checked in as bit
+patterns: a decode value correctly rounded to f32, a threshold the least f32 at or above its
+boundary, so an f32 takes the code its exact value is in (the review of #1026, C2). No `powf` remains in the texture cook. `TEXTURE_PROCESSOR_VERSION`
+is 7, so every texture re-cooks once; the two pinned key tests are re-pinned.
+
+`srgb_tables_hold` checks each entry equals the f32 its f64 evaluation gives (exactly, C3), both
+tables sorted, each threshold between the decodes of its two codes, the encode inverting the
+decode on every code, the encode rising with its input, the edge values, and a hash
+of the tables. Against the `powf` stage on this host (release, x86-64): the decode differs in the
+last bit on 214 of the 256 codes, and the encode on 218 of the 1,065,353,217 f32 values in 0..=1;
+every code still round-trips. So a colour texture's mips can move by one code where an average
+sits on a boundary. The BC7 and ETC2 goldens (`etc2_format_goldens`, the BC7 determinism hashes)
+did not change, so there was nothing to re-bless.
+
+Tests: `srgb_tables_hold`; the re-pinned `a_png_key_is_pinned_and_sheets_key_on_their_own_input`
+and `png_scene_and_sound_keys_are_pinned_and_ktx2_ignores_the_colour_default`.
+
+### APIPE-52 The 4K texture cook within its budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | L | APIPE-51, APIPE-50b | todo |
+
+**Goal.** Filed by the PR #1022 review (condition 3). The texture cook's 4K budget (1.5 s target,
+4 s hard limit on 16 cores) is likely missed by `bench_etc2_4k`: only block encoding runs on the
+job pool, and mip filtering, the sRGB stage and level assembly run on one thread (a 4K
+`Uncompressed` cook takes 1.70 s on 4 workers), so runs pinned to 1, 2 and 4 CPUs project about
+2.9 s on 16 cores. The same serial floor sits under `bench_bc7_4k`'s "about 1.03 s scaled"
+(APIPE-39), which assumed linear scaling. Scope: (a) level preparation (mip filtering, the sRGB
+stage, level assembly) on the job pool, the same bytes on any worker count; (b) the ETC2 search's
+cost (`etc2_rgb_encode_block` decodes and scores every candidate, eight distances for each T/H
+seed, plus a refit), keeping its quality as a floor; (c) a 16-core or `taskset` scaling record for
+both `bench_bc7_4k` and `bench_etc2_4k`. Milestone, size and dependencies:
+`reviews/apipe52-sizing-ruling.md` (it may split into (a) with BC7's half of (c), and (b) with
+ETC2's half, each M).
+
+**Done when.** Both benches' scaling records project within the 1.5 s target on 16 cores (or the
+reference run shows it), every texture's bytes are unchanged on any worker count, and
+`cargo run -p xtask -- ci`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (performance budgets).
+
+### APIPE-50b The ETC2 web package on the GPU, the page's choice and measurements
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | APIPE-50a | review |
+
+**Goal.** The rest of `reviews/apipe50-encoder-ruling.md`: C4 (`euc_rhi` caps
+`texture_compression_etc2` and `texture_compression_astc`, the ETC2/EAC and `Rgb9e5Ufloat`
+formats, the features requested, a device option that withholds ETC2; `upload_cooked_texture`,
+`atlas_page_format` and `vt_page_format` uploading ETC2 as it is; ETC2 impostor atlases and VT
+pages), C7 (a renderer test of the CPU path on a device without ETC2), C8 (the web build's
+ordered variant list and the page's pure choice function, with its log), C9 (PSNR against BC7
+`balanced`, `bench_etc2_4k`, a proposed budget row as a `Person check:`,
+`etc2_every_mode_matches_the_gpu` and `eac_matches_the_gpu`) and C10 (the CPU-decode comparison;
+the phone measurement is a `Person check:` carried to VER-23). The rendering changes need the RHI
+owner's sign-off.
+
+**Tests.** As the ruling's conditions name them.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md) (cook targets);
+[rhi.md](../../modules/rendering/rhi.md); [web-play.md](../../web-play.md) ("Content").
+
+**Built (review).** Provisional on: APIPE-38 and APIPE-50a (both `review`); their open person
+checks carry forward. Split by this WP: ETC2 impostor atlases and virtual-texture pages are
+APIPE-50c (the cook keeps them uncompressed in `web-client-etc2`, as before), so this change
+stays the GPU path, the page's choice and the measurements.
+
+C4. `euc_rhi`: `DeviceCaps` gains `texture_compression_etc2` and `texture_compression_astc`
+(from the adapter's features, both in the caps JSON) and `supports(format)`, which checks a block
+format against its own family's flag (`Format::compression()`: `Bc` or `Etc2`). `Format` gains
+`Etc2Rgb8Unorm`, `Etc2Rgb8UnormSrgb`, `Etc2Rgba8Unorm`, `Etc2Rgba8UnormSrgb`, `EacRg11Unorm` and
+`Rgb9e5Ufloat` with their block sizes, channels and classes. The device asks for
+`TEXTURE_COMPRESSION_ETC2` and `_ASTC` where the adapter has them; `DeviceDesc::etc2_textures`
+(default true) withholds ETC2 so a test can stand for a browser adapter without it, and
+`create_texture` refuses a block format whose family the device lacks, naming the family.
+`euc_rhi_vulkan` maps the formats to `VK_FORMAT_ETC2_*`, `EAC_R11G11` and `E5B9G9R9` and reports
+both flags false until it requests the features. `euc_renderer`'s `upload_cooked_texture` uploads
+ETC2 and EAC levels as they are when the device has ETC2 and the level is whole blocks, and
+otherwise takes the CPU path of APIPE-50a; RGB9E5 uploads as `Rgb9e5Ufloat` on every device (core
+in WebGPU), not as RGBA16F; EAC RG11 samples as BC5 does (red, green, 0, 1).
+`euc_renderer_vt`'s `atlas_page_format` checks a page format with `caps.supports`, so a later
+ETC2 page format needs no new branch. RHI owner sign-off: asked of the Decision Maker (the
+architect, by delegation) on this PR.
+
+C7. `etc2_formats_take_the_cpu_path_on_a_device_without_etc2` (a device made with
+`etc2_textures: false` refuses an `Etc2Rgb8Unorm` texture, and ETC2 sRGB, EAC RG11 and RGB9E5
+textures still upload and sample as decoded) and
+`etc2_formats_upload_as_they_are_where_the_device_has_etc2` (the formats the device holds, and
+RGB9E5 as `Rgb9e5Ufloat`).
+
+C8. `xtask web --content-etc2 <mpak>` copies a `web-client-etc2` package beside the page as
+`content-etc2.mpak` (it needs `--content`). `euc_package`'s web release hashes and ships it and,
+when the folder has both, writes `<meta name="euc-content-variants">`: an ordered list, `{bc}
+texture-compression-bc; {etc2} texture-compression-etc2; {bc}` (`content_variants`), each entry a
+URL and the WebGPU features it needs; a folder with the ETC2 package and no BC one is refused,
+since BC is the fallback every adapter loads. In `euc_client`, `parse_content_variants` and
+`pick_content_variant` are pure: the first entry whose features the adapter has, skipping an
+entry that names a feature the client does not know (so a later ASTC entry ahead of ETC2 is safe
+for an older client), else none. The page reads the meta, asks `navigator.gpu.requestAdapter()`
+for its features, and logs `euc: content package {url} (texture-compression-bc=.. texture-compression-etc2=..
+texture-compression-astc=..)` before it fetches (a warning when no entry fits); with one package there is no meta and nothing changes. A page on WebGL2 has no adapter
+features and takes the last entry. Only the release (`pack_web`) writes the list, so an
+unpackaged `xtask web --content-etc2` build copies the ETC2 package but the page does not pick it. This is PKG-24's package code, extended.
+
+C9. Quality, on APIPE-14's six generated images (`etc2_quality_beside_bc7_balanced`, floors
+pinned just under the measure), ETC2 RGB against BC7 `balanced` RGB PSNR: gradient 45.01 / 47.36
+dB, independent channels 19.95 / 26.17, shapes 23.88 / 51.64, cutout 42.70 / 42.11, mask 28.02 /
+30.92, normals 41.40 / 38.34. EAC alpha is exact on every image but mask (32.87 dB, BC7 29.08).
+ETC2 RGB8 is half BC7's bytes, and its weak case is a block of more than two hard-edged colours
+(shapes): a game whose web art is flat-colour shapes should cook `web-client` and accept the CPU
+decode, or wait for ASTC. Normal maps, EAC RG11 against BC5 by the angle to the source normal:
+mean 0.444 and worst 1.255 degrees, against BC5's 1.150 and 8.216. Speed: `bench_etc2_4k`
+(ignored, under `bench::exclusive()`, `bench_bc7_4k`'s 4096 x 4096 texture with every mip)
+measured a median of 6.12 s on this container's 4 workers, where `bench_bc7_4k` (`balanced`)
+measured 3.66 s; this container's runs vary (the PR #1022 review measured 7.66 s and 4.14 s).
+Dividing by four to "about 1.5 s on 16 cores" is a lower bound from linear scaling, not an
+estimate: only block encoding runs on the job pool (`encode_blocks`), while mip filtering, the
+sRGB stage and level assembly run on one thread, and a 4K `Uncompressed` cook alone takes 1.70 s
+on 4 workers. The review's runs pinned to 1, 2 and 4 CPUs (23.65, 12.60 and 7.66 s, medians of
+3) fit about 1.55 s serial plus 22 s that spreads, about 2.9 s on 16 cores: over the 1.5 s target,
+under the 4 s hard limit. The ETC2 encode costs about twice BC7 `balanced`'s CPU time, against
+the ruling's expectation (section 3) that it would be cheaper. APIPE-52 is filed for the miss. GPU match:
+`etc2_every_mode_matches_the_gpu` (1,024 random ETC2 RGB8 blocks, in which all five modes
+occur, texel for texel) and `eac_matches_the_gpu` (ETC2 RGBA8's EAC alpha exactly, EAC RG11
+within one 8-bit step) upload the blocks and compare the GPU's sample with
+`euc_asset_format::etc`; lavapipe has no ETC2, so here they log "skipped: this device has no
+texture-compression-etc2" and pass.
+
+C10. Memory, computed for a reference set of one 2048 x 2048 texture with mips of each kind
+(5,592,405 texels each): on an adapter without BC, `web-client` holds opaque colour, alpha colour
+and a normal map as RGBA8 (4 bytes a texel each) and HDR as RGBA16F (8), 20 bytes a texel for the
+set, 111.8 MB; `web-client-etc2` holds them as ETC2 RGB8 (0.5), ETC2 RGBA8 (1), EAC RG11 (1) and
+RGB9E5 (4), 6.5 bytes, 36.4 MB, under a third. Measured (`measure_bc7_cpu_decode_2k`, ignored):
+that texture is 5,592,432 bytes as BC7, 2,796,216 as ETC2 RGB8 and 22,369,620 decoded to RGBA8;
+its single-threaded native CPU decode took a median of 0.050 s here. Not measured: the same decode
+in wasm32 (no wasm runner for an ignored bench in this container); it is part of the phone check.
+
+The module spec's budgets table gains "ETC2 compression, 4K texture with mips (CPU, 16 cores) |
+≤ 1.5 s | 4 s | `bench_etc2_4k`" (BC7 `balanced`'s limits), and `verify/baselines/reference/
+euc_asset_pipeline.json` its entry with no samples, as `bench_bc7_4k`'s, both approved in
+`reviews/p4w-pr1022-review.md` (ruling 2, qa-lead by delegation).
+
+Person check: APIPE-50b: `bench_etc2_4k` on a 16-core reference machine against the ETC2 4K cook
+row (1.5 s target, 4 s hard limit); 6.12 to 7.66 s median on 4 cores here, about 2.9 s projected
+on 16 from 1, 2 and 4 CPU runs.
+
+Person check: run `etc2_every_mode_matches_the_gpu`, `eac_matches_the_gpu` and
+`etc2_formats_upload_as_they_are_where_the_device_has_etc2` on a device with
+`texture-compression-etc2` (a phone browser's adapter, an Apple GPU or a Vulkan driver with ETC2)
+and confirm they compare rather than skip. On lavapipe the last takes only its CPU branch, so the
+native upload of `Format::Etc2*` and `EacRg11Unorm`, and EAC RG11 sampling as two channels, have
+not run here.
+
+Person check (carried to VER-23): on a phone browser, load a 3D game's release with both
+packages, confirm the log names the ETC2 package, and measure the load time and memory against
+the same page with only the BC package. Until APIPE-50c, impostor atlases and virtual-texture
+pages in `web-client-etc2` stay RGBA8 (HDR pages RGBA16F), so the measured memory is not the
+variant's final figure; record whether the test game uses either. From APIPE-50c they are ETC2
+and EAC (HDR pages RGB9E5 where BC6H would hold them), so a measurement made after it merges is
+the variant's final figure.
+
+Tests: `etc2_quality_beside_bc7_balanced`; `bench_etc2_4k` and `measure_bc7_cpu_decode_2k`
+(ignored); the renderer's tests above; `the_page_picks_the_first_package_the_adapter_can_load`;
+`an_etc2_package_is_listed_after_bc_with_bc_as_the_fallback` and the page test's check that one
+package writes no list; `xtask`'s argument test for `--content-etc2`.
+
+### APIPE-50c ETC2 impostor atlases and virtual-texture pages
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | APIPE-50b | review |
+
+**Goal.** Split from APIPE-50b (ruling C4). In `web-client-etc2` the impostor cook and the
+virtual-texture cook keep their atlases and pages uncompressed, so a 3D web game's impostors and
+virtual textures cost RGBA8 on the adapters that package is for. Cook them as the texture cook
+does (colour to ETC2 RGB8 or RGBA8 sRGB, normals to EAC RG11, HDR pages to RGB9E5): append
+`VtPageFormat` values (append only, as `TextureFormat`), map them in `atlas_format`, transcode
+them on upload on a device without ETC2 as REND-40 does for BC, and compress impostor atlases
+under `Compression::Etc2` in `impostor_cook`.
+
+**Done when.** A `web-client-etc2` cook writes ETC2 atlases and pages, every other target keeps
+its keys, a renderer test draws them on a device with ETC2 withheld (transcoded) and, where the
+device has it, as they are; `cargo run -p xtask -- ci`.
+
+**Spec.** [asset-pipeline.md](../../modules/assets/asset-pipeline.md);
+[renderer.md](../../modules/rendering/renderer.md) (virtual texturing).
+
+**Built (review).** Size M by `reviews/apipe52-sizing-ruling.md` (ruling 2). Provisional on:
+APIPE-50b (`review`).
+
+Impostors. `euc_geometry_format`'s `PlaneFormat` appends `Etc2Rgba8` (3) and `EacRg11` (4), 16
+bytes a 4x4 block as BC7 and BC5 (append only; an older reader refuses them as an unknown plane
+format, so `IMPOSTOR_VERSION` stays 1); albedo and surface take `Etc2Rgba8`, normals `EacRg11`.
+`impostor_cook` compresses under `Compression::Etc2` as under `Block`: ETC2 RGBA8 with EAC alpha
+for albedo and surface, EAC RG11 (eleven bits from the plane's eight) for normals. The recipe's
+compression byte for `Etc2` moved from 2 to 3, so only that target's impostor keys moved.
+`euc_geometry`'s upload maps the new planes to `Etc2Rgba8Unorm[Srgb]` and `EacRg11Unorm`, and a
+plane whose family the device lacks is decoded to RGBA8 on the CPU (`decode_plane_level`, with
+`euc_asset_format`'s decoders) instead of failing; this also replaces the old refusal of a BC
+impostor on a device without BC. The shader reads the normal plane's x and y only, so EAC RG11
+needs no shader change. The decode runs in `ImpostorFeature::prepare` (through `upload`), on the
+render thread, for every newly registered impostor, as the texture upload's CPU path does: a
+degrade path for a package picked wrongly for the adapter. Its transient memory is one plane's
+RGBA8 mip chain at a time, about 4/3 x 4 x atlas_px^2 bytes (about 21 MiB at the default 2048
+atlas; `MAX_ATLAS_PX` bounds it), and its GPU memory is what an `Uncompressed` cook of the same
+impostor holds, four times the block planes. Measured (`measure_impostor_cpu_decode`, ignored,
+release, one thread): a 2048 impostor's three planes with every level decode in 0.149 s from
+ETC2 and EAC and 0.263 s from BC7 and BC5. Moving the decode onto the job pool is a follow-up if
+HLOD streaming registers many impostors at once.
+
+Virtual textures. `VtPageFormat` appends `Etc2Rgba8Unorm` (7), `Etc2Rgba8Srgb` (8),
+`EacRg11Unorm` (9) and `Rgb9e5Ufloat` (10), append only with no `VT_VERSION` change.
+`vt_page_format` under `Etc2` cooks colour to ETC2 RGBA8 sRGB, linear to ETC2 RGBA8, normals to
+EAC RG11 and HDR that BC6H would hold to RGB9E5 (4 bytes a texel, half of RGBA16F); HDR with alpha
+or negative values keeps RGBA16F. ETC2 pages are RGBA8 with EAC alpha even when opaque, so every
+block page is 16 bytes a block and the atlas arithmetic is unchanged. `decode_page` transcodes the
+ETC2 family on a device without ETC2 (EAC RG11 rounded to eight bits); `is_etc2()` names the
+family. In `euc_renderer_vt`, `atlas_format` maps the new formats; `atlas_page_format` already
+checked `caps.supports`, so a device without ETC2 holds RGBA8 atlases and transcodes as pages
+land, as REND-40 does for BC. RGB9E5 is core in WebGPU and never transcoded, but cannot be
+rendered to, so its atlas is only copied into, and a runtime virtual texture in RGB9E5 is
+refused. A header's fallback for every HDR format, RGB9E5 included, is four halves
+(`twin::decode_fallback`). The cook adds a `virtual-texture-etc2` key input under `Etc2` only,
+so every other target keeps its virtual-texture keys.
+
+Measured on lavapipe (no ETC2, so the transcode path): the GPU sample against the twin within
+0.0012 (ETC2 sRGB), 0.0022 (ETC2 linear), 0.0020 (EAC RG11) and 1.1e-7 (RGB9E5, relative);
+an impostor cooked to ETC2 draws as the uncompressed one within IoU 0.999 and a mean of 0.27 of
+255, and a BC impostor on a device without BC within 0.14. ETC2 impostor planes against the plain
+cook: albedo 51.8 dB, alpha 55.2 dB, surface 49.5 dB at level 0, normals within 9 of 255, inside
+the BC7 test's bounds.
+
+Tests (with the PR #1023 review's additions): `etc2_planes_round_trip` and the plane checks in `validate_names_what_is_wrong`
+(`euc_geometry_format`); `etc2_cooks_stay_close_to_plain_ones` (`block_cooks_stay_close_to_plain_ones`
+generalised); `compressed_impostors_draw_on_a_device_with_or_without_their_family`
+(`euc_geometry`); `each_usage_cooks_its_page_format` with `web-client-etc2`;
+`the_twin_samples_block_pages_as_decoded` and `gpu_block_pages_match_the_twin` with the four new
+formats; `gpu_without_etc2_transcodes_to_the_same_image` (a device with ETC2 withheld transcodes
+and samples as the twin and the default device); the impostor test's case with ETC2 withheld; the
+fuzz seeds for ETC2, EAC RG11 and RGB9E5 cooks (`euc_renderer_vt`) and an ETC2 impostor
+(`euc_geometry_format`); `measure_impostor_cpu_decode` (ignored); `the_web_client_etc2_cooks_etc2_and_keeps_every_other_targets_key` unchanged.
+
+Person check: on a device with `texture-compression-etc2`, run
+`gpu_block_pages_match_the_twin`, `gpu_without_etc2_transcodes_to_the_same_image` and
+`compressed_impostors_draw_on_a_device_with_or_without_their_family`, and confirm both paths run:
+the default device holds the ETC2 formats as they are (`transcodes()` false, the log's `native
+true`, "which transcodes: false"), while the device with ETC2 withheld decodes and samples the
+same. On lavapipe only the transcode path has run.
 

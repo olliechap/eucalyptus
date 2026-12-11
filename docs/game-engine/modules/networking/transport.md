@@ -4,7 +4,7 @@
 |---|---|
 | Created | 2026-10-14 |
 | Author | Claude Opus 5.5 (high) |
-| Last updated | 2026-11-06 |
+| Last updated | 2026-12-11 |
 | Updated by | Claude Code |
 | Review date | — |
 | Reviewed by | — |
@@ -14,7 +14,7 @@
 |---|---|
 | Group | networking |
 | Layer | L2 Engine services |
-| Crate(s) | `euc_transport` (the protocol, IO, and in v1 the network conditioner), `euc_transport_macros` (`#[derive(NetCodec)]`, re-exported by `euc_transport`), `euc_transport_attrs` (the `net` key table, value parser and codec plan, shared by the derive and the runtime parser), `euc_tls` (L0: TLS for every module, rustls with the ring provider, the platform verifier, PEM roots, blocking client streams, server configs and self-signed certificates; TELE-03), `euc_transport_quic` (QUIC control streams, feature-gated, planned), `euc_net_sim` (load generator and soak harness, `tools`/dev only, planned) |
+| Crate(s) | `euc_transport` (the protocol, IO, and in v1 the network conditioner; first, since the budget table's benches are its own), `euc_webtransport_gw` (L5, `service`: the WebTransport gateway beside a dedicated server, TRAN-35), `euc_transport_macros` (`#[derive(NetCodec)]`, re-exported by `euc_transport`), `euc_transport_attrs` (the `net` key table, value parser and codec plan, shared by the derive and the runtime parser), `euc_tls` (L0: TLS for every module, rustls with the ring provider, the platform verifier, PEM roots, blocking client streams, server configs and self-signed certificates; TELE-03), `euc_transport_quic` (QUIC control streams, feature-gated, planned), `euc_net_sim` (load generator and soak harness, `tools`/dev only, planned) |
 | Depends on | [runtime-kernel](../core/runtime-kernel.md), [memory](../core/memory.md), [math](../core/math.md), [platform](../core/platform.md), [reflection](../core/reflection.md), [diagnostics](../core/diagnostics.md) |
 | Used by | [replication](replication.md), [prediction-lag-compensation](prediction-lag-compensation.md), [online-services](online-services.md), [telemetry-liveops](../build-ops/telemetry-liveops.md), [anti-cheat](anti-cheat.md) (packet counters), editor-shell (studio) (PIE loopback), [verification](../ai-tooling/verification.md) (soak bots) |
 | Phase first needed | P3 (v1), v2 by P6, v3 by P7 |
@@ -26,7 +26,7 @@
 
 **Done (packet log, dissector and agent surface, TRAN-06, done).** Each connection keeps a `PacketLog` ring of its last 2 s of packets when `net.packet_log` says its endpoint should (`server`, the default, or `all`; `off`), capped at 4,096 entries (about 480 KiB). Only packets sealed with the connection's traffic keys are logged, right after they are sealed or opened: `Connected`, payloads, keep-alives and disconnects. Handshake packets, which carry connect tokens and cookies, never reach it, and no key does. An entry holds the time, direction, full sequence, datagram size, type, flags, the ack header's ack and ack bits, a message count per channel and, for payloads only, the first 64 plaintext bytes of the message blocks. `Connection::packet_log` and `packet_log_dump` read it; `Endpoint::packet_log(id, window)` reads a live connection's or, after it closes, the dump kept for each of the last 8 closed connections (`closed_packet_logs`). `PacketLogDump::to_bytes` writes the binary `MNPL` dump (magic, version 1, connection id, layout hash, then the entries little-endian) and `from_bytes` reads it, refusing truncated, trailing, newer or inconsistent bytes without panicking. `dissect` prints a dump packet by packet with channel names from the layout, and each message whose header falls in the kept bytes (channel, id, fragment, length, how much was kept). The `net_*` agent surface (`NetSurface`, behind `tools`, registered by `euc_engine_mcp`) has `net_list_connections`, `net_stats`, `net_channel_layout`, `net_list_profiles` (`world.read`) and `net_packet_log` (`capture`; headers by default, payload bytes on request) over the endpoints a host attaches. `net.packet_log` is live. Tests: a dissector golden for a recorded loopback session (`tests/golden/packet_log.txt`), both ends' dumps agreeing packet for packet and reading back, the setting choosing which ends log, the 2 s window on a live connection, a scan of every dump, its dissector text and the tools' output (raw and as hex) for the token's keys, its sealed private part and its `user_data` join token, the dump reader under truncation and byte flips, and the surface's contract and call tests.
 
-**Done (`euc_tls`, TELE-03, done).** `euc_tls` (L0, shared, no `euc_*` dependency) is TLS for every module: `rustls` 0.23 with the `ring` provider passed explicitly (never a process default; `aws-lc-rs` is banned), TLS 1.3 and 1.2. Under `client` (default), `TlsRoots::{Platform, Pem}` and `TlsClient::connect(server_name, TcpStream)`, which finishes the handshake before it returns, so a refused certificate fails there; `Platform` is `rustls-platform-verifier` (the OS trust store). Under `server`, `TlsServer::from_pem` and `self_signed(names)` through `rcgen`. `TlsStream` is `Read + Write` and blocks as its `TcpStream` does, so it runs only on IO threads and jobs. No rustls type is in its API. Telemetry's HTTPS upload is its first user; TRAN-05 adds `TlsRoots::Pinned` and a `quic` feature. Tests: a PEM root connects and carries bytes; an untrusted certificate, another name and the OS store each refuse a test certificate at connect; bad PEM is a config error and no key is printed. Under `tokio` (ONLN-18; only `euc_online_svc` may turn it on, and `xtask check-server` refuses a server or client crate that asks for it), `AsyncTlsServer` (`from_pem`, `accept`, `info`, and `replace`, which swaps the pair only after the new key matches the new leaf) and `AsyncTlsClient` (PEM roots only, an IP literal checked against the IP SAN) over `tokio-rustls` with default features off and no early data; a client stream's `peer_cert_info` gives the server certificate's fingerprint and notAfter; still no rustls type in the API. Under `server`, `LocalCa` (a CA limited to path length 0 that issues server leaves, valid about 90 days for the CA and 30 for a leaf, from five minutes back, and `from_pem`, which checks a stored pair by issuing and verifying a probe leaf) is for local clusters and tests (ONLN-18).
+**Done (`euc_tls`, TELE-03, done).** `euc_tls` (L0, shared, no `euc_*` dependency) is TLS for every module: `rustls` 0.23 with the `ring` provider passed explicitly (never a process default; `aws-lc-rs` is banned), TLS 1.3 and 1.2. Under `client` (default), `TlsRoots::{Platform, Pem}` and `TlsClient::connect(server_name, TcpStream)`, which finishes the handshake before it returns, so a refused certificate fails there; `Platform` is `rustls-platform-verifier` (the OS trust store). Under `server`, `TlsServer::from_pem` and `self_signed(names)` through `rcgen`. `TlsStream` is `Read + Write` and blocks as its `TcpStream` does, so it runs only on IO threads and jobs. No rustls type is in its API. Telemetry's HTTPS upload is its first user; TRAN-05 adds `TlsRoots::Pinned` and the client half of the `quic` feature, whose server half (`QuicServerTls`, the WebTransport development certificate) TRAN-35 added. Tests: a PEM root connects and carries bytes; an untrusted certificate, another name and the OS store each refuse a test certificate at connect; bad PEM is a config error and no key is printed. Under `tokio` (ONLN-18; only `euc_online_svc` may turn it on, and `xtask check-server` refuses a server or client crate that asks for it), `AsyncTlsServer` (`from_pem`, `accept`, `info`, and `replace`, which swaps the pair only after the new key matches the new leaf) and `AsyncTlsClient` (PEM roots only, an IP literal checked against the IP SAN) over `tokio-rustls` with default features off and no early data; a client stream's `peer_cert_info` gives the server certificate's fingerprint and notAfter; still no rustls type in the API. Under `server`, `LocalCa` (a CA limited to path length 0 that issues server leaves, valid about 90 days for the CA and 30 for a leaf, from five minutes back, and `from_pem`, which checks a stored pair by issuing and verifying a probe leaf) is for local clusters and tests (ONLN-18).
 
 **Done (path MTU discovery, TRAN-03, done).** Each connection probes for a larger datagram in each direction, DPLPMTUD-style (RFC 8899): a probe is a keep-alive padded to the size under test and flagged `FLAG_PROBE`, so the receiver skips the padding. Each search probes `net.mtu_max` first, so a clean path takes one probe; if that is ruled out, it binary-searches between the largest size acked and the smallest not yet ruled out, from `net.mtu_floor` up. One probe is in flight at a time, and a probe goes out only when the whole probe fits in the send budget's spare bytes, so a saturated connection's search waits. A size is ruled out after three lost probes, but a probe loss counts only when a packet sent after the probe was acked first; a probe lost while nothing got through (an outage) is inconclusive and the size is probed again. The search stops within 8 bytes and starts again after 600 s in case the path grew. No probe goes out before the connection's first data round-trip sample, for at most 1 s after it became connected (TRAN-31, done): a probe is acked without a sample, so one in the first flush could be the newest packet the peer's first ack names. A probe is not a keep-alive for idle timing, since the path may drop it. Lost probes are not packet loss: they do not count in `packets_lost` or the loss ratio and do not cut congestion control. Three lost packets above the floor, with none as large acked in between, drop the connection back to the floor at once; the floor is then confirmed, and the search restarts a second after a packet sent after the fallback is acked. Fragments and unreliable messages stay sized for the floor, so a path that shrinks never strands a queued message; only how much fits in one datagram grows. A large reliable message gains nothing from a larger path yet: its floor-sized fragments still go one per datagram, and only small messages coalescing beside a fragment benefit (see the note under Risks and open questions). `mtu` is this endpoint's send direction; the peer searches its own path and may differ. Probes count in `bytes_sent` but not `packets_sent`. `Connection::mtu` and `TransportStats::mtu` give the size in use, with `pmtu_probes_sent`, `pmtu_probes_lost` and `pmtu_fallbacks`. `LinkModel::max_datagram` drops datagrams above a path size (counted as `LinkStats::too_big`), and `Endpoint::set_conditioner` switches a conditioner at run time. `net.mtu_max` is live. Tests: `path_mtu_discovery_reaches_the_ceiling_on_a_clean_path` (1452 with one probe), `path_mtu_never_exceeds_a_capped_path` (1,300-byte path with 2% loss: no data datagram is ever cut), `path_mtu_falls_back_when_the_path_shrinks` (both ends), `an_outage_does_not_pin_the_path_mtu_low` (3 s and 5 s outages, both ends back at 1452), `a_saturated_sender_never_probes_and_an_idle_one_does`, `a_path_probe_is_a_flagged_keep_alive_padded_to_its_size` (pins the wire encoding), and the search's unit tests.
 
@@ -77,6 +77,10 @@
 **Done (duplicates not malformed, TRAN-20, done).** A duplicated datagram counts as a replay, not as malformed, so an honest connection's malformed count stays 0.
 
 **Still to do.** Sends on the IO threads behind a platform waker, or GSO (before TRAN-08), GRO, `io_uring` and RIO (`net.io_backend` P6 choices), client DSCP marking behind a player setting, the QUIC control plane, Noise IK for listen servers, NAT traversal and relays (`RelayProvider`), header obfuscation, `xtask net-dump` (packet log to pcapng) and the Wireshark Lua dissector, dumping the packet log on a desync (replication's call), the stats overlay, conditioner profiles as RON assets, fuzz targets and the model check, release-build benchmarks against the budget table, the load tests, and the rest of the agent surface. `set_conditioner` and `disconnect` need a `net.simulate` grant, which `euc_agent_surface` does not have yet; `load_test` needs that grant and `session.manage`, and the load-test harness (TRAN-08). `encode_preview` and `invariants` are reads under `world.read`: `encode_preview` waits on a way to look up a `NetCodec` type by name, and `invariants` on checks that report the eight invariants at run time. Endpoints are attached to `NetSurface` by the host; `eucalyptus-mcp` attaches none yet, so its headless sessions answer only `net_list_profiles`. Weighted round-robin among equal priorities is a plain rotation for now. `DatagramIo::recv_stamped` returns a `(len, from, received_at)` tuple; when a second field arrives (a kernel timestamp's source, say), it becomes a `#[non_exhaustive]` struct. When the server health metrics are built (telemetry-liveops), every `SocketInfo` drop stage, `os_dropped` included, goes in them as one group (TRAN-27).
+
+**Built (WebTransport client, TRAN-34, review).** On wasm32 the transport's socket is a WebTransport session. `WebTransportIo::open(url, certificate_hashes, server)` starts a session to a gateway (TRAN-35) by URL, with any SHA-256 certificate hashes passed as `serverCertificateHashes` for development gateways; the page's `WebTransport` is reached through `js_sys` by name, so a page without it is refused (`web_transport_available`) and no `web-sys` feature or `wasm-bindgen-futures` is linked (that crate's lock entry names tokio, which `xtask check-server` refuses). `WebSessionState` is `Opening`, `Open` or `Closed`, read by polling: the session's promises settle through callbacks kept in a thread-local table. Up to `WEB_OPENING_DATAGRAMS` (64) sends wait while the session opens; received datagrams wait in an inbox of `WEB_INBOX_DATAGRAMS`, dropping the oldest when full; every one comes from the `server` address passed to `open`, so the gateway is the only peer. A refused, failed or ended session is `Closed`, and dropping the IO closes the session. `Endpoint::web_transport(desc, io)` needs an `Open` session and applies `web_transport_config`, which caps the MTU at the session's `maxDatagramSize` (at most `wire::MAX_DATAGRAM`), sets `net.mtu_max` to it, so path MTU discovery never probes, and refuses a session under `MIN_WEB_DATAGRAM` (1,000 bytes). Channels, reliability, encryption and congestion are the transport's own, unchanged. `UdpIo`, `ServerUdpIo` and `bind_udp` are native only. The packet AEAD builds for wasm32 through `ring`'s `wasm32_unknown_unknown_js` feature (in `euc_tls`), which needs clang with the wasm target (`CONTRIBUTING.md`), and getrandom 0.4 uses `wasm_js`. Tests (wasm32, `xtask wasm-test`, required): `a_page_without_web_transport_refuses_the_session`, `datagrams_travel_through_the_session` (certificate hashes, the opening queue, both directions, and an endpoint's MTU at the session's 1,180) and `a_refused_or_ended_session_is_closed`; natively, `a_web_transport_session_caps_the_mtu_and_turns_discovery_off`. The pre-merge pipeline runs clippy on `euc_client --no-default-features --features world,online,net` for wasm32. The build spec named `web-sys`; `js_sys` by name was used instead, for the reason above.
+
+**Built (WebTransport gateway and relay framing, TRAN-35, review).** Browsers reach a dedicated server through `euc_webtransport_gw` (layer 5, `service`, its own process `euc-webtransport-gw`), which terminates WebTransport with `wtransport` 0.7 and relays each session's datagrams to the game port over loopback UDP, framed with the player's address; see "Relay framing" and "WebTransport gateway" under How it works (reviews/tran35-crate-ruling.md, reviews/tran35-relay-framing-ruling.md). In `euc_transport`: `relay` (the frame and the loopback-only trusted list), `EndpointDesc::trusted_gateways` (refused at start unless every entry is loopback), `Connection::peer_addr` (bans, the handshake limiter and the used-token record key on it, and a relayed cookie binds it), a changed peer dropped before any decryption, `relay_frames`, `relay_untrusted`, `relay_malformed` and `relay_peer_changed` with metrics, and `ServerUdpIo::bind_with_gateways`, whose IO threads give each trusted source its own TRAN-18 budget. `net.trusted_gateways` (Session, restart, in telemetry's `LOCKED_CVARS`) is not live until the server host reads it, and the gateway's `net.gateway.*` limits are not live until the gateway reads the game's saved values (it takes them as flags with the same defaults). In `euc_tls`, the `quic` feature: `QuicServerTls`, `webtransport_dev_certificate` and a PEM-roots `QuicClientTls` for tests. Tests: frame goldens and refusals, the trusted list, `tests/relay.rs` (12), a flooding gateway session beside another's join on the batched backend, a relayed hot-path section with no allocation, the gateway's limits (with a churning address that fills only its own ports while others join, the global port cap, and the open-file check) and its end-to-end loopback test (a wtransport client through the gateway to a server endpoint, which sees the client's own address), and `xtask`'s check that the dedicated server cannot link the gateway. Still to do (TRAN-41, TRAN-42, TRAN-43): the server host reading `net.trusted_gateways`, the gateway reading saved settings, and its image and cluster sidecar.
 
 **Deterministic link conditioner (TRAN-36, done).** The conditioner's Pareto jitter calls `euc_math::det::pow_f64`: in strict mode a seeded soak's link is the same on every platform; with it off the delays are unchanged.
 
@@ -209,6 +213,52 @@ protocol without sockets.
   ping messages. The ack delay runs from the datagram's own receive time (TRAN-15), so it covers
   the receiver's wait for its poll and the peer's RTT leaves that out.
 
+### Relay framing
+
+A browser cannot send UDP, so its datagrams reach the server through the WebTransport gateway
+(TRAN-35, below), one loopback port per session. On that loopback leg only, the gateway puts a
+frame in front of each datagram it relays, naming the player's address as it saw it
+(`euc_transport::relay`; reviews/tran35-relay-framing-ruling.md):
+
+```text
+byte 0   0x0D                  RELAY_TAG: outside MNP, QUIC, STUN, ZRTP, DTLS, TURN and 0x0E
+byte 1   1                     RELAY_VERSION, raised on any change to the frame
+byte 2   4 or 6                the player's address family
+         4 or 16 bytes         the address (an IPv4-mapped address is written as IPv4)
+         u16 big-endian        the port
+         the MNP datagram      unchanged; the gateway never reads it
+```
+
+- Only a gateway ever sends `0x0D`, and only on loopback. No endpoint sends it: every byte an
+  endpoint sends is still in `0x80`–`0xBF`. The browser never writes or sees a frame, and the
+  server's replies go back unframed to the session's port. `WIRE_REVISION` is unchanged.
+- A server reads frames only from `net.trusted_gateways` (`EndpointDesc::trusted_gateways`),
+  which holds loopback addresses only; any other entry refuses to start the endpoint. Entries and
+  sources are matched in canonical form (`::ffff:127.0.0.13` is `127.0.0.13`). From a trusted
+  source every datagram must be a frame around an MNP datagram, or it is dropped as
+  `relay_malformed`: another version or family, too few bytes, a peer that is unspecified,
+  multicast, broadcast or on port 0, an empty or non-MNP inner datagram, or a frame inside a
+  frame. So a direct client on a trusted address cannot connect. With the list empty the path is
+  exactly as before: a `0x0D` datagram is foreign.
+- **Two addresses per connection.** `Connection::remote_addr` is the session's loopback port:
+  sends, the cookie's address, TRAN-17's checks and budgets and TRAN-18's confirmed set key on
+  it. `Connection::peer_addr` is the player's address the frame named (equal to `remote_addr` for
+  a direct client): bans (`Endpoint::ban`, which takes `peer_addr().ip()`; a ban on the gateway's
+  own address reaches no relayed player), the TRAN-14 handshake limiter and the TRAN-13
+  used-token record key on it. A relayed handshake's cookie also binds the player's address, so a
+  response naming another player fails the cookie.
+- **A session keeps its player.** A frame for a connection that names another player is dropped
+  before the replay window, the budget and the AEAD, and counted only as `relay_peer_changed`,
+  never as the player's malformed packet. The gateway pins the first address for the session's
+  life and does not re-key on a QUIC migration, so a migrated player keeps their first address
+  for bans and limits.
+- On the batched backend each trusted gateway source (one session) takes its own TRAN-18
+  unconfirmed budget, so one browser player cannot stall the others' joins; the IO threads still
+  parse nothing.
+- The `relay_*` counts are `EndpointCounters` fields and `euc.net.transport.relay_*` metrics.
+  Like `foreign_datagrams`, they never reach a connection's counters, a ban or anti-cheat.
+- `peer_addr` is a player's IP: it is handled as `remote_addr` is, never in telemetry.
+
 ### Handshake and connect tokens
 
 ```mermaid
@@ -304,6 +354,40 @@ second up to the replication-requested budget. Random loss alone does not reduce
 (Wi-Fi and mobile drop packets without congestion); loss correlated with rising delay does. The
 controller exposes `available_bandwidth` so replication can lower update rates for distant
 entities instead of letting packets queue.
+
+### WebTransport gateway
+
+`euc_webtransport_gw` (TRAN-35; reviews/tran35-crate-ruling.md) is a `service` crate and its own
+process (`euc-webtransport-gw`), run beside a dedicated server in its network namespace. It
+terminates browsers' WebTransport sessions (HTTP/3 over QUIC, `wtransport` with ring) and relays
+each session's datagrams to the server's game port, framed as above; the server never speaks
+WebTransport and links no async runtime. It holds no connect-token key and no packet key and
+never reads an MNP packet.
+
+- **TLS** only from `euc_tls` (`quic`): a PEM pair in a deployment, or for development an ECDSA
+  P-256 certificate valid under 14 days whose SHA-256 a browser pins (`serverCertificateHashes`).
+  TLS 1.3, ALPN `h3`, no 0-RTT. The certificate can be swapped for new sessions while it runs.
+- **Before the handshake:** an address that has not proved it receives is retried; attempts are
+  held to `net.gateway.attempts_per_s` (burst `net.gateway.attempt_burst`) per address and
+  `net.gateway.global_attempts_per_s` in all, and refused past `net.gateway.sessions_per_address`
+  per address or `net.gateway.max_sessions` in all. An IPv6 address is keyed by its /64.
+- **After it:** one deadline (`net.gateway.handshake_timeout_ms`) for the handshake and the
+  CONNECT request; another path gets 404 (`net.gateway.path`); an Origin not in
+  `net.gateway.origins`, or none, gets 403. QUIC limits (idle timeout, stream counts and windows,
+  datagram buffers) are set explicitly.
+- **Relaying:** each session binds a socket on the gateway's trusted loopback address (never the
+  wildcard), connected to the server's game address, so only the server's datagrams go back to
+  the browser. Datagrams from one address, across its sessions, are held to
+  `net.gateway.datagrams_per_s`; a browser datagram longer than `MAX_DATAGRAM` less the largest
+  frame (21 bytes) is dropped. A closed session's port stays bound, reads discarded, for
+  `net.gateway.port_quarantine_s` before another session may get it, so the server's packets for
+  an old connection never reach a new player.
+- **Ports:** a session's port is charged from admission until its quarantine ends, against
+  `net.gateway.max_ports` in all and `net.gateway.ports_per_address` per address, so an address
+  that opens and closes sessions quickly fills only its own share and others still join. Each held
+  port is an open file: on Linux the gateway refuses to start when the soft open-file limit cannot
+  hold `max_ports` and 64 more (`FD_MARGIN`), and it refuses port caps below the session caps. A
+  deployment sets the limit (`ulimit -n`, or the pod's) to match.
 
 ### Server socket scaling and threading
 
@@ -926,6 +1010,16 @@ exceptional.
 - **Console socket constraints.** Platform SDKs may restrict raw UDP, require platform relays or
   mandate their encryption. Mitigation: `RelayProvider`/`DatagramPath` abstraction from v1; keep
   MNP encryption optional only where the platform layer already guarantees it (human decision).
+- **The relay's trust boundary** (TRAN-35, reviews/tran35-relay-framing-ruling.md). A trusted
+  gateway may claim any player address, and trust is by source address, so it is safe only on
+  loopback, inside the server's network namespace: any process there can claim an address (it
+  could already flood the game port). Linux's `net.ipv4.conf.*.route_localnet` must stay 0, or
+  loopback sources could arrive from the wire. No byte-transparent UDP forwarder (a socat tunnel,
+  a dev relay, a sidecar proxy) may send to the game port from a trusted address, since it would
+  carry internet-made frames inside the boundary. An off-host gateway, or a public relay reusing
+  the frame (TRAN-07), needs an authenticated frame (a MAC under a deployment key never kept in
+  settings) and a ruling of its own. A compromised gateway can make bans and limits hit innocent
+  addresses or dodge them; it cannot read or forge MNP packets.
 - **Middlebox interference** (UDP blocked on some corporate/campus networks). Mitigation: QUIC
   over UDP 443 first; last-resort TCP/WebSocket relay tunnel (higher latency, flagged in UI).
 - **DoS at scale.** Volumetric attacks exceed what in-process filtering can absorb. Mitigation:

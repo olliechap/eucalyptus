@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use euc_renderer::Recorder;
 use euc_rhi::{
     BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
     BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorAttachment,
@@ -397,20 +398,18 @@ impl UiDraw {
     /// Records the draws, hiding the runs under [`DrawCmd::Occlude`] whose anchor `depth` (a
     /// reverse-Z depth texture of the scene, any size) says the scene is in front. Needs a
     /// draw made with the view's projection ([`UiRenderer::draw_layers`]).
-    pub fn record_occluded(&self, encoder: &mut CommandEncoder, depth: Texture) {
+    pub fn record_occluded(&self, rec: &mut impl Recorder, depth: Texture) {
         if self.batches.is_empty() {
             return;
         }
-        encoder.set_pipeline(self.pipeline);
-        encoder.bind_transient(
+        rec.encoder().set_pipeline(self.pipeline);
+        rec.bind_sequential(
             2,
-            &BindGroupDesc::sequential(
-                "euc_ui.scene_depth",
-                self.depth_layout,
-                vec![BindingResource::Texture(depth)],
-            ),
+            "euc_ui.scene_depth",
+            self.depth_layout,
+            [BindingResource::Texture(depth)],
         );
-        self.record_batches(encoder);
+        self.record_batches(rec.encoder());
     }
 
     fn record_batches(&self, encoder: &mut CommandEncoder) {

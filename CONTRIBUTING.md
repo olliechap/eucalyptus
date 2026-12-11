@@ -59,7 +59,8 @@ which `rust-toolchain.toml` installs, and `wasm-bindgen-cli` at exactly the `was
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
 ```
 
-It also needs `clang` on `PATH`, which compiles libzstd (`zstd-sys`) for wasm32: `apt-get install
+It also needs `clang` on `PATH`, which compiles libzstd (`zstd-sys`) and, for a client with
+`net`, `ring`'s packet AEAD (TRAN-34) for wasm32: `apt-get install
 clang` on Debian or Ubuntu, LLVM's installer on Windows (`winget install LLVM.LLVM`, then add
 `C:\Program Files\LLVM\bin` to `PATH` and open a new terminal), and on macOS Homebrew's LLVM
 (`brew install llvm`, then put `$(brew --prefix llvm)/bin` first on `PATH`), since Apple's clang

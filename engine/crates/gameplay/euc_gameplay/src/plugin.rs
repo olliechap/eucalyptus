@@ -79,8 +79,10 @@ impl GameplayPlugin {
         world.register_reflected::<crate::Riding>("euc_gameplay::Riding");
         world.register_reflected::<Checkpoint>("euc_gameplay::Checkpoint");
         world.register_reflected::<RespawnPoint>("euc_gameplay::RespawnPoint");
-        world.register_reflected::<CameraRig>("euc_gameplay::CameraRig");
-        world.register_reflected::<CameraView>("euc_gameplay::CameraView");
+        // Presentation state (ECS-24): a rig's lag and its view move with frame times under
+        // `Frame` presentation, so they stay in snapshots and out of state hashes.
+        world.register_reflected_cosmetic::<CameraRig>("euc_gameplay::CameraRig");
+        world.register_reflected_cosmetic::<CameraView>("euc_gameplay::CameraView");
         world.register_reflected::<crate::camera::ViewCandidate>("euc_gameplay::ViewCandidate");
         world.register_reflected::<AimRig>("euc_gameplay::AimRig");
         world.register_reflected::<PawnEye>("euc_gameplay::PawnEye");
@@ -538,7 +540,13 @@ pub(crate) fn frame_rig(world: &mut World, e: Entity, look: Option<(f32, f32)>, 
     // A new target or a snapped one is a discontinuity of the view (GAME-23). It may insert
     // `RigFollowed`, which moves the entity to another archetype, so the rig goes back through
     // a fresh `get_mut`.
+    // A cut the target's drawn discontinuity count shows (a remote pawn's teleport, NETC-26)
+    // snaps the rig as a cut does.
+    let cuts = rig.cuts;
     crate::camera::note_followed(world, e, &mut rig, follow.target);
+    if rig.cuts != cuts {
+        rig.started = false;
+    }
     let shake = rig.shake_at(crate::shake::clock(world), crate::shake::scale(world));
     let view = rig.update_shaken(&query, &follow.filter, &follow.pose, dt, &shake);
     if let Some(slot) = world.get_mut::<CameraRig>(e) {

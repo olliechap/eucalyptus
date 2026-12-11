@@ -8,16 +8,17 @@ use euc_asset_format::bc::{
     bc6h_unquantize_bits, bc7_palette, Bc6hMode, BC6H_ANCHORS, BC6H_MODES, BC6H_WEIGHTS3,
     BC7_WEIGHTS4,
 };
-use euc_asset_format::f32_to_f16;
 pub use euc_asset_format::{
     bc4_decode_block, bc6h_decode_block, bc7_decode_block, CookedTexture, TextureFormat,
 };
+use euc_asset_format::{f32_to_f16, rgb9e5_encode};
 
 use std::sync::Arc;
 
 use euc_kernel::JobSystem;
 
 use crate::bc7::{bc7_encode_block_with, Bc7Quality};
+use crate::etc2::{eac11_encode_block, eac_encode_block, etc2_rgb_encode_block};
 use crate::ir::{Pixels, TextureIr, TextureUsage};
 use crate::raster::{srgb_decode, srgb_encode};
 use crate::AssetError;
@@ -26,7 +27,8 @@ use crate::AssetError;
 ///
 /// 5: BC7 in every mode, chosen per block (APIPE-14).
 /// 6: BC6H nudges every two-region mode near the best, not only the best (APIPE-40).
-pub const TEXTURE_PROCESSOR_VERSION: u32 = 6;
+/// 7: the sRGB stage reads checked-in tables, not the platform's `powf` (APIPE-51).
+pub const TEXTURE_PROCESSOR_VERSION: u32 = 7;
 
 /// Whether a cook target wants block compression.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -36,6 +38,11 @@ pub enum Compression {
     Uncompressed,
     /// BC7 for colour and linear data, BC5 for normal maps, BC6H for HDR.
     Block,
+    /// For adapters without BC (APIPE-50, reviews/apipe50-encoder-ruling.md): ETC2 RGB8 for
+    /// opaque colour and linear data, ETC2 RGBA8 (EAC alpha) where the alpha is not all 255,
+    /// EAC RG11 for normal maps and RGB9E5 for HDR. A new value, not a family inside `Block`,
+    /// so every other target's fingerprint, which prints this, keeps its key.
+    Etc2,
 }
 
 /// Encoder choices a cook makes beyond the target's compression (APIPE-14).
@@ -67,12 +74,12 @@ const BLOCKS_PER_JOB: usize = 8;
 
 /// Encodes `count` 16-byte blocks, block `i` from `encode(i)`, on `jobs` when there is one.
 /// Each result goes to its own index, so the order the jobs run in never shows.
-fn encode_blocks(
+fn encode_blocks<const N: usize>(
     count: usize,
     jobs: Option<&JobSystem>,
-    encode: impl Fn(usize) -> [u8; 16] + Sync,
+    encode: impl Fn(usize) -> [u8; N] + Sync,
 ) -> Vec<u8> {
-    let mut blocks = vec![[0u8; 16]; count];
+    let mut blocks = vec![[0u8; N]; count];
     match jobs {
         Some(jobs) if count > BLOCKS_PER_JOB => {
             jobs.parallel_chunks_mut(&mut blocks, BLOCKS_PER_JOB, |offset, part| {
@@ -168,8 +175,13 @@ pub fn cook_texture_with(
         && level
             .iter()
             .all(|p| p[3] == 1.0 && p[..3].iter().all(|c| !c.is_finite() || *c >= 0.0));
+    // ETC2 RGB8 has no alpha: a texture whose alpha is not all 255 once stored takes RGBA8.
+    let opaque = level
+        .iter()
+        .all(|p| (p[3].clamp(0.0, 1.0) * 255.0).round() == 255.0);
     let format = match (hdr, usage, compression) {
         (true, _, Compression::Block) if bc6h_safe => TextureFormat::Bc6h,
+        (true, _, Compression::Etc2) if bc6h_safe => TextureFormat::Rgb9e5,
         (true, _, _) => TextureFormat::Rgba16F,
         (_, TextureUsage::Color, Compression::Uncompressed) => TextureFormat::Rgba8Srgb,
         (_, TextureUsage::Color, Compression::Block) => TextureFormat::Bc7Srgb,
@@ -177,6 +189,11 @@ pub fn cook_texture_with(
         (_, TextureUsage::Linear, Compression::Block) => TextureFormat::Bc7,
         (_, TextureUsage::Normal, Compression::Uncompressed) => TextureFormat::Rgba8,
         (_, TextureUsage::Normal, Compression::Block) => TextureFormat::Bc5,
+        (_, TextureUsage::Color, Compression::Etc2) if opaque => TextureFormat::Etc2Rgb8Srgb,
+        (_, TextureUsage::Color, Compression::Etc2) => TextureFormat::Etc2Rgba8Srgb,
+        (_, TextureUsage::Linear, Compression::Etc2) if opaque => TextureFormat::Etc2Rgb8,
+        (_, TextureUsage::Linear, Compression::Etc2) => TextureFormat::Etc2Rgba8,
+        (_, TextureUsage::Normal, Compression::Etc2) => TextureFormat::EacRg11,
         (_, TextureUsage::Data | TextureUsage::Pixel, _) => {
             unreachable!("data and pixel images return above")
         }
@@ -267,6 +284,47 @@ fn encode_level(
             .flat_map(|p| p.iter().flat_map(|v| f32_to_f16(*v).to_le_bytes()))
             .collect(),
         TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb => level.iter().flat_map(to8).collect(),
+        TextureFormat::Rgb9e5 => level
+            .iter()
+            .flat_map(|p| rgb9e5_encode([p[0], p[1], p[2]]).to_le_bytes())
+            .collect(),
+        TextureFormat::Etc2Rgb8
+        | TextureFormat::Etc2Rgb8Srgb
+        | TextureFormat::Etc2Rgba8
+        | TextureFormat::Etc2Rgba8Srgb => {
+            let rgba8: Vec<[u8; 4]> = level.iter().map(to8).collect();
+            let alpha = matches!(
+                format,
+                TextureFormat::Etc2Rgba8 | TextureFormat::Etc2Rgba8Srgb
+            );
+            let texels = block_texels(&rgba8, w, h);
+            if alpha {
+                encode_blocks(texels.count, options.jobs.as_deref(), |b| {
+                    let t = texels.get(b);
+                    let mut out = [0u8; 16];
+                    out[..8].copy_from_slice(&eac_encode_block(&t.map(|t| t[3])));
+                    out[8..].copy_from_slice(&etc2_rgb_encode_block(&t));
+                    out
+                })
+            } else {
+                encode_blocks(texels.count, options.jobs.as_deref(), |b| {
+                    etc2_rgb_encode_block(&texels.get(b))
+                })
+            }
+        }
+        TextureFormat::EacRg11 => {
+            // Eleven bits from the float level, not eight: finer than BC5's endpoints.
+            let to11 = |v: f32| round_half_away(v.clamp(0.0, 1.0) * 2047.0) as u16;
+            let rg: Vec<[u16; 2]> = level.iter().map(|p| [to11(p[0]), to11(p[1])]).collect();
+            let texels = block_texels(&rg, w, h);
+            encode_blocks(texels.count, options.jobs.as_deref(), |b| {
+                let t = texels.get(b);
+                let mut out = [0u8; 16];
+                out[..8].copy_from_slice(&eac11_encode_block(&t.map(|t| t[0])));
+                out[8..].copy_from_slice(&eac11_encode_block(&t.map(|t| t[1])));
+                out
+            })
+        }
         TextureFormat::Bc6h => {
             let (w, h) = (w as usize, h as usize);
             let across = w.div_ceil(4);
@@ -302,6 +360,39 @@ fn encode_level(
                 }
             })
         }
+    }
+}
+
+/// A level's 4 x 4 blocks, edges clamped as the BC encoders clamp them.
+struct BlockTexels<'a, T> {
+    level: &'a [T],
+    w: usize,
+    h: usize,
+    across: usize,
+    count: usize,
+}
+
+fn block_texels<T: Copy>(level: &[T], w: u32, h: u32) -> BlockTexels<'_, T> {
+    let (w, h) = (w as usize, h as usize);
+    let across = w.div_ceil(4);
+    BlockTexels {
+        level,
+        w,
+        h,
+        across,
+        count: across * h.div_ceil(4),
+    }
+}
+
+impl<T: Copy> BlockTexels<'_, T> {
+    /// Block `b`'s texels, row-major.
+    fn get(&self, b: usize) -> [T; 16] {
+        let (bx, by) = (b % self.across, b / self.across);
+        std::array::from_fn(|i| {
+            let x = (bx * 4 + i % 4).min(self.w - 1);
+            let y = (by * 4 + i / 4).min(self.h - 1);
+            self.level[y * self.w + x]
+        })
     }
 }
 
@@ -1261,6 +1352,136 @@ mod tests {
         (cooked, back, db, max)
     }
 
+    /// APIPE-50: the `Etc2` compression picks its format by usage and alpha, and each format
+    /// reads back near its source (measured here; the bounds sit just under the measure).
+    #[test]
+    fn etc2_cooks_each_usage_to_its_format_within_its_bound() {
+        let (w, h) = (64, 48);
+        let cook = |rgba: Vec<u8>, usage| {
+            let texture = TextureIr {
+                name: "t".into(),
+                width: w,
+                height: h,
+                pixels: Pixels::Rgba8(rgba),
+                srgb: usage == TextureUsage::Color,
+            };
+            cook_texture(&texture, usage, Compression::Etc2, true).unwrap()
+        };
+        let opaque = |mut rgba: Vec<u8>| {
+            rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+            rgba
+        };
+        let rgb_psnr = |a: &[u8], b: &[u8]| {
+            let rgb = |v: &[u8]| -> Vec<u8> { v.chunks(4).flat_map(|p| p[..3].to_vec()).collect() };
+            psnr(&rgb(a), &rgb(b))
+        };
+        let alpha_psnr = |a: &[u8], b: &[u8]| {
+            let alpha = |v: &[u8]| -> Vec<u8> { v.chunks(4).map(|p| p[3]).collect() };
+            psnr(&alpha(a), &alpha(b))
+        };
+        let mut measured = Vec::new();
+        for (name, image) in [
+            ("smooth", smooth_image(w, h)),
+            ("independent", test_image(w, h)),
+        ] {
+            for usage in [TextureUsage::Linear, TextureUsage::Color] {
+                let srgb = usage == TextureUsage::Color;
+                let cooked = cook(opaque(image.clone()), usage);
+                let want = if srgb {
+                    TextureFormat::Etc2Rgb8Srgb
+                } else {
+                    TextureFormat::Etc2Rgb8
+                };
+                assert_eq!(cooked.format, want);
+                assert_eq!(cooked.mips.len(), 7);
+                assert_eq!(cooked.mips[0].len(), 16 * 12 * 8);
+                let back = cooked.level_rgba8(0).unwrap();
+                measured.push((name, usage, rgb_psnr(&opaque(image.clone()), &back), None));
+                let cooked = cook(image.clone(), usage);
+                let want = if srgb {
+                    TextureFormat::Etc2Rgba8Srgb
+                } else {
+                    TextureFormat::Etc2Rgba8
+                };
+                assert_eq!(cooked.format, want);
+                assert_eq!(cooked.mips[0].len(), 16 * 12 * 16);
+                let back = cooked.level_rgba8(0).unwrap();
+                measured.push((
+                    name,
+                    usage,
+                    rgb_psnr(&image, &back),
+                    Some(alpha_psnr(&image, &back)),
+                ));
+            }
+        }
+        eprintln!("ETC2 PSNR (image, usage, rgb dB, alpha dB): {measured:.2?}");
+        for (name, usage, rgb, alpha) in &measured {
+            // Measured 43.8 and 47.5 dB, alpha 48.7 and 53.5 (APIPE-50).
+            let floor = if *name == "smooth" { 43.0 } else { 47.0 };
+            assert!(*rgb > floor, "{name} {usage:?}: rgb {rgb:.1} dB");
+            if let Some(alpha) = alpha {
+                assert!(*alpha > 48.0, "{name} {usage:?}: alpha {alpha:.1} dB");
+            }
+        }
+        // A normal map is EAC RG11: two channels, finer than eight bits.
+        let normal = cook(opaque(smooth_image(w, h)), TextureUsage::Normal);
+        assert_eq!(normal.format, TextureFormat::EacRg11);
+        assert_eq!(normal.mips[0].len(), 16 * 12 * 16);
+        let back = normal.level_rgba8(0).unwrap();
+        let rg = |v: &[u8]| -> Vec<u8> { v.chunks(4).flat_map(|p| p[..2].to_vec()).collect() };
+        let db = psnr(&rg(&smooth_image(w, h)), &rg(&back));
+        eprintln!("EAC RG11 PSNR on the normal map's two channels: {db:.2} dB");
+        // Measured 47.1 dB.
+        assert!(db > 46.5, "RG11 {db:.1} dB");
+        // Re-encoding gives the same bytes.
+        assert_eq!(
+            cook(smooth_image(w, h), TextureUsage::Linear),
+            cook(smooth_image(w, h), TextureUsage::Linear)
+        );
+    }
+
+    /// APIPE-50 C6: an HDR texture that BC6H holds cooks to RGB9E5 under `Etc2`, and one it
+    /// cannot hold (alpha, negatives) stays RGBA16F as on every target.
+    #[test]
+    fn etc2_cooks_hdr_to_rgb9e5() {
+        let hdr = |alpha: f32, low: f32| TextureIr {
+            name: "hdr".into(),
+            width: 8,
+            height: 4,
+            pixels: Pixels::RgbaF32(
+                (0..32)
+                    .flat_map(|i| [i as f32 * 0.75, low, 1000.0 / (i + 1) as f32, alpha])
+                    .collect(),
+            ),
+            srgb: false,
+        };
+        let cooked =
+            cook_texture(&hdr(1.0, 0.0), TextureUsage::Color, Compression::Etc2, true).unwrap();
+        assert_eq!(cooked.format, TextureFormat::Rgb9e5);
+        assert_eq!(cooked.mips.len(), 4);
+        assert_eq!(cooked.mips[0].len(), 32 * 4);
+        let back = cooked.level_rgba16f(0).unwrap();
+        for (i, texel) in back.chunks(8).enumerate() {
+            let v = |c: usize| f16_to_f32(u16::from_le_bytes([texel[2 * c], texel[2 * c + 1]]));
+            let want = [i as f32 * 0.75, 0.0, 1000.0 / (i + 1) as f32];
+            let largest = want.iter().cloned().fold(0.0, f32::max);
+            for (c, want) in want.into_iter().enumerate() {
+                // Nine mantissa bits of the largest channel's exponent, plus the half store.
+                let got = v(c);
+                assert!(
+                    (got - want).abs() <= largest / 256.0 + want / 1024.0,
+                    "{i} {c}: {got} {want}"
+                );
+            }
+            assert_eq!(v(3), 1.0);
+        }
+        for source in [hdr(0.5, 0.0), hdr(1.0, -1.0)] {
+            let cooked =
+                cook_texture(&source, TextureUsage::Color, Compression::Etc2, true).unwrap();
+            assert_eq!(cooked.format, TextureFormat::Rgba16F);
+        }
+    }
+
     #[test]
     fn bc7_meets_its_error_bound() {
         let (w, h) = (64, 48);
@@ -1902,5 +2123,103 @@ mod tests {
             bytes, golden,
             "BC6H cook bytes changed; bump TEXTURE_PROCESSOR_VERSION"
         );
+    }
+
+    /// APIPE-50 C6: RGB9E5 against the half-float source on BC6H's gradients, in stops.
+    #[test]
+    fn rgb9e5_round_trip_error_bound() {
+        let (w, h) = (64, 48);
+        let source = hdr_gradients(w, h);
+        let texture = TextureIr {
+            name: "hdr".into(),
+            width: w,
+            height: h,
+            pixels: Pixels::RgbaF32(source.clone()),
+            srgb: false,
+        };
+        let cooked = cook_texture(&texture, TextureUsage::Linear, Compression::Etc2, true).unwrap();
+        assert_eq!(cooked.format, TextureFormat::Rgb9e5);
+        assert_eq!(
+            cooked.mips[0].len(),
+            (w * h * 4) as usize,
+            "half of RGBA16F"
+        );
+        let back: Vec<f32> = cooked
+            .level_rgba16f(0)
+            .unwrap()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| f16_to_f32(u16::from_le_bytes(*c)))
+            .collect();
+        let errors: Vec<f32> = source
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(back.as_chunks::<4>().0)
+            .flat_map(|(s, d)| (0..3).map(move |c| log_error(s[c], d[c])))
+            .collect();
+        let mean = errors.iter().sum::<f32>() / errors.len() as f32;
+        let worst = errors.iter().copied().fold(0.0, f32::max);
+        eprintln!("RGB9E5 gradients: mean {mean:.4}, worst {worst:.4} stops");
+        assert!(mean < RGB9E5_MEAN_STOPS, "mean log2 error {mean}");
+        assert!(worst < RGB9E5_WORST_STOPS, "worst log2 error {worst}");
+    }
+
+    /// Bounds just above RGB9E5's measure on `hdr_gradients`: mean 0.0015 and worst 0.0089
+    /// stops, against BC6H's 0.0134 and 0.0695 (APIPE-50 C6).
+    const RGB9E5_MEAN_STOPS: f32 = 0.002;
+    const RGB9E5_WORST_STOPS: f32 = 0.011;
+
+    /// APIPE-50 C2 and C6: the `web-client-etc2` formats' cooked bytes, pinned as files a
+    /// person reviews (`EUC_BLESS=1` writes them after a deliberate change).
+    #[test]
+    fn etc2_format_goldens() {
+        let rgba = |w: u32, h: u32, usage| {
+            let texture = TextureIr {
+                name: "golden".into(),
+                width: w,
+                height: h,
+                pixels: Pixels::Rgba8(smooth_image(w, h)),
+                srgb: usage == TextureUsage::Color,
+            };
+            cook_texture(&texture, usage, Compression::Etc2, true).unwrap()
+        };
+        let hdr = TextureIr {
+            name: "hdr".into(),
+            width: 8,
+            height: 8,
+            pixels: Pixels::RgbaF32(golden_hdr()),
+            srgb: false,
+        };
+        let cases = [
+            (
+                "etc2_rgba8_srgb.mtex",
+                rgba(12, 8, TextureUsage::Color),
+                TextureFormat::Etc2Rgba8Srgb,
+            ),
+            (
+                "eac_rg11.mtex",
+                rgba(12, 8, TextureUsage::Normal),
+                TextureFormat::EacRg11,
+            ),
+            (
+                "rgb9e5_gradients.mtex",
+                cook_texture(&hdr, TextureUsage::Linear, Compression::Etc2, true).unwrap(),
+                TextureFormat::Rgb9e5,
+            ),
+        ];
+        for (name, cooked, format) in cases {
+            assert_eq!(cooked.format, format, "{name}");
+            let bytes = cooked.encode();
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/golden")
+                .join(name);
+            if std::env::var_os("EUC_BLESS").is_some() {
+                std::fs::write(&path, &bytes).unwrap();
+            }
+            let golden = std::fs::read(&path).unwrap_or_else(|_| panic!("tests/golden/{name}"));
+            assert_eq!(bytes, golden, "{name}: cook bytes changed");
+        }
     }
 }

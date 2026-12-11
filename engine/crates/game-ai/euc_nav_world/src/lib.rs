@@ -8,7 +8,8 @@
 //!   like any two tiles.
 //! - [`NavCellData`] is a cell's cooked tiles and their payload format (magic `MNVC`).
 //! - [`NavTileKind`] is the payload kind, and [`StreamedNavMesh`] the world resource it
-//!   keeps: the navmesh and the tiles each active cell put in it.
+//!   keeps: the navmesh and the tiles each active cell put in it. [`NavMemory`] reads
+//!   navigation's resident CPU bytes: the kind's arena bytes and its heap charge (NAV-20).
 //!
 //! - [`LaneChunkKind`] is the `"lane"` payload kind (NAV-16): a cell's `.mlane` chunk goes
 //!   into the world's [`StreamedLaneGraph`] while the cell is active, joined by lane key to
@@ -29,7 +30,7 @@ mod lane;
 mod layout;
 mod payload;
 
-pub use kind::{register_payload_kind, NavTileKind, StreamedNavMesh, NAV_KIND};
+pub use kind::{register_payload_kind, NavMemory, NavTileKind, StreamedNavMesh, NAV_KIND};
 pub use lane::{
     register_lane_payload_kind, LaneCellLayout, LaneChunkKind, StreamedLaneGraph, LANE_KIND,
 };

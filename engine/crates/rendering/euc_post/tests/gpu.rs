@@ -826,11 +826,13 @@ fn colour_filters_apply_their_matrix_and_the_setting_turns_them_on() {
     let Some(mut rig) = Rig::new(true, stack) else {
         return;
     };
+    // Left, a warm red; right, a saturated green the deutan correction pushes below 0 in blue,
+    // so the range step runs.
     rig.show(|x, _| {
         if x < SIZE / 2 {
             [2.0, 0.3, 0.3]
         } else {
-            [0.6, 1.2, 0.3]
+            [0.05, 3.0, 0.02]
         }
     });
     rig.render(2, 1.0 / 60.0);
@@ -846,17 +848,57 @@ fn colour_filters_apply_their_matrix_and_the_setting_turns_them_on() {
     );
     rig.render(1, 1.0 / 60.0);
     let filtered = rig.read(Stage::Final);
-    let m = AccessSettings {
+    let f = AccessSettings {
         filter: ColorVision::Deutan,
         ..AccessSettings::default()
     }
-    .filter_matrix();
+    .color_filter();
+    let right = decode(px(&plain, 50, 40));
+    assert!(
+        f.unfitted(right).iter().any(|v| *v < 0.0),
+        "the green leaves the range: {:?}",
+        f.unfitted(right)
+    );
     for (x, y) in [(5, 5), (50, 40)] {
-        let want = euc_post::access::apply(&m, decode(px(&plain, x, y)));
+        let want = f.apply(decode(px(&plain, x, y)));
         let got = px(&filtered, x, y);
         for c in 0..3 {
-            let w = srgb_encode(want[c].clamp(0.0, 1.0));
+            let w = srgb_encode(want[c]);
             assert!((got[c] - w).abs() < 0.01, "({x}, {y}) {got:?} vs {want:?}");
+        }
+    }
+    // Brettel's tritan simulation at half severity: the two halves fall on its two planes.
+    rig.r.apply_settings(&|key| match key {
+        "r.post.colorblind_simulation" => Some(SettingValue::Text("tritan".into())),
+        "r.post.colorblind_simulation_severity" => Some(SettingValue::Float(0.5)),
+        _ => None,
+    });
+    rig.render(1, 1.0 / 60.0);
+    let simulated = rig.read(Stage::Final);
+    let f = AccessSettings {
+        filter: ColorVision::Deutan,
+        simulation: ColorVision::Tritan,
+        simulation_severity: 0.5,
+        ..AccessSettings::default()
+    }
+    .color_filter();
+    let sides: Vec<bool> = [(5, 5), (50, 40)]
+        .iter()
+        .map(|(x, y)| {
+            let c = decode(px(&plain, *x, *y));
+            (0..3).map(|j| f.separation[j] * c[j]).sum::<f32>() < 0.0
+        })
+        .collect();
+    assert_ne!(sides[0], sides[1], "one pixel on each plane");
+    for (x, y) in [(5, 5), (50, 40)] {
+        let want = f.apply(decode(px(&plain, x, y)));
+        let got = px(&simulated, x, y);
+        for c in 0..3 {
+            let w = srgb_encode(want[c]);
+            assert!(
+                (got[c] - w).abs() < 0.01,
+                "tritan ({x}, {y}) {got:?} vs {want:?}"
+            );
         }
     }
 }

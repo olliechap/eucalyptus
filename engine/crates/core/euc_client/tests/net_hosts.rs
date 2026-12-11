@@ -1,8 +1,11 @@
 //! KERN-35: the engine's two networked hosts over transport's in-memory loopback. A headless
-//! `DedicatedServerHost` (telemetry's, on the kernel's networked tick) and a `NetClientLoop`
+//! `DedicatedServerHost` (`euc_server`'s since KERN-38, on the kernel's networked tick; its
+//! run on the server tick loop alone is `euc_server/tests/server_loop.rs`) and a `NetClientLoop`
 //! run N ticks with telemetry on: the client reports `net.connect`, `net.stats`,
 //! `net.prediction` and, when it quits, `net.disconnect`; the server reports `net.server`. With
-//! consent off, or `telemetry.upload` off, neither keeps any. The keys and tokens are fixed test
+//! consent off, or `telemetry.upload` off, neither keeps any. With crash-only consent
+//! (`Consent::Crashes`, the one partial level; KERN-40) neither keeps a network event, and each
+//! keeps the one crash event the test emits through its own telemetry client. The keys and tokens are fixed test
 //! values derived from strings, for the loopback link only, as the netcode plugin tests make them.
 
 use std::collections::BTreeSet;
@@ -11,13 +14,13 @@ use std::net::SocketAddr;
 use euc_client::{NetClientDesc, NetClientLoop};
 use euc_ecs::{World, WorldDesc};
 use euc_input::{InputFrame, InputSchema};
-use euc_kernel::{AppDesc, AppMode, ManualLoopClock};
+use euc_kernel::{AppDesc, AppMode};
 use euc_netcode::{netcode_channels, InputRequest, NetcodeConfig, Prediction};
 use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, StepMode};
 use euc_replication::{replication_channels, NetClassDesc, ReplicationConfig, ReplicationRegistry};
+use euc_server::{DedicatedServerDesc, DedicatedServerHost, ServerTelemetryDesc};
 use euc_telemetry::{
-    BuildId, Consent, DedicatedServerDesc, DedicatedServerHost, EventRegistry, ServerTelemetryDesc,
-    SessionId, TelemetryClient, TelemetrySettings,
+    BuildId, Consent, EventRegistry, Prop, SessionId, TelemetryClient, TelemetrySettings,
 };
 use euc_transport::{
     ChannelLayout, ClientId, ConnectToken, Endpoint, EndpointDesc, Key, LoopbackNet, NetClock,
@@ -173,11 +176,23 @@ struct Run {
     client: Events,
     server: Events,
     connected: bool,
+    /// Events each side's sink refused for consent, (client, server): what a host offered
+    /// that its consent did not cover.
+    refused: (u64, u64),
 }
 
 /// Runs the session with both sides' telemetry under `settings`: the client quits at
 /// [`QUIT`] and the server runs on to [`TICKS`].
 fn run(settings: TelemetrySettings) -> Run {
+    run_with(settings, None)
+}
+
+/// The tick [`run_with`] emits its crash events on: connected, before the quit.
+const CRASH_TICK: u32 = 120;
+
+/// [`run`], and with `crash` set, emits one `crash` event at [`CRASH_TICK`] through each
+/// side's own telemetry client (the client's, and the one the server host reports to).
+fn run_with(settings: TelemetrySettings, crash: Option<&str>) -> Run {
     let net = LoopbackNet::new();
     let mut server = server(&net, settings);
     let mut client = client(&net);
@@ -190,6 +205,22 @@ fn run(settings: TelemetrySettings) -> Run {
     let mut connected = false;
     for tick in 1..=TICKS {
         server.step_ticks(1);
+        if let (Some(frame), CRASH_TICK) = (crash, tick) {
+            let props = [
+                ("top_frame", Prop::Str(frame.into())),
+                ("frames", Prop::Int(3)),
+            ];
+            let time = f64::from(tick) * DT;
+            assert!(
+                client_t.emit("crash", time, &props).unwrap(),
+                "client crash"
+            );
+            let server_t = server.telemetry().lock().unwrap();
+            assert!(
+                server_t.emit("crash", time, &props).unwrap(),
+                "server crash"
+            );
+        }
         if tick < QUIT {
             client.frame(DT, &client_t);
             connected |= client.is_connected();
@@ -198,8 +229,10 @@ fn run(settings: TelemetrySettings) -> Run {
             assert!(client.is_closed() && !client.is_connected());
         }
     }
+    let server_refused = server.telemetry().lock().unwrap().sink().stats().refused;
     let server_t = kept(&server.telemetry().lock().unwrap());
     Run {
+        refused: (client_t.sink().stats().refused, server_refused),
         client: kept(&client_t),
         server: server_t,
         connected,
@@ -225,6 +258,7 @@ fn the_hosts_report_their_links() {
         client,
         server,
         connected,
+        ..
     } = run(on());
     assert!(connected, "the client connected");
 
@@ -338,6 +372,63 @@ fn without_consent_neither_host_keeps_anything() {
     assert_eq!((run.client, run.server), (Vec::new(), Vec::new()));
 }
 
+/// KERN-40 (`reviews/kern40-consent-ruling.md`): at `Consent::Crashes` the sinks are live and
+/// keep crash events, so a host gate written as "anything allowed" instead of the event's own
+/// class would offer network events here, where the consent-off test cannot tell. The sink
+/// refuses them too, so the test also holds each sink's refusals at 0: the hosts never build
+/// an event their consent does not cover.
+#[test]
+fn with_crash_consent_the_hosts_keep_only_crashes() {
+    let crashes = TelemetrySettings {
+        consent: Consent::Crashes,
+        ..on()
+    };
+    let run = run_with(crashes, Some("kern40_frame"));
+    assert!(run.connected, "the session ran");
+    assert_eq!(
+        run.refused,
+        (0, 0),
+        "a host offered an event its consent does not cover"
+    );
+    let registry = EventRegistry::engine().unwrap();
+    for (side, events) in [("client", &run.client), ("server", &run.server)] {
+        let names: Vec<&str> = events.iter().map(|(n, _)| n.as_str()).collect();
+        // Exactly the crash this side emitted: no net.connect, net.disconnect, net.stats,
+        // net.prediction or net.server, and no other class.
+        assert_eq!(names, ["crash"], "{side}");
+        for (name, _) in events {
+            let class = registry.schema(registry.id(name).unwrap()).unwrap().class;
+            assert_eq!(
+                class,
+                euc_telemetry::EventClass::Crash,
+                "{side} kept {name}"
+            );
+        }
+        let (_, props) = &events[0];
+        assert_eq!(props["top_frame"], "kern40_frame", "{side}");
+        assert_eq!(props["frames"], 3, "{side}");
+    }
+    // Nothing kept names a machine, a connection or a player.
+    let all = run
+        .client
+        .iter()
+        .chain(&run.server)
+        .map(|(n, p)| format!("{n} {p}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for needle in [
+        "127.0.0.1".to_string(),
+        SERVER_PORT.to_string(),
+        CLIENT_PORT.to_string(),
+        CLIENT_ID.to_string(),
+        format!("{CLIENT_ID:x}"),
+        "token".to_string(),
+        "addr".to_string(),
+    ] {
+        assert!(!all.contains(&needle), "{needle} is in an event:\n{all}");
+    }
+}
+
 #[test]
 fn with_upload_off_neither_host_keeps_anything() {
     let off = TelemetrySettings {
@@ -347,38 +438,4 @@ fn with_upload_off_neither_host_keeps_anything() {
     let run = run(off);
     assert!(run.connected, "the session ran");
     assert_eq!((run.client, run.server), (Vec::new(), Vec::new()));
-}
-
-/// The server host on the kernel's server tick loop (KERN-10) with a manual clock: each tick
-/// steps the telemetry after the poll, so the first tick's `net.server` is kept.
-#[test]
-fn the_server_host_runs_on_the_server_tick_loop() {
-    let net = LoopbackNet::new();
-    let mut server = server(&net, on());
-    assert!(server
-        .app()
-        .frame_loop()
-        .callbacks()
-        .any(|(_, name)| name == euc_telemetry::SERVER_TELEMETRY));
-    let mut clock = ManualLoopClock::new(0);
-    let ticks = std::cell::Cell::new(0u32);
-    let summary = server
-        .run(
-            &mut clock,
-            || ticks.get() >= 10,
-            |_| ticks.set(ticks.get() + 1),
-        )
-        .unwrap();
-    assert_eq!(summary.ticks, 10);
-    let telemetry = server.telemetry().lock().unwrap();
-    let raw = telemetry.sink().drain(usize::MAX);
-    assert_eq!(raw.len(), 1, "one report a second");
-    // The server's session is this run's, never one it was given.
-    assert_eq!(raw[0].session, SessionId::for_this_run());
-    let json = EventRegistry::engine().unwrap().to_json(&raw[0]).unwrap();
-    assert_eq!(json["name"], "net.server");
-    assert_eq!(json["props"]["bots"], SEATS as i64);
-    assert_eq!(json["props"]["connections"], 0);
-    drop(telemetry);
-    server.shutdown();
 }

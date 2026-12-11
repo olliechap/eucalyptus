@@ -30,6 +30,10 @@ fn cooks() -> Vec<Vec<u8>> {
         (32, 64, 16, VtPageFormat::Bc5Unorm, VtAddress::Clamp),
         (32, 32, 16, VtPageFormat::Rgba16Float, VtAddress::Clamp),
         (32, 32, 16, VtPageFormat::Bc6hUfloat, VtAddress::Wrap),
+        // APIPE-50c's formats, with real cooked headers and indexes.
+        (64, 32, 16, VtPageFormat::Etc2Rgba8Srgb, VtAddress::Clamp),
+        (32, 64, 16, VtPageFormat::EacRg11Unorm, VtAddress::Wrap),
+        (32, 32, 16, VtPageFormat::Rgb9e5Ufloat, VtAddress::Clamp),
     ]
     .into_iter()
     .map(|(w, h, page, format, address)| {

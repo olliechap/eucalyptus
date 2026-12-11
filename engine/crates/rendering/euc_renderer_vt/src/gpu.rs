@@ -38,14 +38,21 @@ pub fn atlas_format(format: VtPageFormat) -> Format {
         VtPageFormat::Bc7Srgb => Format::Bc7RgbaUnormSrgb,
         VtPageFormat::Bc5Unorm => Format::Bc5RgUnorm,
         VtPageFormat::Bc6hUfloat => Format::Bc6hRgbUfloat,
+        VtPageFormat::Etc2Rgba8Unorm => Format::Etc2Rgba8Unorm,
+        VtPageFormat::Etc2Rgba8Srgb => Format::Etc2Rgba8UnormSrgb,
+        VtPageFormat::EacRg11Unorm => Format::EacRg11Unorm,
+        VtPageFormat::Rgb9e5Ufloat => Format::Rgb9e5Ufloat,
     }
 }
 
 /// What an atlas of `format` pages holds on `device`: the format itself, or, for a block
-/// format on an adapter without BC (or a device asked for none), its uncompressed format,
-/// which each page is transcoded to as it lands (REND-40).
+/// format whose compression family the device lacks (an adapter without BC, or a device asked
+/// for none), its uncompressed format, which each page is transcoded to as it lands (REND-40).
+/// The family is checked against its own caps flag (APIPE-50 C4): BC pages need BC, and
+/// `web-client-etc2`'s ETC2 and EAC pages need ETC2 (APIPE-50c). RGB9E5 is core and always held
+/// as it is.
 pub fn atlas_page_format(device: &Device, format: VtPageFormat) -> VtPageFormat {
-    if format.is_block() && !device.caps().texture_compression_bc {
+    if !device.caps().supports(atlas_format(format)) {
         format.uncompressed()
     } else {
         format
@@ -153,8 +160,17 @@ impl VtGpu {
                 side,
                 side,
                 atlas_format(format),
-                // Copied from when the atlas resizes.
-                TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC,
+                // Copied from when the atlas resizes; an uncompressed atlas is also drawn into
+                // by runtime textures' producers (REND-44). RGB9E5 cannot be rendered to
+                // (APIPE-50c), so its atlas, as a block one, is only copied into.
+                if format.is_block() || format == VtPageFormat::Rgb9e5Ufloat {
+                    TextureUsage::SAMPLED | TextureUsage::COPY_DST | TextureUsage::COPY_SRC
+                } else {
+                    TextureUsage::SAMPLED
+                        | TextureUsage::COPY_DST
+                        | TextureUsage::COPY_SRC
+                        | TextureUsage::COLOR_TARGET
+                },
             ))
             .map_err(rhi)
     }
