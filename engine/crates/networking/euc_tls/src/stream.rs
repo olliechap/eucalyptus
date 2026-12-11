@@ -139,8 +139,11 @@ impl TlsServer {
             ));
         }
         // ring's signer is built from a borrow of a DER buffer this crate owns, and the buffer
-        // is wiped when `key` drops at the end of this statement, so the parsed key is never
-        // freed unwiped (ONLN-27, as `load_pair` does under `tokio`). The PEM is the caller's.
+        // is wiped when it drops at the end of this statement (ONLN-27). rustls's
+        // `with_single_cert` wiped its own parsed DER too; this makes the wipe ours, and tested,
+        // rather than a rustls internal. Still unwiped: ring's parsed key, held for the config's
+        // life; the PEM reader's base64 scratch; rustls's SEC1-to-PKCS#8 wrap for an
+        // `EC PRIVATE KEY`; and the caller's PEM.
         let signing = rustls::crypto::ring::sign::any_supported_type(
             &KeyDer::from_pem_slice(key_pem)
                 .map_err(config_error)?
@@ -544,15 +547,18 @@ mod tests {
 
     #[test]
     fn a_key_ring_refuses_is_wiped_too() {
-        // PKCS#8 framing around bytes that are not a key: parsed, refused by ring, still wiped.
+        // PKCS#8 framing around non-zero bytes that are not a key (the ASCII text
+        // "fake-key-not-a-key"): parsed, refused by ring, still wiped.
         let cert = self_signed(&["localhost"]).unwrap();
         let not_a_key =
-            b"-----BEGIN PRIVATE KEY-----\nAAAAAAAAAAAAAAAAAAAAAA==\n-----END PRIVATE KEY-----\n";
+            b"-----BEGIN PRIVATE KEY-----\nZmFrZS1rZXktbm90LWEta2V5\n-----END PRIVATE KEY-----\n";
         key_wipe_hook::take();
         assert!(TlsServer::from_pem(cert.cert_pem.as_bytes(), not_a_key).is_err());
         let (parsed, wiped) = key_wipe_hook::take();
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(wiped, [(parsed[0].0, parsed[0].1, true)]);
+        assert_eq!(parsed.len(), 1, "one key section parsed");
+        let (addr, len, zero) = parsed[0];
+        assert!(len > 0 && !zero, "the parsed bytes were not zero");
+        assert_eq!(wiped, [(addr, len, true)], "the same buffer, wiped in full");
     }
 
     #[test]
@@ -560,11 +566,16 @@ mod tests {
         let cert = self_signed(&["localhost"]).unwrap();
         let other = self_signed(&["localhost"]).unwrap();
         let err = TlsServer::from_pem(cert.cert_pem.as_bytes(), other.key_pem.as_bytes());
+        // The mismatch itself, not a parse failure, as with_single_cert refused it.
+        let mismatch = config_error(rustls::Error::InconsistentKeys(
+            rustls::InconsistentKeys::KeyMismatch,
+        ))
+        .to_string();
         assert!(
-            err.is_err(),
-            "a mismatched key is refused, as with_single_cert did"
+            matches!(&err, Err(e) if e.to_string() == mismatch),
+            "{err:?}"
         );
         let (_, wiped) = key_wipe_hook::take();
-        assert!(wiped.iter().all(|(_, _, zero)| *zero));
+        assert!(!wiped.is_empty() && wiped.iter().all(|(_, _, zero)| *zero));
     }
 }

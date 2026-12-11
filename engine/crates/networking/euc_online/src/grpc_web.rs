@@ -244,7 +244,7 @@ pub fn request_headers(auth: Option<&[u8]>, timeout: Duration) -> Vec<(&'static 
 }
 
 /// `Bearer <lowercase hex>` in a `String` of exactly its length, so writing it never moves it
-/// and leaves no copy of the token behind (ONLN-28). The caller wipes it.
+/// and leaves no copy of the token in a buffer it outgrew (ONLN-28). The caller wipes it.
 fn bearer(token: &[u8]) -> String {
     use std::fmt::Write;
     let mut value = String::with_capacity("Bearer ".len() + 2 * token.len());
