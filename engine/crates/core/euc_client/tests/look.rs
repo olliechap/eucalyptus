@@ -83,9 +83,11 @@ fn settle(client: &mut Client, camera: &Camera, frames: usize) -> Vec<u8> {
     rgba
 }
 
-/// Compares a settled image with `tests/goldens/{name}.png` by FLIP on a software driver;
-/// `EUC_LOOK_BLESS=1` rewrites the golden after a deliberate change to the look.
-fn against_golden(client: &Client, name: &str, rgba: &[u8]) {
+/// Compares a settled image with `tests/goldens/{name}.png` by FLIP on a software driver, with
+/// a mean of at most `bound` ([`GOLDEN_FLIP`], unless a test measured its own);
+/// `EUC_LOOK_BLESS=1` rewrites the golden after a deliberate change to the look, from a run
+/// held to [`GOLDEN_FLIP`] only: a run with a bound of its own is compared, never blessed.
+fn against_golden(client: &Client, name: &str, rgba: &[u8], bound: f32) {
     use euc_verify::image::{flip, Image, DEFAULT_PPD};
     if !client.renderer.device().info().is_software() {
         eprintln!("{name}: not a software driver, golden skipped");
@@ -95,7 +97,7 @@ fn against_golden(client: &Client, name: &str, rgba: &[u8]) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/goldens")
         .join(format!("{name}.png"));
-    if std::env::var_os("EUC_LOOK_BLESS").is_some() {
+    if std::env::var_os("EUC_LOOK_BLESS").is_some() && bound == GOLDEN_FLIP {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         image.save_png(&path).unwrap();
         eprintln!("{name}: wrote {}", path.display());
@@ -106,15 +108,15 @@ fn against_golden(client: &Client, name: &str, rgba: &[u8]) {
     let result = flip(&golden, &image, DEFAULT_PPD, &[]).expect("flip");
     // The margin, so a near miss shows in the log before it fails.
     eprintln!(
-        "{name}: FLIP mean {} of 0.01 allowed ({:.0}% of the bound), p99 {}, max {}",
+        "{name}: FLIP mean {} of {bound} allowed ({:.0}% of the bound), p99 {}, max {}",
         result.mean,
-        result.mean / 0.01 * 100.0,
+        result.mean / bound * 100.0,
         result.p99,
         result.max
     );
     assert!(
-        result.mean <= 0.01,
-        "{name}: FLIP mean {} against the golden (p99 {}, max {})",
+        result.mean <= bound,
+        "{name}: FLIP mean {} against the golden, {bound} allowed (p99 {}, max {})",
         result.mean,
         result.p99,
         result.max
@@ -278,14 +280,26 @@ fn masked_card_with_history(full_history: bool) {
         card > total / 4 && hole > total / 4,
         "card {card}, hole {hole} of {total}: a checkerboard is about half and half"
     );
-    // A golden for each history format: the two round the flat ground a code apart on about
-    // half its pixels, FLIP 0.0142 between them, more than one golden's bound leaves (POST-24).
-    let golden = if full_history {
-        "masked_card_rgba16f"
+    // One golden, from the compact history players get (POST-26). The Rgba16Float history
+    // differs from it by rounding noise (6 and 5 mantissa bits in the compact one; any lag
+    // under 0.1 code), so it is held to its own measured bound. The bound follows the format
+    // the run used, so a forced full history that fell back to the compact one fails here.
+    let full_used = full_history_used(&client);
+    if full_history {
+        assert!(full_used, "the forced Rgba16Float history was not used");
     } else {
-        "masked_card"
+        assert!(
+            !full_used,
+            "this driver cannot draw to Rg11b10Ufloat, so the compact history the golden \
+             holds was not used"
+        );
+    }
+    let bound = if full_used {
+        MASKED_CARD_FULL_HISTORY_FLIP
+    } else {
+        GOLDEN_FLIP
     };
-    against_golden(&client, golden, &rgba);
+    against_golden(&client, "masked_card", &rgba, bound);
     let hole_luma = hole_luma / hole as f32;
     // Open ground in the corners, well outside the card and its shadow.
     let open = [(4, 4), (W - 5, 4), (4, H - 5), (W - 5, H - 5)]
@@ -300,6 +314,37 @@ fn masked_card_with_history(full_history: bool) {
          so the shadow is cut too"
     );
 }
+
+/// The verification spec's default bound on a golden's FLIP mean.
+const GOLDEN_FLIP: f32 = 0.01;
+
+/// True when the last frame's TAA colour history was Rgba16Float, false when it was the compact
+/// Rg11b10Ufloat one, by the bytes of the `post.taa` pair; any other size fails.
+fn full_history_used(client: &Client) -> bool {
+    let bytes = client.renderer.pool().history_bytes()[euc_post::TAA_HISTORY];
+    let pair = |format| {
+        euc_post::taa_history_bytes([W, H], false, format)[0]
+            .1
+            .unwrap()
+    };
+    let (compact, full) = (
+        pair(euc_post::TAA_COMPACT_FORMAT),
+        pair(euc_rhi::Format::Rgba16Float),
+    );
+    assert!(
+        bytes == compact || bytes == full,
+        "post.taa holds {bytes} bytes: neither the compact ({compact}) nor the full ({full}) pair"
+    );
+    bytes == full
+}
+
+// Measured on lavapipe, 2026-12-11 (POST-26): the Rgba16Float run's FLIP mean against
+// `masked_card.png`, the compact history's golden, is 0.0142 (p99 0.044, max 0.048), and the
+// compact run's is 0. The gap is rounding noise of the compact history (6 and 5 mantissa
+// bits); any lag is under 0.1 code. The bound is the measurement times 1.3, rounded up at two
+// significant figures (reviews/post26-golden-ruling.md C2); re-measure it when either history
+// path moves (C9).
+const MASKED_CARD_FULL_HISTORY_FLIP: f32 = 0.019;
 
 /// From below, a one-sided card shows only the sky through it; a double-sided one draws its
 /// back face.

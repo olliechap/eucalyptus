@@ -34,7 +34,7 @@
         "euc_online_svc": "the online services, which load no game plugin",
         "euc_verify_bots": "playtest and soak bots, run as their own processes by the gate",
     },
-    pending_max: 191,
+    pending_max: 194,
     rows: [
 
         (file: "crates/ai-tooling/euc_agent_surface/src/audit.rs", item: "AuditLog.clock", class: "host-only", reason: "engine-mcp's own audit log, set up by engine-mcp"),
@@ -523,9 +523,9 @@
         (file: "crates/networking/euc_anticheat/src/plugin.rs", item: "AntiCheatHandle::server", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_anticheat/src/plugin.rs", item: "AntiCheatHandle::with_accepted", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/networking/euc_anticheat/src/plugin.rs", item: "AntiCheatHandle::with_cases", class: "call-only", reason: "called during the call; nothing kept"),
-        (file: "crates/networking/euc_anticheat/src/plugin.rs", item: "AntiCheatServerPlugin::register_validator", class: "world-owned", reason: "forwards to the AntiCheatServer resource"),
-        (file: "crates/networking/euc_anticheat/src/validate.rs", item: "AntiCheatServer.validators", class: "world-owned", reason: "a world resource or component, dropped with the world"),
-        (file: "crates/networking/euc_anticheat/src/validate.rs", item: "AntiCheatServer::register_validator", class: "world-owned", reason: "a world resource or component, dropped with the world"),
+        (file: "crates/networking/euc_anticheat/src/plugin.rs", item: "AntiCheatServerPlugin::register_validator", class: "pending: SCRIPT-32b", reason: "the game's own validators, kept in AntiCheatServerPlugin's state outside the world"),
+        (file: "crates/networking/euc_anticheat/src/validate.rs", item: "AntiCheatServer.validators", class: "pending: SCRIPT-32b", reason: "the game's own validators; the AntiCheatServer lives in AntiCheatServerPlugin's state outside the world"),
+        (file: "crates/networking/euc_anticheat/src/validate.rs", item: "AntiCheatServer::register_validator", class: "pending: SCRIPT-32b", reason: "the game's own validators; the AntiCheatServer lives in AntiCheatServerPlugin's state outside the world"),
         (file: "crates/networking/euc_anticheat_integrity/src/plugin.rs", item: "Provider::Ready.0", class: "pending: SCRIPT-32b", reason: "an integrity provider kept by the anticheat client"),
         (file: "crates/networking/euc_anticheat_integrity/src/plugin.rs", item: "ProviderSource::Ready.0", class: "pending: SCRIPT-32b", reason: "an integrity provider kept by the anticheat client"),
         (file: "crates/networking/euc_netcode/src/capture.rs", item: "ListWriter::entry", class: "call-only", reason: "called during the call; nothing kept"),

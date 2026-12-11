@@ -1678,7 +1678,7 @@ the engine's settings files pass.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-27 | todo |
+| P4w | S | PLAT-27 | done |
 
 **Goal.** Filed by `reviews/done-sweep/opencode-ruling.md` F1, from PLAT-27's retro-review
 (`reviews/retro-opencode-PLAT-27.md` N1, N2, N3 and N5). A browser build always starts its
@@ -1703,6 +1703,28 @@ the logic can be pure Rust; for the glue, a wasm test if ci's `wasm tests` runne
 IndexedDB, otherwise a person check carried to VER-23.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (storage).
+
+**Built.**
+- `open_web_storage` sets a timer (`OPEN_TIMEOUT_MS`, 10 s, in `storage_web_files.rs`); the
+  first of `success`, `error`, `blocked` and the timer decides the open (`OpenRace`). When the
+  timer wins, `done` gets `LocalStorage { reason }`; a later `success`, or a load that finishes
+  after it, closes the database and starts nothing.
+- `blocked` is an error naming another tab. On `versionchange` the database is closed; after
+  that or its `close` event, `Indexed::close` warns once, journals what is in flight, and each
+  later write goes straight to local storage (`closed`), for the next start to move in.
+- At start, one warning names the `euc:` entries that do not decode (`undecodable`); they are
+  left in place.
+- The journal-generation question, decided here: the window is stated in `storage.rs`'s promise
+  (a crash after a newer transaction commits but before its `complete` event runs brings back the
+  older journal value), not closed. Closing it needs a generation stored with each value and
+  journal entry, and a format change for saves already in browsers.
+- The local-storage codec moved to `storage_web_files.rs`, so it is tested natively.
+- Tests, native: undecodable entries are named; the open is decided once; writes after a close
+  all reach the journal and the next start moves them in. The browser glue has no wasm test
+  (ci's runner is node, with no IndexedDB): a person check carried to VER-23 (a slow, blocked
+  and upgraded open in Chrome), in VER-23's list (verification.md; batch-p4w-1020-ruling row 2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch-p4w-1020-ruling.md` row 2: MARK WITH CARRY (VER-23: the slow, blocked and upgraded open in Chrome); built in #1020 (`180c614bf`, squash tree = the restamped head `86637805`'s), reviewed in `reviews/p4w-pr1020-review.md` (its conditions met); on the full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`, "ci ok", not resumed, cargo deny run) with the rule (d) restamps at `223b092b` and `86637805` (`ci-logs/p4w/batch-restamp-223b092b.log`, `ci-logs/p4w/batch-restamp2-86637805-web-storage.log`). Every dependency is `done`.
 
 ### PLAT-35 One home-folder rule for platform and diagnostics, with both Windows forms
 

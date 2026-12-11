@@ -22,7 +22,9 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::js_sys::{Array, Function, Object, Reflect, Uint8Array};
 use web_sys::{Event, IdbDatabase, IdbObjectStore, IdbOpenDbRequest, IdbRequest, IdbTransaction};
 
-use super::web_files::{Journal, Txn, WebFiles};
+use super::web_files::{
+    decode, encode, undecodable, Journal, OpenRace, Txn, WebFiles, OPEN_TIMEOUT_MS,
+};
 use super::{KnownDir, Loaded};
 use crate::PlatformError;
 
@@ -53,10 +55,15 @@ enum State {
 struct Indexed {
     db: IdbDatabase,
     files: WebFiles,
+    /// The database closed under the game (another tab's upgrade, or the browser closed it):
+    /// every later write goes to local storage, and the next start moves it in (PLAT-34).
+    closed: bool,
     /// One `complete` and one `abort` callback serve every transaction.
     on_complete: Closure<dyn FnMut(Event)>,
     on_abort: Closure<dyn FnMut(Event)>,
     _on_page_hide: Closure<dyn FnMut(Event)>,
+    _on_close: Closure<dyn FnMut(Event)>,
+    _on_version_change: Closure<dyn FnMut(Event)>,
 }
 
 thread_local! {
@@ -201,16 +208,25 @@ fn local_load_or_quarantine<T, E: std::fmt::Display>(
 ///
 /// It never blocks: `done` runs from a later browser event, or at once when the page has no
 /// IndexedDB. Where IndexedDB cannot open, `done` gets [`WebStorage::LocalStorage`] with the
-/// reason, and the files stay in local storage.
+/// reason, and the files stay in local storage. That includes an open another tab blocks, and
+/// one that has not opened and loaded within [`OPEN_TIMEOUT_MS`]; a database that opens after
+/// that is closed again and changes nothing (PLAT-34).
 pub fn open_web_storage(done: impl FnOnce(WebStorage) + 'static) {
     if with_indexed(|_| ()).is_some() {
         done(WebStorage::IndexedDb);
         return;
     }
+    warn_undecodable();
+    let race = Rc::new(RefCell::new(OpenRace::default()));
     let done = Rc::new(RefCell::new(Some(done)));
-    let finish = move |storage: WebStorage| {
-        if let Some(done) = done.borrow_mut().take() {
-            done(storage);
+    let finish = {
+        let race = race.clone();
+        move |storage: WebStorage| {
+            if race.borrow_mut().decide()
+                && let Some(done) = done.borrow_mut().take()
+            {
+                done(storage);
+            }
         }
     };
     let request = match web_sys::window()
@@ -231,6 +247,21 @@ pub fn open_web_storage(done: impl FnOnce(WebStorage) + 'static) {
         move |reason: String| finish(WebStorage::LocalStorage { reason })
     };
 
+    // The bound on the wait: a timer, which the page's event loop fires.
+    if let Some(window) = web_sys::window() {
+        let fail = fail.clone();
+        let timeout = Closure::once_into_js(move || {
+            fail(format!(
+                "IndexedDB did not open within {} s",
+                OPEN_TIMEOUT_MS / 1000
+            ));
+        });
+        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+            timeout.unchecked_ref(),
+            OPEN_TIMEOUT_MS,
+        );
+    }
+
     let upgrade = Closure::once_into_js(|event: Event| {
         if let Some(db) = request_db(&event)
             && !db.object_store_names().contains(STORE)
@@ -239,6 +270,15 @@ pub fn open_web_storage(done: impl FnOnce(WebStorage) + 'static) {
         }
     });
     request.set_onupgradeneeded(Some(upgrade.unchecked_ref()));
+
+    // Another tab holds the database open at an older version and has not closed it.
+    let on_blocked = {
+        let fail = fail.clone();
+        Closure::once_into_js(move |_: Event| {
+            fail("IndexedDB is blocked: another tab of this site holds it open".into());
+        })
+    };
+    request.set_onblocked(Some(on_blocked.unchecked_ref()));
 
     let on_error = {
         let fail = fail.clone();
@@ -257,16 +297,45 @@ pub fn open_web_storage(done: impl FnOnce(WebStorage) + 'static) {
         let Some(db) = request_db(&event) else {
             return fail("IndexedDB opened no database".into());
         };
-        if let Err(reason) = read_all(db, finish, fail.clone()) {
+        // Too late: the game started on local storage.
+        if race.borrow().decided() {
+            db.close();
+            return;
+        }
+        if let Err(reason) = read_all(db, race, finish, fail.clone()) {
             fail(reason);
         }
     });
     request.set_onsuccess(Some(on_success.unchecked_ref()));
 }
 
-/// Reads every file in one readonly transaction, then starts the IndexedDB backend.
+/// Names, once, the engine's local-storage entries that do not decode; they stay where they are.
+fn warn_undecodable() {
+    let Ok(storage) = local(Path::new(STORE)) else {
+        return;
+    };
+    let count = storage.length().unwrap_or(0);
+    let entries = (0..count)
+        .filter_map(|i| storage.key(i).ok().flatten())
+        .filter_map(|k| {
+            let name = k.strip_prefix(PREFIX)?.to_string();
+            Some((name, storage.get_item(&k).ok()??))
+        });
+    let bad = undecodable(entries);
+    if !bad.is_empty() {
+        warn(&format!(
+            "local storage holds {} engine entries that do not decode, left in place: {}",
+            bad.len(),
+            bad.join(", ")
+        ));
+    }
+}
+
+/// Reads every file in one readonly transaction, then starts the IndexedDB backend, unless the
+/// open was decided without it in the meantime.
 fn read_all(
     db: IdbDatabase,
+    race: Rc<RefCell<OpenRace>>,
     finish: impl FnOnce(WebStorage) + 'static,
     fail: impl FnOnce(String) + 'static,
 ) -> Result<(), String> {
@@ -278,6 +347,10 @@ fn read_all(
     let on_complete = {
         let fail = fail.clone();
         Closure::once_into_js(move |_: Event| match (keys.result(), values.result()) {
+            (Ok(_), Ok(_)) if race.borrow().decided() => {
+                // The timer ran out while it loaded: the game is on local storage.
+                db.close();
+            }
             (Ok(keys), Ok(values)) => {
                 start(db, &keys.unchecked_into(), &values.unchecked_into());
                 fail.borrow_mut().take();
@@ -348,13 +421,29 @@ fn start(db: IdbDatabase, keys: &Array, values: &Array) {
         let _ = window
             .add_event_listener_with_callback("pagehide", on_page_hide.as_ref().unchecked_ref());
     }
+    // Another tab upgrades the database: let it, and keep saving to local storage.
+    let on_version_change = Closure::<dyn FnMut(Event)>::new(|_: Event| {
+        with_indexed(|ix| {
+            ix.db.close();
+            ix.close("another tab of this site is upgrading the database");
+        });
+    });
+    db.set_onversionchange(Some(on_version_change.as_ref().unchecked_ref()));
+    // The browser closed it (storage cleared, a disk error).
+    let on_close = Closure::<dyn FnMut(Event)>::new(|_: Event| {
+        with_indexed(|ix| ix.close("the browser closed the database"));
+    });
+    db.set_onclose(Some(on_close.as_ref().unchecked_ref()));
     STATE.with(|state| {
         *state.borrow_mut() = State::Indexed(Indexed {
             db,
             files,
+            closed: false,
             on_complete,
             on_abort,
             _on_page_hide: on_page_hide,
+            _on_close: on_close,
+            _on_version_change: on_version_change,
         });
     });
     if let Some(txn) = moved {
@@ -366,6 +455,12 @@ impl Indexed {
     /// Starts `txn`: a durable readwrite transaction that writes each of its keys as the copy
     /// holds them now, or deletes them. When it cannot start, its keys are journaled at once.
     fn issue(&mut self, txn: Txn) {
+        if self.closed {
+            // Warned once at the close; each write goes straight to local storage.
+            self.files.fail(txn.seq);
+            self.journal();
+            return;
+        }
         if let Err(err) = self.try_issue(&txn) {
             warn(&format!(
                 "a save could not go to IndexedDB ({}); it is kept in local storage",
@@ -415,6 +510,19 @@ impl Indexed {
         transaction
             .call3(&self.db, &STORE.into(), &"readwrite".into(), &options)?
             .dyn_into()
+    }
+
+    /// The database closed under the game: what is in flight, and every later write, goes to
+    /// local storage, with this one warning.
+    fn close(&mut self, why: &str) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        warn(&format!(
+            "IndexedDB closed ({why}); saves go to local storage until the next start"
+        ));
+        self.journal();
     }
 
     /// Writes the journal for every file still in flight into local storage, synchronously.
@@ -503,58 +611,4 @@ fn describe(err: JsValue) -> String {
 
 fn warn(message: &str) {
     web_sys::console::warn_1(&message.into());
-}
-
-fn encode(data: &[u8]) -> String {
-    match std::str::from_utf8(data) {
-        Ok(text) => format!("t{text}"),
-        Err(_) => format!("b{}", base64(data)),
-    }
-}
-
-fn decode(entry: &str) -> Option<Vec<u8>> {
-    if let Some(text) = entry.strip_prefix('t') {
-        return Some(text.as_bytes().to_vec());
-    }
-    unbase64(entry.strip_prefix('b')?)
-}
-
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn base64(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [
-            chunk[0],
-            chunk.get(1).copied().unwrap_or(0),
-            chunk.get(2).copied().unwrap_or(0),
-        ];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
-fn unbase64(text: &str) -> Option<Vec<u8>> {
-    let text = text.trim_end_matches('=');
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    let mut acc = 0u32;
-    let mut bits = 0;
-    for c in text.bytes() {
-        let v = ALPHABET.iter().position(|&a| a == c)? as u32;
-        acc = (acc << 6) | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
 }

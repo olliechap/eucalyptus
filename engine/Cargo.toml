@@ -6,6 +6,7 @@ members = [
     "xtask",
     # The browser smoke's 2D fixture game (VER-31).
     "xtask/fixtures/web_2d",
+    "xtask/fixtures/web_3d",
     "crates/core/euc_math",
     "crates/core/euc_memory",
     "crates/core/euc_platform",

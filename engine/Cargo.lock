@@ -6811,6 +6811,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "web_smoke_3d"
+version = "0.1.0"
+dependencies = [
+ "euc_char_render",
+ "euc_client",
+ "euc_lighting",
+ "euc_materials",
+ "euc_math",
+ "euc_platform",
+ "euc_renderer",
+]
+
+[[package]]
 name = "webpki-root-certs"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"

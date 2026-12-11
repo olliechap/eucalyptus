@@ -96,8 +96,11 @@ module's worst-case foliage world (4 km², about 2.1M instances).
 
 Persistent foliage drawn (TERR-18, review): `euc_terrain_render::FoliageFeature` mirrors the
 world's `FoliageInstances` (by each cell's `generation`) and spawns each active cell's run of a
-type as one geometry `InstanceBatch` (one instanced draw per mesh and LOD), despawned when the
-cell leaves; a world's `FoliageDraw` binds each type to its geometry, material and impostor.
+type as one geometry `InstanceBatch` (one instanced draw per mesh and LOD), all in one GPU-scene
+static cell per foliage cell, so every instance is in the compact static layout (TERR-34,
+done), removed with the static cell when the cell leaves. At `forest_dense` scale on a 128 MiB
+storage binding (lavapipe, WebGPU) it is not drawn yet: the cull's per-view draw lists do not fit,
+and the frame fails naming them (GEOM-30 bounds them); a world's `FoliageDraw` binds each type to its geometry, material and impostor.
 Each instance of a type with an impostor hands over at `foliage.impostor_distance_m` (live),
 per instance on the GPU since GEOM-24: the type's geometry is mapped to its impostor in
 geometry's `Impostors` and its batch's cull data carries the impostor distance (`foliage_cull`),

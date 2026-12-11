@@ -808,6 +808,8 @@ pub struct CullingFeature {
     instance_cull: Option<CullDataBuffer>,
     /// [`Self::with_cull_table_width`].
     cull_table_width: Option<u32>,
+    /// A bound on the per-view draw lists below the device's limits, for tests (TERR-34).
+    draw_list_bytes: Option<u64>,
     /// Regroup the draw lists into instanced draws (on unless [`Self::without_batching`]).
     batching: bool,
     /// Per view: the batcher's parameters.
@@ -844,6 +846,7 @@ impl Default for CullingFeature {
             record_bytes: None,
             instance_cull: None,
             cull_table_width: None,
+            draw_list_bytes: None,
             batching: true,
             batch_params: HashMap::new(),
             impostors: None,
@@ -919,6 +922,39 @@ impl CullingFeature {
     pub fn with_cull_table_width(mut self, width: u32) -> Self {
         self.cull_table_width = Some(width);
         self
+    }
+
+    /// Bounds the per-view draw lists at `bytes` below the device's storage binding and buffer
+    /// limits, so a test reaches [`check_draw_lists`]'s refusal with a small scene (TERR-34).
+    #[doc(hidden)]
+    pub fn with_draw_list_bytes(mut self, bytes: u64) -> Self {
+        self.draw_list_bytes = Some(bytes);
+        self
+    }
+
+    /// The most draw bins any of `views` binds a slot this frame: the debug view's culled
+    /// lists, a shadow view's fading bins when it may hand over (GEOM-26), or [`DRAW_BINS`].
+    fn largest_draw_bins(&self, views: &[View]) -> u32 {
+        let may_hand_over = self.imposter_fade_m > 0.0
+            && self.instance_cull.is_some()
+            && self.impostors.as_ref().is_some_and(Impostors::drawing);
+        views
+            .iter()
+            .map(|v| {
+                if v.kind == ViewKind::Shadow {
+                    if may_hand_over {
+                        DRAW_BINS + SHADOW_FADE_BINS
+                    } else {
+                        DRAW_BINS
+                    }
+                } else if crate::debug::lists_culled(&self.debug) {
+                    DEBUG_DRAW_BINS
+                } else {
+                    DRAW_BINS
+                }
+            })
+            .max()
+            .unwrap_or(DRAW_BINS)
     }
 
     /// Hands instances past their impostor distance ([`crate::InstanceCullData::imposter_distance`],
@@ -1042,6 +1078,42 @@ impl CullingFeature {
         }
         Some((params, stats))
     }
+}
+
+/// Refuses per-view draw lists of `bins` bins over `capacity` scene slots that a binding of
+/// `binding` bytes or a buffer of `buffer` bytes cannot hold (`test_bytes` lowers both): the
+/// draw arguments ([`DRAW_ARGS_STRIDE`] a slot and bin), and the visible lists (4 bytes). The
+/// error names the list, its bytes, the limit and the limit's bytes (TERR-34).
+pub fn check_draw_lists(
+    bins: u32,
+    capacity: u32,
+    binding: u64,
+    buffer: u64,
+    test_bytes: Option<u64>,
+) -> Result<(), RenderError> {
+    let slots = u64::from(bins) * u64::from(capacity);
+    let (limit_name, limit) = if buffer < binding {
+        ("max_buffer_size", buffer)
+    } else {
+        ("max_storage_buffer_binding_size", binding)
+    };
+    let (limit_name, limit) = match test_bytes {
+        Some(bytes) if bytes < limit => ("the test's draw-list bound", bytes),
+        _ => (limit_name, limit),
+    };
+    for (list, stride) in [
+        ("geometry.draw_args", DRAW_ARGS_STRIDE),
+        ("geometry.draw_visible", 4),
+    ] {
+        let need = slots * stride;
+        if need > limit {
+            return Err(RenderError::Rhi(euc_rhi::RhiError::Device(format!(
+                "{list} needs {need} B ({bins} bins × {capacity} slots × {stride} B), over \
+                 {limit_name} {limit} B"
+            ))));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn layout(
@@ -1844,6 +1916,19 @@ impl RenderFeature for CullingFeature {
         if let Some(meshlets) = &mut self.meshlets {
             meshlets.prepare(ctx)?;
         }
+        // The per-view draw lists are bound whole, a slot of every bin: past the device's
+        // binding the backend refuses their bind groups and nothing is drawn, so fail the frame
+        // here, saying so (TERR-34; bounded by GEOM-30).
+        if !ctx.views.is_empty() {
+            let caps = ctx.device.caps();
+            check_draw_lists(
+                self.largest_draw_bins(ctx.views),
+                ctx.scene.capacity(),
+                caps.max_storage_buffer_binding_size,
+                caps.max_buffer_size,
+                self.draw_list_bytes,
+            )?;
+        }
         // Writes the cull table, so one that outgrows the device's 2D textures fails the frame
         // here, saying so, rather than the cull quietly dropping its cull data.
         if let Some(cull) = &mut self.instance_cull {
@@ -1958,6 +2043,39 @@ impl RenderFeature for CullingFeature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TERR-34: the draw lists' refusal names the list, its bytes and the limit that stops it.
+    #[test]
+    fn draw_lists_past_the_binding_are_refused_by_name() {
+        let mib128 = 128 << 20;
+        // forest_dense's 2,138,724 slots at the main view's 8 bins: 342,195,840 B of arguments.
+        let err = check_draw_lists(DRAW_BINS, 2_138_724, mib128, 256 << 20, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("geometry.draw_args needs 342195840 B"),
+            "{err}"
+        );
+        assert!(
+            err.contains("max_storage_buffer_binding_size 134217728 B"),
+            "{err}"
+        );
+        // The largest capacity that fits, and one past it.
+        let fits = (mib128 / (u64::from(DRAW_BINS) * DRAW_ARGS_STRIDE)) as u32;
+        assert!(check_draw_lists(DRAW_BINS, fits, mib128, mib128, None).is_ok());
+        assert!(check_draw_lists(DRAW_BINS, fits + 1, mib128, mib128, None).is_err());
+        // The debug view's 16 bins stop at half that; a smaller buffer limit is named instead.
+        assert!(check_draw_lists(DEBUG_DRAW_BINS, fits, mib128, mib128, None).is_err());
+        let err = check_draw_lists(DRAW_BINS, fits, mib128, 1 << 20, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("max_buffer_size 1048576 B"), "{err}");
+        // A test's bound lowers both.
+        let err = check_draw_lists(DRAW_BINS, 100, mib128, mib128, Some(1000))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("16000 B") && err.contains("1000 B"), "{err}");
+    }
 
     #[test]
     fn only_the_visbuffer_variant_binds_past_webgpus_eight_storage_buffers() {

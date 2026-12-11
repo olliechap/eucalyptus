@@ -9,6 +9,7 @@ mod ci;
 pub mod codegen;
 pub mod hot;
 mod profile;
+pub mod resume;
 mod ship;
 mod test_features;
 
