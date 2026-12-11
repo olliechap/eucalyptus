@@ -22,13 +22,13 @@ use euc_renderer::card_capture::{
     CARD_CAPTURE_UNIFORM_BYTES,
 };
 use euc_renderer::deferred::create_pipeline;
+use euc_renderer::Recorder;
 use euc_renderer::{CardCaptureDraw, MaterialId, MeshPool, RenderError};
 use euc_rhi::{
-    BindGroup, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindingResource, BindingType,
-    Buffer, BufferUsage, ColorAttachment, CommandEncoder, ComputePassDesc, ComputePipelineDesc,
-    DepthAttachment, Device, Format, IndexFormat, PassTimestamps, PipelineDesc, PipelineHandle,
-    RenderPassDesc, SampleKind, ShaderLibrary, ShaderStages, StorageAccess, Texture, TextureDesc,
-    TextureUsage, ViewDimension,
+    BindGroup, BindGroupLayout, BindGroupLayoutDesc, BindingResource, BindingType, Buffer,
+    BufferUsage, ColorAttachment, ComputePassDesc, ComputePipelineDesc, DepthAttachment, Device,
+    Format, IndexFormat, PassTimestamps, PipelineDesc, PipelineHandle, RenderPassDesc, SampleKind,
+    ShaderLibrary, ShaderStages, StorageAccess, Texture, TextureDesc, TextureUsage, ViewDimension,
 };
 
 use crate::gpu::layout;
@@ -124,11 +124,11 @@ pub(crate) struct CardCaptureDispatch {
 }
 
 impl CardCaptureDispatch {
-    pub(crate) fn record(&self, encoder: &mut CommandEncoder, stamps: Option<PassTimestamps>) {
+    pub(crate) fn record(&self, rec: &mut impl Recorder, stamps: Option<PassTimestamps>) {
         let mut stamps = stamps;
         for (n, job) in self.jobs.iter().enumerate() {
             let offset = n as u64 * STRIDE;
-            encoder.begin_render_pass(&RenderPassDesc {
+            rec.encoder().begin_render_pass(&RenderPassDesc {
                 label: SURFACE_CACHE_CAPTURE_PASS.to_string(),
                 color: self
                     .scratch
@@ -139,40 +139,39 @@ impl CardCaptureDispatch {
                 timestamps: stamps.take(),
             });
             let [w, h] = job.capture;
-            encoder.set_viewport(0.0, 0.0, w as f32, h as f32);
-            encoder.set_scissor(0, 0, w, h);
-            encoder.set_vertex_buffer(0, self.vertices, 0);
-            encoder.set_index_buffer(self.indices, 0, IndexFormat::U32);
+            rec.encoder().set_viewport(0.0, 0.0, w as f32, h as f32);
+            rec.encoder().set_scissor(0, 0, w, h);
+            rec.encoder().set_vertex_buffer(0, self.vertices, 0);
+            rec.encoder()
+                .set_index_buffer(self.indices, 0, IndexFormat::U32);
             for part in &job.parts {
-                encoder.set_pipeline(part.pipeline);
-                encoder.bind_transient(
+                rec.encoder().set_pipeline(part.pipeline);
+                rec.bind_sequential(
                     0,
-                    &BindGroupDesc::sequential(
-                        "lighting.surface_cache_capture.card",
-                        self.card_layout,
-                        vec![BindingResource::Buffer {
-                            buffer: self.uniforms,
-                            offset,
-                            size: Some(CARD_CAPTURE_UNIFORM_BYTES),
-                        }],
-                    ),
+                    "lighting.surface_cache_capture.card",
+                    self.card_layout,
+                    [BindingResource::Buffer {
+                        buffer: self.uniforms,
+                        offset,
+                        size: Some(CARD_CAPTURE_UNIFORM_BYTES),
+                    }],
                 );
                 for group in [1, 2] {
-                    encoder.bind_transient(
+                    rec.bind_sequential(
                         group,
-                        &BindGroupDesc::sequential(
-                            "lighting.surface_cache_capture.empty",
-                            self.empty_layout,
-                            Vec::new(),
-                        ),
+                        "lighting.surface_cache_capture.empty",
+                        self.empty_layout,
+                        Vec::new(),
                     );
                 }
-                encoder.set_bind_group(3, part.bind_group);
-                encoder.draw_indexed(part.count, 1, part.first_index, part.base_vertex, 0);
+                rec.encoder().set_bind_group(3, part.bind_group);
+                rec.encoder()
+                    .draw_indexed(part.count, 1, part.first_index, part.base_vertex, 0);
             }
-            encoder.end_render_pass();
-            encoder.begin_compute_pass(&ComputePassDesc::new(SURFACE_CACHE_CAPTURE_PASS));
-            encoder.set_pipeline(self.resolve.0);
+            rec.encoder().end_render_pass();
+            rec.encoder()
+                .begin_compute_pass(&ComputePassDesc::new(SURFACE_CACHE_CAPTURE_PASS));
+            rec.encoder().set_pipeline(self.resolve.0);
             let mut bindings = vec![BindingResource::Buffer {
                 buffer: self.params,
                 offset,
@@ -180,13 +179,11 @@ impl CardCaptureDispatch {
             }];
             bindings.extend(self.scratch.iter().map(|t| BindingResource::Texture(*t)));
             bindings.extend(self.atlas.iter().map(|t| BindingResource::Texture(*t)));
-            encoder.bind_transient(
-                0,
-                &BindGroupDesc::sequential(SURFACE_CACHE_CAPTURE_PASS, self.resolve.1, bindings),
-            );
+            rec.bind_sequential(0, SURFACE_CACHE_CAPTURE_PASS, self.resolve.1, bindings);
             let size = [w >> job.shift, h >> job.shift];
-            encoder.dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
-            encoder.end_compute_pass();
+            rec.encoder()
+                .dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+            rec.encoder().end_compute_pass();
         }
     }
 }

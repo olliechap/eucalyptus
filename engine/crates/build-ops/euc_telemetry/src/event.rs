@@ -247,25 +247,27 @@ pub struct TelemetryAccount(pub u64);
 )]
 pub type AccountId = TelemetryAccount;
 
-/// The build that produced an event or a crash: the 64-bit id packaging stamps, shown as 16 hex
-/// digits.
+/// The release that produced an event or a crash: packaging's 128-bit release id (the
+/// installed manifest's `build_id`, PKG-14), shown as 32 lowercase hex digits. `0` is a
+/// development run with no installed manifest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct BuildId(pub u64);
+pub struct BuildId(pub u128);
 
 impl BuildId {
-    /// Reads 1 to 16 hex digits.
+    /// Reads 1 to 32 hex digits. Ingest accepts both widths while builds that sent the old
+    /// 64-bit id (16 digits) are still live: such an id reads as the same number.
     pub fn parse(text: &str) -> Option<BuildId> {
         let t = text.trim();
-        if t.is_empty() || t.len() > 16 {
+        if t.is_empty() || t.len() > 32 {
             return None;
         }
-        u64::from_str_radix(t, 16).ok().map(BuildId)
+        u128::from_str_radix(t, 16).ok().map(BuildId)
     }
 }
 
 impl std::fmt::Display for BuildId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:016x}", self.0)
+        write!(f, "{:032x}", self.0)
     }
 }
 
@@ -816,6 +818,29 @@ mod tests {
             Err(TelemetryError::UnknownEvent(_))
         ));
         assert_eq!(BuildId::parse("00000000000000ff"), Some(BuildId(255)));
-        assert_eq!(BuildId(255).to_string(), "00000000000000ff");
+        assert_eq!(BuildId(255).to_string(), "000000000000000000000000000000ff");
+    }
+
+    #[test]
+    fn ingest_reads_both_build_id_widths() {
+        // PKG-14: a release id is packaging's 128 bits; builds that sent the old 64-bit id
+        // stay readable while they are live.
+        let release = BuildId(0x0123_4567_89ab_cdef_0011_2233_4455_6677);
+        assert_eq!(release.to_string(), "0123456789abcdef0011223344556677");
+        assert_eq!(BuildId::parse(&release.to_string()), Some(release));
+        assert_eq!(BuildId::parse("00000000000000b1"), Some(BuildId(0xb1)));
+        assert_eq!(BuildId::parse(&"f".repeat(33)), None);
+        let r = EventRegistry::engine().unwrap();
+        for (build, text) in [
+            (release, "0123456789abcdef0011223344556677"),
+            (BuildId(0xb1), "00000000000000b1"),
+        ] {
+            let json = serde_json::json!({
+                "name": "session.end", "time_s": 0.0, "session": 1, "build": text,
+                "props": { "crashed": false, "seconds": 1.0 }
+            });
+            let event = r.from_json(&json).unwrap();
+            assert_eq!(event.build_id, build, "{text}");
+        }
     }
 }

@@ -16,6 +16,9 @@
         // The same client in a browser build (wasm32-unknown-unknown), which rust-toolchain.toml
         // installs: no threads, no files, WebGL2 and Web Audio (PLAT-24).
         (name: "clippy 2d client wasm32", step: Cargo(["clippy", "-p", "euc_client", "--no-default-features", "--target", "wasm32-unknown-unknown", "--", "-D", "warnings"])),
+        // The 3D client with online and net in a browser build: the transport over WebTransport
+        // datagrams and ring's packet AEAD, whose C needs clang with the wasm32 target (TRAN-34).
+        (name: "clippy 3d net client wasm32", step: Cargo(["clippy", "-p", "euc_client", "--no-default-features", "--features", "world,online,net", "--target", "wasm32-unknown-unknown", "--", "-D", "warnings"])),
         // The client's opt-in smoke bridge; no workspace crate turns gameplay-vfx on (GAME-44).
         (name: "clippy client gameplay-vfx", step: Cargo(["clippy", "-p", "euc_client", "--features", "gameplay-vfx", "--all-targets", "--", "-D", "warnings"])),
         // The sound crates build without Opus (AUD-12). Libraries only: their dev-dependencies

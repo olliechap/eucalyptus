@@ -66,12 +66,7 @@ impl CrashUpload {
     /// frames that are not module offsets. A hang report goes the same way. The message as
     /// written is opt-in: [`CrashUpload::from_report_full_message`].
     pub fn from_report(report: &CrashReport, gpu: &str, recent_spans: &[&str]) -> CrashUpload {
-        Self::from_report_with_home(
-            report,
-            gpu,
-            recent_spans,
-            euc_diagnostics::home_dir().as_deref(),
-        )
+        Self::from_report_with_home(report, gpu, recent_spans, &euc_diagnostics::home_dirs())
     }
 
     /// [`CrashUpload::from_report`] with the home folder given, for a test or a tool that reads
@@ -80,17 +75,17 @@ impl CrashUpload {
         report: &CrashReport,
         gpu: &str,
         recent_spans: &[&str],
-        home: Option<&str>,
+        homes: &[String],
     ) -> CrashUpload {
         let mut upload = Self::build(
             report,
             gpu,
             recent_spans,
-            euc_diagnostics::redact_text(&report.message, home),
+            euc_diagnostics::redact_text(&report.message, homes),
         );
         for frame in &mut upload.frames {
             if symbols::parse_module_frame(frame).is_none() {
-                *frame = euc_diagnostics::redact_text(frame, home);
+                *frame = euc_diagnostics::redact_text(frame, homes);
             }
         }
         upload
@@ -104,8 +99,8 @@ impl CrashUpload {
         gpu: &str,
         recent_spans: &[&str],
     ) -> CrashUpload {
-        let home = euc_diagnostics::home_dir();
-        let redacted = Self::from_report_with_home(report, gpu, recent_spans, home.as_deref());
+        let homes = euc_diagnostics::home_dirs();
+        let redacted = Self::from_report_with_home(report, gpu, recent_spans, &homes);
         CrashUpload {
             message: Self::build(report, gpu, recent_spans, report.message.clone()).message,
             ..redacted
@@ -541,13 +536,13 @@ mod tests {
     /// as it was.
     #[test]
     fn an_upload_carries_no_home_path_address_or_email() {
-        let home = Some("/home/jo_doe");
+        let home = ["/home/jo_doe".to_string()];
         let mut report = report_with_module();
         report.message = "could not open /home/jo_doe/saves/a.sav from 203.0.113.9:7777, \
             tell player@example.test"
             .into();
         report.frames.push("/home/jo_doe/src/game.rs:12".into());
-        let upload = CrashUpload::from_report_with_home(&report, "gpu", &[], home);
+        let upload = CrashUpload::from_report_with_home(&report, "gpu", &[], &home);
         assert_eq!(
             upload.message,
             "could not open ~/saves/a.sav from <redacted>, tell <redacted>"
@@ -563,7 +558,7 @@ mod tests {
         let pad = "x ".repeat((MAX_MESSAGE - 6) / 2);
         long.message = format!("{pad}198.51.100.250 and more");
         assert!(long.message.len() > MAX_MESSAGE);
-        let cut = CrashUpload::from_report_with_home(&long, "gpu", &[], home);
+        let cut = CrashUpload::from_report_with_home(&long, "gpu", &[], &home);
         assert!(cut.message.len() <= MAX_MESSAGE);
         assert!(cut.message.starts_with(&pad));
         assert_eq!(&cut.message[pad.len()..], "<redac");

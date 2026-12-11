@@ -488,3 +488,104 @@ fn confirmed_peers_and_other_ips_get_through_a_port_rotating_flood() {
          flood ending"
     );
 }
+
+/// A browser session as the WebTransport gateway relays it (TRAN-35): a socket of its own on the
+/// gateway's loopback address, and a relay frame naming the player in front of every datagram.
+struct RelayedUdp {
+    inner: UdpIo,
+    player: std::net::SocketAddr,
+}
+
+impl DatagramIo for RelayedUdp {
+    fn send(
+        &mut self,
+        now: NetInstant,
+        to: std::net::SocketAddr,
+        data: &[u8],
+    ) -> Result<(), TransportError> {
+        let mut framed = vec![0u8; relay::MAX_RELAY_FRAME + data.len()];
+        let n = relay::write_relay_frame(self.player, &mut framed).unwrap();
+        framed.truncate(n + data.len());
+        framed[n..].copy_from_slice(data);
+        self.inner.send(now, to, &framed)
+    }
+
+    fn recv(
+        &mut self,
+        now: NetInstant,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, std::net::SocketAddr)>, TransportError> {
+        self.inner.recv(now, buf)
+    }
+
+    fn local_addr(&self) -> std::net::SocketAddr {
+        self.player
+    }
+}
+
+/// Steps until the relayed client on `gateway` (a fresh session) is connected, flooding the
+/// server from another session on the same gateway address when `flood` is set, and returns
+/// the steps it took.
+fn relayed_join_steps(flood: bool) -> (u32, SocketInfo) {
+    use std::net::{IpAddr, SocketAddr};
+    let gateway: IpAddr = [127, 0, 0, 13].into();
+    let mut desc = server_desc(config(1));
+    desc.trusted_gateways = vec![gateway];
+    let mut server = Endpoint::bind_udp(desc, addr(0)).unwrap();
+    let saddr = server.local_addr();
+    let flooder = open_udp(SocketAddr::new(gateway, 0), UdpOptions::default()).unwrap();
+    let mut junk = [0x80u8; 64];
+    relay::write_relay_frame("203.0.113.7:5000".parse().unwrap(), &mut junk).unwrap();
+    let io = RelayedUdp {
+        inner: UdpIo::bind(SocketAddr::new(gateway, 0)).unwrap(),
+        player: "203.0.113.8:5001".parse().unwrap(),
+    };
+    let mut joiner = Endpoint::new(EndpointDesc::client(PROTOCOL, layout()), Box::new(io)).unwrap();
+    let now = NetInstant::now();
+    let id = joiner
+        .connect(now, token_for(1, saddr, now.as_secs(), 30))
+        .unwrap();
+    let mut ev = TransportEvents::default();
+    for k in 0..2_000u32 {
+        if flood {
+            for _ in 0..512 {
+                let _ = flooder.send_to(&junk, saddr);
+            }
+        }
+        let now = NetInstant::now();
+        joiner.flush(now).unwrap();
+        // Let the IO thread take this step's datagrams before the server polls.
+        std::thread::sleep(Duration::from_millis(2));
+        let now = NetInstant::now();
+        server.poll(now, &mut ev).unwrap();
+        server.flush(now).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        joiner
+            .poll(NetInstant::now(), &mut TransportEvents::default())
+            .unwrap();
+        if joiner.connection(id).is_some_and(|c| c.is_connected()) {
+            let peer = server.connections().next().unwrap().peer_addr();
+            assert_eq!(peer, "203.0.113.8:5001".parse().unwrap());
+            return (k + 1, server.socket_info().unwrap());
+        }
+    }
+    panic!("the relayed client never joined (flood {flood})");
+}
+
+/// TRAN-35 (reviews/tran35-relay-framing-ruling.md C4): on the batched backend, every session of
+/// a trusted gateway takes its own unconfirmed budget, so one browser session flooding junk
+/// through the gateway does not stall another session's join, which needs no more steps than
+/// with no flood. (Sources on an untrusted IP still share one budget: TRAN-18's test above and
+/// `server_io`'s unit test.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_flooding_gateway_session_does_not_stall_another_sessions_join() {
+    let (quiet, _) = relayed_join_steps(false);
+    let (flooded, info) = relayed_join_steps(true);
+    println!("relayed join: {quiet} steps alone, {flooded} beside a flooding session");
+    assert!(info.io_unconfirmed_drops > 0, "the flood was not shed");
+    assert!(
+        flooded <= quiet.max(3),
+        "a flooding session stalled another session's join: {flooded} steps, {quiet} alone"
+    );
+}

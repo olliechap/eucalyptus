@@ -27,8 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use euc_geometry::{sphere_in_planes, CasterMaps, MapCasterDraws, MapCasterPass, MapCasters};
 use euc_math::{Vec3, WorldPos};
 use euc_rhi::{
-    BindGroupDesc, BindGroupLayout, BindingResource, Buffer, IndexFormat, PipelineHandle, Sampler,
-    Texture,
+    BindGroupLayout, BindingResource, Buffer, IndexFormat, PipelineHandle, Sampler, Texture,
 };
 
 use crate::feature::DEFORMED;
@@ -196,7 +195,7 @@ impl MapCasterDraws for CharacterMapDraws {
         vec![DEFORMED]
     }
 
-    fn record(&self, pass: &mut MapCasterPass<'_>) {
+    fn record(&self, pass: &mut MapCasterPass<'_, '_>) {
         let Some(draws) = self.maps.get(pass.map).filter(|d| !d.is_empty()) else {
             return;
         };
@@ -210,44 +209,42 @@ impl MapCasterDraws for CharacterMapDraws {
                 p.depth
             };
             if current != Some(wanted) {
-                pass.encoder.set_pipeline(wanted);
+                pass.ctx.encoder.set_pipeline(wanted);
                 if current.is_none() {
-                    pass.encoder.bind_transient(0, pass.view);
-                    pass.encoder.set_bind_group(1, pass.scene);
-                    pass.encoder.bind_transient(
+                    pass.bind_view(0);
+                    pass.ctx.encoder.set_bind_group(1, pass.scene);
+                    pass.ctx.bind_sequential(
                         2,
-                        &BindGroupDesc::sequential(
-                            "char.map_visible",
-                            p.visible_layout,
-                            vec![
-                                BindingResource::buffer(self.visible),
-                                BindingResource::buffer(self.curvature),
-                            ],
-                        ),
+                        "char.map_visible",
+                        p.visible_layout,
+                        [
+                            BindingResource::buffer(self.visible),
+                            BindingResource::buffer(self.curvature),
+                        ],
                     );
-                    pass.encoder.set_vertex_buffer(0, self.vertices, 0);
-                    pass.encoder
+                    pass.ctx.encoder.set_vertex_buffer(0, self.vertices, 0);
+                    pass.ctx
+                        .encoder
                         .set_index_buffer(self.indices, 0, IndexFormat::U32);
                 }
                 current = Some(wanted);
             }
             // Group 3 of the cut: the coverage (the normal map is not read by the cut).
             if let Some(coverage) = d.cut.filter(|t| bound != Some(*t)) {
-                pass.encoder.bind_transient(
+                pass.ctx.bind_sequential(
                     3,
-                    &BindGroupDesc::sequential(
-                        "char.map_coverage",
-                        p.normal_layout,
-                        vec![
-                            BindingResource::Texture(p.flat_normal),
-                            BindingResource::Sampler(p.normal_sampler),
-                            BindingResource::Texture(coverage),
-                        ],
-                    ),
+                    "char.map_coverage",
+                    p.normal_layout,
+                    [
+                        BindingResource::Texture(p.flat_normal),
+                        BindingResource::Sampler(p.normal_sampler),
+                        BindingResource::Texture(coverage),
+                    ],
                 );
                 bound = Some(coverage);
             }
-            pass.encoder
+            pass.ctx
+                .encoder
                 .draw_indexed(d.index_count, 1, d.first_index, d.base_vertex, d.index);
         }
     }

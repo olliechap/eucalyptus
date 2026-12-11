@@ -76,7 +76,7 @@ use time::Instant;
 #[cfg(unix)]
 pub use crash::CONCURRENT_CRASH_WAIT_MS;
 pub use crash::{
-    catch_expected, gnu_build_id, guard_current_thread, home_dir, home_to_tilde,
+    catch_expected, gnu_build_id, guard_current_thread, home_dirs, home_dirs_from, home_to_tilde,
     refresh_crash_modules, spawn_guarded, CrashHook, ExpectedPanic, CRASH_SIGNAL_STACK_BYTES,
     HANG_REPORT_NAMES,
 };

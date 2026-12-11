@@ -9,6 +9,8 @@
 
 #[doc(hidden)]
 pub mod bc;
+#[doc(hidden)]
+pub mod etc;
 mod half;
 mod sprite_sheet;
 mod texture;
@@ -16,12 +18,15 @@ pub mod vt;
 pub mod wire;
 
 pub use bc::{bc4_decode_block, bc6h_decode_block, bc7_decode_block};
+pub use etc::{
+    eac11_decode_block, eac_decode_block, etc2_rgb_decode_block, rgb9e5_decode, rgb9e5_encode,
+};
 pub use half::{f16_to_f32, f32_to_f16};
 pub use sprite_sheet::{
     check_sheet_table, ClipEvent, ClipIr, ClipMode, SheetClip, SheetFrame, SheetLayout,
     SpriteSheetIr, MAX_SHEET_ANCHOR, MAX_SHEET_RUN_ENTRIES, MAX_SHEET_TABLE_FRAMES,
 };
-pub use texture::{CookedTexture, TextureFormat, TextureUsage, MAX_TEXTURE_PIXELS};
+pub use texture::{CookedTexture, TextureFamily, TextureFormat, TextureUsage, MAX_TEXTURE_PIXELS};
 
 /// Why a record or a texture level cannot be read. The asset pipeline turns it into the
 /// `AssetError` variant of the same name, with the same text.

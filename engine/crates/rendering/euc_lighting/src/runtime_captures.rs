@@ -26,13 +26,14 @@
 //! bench rows (LGT-31).
 
 use euc_renderer::deferred::create_pipeline;
+use euc_renderer::PassContext;
 use euc_renderer::{InsertionPoint, PassKind, RenderError, RenderGraph, TextureRead, View, ViewId};
 use euc_rhi::{
     AddressMode, BindGroupDesc, BindGroupLayout, BindingResource, BindingType, Buffer, BufferDesc,
-    BufferTextureLayout, BufferUsage, CommandEncoder, ComputePassDesc, ComputePipelineDesc, Device,
-    FilterMode, Format, PipelineDesc, PipelineHandle, SampleKind, Sampler, SamplerDesc,
-    SamplerKind, ShaderLibrary, ShaderStages, StorageAccess, Texture, TextureDesc, TextureRegion,
-    TextureUsage, TextureView, TextureViewDesc, ViewDimension,
+    BufferTextureLayout, BufferUsage, ComputePassDesc, ComputePipelineDesc, Device, FilterMode,
+    Format, PipelineDesc, PipelineHandle, SampleKind, Sampler, SamplerDesc, SamplerKind,
+    ShaderLibrary, ShaderStages, StorageAccess, Texture, TextureDesc, TextureRegion, TextureUsage,
+    TextureView, TextureViewDesc, ViewDimension,
 };
 
 use crate::captures::{
@@ -482,17 +483,15 @@ impl CaptureUpdate {
                         timestamps: timer.pass("lighting.capture_face"),
                     });
                     ctx.encoder.set_pipeline(face_p.0);
-                    ctx.encoder.bind_transient(
+                    ctx.bind_sequential(
                         0,
-                        &BindGroupDesc::sequential(
-                            "lighting.capture_face",
-                            face_p.1,
-                            vec![
-                                uniform(face_offset, 64),
-                                BindingResource::Texture(src),
-                                BindingResource::View(staging.levels[0]),
-                            ],
-                        ),
+                        "lighting.capture_face",
+                        face_p.1,
+                        [
+                            uniform(face_offset, 64),
+                            BindingResource::Texture(src),
+                            BindingResource::View(staging.levels[0]),
+                        ],
                     );
                     ctx.encoder.dispatch(groups, groups, 1);
                     ctx.encoder.end_compute_pass();
@@ -507,16 +506,14 @@ impl CaptureUpdate {
                     ctx.encoder.set_pipeline(down_p.0);
                     for mip in 1..staging.mips {
                         let g = (size >> mip).max(1).div_ceil(8);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "lighting.capture_downsample",
-                                down_p.1,
-                                vec![
-                                    BindingResource::View(staging.levels[mip as usize - 1]),
-                                    BindingResource::View(staging.levels[mip as usize]),
-                                ],
-                            ),
+                            "lighting.capture_downsample",
+                            down_p.1,
+                            [
+                                BindingResource::View(staging.levels[mip as usize - 1]),
+                                BindingResource::View(staging.levels[mip as usize]),
+                            ],
                         );
                         ctx.encoder.dispatch(g, g, CAPTURE_FACES);
                     }
@@ -550,18 +547,16 @@ impl CaptureUpdate {
                     ctx.encoder.set_pipeline(pre_p.0);
                     for mip in 1..staging.mips.min(dst_mips.len() as u32) {
                         let g = (size >> mip).max(1).div_ceil(8);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "lighting.capture_prefilter",
-                                pre_p.1,
-                                vec![
-                                    uniform(u64::from(CAPTURE_FACES + mip) * PARAM_STRIDE, 32),
-                                    BindingResource::View(staging.cube),
-                                    BindingResource::Sampler(sampler),
-                                    BindingResource::View(dst_mips[mip as usize]),
-                                ],
-                            ),
+                            "lighting.capture_prefilter",
+                            pre_p.1,
+                            [
+                                uniform(u64::from(CAPTURE_FACES + mip) * PARAM_STRIDE, 32),
+                                BindingResource::View(staging.cube),
+                                BindingResource::Sampler(sampler),
+                                BindingResource::View(dst_mips[mip as usize]),
+                            ],
                         );
                         ctx.encoder.dispatch(g, g, CAPTURE_FACES);
                     }
@@ -572,7 +567,7 @@ impl CaptureUpdate {
                     // Every mip to BC6H blocks: mip 0 from the staging cube, the others from
                     // the encode source; then into the slot's six layers.
                     record_encode(
-                        ctx.encoder,
+                        ctx,
                         *enc_p,
                         t,
                         params,
@@ -734,25 +729,23 @@ impl CaptureUpdate {
                     ctx.encoder.set_pipeline(relight.0);
                     for mip in 0..mips.min(dst.len() as u32) {
                         let g = (face >> mip).max(1).div_ceil(8);
-                        ctx.encoder.bind_transient(
+                        ctx.bind_sequential(
                             0,
-                            &BindGroupDesc::sequential(
-                                "lighting.capture_relight",
-                                relight.1,
-                                vec![
-                                    uniform(relight_weights_record(), (MAX_TERMS * 16) as u64),
-                                    uniform(relight_mip_record(mip), 16),
-                                    BindingResource::View(tex.view),
-                                    BindingResource::View(dst[mip as usize]),
-                                ],
-                            ),
+                            "lighting.capture_relight",
+                            relight.1,
+                            [
+                                uniform(relight_weights_record(), (MAX_TERMS * 16) as u64),
+                                uniform(relight_mip_record(mip), 16),
+                                BindingResource::View(tex.view),
+                                BindingResource::View(dst[mip as usize]),
+                            ],
                         );
                         ctx.encoder.dispatch(g, g, CAPTURE_FACES);
                     }
                     ctx.encoder.end_compute_pass();
                     if let Some((enc_p, t)) = &encode {
                         record_encode(
-                            ctx.encoder,
+                            ctx,
                             *enc_p,
                             t,
                             params,
@@ -805,7 +798,7 @@ fn write_encode_records(
 /// the six layers of `slot` of `texture` (LGT-32).
 #[allow(clippy::too_many_arguments)]
 fn record_encode(
-    encoder: &mut CommandEncoder,
+    ctx: &mut PassContext<'_>,
     enc_p: (PipelineHandle, BindGroupLayout),
     t: &EncodeTargets,
     params: Buffer,
@@ -814,40 +807,38 @@ fn record_encode(
     size: u32,
     timer: &GpuTimer,
 ) {
-    encoder.begin_compute_pass(&ComputePassDesc {
+    ctx.encoder.begin_compute_pass(&ComputePassDesc {
         label: "lighting.capture_encode".to_string(),
         timestamps: timer.pass("lighting.capture_encode"),
     });
-    encoder.set_pipeline(enc_p.0);
+    ctx.encoder.set_pipeline(enc_p.0);
     for (mip, m) in t.layout.iter().enumerate() {
         let src = if mip == 0 { mip0 } else { t.levels[mip] };
         let g = m.across.div_ceil(8);
-        encoder.bind_transient(
+        ctx.bind_sequential(
             0,
-            &BindGroupDesc::sequential(
-                "lighting.capture_encode",
-                enc_p.1,
-                vec![
-                    BindingResource::Buffer {
-                        buffer: params,
-                        offset: encode_record(mip as u32),
-                        size: Some(16),
-                    },
-                    BindingResource::View(src),
-                    BindingResource::Buffer {
-                        buffer: t.blocks,
-                        offset: 0,
-                        size: None,
-                    },
-                ],
-            ),
+            "lighting.capture_encode",
+            enc_p.1,
+            [
+                BindingResource::Buffer {
+                    buffer: params,
+                    offset: encode_record(mip as u32),
+                    size: Some(16),
+                },
+                BindingResource::View(src),
+                BindingResource::Buffer {
+                    buffer: t.blocks,
+                    offset: 0,
+                    size: None,
+                },
+            ],
         );
-        encoder.dispatch(g, g, CAPTURE_FACES);
+        ctx.encoder.dispatch(g, g, CAPTURE_FACES);
     }
-    encoder.end_compute_pass();
+    ctx.encoder.end_compute_pass();
     for (mip, m) in t.layout.iter().enumerate() {
         let texels = (size >> mip).max(4);
-        encoder.copy_buffer_to_texture(
+        ctx.encoder.copy_buffer_to_texture(
             t.blocks,
             &BufferTextureLayout {
                 offset: u64::from(m.offset) * 16,

@@ -1284,7 +1284,7 @@ the full gate is green.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NAV-18, TERR-33 | todo |
+| P4 | S | NAV-18, TERR-33 | review |
 
 **Goal.** Filed by the NAV-18 done ruling (`reviews/done-sweep/batch39-ruling-b.md` R7, F1). The
 navigation spec's memory table ("Loaded cells only (tag `MemTag::Nav`)") and its budget row
@@ -1312,6 +1312,31 @@ when they go; a `measure_nav_cpu_memory` row for the budget.
 
 **Spec.** [navigation.md](../../modules/game-ai/navigation.md) (Memory, Performance budgets),
 TERR-33.
+
+**Built.** The memory owner's tag: `MemTag::WorldNav` (`World.Nav`, id 24, under `World`), with
+its diagnostics gauge `euc.mem.world_nav.reserved_bytes`. `NavTile::arena_bytes` and
+`NavTile::heap_bytes` (`euc_nav`) say what a tile holds in a cell's arena and on the heap (its
+arrays when not in an arena, and its off-mesh links with their animation tags always). The
+`"nav"` kind counts each staged tile's arena bytes to itself in the world's memory report with a
+new `CellStaging::count_stored` (`euc_world`), since `NavTile::into_arena` stores its arrays
+itself rather than through `CellStaging::store`; before this the report gave the kind 0. Each
+payload's heap bytes are reserved under `World.Nav` before its tiles are kept (a refusal is a
+budget error and keeps nothing) and released when its tile set drops: its cell or layer
+unloads, a reload of the same layer replaces it, or the kind is dropped. `NavMemory { arena_bytes,
+heap_bytes }` with `NavMemory::read(&WorldMemory)` and `total_bytes()` is the row. Tests
+(`tests/arena_memory.rs`): `the_report_gives_the_nav_kinds_staged_bytes_by_cell_and_in_total`,
+`a_later_layers_heap_tiles_are_charged_to_the_nav_tag`,
+`nav_kept_on_the_heap_is_charged_to_the_nav_tag` (with a link and a budget refusal),
+`a_streamed_tiles_links_are_charged_to_the_nav_tag` and `measure_nav_cpu_memory`
+(`euc_nav::measure_cpu_memory` 0.044 MB for the 16-cell town, 2,890 B a cell, on a 4-core
+container).
+
+Still open:
+- Not charged: tiles the tile cache rebuilds at run time (they replace a cell's tile in the mesh
+  until the cell goes), a `NavMesh` a game builds or loads outside a partition, and the
+  `"lane"` kind's `StreamedLaneGraph`. Each would need its own charge; none is in this WP.
+- Person check: the tag (a new fixed tag, `World.Nav`, rather than an alternative of the memory
+  owner's), approved at review as the WP asks.
 
 ## Module rules for implementers
 

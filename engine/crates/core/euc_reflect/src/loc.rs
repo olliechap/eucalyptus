@@ -13,22 +13,127 @@
 //!   or per-process seed.
 //!
 //! The result is the same on every target, endianness and build profile, and in `const` items.
-//! A key is stored as that `u64`: little-endian in the binary codec, a number in RON and JSON.
-//! Saves and cooked tables hold these numbers, so changing any part of the hash changes saved
-//! bytes and needs a key-format version and a migration. Two ids that hash to one key are fixed
-//! by renaming one of them, never by changing the hash. [`LocKeySet`] finds such pairs; the
-//! build runs it over every id the engine names (`xtask loc-keys`).
+//! A key is stored as that `u64`: little-endian in the binary codec. Saves and cooked tables hold
+//! these numbers, so changing any part of the hash changes saved bytes and needs a key-format
+//! version and a migration. Two ids that hash to one key are fixed by renaming one of them, never
+//! by changing the hash. [`LocKeySet`] finds such pairs; the build runs it over every id the
+//! engine names (`xtask loc-keys`).
+//!
+//! # Text formats (REFL-20)
+//!
+//! A key has no id inside it, so a text writer finds the id through a reverse table: a
+//! [`LocKeySet`] of every known id (what `xtask loc-keys` builds), installed for the write with
+//! [`with_loc_ids`]. In a human-readable format (RON, JSON) a key the table holds is written as
+//! its id string, `"menu.play"`; a key it does not hold, or any key written with no table
+//! installed, is written as its number, as before REFL-20. Reading takes either form: a string is
+//! hashed with [`LocKey::from_id`], a number is the key. Non-human-readable serde formats always
+//! write and read the bare `u64`, so no binary bytes change.
+//!
+//! The same table is the migration path for a future key-format change: [`LocKeySet::carry_over`]
+//! maps an old key to its id and rehashes it with the new format. A key whose id is not in the
+//! table cannot be carried over, because the hash cannot be undone.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A stable localisation key: the 64-bit FNV-1a hash of a namespaced id such as
 /// `"hud.ammo.count"`. See the module docs for the exact contract.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+///
+/// Serde writes it as its id string in text formats when a reverse table is installed and holds
+/// the id ([`with_loc_ids`]), and as its `u64` otherwise; see the module docs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LocKey(pub u64);
+
+thread_local! {
+    /// The reverse table [`with_loc_ids`] installed on this thread, if any.
+    static LOC_IDS: RefCell<Option<Arc<LocKeySet>>> = const { RefCell::new(None) };
+}
+
+/// Restores the table that was installed before a [`with_loc_ids`] scope, on return or unwind.
+struct LocIdsScope(Option<Arc<LocKeySet>>);
+
+impl Drop for LocIdsScope {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        LOC_IDS.with(|ids| *ids.borrow_mut() = previous);
+    }
+}
+
+/// Runs `write` with `ids` as this thread's reverse table, so every [`LocKey`] serialised to a
+/// human-readable format inside it is written as its id string where `ids` holds one. Scopes
+/// nest; the table that was installed before comes back when `write` returns or unwinds.
+pub fn with_loc_ids<R>(ids: &Arc<LocKeySet>, write: impl FnOnce() -> R) -> R {
+    let previous = LOC_IDS.with(|slot| slot.borrow_mut().replace(Arc::clone(ids)));
+    let _scope = LocIdsScope(previous);
+    write()
+}
+
+impl Serialize for LocKey {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            let id = LOC_IDS.with(|ids| {
+                ids.borrow()
+                    .as_ref()
+                    .and_then(|set| set.id_of(*self).map(str::to_owned))
+            });
+            if let Some(id) = id {
+                return serializer.serialize_str(&id);
+            }
+        }
+        serializer.serialize_u64(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for LocKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KeyVisitor;
+
+        impl Visitor<'_> for KeyVisitor {
+            type Value = LocKey;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a localisation id string or a 64-bit key")
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<LocKey, E> {
+                Ok(LocKey(v))
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<LocKey, E> {
+                u64::try_from(v)
+                    .map(LocKey)
+                    .map_err(|_| E::invalid_value(de::Unexpected::Signed(v), &self))
+            }
+
+            fn visit_u128<E: de::Error>(self, v: u128) -> Result<LocKey, E> {
+                u64::try_from(v).map(LocKey).map_err(|_| {
+                    E::invalid_value(de::Unexpected::Other("a number over 64 bits"), &self)
+                })
+            }
+
+            fn visit_i128<E: de::Error>(self, v: i128) -> Result<LocKey, E> {
+                u64::try_from(v).map(LocKey).map_err(|_| {
+                    E::invalid_value(de::Unexpected::Other("a number outside 64 bits"), &self)
+                })
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<LocKey, E> {
+                Ok(LocKey::from_id(v))
+            }
+        }
+
+        if deserializer.is_human_readable() {
+            deserializer.deserialize_any(KeyVisitor)
+        } else {
+            deserializer.deserialize_u64(KeyVisitor)
+        }
+    }
+}
 
 impl LocKey {
     /// FNV-1a 64's offset basis: the hash of the empty id.
@@ -191,6 +296,13 @@ impl LocKeySet {
     /// The id held under `key`.
     pub fn id_of(&self, key: LocKey) -> Option<&str> {
         self.ids.get(&key).map(|site| site.id.as_str())
+    }
+
+    /// Carries `old` over to a new key format: the id this set holds under `old`, rehashed with
+    /// `rehash` (the new format's `from_id`). `None` when the set holds no id for `old`; such a
+    /// key cannot be carried over, because the hash cannot be undone.
+    pub fn carry_over(&self, old: LocKey, rehash: impl Fn(&str) -> LocKey) -> Option<LocKey> {
+        self.id_of(old).map(rehash)
     }
 
     /// Every key with its id and first origin, in key order.

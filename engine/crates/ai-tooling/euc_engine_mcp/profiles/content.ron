@@ -1,0 +1,6 @@
+// Making and checking content: assets, materials, maps, terrain, procgen, audio and navigation.
+ToolProfile(
+    id: "content",
+    summary: "Make and check content: assets, materials, tile maps, terrain, procgen graphs, voxels, worlds, audio and navigation.",
+    include: ["engine_*", "asset_*", "mat_*", "tilemap_*", "terrain_*", "procgen_*", "voxel_*", "world_*", "audio_*", "nav_*", "session_*", "resource_*", "tasks_*"],
+)

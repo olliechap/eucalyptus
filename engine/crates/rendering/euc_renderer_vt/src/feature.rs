@@ -42,7 +42,7 @@ use euc_rhi::{
     AccessScope, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, Buffer, BufferDesc, BufferUsage, ColorTarget, Device, Format,
     GraphicsPipelineDesc, LoadOp, PipelineDesc, PipelineHandle, Readback, Sampler, ShaderStages,
-    StoreOp, Texture,
+    StoreOp, Texture, TextureState,
 };
 
 use crate::budget::AtlasCharge;
@@ -51,12 +51,13 @@ use crate::gpu::{VtGpu, FEEDBACK_IN_FLIGHT};
 use crate::io::IoPageSource;
 use crate::layout::VirtualTextureId;
 use crate::prefetch::{PrefetchId, PrefetchStatus, VtPrefetch, VtRegion};
+use crate::runtime::{VirtualTextureDesc, VtComposeContext, VtPageProducer, VtStamp};
 use crate::shader::{VtFeedbackHeader, VT_FEEDBACK_WGSL, VT_RESIDENCY_WGSL, VT_WGSL};
 use crate::system::{
     PageArrival, PageSource, VirtualTextureSystem, VtSettings, VtStats, ANISOTROPY, ATLAS_SIZE,
-    FEEDBACK_SCALE, MAX_REQUESTS_IN_FLIGHT, MAX_UPLOADS_PER_FRAME, PAGE_SIZE, PREFETCH_HOLD_FRAMES,
-    PREFETCH_MAX_IN_FLIGHT, PRESSURE_CRITICAL_PCT, PRESSURE_HARD_PCT, PRESSURE_RECOVER_FRAMES,
-    PRESSURE_SOFT_PCT, TEXTURE_BUDGET_PCT,
+    FEEDBACK_SCALE, MAX_COMPOSED_PER_FRAME, MAX_REQUESTS_IN_FLIGHT, MAX_UPLOADS_PER_FRAME,
+    PAGE_SIZE, PREFETCH_HOLD_FRAMES, PREFETCH_MAX_IN_FLIGHT, PRESSURE_CRITICAL_PCT,
+    PRESSURE_HARD_PCT, PRESSURE_RECOVER_FRAMES, PRESSURE_SOFT_PCT, TEXTURE_BUDGET_PCT,
 };
 use crate::{PageKey, VtError};
 
@@ -66,6 +67,17 @@ pub const VT_FEATURE: &str = "vt";
 /// written by material passes that sample a virtual texture (`BufferWrite::Storage` at
 /// `MaterialResolve`), read and cleared by [`VT_FEEDBACK_PASS`].
 pub const VT_FEEDBACK: &str = "vt.feedback";
+/// The atlases runtime pages are composed into, imported into the frame's graph under these
+/// names in format order (REND-44): one per page format the feature holds.
+pub const VT_ATLAS_NAMES: [&str; 7] = [
+    "vt.atlas0",
+    "vt.atlas1",
+    "vt.atlas2",
+    "vt.atlas3",
+    "vt.atlas4",
+    "vt.atlas5",
+    "vt.atlas6",
+];
 /// Reads the feedback buffer in the frame's list and clears its words, at `PostOpaque`.
 pub const VT_FEEDBACK_PASS: &str = "vt.feedback_readback";
 /// The `vt_residency` debug view (REND-45): clears the residency words at `PreDepth`, before
@@ -291,6 +303,37 @@ impl VtState {
         Ok(id)
     }
 
+    /// Adds a runtime texture to its format's system, as [`Self::add_texture`] (REND-44).
+    fn add_runtime_texture(
+        &mut self,
+        desc: &VirtualTextureDesc,
+        producer: Box<dyn VtPageProducer>,
+    ) -> Result<VirtualTextureId, VtError> {
+        let id = VirtualTextureId(self.next_id);
+        let format = desc.format;
+        let made = !self.systems.contains_key(&format);
+        let system = self
+            .systems
+            .entry(format)
+            .or_insert_with(|| VirtualTextureSystem::new(self.settings, format));
+        if let Err(e) = system.create_runtime_as(id, desc, producer) {
+            if made {
+                self.systems.remove(&format);
+            }
+            return Err(e);
+        }
+        self.next_id += 1;
+        self.formats.insert(id, format);
+        if made {
+            if let Some(manager) = &self.manager {
+                self.charges
+                    .insert(format, AtlasCharge::new(manager.clone(), format));
+            }
+            self.split_budget();
+        }
+        Ok(id)
+    }
+
     fn system_of(&mut self, id: VirtualTextureId) -> Option<&mut VirtualTextureSystem> {
         let format = self.formats.get(&id)?;
         self.systems.get_mut(format)
@@ -383,6 +426,47 @@ impl VirtualTextures {
         state.names.insert(name.to_string(), id);
         state.added.push((name.to_string(), id));
         Ok(id)
+    }
+
+    /// Adds a runtime texture whose pages `producer` composes on the GPU (REND-44; see
+    /// [`VirtualTextureSystem::create_runtime`]). Materials name it like any other. Its format
+    /// must be uncompressed; it shares that format's atlas with cooked textures.
+    pub fn add_runtime(
+        &self,
+        name: &str,
+        desc: &VirtualTextureDesc,
+        producer: Box<dyn VtPageProducer>,
+    ) -> Result<VirtualTextureId, VtError> {
+        let mut state = self.lock();
+        if state.names.contains_key(name) {
+            return Err(VtError::Layout(format!(
+                "a virtual texture named {name} exists"
+            )));
+        }
+        let id = state.add_runtime_texture(desc, producer)?;
+        state.names.insert(name.to_string(), id);
+        state.added.push((name.to_string(), id));
+        Ok(id)
+    }
+
+    /// Marks a region of the runtime texture named `name` stale: its resident pages are
+    /// composed again ([`VirtualTextureSystem::invalidate`]). Nothing for a cooked texture.
+    pub fn invalidate(&self, name: &str, region: VtRegion) {
+        let mut state = self.lock();
+        if let Some(id) = state.names.get(name).copied()
+            && let Some(system) = state.system_of(id)
+        {
+            system.invalidate(id, region);
+        }
+    }
+
+    /// Queues a persistent mark for every runtime texture it lands on whose producer takes
+    /// stamps ([`VirtualTextureSystem::stamp`]): vfx is the caller.
+    pub fn stamp(&self, stamp: VtStamp) {
+        let mut state = self.lock();
+        for system in state.systems.values_mut() {
+            system.stamp(stamp);
+        }
     }
 
     /// Removes a texture: its slots are freed and its reads cancelled.
@@ -685,6 +769,8 @@ pub struct VirtualTextureFeature {
     retired: Vec<(u64, Buffer)>,
     /// The frame whose main view last read the feedback.
     read_frame: Option<u64>,
+    /// The frame whose first view last took runtime pages' compose passes (REND-44).
+    compose_frame: Option<u64>,
     /// This frame's debug view is `vt_residency` (REND-45).
     residency: bool,
     /// The residency overlay's pipeline, made the first time the view is drawn.
@@ -713,6 +799,7 @@ impl VirtualTextureFeature {
             feedback: None,
             retired: Vec::new(),
             read_frame: None,
+            compose_frame: None,
             residency: false,
             overlay: None,
             feedback_skipped: Arc::new(Mutex::new(0)),
@@ -1023,6 +1110,36 @@ impl VirtualTextureFeature {
 }
 
 impl VirtualTextureFeature {
+    /// Hands each format's runtime pages to their producers in the frame's first view: the
+    /// atlas is imported into the graph for them, so their passes, at `PreDepth`, run before
+    /// any material samples it (REND-44).
+    fn build_compose(&mut self, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let state = self.state.clone();
+        let mut state = state.lock().unwrap_or_else(|p| p.into_inner());
+        for (index, (format, system)) in state.systems.iter_mut().enumerate() {
+            if system.pending_compose() == 0 {
+                continue;
+            }
+            let Some(gpu) = self.gpus.get(format) else {
+                continue;
+            };
+            let name = VT_ATLAS_NAMES[index.min(VT_ATLAS_NAMES.len() - 1)];
+            let atlas = graph.import_texture(name, gpu.atlas(), TextureState::ShaderRead);
+            let compose = VtComposeContext {
+                device: ctx.device,
+                shaders: ctx.shaders,
+                frame: ctx.frame,
+                atlas: name,
+                atlas_format: crate::gpu::atlas_format(gpu.atlas_page_format()),
+                atlas_side: gpu.atlas_side(),
+            };
+            system.compose(graph, &compose);
+            // Exported, so the producers' writes are never culled and the atlas ends the frame
+            // readable.
+            graph.export_texture(atlas, TextureState::ShaderRead);
+        }
+    }
+
     /// The residency overlay's pipeline for `format`, made on first use; `None` if it fails.
     fn overlay_pipeline(&mut self, ctx: &BuildContext<'_>) -> Option<ResidencyOverlay> {
         if let Some(o) = self.overlay.filter(|o| o.format == ctx.output_format) {
@@ -1162,6 +1279,10 @@ impl RenderFeature for VirtualTextureFeature {
         if view.kind == ViewKind::Shadow || self.error.is_some() {
             return;
         }
+        if self.compose_frame != Some(ctx.frame) {
+            self.compose_frame = Some(ctx.frame);
+            self.build_compose(graph, ctx);
+        }
         let Some(feedback) = &self.feedback else {
             return;
         };
@@ -1233,6 +1354,7 @@ impl RenderFeature for VirtualTextureFeature {
             PRESSURE_CRITICAL_PCT,
             PRESSURE_RECOVER_FRAMES,
             ANISOTROPY,
+            MAX_COMPOSED_PER_FRAME,
         ]
     }
 
@@ -1296,6 +1418,15 @@ impl RenderFeature for VirtualTextureFeature {
             ("atlas_bytes", s.atlas_bytes),
             ("resizes", s.resizes_total),
             ("shrink_evicted", s.shrink_evicted_total),
+            // REND-44: runtime textures, their composed pages and the stamp queue.
+            ("runtime_textures", s.runtime_textures as u64),
+            ("composed", s.composed_total),
+            ("recomposed", s.recomposed_total),
+            ("stale", s.stale as u64),
+            ("compose_deferred", s.compose_deferred as u64),
+            ("compose_dropped", s.compose_dropped_total),
+            ("stamps", s.stamps_total),
+            ("stamps_taken", s.stamps_taken_total),
             ("pressure", u64::from(level_to(self.pressure_applied))),
             ("error", u64::from(self.error.is_some())),
         ]
