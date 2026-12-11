@@ -631,7 +631,7 @@ recommended option):
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-04, WPART-01 | doing |
+| P4 | L | PHYS-04, WPART-01 | review |
 
 **Goal.** A `PhysicsWorld` built with a region grid divides space into square regions on x–z,
 each with a fixed `f64` origin at its centre and its own backend pipeline, bodies, colliders and
