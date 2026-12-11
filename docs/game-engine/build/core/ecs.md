@@ -884,7 +884,7 @@ today's does.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ECS-04, ECS-06 | todo |
+| P4 | L | ECS-04, ECS-06 | doing |
 
 **Goal.** Systems can belong to named sets, and sets can be ordered before or after systems and
 other sets and nested in each other. The planner builds one graph per schedule in time linear in
