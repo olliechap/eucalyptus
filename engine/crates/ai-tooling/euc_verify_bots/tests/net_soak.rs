@@ -509,10 +509,11 @@ fn a_whole_host_stall_skips_the_old_states_and_the_prediction_row_passes() {
 }
 
 /// NETC-54: the same stall with the server's 14 ticks run in one long frame, as `App::run_server`
-/// does: it runs the kernel's catch-up of 8 and drops 6, so every state arrives 6 ticks older
-/// until clock sync takes the lead down, longer than a skip window, and the clients snap.
+/// does: it runs the kernel's catch-up of 8 and drops 6. Before NETC-54 every state then arrived
+/// 6 ticks older until clock sync's dilation took the lead down, longer than a skip window, and
+/// the clients snapped; now the timing report carries the dropped ticks and each client holds
+/// them out of its lead at once.
 #[test]
-#[ignore = "NETC-54"]
 fn a_host_stall_that_drops_server_ticks_does_not_snap() {
     let mut config = SoakConfig::gate(16, 15, 1);
     config.stall = Some(HostStall {
