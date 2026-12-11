@@ -845,6 +845,39 @@ numbers on the same container are in the Built paragraph.
   changes the arithmetic). No change of algorithm found would buy the 1.5 times still needed
   without moving bytes of every glyph.
 
+**Built (reopened round, still over the limit).** After the ruling (batch33 Q1) the WP stays
+open; this round banks byte-exact speed-ups and records why the limit was not reached:
+- **Changes, every byte kept** (the three pinned hashes pass; no golden moves): the distance pass
+  works a cell at a time, edge by edge in the order of a lower bound that holds for every texel
+  of the cell (the box's gap to the cell, or the distance from its centre less the farthest
+  texel's), with each texel's reach kept channel by channel so the box cull of one edge at the
+  cell's texels is one loop that yields a bitmask; the cubic's per-edge terms (`3a`, `2b`,
+  `(2b)^2`, `4 (3a)`, `2 (3a)`, which slope form applies) are worked out once (`Cubic`), and
+  `f(0)` is `d`; the first two Newton steps run without branches, a finished step leaving `t`,
+  `lo` and `hi` as the loop would. Ties still go to the lower index, so the order edges are
+  measured in never changes a field.
+- **Measured here** (Xeon at 2.1 GHz, shared, timings move by about 10% between runs):
+  `bench_msdf` about 290 to 272 µs a glyph (median of eight interleaved pairs of runs of the
+  old and new binaries); instructions about level (2.05 M to 2.07 M a glyph, cachegrind over
+  the whole bench); branch mispredictions 13.5k to 10.5k a glyph (cachegrind's model). A
+  model of the time (instructions / 4 + 20 cycles a mispredict) matched the old binary's 260 µs
+  and puts the new one about 7% lower.
+- **Where the time goes:** the distance pass is about three quarters of it (about 195 µs of
+  the old 290), outline of the fill and fill rows about 35 µs, sign and crack checks, clashes
+  and inversions about 30 µs. Per glyph (1,438 texels): about 1,160 quadratic and 1,060 line
+  distances win a channel and must be measured exactly (losers measured are only about 100),
+  which is about 470k instructions before any bookkeeping; a quadratic costs about 340.
+- **Tried and dropped** (each measured): four texels in lockstep (the same operations lane by
+  lane, picked without branches; bit for bit the scalar result, vectorised to SSE2 by the
+  compiler, but 45% more instructions and 15% faster on quadratics; explicit SIMD needs
+  `unsafe`, which the crate forbids); channel updates and pseudo-distances without branches
+  (more instructions than the mispredictions saved); a byte pass shaped for SIMD (no change);
+  cells of 5, 6 and 8 texels (within noise of 4).
+
+Still open from this round: `bench_msdf` about 270 µs a glyph here against 150 µs. A byte-exact
+CPU generator seems to bottom out well above the limit on this CPU; the likely routes are the
+GPU fill of v3 (UI-13), or a ruling that lets field bytes move for an algorithm change.
+
 Provisional on: UI-18 (review, not yet `done`). Its person checks carry forward: the swap of a
 24 px title from bitmaps to fields in a running game.
 
