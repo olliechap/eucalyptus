@@ -22,6 +22,7 @@ pub(crate) const CHILD_OF_HOOKS: ComponentHooks = ComponentHooks {
     on_insert: Some(child_of_on_insert),
     on_remove: Some(child_of_on_remove),
     reset: None,
+    despawn: None,
 };
 
 pub(crate) const CHILDREN_HOOKS: ComponentHooks = ComponentHooks {
@@ -29,6 +30,7 @@ pub(crate) const CHILDREN_HOOKS: ComponentHooks = ComponentHooks {
     on_insert: None,
     on_remove: None,
     reset: None,
+    despawn: None,
 };
 
 fn child_of_check(world: &World, entity: Entity, value: &dyn Any) -> Result<HookVerdict, EcsError> {

@@ -2,7 +2,8 @@
 
 use std::marker::PhantomData;
 use std::task::Poll;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use prost::Message;
 

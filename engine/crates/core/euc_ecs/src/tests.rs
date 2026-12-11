@@ -1813,3 +1813,29 @@ fn a_retired_slot_stays_retired_through_a_snapshot() {
     let err = fresh.restore_ron(&bad).unwrap_err();
     assert!(err.to_string().contains("index 0 is retired"), "{err}");
 }
+
+#[derive(Clone, Copy)]
+struct Hooked;
+impl Component for Hooked {
+    const HOOKED: bool = true;
+}
+
+#[test]
+fn only_hooked_types_join_the_hook_table() {
+    let mut world = World::new(WorldDesc::default());
+    let engine = world.hook_entries();
+    assert_eq!(engine, 3, "EntityGuid, ChildOf, Children");
+    let e = world.spawn();
+    world.insert(e, Position(1.0)).unwrap();
+    world.remove::<Position>(e).unwrap();
+    world.despawn(e).unwrap();
+    assert_eq!(
+        world.hook_entries(),
+        engine,
+        "an unhooked type adds nothing"
+    );
+    let e = world.spawn();
+    world.insert(e, Hooked).unwrap();
+    world.insert(e, Hooked).unwrap();
+    assert_eq!(world.hook_entries(), engine + 1, "once per hooked type");
+}

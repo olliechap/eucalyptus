@@ -176,7 +176,15 @@ pub(crate) struct ComponentHooks {
     pub(crate) on_remove: Option<fn(&mut World, Entity)>,
     /// In the restore reset, before the restore's inserts rebuild the state.
     pub(crate) reset: Option<fn(&mut World)>,
+    /// A game type's public hooks for a despawn (ECS-17), with the type's name, which orders
+    /// the public entries: its `on_replace` then its `on_remove`. Set only on the entries
+    /// [`World::hook_public`] adds, which have no other field set; `insert` and `remove` call
+    /// the type's hooks directly.
+    pub(crate) despawn: Option<(&'static str, DespawnHook)>,
 }
+
+/// A public type's despawn hook (ECS-17).
+pub(crate) type DespawnHook = fn(&mut World, Entity);
 
 /// A `check` hook: may refuse the new value, or say it is already there.
 pub(crate) type CheckHook = fn(&World, Entity, &dyn Any) -> Result<HookVerdict, EcsError>;
@@ -194,6 +202,7 @@ pub(crate) const GUID_HOOKS: ComponentHooks = ComponentHooks {
     on_insert: Some(guid_on_insert),
     on_remove: Some(guid_on_remove),
     reset: Some(guid_reset),
+    despawn: None,
 };
 
 fn guid_check(world: &World, entity: Entity, value: &dyn Any) -> Result<HookVerdict, EcsError> {
@@ -282,11 +291,21 @@ impl World {
         self.insert(entity, guid)
     }
 
-    /// Runs every `on_remove` hook for an entity about to be despawned, while it is alive and
-    /// holds its components. Each hook does nothing where its component is absent.
+    /// Runs every remove hook for an entity about to be despawned, while it is alive and
+    /// holds its components. Each hook does nothing where its component is absent. A game
+    /// type's public hooks run first, in the table's order, so they see the guid index and
+    /// the hierarchy as they were; then the engine's own (ECS-17).
     pub(crate) fn run_remove_hooks(&mut self, entity: Entity) {
-        // By position, in registration order, so a despawn allocates nothing; hooks never add or
-        // drop table entries. A hook runs only where the entity holds its component.
+        // By position, so a despawn allocates nothing. A public hook only queues commands
+        // and an engine hook never adds or drops table entries, so the table cannot change.
+        for at in 0..self.hooks.len() {
+            let (ty, hook) = self.hooks[at];
+            if let Some((_, despawn)) = hook.despawn
+                && self.holds(entity, ty)
+            {
+                despawn(self, entity);
+            }
+        }
         for at in 0..self.hooks.len() {
             let (ty, hook) = self.hooks[at];
             if let Some(on_remove) = hook.on_remove

@@ -1287,13 +1287,31 @@ is refused without blocking.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-24 | todo |
+| P4w | M | PLAT-24 | review |
 
 **Scope.** The gRPC-Web transport (ONLN-11) has only its front in a browser build. Give it a
 `fetch` driver there, so sign-in, parties, matchmaking and profile roaming work from the page,
 with the services' CORS rules for the game's web origin.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
+
+**Built.**
+- `euc_online::FetchTransport` (wasm32 only, `src/fetch.rs`): each call one `fetch` POST of the
+  socket transport's gRPC-Web request, no credentials, redirects refused; reply head and body
+  through promise callbacks, the body capped at `MAX_REPLY_BYTES` as it arrives; abort on
+  cancel, drop and a passed deadline. `FetchEndpoint` (https, or plain loopback), and
+  `grpc_web::{request_headers, request_body, read_fetch_reply}` shared with the socket side.
+  Call deadlines use `web-time`'s `Instant`, so `OnlineClient` works in a browser.
+- `euc_online_svc::cors`: `CorsLayer` outside gRPC-Web, by the new live setting
+  `online.web_origins` (empty: browser access off), read by `online-accounts`. A direct
+  `tower-layer` dependency (MIT, already in the lock) for tonic's `Server::layer`.
+- Tests: native `grpc_web` unit tests for the fetch reader and endpoint; eight wasm tests in node
+  on a stand-in `fetch` (`xtask wasm-test`, added to its crates and required list), the last a
+  sign-in and profile read through `OnlineClient` with `FakeOnline` behind the stand-in;
+  `euc_online_svc` `tests/web_origins.rs` (three tests on the real stack) and the origin
+  parser's unit tests.
+- Not covered here: a real browser against the running services; VER-34's headless Chromium
+  session is the first place that can exercise it.
 
 ### ONLN-27 The blocking TLS server wipes its parsed key
 
