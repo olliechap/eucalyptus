@@ -79,14 +79,65 @@ fn sample(s: &mut Session, every_ticks: u64) {
     }
 }
 
-/// The server's digests to client `i`, by (tick, piece).
+/// The server's digests to client `i`, by (tick, piece). Two with one key would fail here,
+/// never collapse to the last (#1041 review C4).
 fn sent(s: &Session, i: usize) -> BTreeMap<(u64, u64), SnapshotDigest> {
     let conn = s.server_conn(i).unwrap();
-    s.server
-        .core
-        .snapshot_digests(conn)
-        .map(|d| ((d.tick, d.piece), *d))
-        .collect()
+    let mut out = BTreeMap::new();
+    for d in s.server.core.snapshot_digests(conn) {
+        let before = out.insert((d.tick, d.piece), *d);
+        assert!(
+            before.is_none(),
+            "client {i}: two digests for tick {} piece {}",
+            d.tick,
+            d.piece
+        );
+    }
+    out
+}
+
+/// A digest is compared by (tick, piece, connection) alone, so that key must name one message:
+/// with hundreds of moving entities a tick is sent as several pieces, and neither ring holds two
+/// digests with one key (#1041 review C4).
+#[test]
+fn each_tick_and_piece_names_one_digest_per_connection() {
+    let mut s = Session::new(2);
+    s.connect_all();
+    let mut rng = Rng(17);
+    let mut live = Vec::new();
+    for _ in 0..400 {
+        let e = s.spawn();
+        live.push(e);
+    }
+    sample(&mut s, 1);
+    for _ in 0..180 {
+        for &e in &live {
+            let x = rng.unit() * 400.0;
+            let y = rng.unit() * 400.0;
+            s.server.world.insert(e, Position { x, y }).unwrap();
+        }
+        s.step();
+    }
+    let mut multi = 0;
+    for i in 0..2 {
+        let server = sent(&s, i);
+        assert!(server.len() > 100, "client {i}: {} digests", server.len());
+        let mut per_tick = BTreeMap::<u64, usize>::new();
+        for (tick, _) in server.keys() {
+            *per_tick.entry(*tick).or_default() += 1;
+        }
+        multi += per_tick.values().filter(|&&n| n > 1).count();
+        let mut seen = BTreeMap::new();
+        for d in s.clients[i].core.snapshot_digests() {
+            assert!(
+                seen.insert((d.tick, d.piece), d.digest).is_none(),
+                "client {i} holds two digests for tick {} piece {}",
+                d.tick,
+                d.piece
+            );
+        }
+    }
+    assert!(multi > 0, "no tick was sent as more than one piece");
 }
 
 #[test]

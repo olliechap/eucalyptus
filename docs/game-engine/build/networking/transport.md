@@ -2493,7 +2493,14 @@ Implementation status and the transport row of `progress.md`.
 whose defaults equal the settings' defaults. It reads the game's saved `net.gateway.*` values
 instead (flags still override), and those settings turn `live: true`.
 
-**Done when.** A test starts the gateway from saved values and its limits follow them;
+It also reads the server's `net.mtu_floor` (#1041 review C5). A relayed connection is held at
+that floor (KERN-45), so a game that sets it above a session's `maxDatagramSize`, or a browser that
+reports less than it (`MIN_WEB_DATAGRAM` lets one as low as 1,000 open), would lose every
+full-size packet at the gateway with no error. The gateway refuses such a session at open and
+counts it, with a log line naming both sizes.
+
+**Done when.** A test starts the gateway from saved values and its limits follow them; a test
+opens a session whose `maxDatagramSize` is below the floor and the gateway refuses and counts it;
 `cargo run -p xtask -- ci`.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway").

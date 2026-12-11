@@ -1,8 +1,0 @@
-== web: web_net (web-net) for wasm32-unknown-unknown in release
-    Finished `release` profile [optimized] target(s) in 0.22s
-== web: wasm-bindgen 0.2.130 --target web
-== web net: the fixture server and the gateway
-== web net: server 127.0.0.1:49474, gateway https://127.0.0.1:53932/play (sha-256 beb0a2099345b0be04a34c0a8163e2364dc900ea1c39b74b1fa5dcaec6c80288), page http://127.0.0.1:41969
-web net: connected and synced after 284 ms
-web net ok: max_datagram=1211 mtu_floor=1200 (fits), rtt_ms=28, connected and synced in 284 ms
-exit 0 in 14 s

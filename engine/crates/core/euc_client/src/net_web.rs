@@ -101,6 +101,11 @@ fn parse_hash(text: &str) -> Result<[u8; 32], String> {
             text.len()
         ));
     }
+    // Every byte is checked before any slice: a 64-byte value holding a multi-byte character
+    // would split it, and `from_str_radix` alone takes a leading `+`.
+    if !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("a gateway certificate hash is not hex ({text:?})"));
+    }
     let mut hash = [0u8; 32];
     for (i, byte) in hash.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16)
@@ -271,6 +276,17 @@ mod tests {
         assert!(err.contains("not hex"), "{err}");
         let err = WebGateway::parse("https://gw.test", Some(&HASH[2..]), true).unwrap_err();
         assert!(err.contains("64 hex digits"), "{err}");
+        // A leading `+` in a pair, and a multi-byte character, are refused, never parsed or
+        // sliced through (#1041 review C3).
+        let plus = format!("+f{}", &HASH[2..]);
+        let err = WebGateway::parse("https://gw.test", Some(&plus), true).unwrap_err();
+        assert!(err.contains("not hex"), "{err}");
+        let wide = format!("0\u{e9}{}", &HASH[4..]);
+        assert_eq!(wide.len(), 63);
+        let wide = format!("{wide}0");
+        assert_eq!(wide.len(), 64);
+        let err = WebGateway::parse("https://gw.test", Some(&wide), true).unwrap_err();
+        assert!(err.contains("not hex"), "{err}");
     }
 
     #[wasm_bindgen_test]

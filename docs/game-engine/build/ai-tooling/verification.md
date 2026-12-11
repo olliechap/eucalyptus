@@ -2970,6 +2970,12 @@ which replaces the earlier two-line Scope and sweep-all-c edit E3.
    - there are 0 mismatches over the window, for every client, browser and native;
    - each client holds at least 90% of the ticks the server sampled for it;
    - a mismatch names the client, the tick and the entity count.
+
+   "Exact" means the decoded snapshots agree, by REPL-47's comparison rule (the replication
+   spec's REPL-47 status): digests compare by (tick, piece, connection); a client digest with
+   fewer `entities` than the server's is incomplete (its baseline was gone), never a mismatch,
+   and counts against coverage; empty pieces are left out. A world that diverges after apply is
+   the convergence row's to catch (#1041 review C4).
 2. **Convergence.** After the stand-still, every client's copies are within `END_STATE_M` of the
    server's, as the UDP soak judges native clients (240 ticks, extended to 300).
 3. **Every native row.** The browser client is judged on every row a native client is judged on:

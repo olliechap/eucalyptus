@@ -1,4 +1,0 @@
-euc: net open max_datagram=1211
-euc: net connected
-euc: net synced rtt_ms=28
-euc: net closed

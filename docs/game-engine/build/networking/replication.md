@@ -3827,8 +3827,10 @@ scope left open:
   then index), which both sides share, rather than re-sorted by network id; components are in
   ascending net id.
 - **The client side.** The client hashes the decoded message's absolute state as `apply_snapshot`
-  starts, which is what it applies; an entity whose delta baseline is gone is skipped and the
-  digest's `entities` count says so. The `test-faults` hook (`faults::set_digest_flip_tick`) flips
+  starts: every entity that decoded, including one it then drops as gone, unknown or stale. The
+  digest attests the decoded message, and so the client's snapshot history, not the world after
+  apply. An entity whose delta baseline is gone is skipped and the digest's `entities` count says
+  so; the comparison rule is in the module spec's REPL-47 status (#1041 review C4). The `test-faults` hook (`faults::set_digest_flip_tick`) flips
   one bit of the first component's value as the client hashes that tick's message, not in the
   world.
 

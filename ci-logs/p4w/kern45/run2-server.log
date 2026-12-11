@@ -1,6 +1,0 @@
-web-net-server listening 127.0.0.1:49474
-web-net-server token <redacted>
-web-net-server connected peer=127.0.0.1:55750 remote=127.0.0.13:35218
-web-net-server disconnected
-web-net-server counters connections_opened=1 relay_frames=631 relay_untrusted=0 relay_malformed=0 relay_peer_changed=0 mtu_floor=1200
-web-net-server endpoint EndpointCounters { datagrams_received: 631, datagrams_sent: 603, bytes_received: 37114, bytes_sent: 34645, malformed_packets: 2, foreign_datagrams: 0, rate_limited_drops: 0, flood_drops: 0, banned_drops: 0, tokens_refused: 0, challenges_sent: 1, handshakes_denied: 0, token_cache_full: 0, layout_mismatch: 0, connections_opened: 1, relay_frames: 631, relay_untrusted: 0, relay_malformed: 0, relay_peer_changed: 0 }
