@@ -139,6 +139,8 @@ SVGF variance guide. Probe relighting at runtime, probe placement tools; spot li
 lights. Budgets are unmeasured on real GPUs: lavapipe timings are a software rasteriser's and
 say nothing about the frame budget.
 
+**Done (the resolve's store, POST-30, review).** `fs_resolve` writes `scene.hdr` and `lighting.gi_source` through `LIT_STORE_WGSL`'s `lit_store`: each channel clamped to 65504 and NaN stored as 0, tested from the bits. A sunlit specular core past a half float's range was stored as +Inf on SwiftShader, and the reflection and GI filters turned that into NaN that came back through the next frame's indirect light; lavapipe stores 65504, so `the_resolve_store_rule_sends_inf_and_nan_to_halves` runs the rule on f32 storage, where Inf and NaN survive. Post applies the same rule to everything it reads (post-upscaling.md).
+
 **Gone views (REND-46, done).** The lighting feature's `forget_view` frees a gone view's buffers and shadow maps, froxels, forward and volume records, stage captures and denoiser parameters once the renderer has not drawn it for `VIEW_KEEP_FRAMES` (8) frames. Since REND-50 (review) nothing in lighting keeps a shorter clock of its own, so a view drawn round-robin keeps its state (`a_view_drawn_every_eighth_frame_keeps_its_lighting_state`: no texture or buffer made per cycle), and `tests/gone_views.rs` (`a_view_no_longer_drawn_frees_its_lighting_state`, REND-51, done) holds it to two views then one, three times, on lavapipe.
 
 ## Purpose and scope

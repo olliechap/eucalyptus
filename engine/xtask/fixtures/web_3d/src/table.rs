@@ -39,6 +39,5 @@ pub const COLOUR_TOLERANCE: u8 = 8;
 
 /// Points known to draw wrong on a page, each with the work package that fixes it: reported by
 /// the smoke, not failed, and a listed point that comes out right fails until its entry goes
-/// (`reviews/ver32-webgpu-bug-ruling.md`). POST-30: the brightest channel of the brightest
-/// pixels collapses on WebGPU (SwiftShader).
-pub const KNOWN_BAD: &[(&str, &str)] = &[("red_box", "POST-30"), ("sphere_highlight", "POST-30")];
+/// (`reviews/ver32-webgpu-bug-ruling.md`). Empty since POST-30.
+pub const KNOWN_BAD: &[(&str, &str)] = &[];

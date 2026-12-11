@@ -2311,7 +2311,7 @@ question 7.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | VER-32 | todo |
+| P4w | M | VER-32 | review |
 
 **Goal.** Filed by `reviews/ver32-webgpu-bug-ruling.md`. On WebGPU in headless Chromium
 (SwiftShader), the brightest channel of the brightest pixels collapses: the 3D fixture's sunlit
@@ -2383,6 +2383,8 @@ image. `cargo run -p xtask -- ci` passes. post-upscaling.md's Implementation sta
 **Review.** The robustness rule is applied at post's entry and in every history format, not only
 where this fixture hit it. Nothing hides the symptom downstream (no clamp in tonemap alone that
 leaves Inf in history). The pinned test fails without the fix.
+
+**Built.** Step 1 on the page: the device reports `rg11b10_renderable` and `float32_filterable` as native lavapipe does, so the history is `Rg11b10Ufloat` on both and the ruling's lead does not hold; the neutral tonemapper draws the same teal, a 40 000 lux sun draws the red box right and a 20 000 lux sun the highlight; a readback of `scene.hdr` before post found the highlight's blue NaN at (293..295, 122..125) of the render rectangle. Natively, post fed +Inf red drew teal (quiet stack) and black (TAA). Two fixes: post's entry rule (`hdr_finite` on every colour read, every history format) and the lighting resolve's store (`lit_store` on `scene.hdr` and `lighting.gi_source`, in `euc_lighting` under this id). With both, the page's red box draws (200,106,96) and the highlight's check point (183,201,232), its core within 3 of native, and no channel of `scene.hdr` is non-finite. `KNOWN_BAD` is empty. Tests: `the_hdr_entry_rule_matches_its_cpu_twin`, `a_channel_past_a_half_float_keeps_its_hue` (pinned: fails without the rule), `bright_and_non_finite_hdr_keeps_its_hue_through_post` (both history formats, web profile, history, aux, bloom mips and composite read back), `the_resolve_store_rule_sends_inf_and_nan_to_halves` (pinned: fails without it) and `the_resolve_stores_only_what_a_half_float_holds`. Native goldens did not move. Evidence: `ci-logs/p4w-large/post30/`.
 
 ## Module rules for implementers
 
