@@ -3121,11 +3121,11 @@ stays `doing` until it lands.
 - **The fault run.** `--web-fault` builds the page with `test-faults`. At `soak_begin`, it flips
   the digest of the first sampled tick at least 600 ticks after the script starts.
 - **Evidence.** The logs and reports are in the project's `ci-logs/p4w/ver34/`, not the
-  repository (#1041 review C1). Two runs of the command above at 6bd3e9aea passed. Each
-  compared 533 digests with 0 mismatches, 0 incomplete and at least 97.8% coverage; the
-  browser client's round trip was 119 ms beside the native clients' 115 and 122 ms. The fault
-  run (2 clients, 1 in the browser, 60 s) failed on `same_state` alone, naming client 1 at tick
-  900.
+  repository (#1041 review C1). Two runs of the command above at e5631ea03 passed. They
+  compared 534 and 538 digests with 0 mismatches, 0 incomplete and at least 98.3% coverage.
+  The browser client's round trip was 122 and 117 ms beside the native clients' 116 to 127
+  ms, and every client's shots were all judged. The fault run (2 clients, 1 in the browser,
+  60 s) failed on `same_state` alone, naming client 1 at tick 900.
 - **Deviations.**
   - Answers come back as `Runtime.evaluate`'s return value, not as chunked console lines. The
     host reads them from the child's stdout under the same `RecordLimits`.
