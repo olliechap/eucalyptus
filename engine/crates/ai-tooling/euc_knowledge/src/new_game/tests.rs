@@ -541,6 +541,36 @@ fn outside(root: &Path, name: &str) -> PathBuf {
 }
 
 #[test]
+fn claude_md_names_only_what_the_pinned_commit_has() {
+    // A commit with the guide but without the skill: CLAUDE.md names the guide at that commit
+    // and no skill, and no skill file is written.
+    let root = temp_project("repository_no_skill");
+    for (from, _) in super::scaffold::AGENT_FILES {
+        fs::remove_file(root.join(from)).unwrap();
+    }
+    let guide = root.join(super::scaffold::GUIDE_FILE);
+    fs::create_dir_all(guide.parent().unwrap()).unwrap();
+    fs::write(&guide, "# Making a game\n").unwrap();
+    let rev = commit_all(&root);
+    let game = NewGame::load(&root).unwrap();
+    let engine = EngineRef::new(ENGINE_GIT, &rev).unwrap();
+    let repository = outside(&root, "out").join("kite-field");
+    game.create_repository(&Answers::new("Kite Field"), "test", &repository, &engine)
+        .unwrap();
+    let claude = fs::read_to_string(repository.join("CLAUDE.md")).unwrap();
+    assert!(
+        claude.contains("read the engine's game guide at that commit, `docs/guide/README.md`"),
+        "{claude}"
+    );
+    assert!(!claude.contains("main"), "{claude}");
+    assert!(!claude.contains("skill"), "{claude}");
+    for (_, to) in super::scaffold::AGENT_FILES {
+        assert!(!repository.join(to).exists(), "{to}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_game_in_its_own_repository_pins_the_engine_by_git() {
     let root = temp_project("repository");
     let rev = commit_all(&root);
@@ -628,7 +658,11 @@ fn a_game_in_its_own_repository_pins_the_engine_by_git() {
     // The engine's game guide at the pinned commit, and its skill from that commit.
     let claude = fs::read_to_string(repository.join("CLAUDE.md")).unwrap();
     assert!(claude.contains(&format!("pinned at `{rev}`")), "{claude}");
-    assert!(claude.contains("`docs/guide/README.md`"), "{claude}");
+    assert!(
+        claude.contains("`docs/guide/README.md` on the engine's `main`"),
+        "{claude}"
+    );
+    assert!(claude.contains("`make-a-game` skill"), "{claude}");
     for (from, to) in super::scaffold::AGENT_FILES {
         assert_eq!(
             fs::read_to_string(repository.join(to)).unwrap(),

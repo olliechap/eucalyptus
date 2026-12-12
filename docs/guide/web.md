@@ -39,7 +39,8 @@ blank ([Checking frames](checking-frames.md)).
 cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <game>/web --package <release dir>
 ```
 
-`--package` runs `euc-package package --target web`: `wasm-opt -Oz` (binaryen 110 or newer),
+`--package` runs `euc-package package --target web`: `wasm-opt -Oz` when binaryen 110 or newer is
+installed (otherwise it ships the unoptimised wasm with a warning),
 content hashing, compression and the size budget (`package.web_max_wasm_mb`), and strips debug
 names from the shipped wasm. `--serve` and `--smoke` then play the release folder. Upload the
 release folder as it is to any static host.
@@ -47,7 +48,7 @@ release folder as it is to any static host.
 ## Not built yet
 
 - A `--no-browser` smoke for machines without Chromium (checking that the page's loader and the
-  wasm agree on imports and exports). Filed from round 2 feedback; until then, run the smoke
+  wasm agree on imports and exports). Asked for in round 2 feedback; until then, run the smoke
   where Chromium is installed.
-- PLAT-38: the canvas without the browser's context and long-press menus, and a "page hidden"
-  hook.
+- PLAT-38 (filed in round 2, PR #1045): the canvas without the browser's context and long-press
+  menus, and a "page hidden" hook.

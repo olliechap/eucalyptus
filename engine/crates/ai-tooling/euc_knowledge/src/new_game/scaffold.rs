@@ -110,13 +110,30 @@ pub const AGENT_FILES: &[(&str, &str)] = &[(
     ".claude/skills/make-a-game/SKILL.md",
 )];
 
-/// The repository's `CLAUDE.md`: where an agent finds the engine's game guide at the commit the
-/// game pins, before it writes a system of its own.
-pub fn claude_md(engine: &EngineRef) -> String {
+/// The engine's game guide, relative to the repository root, which `CLAUDE.md` names when the
+/// pinned commit has it.
+pub const GUIDE_FILE: &str = "docs/guide/README.md";
+
+/// The repository's `CLAUDE.md`: where an agent finds the engine's game guide before it writes
+/// a system of its own. It names only what the pinned commit has: the guide at that commit when
+/// `has_guide` (otherwise the guide on the engine's `main`, read against the pin), and the
+/// `make-a-game` skill when `has_skill` (the scaffold copied it).
+pub fn claude_md(engine: &EngineRef, has_guide: bool, has_skill: bool) -> String {
+    let (git, rev) = (&engine.git, &engine.rev);
+    let guide = if has_guide {
+        format!("read the engine's game guide at that commit, `{GUIDE_FILE}`, then `docs/what-to-use.md`")
+    } else {
+        format!(
+            "read the engine's game guide, `{GUIDE_FILE}` on the engine's `main` (that commit is older than the guide, so check each call it names against the engine at `{rev}`), then `docs/what-to-use.md` at that commit"
+        )
+    };
+    let skill = if has_skill {
+        " The `make-a-game` skill (`.claude/skills/make-a-game/`) has the order of work."
+    } else {
+        ""
+    };
     format!(
-        "# Agents\n\nThis game is built on the Eucalyptus engine ({git}), pinned at `{rev}` in `Cargo.toml`. Before writing any UI, input, camera, movement, places, shading, sound, web build or frame-check code of your own, read the engine's game guide at that commit, `docs/guide/README.md`, then `docs/what-to-use.md`: the engine has most of these already. The `make-a-game` skill (`.claude/skills/make-a-game/`) has the order of work.\n\nNever fork or patch an `euc_*` crate. Record what the engine lacks in `docs/engine-improvements.md`, and keep each workaround in one place.\n",
-        git = engine.git,
-        rev = engine.rev,
+        "# Agents\n\nThis game is built on the Eucalyptus engine ({git}), pinned at `{rev}` in `Cargo.toml`. Before writing any UI, input, camera, movement, places, shading, sound, web build or frame-check code of your own, {guide}: the engine has most of these already.{skill}\n\nNever fork or patch an `euc_*` crate. Record what the engine lacks in `docs/engine-improvements.md`, and keep each workaround in one place.\n"
     )
 }
 
@@ -322,6 +339,10 @@ impl NewGame {
                 lints.push((*to, text));
             }
         }
+        let has_skill = AGENT_FILES
+            .iter()
+            .all(|(_, to)| lints.iter().any(|(copied, _)| copied == to));
+        let has_guide = git_file(&self.root, &engine.rev, GUIDE_FILE)?.is_some();
         // A template with a repository: the starter is fetched (or read from the cache) before
         // anything is written, and the engine commit is checked against the one it pins. At
         // that commit, from the engine's own repository, the game gets the starter's lock,
@@ -394,7 +415,7 @@ impl NewGame {
                     (".cargo/config.toml", CARGO_CONFIG.to_string()),
                     (".gitignore", GITIGNORE.to_string()),
                     (".mcp.json", mcp_json(engine)),
-                    ("CLAUDE.md", claude_md(engine)),
+                    ("CLAUDE.md", claude_md(engine, has_guide, has_skill)),
                 ];
                 let extra = extra
                     .into_iter()

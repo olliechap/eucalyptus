@@ -40,15 +40,15 @@ is open, sample with `menu_open = true` and the game's actions stay quiet ([UI](
 
 ## Touch
 
-Touch is being built for P4w. Check each work package's status at your pin
+Touch is planned for P4w and not built yet. Check each work package's status at your pin
 (`docs/game-engine/build/`) before writing a touch layer of your own:
 
 - PLAT-37: the first finger moves the cursor and presses the primary button, so
   `cursor_canvas`, `euc_ui`'s pointer and click-to-walk work with touch and no game code.
-- INPUT-19: touch controls for phones: a floating stick, on-screen buttons with hold and
-  drag-to-aim, and a "turn your phone" prompt.
-- PLAT-38: no context menu or long-press menu over the canvas, and a "page hidden" hook that
-  pauses sound and the clock.
+- INPUT-19 (filed in round 2, PR #1045): touch controls for phones: a floating stick, on-screen
+  buttons with hold and drag-to-aim, and a "turn your phone" prompt.
+- PLAT-38 (filed in round 2, PR #1045): no context menu or long-press menu over the canvas, and a
+  "page hidden" hook that pauses sound and the clock.
 
 If you must write your own meanwhile, keep it in one module (or one page script) behind the
 same actions, so it can be swapped for the engine's when it lands, and say so in your feedback.

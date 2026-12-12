@@ -1,9 +1,9 @@
 # Engine feedback
 
 A game tells the engine what it is missing in rounds. Each round is one Markdown file the game
-writes and hands to the engine team. The team checks every item against the engine, builds what
-is worth building, files the rest as work packages, and answers with what to use. The game then moves to the pinned revision the answer
-names and writes the next round from what is still open.
+writes and hands to the engine team. The team checks every item against the engine, builds what is
+worth building, files the rest as work packages, and answers with what to use. The game then moves
+to the pinned revision the answer names and writes the next round from what is still open.
 
 Before you add an item, check this guide, [What to use for X](../what-to-use.md) and the crate's
 docs at your pin. In the first round about a third of the items were already in the engine.

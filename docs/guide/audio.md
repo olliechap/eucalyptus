@@ -36,7 +36,7 @@ if let (Some(audio), Some(id)) = (client.audio.as_mut(), chime) {
 ## Not built yet
 
 - AUD-24 an echo on a bus (delay, feedback, low-pass), AUD-25 soft chip voices (sine with glide
-  and vibrato, a saw through a resonant low-pass, triangle bass, woodblock). Being built from
-  round 2; check their status at your pin.
-- PLAT-38 pauses sound and the game clock when a page is hidden; until then a web game pauses
-  on the page's `visibilitychange` itself.
+  and vibrato, a saw through a resonant low-pass, triangle bass, woodblock). Not built yet;
+  check their status at your pin.
+- PLAT-38 (filed in round 2, PR #1045) pauses sound and the game clock when a page is hidden; until
+  then a web game pauses on the page's `visibilitychange` itself.

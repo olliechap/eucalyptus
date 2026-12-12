@@ -83,5 +83,5 @@ are two small screens to read.
 - A bundled monospace font and a paper theme: style sheets are the game's (the theme is a
   style sheet, not an engine change).
 - Clickable widgets on a HUD screen while the game keeps its own input (a toolbar you click
-  during play), and a public "is the pointer over the UI" call. Today, open a menu screen, or
+  during play), and a public "is the pointer over the UI" call (UI-21). Today, open a menu screen, or
   check the pointer against `UiTree::layout_rect` of what you drew and handle the click yourself.

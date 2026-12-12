@@ -48,5 +48,5 @@ reads `client.time` or the tick and never the wall clock.
 ## An isometric frame on the CPU
 
 An `IsoFrame` is drawn on the CPU, so a test can draw one with no GPU and read
-`IsoFrame::rgba()`. Writing it to a PNG is ISO-37 (`IsoFrame::to_png`, at review in round 2);
+`IsoFrame::rgba()`. Writing it to a PNG is ISO-37 (`IsoFrame::to_png`, not built yet);
 until it is at your pin, encode `rgba()` with the `image` crate in a test.

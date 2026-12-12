@@ -24,8 +24,8 @@ pattern that works and keeps to what the engine has:
 
 ## Not built yet
 
-- GAME-58: places and moving between them: a place handle that owns its props, ground, collision
-  and cache, and a transition helper (fade or dither dissolve). Filed in round 2; check its status
-  at your pin before writing your own, and keep yours behind one type so it can be swapped.
-- ISO-39: `IsoFrame::set_paper` (empty pixels take a paper colour) and `IsoCamera::fit_box` for
-  diorama rooms. At review in round 2.
+- Places and moving between them (GAME-58, filed in round 2, PR #1045): a place handle that owns its
+  props, ground, collision and cache, and a transition helper (fade or dither dissolve). Check its
+  status at your pin before writing your own, and keep yours behind one type so it can be swapped.
+- `IsoFrame::set_paper` (empty pixels take a paper colour) and `IsoCamera::fit_box` for diorama
+  rooms (ISO-39, filed in round 2, PR #1045).

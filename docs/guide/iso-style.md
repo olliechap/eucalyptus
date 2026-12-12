@@ -22,7 +22,8 @@ frame.upload(canvas, streaming_texture)?;         // a canvas texture of the fra
 ```
 
 The `_parallel` forms (`draw_parallel`, `compose_parallel`, `shade_parallel`) take the client's
-job pool (`client.jobs()`).
+job pool (`client.jobs()`). A browser build is single-threaded, so there they run on the page's
+thread.
 
 ## The knobs
 
@@ -35,7 +36,7 @@ job pool (`client.jobs()`).
 | A game's own per-texel offset on top | `IsoFrame::shade_with` and `ChunkCache::shade_baked_with` with the same callback |
 | Planks, tiles, bark | `Ramp::with_grain` and `Grain` |
 | Shadows only on the ground; static shadows baked | `shadows_with` with `ShadowPass` and `ShadowReceivers::Ground`; `ChunkCache::with_baked_shadows`, then `ShadowPass::keeping` for movers |
-| A shadow direction apart from the face light | Pass a second `Sun` to `shadows_with`; the face light keeps the first |
+| A shadow direction apart from the face light | A different `Sun` for `shadows_with` than for `shade`; live shadows only, not baked ones, until ISO-31 |
 | Outlines and rims | `IsoFrame::edges` with an `EdgeStyle` |
 | Night: ambient colour and pools of light | `IsoLights` with `PointLight`s, `IsoFrame::light` |
 | Leaves and grass that sway, held still for reduced motion | `Draw::with_sway`, `ChunkCache::set_flutter_time`; `ChunkCache::apply_setting("ui.reduced_motion", ..)` or `set_reduced_motion` |
@@ -54,6 +55,6 @@ Two things that catch games out:
 
 Filed from game feedback, mostly P4: ISO-30 shadow tint on flat-painted ground, ISO-31 contact
 shadows, ISO-32 gloss and ground bounce, ISO-33 edges that tint instead of replace, ISO-35 a
-night grade that keeps chosen paints, ISO-36 grass tufts and sway that bends by height, ISO-40 a
-slope-scaled shadow bias (acne on walls under a low sun), ISO-37 `IsoFrame::to_png`. Several are
-being built now; check each one's status at your pin before writing a post pass for it.
+night grade that keeps chosen paints, ISO-36 grass tufts and sway that bends by height, ISO-37
+`IsoFrame::to_png`, and, filed in round 2 (PR #1045), ISO-40 a slope-scaled shadow bias (acne on
+walls under a low sun). Check each one's status at your pin before writing a post pass for it.

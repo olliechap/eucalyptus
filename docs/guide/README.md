@@ -28,10 +28,11 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Check frames without a person looking: screenshots, replays, CPU frames | [Checking frames](checking-frames.md) |
 | Tell the engine team what is missing | [Engine feedback](engine-feedback.md) |
 
-The [2D starter's `examples/tour.rs`](https://github.com/olliechap/eucalyptus-2d-starter/blob/main/examples/tour.rs)
-is a small game that uses most of these the way the pages describe: a pixel canvas, a `euc_ui`
-panel with a button, keys and click-to-walk, the follow camera, a chip sound and a headless test.
-Every game made from the 2D top-down template gets a copy in its own `examples/`.
+The [2D starter](https://github.com/olliechap/eucalyptus-2d-starter) is adding a small example
+game, `examples/tour.rs` (starter PR 3), that uses most of these the way the pages describe: a
+pixel canvas, a `euc_ui` pause menu, keys and click-to-walk, the follow camera, a chip sound and
+headless tests. Once `new-game.ron` pins a starter commit that has it, every game made from the 2D
+top-down template gets a copy in its own `examples/`.
 
 ## Three rules
 

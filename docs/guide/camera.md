@@ -45,5 +45,5 @@ ground under the pointer with `proj.screen_to_plane(pixel, height)`.
 
 - ISO-34: clamping an isometric follow camera to the projected map (a diamond, not a box).
   `bounds` clamps a box only; until ISO-34, clamp to the projected map's corners yourself.
-- ISO-39: `IsoCamera::fit_box` for a fixed diorama camera that frames a room at whole pixels a
-  metre. At review in round 2.
+- `IsoCamera::fit_box` for a fixed diorama camera that frames a room at whole pixels a
+  metre (ISO-39, filed in round 2, PR #1045).

@@ -51,6 +51,6 @@ walk with this.
 ## Not built yet
 
 - GAME-57: the follower's own arrival and giving-up status (`FollowStatus`), so a game stops
-  checking for a zero wish itself. It is at review in round 2; read its status at your pin.
-- ISO-38: drawing a figure raised onto a deck (`Draw::translated`); collision height stays the
-  game's.
+  checking for a zero wish itself. Not built yet; read its status at your pin.
+- Drawing a figure raised onto a deck (`Draw::translated`, ISO-38, filed in round 2, PR #1045);
+  collision height stays the game's.
