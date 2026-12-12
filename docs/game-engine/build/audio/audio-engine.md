@@ -905,7 +905,7 @@ channel. Turning an echo off cuts its tail; turning it on again starts from sile
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | todo |
+| P4 | M | — | review |
 
 **Goal.** Chip songs can use soft voices beside the pulse, wave and noise channels: a sine with
 glide and vibrato, a saw through a resonant low-pass, a triangle and a short woodblock, so a
@@ -920,7 +920,13 @@ section.
 
 ```rust
 pub enum SoftVoice { Sine, SawLowpass { cutoff_hz: f32, resonance: f32 }, Triangle, Woodblock }
-pub enum ChipEvent { /* as now */ Voice(SoftVoice) }
+impl SoftVoice { pub fn is_finite(&self) -> bool; }
+pub enum ChipEvent { /* as now */ Voice(Option<SoftVoice>) } // None: the chip sound again
+impl ChipSynth {
+    pub fn set_soft_voice(&mut self, channel: ChipChannel, voice: Option<SoftVoice>);
+    pub fn soft_voice(&self, channel: ChipChannel) -> Option<SoftVoice>;
+}
+pub const CHIP_SONG_VERSION: u32 = 2; // the loader reads 1..=2
 ```
 
 **Steps.** A song may give a channel a soft voice; the sequencer's notes, vibrato, volume and
@@ -937,6 +943,33 @@ echo comes from AUD-24 on the music bus, not from the chip.
 **Done when.** `cargo test -p euc_audio_chip`, clippy and fmt.
 
 **Review.** No game's tunes in tests; tests write their own songs.
+
+**Built (review).** `euc_audio_chip/src/soft.rs`: `SoftVoice` and the oscillators. A channel
+given a soft voice (`ChipEvent::Voice(Some(..))` in a song, or `ChipSynth::set_soft_voice` for
+an effect made in code) plays it in place of its chip sound, driven by the same registers:
+triggers and frequency writes set its pitch (131,072 / (2048 - f) Hz, or 65,536 on the wave
+channel, so a song keeps its notes when it changes voice), the envelope register its level, and
+panning, master volume and the output high-pass apply. Notes, `NoteType`'s volume and fade,
+vibrato and `PitchSlide` (the glide) drive it on every channel as on a pulse channel, so the
+wave and noise channels take notes with a soft voice too (a game puts the sine whistle and the
+saw on the pulse channels, a triangle bass on the wave channel and the woodblock on the noise
+channel). Pitch and level follow the frame-rate register steps over 4 ms and 2 ms, so glides,
+vibrato and envelope steps do not click. The saw is band-limited (polyBLEP) through a
+topology-preserving state-variable low-pass; the woodblock is a body and an octave overtone
+that decay in about 30 and 12 ms and stop after 0.3 s, whatever the note's length.
+`CHIP_SONG_VERSION` is 2; `validate` accepts 1 to 2 and refuses a soft voice in a version 1
+song or one that is not finite. Tests (`tests/soft.rs`): `each_voice_has_its_pitch`,
+`glide_reaches_the_target`, `the_woodblock_is_short_and_the_others_hold`,
+`vibrato_and_volume_drive_a_soft_voice`, `a_track_goes_back_to_its_chip_sound`,
+`every_version_up_to_the_current_one_loads`; `old_songs_render_the_same` (`sequencer.rs`) loads
+two version 1 songs from RON (every event kind but the new one) and matches a hash recorded on
+the build before this change. Echo: the music is played on a bus with an AUD-24 echo
+(`chip_music_plays_through_an_echo_bus`). Deviations: `ChipEvent::Voice` takes an
+`Option<SoftVoice>`, so a track can go back to its chip sound; the synth gained
+`set_soft_voice` and `soft_voice` so effects made in code can use the voices too. The soft voices
+are floating-point oscillators: the same on one platform every time, but unlike the chip's
+integer channels not promised bit for bit across platforms. On the noise channel with a soft
+voice, raw noise notes and drums play the soft voice at its current pitch, not noise.
 
 ## Module rules for implementers
 
