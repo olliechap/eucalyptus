@@ -29,7 +29,7 @@ cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <game>/web --s
 ```
 
 `--smoke` plays the build in headless Chromium, waits for the first frame and reports console
-errors, saving a screenshot. Where there is no Chromium, `--smoke --no-browser` checks that every wasm
+errors, saving a screenshot. Where there is no Chromium, `--smoke --no-browser` (round 2, at `review`) checks that every wasm
 import is provided by the page's script and every export it calls is in the wasm (add `--package`
 to check the release); run the browser smoke where Chromium is installed before a release. A game can also read its own frame back in the page with
 `ClientDesc::frame_checks` and `Client::check_frame`, because a screenshot of a WebGPU canvas is
@@ -48,6 +48,8 @@ names from the shipped wasm. `--serve` and `--smoke` then play the release folde
 release folder as it is to any static host.
 
 ## What the page does for you
+
+Round 2: built on `main` at `e7c870d`, at `review` (a person has not marked it done yet).
 
 - No context menu, long-press menu, zoom, scroll or pull to refresh over the game.
 - While the tab is hidden the client pauses its sound and holds its clock, and the first frame

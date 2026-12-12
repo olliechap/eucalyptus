@@ -67,12 +67,12 @@ Points that are easy to miss:
   a dialogue choice, a pause menu) push a `ScreenLayer::Menu` or `Modal` screen; the game's own
   actions are quiet while it is open, and Back (Escape, the pad's East) closes it with a
   `UiAction::Closed` command.
-- **Fonts.** For a monospace font (panels, stats, logs), turn on `euc_ui`'s (or `euc_client`'s)
+- **Fonts.** For a monospace font (panels, stats, logs) (round 2, at `review`), turn on `euc_ui`'s (or `euc_client`'s)
   `mono-font` feature, call `euc_ui::add_mono_font(ui.text_system())`, and use
   `font-family: monospace` or the theme's `.mono` class (JetBrains Mono, OFL-1.1). For any other
   font, ship your own TTF in the game's `content/` and read it through `client.content`, or
   `include_bytes!` it; the style sheet picks it with `font-family`.
-- **A panel over the game each frame.** Keep your own `UiTree` and signals, then call
+- **A panel over the game each frame** (round 2, at `review`). Keep your own `UiTree` and signals, then call
   `Client::update_ui(&mut ui, &mut cx, dt)` before `render` or `render_2d`;
   `euc_client::PanelSample` is a small working example.
 - **Settings.** `ui.scale`, `ui.reduced_motion` and `ui.locale` are the player's settings; the

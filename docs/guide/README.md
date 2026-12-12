@@ -41,7 +41,10 @@ made from the 2D top-down template gets a copy in its own `examples/`.
    here says what `main` has, and the game has what its pin has.
    The second round of game feedback (touch, places, streamed regions, the shading and grass
    knobs, the bus echo and soft chip voices, the mono font, `--no-browser`) is on `main` from
-   `e7c870d`; a pin before it has none of them, so move the pin first if you need them.
+   `e7c870d`; a pin before it has none of them, so move the pin first if you need them. They
+   are at `review`, built and checked but not yet marked done by a person (ISO-30 to ISO-42,
+   GAME-57, GAME-58, TILE-14, TILE-15, INPUT-19, PLAT-37, PLAT-38, AUD-24, AUD-25, VER-55,
+   UI-22, UI-23, KERN-46); pages tag them "round 2, at `review`".
 2. **Never fork an `euc_*` crate.** A game is a plugin crate in its own repository. What it
    needs from the engine goes in its `docs/engine-improvements.md` and to the engine team.
 3. **Prefer the engine's way, even when your own is shorter today.** The engine's version gets

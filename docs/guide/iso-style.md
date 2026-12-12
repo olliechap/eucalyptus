@@ -27,6 +27,10 @@ thread.
 
 ## The knobs
 
+Rows for shadow offset and tint, contact marks, slope bias, gloss and bounce, tinted edges,
+the scene grade, bend and reach, gusts, tufts and `Draw::translated` are round 2: built on `main`
+at `e7c870d`, at `review` (a person has not marked them done yet).
+
 | Look | Use |
 |---|---|
 | Ramp colours from the style's formula (scale, then mix toward a colour) | `Ramp::from_recipe(base, &[RampStep::new(scale, toward, mix), ..])` |
@@ -42,7 +46,7 @@ thread.
 | Long shadows from a low sun without stripes on the walls it grazes | `Sun::with_slope_bias(1.0)` |
 | Spheres and capsules that read as round | `Ramp::with_gloss(Gloss::new(level, colour))` for a glint, `Ramp::with_bounce(Bounce::new(floor, grow))` for light bounced on the underside |
 | Outlines and rims | `IsoFrame::edges` with an `EdgeStyle` |
-| Edges that darken or warm an object's own colour, never on the ground | `EdgeStyle::tinted()` with `outline_tint`, `behind_tint`, `rim_toward`, `rim_mix`; `skip_ground`, `with_ground_slope(proj)` |
+| Edges that darken or warm an object's own colour, never on the ground | `EdgeStyle::default().tinted()` with `outline_tint`, `behind_tint`, `rim_toward`, `rim_mix`; `skip_ground`, `with_ground_slope(proj)` |
 | Night: ambient colour and pools of light | `IsoLights` with `PointLight`s, `IsoFrame::light` |
 | A night or mood grade over the whole scene, with lamp glass left bright | `IsoLights::with_grade(SceneGrade::new(mul, add).keeping([lamp_ramp_code]))` |
 | Leaves and grass that sway, held still for reduced motion | `Draw::with_sway`, `ChunkCache::set_flutter_time`; `ChunkCache::apply_setting("ui.reduced_motion", ..)` or `set_reduced_motion` |

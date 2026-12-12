@@ -5,17 +5,20 @@ collides there, what is drawn there and how to move between places.
 
 ## Places and moving between them
 
+_Round 2: built on `main` at `e7c870d`, at `review` (a person has not marked it done yet)._
+
 `euc_gameplay_topdown::Places<P>` holds several places, one active, and a timed move between
 them. `P` is the game's own type: typically the place's `CollisionWorld`, its `ChunkCache` and
 its ground and scenery functions. It runs on ticks and keeps no clock, so it is safe in sim code.
 
 ```rust
+// The exits are the game's: here a `Vec<ExitZone>` field of its place type `P`.
+town.exits.push(ExitZone { min, max, to: PlaceId(1), arrive: Vec2::new(4.0, 6.0) });
 let mut places = Places::new(town);              // PlaceId(0)
-let house = places.add(house_inside);            // PlaceId(1)
-let door = ExitZone { min, max, to: house, arrive: Vec2::new(4.0, 6.0) };
-// Each tick:
-if let Some(exit) = ExitZone::find(&places.current().exits, walker.pos) {
-    places.take_exit(exit, 0.6);                 // starts once; false while one runs
+let house = places.add(house_inside);            // PlaceId(1), the order it was added
+// Each tick (an ExitZone is Copy, so the copy ends the borrow of `places`):
+if let Some(&exit) = ExitZone::find(&places.current().exits, walker.pos) {
+    places.take_exit(&exit, 0.6);                // starts once; false while one runs
 }
 if let Some(change) = places.tick(dt) {          // once, at the midpoint, when the screen is darkest
     if let Some(at) = change.arrive { walker.pos = at; }
@@ -34,6 +37,8 @@ if let Some(change) = places.tick(dt) {          // once, at the midpoint, when 
 
 ## Streamed regions
 
+_Round 2: built on `main` at `e7c870d`, at `review` (a person has not marked it done yet)._
+
 For an endless area, `euc_tilemap::StreamedRegions::update` lays out the regions round the camera
 and drops the far ones. Its `load` callback fills a region (`RegionLoad::set_cells` for the cells,
 `add_blocker` for its props, `contains` to skip a prop drawn past the region's edge), and its
@@ -44,6 +49,8 @@ For the drawing, `euc_iso::ChunkProps` keeps props by chunk and region (`add` pe
 cache's LRU eviction bounds memory.
 
 ## Diorama rooms
+
+_Round 2: built on `main` at `e7c870d`, at `review` (a person has not marked it done yet)._
 
 A room drawn as a small diorama on paper: `IsoFrame::set_paper(colour)` gives every empty pixel
 the paper colour, and `IsoCamera::fit_box(lo, hi, fill)` frames the room at whole pixels a metre,

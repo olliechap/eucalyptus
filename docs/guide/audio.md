@@ -14,9 +14,9 @@ first key, click or touch. Do not open a device or an `AudioContext` yourself.
 | Louder, panned, pitched | `engine.play_media_with(id, bus, PlayOptions { .. })` |
 | Sounds from files, placed in the world, with variation | A `SoundBank` (`sounds/bank.ron` in `content/`) loaded with `Audio::load_bank(&client.content, path)` (on `client.audio`); post its events on an emitter; `ListenerPose::overhead` for a top-down or isometric listener |
 | Crossfade music | `engine.stop(instance, fade_ms)` and a second `play_media` |
-| An echo that music and sounds share (delay, feedback, a low-pass in the loop) | `AudioEngine::set_bus_echo` with an `Echo` on a bus; play everything that shares it on that bus or buses under it (`add_named_bus` under `music` keeps the music volume) |
-| Softer chip music: a sine whistle with glide and vibrato, a saw through a resonant low-pass, a triangle bass, a woodblock | `ChipEvent::Voice(Some(SoftVoice::..))` on a track (song version 2; version 1 still loads), then notes as on a pulse channel; `ChipSynth::set_soft_voice` for effects made in code |
-| Sound that stops while a browser tab is hidden | Nothing: the client pauses sound and holds its clock (`ClientDesc::pause_when_hidden`, on by default) |
+| An echo that music and sounds share (delay, feedback, a low-pass in the loop) | `AudioEngine::set_bus_echo` with an `Echo` on a bus; play everything that shares it on that bus or buses under it (`add_named_bus` under `music` keeps the music volume) (round 2, at `review`) |
+| Softer chip music: a sine whistle with glide and vibrato, a saw through a resonant low-pass, a triangle bass, a woodblock | `ChipEvent::Voice(Some(SoftVoice::..))` on a track (song version 2; version 1 still loads), then notes as on a pulse channel; `ChipSynth::set_soft_voice` for effects made in code (round 2, at `review`) |
+| Sound that stops while a browser tab is hidden | Nothing: the client pauses sound and holds its clock (`ClientDesc::pause_when_hidden`, on by default) (round 2, at `review`) |
 | Long sounds in a 2D game without Opus | Set `snd.cook_opus: false`; long sounds cook to IMA ADPCM ([games.md](../games.md#2d-games)) |
 
 ```rust

@@ -48,6 +48,6 @@ reads `client.time` or the tick and never the wall clock.
 ## An isometric frame on the CPU
 
 An `IsoFrame` is drawn on the CPU, so a test can draw one with no GPU and read
-`IsoFrame::rgba()`, or save it with `IsoFrame::to_png(scale)` (euc_iso's `png` feature; `scale`
+`IsoFrame::rgba()`, or save it with `IsoFrame::to_png(scale)` (round 2, at `review`) (euc_iso's `png` feature; `scale`
 repeats each pixel so a small frame is easy to look at). Empty pixels take the paper colour when
 `set_paper` was called.

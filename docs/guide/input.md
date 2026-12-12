@@ -40,13 +40,15 @@ is open, sample with `menu_open = true` and the game's actions stay quiet ([UI](
 
 ## Touch
 
+_Round 2: built on `main` at `e7c870d`, at `review` (a person has not marked it done yet)._
+
 | Need | Use |
 |---|---|
 | Taps and drags on a phone working as the mouse | Nothing: the first finger moves the cursor and presses the left button, so `cursor_canvas`, `euc_ui`'s pointer and click to walk work with touch. `client.input.pointer_kind()` says whether a mouse or a finger moved it last |
 | Every finger, with ids | `RawInputKind::Touch { id, phase, x, y, primary }` in the raw events |
 | On-screen controls: a floating stick, buttons, hold to charge, drag to aim | A `TouchLayout` given to `client.input.set_touch_layout`, bound as `Control::TouchStick(id)`, `TouchButton(id)` and `TouchAim(id)` like any other control |
 | A stick and N buttons laid out for two thumbs | `euc_ui::thumb_layout(&ThumbLayout { buttons, scale, .. }, w, h)`; pass it to `set_touch_layout` again on resize |
-| Drawing those controls | `euc_ui::TouchUi::new(ui, looks)` once, then `update(ui, &client.input.touch_view(), w, h)` each frame; `TouchButtonLook::aiming` for a drag-to-aim button |
+| Drawing those controls | `euc_ui::TouchUi::new(ui, looks)` once, then `update(ui, &client.input.touch_view(), w, h)` each frame; `TouchButtonLook::aiming` for a drag-to-aim button. `TouchUi::new` adds its English strings only when the tree has no string tables; a game with its own calls `euc_ui::add_touch_strings` |
 | Facing kept after the stick is let go | `TouchStickView::facing` in `touch_view()` |
 | Asking the player to turn the phone | `TouchUi` shows a "turn your phone" prompt while the window is upright (`landscape`, on by default); by hand, `euc_input::turn_to_landscape(width, height)` with `Client::size()` |
 | No long-press menu, zoom or pull to refresh | Nothing: the page `xtask web` writes blocks them, and the client cancels the menu over the canvas |
