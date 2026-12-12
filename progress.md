@@ -82,7 +82,7 @@ Each cell is the level due in that phase (**S** stub, **v1**, **v2**, **v3**, **
 | Behaviour | S: crowd score | v1 not started: brain runtime, behaviour trees, blackboard, perception, cover, squads, bots | ↑ | v2: utility, GOAP, smart objects, intent layer | ↑ bot fill | v3: learned policies |
 | Population | — | — | v1: road traffic | v2: pedestrians, police, schedules | (unchanged) | v3: 2,000 pedestrians |
 | **Gameplay** | | | | | | |
-| Input | v1 ↑: actions, contexts, curves, haptics, replay | 🔨 ↑ `InputFrame` and bit-packed codec done; aim assist pipeline and audit in review | ↑ vehicle controls | ↑ accessibility, glyphs | v2: competitive tuning | v3: server batch decode |
+| Input | v1 ↑: actions, contexts, curves, haptics, replay | 🔨 ↑ `InputFrame` and bit-packed codec done; aim assist pipeline and audit in review; touch controls for phones: floating sticks, buttons and aim as bound controls (INPUT-19, review) | ↑ vehicle controls | ↑ accessibility, glyphs | v2: competitive tuning | v3: server batch decode |
 | Gameplay framework | v1: pawns, movement modes, camera, saves, grid movement | ↑ weapons, damage, predicted hits | ↑ mount, race rules, replays | v2: inventory, interaction, world saves | ↑ sessions | v3: online persistence |
 | Scripting | v1: visual scripts, host bindings, hot reload | ↑ | ↑ | v2: WASM sandbox | ↑ | v3: mods |
 | UI runtime | v1: widget tree, layout, text, HUD pieces, menu cursor | ✅ ↑ mission HUD: minimap, crosshair, hit markers, kill feed, waypoints | ↑ map, race HUD | v2: localisation, RTL, accessibility | ↑ | v3: world UI at density |

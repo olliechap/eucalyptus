@@ -1340,6 +1340,13 @@ impl Client {
             report!("{}: settings: {e}", self.program);
         }
         let settings = &self.settings;
+        // Whether on-screen touch controls take fingers (INPUT-19).
+        self.input
+            .runtime
+            .map
+            .set_touch_controls(euc_input::TouchControls::from_settings(|k| {
+                settings.value(k)
+            }));
         for listener in &mut self.settings_listeners {
             listener(&|k| settings.value(k));
         }

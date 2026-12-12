@@ -8,6 +8,7 @@ use euc_math::Vec2;
 use euc_platform::{DeviceKind, KeyCode, MouseButton, PadAxis, PadButton, RawInputKind, Side};
 use serde::{Deserialize, Serialize};
 
+use crate::touch::{TouchButtonId, TouchControls, TouchLayout, TouchState, TouchStickId};
 use crate::InputError;
 
 /// A device control. Its text form (`Key:W`, `Pad:South`, `PadStick:Left`) is what binding
@@ -29,6 +30,13 @@ pub enum Control {
     PadAxis(PadAxis),
     /// An analog trigger (1D, 0 to 1). As a button it uses the player's trigger threshold.
     PadTrigger(Side),
+    /// An on-screen floating stick of the touch layout (2D, at most 1 long; INPUT-19).
+    TouchStick(TouchStickId),
+    /// An on-screen button of the touch layout (digital).
+    TouchButton(TouchButtonId),
+    /// The drag of an on-screen button while it is held (2D, at most 1 long), kept through the
+    /// sample it is released in.
+    TouchAim(TouchButtonId),
     /// Four digital or 1D controls as one 2D value (WASD, a D-pad).
     Composite2D {
         up: Box<Control>,
@@ -63,16 +71,24 @@ pub enum ControlKey {
     MouseWheel,
     PadButton(PadButton),
     PadAxis(PadAxis),
+    TouchStick(u8),
+    TouchButton(u8),
+    TouchAim(u8),
 }
 
 impl Control {
     /// The device family this control belongs to.
     pub fn family(&self) -> DeviceFamily {
         match self {
+            // A touch screen is the pointer device (PLAT-37), so its controls sit with the
+            // mouse's.
             Control::Key(_)
             | Control::MouseButton(_)
             | Control::MouseDelta
-            | Control::MouseWheel => DeviceFamily::KeyboardMouse,
+            | Control::MouseWheel
+            | Control::TouchStick(_)
+            | Control::TouchButton(_)
+            | Control::TouchAim(_) => DeviceFamily::KeyboardMouse,
             Control::Gamepad(_)
             | Control::PadStick(_)
             | Control::PadAxis(_)
@@ -85,7 +101,10 @@ impl Control {
     pub fn is_digital(&self) -> bool {
         matches!(
             self,
-            Control::Key(_) | Control::MouseButton(_) | Control::Gamepad(_)
+            Control::Key(_)
+                | Control::MouseButton(_)
+                | Control::Gamepad(_)
+                | Control::TouchButton(_)
         )
     }
 
@@ -104,6 +123,9 @@ impl Control {
             }
             Control::PadAxis(axis) => out.push(ControlKey::PadAxis(*axis)),
             Control::PadTrigger(side) => out.push(ControlKey::PadAxis(trigger_axis(*side))),
+            Control::TouchStick(id) => out.push(ControlKey::TouchStick(id.0)),
+            Control::TouchButton(id) => out.push(ControlKey::TouchButton(id.0)),
+            Control::TouchAim(id) => out.push(ControlKey::TouchAim(id.0)),
             Control::Composite2D {
                 up,
                 down,
@@ -175,6 +197,9 @@ impl fmt::Display for Control {
             Control::PadStick(side) => write!(f, "PadStick:{}", side_name(*side)),
             Control::PadAxis(axis) => write!(f, "PadAxis:{}", axis.name()),
             Control::PadTrigger(side) => write!(f, "PadTrigger:{}", side_name(*side)),
+            Control::TouchStick(id) => write!(f, "TouchStick:{}", id.0),
+            Control::TouchButton(id) => write!(f, "TouchButton:{}", id.0),
+            Control::TouchAim(id) => write!(f, "TouchAim:{}", id.0),
             Control::Composite2D {
                 up,
                 down,
@@ -235,6 +260,18 @@ impl FromStr for Control {
                 .map(Control::PadAxis)
                 .ok_or_else(bad),
             "PadTrigger" => parse_side(name).map(Control::PadTrigger).ok_or_else(bad),
+            "TouchStick" => name
+                .parse()
+                .map(|id| Control::TouchStick(TouchStickId(id)))
+                .map_err(|_| bad()),
+            "TouchButton" => name
+                .parse()
+                .map(|id| Control::TouchButton(TouchButtonId(id)))
+                .map_err(|_| bad()),
+            "TouchAim" => name
+                .parse()
+                .map(|id| Control::TouchAim(TouchButtonId(id)))
+                .map_err(|_| bad()),
             _ => Err(bad()),
         }
     }
@@ -292,6 +329,10 @@ pub(crate) struct PlayerControls {
     pub suppressed: BTreeSet<ControlKey>,
     /// Controls that had an event in the current sample.
     pub touched: BTreeSet<ControlKey>,
+    /// The touch layout's buttons, by index (INPUT-19).
+    pub touch_buttons: BTreeMap<u8, ButtonTrack>,
+    /// Fingers on the touch layout's controls.
+    pub touch: TouchState,
 }
 
 /// An axis this far from rest counts as moved, for capture and for un-suppressing.
@@ -305,10 +346,12 @@ impl PlayerControls {
             .values_mut()
             .chain(self.mouse.values_mut())
             .chain(self.pad.values_mut())
+            .chain(self.touch_buttons.values_mut())
         {
             track.pressed = false;
             track.released = false;
         }
+        self.touch.begin_sample();
         self.mouse_delta = Vec2::ZERO;
         self.wheel = 0.0;
         self.touched.clear();
@@ -317,6 +360,47 @@ impl PlayerControls {
     /// True if any of `keys` had an event in the current sample.
     pub fn touched_any(&self, keys: &[ControlKey]) -> bool {
         keys.iter().any(|k| self.touched.contains(k))
+    }
+
+    /// Applies an event with the game's touch layout: a finger to the touch controls, and the
+    /// pointer's mouse events, unless a finger on a control made them, to [`Self::apply`].
+    pub fn apply_with_touch(
+        &mut self,
+        kind: &RawInputKind,
+        t_ns: u64,
+        layout: &TouchLayout,
+        mode: TouchControls,
+    ) {
+        if let RawInputKind::Touch {
+            id,
+            phase,
+            x,
+            y,
+            primary,
+        } = *kind
+        {
+            if !(x.is_finite() && y.is_finite()) {
+                return;
+            }
+            let out = self
+                .touch
+                .apply(layout, mode, id, phase, Vec2::new(x, y), primary);
+            if let Some(i) = out.stick {
+                self.touched.insert(ControlKey::TouchStick(i));
+            }
+            if let Some(i) = out.aim {
+                self.touched.insert(ControlKey::TouchAim(i));
+            }
+            if let Some((i, pressed)) = out.button {
+                self.touched.insert(ControlKey::TouchButton(i));
+                self.button(ControlKey::TouchButton(i), pressed, t_ns);
+            }
+            return;
+        }
+        if self.touch.swallows(kind) {
+            return;
+        }
+        self.apply(kind, t_ns);
     }
 
     pub fn apply(&mut self, kind: &RawInputKind, t_ns: u64) {
@@ -390,6 +474,7 @@ impl PlayerControls {
             ControlKey::Key(k) => Some(self.keys.entry(k).or_default()),
             ControlKey::Mouse(b) => Some(self.mouse.entry(b).or_default()),
             ControlKey::PadButton(b) => Some(self.pad.entry(b).or_default()),
+            ControlKey::TouchButton(b) => Some(self.touch_buttons.entry(b).or_default()),
             _ => None,
         }
     }
@@ -439,6 +524,7 @@ impl PlayerControls {
             ControlKey::Key(k) => self.keys.get(&k).copied().unwrap_or_default(),
             ControlKey::Mouse(b) => self.mouse.get(&b).copied().unwrap_or_default(),
             ControlKey::PadButton(b) => self.pad.get(&b).copied().unwrap_or_default(),
+            ControlKey::TouchButton(b) => self.touch_buttons.get(&b).copied().unwrap_or_default(),
             _ => ButtonTrack::default(),
         }
     }
@@ -481,6 +567,9 @@ impl PlayerControls {
             Control::PadTrigger(side) => {
                 Self::analog(Vec2::new(self.axis(trigger_axis(*side)).max(0.0), 0.0))
             }
+            Control::TouchStick(id) => Self::analog(self.touch.stick(id.0)),
+            Control::TouchButton(id) => self.digital(ControlKey::TouchButton(id.0)),
+            Control::TouchAim(id) => Self::analog(self.touch.aim(id.0)),
             Control::Composite2D {
                 up,
                 down,
@@ -511,6 +600,9 @@ mod tests {
             Control::PadStick(Side::Left),
             Control::PadAxis(PadAxis::RightY),
             Control::PadTrigger(Side::Right),
+            Control::TouchStick(TouchStickId(0)),
+            Control::TouchButton(TouchButtonId(3)),
+            Control::TouchAim(TouchButtonId(255)),
             Control::Composite2D {
                 up: Box::new(Control::Key(KeyCode::W)),
                 down: Box::new(Control::Key(KeyCode::S)),
@@ -524,6 +616,7 @@ mod tests {
         }
         assert!("Key:NoSuchKey".parse::<Control>().is_err());
         assert!("Pad".parse::<Control>().is_err());
+        assert!("TouchButton:256".parse::<Control>().is_err());
         assert!("Composite2D(Key:W)".parse::<Control>().is_err());
         assert_eq!(
             Control::PadStick(Side::Left).family(),

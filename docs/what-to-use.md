@@ -105,6 +105,9 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Hold, tap, double tap | `Trigger::Hold`, `Tap`, `DoubleTap` |
 | Taps and drags on a phone or tablet working as the mouse | Nothing: the first finger moves the cursor and presses the left button (PLAT-37); `Input::pointer_kind()` says whether a mouse or a finger moved it last |
 | Every finger, with ids | `RawInputKind::Touch { id, phase, x, y, primary }` in the raw events |
+| On-screen controls for a phone: a floating stick, buttons, hold to charge, drag to aim | `TouchLayout` on the action map (`Input::set_touch_layout`), bound as `Control::TouchStick(id)`, `TouchButton(id)` and `TouchAim(id)`; draw `Input::touch_view()` (INPUT-19) |
+| Facing kept after the stick is let go | `TouchStickView::facing` in `touch_view()` |
+| Asking the player to turn the phone | `euc_input::turn_to_landscape(width, height)` with `Client::size()` |
 | A web game that stops while its tab is hidden | Nothing: the client pauses its sound and holds its clock (`ClientDesc::pause_when_hidden`, on by default) and the first frame back is one step; `Client::page_hidden()` says whether the page is hidden |
 | A right-button hold or long press in a browser without the page's menu | Nothing: the menu is cancelled over the canvas (`ClientDesc::canvas_context_menu` lets it open) |
 

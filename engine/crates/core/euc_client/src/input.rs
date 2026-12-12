@@ -2,7 +2,7 @@
 
 use euc_input::{
     ActionId, ActionMap, DeviceFamily, InputAction, InputContext, InputRecording, InputRuntime,
-    PlayerSlot,
+    PlayerSlot, TouchLayout, TouchView,
 };
 use euc_platform::{
     now_ns, GamepadBackend, PointerKind, RawInput, RawInputDesc, RawInputEvent, MOUSE_RAW_KEY,
@@ -172,6 +172,21 @@ impl Input {
 
     pub fn push(&mut self, event: RawInputEvent) {
         self.raw.push(event);
+    }
+
+    /// Sets the game's on-screen touch controls (INPUT-19), in window pixels, the cursor's
+    /// space: a game sets them again when the window resizes, and binds
+    /// `Control::TouchStick`, `TouchButton` and `TouchAim` to them in its contexts. Whether
+    /// they take fingers is the player's `input.touch_controls` (automatic: once the last
+    /// pointer used was a finger).
+    pub fn set_touch_layout(&mut self, layout: TouchLayout) {
+        self.runtime.map.set_touch_layout(layout);
+    }
+
+    /// The touch controls as they stand, for the game to draw: whether they show, each stick's
+    /// base, knob and facing, and each button's press and aim.
+    pub fn touch_view(&self) -> TouchView {
+        self.runtime.map.touch_view(PLAYER)
     }
 
     /// What moved the cursor last: the mouse, or the first finger on a touch screen, which
