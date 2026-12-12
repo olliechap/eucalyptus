@@ -838,8 +838,10 @@ unchanged; every shape DIAG-16's tests redact stays redacted (`DSN=app:pw@db;…
 Image digests (`name:tag@sha256:`) stay redacted unless the rule can tell them from a password
 without a list of registries; say which in the Built text.
 
-**Done when.** `euc_redact` tests for the three shapes above and for each DIAG-16 probe still
-redacted; `cargo test -p euc_diagnostics` and `-p euc_agent_surface --features host`;
+**Done when.** `euc_redact` tests for the three shapes above, for each DIAG-16 probe still
+redacted, and for `u:/pw@db`: a one-letter user whose password starts with `/` or `\` matches the
+drive-letter exception, DIAG-16's raw-`/` class, and the Built text says which way it goes (for
+the security review); `cargo test -p euc_diagnostics` and `-p euc_agent_surface --features host`;
 `cargo run -p xtask -- ci`.
 
 **Review.** Security (credentials leaving the device).

@@ -2334,7 +2334,7 @@ write's copy is either queued before the read's claim, and the read's `flush_upl
 ahead of `map_async`, or the write is refused; no staged copy is queued into a mapped buffer. The
 lock is never held across the enqueue, so a fill that uploads again does not deadlock, and no
 lock edge is added (no new nesting; the existing `in_place → submitted` order in
-`Queue::submit` is unchanged, the #1033 review's N1). N1: a
+`Queue::submit` is unchanged, the #1033 review's N1). The RHI-36 review's N1: a
 `ClaimGuard` holds the claim from the check until `map_in_place` returns the `Readback`, and an
 unwind in between (in `flush_uploads`) releases it. Tests:
 `a_staged_write_and_an_in_place_read_on_two_threads_exclude_each_other` (CTS `readback`, 1,000
@@ -2998,11 +2998,12 @@ ruling is `reviews/kern33-threads-ruling.md` (Q1).
 |---|---|---|---|
 | P4m | M | — | todo |
 
-**Goal.** Filed by the #1033 gate (`reviews/p4m-pr1033-review.md`; the Decision Maker's rulings
-of 2026-12-12). GPU test binaries crash with SIGSEGV inside `libVkLayer_khronos_validation` on
-llvmpipe (Mesa 25.2.8, LLVM 20.1.2), on main and on branches alike, so a full `xtask ci` fails
-about one run in three on a driver crash no change caused. Three stacks are on file in
-`ci-logs/p4m/`:
+**Goal.** Filed by the #1033 gate (`reviews/p4m-pr1033-review.md`, `reviews/p4m-pr1053-review.md`).
+GPU test binaries crash with SIGSEGV on llvmpipe (Mesa 25.2.8, LLVM 20.1.2), on main and on
+branches alike, so a full `xtask ci` fails about one run in three on a crash no change caused.
+On file in `ci-logs/p4m/` are two stacks, both from `client_2d` cores and both inside
+`libVkLayer_khronos_validation`, and two crashes not yet attributed (the CTS and `captures`
+logs):
 - euc_rhi's CTS binary (`b57-2223c702-full-ci-segv.log`; main d8f65f61 crashed 1 run in 15,
   `cts-d8f65f61-loop.log`);
 - euc_client's `client_2d`: `get_semaphore_counter_value` ← wgpu poll ← `LossState::poll` ←
@@ -3013,7 +3014,7 @@ about one run in three on a driver crash no change caused. Three stacks are on f
   (`client2d-f9f5d4d5-main-segv-bt.txt`, `client2d-core-main.log`);
 - euc_lighting's `captures` binary (`b19-ca4d8b79-ci-segv.log`; 10 clean runs after,
   `captures-ca4d8b79-loop.log`).
-Both caught stacks are on device-loss or recovery tests, with several devices alive in one
+Both stacks are on device-loss or recovery tests, with several devices alive in one
 process.
 
 **Scope.** Find the cause: a core of each binary under the layer (the CTS and `captures` loops

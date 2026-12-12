@@ -2007,7 +2007,7 @@ required to have the layer; filed as BUILD-44 (sweep-all-a1-ruling row 7, as BUI
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | L | — | todo |
+| P4m | L | BUILD-46 | todo |
 
 **Goal.** Filed from `reviews/stale-gate-rule-ruling.md` (scaling path (i), (d) v2's last
 paragraph and (d) v3), through `reviews/done-sweep/batch55-ruling.md`. Rule (d) lets a PR whose stamped
@@ -2209,23 +2209,32 @@ qa-lead reviews it, and it merges on a full targeted gate.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
 
-### BUILD-46 A change to a ci .ron file reaches euc_build
+### BUILD-46 A table of each ci file's reader crates
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4m | XS | — | todo |
 
-**Goal.** Filed by the Decision Maker (2026-12-12). `euc_build`'s tests read `engine/ci/*.ron`
-(`the_pre_merge_pipeline_reads`), but a change to those files alone reaches no crate, so
-`--affected` and targeted gates skip euc_build's tests. #1041 and #1045 each made main red that
-way; #1043 and #1046 fixed them.
+**Goal.** Filed by `reviews/stale-gate-rule-ruling.md` ("Finding: main fails euc_build's pinned-pipeline
+test", L138 to L141) and `reviews/p4m-pr1053-review.md` C3. `ci --affected` already tests every
+crate for a change to a ci `.ron` file, since `affected_crates` returns `None` for any path
+outside a member. The gap is in hand-scoped targeted gates and restamps, which pick crates by
+hand: #1041's (`p4w/pr1041-gate-804ab620c.log`) and #1045's did not run euc_build's tests, and
+each made main red (fixed by #1043 and #1046). The readers are not only euc_build: `euc_verify_bots`
+reads `ci/nightly.ron` (`net_soak_udp.rs`), and euc_build's `profile.rs` reads `ci/profiles.ron`.
 
-**Scope.** `--affected`, and any targeted gate, always run euc_build's tests when a ci `.ron`
-file changes: the path-to-crate map in `affected.rs` maps `engine/ci/**/*.ron` to `euc_build`
-beside the checks it already maps them to. It is the gate runner, so the qa-lead reviews it.
+**Scope.** A reader table in euc_build, beside `PRE_MERGE`, `NIGHTLY` and `PROFILES`: each ci file
+glob to the crates that read it (euc_build for `pre-merge.ron` and `profiles.ron`; euc_build and
+`euc_verify_bots` for `nightly.ron`; the code-pins, det-math and web-storage files to their
+checks' crates). `ci --affected` prints a changed ci file's readers, for a hand-scoped gate to
+test; BUILD-41's restamp and its reader audit use the same table, so BUILD-41 depends on this WP.
+`affected_crates` keeps returning `None` for ci paths: `--affected` is not narrowed, and
+`affected.rs` (runner code under v3) is not changed.
 
-**Done when.** An `affected.rs` unit test that a change to `ci/pre-merge.ron` alone selects
-`euc_build`; `cargo run -p xtask -- ci`.
+**Done when.** Tests: a change to `ci/pre-merge.ron` alone still selects every crate under
+`--affected`; the table names euc_build for `pre-merge.ron`, and euc_build and `euc_verify_bots`
+for `nightly.ron`; a grep test fails on a workspace reader of a `ci/` path, or of its constant,
+that the table does not list. `cargo run -p xtask -- ci`.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
 
