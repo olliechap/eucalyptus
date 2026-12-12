@@ -7,7 +7,7 @@
 
 use euc_platform::{
     DeviceEvent, DeviceId, DeviceInfo, DeviceKind, InputEvent, KeyCode, MouseButton, PadAxis,
-    PadButton, RawInputEvent, RawInputKind,
+    PadButton, RawInputEvent, RawInputKind, TouchPhase,
 };
 
 use crate::map::{ActionMap, PlayerSlot};
@@ -336,8 +336,30 @@ fn write_event(w: &mut Vec<u8>, event: &RawInputEvent) {
                 f(w, v);
             }
         }
+        RawInputKind::Touch {
+            id,
+            phase,
+            x,
+            y,
+            primary,
+        } => {
+            w.push(11);
+            w.extend_from_slice(&id.to_le_bytes());
+            w.push(index_of(&TOUCH_PHASES, phase) as u8);
+            f(w, x);
+            f(w, y);
+            w.push(u8::from(primary));
+        }
     }
 }
+
+/// A touch's phases, by their index in a recording.
+const TOUCH_PHASES: [TouchPhase; 4] = [
+    TouchPhase::Started,
+    TouchPhase::Moved,
+    TouchPhase::Ended,
+    TouchPhase::Cancelled,
+];
 
 fn pick<T: Copy>(all: &[T], index: usize, what: &str) -> Result<T, InputError> {
     all.get(index)
@@ -398,6 +420,13 @@ fn read_event(r: &mut Reader) -> Result<RawInputEvent, InputError> {
         10 => RawInputKind::PadMotion {
             gyro: [r.f32()?, r.f32()?, r.f32()?],
             accel: [r.f32()?, r.f32()?, r.f32()?],
+        },
+        11 => RawInputKind::Touch {
+            id: r.u64()?,
+            phase: pick(&TOUCH_PHASES, usize::from(r.u8()?), "touch phase")?,
+            x: r.f32()?,
+            y: r.f32()?,
+            primary: r.u8()? != 0,
         },
         other => return Err(InputError::Malformed(format!("event kind {other}"))),
     };
@@ -509,6 +538,17 @@ mod tests {
                 kind: RawInputKind::PadMotion {
                     gyro: [0.1, -0.25, 3.0],
                     accel: [0.5, 9.81, -1.5],
+                },
+            },
+            RawInputEvent {
+                device: DeviceId::MOUSE,
+                t_ns: 18,
+                kind: RawInputKind::Touch {
+                    id: 1 << 40,
+                    phase: TouchPhase::Moved,
+                    x: 3.5,
+                    y: 600.25,
+                    primary: true,
                 },
             },
         ];

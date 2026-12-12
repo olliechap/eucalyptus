@@ -67,6 +67,9 @@ Chip songs play through the existing media path rather than a synth voice on the
 
 **Still to do.** Measured HRTF sets (SOFA, partitioned convolution) and the Ambisonics bed for voices outside the budget; reserved voice slots for threat cues; portal propagation and the other occlusion tiers (`snd.propagation` stays off the live list); the music system (`MusicState`), a live chip voice that lets effects take over music channels, streaming from disk through io-streaming, Opus decode-on-load and multichannel Opus, a fuzz target over Opus media, a pure-Rust or WebCodecs Opus decoder for the web, per-locale dialogue banks, microphone capture, `snd.debug_view`, and asset-pipeline import of banks. The latency marker measures to the end of the device buffer as the engine sees it, not with a hardware loopback. The device thread runs without raised priority. The lock-free queue has unit tests but no Miri or loom run. cpal is 0.18, not the 0.15 the spec names.
 
+**Built (pausing the output, PLAT-38, review).** `AudioEngine::set_output_paused(paused)` pauses or plays the output device (cpal's `pause` and `play`; in a browser the audio context is suspended and resumed), so every voice holds where it is; an engine without a device does nothing. The browser client pauses it while its page is hidden.
+
+
 ## Purpose and scope
 
 `euc_audio` is the complete runtime audio system: a real-time mixer on its own thread, an

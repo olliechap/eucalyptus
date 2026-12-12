@@ -82,6 +82,9 @@ pub fn glyph_label(control: &Control) -> String {
         Control::PadStick(s) => format!("{} Stick", side(*s)),
         Control::PadAxis(axis) => axis.name().to_string(),
         Control::PadTrigger(s) => format!("{} Trigger", side(*s)),
+        Control::TouchStick(id) => format!("Touch Stick {}", id.0),
+        Control::TouchButton(id) => format!("Touch Button {}", id.0),
+        Control::TouchAim(id) => format!("Touch Aim {}", id.0),
         Control::Composite2D {
             up,
             down,

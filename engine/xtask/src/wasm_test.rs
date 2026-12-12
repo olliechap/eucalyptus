@@ -27,7 +27,7 @@ pub const CRATES: &[&str] = &[
 pub const LEAN_CRATES: &[(&str, &str)] = &[("euc_client", "net")];
 
 /// Tests that must run and pass on wasm32: KERN-32's, MEM-18's, RHI-34's, AUD-20's (and
-/// AUD-22's), TRAN-34's, ONLN-26's, KERN-45's and PLAT-36's. Others may
+/// AUD-22's), TRAN-34's, ONLN-26's, KERN-45's, PLAT-36's and PLAT-38's. Others may
 /// run beside them. Node has no WebCodecs, so AUD-20's checks the refusal there; its decode test
 /// runs here too and checks the decode only in a browser that has WebCodecs.
 pub const REQUIRED: &[&str] = &[
@@ -66,6 +66,8 @@ pub const REQUIRED: &[&str] = &[
     "net_web::tests::no_failure_text_holds_a_token",
     "entropy::tests::try_entropy_seed_works_on_this_platform",
     "entropy::tests::two_seeds_differ",
+    "page::web_tests::hidden_and_shown_raise_page_events",
+    "page::web_tests::the_context_menu_is_cancelled_over_the_canvas",
 ];
 
 /// What the step needs that this machine lacks, or `None`: node, the wasm32 target and the

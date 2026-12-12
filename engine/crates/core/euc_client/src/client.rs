@@ -20,6 +20,7 @@ use euc_math::{Quat, WorldPos};
 use euc_memory::{FrameOwner, MemorySystem};
 #[cfg(target_arch = "wasm32")]
 use euc_platform::page::{self, PageRequests};
+use euc_platform::page::{PageEvent, PagePause};
 use euc_platform::{
     canvas_drawing_size, known_dir, monitors, now_ns, window_attributes, window_drawing_size,
     DisplaySettings, KnownDir, MonitorInfo, RawInputEvent, RawInputKind, Side, WindowDesc,
@@ -185,6 +186,15 @@ pub struct ClientDesc {
     /// (PKG-28). The first launch's loading screen, before the game draws anything, keeps its
     /// bar either way. On by default.
     pub warmup_overlay: bool,
+    /// In a browser, pause while the page is hidden (another tab, a minimised browser, a
+    /// phone's home screen; PLAT-38): the sound output is paused and the frame clock holds,
+    /// and the first frame after the page is shown is one step, not the time away. Off, the
+    /// game's clock keeps its time across the hidden spell and its sound is only muted. On by
+    /// default; a native window ignores it.
+    pub pause_when_hidden: bool,
+    /// In a browser, let the browser's context menu open over the canvas. Off by default, so a
+    /// right click or a long press reaches the game (PLAT-38); a native window ignores it.
+    pub canvas_context_menu: bool,
 }
 
 impl ClientDesc {
@@ -224,6 +234,8 @@ impl ClientDesc {
             budget_profiles: Vec::new(),
             frame_checks: false,
             warmup_overlay: true,
+            pause_when_hidden: true,
+            canvas_context_menu: false,
         }
     }
 
@@ -435,6 +447,14 @@ pub struct Client {
     /// during a player's gesture (PLAT-26).
     #[cfg(target_arch = "wasm32")]
     page: PageRequests,
+    /// Whether the page is hidden, and the game paused for it (PLAT-38).
+    page_pause: PagePause,
+    /// The page's hidden and shown events and the canvas's context menu, once the runner
+    /// watches them.
+    #[cfg(target_arch = "wasm32")]
+    page_watch: Option<page::PageWatch>,
+    #[cfg(target_arch = "wasm32")]
+    canvas_context_menu: bool,
     pacer: FramePacer,
     pacing: Pacing,
     play: Option<WindowPlay>,
@@ -678,6 +698,8 @@ impl Client {
             .create_window(attributes)
             .map_err(|e| format!("could not open a window: {e}"))?;
         let window = Arc::new(window);
+        #[cfg(target_arch = "wasm32")]
+        crate::web::take_touch(&window);
         if desc.display
             && !cfg!(target_arch = "wasm32")
             && display.mode == WindowMode::Exclusive
@@ -829,6 +851,11 @@ impl Client {
             captured: false,
             #[cfg(target_arch = "wasm32")]
             page: PageRequests::default(),
+            page_pause: PagePause::new(desc.pause_when_hidden),
+            #[cfg(target_arch = "wasm32")]
+            page_watch: None,
+            #[cfg(target_arch = "wasm32")]
+            canvas_context_menu: desc.canvas_context_menu,
             pacer: pacer(desc.pacing),
             pacing: desc.pacing,
             play: desc
@@ -946,7 +973,10 @@ impl Client {
         // The game reads this frame's input from here on.
         let now = now_ns();
         self.latency.mark(LatencyPoint::InputSample, now);
-        let mut dt = self.pacer.pace(seconds(now)).dt as f32;
+        // While a hidden page is paused the clock holds (PLAT-38).
+        let mut dt = self
+            .page_pause
+            .frame_dt(self.pacer.pace(seconds(now)).dt as f32);
         // A replay steps as the recorded run did, and a run that takes frame shots on a fixed
         // step, so the same frame shows the same thing every run (KERN-20).
         if let Some(replayed) = self.input.replay_dt() {
@@ -1006,14 +1036,17 @@ impl Client {
 
     /// Hands a window's input event to the game's actions, unless it is the overlay key. A
     /// key press or click also lets a browser's sound start ([`Audio::gesture`]), and a cursor
-    /// position is moved onto the drawing size when that was fitted to the GPU ([`Client::size`]).
+    /// or finger position is moved onto the drawing size when that was fitted to the GPU
+    /// ([`Client::size`]). The first finger on a touch screen is the pointer: it moves the
+    /// cursor and presses the left button (PLAT-37, [`euc_platform::RawInput::pointer_kind`]).
     pub fn push_input(&mut self, mut event: RawInputEvent) {
         if let Some(audio) = &mut self.audio
             && crate::audio::is_gesture(&event.kind)
         {
             audio.gesture();
         }
-        if let RawInputKind::MousePosition { x, y } = &mut event.kind
+        if let RawInputKind::MousePosition { x, y } | RawInputKind::Touch { x, y, .. } =
+            &mut event.kind
             && let Some(parts) = &self.window
         {
             // A window cursor is in CSS (logical) pixels times the ratio, the drawing size
@@ -1307,6 +1340,13 @@ impl Client {
             report!("{}: settings: {e}", self.program);
         }
         let settings = &self.settings;
+        // Whether on-screen touch controls take fingers (INPUT-19).
+        self.input
+            .runtime
+            .map
+            .set_touch_controls(euc_input::TouchControls::from_settings(|k| {
+                settings.value(k)
+            }));
         for listener in &mut self.settings_listeners {
             listener(&|k| settings.value(k));
         }
@@ -1554,22 +1594,69 @@ impl Client {
         }
     }
 
-    /// The page was hidden (another tab, a minimised browser) or shown again. Hidden, its sound
-    /// is muted at once, whatever `snd.mute_unfocused` says, since no frame runs to send it;
-    /// shown, the player's mix and the window's focus come back and the frame clock restarts,
-    /// so the first frame back is one step, not the time away.
+    /// Whether the page is hidden (another tab, a minimised browser, a phone's home screen;
+    /// PLAT-38). While it is, and [`ClientDesc::pause_when_hidden`] is on, the client has paused
+    /// its sound and holds its clock. Always false in a native window.
+    pub fn page_hidden(&self) -> bool {
+        self.page_pause.hidden()
+    }
+
+    /// Starts watching the page for being hidden and shown, and the canvas's context menu
+    /// (PLAT-38). `wake` reaches the event loop, which then calls [`Client::poll_page`]: a
+    /// hidden page draws no frames, so the events cannot wait for one. A page opened in a
+    /// background tab starts hidden.
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn page_hidden(&mut self, hidden: bool) {
-        if let Some(audio) = &mut self.audio {
+    pub(crate) fn watch_page(&mut self, wake: impl Fn() + 'static) {
+        use winit::platform::web::WindowExtWebSys;
+        let Some(canvas) = self.window().and_then(|w| w.canvas()) else {
+            return;
+        };
+        self.page_watch = page::PageWatch::start(&canvas, self.canvas_context_menu, wake);
+        if self
+            .page_watch
+            .as_ref()
+            .is_some_and(page::PageWatch::hidden_now)
+        {
+            self.page_event(PageEvent::Hidden);
+        }
+    }
+
+    /// Applies the page events since the last call.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn poll_page(&mut self) {
+        let events = self
+            .page_watch
+            .as_ref()
+            .map(page::PageWatch::take)
+            .unwrap_or_default();
+        for event in events {
+            self.page_event(event);
+        }
+    }
+
+    /// The page was hidden or shown again ([`page_actions`]). Hidden, its sound is muted at
+    /// once, whatever `snd.mute_unfocused` says, since no frame runs to send it, and with
+    /// pausing on the output is paused too; shown, the player's mix, the window's focus and the
+    /// output come back and the frame clock restarts, so the first frame back is one step, not
+    /// the time away.
+    #[cfg(target_arch = "wasm32")]
+    fn page_event(&mut self, event: PageEvent) {
+        let actions = page_actions(&mut self.page_pause, event);
+        if let (Some(audio), Some(mute)) = (&mut self.audio, actions.mute) {
             let settings = &self.settings;
             let mut mix = MixSettings::from_settings(|k| settings.value(k));
-            mix.mute_unfocused |= hidden;
+            mix.mute_unfocused |= mute;
             audio.engine.set_mix_settings(mix);
-            let focused = !hidden && self.window.as_ref().is_some_and(|p| p.window.has_focus());
+            let focused = !mute && self.window.as_ref().is_some_and(|p| p.window.has_focus());
             audio.engine.set_focused(focused);
             audio.engine.update();
         }
-        if !hidden {
+        if let (Some(audio), Some(paused)) = (&mut self.audio, actions.pause_audio)
+            && let Err(e) = audio.engine.set_output_paused(paused)
+        {
+            crate::web::warn(&format!("could not pause the sound: {e}"));
+        }
+        if actions.restart_clock {
             self.restart_clock();
         }
     }
@@ -2260,9 +2347,98 @@ fn device_desc(program: &str, lookup: Option<SettingLookup<'_>>) -> DeviceDesc {
     }
 }
 
+/// What a client does when its page is hidden or shown (PLAT-38).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PageActions {
+    /// Mute the sound at once (hidden), or give the player's mix back (shown).
+    pub mute: Option<bool>,
+    /// Pause the sound output, or play it again.
+    pub pause_audio: Option<bool>,
+    /// Start the frame clock afresh, so the time the page was hidden is not caught up.
+    pub restart_clock: bool,
+}
+
+/// The client's rule for a page hidden or shown: nothing for a repeat; hidden mutes, and with
+/// pausing on pauses the sound output (the clock holds through [`PagePause::frame_dt`]); shown
+/// undoes both and restarts the frame clock.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn page_actions(pause: &mut PagePause, event: PageEvent) -> PageActions {
+    let Some(change) = pause.apply(event) else {
+        return PageActions::default();
+    };
+    let hidden = change == PageEvent::Hidden;
+    PageActions {
+        mute: Some(hidden),
+        pause_audio: pause.pauses().then_some(hidden),
+        restart_clock: !hidden,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_pauses_audio_and_the_clock() {
+        let mut page = PagePause::new(true);
+        let hidden = page_actions(&mut page, PageEvent::Hidden);
+        assert_eq!(
+            hidden,
+            PageActions {
+                mute: Some(true),
+                pause_audio: Some(true),
+                restart_clock: false,
+            }
+        );
+        assert_eq!(page.frame_dt(0.25), 0.0, "the clock holds");
+        // A second hidden event (pagehide after visibilitychange) does nothing more.
+        assert_eq!(
+            page_actions(&mut page, PageEvent::Hidden),
+            PageActions::default()
+        );
+        // A game that keeps running while hidden is muted, not paused.
+        let mut running = PagePause::new(false);
+        let hidden = page_actions(&mut running, PageEvent::Hidden);
+        assert_eq!((hidden.mute, hidden.pause_audio), (Some(true), None));
+        assert_eq!(running.frame_dt(0.25), 0.25);
+        assert_eq!(
+            page_actions(&mut running, PageEvent::Shown).pause_audio,
+            None
+        );
+    }
+
+    #[test]
+    fn shown_does_not_catch_up() {
+        let mut page = PagePause::new(true);
+        let mut pacer = pacer(Pacing::Vsync);
+        let step = pacer.target_dt() as f32;
+        let frame = |pacer: &mut FramePacer, page: &PagePause, now: f64| {
+            page.frame_dt(pacer.pace(now).dt as f32)
+        };
+        let mut time = frame(&mut pacer, &page, 10.0);
+        time += frame(&mut pacer, &page, 10.0 + f64::from(step));
+        let before = time;
+        page_actions(&mut page, PageEvent::Hidden);
+        // A frame that still runs while hidden adds nothing.
+        time += frame(&mut pacer, &page, 20.0);
+        assert_eq!(time, before);
+        let shown = page_actions(&mut page, PageEvent::Shown);
+        assert_eq!(
+            shown,
+            PageActions {
+                mute: Some(false),
+                pause_audio: Some(false),
+                restart_clock: true,
+            }
+        );
+        if shown.restart_clock {
+            pacer.restart();
+        }
+        // Shown a minute later: the first frame back is one step.
+        let first = frame(&mut pacer, &page, 80.0);
+        assert_eq!(first, step);
+        assert!(frame(&mut pacer, &page, 80.0 + f64::from(step)) <= step + 1e-6);
+    }
 
     #[test]
     fn settings_and_the_kernel_name_the_same_pacing_rows() {

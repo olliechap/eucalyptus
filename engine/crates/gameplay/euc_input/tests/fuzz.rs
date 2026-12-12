@@ -12,7 +12,7 @@ use euc_math::{BitReader, BitWriter};
 use euc_memory::CountingAllocator;
 use euc_platform::{
     DeviceEvent, DeviceId, DeviceInfo, DeviceKind, KeyCode, MouseButton, PadAxis, PadButton,
-    RawInputEvent, RawInputKind,
+    RawInputEvent, RawInputKind, TouchPhase,
 };
 use euc_verify_harness::fuzz::{round_trip, AllocProbe, Fuzzer, Target};
 
@@ -70,6 +70,16 @@ fn raw_recordings() -> Vec<Vec<u8>> {
             RawInputKind::PadMotion {
                 gyro: [0.1, -0.25, 3.0],
                 accel: [0.5, 9.81, -1.5],
+            },
+        ),
+        event(
+            20,
+            RawInputKind::Touch {
+                id: u64::MAX - 1,
+                phase: TouchPhase::Cancelled,
+                x: 12.5,
+                y: -3.0,
+                primary: true,
             },
         ),
     ];

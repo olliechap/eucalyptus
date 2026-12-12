@@ -632,7 +632,7 @@ const PAGE: &str = r#"<!doctype html>
 <link rel="icon" href="data:,">
 <style>
 html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
-#euc-canvas { display: block; width: 100%; height: 100%; outline: none; }
+#euc-canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
 #euc-status { position: fixed; left: 1em; bottom: 1em; color: #ccc; font: 14px system-ui, sans-serif; }
 </style>
 </head>
@@ -2420,6 +2420,8 @@ mod tests {
         assert!(page.contains(r#"import init from "./game.js";"#), "{page}");
         assert!(page.contains("<title>Walker &lt;2D&gt;</title>"), "{page}");
         assert!(page.contains("Loading Walker &lt;2D&gt;..."), "{page}");
+        // A finger on the canvas reaches the game; the page does not scroll or zoom (PLAT-37).
+        assert!(page.contains("touch-action: none"), "{page}");
         // The client takes the loading line down once the game has started (IO-16).
         assert!(!page.contains("remove()"), "{page}");
         // Nothing from outside the folder.

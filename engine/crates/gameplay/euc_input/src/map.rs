@@ -12,6 +12,7 @@ use crate::context::{Binding, ConsumePolicy, ContextStack, InputContext};
 use crate::control::{stick_axes, ControlKey, PlayerControls};
 use crate::modifier::InputTuning;
 use crate::rebind::{Overrides, PendingRebind, RebindOptions, RebindStatus, RebindTicket};
+use crate::touch::{TouchControls, TouchLayout, TouchView};
 use crate::trigger::{Edges, TriggerState};
 
 /// A local player index. Network identity belongs to gameplay and netcode.
@@ -70,6 +71,8 @@ pub struct ActionMap {
     pub(crate) rebind_results: BTreeMap<RebindTicket, RebindStatus>,
     pub(crate) next_ticket: u64,
     pub(crate) rebind_options: RebindOptions,
+    touch_layout: TouchLayout,
+    touch_controls: TouchControls,
 }
 
 impl ActionMap {
@@ -88,6 +91,8 @@ impl ActionMap {
             rebind_results: BTreeMap::new(),
             next_ticket: 1,
             rebind_options: RebindOptions::default(),
+            touch_layout: TouchLayout::default(),
+            touch_controls: TouchControls::default(),
         }
     }
 
@@ -207,6 +212,40 @@ impl ActionMap {
             .unwrap_or(0.0)
     }
 
+    /// The game's on-screen touch controls (INPUT-19), in window pixels: bind
+    /// `Control::TouchStick`, `TouchButton` and `TouchAim` to them by index. Set a new one when
+    /// the window resizes; a finger on a control keeps it while the control is still there.
+    pub fn set_touch_layout(&mut self, layout: TouchLayout) {
+        self.touch_layout = layout;
+    }
+
+    pub fn touch_layout(&self) -> &TouchLayout {
+        &self.touch_layout
+    }
+
+    /// Whether the touch controls take fingers (`input.touch_controls`; `Auto` by default).
+    pub fn set_touch_controls(&mut self, mode: TouchControls) {
+        self.touch_controls = mode;
+    }
+
+    pub fn touch_controls(&self) -> TouchControls {
+        self.touch_controls
+    }
+
+    /// A player's touch controls as they stand, for the game to draw: whether they show, each
+    /// stick's base, knob, value and facing, and each button's press and aim.
+    pub fn touch_view(&self, player: PlayerSlot) -> TouchView {
+        match self.players.get(&player) {
+            Some(p) => p
+                .controls
+                .touch
+                .view(&self.touch_layout, self.touch_controls),
+            None => {
+                crate::touch::TouchState::default().view(&self.touch_layout, self.touch_controls)
+            }
+        }
+    }
+
     /// The latest cursor position, in window pixels.
     pub fn cursor(&self, player: PlayerSlot) -> Option<Vec2> {
         self.players.get(&player).and_then(|p| p.controls.cursor)
@@ -255,7 +294,12 @@ impl ActionMap {
                 continue;
             }
             if let Some(runtime) = self.players.get_mut(&player) {
-                runtime.controls.apply(&event.kind, event.t_ns);
+                runtime.controls.apply_with_touch(
+                    &event.kind,
+                    event.t_ns,
+                    &self.touch_layout,
+                    self.touch_controls,
+                );
             }
         }
         self.expire_rebind(now_ns);
