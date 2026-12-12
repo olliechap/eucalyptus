@@ -38,6 +38,10 @@ struct Params {
     ambient: vec4<f32>,
     // the point light count, the bands, 0, 0
     lights: vec4<u32>,
+    // the shadow tint of flat texels (ISO-30), then 1 when the sun has a tint
+    tint_flat: vec4<f32>,
+    // the shadow tint of ramp texels (ISO-30), then 1 when the tint has one
+    tint_ramps: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var surface: texture_2d<u32>;
@@ -52,7 +56,7 @@ struct Params {
 @group(0) @binding(5) var<storage, read> receivers: array<u32>;
 // Per point light 8 f32s: the position, the radius, the inner share and the colour.
 @group(0) @binding(6) var<storage, read> point_lights: array<f32>;
-// The colour the light pass multiplies, copied aside.
+// The colour the light pass multiplies, or the shade pass tints (ISO-30), copied aside.
 @group(0) @binding(7) var color_src: texture_2d<f32>;
 
 const RAMP_WORDS: u32 = 25u;
@@ -259,19 +263,31 @@ fn bayer(q: vec2<i32>) -> f32 {
     return (f32(m[wy * 4 + wx]) + 0.5) / 16.0;
 }
 
+// A colour times a per-channel factor, as shade.rs `tinted` (ISO-30).
+fn tinted(c: vec4<f32>, m: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(scaled(c.x, m.x), scaled(c.y, m.y), scaled(c.z, m.z), c.w);
+}
+
 @fragment
 fn fs_shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let q = pixel(pos);
     let s = textureLoad(surface, q, 0);
-    if (s.w == 0u || s.z < RAMP_PAINT) {
+    if (s.w == 0u || s.z == 0u) {
         discard;
+    }
+    let lt = textureLoad(light_tex, q, 0);
+    let lit = lt.x < 0.5;
+    if (s.z < RAMP_PAINT) {
+        // A flat texel keeps its colour, but in shadow under a tint (ISO-30).
+        if (lit || p.tint_flat.w == 0.0) {
+            discard;
+        }
+        return tinted(textureLoad(color_src, q, 0), p.tint_flat.xyz);
     }
     let id = s.z - RAMP_PAINT;
     if (id >= p.canvas.z) {
         return vec4<f32>(1.0, 0.0, 1.0, 1.0);
     }
-    let lt = textureLoad(light_tex, q, 0);
-    let lit = lt.x < 0.5;
     let occlusion = floor(lt.y * 255.0 + 0.5);
     let ambient = p.light.w;
     var level = ambient;
@@ -310,7 +326,11 @@ fn fs_shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         step = u32(floor(f + 0.5));
     }
     step = clamp(step, ramps[base + LOWEST], n - 1u);
-    return unpack4x8unorm(ramps[base + 1u + step]);
+    let c = unpack4x8unorm(ramps[base + 1u + step]);
+    if (!lit && p.tint_ramps.w != 0.0) {
+        return tinted(c, p.tint_ramps.xyz);
+    }
+    return c;
 }
 
 // --- Grain (Grain::offset, ISO-13 from ISO-18) ---

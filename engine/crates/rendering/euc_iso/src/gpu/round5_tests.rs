@@ -7,8 +7,9 @@ use euc_rhi::Device;
 
 use crate::tests::STRICT;
 use crate::{
-    Draw, EdgeStyle, IsoFrame, IsoGpu, IsoGpuPasses, IsoProjection, IsoShading, Paint, Palette,
-    Prim, ShadowPass, ShadowReceivers, Sun, Texel,
+    Draw, EdgeStyle, GroundPaint, GroundPaints, GroundSample, IsoFrame, IsoGpu, IsoGpuPasses,
+    IsoProjection, IsoShading, Paint, Palette, Prim, Ramp, ShadowPass, ShadowReceivers, ShadowTint,
+    Sun, Texel,
 };
 
 // ISO-07d's tolerance, as a share of the canvas: on lavapipe no pixel differs in any test below
@@ -36,6 +37,8 @@ struct Scene<'a> {
     proj: IsoProjection,
     w: u32,
     h: u32,
+    /// The ground pass's paint, when the scene has ground.
+    ground: Option<fn(GroundSample) -> Option<GroundPaint>>,
     draws: Vec<Draw<'a>>,
     /// The casters and pass of `shadows_with`, when it runs.
     shadows: Option<(Vec<Draw<'a>>, ShadowPass)>,
@@ -52,6 +55,7 @@ impl Scene<'_> {
             proj,
             w,
             h,
+            ground: None,
             draws,
             shadows: None,
             palette: Palette::default(),
@@ -64,6 +68,9 @@ impl Scene<'_> {
 
 fn cpu_run(s: &Scene<'_>) -> Vec<Texel> {
     let mut frame = IsoFrame::new(s.w, s.h);
+    if let Some(ground) = s.ground {
+        frame.draw_ground(&s.proj, 0.0, ground);
+    }
     frame.draw(&s.proj, &s.draws);
     if let Some((casters, pass)) = &s.shadows {
         frame.shadows_with(&s.proj, &s.sun, casters, pass);
@@ -77,7 +84,17 @@ fn cpu_run(s: &Scene<'_>) -> Vec<Texel> {
 
 fn gpu_run(g: &Gpu, s: &Scene<'_>) -> Vec<Texel> {
     let mut frame = g.draw.frame(s.w, s.h).expect("targets");
-    g.draw.draw(&mut frame, &s.proj, &s.draws).expect("draw");
+    match s.ground {
+        Some(ground) => {
+            let paints = GroundPaints::new(&s.proj, s.w, s.h, 0.0, ground);
+            g.draw
+                .draw_over_ground(&mut frame, &s.proj, &paints, &s.draws)
+                .expect("draw");
+        }
+        None => {
+            g.draw.draw(&mut frame, &s.proj, &s.draws).expect("draw");
+        }
+    }
     let mut light = g.passes.light(&frame).expect("light");
     if let Some((casters, pass)) = &s.shadows {
         g.passes
@@ -179,5 +196,90 @@ fn the_slope_bias_matches_the_cpu() {
         let (cpu, gpu) = matches(&g, &format!("slope bias {k}"), &s);
         assert_eq!(face(&cpu) > 20, striped, "cpu, k {k}");
         assert_eq!(face(&gpu) > 20, striped, "gpu, k {k}");
+    }
+}
+
+// ---------------------------------------------------------------- ISO-30
+
+fn grey_palette() -> Palette {
+    let mut p = Palette::default();
+    p.add(
+        Ramp::new(vec![
+            [20, 20, 20, 255],
+            [70, 70, 70, 255],
+            [120, 120, 120, 255],
+            [170, 170, 170, 255],
+            [220, 220, 220, 255],
+        ])
+        .unwrap(),
+    );
+    p.add(Ramp::generate([150, 130, 110, 255], 6, 0.4));
+    p
+}
+
+fn sand(_: GroundSample) -> Option<GroundPaint> {
+    Some(GroundPaint::still(Paint::Flat([200, 180, 140, 255])))
+}
+
+/// Ground, a ramp tower, a flat crate and a ball, shadowed under a low sun from the west.
+fn tint_scene(sun: Sun) -> Scene<'static> {
+    let draws = vec![
+        bx(
+            Vec3::new(1.0, 1.0, 1.0),
+            Vec3::new(0.5, 0.5, 1.0),
+            Paint::Ramp(0),
+        ),
+        bx(
+            Vec3::new(2.4, 1.6, 0.3),
+            Vec3::new(0.3, 0.3, 0.3),
+            Paint::Flat([90, 60, 40, 255]),
+        ),
+        Draw::new(
+            Prim::Sphere {
+                center: Vec3::new(-1.5, 2.0, 0.6),
+                radius: 0.6,
+            },
+            Paint::Ramp(1),
+        ),
+    ];
+    let mut s = Scene::new(dimetric(), 160, 112, draws.clone(), sun);
+    s.ground = Some(sand);
+    s.shadows = Some((draws, ShadowPass::new(ShadowReceivers::All)));
+    s.palette = grey_palette();
+    s
+}
+
+fn low_west_sun() -> Sun {
+    Sun {
+        direction: Vec3::new(-1.0, -0.3, 0.45),
+        ..Sun::default()
+    }
+}
+
+#[test]
+fn shadow_tints_match_the_cpu() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(g) = gpu() else { return };
+    let plain = matches(&g, "no tint", &tint_scene(low_west_sun())).1;
+    for tint in [
+        ShadowTint::new([0.54, 0.52, 0.72]),
+        ShadowTint::new([0.5, 0.5, 0.75]).with_ramps([0.8, 0.7, 1.1]),
+    ] {
+        let (cpu, gpu) = matches(
+            &g,
+            &format!("{tint:?}"),
+            &tint_scene(low_west_sun().with_tint(tint)),
+        );
+        let changed = gpu
+            .iter()
+            .zip(&plain)
+            .filter(|(a, b)| a.color != b.color)
+            .count();
+        let flat_shadowed = cpu
+            .iter()
+            .filter(|t| t.shadowed && t.ramp().is_none() && !t.is_empty())
+            .count();
+        assert!(flat_shadowed > 100, "{flat_shadowed}");
+        assert!(changed >= flat_shadowed, "{changed} of {flat_shadowed}");
     }
 }

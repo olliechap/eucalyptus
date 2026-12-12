@@ -2312,7 +2312,7 @@ scaled by 1 is bit-identical. Tests as listed, in `round5_tests.rs`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-15, ISO-22, ISO-13 | todo |
+| P4 | S | ISO-15, ISO-22, ISO-13 | review |
 
 **Goal.** Shadows show on flat-painted texels too (ground painted per pixel through
 `GroundPaint`, flat props), as a multiply by a tint, so a style can give shadows a colour
@@ -2327,6 +2327,7 @@ that are not ramp texels), `passes.rs`, `gpu/passes.wgsl`.
 
 ```rust
 pub struct ShadowTint { pub flat: [f32; 3], pub ramps: Option<[f32; 3]> }
+impl ShadowTint { pub fn new(flat: [f32; 3]) -> Self; pub fn with_ramps(self, ramps: [f32; 3]) -> Self; }
 impl Sun { pub fn with_tint(self, tint: ShadowTint) -> Self; } // Sun gains `pub tint: Option<ShadowTint>`
 ```
 
@@ -2346,6 +2347,27 @@ nothing changes. The GPU pass does the same.
 **Done when.** `cargo test -p euc_iso`, clippy and fmt.
 
 **Review.** Contact marks (ISO-31) use the same tint path with their own colour.
+
+**Built (review).** As above, plus `ShadowTint::new` and `with_ramps`. A factor is rounded half
+away from zero and clamped to a byte, as the light pass's; one that is not finite counts as 0.
+A flat texel takes the tint only in a frame's shade, never in `ChunkCache::shade_baked`: the
+caches compose flat texels fresh each frame, so the frame's mark (which a live pass may change)
+decides, and a baked tint could not be lifted again. Outside the Change list, one line in
+`ground.rs`: `repaint_animated` clears `Texel::SHADED` on the texels it recolours, so repainted
+water is shaded and tinted again. On the GPU, `fs_shade` tints a shadowed flat pixel from a copy
+of the colour drawn (made only when the sun has a tint), so run it once a frame; its uniforms
+grow two vec4s (`tint_flat`, `tint_ramps`). Tests: `a_tint_darkens_shadowed_flat_ground`,
+`flat_texels_are_tinted_once`, `no_tint_changes_nothing`, `ramp_tint_multiplies_the_picked_step`,
+`baked_flat_texels_take_the_frames_shadow_once` and `repainted_ground_is_tinted_again`
+(`round5_shading_tests.rs`); `shadow_tints_match_the_cpu` (`gpu/round5_tests.rs`, exact on
+lavapipe).
+
+Still open:
+
+- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+  `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with
+  `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text; `iso.gpu.shade`'s bind group
+  layout gains binding 7 (the colour copy).
 
 ### ISO-31 A shadow direction of its own and contact marks
 

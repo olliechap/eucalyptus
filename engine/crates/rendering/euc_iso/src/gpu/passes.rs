@@ -33,7 +33,7 @@ pub const PASSES_SHADER: &str = include_str!("passes.wgsl");
 /// The light target's format: red 1 where the sun is blocked, green the occlusion byte.
 pub const LIGHT_FORMAT: Format = Format::Rg8Unorm;
 
-const PARAM_WORDS: usize = 56;
+const PARAM_WORDS: usize = 64;
 /// Per ramp: the step count, the steps, then its grain (ISO-13): 1 when it has one, the cell's
 /// two sides and the strength as `f32` bits, and the noise key's low and high words; then its
 /// finish (ISO-26): its own dither amount as `f32` bits or [`NO_DITHER`], and its lowest step.
@@ -154,6 +154,7 @@ impl IsoGpuPasses {
                 (1, B::TEXTURE_2D_UINT),
                 (3, B::TEXTURE_2D_UNFILTERED),
                 (4, B::STORAGE_READ),
+                (7, B::TEXTURE_2D_UNFILTERED),
             ],
             ColorTarget::new(COLOR_FORMAT),
         )?;
@@ -323,8 +324,9 @@ impl IsoGpuPasses {
     /// Colours every ramp-painted pixel of `frame` from its normal, `sun` and `light`, as
     /// [`IsoFrame::shade`](crate::IsoFrame::shade) does: the light level picks a step of its
     /// ramp in `palette`, dithered by the 4×4 Bayer matrix indexed from `proj`'s floored
-    /// origin when `shading.dither` is on. Flat pixels keep their colour; a ramp missing from
-    /// `palette` shows magenta.
+    /// origin when `shading.dither` is on. Flat pixels keep their colour, but in shadow under
+    /// the sun's [`ShadowTint`](crate::ShadowTint) (ISO-30), which multiplies the colour drawn:
+    /// run it once a frame. A ramp missing from `palette` shows magenta.
     pub fn shade(
         &self,
         frame: &mut IsoGpuFrame,
@@ -344,6 +346,10 @@ impl IsoGpuPasses {
         let origin = [proj.origin.x.floor() as i32, proj.origin.y.floor() as i32];
         params.vec4i(8, [1, origin[0], origin[1], 0]);
         params.vec4f(9, [0.0, 0.0, gpu_dither_amount(shading.dither_amount), 0.0]);
+        if let Some(tint) = &sun.tint {
+            params.vec4f(14, tint_slot(Some(tint.flat)));
+            params.vec4f(15, tint_slot(tint.ramps));
+        }
         let mut words = Vec::with_capacity(palette.ramps.len().max(1) * RAMP_WORDS);
         for ramp in &palette.ramps {
             let steps = ramp.steps();
@@ -379,6 +385,18 @@ impl IsoGpuPasses {
             &BufferDesc::new("iso.gpu.ramps", bytes.len() as u64, BufferUsage::STORAGE),
             &bytes,
         )?;
+        // A tint reads the colour drawn from a copy (ISO-30); without one the light target
+        // stands in, never read.
+        let source = match sun.tint {
+            Some(_) => match self.copy_color(frame, "iso.gpu.shade") {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    self.device.destroy_buffer(ramps);
+                    return Err(e);
+                }
+            },
+            None => None,
+        };
         let result = self.run(
             "iso.gpu.shade",
             &self.shade,
@@ -388,10 +406,33 @@ impl IsoGpuPasses {
                 (1, BindingResource::Texture(frame.surface())),
                 (3, BindingResource::Texture(light.texture)),
                 (4, BindingResource::buffer(ramps)),
+                (7, BindingResource::Texture(source.unwrap_or(light.texture))),
             ],
         );
         self.device.destroy_buffer(ramps);
+        if let Some(t) = source {
+            self.device.destroy_texture(t);
+        }
         result
+    }
+
+    /// A sampleable copy of `frame`'s colour, for the pass `label` that reads the colour it
+    /// writes.
+    fn copy_color(&self, frame: &IsoGpuFrame, label: &str) -> Result<Texture, RhiError> {
+        let (w, h) = (frame.width(), frame.height());
+        let source = self.device.create_texture(&TextureDesc::d2(
+            format!("{label}.source"),
+            w,
+            h,
+            COLOR_FORMAT,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        let region = TextureRegion::full(w, h);
+        let color = frame.color();
+        self.device.submit_with(&format!("{label}.copy"), |enc| {
+            enc.copy_texture(color, &region, source, &region);
+        });
+        Ok(source)
     }
 
     /// Outlines silhouettes and lights rims of `frame` where depth jumps by more than
@@ -534,18 +575,8 @@ impl IsoGpuPasses {
         }
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         // The pass reads the colour it multiplies from a copy.
-        let source = self.device.create_texture(&TextureDesc::d2(
-            "iso.gpu.lights.source",
-            w,
-            h,
-            COLOR_FORMAT,
-            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
-        ))?;
-        let region = TextureRegion::full(w, h);
+        let source = self.copy_color(frame, "iso.gpu.lights")?;
         let color = frame.color();
-        self.device.submit_with("iso.gpu.lights.copy", |enc| {
-            enc.copy_texture(color, &region, source, &region);
-        });
         let result = self
             .device
             .create_buffer_init(
@@ -676,6 +707,18 @@ pub(super) fn sun_params(params: &mut Params, v: &IsoGpuSunView, slope_bias: f32
     params.vec4u(6, [v.width, v.height, slope.to_bits(), 0]);
 }
 
+/// A tint's parameter slot (ISO-30): the factors, non-finite ones as 0 as `tinted` reads them,
+/// then 1 when there is a tint.
+fn tint_slot(tint: Option<[f32; 3]>) -> [f32; 4] {
+    match tint {
+        Some(m) => {
+            let k = |v: f32| if v.is_finite() { v } else { 0.0 };
+            [k(m[0]), k(m[1]), k(m[2]), 1.0]
+        }
+        None => [0.0; 4],
+    }
+}
+
 fn check_light(frame: &IsoGpuFrame, light: &IsoGpuLight) -> Result<(), RhiError> {
     if (frame.width(), frame.height()) != (light.width, light.height) {
         return Err(invalid("an iso light target must match its frame's size"));
@@ -708,7 +751,7 @@ pub(super) fn canvas_volume(
     })
 }
 
-/// The shader's uniforms (`Params` in `passes.wgsl`): eleven vec4s.
+/// The shader's uniforms (`Params` in `passes.wgsl`): sixteen vec4s.
 pub(super) struct Params {
     words: [u32; PARAM_WORDS],
 }

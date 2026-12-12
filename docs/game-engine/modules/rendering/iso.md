@@ -147,7 +147,9 @@ returns the share of the view it covers. Filed: ISO-40 (slope-scaled shadow bias
 `Sun::with_slope_bias(k)` makes the bias `(2 + k × tan θ)` sun texels, θ between the sun and the
 blocker's normal, capped at `MAX_SLOPE`, in every shadow pass, live and baked, CPU and GPU, so a
 wall a low sun grazes takes no stripes while shadows still meet their casters' feet. The default
-(0) is the old fixed bias.
+(0) is the old fixed bias. A shadow tint (ISO-30): `Sun::with_tint(ShadowTint)` multiplies
+shadowed flat texels (flat paint, painted ground, sprites) by a colour once, and with
+`ShadowTint::with_ramps` the picked step of shadowed ramp texels too, so shadows can take a hue.
 
 **Done (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
 when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and

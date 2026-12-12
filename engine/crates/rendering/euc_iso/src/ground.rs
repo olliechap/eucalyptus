@@ -261,6 +261,8 @@ fn repaint_rows(
             if let Some(paint) = paint {
                 t.color = paint.color();
                 t.paint = paint.code();
+                // A new colour is shaded (and tinted, ISO-30) again.
+                t.flags &= !Texel::SHADED;
                 count += 1;
             }
         }

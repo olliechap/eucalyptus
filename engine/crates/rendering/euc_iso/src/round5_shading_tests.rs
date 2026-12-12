@@ -4,10 +4,11 @@
 
 use euc_math::{Vec2, Vec3};
 
+use crate::frame_tests::hash;
 use crate::tests::STRICT;
 use crate::{
-    ChunkCache, ChunkKey, Draw, IsoCamera, IsoFrame, IsoProjection, Paint, Prim, ShadowPass,
-    ShadowReceivers, Sun, Texel,
+    ChunkCache, ChunkKey, Draw, GroundPaint, GroundSample, IsoCamera, IsoFrame, IsoProjection,
+    IsoShading, Paint, Palette, Prim, Ramp, ShadowPass, ShadowReceivers, ShadowTint, Sun, Texel,
 };
 
 const W: u32 = 160;
@@ -185,4 +186,205 @@ fn contact_gap(sun: &Sun) -> Option<f32> {
         let s = proj().world_to_screen(Vec3::new(1.5 + d, 1.0, 0.0));
         frame.texel(s.x as u32, s.y as u32).unwrap().shadowed
     })
+}
+
+// ---------------------------------------------------------------- ISO-30
+
+const SAND: [u8; 4] = [200, 180, 140, 255];
+const CAST: [f32; 3] = [0.5, 0.5, 0.75];
+
+fn grey_palette() -> Palette {
+    let mut p = Palette::default();
+    p.add(
+        Ramp::new(vec![
+            [20, 20, 20, 255],
+            [70, 70, 70, 255],
+            [120, 120, 120, 255],
+            [170, 170, 170, 255],
+            [220, 220, 220, 255],
+        ])
+        .unwrap(),
+    );
+    p
+}
+
+fn sand(_: GroundSample) -> Option<GroundPaint> {
+    Some(GroundPaint::still(Paint::Flat(SAND)))
+}
+
+/// Flat ground from the ground pass, a ramp tower and a flat crate, shadowed by the tower under
+/// a low sun from the west, then shaded with `sun`.
+fn tinted_scene(sun: &Sun) -> IsoFrame {
+    let draws = vec![
+        bx(
+            Vec3::new(1.0, 1.0, 1.0),
+            Vec3::new(0.5, 0.5, 1.0),
+            Paint::Ramp(0),
+        ),
+        bx(
+            Vec3::new(2.4, 1.6, 0.3),
+            Vec3::new(0.3, 0.3, 0.3),
+            Paint::Flat([90, 60, 40, 255]),
+        ),
+    ];
+    let mut frame = IsoFrame::new(W, H);
+    frame.draw_ground(&proj(), 0.0, sand);
+    frame.draw(&proj(), &draws);
+    frame.shadows_with(&proj(), sun, &draws, &ShadowPass::new(ShadowReceivers::All));
+    frame.shade(&proj(), &grey_palette(), sun, &IsoShading::default());
+    frame
+}
+
+fn tint_sun() -> Sun {
+    low_west_sun().with_tint(ShadowTint::new(CAST))
+}
+
+#[test]
+fn a_tint_darkens_shadowed_flat_ground() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let plain = tinted_scene(&low_west_sun());
+    let tinted = tinted_scene(&tint_sun());
+    let mut shadowed = 0;
+    for (a, b) in plain.texels().iter().zip(tinted.texels()) {
+        assert_eq!(a.shadowed, b.shadowed);
+        if a.ramp().is_some() {
+            // Ramps keep today's shading without a ramp tint.
+            assert_eq!(a.color, b.color);
+        } else if a.shadowed {
+            shadowed += usize::from(a.is_ground());
+            assert_eq!(b.color, crate::shade::tinted(a.color, CAST));
+            assert!(b.is_shaded());
+        } else {
+            assert_eq!(a.color, b.color);
+        }
+    }
+    assert!(shadowed > 50, "{shadowed}");
+    // Shadowed sand is (100, 90, 105): darker and bluer.
+    assert!(tinted
+        .texels()
+        .iter()
+        .any(|t| t.color == [100, 90, 105, 255]));
+}
+
+#[test]
+fn flat_texels_are_tinted_once() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let once = tinted_scene(&tint_sun());
+    let mut twice = tinted_scene(&tint_sun());
+    twice.shade(
+        &proj(),
+        &grey_palette(),
+        &tint_sun(),
+        &IsoShading::default(),
+    );
+    assert_eq!(hash(&once), hash(&twice));
+    // A live pass that lifts the shadow off a texel clears its flag; drawn again, it is lit.
+    let mut lit = tinted_scene(&tint_sun());
+    lit.shadows_with(
+        &proj(),
+        &tint_sun(),
+        &[],
+        &ShadowPass::new(ShadowReceivers::All),
+    );
+    assert!(lit.texels().iter().all(|t| !t.shadowed && !t.is_shaded()));
+}
+
+#[test]
+fn no_tint_changes_nothing() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(Sun::default().tint, None);
+    let plain = tinted_scene(&low_west_sun());
+    assert!(plain
+        .texels()
+        .iter()
+        .all(|t| t.ramp().is_some() || !t.is_shaded()));
+    // A tint of ones gives the same colours.
+    let ones =
+        tinted_scene(&low_west_sun().with_tint(ShadowTint::new([1.0; 3]).with_ramps([1.0; 3])));
+    let colours = |f: &IsoFrame| f.texels().iter().map(|t| t.color).collect::<Vec<_>>();
+    assert_eq!(colours(&plain), colours(&ones));
+}
+
+#[test]
+fn ramp_tint_multiplies_the_picked_step() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let flat_only = tinted_scene(&tint_sun());
+    let ramps = [0.8, 0.7, 1.1];
+    let both = tinted_scene(&low_west_sun().with_tint(ShadowTint::new(CAST).with_ramps(ramps)));
+    let mut tinted = 0;
+    for (a, b) in flat_only.texels().iter().zip(both.texels()) {
+        if a.ramp().is_some() && a.shadowed {
+            tinted += 1;
+            assert_eq!(b.color, crate::shade::tinted(a.color, ramps));
+        } else {
+            assert_eq!(a.color, b.color);
+        }
+    }
+    assert!(tinted > 20, "{tinted}");
+}
+
+#[test]
+fn baked_flat_texels_take_the_frames_shadow_once() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let iso = IsoProjection::dimetric_2to1(10.0);
+    let mut cam = IsoCamera::new(iso, Vec2::new(W as f32, H as f32));
+    cam.look_at_px(iso.world_to_screen(Vec3::new(4.0, 4.0, 0.0)));
+    let proj = cam.view_projection();
+    let tower = |key: ChunkKey, out: &mut Vec<Draw<'static>>| {
+        if key == (ChunkKey { x: 0, y: 0 }) {
+            out.push(bx(
+                Vec3::new(4.0, 4.0, 1.0),
+                Vec3::new(0.5, 0.5, 1.0),
+                Paint::Ramp(0),
+            ));
+        }
+    };
+    let sun = tint_sun();
+    let mut cache = ChunkCache::new(iso, 16.0, 2.0, usize::MAX)
+        .with_baked_shadows(sun, ShadowReceivers::Ground);
+    cache.update_with_ground(&proj, [W, H], 1, tower, sand);
+    cache.shade_baked(&grey_palette(), &sun, &IsoShading::default());
+    let mut frame = IsoFrame::new(W, H);
+    cache.compose(&mut frame, &proj);
+    // Baked shading leaves flat texels to the frame's shade.
+    assert!(frame
+        .texels()
+        .iter()
+        .all(|t| t.ramp().is_some() || !t.is_shaded()));
+    for _ in 0..2 {
+        frame.shade(&proj, &grey_palette(), &sun, &IsoShading::default());
+    }
+    let ground: Vec<&Texel> = frame.texels().iter().filter(|t| t.is_ground()).collect();
+    let dark = crate::shade::tinted(SAND, CAST);
+    assert!(ground.iter().filter(|t| t.shadowed).count() > 50);
+    for t in ground {
+        assert_eq!(t.color, if t.shadowed { dark } else { SAND });
+    }
+}
+
+#[test]
+fn repainted_ground_is_tinted_again() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let water = |_: GroundSample| Some(GroundPaint::animated(Paint::Flat(SAND)));
+    let tower = [bx(
+        Vec3::new(1.0, 1.0, 1.0),
+        Vec3::new(0.5, 0.5, 1.0),
+        Paint::Ramp(0),
+    )];
+    let sun = tint_sun();
+    let mut frame = IsoFrame::new(W, H);
+    frame.draw_ground(&proj(), 0.0, water);
+    frame.draw(&proj(), &tower);
+    frame.shadows_with(
+        &proj(),
+        &sun,
+        &tower,
+        &ShadowPass::new(ShadowReceivers::All),
+    );
+    frame.shade(&proj(), &grey_palette(), &sun, &IsoShading::default());
+    let first = hash(&frame);
+    // The water's next frame: recoloured, so shaded (and tinted) again.
+    frame.repaint_animated(&proj(), |_| Some(Paint::Flat(SAND)));
+    frame.shade(&proj(), &grey_palette(), &sun, &IsoShading::default());
+    assert_eq!(hash(&frame), first);
 }
