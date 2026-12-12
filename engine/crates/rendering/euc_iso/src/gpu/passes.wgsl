@@ -37,7 +37,7 @@ struct Params {
     receive: vec4<u32>,
     // the lights' ambient colour, 0
     ambient: vec4<f32>,
-    // the point light count, the bands, 0, 0
+    // the point light count, the bands, the grade's kept paint count (ISO-35), 0
     lights: vec4<u32>,
     // the shadow tint of flat texels (ISO-30), then 1 when the sun has a tint
     tint_flat: vec4<f32>,
@@ -51,6 +51,10 @@ struct Params {
     behind_tint: vec4<f32>,
     // EdgeStyle::rim_mix (ISO-33), 0
     rim_mix: vec4<f32>,
+    // the scene grade's mul (ISO-35), then 1 when there is a grade
+    grade_mul: vec4<f32>,
+    // the scene grade's add in bytes (ISO-35), 0
+    grade_add: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var surface: texture_2d<u32>;
@@ -70,6 +74,8 @@ struct Params {
 @group(0) @binding(7) var color_src: texture_2d<f32>;
 // Per contact mark (ISO-31) 8 f32s: the base, the half extents and the tint.
 @group(0) @binding(9) var<storage, read> contacts: array<f32>;
+// The paint codes the scene grade keeps (ISO-35).
+@group(0) @binding(10) var<storage, read> kept: array<u32>;
 
 const RAMP_WORDS: u32 = 30u;
 const GRAIN: u32 = 17u;
@@ -527,6 +533,7 @@ fn fs_lights(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let pt = world_at(q, s);
     var m = p.ambient.xyz;
     let bands = f32(p.lights.y);
+    var strongest = 0.0;
     for (var i = 0u; i < p.lights.x; i++) {
         var k = strength(i, pt);
         if (k <= 0.0) {
@@ -537,12 +544,43 @@ fn fs_lights(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let lo = floor(f);
             k = min((lo + select(0.0, 1.0, f - lo > bayer(q))) / bands, 1.0);
         }
+        strongest = max(strongest, k);
         let b = i * 8u;
         let c = vec3<f32>(point_lights[b + 5u], point_lights[b + 6u], point_lights[b + 7u]);
         m = max(m, c * k);
     }
     let c = textureLoad(color_src, q, 0);
+    if (graded(s.z)) {
+        return vec4<f32>(
+            grade(c.x, m.x, 0u, strongest),
+            grade(c.y, m.y, 1u, strongest),
+            grade(c.z, m.z, 2u, strongest),
+            c.w,
+        );
+    }
     return vec4<f32>(scaled(c.x, m.x), scaled(c.y, m.y), scaled(c.z, m.z), c.w);
+}
+
+// Whether the scene grade applies to a pixel painted with `code` (ISO-35).
+fn graded(code: u32) -> bool {
+    if (p.grade_mul.w == 0.0) {
+        return false;
+    }
+    for (var i = 0u; i < p.lights.z; i++) {
+        if (kept[i] == code) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// light.rs SceneGrade::channel then rounding: a colour byte lit by k, graded on channel i,
+// faded by the strongest pool's strength s.
+fn grade(v: f32, k: f32, i: u32, s: f32) -> f32 {
+    let byte = floor(v * 255.0 + 0.5);
+    let mul = p.grade_mul[i];
+    let g = byte * k * (mul + (1.0 - mul) * s) + p.grade_add[i] * (1.0 - s);
+    return clamp(floor(g + 0.5), 0.0, 255.0) / 255.0;
 }
 
 // --- Edges (IsoFrame::edges) ---

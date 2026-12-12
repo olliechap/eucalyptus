@@ -1,15 +1,16 @@
 //! The fifth round of feedback, shading (ISO-30 to ISO-33, ISO-35 and ISO-40): shadow tints,
 //! a shadow direction of its own and contact marks, gloss and bounce, tinted edges, a scene
-//! grade, and the slope-scaled shadow bias. The GPU's matches are in `gpu/passes_tests.rs`.
+//! grade, and the slope-scaled shadow bias. The GPU's matches are in `gpu/round5_tests.rs`.
 
 use euc_math::{Vec2, Vec3};
 
 use crate::frame_tests::hash;
 use crate::tests::STRICT;
 use crate::{
-    Bounce, ChunkCache, ChunkKey, ContactMark, Draw, EdgeMode, EdgeStyle, Gloss, GroundPaint,
-    GroundSample, IsoCamera, IsoFrame, IsoProjection, IsoShading, Paint, Palette, Prim, Ramp,
-    ShadowPass, ShadowReceivers, ShadowTint, Sun, Texel,
+    light_rgba, Bounce, ChunkCache, ChunkKey, ContactMark, Draw, EdgeMode, EdgeStyle, Gloss,
+    GroundPaint, GroundSample, IsoCamera, IsoFrame, IsoLights, IsoProjection, IsoShading, Paint,
+    Palette, PointLight, Prim, Ramp, SceneGrade, ShadowPass, ShadowReceivers, ShadowTint, Sun,
+    Texel,
 };
 
 const W: u32 = 160;
@@ -875,4 +876,157 @@ fn ground_never_edges() {
             .iter()
             .any(|t| !t.is_ground() && t.color != WALL && t.color != CRATE));
     }
+}
+
+// ---------------------------------------------------------------- ISO-35
+
+const NIGHT_MUL: [f32; 3] = [0.26, 0.30, 0.50];
+const NIGHT_ADD: [f32; 3] = [10.0, 12.0, 30.0];
+
+/// Sand under a ramp tower and a ramp crate, shaded under the default sun: a finished picture
+/// for the light pass.
+fn finished() -> IsoFrame {
+    let mut palette = grey_palette();
+    palette.add(Ramp::generate([220, 200, 90, 255], 4, 0.2));
+    let draws = vec![
+        bx(
+            Vec3::new(1.0, 1.0, 1.0),
+            Vec3::new(0.5, 0.5, 1.0),
+            Paint::Ramp(0),
+        ),
+        bx(
+            Vec3::new(-1.5, 1.0, 0.3),
+            Vec3::new(0.3, 0.3, 0.3),
+            Paint::Ramp(1),
+        ),
+    ];
+    let mut frame = IsoFrame::new(W, H);
+    frame.draw_ground(&proj(), 0.0, sand);
+    frame.draw(&proj(), &draws);
+    frame.shade(&proj(), &palette, &Sun::default(), &IsoShading::default());
+    frame
+}
+
+fn graded(c: [u8; 4]) -> [u8; 4] {
+    let ch = |i: usize| (f32::from(c[i]) * NIGHT_MUL[i] + NIGHT_ADD[i]).round() as u8;
+    [ch(0), ch(1), ch(2), c[3]]
+}
+
+#[test]
+fn a_grade_maps_each_channel() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let before = finished();
+    let mut after = finished();
+    let night = IsoLights::default().with_grade(SceneGrade::new(NIGHT_MUL, NIGHT_ADD));
+    assert!(!night.is_daylight());
+    after.light(&proj(), &night);
+    for (a, b) in before.texels().iter().zip(after.texels()) {
+        assert_eq!(
+            b.color,
+            if a.is_empty() {
+                a.color
+            } else {
+                graded(a.color)
+            }
+        );
+    }
+    // Sand: 200 × 0.26 + 10 = 62, 180 × 0.3 + 12 = 66, 140 × 0.5 + 30 = 100.
+    assert_eq!(graded(SAND), [62, 66, 100, 255]);
+    // It stacks after the ambient: the ambient's multiply, then the grade.
+    let mut dusk = finished();
+    let mut lights =
+        IsoLights::new([0.5, 0.5, 0.5]).with_grade(SceneGrade::new(NIGHT_MUL, NIGHT_ADD));
+    dusk.light(&proj(), &lights);
+    let sand_at = |f: &IsoFrame| f.texels().iter().find(|t| t.is_ground()).unwrap().color;
+    assert_eq!(sand_at(&dusk), [36, 39, 65, 255]);
+    // A picture without depth is graded too.
+    let mut rgba = [SAND, [0, 0, 0, 0]].concat();
+    lights.ambient = [1.0; 3];
+    light_rgba(&mut rgba, 2, &proj(), 0.0, &lights);
+    assert_eq!(rgba, [[62, 66, 100, 255], [0, 0, 0, 0]].concat());
+}
+
+#[test]
+fn kept_paints_are_not_graded() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let before = finished();
+    let mut after = finished();
+    let keep = Paint::Ramp(1).code();
+    let night =
+        IsoLights::default().with_grade(SceneGrade::new(NIGHT_MUL, NIGHT_ADD).keeping([keep]));
+    after.light(&proj(), &night);
+    let mut kept = 0;
+    for (a, b) in before.texels().iter().zip(after.texels()) {
+        if a.paint == keep {
+            kept += 1;
+            assert_eq!(a.color, b.color);
+        } else if !a.is_empty() {
+            assert_eq!(b.color, graded(a.color));
+        }
+    }
+    assert!(kept > 50, "{kept}");
+}
+
+#[test]
+fn pools_lift_toward_the_ungraded_colour() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let before = finished();
+    let mut after = finished();
+    let centre = Vec3::new(-2.0, 2.0, 0.0);
+    let mut night = IsoLights::default()
+        .with_grade(SceneGrade::new(NIGHT_MUL, NIGHT_ADD))
+        .with_bands(3);
+    night.add(PointLight::new(centre, 3.0).with_inner(0.3));
+    after.light(&proj(), &night);
+    let basis = proj().basis();
+    let (mut inner, mut outer, mut between) = (0, 0, 0);
+    for y in 0..H {
+        for x in 0..W {
+            let (a, b) = (before.texel(x, y).unwrap(), after.texel(x, y).unwrap());
+            if !a.is_ground() {
+                continue;
+            }
+            let d = (before.world_at(&basis, x, y).unwrap() - centre).length();
+            if d <= 0.9 {
+                // Full strength: the ungraded colour.
+                inner += 1;
+                assert_eq!(b.color, a.color);
+            } else if d >= 3.0 {
+                outer += 1;
+                assert_eq!(b.color, graded(a.color));
+            } else {
+                // Between the graded and the ungraded colour, channel by channel.
+                between += 1;
+                let g = graded(a.color);
+                for ((gc, ac), bc) in g.iter().zip(a.color).zip(b.color).take(3) {
+                    let (lo, hi) = (*gc.min(&ac), *gc.max(&ac));
+                    assert!((lo..=hi).contains(&bc), "{:?} {:?}", a.color, b.color);
+                }
+            }
+        }
+    }
+    assert!(
+        inner > 20 && outer > 1000 && between > 100,
+        "{inner} {outer} {between}"
+    );
+}
+
+#[test]
+fn an_identity_grade_changes_nothing() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut lights = IsoLights::new([0.4, 0.45, 0.6]).with_bands(4);
+    lights.add(PointLight::new(Vec3::new(0.0, 1.0, 0.5), 2.5));
+    let mut plain = finished();
+    plain.light(&proj(), &lights);
+    let mut graded = finished();
+    graded.light(
+        &proj(),
+        &lights
+            .clone()
+            .with_grade(SceneGrade::new([1.0; 3], [0.0; 3])),
+    );
+    assert_eq!(hash(&plain), hash(&graded));
+    assert!(IsoLights::default()
+        .with_grade(SceneGrade::new([1.0; 3], [0.0; 3]))
+        .is_daylight());
 }

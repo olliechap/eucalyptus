@@ -40,9 +40,13 @@
   repainted, and swaying scenery (ISO-24).
 - **Built (review):** on the GPU, the chunk cache's decals and baked shadows, with shadow marks
   on every layer (ISO-25).
-- **Missing:** the fifth round of feedback (ISO-26 to ISO-37): dither amount and ramp finishes,
-  a ramp recipe, reduced motion, scaled draws, shadow tints and direction, gloss and bounce, tinted
-  edges, a clamped follow camera, a scene grade, grass tufts and PNG frames.
+- **Built (review):** from the fifth round of feedback, dither amount and ramp finishes, a ramp
+  recipe, reduced motion, scaled draws, PNG frames, moved draws and diorama paper (ISO-26 to
+  ISO-29, ISO-37 to ISO-39).
+- **Built (review):** on the CPU and GPU, the fifth round's shading: a slope-scaled shadow bias,
+  shadow tints, a shadow direction of its own and contact marks, gloss and bounce, edges that
+  tint and a scene grade (ISO-30 to ISO-33, ISO-35, ISO-40).
+- **Missing:** a clamped follow camera and grass tufts (ISO-34, ISO-36).
 
 ## Work packages
 
@@ -2596,7 +2600,7 @@ inside); `a_view_wider_than_the_map_centres`; `the_clamp_keeps_whole_pixels`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-14, ISO-13 | todo |
+| P4 | S | ISO-14, ISO-13 | review |
 
 **Goal.** Night (or any mood) as a whole-scene grade, each channel `c × mul + add`, with
 emissive paints (lamp glass) and chosen paints (paper) left ungraded, under ISO-14's pools of
@@ -2610,7 +2614,8 @@ light.
 
 ```rust
 pub struct SceneGrade { pub mul: [f32; 3], pub add: [f32; 3], pub keep: Vec<u16> }
-impl IsoLights { pub fn with_grade(self, grade: SceneGrade) -> Self; }
+impl SceneGrade { pub fn new(mul: [f32; 3], add: [f32; 3]) -> Self; pub fn keeping(self, codes: impl IntoIterator<Item = u16>) -> Self; pub fn is_identity(&self) -> bool; }
+impl IsoLights { pub fn with_grade(self, grade: SceneGrade) -> Self; } // IsoLights gains `pub grade: Option<SceneGrade>`
 ```
 
 **Steps.** `IsoFrame::light` grades every drawn texel whose paint is not in `keep` before the
@@ -2626,6 +2631,29 @@ dithered bands. `add` is in bytes.
 **Done when.** `cargo test -p euc_iso`, clippy and fmt.
 
 **Review.** A grade of `mul` 1 and `add` 0 changes nothing.
+
+**Built (review).** As above, plus `SceneGrade::new`, `keeping` and `is_identity`. Each channel
+of a texel is lit as before (`c × m`, `m` the brightest of the ambient and the pools), then
+graded before rounding: `c × m × (mul + (1 − mul) × s) + add × (1 − s)`, `s` the strongest
+pool's banded strength there. So away from the pools the grade is `(c × ambient) × mul + add`, at
+a pool's full strength the texel is the ungraded lit colour, and between the bands step from one
+to the other; a grade of `mul` 1 and `add` 0 is the same arithmetic as no grade (bit for bit), and
+`is_daylight` counts it as daylight. A factor that is not finite counts as 1 for `mul` and 0 for
+`add`. `keep` holds paint codes, so it can keep ramps (lamp glass, paper) but not one flat colour:
+every flat paint shares `Texel::FLAT_PAINT`. Kept texels still take the ambient and the pools; a
+game that wants them bright uses the grade, not the ambient, for its darkness. `light_rgba`
+grades every pixel (a picture without depth has no paints). On the GPU, `fs_lights` does the same
+with two more uniform vec4s and the kept codes in a storage buffer (binding 10). Tests:
+`a_grade_maps_each_channel`, `kept_paints_are_not_graded`, `pools_lift_toward_the_ungraded_colour`
+and `an_identity_grade_changes_nothing` (`round5_shading_tests.rs`); `a_scene_grade_matches_the_cpu`
+(`gpu/round5_tests.rs`, exact on lavapipe).
+
+Still open:
+
+- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+  `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.edges_tint`, `iso.gpu.lights`) and
+  from `passes.wgsl` with `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text;
+  `iso.gpu.lights`'s bind group layout gains binding 10 (the kept paint codes).
 
 ### ISO-36 Grass tufts and bending sway
 

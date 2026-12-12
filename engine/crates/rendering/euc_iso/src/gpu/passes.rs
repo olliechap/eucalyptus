@@ -36,7 +36,7 @@ pub const PASSES_SHADER: &str = include_str!("passes.wgsl");
 /// The light target's format: red 1 where the sun is blocked, green the occlusion byte.
 pub const LIGHT_FORMAT: Format = Format::Rg8Unorm;
 
-const PARAM_WORDS: usize = 80;
+const PARAM_WORDS: usize = 88;
 /// Per ramp: the step count, the steps, then its grain (ISO-13): 1 when it has one, the cell's
 /// two sides and the strength as `f32` bits, and the noise key's low and high words; then its
 /// finish (ISO-26): its own dither amount as `f32` bits or [`NO_DITHER`], and its lowest step;
@@ -213,6 +213,7 @@ impl IsoGpuPasses {
                 (1, B::TEXTURE_2D_UINT),
                 (6, B::STORAGE_READ),
                 (7, B::TEXTURE_2D_UNFILTERED),
+                (10, B::STORAGE_READ),
             ],
             ColorTarget::new(COLOR_FORMAT),
         )?;
@@ -681,7 +682,23 @@ impl IsoGpuPasses {
         let [r, g, b] = lights.ambient;
         params.vec4f(12, [r, g, b, 0.0]);
         let count = u32::try_from(lights.lights.len()).unwrap_or(u32::MAX);
-        params.vec4u(13, [count, u32::from(lights.bands), 0, 0]);
+        // The grade (ISO-35): as SceneGrade::channel, a factor that is not finite counts as 1
+        // for mul and 0 for add.
+        let mut kept: Vec<u32> = Vec::new();
+        if let Some(g) = &lights.grade {
+            let f = |v: f32, or: f32| if v.is_finite() { v } else { or };
+            let [mr, mg, mb] = g.mul.map(|v| f(v, 1.0));
+            let [ar, ag, ab] = g.add.map(|v| f(v, 0.0));
+            params.vec4f(20, [mr, mg, mb, 1.0]);
+            params.vec4f(21, [ar, ag, ab, 0.0]);
+            kept.extend(g.keep.iter().map(|c| u32::from(*c)));
+        }
+        let kept_count = u32::try_from(kept.len()).unwrap_or(u32::MAX);
+        if kept.is_empty() {
+            kept.push(0);
+        }
+        params.vec4u(13, [count, u32::from(lights.bands), kept_count, 0]);
+        let kept_bytes: Vec<u8> = kept.iter().flat_map(|w| w.to_le_bytes()).collect();
         let mut words = Vec::with_capacity(lights.lights.len().max(1) * LIGHT_WORDS);
         for l in &lights.lights {
             let [cr, cg, cb] = l.color;
@@ -702,6 +719,20 @@ impl IsoGpuPasses {
                 &bytes,
             )
             .and_then(|buffer| {
+                let kept = match self.device.create_buffer_init(
+                    &BufferDesc::new(
+                        "iso.gpu.lights.kept",
+                        kept_bytes.len() as u64,
+                        BufferUsage::STORAGE,
+                    ),
+                    &kept_bytes,
+                ) {
+                    Ok(k) => k,
+                    Err(e) => {
+                        self.device.destroy_buffer(buffer);
+                        return Err(e);
+                    }
+                };
                 let run = self.run(
                     "iso.gpu.lights",
                     &self.lights,
@@ -711,9 +742,11 @@ impl IsoGpuPasses {
                         (1, BindingResource::Texture(frame.surface())),
                         (6, BindingResource::buffer(buffer)),
                         (7, BindingResource::Texture(source)),
+                        (10, BindingResource::buffer(kept)),
                     ],
                 );
                 self.device.destroy_buffer(buffer);
+                self.device.destroy_buffer(kept);
                 run
             });
         self.device.destroy_texture(source);
@@ -869,7 +902,7 @@ pub(super) fn canvas_volume(
     })
 }
 
-/// The shader's uniforms (`Params` in `passes.wgsl`): twenty vec4s.
+/// The shader's uniforms (`Params` in `passes.wgsl`): twenty-two vec4s.
 pub(super) struct Params {
     words: [u32; PARAM_WORDS],
 }

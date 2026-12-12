@@ -162,6 +162,9 @@ Edges that tint (ISO-33): `EdgeStyle::tinted()` (`EdgeMode::Tint`) darkens silho
 pixels just behind a nearer object by a multiply and warms top and left rims toward a colour,
 keeping each pixel's own colour; `skip_ground` keeps ground texels out of the edges and
 `with_ground_slope(proj)` removes the ground's own slope from the depth jumps, in either mode.
+A scene grade (ISO-35): `IsoLights::with_grade(SceneGrade)` maps each channel `c × mul + add`
+after the ambient, for night or any mood, leaving the paints it keeps (lamp glass, paper)
+ungraded; pools of light fade the grade out toward their centres in their dithered bands.
 
 **Done (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
 when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and

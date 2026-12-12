@@ -8,8 +8,8 @@ use euc_rhi::Device;
 use crate::tests::STRICT;
 use crate::{
     Bounce, ContactMark, Draw, EdgeStyle, Gloss, GroundPaint, GroundPaints, GroundSample, IsoFrame,
-    IsoGpu, IsoGpuPasses, IsoProjection, IsoShading, Paint, Palette, Prim, Ramp, ShadowPass,
-    ShadowReceivers, ShadowTint, Sun, Texel,
+    IsoGpu, IsoGpuPasses, IsoLights, IsoProjection, IsoShading, Paint, Palette, PointLight, Prim,
+    Ramp, SceneGrade, ShadowPass, ShadowReceivers, ShadowTint, Sun, Texel,
 };
 
 // ISO-07d's tolerance, as a share of the canvas: on lavapipe no pixel differs in any test below
@@ -49,6 +49,8 @@ struct Scene<'a> {
     edges: Option<EdgeStyle>,
     /// Contact marks laid after the shadows (ISO-31).
     contacts: Vec<ContactMark>,
+    /// The light pass, run last, when set.
+    lights: Option<IsoLights>,
 }
 
 impl Scene<'_> {
@@ -65,6 +67,7 @@ impl Scene<'_> {
             shading: IsoShading::default(),
             edges: None,
             contacts: Vec::new(),
+            lights: None,
         }
     }
 }
@@ -84,6 +87,9 @@ fn cpu_run(s: &Scene<'_>) -> Vec<Texel> {
     frame.shade(&s.proj, &s.palette, &s.sun, &s.shading);
     if let Some(style) = &s.edges {
         frame.edges(&s.shading, style);
+    }
+    if let Some(lights) = &s.lights {
+        frame.light(&s.proj, lights);
     }
     frame.texels().to_vec()
 }
@@ -115,6 +121,11 @@ fn gpu_run(g: &Gpu, s: &Scene<'_>) -> Vec<Texel> {
         g.passes
             .edges(&mut frame, &s.shading, style)
             .expect("edges");
+    }
+    if let Some(lights) = &s.lights {
+        g.passes
+            .light_pass(&mut frame, &s.proj, lights)
+            .expect("lights");
     }
     let mut texels = g.draw.read_texels(&frame).expect("readback");
     let marks = g.passes.read_light(&light).expect("light readback");
@@ -432,5 +443,30 @@ fn tinted_edges_match_the_cpu() {
             .filter(|(a, b)| a.color != b.color)
             .count();
         assert!(changed > 30, "{name}: {changed}");
+    }
+}
+
+// ---------------------------------------------------------------- ISO-35
+
+#[test]
+fn a_scene_grade_matches_the_cpu() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(g) = gpu() else { return };
+    let grade = SceneGrade::new([0.26, 0.30, 0.50], [10.0, 12.0, 30.0]);
+    let mut pools = IsoLights::new([0.8, 0.8, 0.9]).with_bands(3);
+    pools.add(PointLight::new(Vec3::new(-1.5, 2.0, 0.5), 3.0).with_inner(0.3));
+    pools.add(PointLight::new(Vec3::new(2.5, 0.0, 0.5), 2.0).with_color([1.0, 0.7, 0.4]));
+    for (name, lights) in [
+        ("grade", IsoLights::default().with_grade(grade.clone())),
+        (
+            "grade keeping a ramp",
+            IsoLights::default().with_grade(grade.clone().keeping([Paint::Ramp(1).code()])),
+        ),
+        ("grade under pools", pools.clone().with_grade(grade.clone())),
+        ("pools without a grade", pools.clone()),
+    ] {
+        let mut s = tint_scene(low_west_sun());
+        s.lights = Some(lights);
+        matches(&g, name, &s);
     }
 }

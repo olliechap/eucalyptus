@@ -52,7 +52,7 @@ pub use gpu::{
 pub use gpu::{IsoGpuLayerPasses, IsoGpuLayers, IsoGpuTexels, LAYERS_SHADER, OBJECT_FORMAT};
 pub use ground::{GroundImage, GroundPaint, GroundSample};
 pub use layers::{reveal_anchors, CutAway, XRay, CUT_AWAY_DENSITY};
-pub use light::{light_rgba, IsoLights, PointLight};
+pub use light::{light_rgba, IsoLights, PointLight, SceneGrade};
 pub use passes::{
     sun_projection, ContactMark, EdgeMode, EdgeStyle, ShadowPass, ShadowReceivers, EDGE_OUTLINES,
     MAX_SHADOW_SIDE,
