@@ -40,8 +40,6 @@ is open, sample with `menu_open = true` and the game's actions stay quiet ([UI](
 
 ## Touch
 
-_Round 2: built on `main` at `e7c870d`, at `review` (a person has not marked it done yet)._
-
 | Need | Use |
 |---|---|
 | Taps and drags on a phone working as the mouse | Nothing: the first finger moves the cursor and presses the left button, so `cursor_canvas`, `euc_ui`'s pointer and click to walk work with touch. `client.input.pointer_kind()` says whether a mouse or a finger moved it last |

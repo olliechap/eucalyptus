@@ -1801,7 +1801,7 @@ larger than one frame of motion.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | NETC-05, REND-17, GAME-28 | review |
+| P4 | M | NETC-05, REND-17, GAME-28 | done |
 
 **Goal.** A remote entity that teleports (a respawn, a warp) is drawn at its new place at once,
 and a camera that follows it cuts. Today remote entities carry `NoTickInterpolation` and are
@@ -1831,18 +1831,20 @@ two places, and a lagged rig following it cuts. Mutation: the marker ignored.
 **Review.** Filed by GAME-28's PR review (`reviews/game28-pr420-review.md`, F1), confirmed by
 reading `interp.rs`. NETC-25 is the hit verdict latency WP filed by VER-05's ruling.
 
-**Built (review).** On the same ruling as NETC-41, with its stamp.
+**Built.** On the same ruling as NETC-41, with its stamp.
 - `InterpolationBuffer::note_teleport` reads the entity's `NetTeleport` each frame in the sampler (the first read is a baseline). On a change the stamp's tick, widened against the newest state, becomes the buffer's cut (`cut_tick()`), and any extrapolation blend is dropped. `sample` never blends across the cut: before it, the states before it are drawn, held at the last of them rather than run on; from it, the states from it.
 - A new `euc_physics::DrawnCuts(u32)`, a wrapping count on an entity drawn outside tick interpolation, which the sampler bumps on each teleport. `drawn_snaps` reads it for an entity with no tracked `PreviousTransform`, so the camera's `note_followed` counts a cut on `CameraRig::cuts`, and a drawer keeping motion history resets it. ~~The cut is counted when the new state arrives~~ (changed by the done-sweep fix below: it is counted on the frame the drawn pose crosses the cut).
 - `gameplay.camera`: when `note_followed` counts a cut, the rig snaps (`started = false`), as `CameraRig::cut` does. That also applies to a change of target, which already snapped while the world interpolates between ticks.
 - Test: `tests/pawn.rs` `a_remote_teleport_is_drawn_as_a_cut`: at 50 ms and 1% loss, with four client frames a tick so render time falls between states, another player's pawn respawns about 20 m away. Client 1 draws it with one jump the whole way and no step over 1 m otherwise, and a rig with rotation lag following it counts one cut. With the stamp ignored it fails (no single jump; the pawn is drawn part way).
 - Not done: `tests/interp_followups.rs` has no case of its own; the test above runs the whole client.
 
-**Fix for the done sweep (review).** The sweep held this WP with NETC-41 (`reviews/done-sweep/sweep-all-c-ruling.md`, Q1) because ruling A11's cut-frame test and A12's Scope note were missing. Built with NETC-41's fix, in one PR:
+**Fix for the done sweep.** The sweep held this WP with NETC-41 (`reviews/done-sweep/sweep-all-c-ruling.md`, Q1) because ruling A11's cut-frame test and A12's Scope note were missing. Built with NETC-41's fix, in one PR:
 - A11's test, `tests/pawn.rs` `a_remote_teleport_is_drawn_as_a_cut`, now with networked animation and per-frame camera presentation: on the cut frame the remote's `drawn_snaps` (what motion vectors read) and its `SkinningPalette::snaps` each move once, on the frame of the drawn jump, and the lagged rig cuts once. It found two defects, fixed here: the count moved when the stamp arrived, an interpolation delay before the drawn jump, so motion vectors and animation cut early and then blurred across 20 m on the jump frame; and every interpolated type of the entity bumped it, so an animated pawn counted 2. The sampler now moves it once, on the first frame drawn from the states at or after the cut, and only for the type that carries the pose (`InterpolationBuffer::take_cut_drawn`). Mutation: `drawn_snaps` ignoring `DrawnCuts` fails it (the rig counts no cut).
 - A limit, for review: a rig frames at `LateLatch`, before that frame's `Extract` draws the remote and moves the count, from the transform the frame's tick left, which may already be the newest state. In the test it frames the jump on frame 21 and cuts on frame 22; the test allows that one frame. Filed as NETC-57 (P4m) by the #1038 review; the fix belongs to the remote's drawn transform between `Tick` and `Extract`, not to the stamp.
 - The interpolation buffer compares the whole stamp (A3).
 - The Scope bullet above is marked superseded by O1 (A12).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-a-ruling.md` row 8: MARK; built in #1004 (`cebbae27f`) and #1038 (`4086a286e`), on Ruling 1 of `reviews/pr973-netc41-repl25-plan-ruling.md`, reviewed in `reviews/netc41-pr1038-review.md` (its conditions met); the hold of `sweep-all-c-ruling.md` Q1 cleared; the rig's one-frame lag is NETC-57; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### NETC-27 A shot test whose outcome changed with how the test binary was built
 
@@ -4309,7 +4311,7 @@ spec records `[1, 1]` and why.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | review |
+| P4 | M | — | done |
 
 **Goal.** A server that moves a predicted pawn outside its movement step (a respawn, a
 teleport, a scripted placement) tells its client, so the client takes the new pose as a
@@ -4328,13 +4330,13 @@ it and the next misprediction still counted, and `cargo run -p xtask -- ci`.
 
 **Review.** A replication and prediction change: networking code gets a person's review.
 
-**Built (review).** On the plan ruled in `reviews/netc41-netc26-plan.md` (approved by Ollie on 2026-12-10, options O1 and O2 as recommended).
+**Built.** On the plan ruled in `reviews/netc41-netc26-plan.md` (approved by Ollie on 2026-12-10, options O1 and O2 as recommended).
 - `euc_netcode::NetTeleport { seq: u8, tick: u16 }`, a replicated snapshot-stream component (condition `All`), registered by `GameplayNetPlugin::register_replication` beside `SpawnKey`, so the replication schema hash moves once. `bumped(tick)` and `tick_at_or_before(state_tick)` (the low 16 bits widened back).
 - Server (`euc_gameplay_net`'s `record_motion`): every networked pawn gets the stamp at its first record, so a client's first state holds the baseline. A respawn (feet changed across `gameplay.respawn`) and the new `mark_teleport(world, pawn)` (marker `MotionTeleport`) bump it and also stamp `ServerMotion::discontinuity_tick`, as before. The other discontinuity causes (carried, a mover's push, an impulse, `External`) bump nothing (O1).
 - Client (`PredictionClient::reconcile`): a compared state whose `seq` differs from the one last reconciled for the entity is a teleport (`ReconcileReport::teleports`, `PredictionStats::teleports`). Inside the history it is written and re-simulated as a correction, but a rollback for teleports alone counts no rollback; outside it (ahead or too old) it is written in place without counting `ahead`, `too_old` or a snap. Its drawn pose cuts (O2): the `NetVisualOffset` and `VisualOffset` are zeroed and `PreviousTransform::snap` runs; it adds nothing to `max_position_error_m` or `max_drawn_snap_m`. The soaks' correction count (`rollbacks + too_old + ahead`) therefore leaves teleports out; the soaks do not teleport anything today, so no row counts them yet.
 - Test: `euc_gameplay_net`'s `tests/pawn.rs` `server_teleports_are_accepted_not_corrected`: at 50 ms and 1% loss the server respawns the predicted pawn about 20 m away and then warps it 30 m with `mark_teleport`; the client counts 2 teleports and no rollback or snap, draws the pawn at the server's place with no offset left, and an unmarked 0.5 m push afterwards still counts a rollback. With the stamp ignored it fails (2 rollbacks, 0 teleports).
 
-**Fix for the done sweep (review).** The sweep held this WP (`reviews/done-sweep/sweep-all-c-ruling.md`, Q1): #1004 did not meet Ruling 1's must-pass conditions A1 to A6 and A12 of `reviews/pr973-netc41-repl25-plan-ruling.md`. Built as written, with no amendment:
+**Fix for the done sweep.** The sweep held this WP (`reviews/done-sweep/sweep-all-c-ruling.md`, Q1): #1004 did not meet Ruling 1's must-pass conditions A1 to A6 and A12 of `reviews/pr973-netc41-repl25-plan-ruling.md`. Built as written, with no amendment:
 - A1: `mark_teleport(world, entity)` and `mark_teleport_at(world, entity, tick)` live in `euc_netcode` (`teleport.rs`). Server-only: with an `InterpolationClock` and no `ServerInputs` in the world it does nothing and asserts in a debug build. It bumps an entity at most once a tick (a server resource lists the tick's bumps, so no component moves an archetype), and on an entity with a `ServerMotion` (a pawn) it inserts `MotionDiscontinuity`, which moved from `euc_gameplay_net` to netcode's `record` module (gameplay re-exports it). Any networked entity can carry the stamp. `euc_gameplay_net`'s `mark_teleport` and `MotionTeleport` are gone; `mark_discontinuity` keeps its anti-cheat meaning and call sites. `record_motion` bumps a respawn where it detects it, through `mark_teleport_at`. The module spec says which to call for a warp and which for a launch pad.
 - A2: `NetTeleport` is not a `PredictedComponent`. Two `compile_fail` doctests on it show the refusal: `Prediction::register::<NetTeleport>()` (E0277), and a game's `impl PredictedComponent for NetTeleport` (E0117, the orphan rule). It is never in the rollback set; nothing reads it on the server's verdict path.
 - A3: reconcile and the interpolation buffer compare the whole stamp. The alias bound and its fail-safe are in `teleport.rs` and the module spec.
@@ -4343,6 +4345,8 @@ it and the next misprediction still counted, and `cargo run -p xtask -- ci`.
 - A5: `make_networked` inserts the stamp, so it is in every pawn's `Spawn`. A resync clears the accepted stamps. Test: `tests/pawn.rs` `first_stamps_are_baselines_at_a_late_join_and_a_re_entry`: client 1 joins after both pawns respawned three times and counts 0 teleports and 0 cuts, then 1 of each for the next; pawn 0 leaves its relevancy, respawns three times out of it and re-enters with 0 cuts, then the next teleport cuts once. Mutation: a first stamp read as a teleport fails it.
 - A6: `ticks_resimulated` still counts a teleport's re-simulation (asserted in `server_teleports_are_accepted_not_corrected`). A teleport that lands too old or ahead is counted in `ReconcileReport::teleport_snaps` and `PredictionStats::teleport_snaps` as well as `teleports`. Test: `tests/prediction.rs` `a_teleport_that_lands_too_old_is_counted_apart`.
 - A1's tick rule: `tests/pawn.rs` `mark_teleport_bumps_once_a_tick_and_marks_the_discontinuity`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-a-ruling.md` row 7: MARK; built in #1004 (`cebbae27f`) and #1038 (`4086a286e`), on Ruling 1 of `reviews/pr973-netc41-repl25-plan-ruling.md`, reviewed in `reviews/netc41-pr1038-review.md` (the person networking review, netcode rule 3 and A10; its conditions met); the hold of `reviews/done-sweep/sweep-all-c-ruling.md` Q1 cleared; its gate `ci-logs/netc41-26-fix-392b5e4d3-targeted.log`; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). It has no dependency.
 
 ### NETC-42 Predicting against remote pawns
 

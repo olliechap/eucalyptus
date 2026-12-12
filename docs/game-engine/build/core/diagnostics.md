@@ -705,7 +705,7 @@ the `:` before it, and forward only to the next `/`, so the pass is linear.
   pass unchanged.
 
 **Still open** (security review of #966, `reviews/p4m-pr966-review-sec.md`, C1; none is a
-regression, and DIAG-16 widens the rule once for both copies; built by DIAG-16, review). On a dotless host, where the email
+regression, and DIAG-16 widens the rule once for both copies; built by DIAG-16, done). On a dotless host, where the email
 pass does not help, these are still written as they are:
 - R1: a scheme run glued to a `-`, `.`, `+` or digit (`-https://u:p@db`), which is skipped
   whole instead of trimmed to its first letter (MCP-25 does the same).
@@ -721,7 +721,7 @@ pass does not help, these are still written as they are:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | DIAG-15 | review |
+| P4m | S | DIAG-15 | done |
 
 **Goal.** Filed by the security review of #966 (`reviews/p4m-pr966-review-sec.md`). DIAG-15 and
 MCP-25 each implement RFC 3986's userinfo rule, and both miss credentials a log or crash message
@@ -747,7 +747,7 @@ non-empty `y`) has `x:y` redacted. Keep `http://h:8080/a@b`, `https://x.test/@me
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture log, redaction); the
 engine-mcp audit (MCP-25).
 
-**Built (review).** `euc_redact` (`engine/crates/core/euc_redact`, L0, no `euc_*` dependency,
+**Built.** `euc_redact` (`engine/crates/core/euc_redact`, L0, no `euc_*` dependency,
 `side = "shared"`) holds the one `redact_url_userinfo(text, marker) -> Cow<str>`, borrowed when
 nothing is found. `euc_diagnostics` (`redact_shapes`, so the capture log and `redact_text`'s crash
 messages) and `euc_agent_surface`'s audit (`redact_urls`, under `host`) call it with their own
@@ -785,6 +785,8 @@ credential's (`npm:pkg@1.2.3`), a drive-letter path's `@2x` asset (`D:\game\ui\b
 a `key=` prefix's name (`key=user:pw@host`), an image digest (`nginx:1.25@sha256:…`), and a broken
 URL's last `@` in later text of the same token; DIAG-18 narrows rule 3 (the #1033 review's N3). Log
 messages are still not shape-redacted (DIAG-13's design, N2).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-e-1033-ruling.md` row 1: MARK WITH FILING (DIAG-18, a Scope line: C2's crash-message assertion in euc_diagnostics); built in #1033 (`fd4d204c1`), reviewed in `reviews/p4m-pr1033-review.md` (C1 to C4: C2 met in `euc_redact`, its diagnostics assertion filed; C4 the base below); the `engine/layers.ron` edges approved there (architect); N3 is DIAG-18; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### DIAG-17 A plugin library starts no second profiler and can be unmapped
 
@@ -836,7 +838,7 @@ before the token's first `:`, so the key name stays; a token that starts with a 
 `:\` or `:/` (`X:\`, `X:/`) is not userinfo. Rules 1 and 2, the markers and linearity are
 unchanged; every shape DIAG-16's tests redact stays redacted (`DSN=app:pw@db;…` keeps `DSN=`).
 Image digests (`name:tag@sha256:`) stay redacted unless the rule can tell them from a password
-without a list of registries; say which in the Built text.
+without a list of registries; say which in the Built text. Also add one of the #1033 review's C2 shapes (`app:pw@db?next=https://h`) to `euc_diagnostics`' `a_crash_message_writes_no_dsn_credentials`, which C2 asked for and #1033 left out (`reviews/done-sweep/sweep2-e-1033-ruling.md` row 1).
 
 **Done when.** `euc_redact` tests for the three shapes above, for each DIAG-16 probe still
 redacted, and for `u:/pw@db`: a one-letter user whose password starts with `/` or `\` matches the

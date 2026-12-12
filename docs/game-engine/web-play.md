@@ -136,7 +136,7 @@ fault and no datagram dropped (KERN-45, pre-merge "browser net smoke"). `xtask s
 --transport udp --clients 3 --web-clients 1` runs the multiplayer soak with a browser client beside
 native ones, each through the gateway, after signing in to the online services through `fetch`,
 and judges it on every native row, on exact snapshot agreement and on its round trip and loss
-against the native clients (VER-34, review; nightly "net soak web"). Desktop Chrome on real
+against the native clients (VER-34, done; nightly "net soak web"). Desktop Chrome on real
 hardware is a person's check (VER-33).
 
 ## Decisions it touches

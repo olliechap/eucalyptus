@@ -2301,7 +2301,7 @@ tests pass with the Khronos layer installed and clean.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | RHI-36 | review |
+| P4m | S | RHI-36 | done |
 
 **Goal.** Filed by the RHI-36 review (`reviews/p4m-pr976-review.md`, F1 and N1). `write_buffer`
 and `write_buffer_with` refuse a buffer with an in-place read outstanding through
@@ -2321,7 +2321,7 @@ backend error and no lost submit. A panic after the claim leaves the buffer read
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (readback).
 
-**Built (review).** Exclusion at the check, not a submit-time skip: the staging ring's pending
+**Built.** Exclusion at the check, not a submit-time skip: the staging ring's pending
 copies are one `wgpu::CommandEncoder`, so one copy cannot be taken out of it at submit time. The
 device's in-place set is now `queue::InPlace` (still `Timeline::in_place`, the same leaf lock):
 `reading`, the buffers mapped in place, and `writing`, a count per `MAP_READ` buffer of staged
@@ -2349,6 +2349,8 @@ submit; so does dropping `write_buffer`'s registration before its enqueue (round
 **Still open.** A read refused because a write is being queued is a new `Validation` refusal; a
 caller that writes and reads one readback buffer from two threads retries it (no engine caller
 does).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-e-1033-ruling.md` row 2: MARK; built in #1033 (`fd4d204c1`), reviewed in `reviews/p4m-pr1033-review.md` (its conditions met: C3 in the race test and its mutation, C4 the base below); the `euc_rhi` change approved there (architect, protected); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### RHI-28 Staging failure paths and size arithmetic
 

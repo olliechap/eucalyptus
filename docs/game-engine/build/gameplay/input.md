@@ -476,7 +476,7 @@ the `input_diff_recordings` example (`agent_surface.rs`:527), which names files 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | PLAT-37 | review |
+| P4w | M | PLAT-37 | done |
 
 **Goal.** A game played in a phone's browser gets a floating virtual stick (speed from how far it
 is pushed, facing kept on release) and on-screen buttons (tap, hold to charge, drag to aim) as
@@ -528,7 +528,7 @@ the game asked for landscape.
 
 **Review.** Mouse and pad play is unchanged; the layout is the game's.
 
-**Built (review).** In `euc_input/src/touch.rs`, with these changes to the API above, which the
+**Built.** In `euc_input/src/touch.rs`, with these changes to the API above, which the
 WP text now shows: the aim is its own control, `Control::TouchAim(id)`, so a button stays digital
 (its hold is `held_secs`) and an `Axis2D` action reads its aim, both through `InputFrame`;
 `TouchButton` has a `dead_zone` so a tap aims nowhere; `TouchRect` is the region (euc_input has no
@@ -560,16 +560,18 @@ Still open:
   not draw the layout or a "turn your phone" screen: a game draws `Input::touch_view()` (bases,
   knobs, buttons, presses, aim) and its own prompt while `turn_to_landscape(client.size())` holds.
   Widgets for both are a later WP if more than one game wants the same look.
-  Filed and built as UI-23 (review): `euc_ui::TouchUi`, `TouchOverlay` and `thumb_layout`.
+  Filed and built as UI-23 (done): `euc_ui::TouchUi`, `TouchOverlay` and `thumb_layout`.
 - Locking the screen's orientation (`screen.orientation.lock`, which browsers allow only in
-  fullscreen) was not added to `euc_client/src/web.rs`.
-- `xtask web --smoke` and a check on a real phone were not run here.
+  fullscreen) was not added to `euc_client/src/web.rs`. Filed as PLAT-39 (sweep2-b-ruling row 4).
+- `xtask web --smoke` passed in the done sweep's base; a check on a real phone is carried to VER-23 (sweep2-b-ruling row 4).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 4: MARK WITH CARRY (VER-23: two thumbs on a real phone) AND FILING (PLAT-39, the landscape lock); built in #1045 (`e7c870d2f`); no PR review: retro read in the ruling; its code-pin row signed off (qa-lead, delegated); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### INPUT-20 Hidden touch buttons and taps on a stick
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | INPUT-19 | review |
+| P4w | S | INPUT-19 | done |
 
 **Goal.** A game that moved to the engine's touch controls had to swap whole layouts to hide one
 button (a build mode, a button shown only by state), and had to time a quick touch in the stick's
@@ -609,7 +611,7 @@ pub const TOUCH_TAP_SECS_KEY: &str; pub const TOUCH_TAP_SECS_DEFAULT: f32;
 **Review.** Mouse and pad play is unchanged; a layout with nothing hidden and no `TouchTap`
 binding behaves as before.
 
-**Built (review).** A hidden button is skipped when a finger claims a control, so the finger
+**Built.** A hidden button is skipped when a finger claims a control, so the finger
 falls to a stick's region or the pointer; a button hidden under a finger is released at the start
 of the next sample (or the next touch), and its finger goes to no control until it lifts. Hidden
 ids live on the `ActionMap` and outlive a new layout. A stick's finger that lifts (`Ended`, not
@@ -618,6 +620,8 @@ is pressed and released at the lift's time (bind it `Trigger::Pressed`) and the 
 `tap: Some(where it lifted)` for that sample. The stick read zero throughout, as before. Adding
 `hidden` and `tap` to the view structs breaks a struct literal that names every field; both
 views now derive `Default` for `..Default::default()`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 2: MARK WITH CARRY (VER-23: taps and a hidden button on a real phone); built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; its code-pin row signed off (qa-lead, delegated); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ## Module rules for implementers
 
