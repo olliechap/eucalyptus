@@ -30,6 +30,48 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+/// Starts the WebTransport gateway a UDP session's browser clients share (VER-34,
+/// [`crate::gateway`]) in a process group of its own, with `args` its host built, stdout and
+/// stderr piped for the host to read. It is started here so this file stays the one place
+/// these crates build a [`std::process::Command`].
+pub(crate) fn spawn_gateway(exe: &Path, args: &[String]) -> Result<std::process::Child, String> {
+    let mut command = Command::new(exe);
+    command.args(args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not start the gateway {}: {e}", exe.display()))
+}
+
+/// Sends SIGINT to the process `pid` (unix; nothing elsewhere).
+pub(crate) fn interrupt(pid: u32) {
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .args(["-INT", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+/// Sends SIGKILL to the process group `pid` leads (unix; nothing elsewhere).
+pub(crate) fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
 /// The exit code of a session child that went over its memory limit.
 pub const EXIT_MEMORY: i32 = 3;
 /// The exit code of a UDP session child whose session's wall time ran out.

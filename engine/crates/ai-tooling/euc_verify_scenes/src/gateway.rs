@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -46,27 +46,26 @@ pub struct Gateway {
 impl Gateway {
     /// Starts the gateway in front of the server on `server_port`, for pages from `origins`.
     pub fn start(exe: &Path, server_port: u16, origins: &[String]) -> Result<Self, String> {
-        let mut command = Command::new(exe);
-        command
-            .args(["--bind", "127.0.0.1:0"])
-            .args(["--server", &format!("127.0.0.1:{server_port}")])
-            .args(["--relay-source", &crate::udp::GATEWAY_SOURCE.to_string()])
-            .args(["--path", GATEWAY_PATH])
-            .args(["--dev-cert", "localhost", "--dev-cert", "127.0.0.1"]);
+        let mut args: Vec<String> = [
+            "--bind",
+            "127.0.0.1:0",
+            "--server",
+            &format!("127.0.0.1:{server_port}"),
+            "--relay-source",
+            &crate::udp::GATEWAY_SOURCE.to_string(),
+            "--path",
+            GATEWAY_PATH,
+            "--dev-cert",
+            "localhost",
+            "--dev-cert",
+            "127.0.0.1",
+        ]
+        .map(String::from)
+        .to_vec();
         for origin in origins {
-            command.args(["--origin", origin]);
+            args.extend(["--origin".to_string(), origin.clone()]);
         }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            command.process_group(0);
-        }
-        let mut process = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("could not start the gateway {}: {e}", exe.display()))?;
+        let mut process = crate::process::spawn_gateway(exe, &args)?;
         let lines = Arc::new(Mutex::new(Vec::new()));
         for stream in [
             process
@@ -140,10 +139,7 @@ impl Gateway {
     /// Stops the gateway and returns its counters, from the line it prints as it stops.
     pub fn stop(&mut self) -> Option<BTreeMap<String, u64>> {
         if matches!(self.process.try_wait(), Ok(None)) {
-            #[cfg(unix)]
-            let _ = Command::new("kill")
-                .args(["-INT", &self.process.id().to_string()])
-                .status();
+            crate::process::interrupt(self.process.id());
             let by = Instant::now() + STOP_LIMIT;
             while Instant::now() < by && matches!(self.process.try_wait(), Ok(None)) {
                 std::thread::sleep(Duration::from_millis(20));
@@ -156,11 +152,7 @@ impl Gateway {
     }
 
     fn kill(&mut self) {
-        #[cfg(unix)]
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{}", self.process.id())])
-            .stderr(Stdio::null())
-            .status();
+        crate::process::kill_group(self.process.id());
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
