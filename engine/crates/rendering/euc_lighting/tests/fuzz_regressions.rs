@@ -8,10 +8,21 @@ use euc_memory::CountingAllocator;
 #[global_allocator]
 static GLOBAL: CountingAllocator = CountingAllocator::new();
 
+/// The largest-allocation counter is global, so a test that measures it holds this lock and no
+/// other test in this binary allocates while it measures.
+static MEASURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn measuring() -> std::sync::MutexGuard<'static, ()> {
+    MEASURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// A probe volume's header promising 2^20 probes, with no probe after it: refused before the
 /// probes (108 bytes each in memory) are reserved.
 #[test]
 fn a_probe_count_the_bytes_cannot_hold_reserves_nothing() {
+    let _measuring = measuring();
     let mut bytes = ProbeVolume::new(WorldPos::ORIGIN, 1.0, [1, 1, 1]).to_bytes();
     bytes.truncate(48);
     for (k, d) in [1024u32, 1024, 1].into_iter().enumerate() {
@@ -25,6 +36,7 @@ fn a_probe_count_the_bytes_cannot_hold_reserves_nothing() {
 /// A mesh distance field whose brick grid's product does not fit in 64 bits.
 #[test]
 fn a_brick_grid_past_u64_is_refused() {
+    let _measuring = measuring();
     let sdf = MeshSdf {
         mesh_min: [0.0; 3],
         mesh_max: [1.0; 3],
@@ -47,6 +59,7 @@ fn a_brick_grid_past_u64_is_refused() {
 /// A cell's probe grid whose probe count does not fit in 64 bits.
 #[test]
 fn a_probe_grid_past_u64_is_refused() {
+    let _measuring = measuring();
     let cell = BakedCellLighting {
         keys: vec![Vec3::new(0.0, 1.0, 0.0)],
         key_assets: vec![1],
@@ -72,6 +85,7 @@ fn a_probe_grid_past_u64_is_refused() {
 /// is reserved: the largest allocation is about the index's 1 MiB, not the payload's 129 MiB.
 #[test]
 fn a_full_grid_of_tiny_frames_reserves_only_the_index() {
+    let _measuring = measuring();
     let sdf = MeshSdf {
         mesh_min: [0.0; 3],
         mesh_max: [1.0; 3],
