@@ -201,6 +201,17 @@ without clearing the cache. `Sun::new`, `Sun::with_ambient` and `IsoShading`'s `
 `with_edge_outlines` and `with_dither_amount` build both types without struct literals, which
 break when a round adds a field; a literal needs `..Default::default()`.
 
+**Built (the sixth round, ISO-43 to ISO-46, review).** `ShadowTint::with_ground(rgb)` tints
+shadowed ground texels (the ground pass's, or any whose normal faces up: `ShadowTint::is_ground`,
+`GROUND_NORMAL_Z`) by a multiply of their own, flat or ramp, while walls and trunks keep `flat`
+and `ramps`; on the CPU and GPU. `IsoCamera::clamp_to_ground_with(lo, hi, height, ClampMode)`
+lets the view's corners pass the map by `Corners { overscan_m }` metres or keeps only the view's
+centre on the map (`ClampMode::Centre`), so a small map is followed; `clamp_to_ground` is
+unchanged. `IsoFrame::grade(&SceneGrade)` (and `IsoGpuPasses::grade`) grades a frame without
+`IsoLights`, keeping the same paints. `euc_iso::png::encode(rgba, w, h, scale)` (feature `png`)
+makes a PNG of any RGBA8 buffer, with errors for an empty size or a wrong length; `to_png` uses
+it.
+
 **Done (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
 when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and
 `IsoGpu::ready` says whether every pipeline on the device has settled, so a page draws its first

@@ -132,6 +132,16 @@ for the active place, an unknown one, or while one runs), `tick(dt)` returns the
 and `fade()` rises from 0 to 1 and back over it. `ExitZone` is a rectangle with a destination
 and an arrival point (`contains`, `find`). Ticks only, no clock; no renderer or iso type.
 
+**Built (places beside a move, GAME-59, review).** `Places::set_active(id)` puts the player in a
+place at once (a loaded save, a test) and drops a running transition. `go_to(to, secs, Arrival)`
+and `hop(secs, arrive)` move within the active place too: a hop fades and reports a `PlaceChange`
+with `from == to` (`is_hop`) at its midpoint. `fade_in(secs)` fades from 1 to 0 with no move (a
+first frame, the start of a day). `cancel()` before the midpoint fades back with no change and
+returns true; from the midpoint it is too late (false) and the move runs on. `ExitZone` and
+`PlaceChange` carry an optional arrival `facing` (radians from +x toward +y) and a game's `u32`
+`tag`; `ExitZone::new` builds a zone without them, and `Arrival` carries the same three for
+`go_to`.
+
 **Built (script API, SCRIPT-22, done).** `register_script_api` adds the gameplay framework's first script API items to a `TypeRegistry`, all `Experimental`, with the world as host context: `euc_gameplay::damage::health` (the health attribute a `DamageTaker` names), `is_alive` and `revive` (the existing function, marked in place), and `euc_gameplay::attributes::current` and `base` (by attribute index), plus the script types `Attribute`, `AttributeId`, `AttributeModifier` and `ModOp`. Spawn, effects, abilities, inventory and sending damage are not marked yet.
 
 **Built (a shaken camera frame allocates nothing, GAME-54, done).** `frame_rig` takes the `CameraRig` out of the world after its last early return and puts it back through a fresh `get_mut`, instead of cloning it, so a frame with running shakes allocates nothing; a frame whose follow fails (its target despawned) leaves the rig untouched. The rig's output is unchanged. Tests: `present_record_alloc`'s shaken case (600 presented frames with shakes running, one ending inside the run: zero allocations) and `a_rig_whose_target_is_gone_keeps_its_shakes`. Since ANIM-23, `write_anim_params` checks a parameter's kind before it writes, so a movement parameter a graph does not declare costs no allocation. A predicted pawn's `SprintStamina` meter follows the server's `NetSprint`, so a direct refill has no effect until hand-back (stated in its docs); a server-side way to set it is GAME-55.

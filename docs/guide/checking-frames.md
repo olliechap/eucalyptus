@@ -50,4 +50,6 @@ reads `client.time` or the tick and never the wall clock.
 An `IsoFrame` is drawn on the CPU, so a test can draw one with no GPU and read
 `IsoFrame::rgba()`, or save it with `IsoFrame::to_png(scale)` (round 2, at `review`) (euc_iso's `png` feature; `scale`
 repeats each pixel so a small frame is easy to look at). Empty pixels take the paper colour when
-`set_paper` was called.
+`set_paper` was called. Any other RGBA8 buffer (a figure sheet, your own composite) saves the
+same way with `euc_iso::png::encode(rgba, w, h, scale)` (at `review`), which returns an error for
+an empty size or a wrong length.

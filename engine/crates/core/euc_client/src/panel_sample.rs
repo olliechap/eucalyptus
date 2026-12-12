@@ -4,7 +4,9 @@
 //! prompt (`euc_ui::TouchUi`, UI-23). It needs the `mono-font` feature.
 //!
 //! What a game copies from it: the tree and its signals live in the game; each frame the game
-//! sets its signals, keeps the tree's viewport at the window's size, and calls `update_ui`, which
+//! sets its signals, keeps the tree's viewport at the window's size and the UI scale
+//! ([`Client::ui_scale`]: the display's scale factor times `ui.scale`, KERN-47, so a 3x phone
+//! draws its labels three times as large), and calls `update_ui`, which
 //! adds the overlay's panel, runs the update with the frame's menu input and submits the tree to
 //! the UI feature, which [`Client::render_2d`] draws over the canvas.
 
@@ -38,7 +40,8 @@ pub struct PanelSample {
     rows: Vec<Signal<String>>,
     panel: UiNodeId,
     touch: TouchUi,
-    layout_for: (u32, u32),
+    /// The window size and UI scale the viewport and touch layout were last set for.
+    layout_for: ((u32, u32), f32),
     shot: Option<PathBuf>,
 }
 
@@ -55,7 +58,7 @@ impl PanelSample {
         let mut ui = UiTree::new(UiRootDesc {
             width: w as f32,
             height: h as f32,
-            scale: 1.0,
+            scale: client.ui_scale(),
         });
         add_mono_font(ui.text_system()).map_err(|e| e.to_string())?;
         ui.add_style_sheet(PANEL_SAMPLE_STYLE)
@@ -94,7 +97,7 @@ impl PanelSample {
             rows,
             panel,
             touch,
-            layout_for: (0, 0),
+            layout_for: ((0, 0), 0.0),
             shot: None,
         })
     }
@@ -121,16 +124,21 @@ impl PanelSample {
         &self.touch
     }
 
-    /// One frame of UI: the rows, the viewport and touch layout at the window's size, the
-    /// touch view, then [`Client::update_ui`].
+    /// One frame of UI: the rows, the viewport and touch layout at the window's size and UI
+    /// scale, the touch view, then [`Client::update_ui`].
     fn ui_frame(&mut self, client: &mut Client, dt: f32) {
         let size = client.size();
-        if self.layout_for != size {
-            self.layout_for = size;
-            self.ui.set_viewport(size.0 as f32, size.1 as f32, 1.0);
+        let scale = client.ui_scale();
+        if self.layout_for != (size, scale) {
+            self.layout_for = (size, scale);
+            self.ui.set_viewport(size.0 as f32, size.1 as f32, scale);
+            let thumbs = ThumbLayout {
+                scale,
+                ..ThumbLayout::default()
+            };
             client
                 .input
-                .set_touch_layout(thumb_layout(&ThumbLayout::default(), size.0, size.1));
+                .set_touch_layout(thumb_layout(&thumbs, size.0, size.1));
         }
         let values = [
             format!("{:>6}", client.frame_index()),

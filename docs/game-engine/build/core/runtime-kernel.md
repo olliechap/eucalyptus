@@ -2656,3 +2656,97 @@ Still open:
   lives in its own repository.
 - The row labels are data strings, not string-table keys, as a sample's debug panel; a game's
   panel uses `TextSource::key`.
+
+### KERN-47 The UI scale in the panel sample
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | KERN-46 | review |
+
+**Goal.** `PanelSample` built its tree at `scale: 1.0`, so on a 3x phone its labels and touch
+controls were a third of their size, and a game copying it did the same. The client gives the
+UI scale, and the sample keeps the tree and its touch layout at it.
+
+**Read first.** KERN-46; `euc_client/src/client.rs` (`scale_factor`); `euc_settings`
+(`PlayerSettings::ui_scale`).
+
+**Change.** `euc_client` (`Client::ui_scale`, `src/panel_sample.rs`).
+
+**API.**
+
+```rust
+impl Client { pub fn ui_scale(&self) -> f32; } // scale_factor() times ui.scale
+```
+
+**Tests.** The panel sample's tests (run headless at scale 1).
+
+**Settings.** None new (`ui.scale` is read).
+
+**Done when.** `cargo test -p euc_client --no-default-features --features mono-font --test
+panel_sample`, clippy of the lean client natively and for wasm32.
+
+**Review.** A desktop window at scale 1 looks as before.
+
+**Built (review).** `Client::ui_scale` is the window's scale factor times `ui.scale` (1 when not
+finite or not above 0). `PanelSample` makes its tree at it and, whenever the window size or the
+scale changes, calls `set_viewport(width, height, scale)` and sets a `thumb_layout` with
+`ThumbLayout::scale` at it.
+
+### KERN-48 Touch controls painted into the 2D canvas, with no UI
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | INPUT-20, UI-23 | review |
+
+**Goal.** Drawing the touch controls through `TouchUi` and `update_ui` links the whole UI (layout,
+shaping, text): a game's browser build grew from 5.9 MB to 7.8 MB for a few circles and labels. A
+2D game paints the controls and the turn prompt straight into its canvas frame instead.
+
+**Read first.** UI-23; `euc_renderer`'s canvas (`CanvasFrame`, `CanvasLayout`, `BitmapFont::debug`).
+
+**Change.** `euc_client` (`src/touch_canvas.rs`). `euc_client` already depends on `euc_input` and
+`euc_renderer`; no layer edge is added.
+
+**API.**
+
+```rust
+pub struct TouchCanvasLook { pub label: String, pub aims: bool } // new(), aiming()
+pub struct TouchCanvasStyle { pub ring: [f32; 4], pub rest: [f32; 4], pub held: [f32; 4],
+    pub label: [f32; 4], pub prompt: [f32; 4], pub ring_px: f32, pub font_px: f32 }
+pub struct TouchCanvas { pub buttons: Vec<TouchCanvasLook>, pub style: TouchCanvasStyle,
+    pub landscape: bool, pub force_prompt: bool, pub prompt_text: String, /* textures */ }
+impl TouchCanvas {
+    pub fn new(canvas: &Canvas2d, buttons: Vec<TouchCanvasLook>) -> Result<Self, String>;
+    pub fn set_buttons(&mut self, buttons: Vec<TouchCanvasLook>);
+    pub fn prompt_shown(&self, view: &TouchView, width: u32, height: u32) -> bool;
+    pub fn paint(&mut self, frame: &mut CanvasFrame, view: &TouchView, window: (u32, u32),
+        scale: f32) -> Result<(), String>;
+}
+pub const TOUCH_CANVAS_TURN_TEXT: &str;
+```
+
+**Tests.** In `touch_canvas.rs`: `the_controls_land_under_the_fingers_and_only_while_shown`,
+`a_hidden_button_is_not_drawn_and_labels_change_in_place`,
+`the_prompt_asks_only_while_touch_is_in_use`, `circles_are_made_once_a_size`,
+`the_painter_needs_no_ui`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_client --no-default-features --lib touch_canvas`, clippy of the
+lean client natively and for wasm32, `check-deps`.
+
+**Review.** Nothing in the module names `euc_ui` or `euc_ui_core`; the look matches the default
+theme's.
+
+**Built (review).** `TouchCanvas` maps the view's window pixels to canvas pixels through the
+frame's `CanvasLayout` and pushes quads on the frame's HUD (starting it if the game has not):
+anti-aliased ring and disc textures it adds to the canvas once a size (at most 32 kept), labels
+in the built-in 8×8 font at the whole-number scale nearest `font_px` times the scale, an aiming
+button's reach ring, aim line and dot while held, and, while the prompt shows, a covering
+background, a phone outline, a turn arc and the words. It skips hidden buttons and asks to turn as
+UI-25 does. Its colours default to the theme's.
+
+Still open:
+- The wasm size was not measured here; `the_painter_needs_no_ui` only checks the module calls no
+  UI code. A game measures its own build with and without `update_ui`.
+- Labels are ASCII in the 8×8 font; a game that wants its own font draws labels itself.

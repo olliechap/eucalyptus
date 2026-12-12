@@ -1,6 +1,6 @@
 //! KERN-46: the sample game whose UI goes through `Client::update_ui`, on a headless GPU device
 //! as a 2D game builds it: a monospace panel over the empty canvas, and the touch controls' "turn
-//! your phone" prompt on an upright window.
+//! your phone" prompt on an upright window while touch is in use.
 
 use euc_client::{frame, start_game, Client, ClientDesc, PanelSample};
 use euc_ui::{TextAlign, MONO_FAMILY};
@@ -82,7 +82,16 @@ fn the_sample_draws_a_monospace_panel_through_update_ui() {
 fn an_upright_window_shows_the_turn_prompt() {
     let client = Client::headless(desc(360, 640)).unwrap();
     let (mut client, mut sample) = start_game(client, PanelSample::new).unwrap();
+    // A narrow window with no touch in use (a desktop's) is not asked to turn (UI-25).
     assert!(frame(&mut client, &mut sample).unwrap(), "a frame of play");
+    assert!(!sample.touch().prompt_shown());
+    // Touch in use: asked.
+    client
+        .input
+        .runtime
+        .map
+        .set_touch_controls(euc_input::TouchControls::On);
+    assert!(frame(&mut client, &mut sample).unwrap());
     assert!(sample.touch().prompt_shown());
     let prompt = sample.ui().layout_rect(sample.touch().prompt()).unwrap();
     assert_eq!((prompt.w, prompt.h), (360.0, 640.0));

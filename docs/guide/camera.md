@@ -52,6 +52,11 @@ follow.center = cam.center_px;              // keep the follow where the clamp p
 let proj = cam.view_projection();           // only now: the clamped view
 ```
 
+To let the view pass the map's edge on purpose, or to keep following on a map smaller than the
+view, use `cam.clamp_to_ground_with(map_lo, map_hi, 0.0, ClampMode::Corners { overscan_m: 2.0 })`
+(the corners may pass the map by that many metres) or `ClampMode::Centre` (only the view's centre
+stays on the map). At `review`.
+
 _Round 2: built on `main` at `e7c870d`, at `review` (a person has not marked it done yet)._
 
 ## A fixed room camera

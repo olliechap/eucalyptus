@@ -50,7 +50,12 @@ _Round 2: built on `main` at `e7c870d`, at `review` (a person has not marked it 
 | A stick and N buttons laid out for two thumbs | `euc_ui::thumb_layout(&ThumbLayout { buttons, scale, .. }, w, h)`; pass it to `set_touch_layout` again on resize |
 | Drawing those controls | `euc_ui::TouchUi::new(ui, looks)` once, then `update(ui, &client.input.touch_view(), w, h)` each frame; `TouchButtonLook::aiming` for a drag-to-aim button. `TouchUi::new` adds its English strings only when the tree has no string tables; a game with its own calls `euc_ui::add_touch_strings` |
 | Facing kept after the stick is let go | `TouchStickView::facing` in `touch_view()` |
-| Asking the player to turn the phone | `TouchUi` shows a "turn your phone" prompt while the window is upright (`landscape`, on by default); by hand, `euc_input::turn_to_landscape(width, height)` with `Client::size()` |
+| Labels that change with a mode (build mode, say) | `TouchUi::set_buttons(ui, looks)` relabels in place; no new screen (UI-24) |
+| A button shown only in some states | `client.input.set_touch_button_hidden(TouchButtonId(i), true)`: it takes no fingers and is not drawn (INPUT-20) |
+| Tap to walk as well as the stick | Bind `Control::TouchTap(TouchStickId(0))` with `Trigger::Pressed`: a quick touch on the stick that never pushed it (`input.touch_tap_secs`, 0.25 s); `touch_view().sticks[0].tap` is where (INPUT-20) |
+| Thicker or thinner rings | `TouchOverlay { stroke-width: 3; }` in a style sheet (UI-26) |
+| Touch controls in a 2D game without linking the UI | `euc_client::TouchCanvas::new(&canvas, looks)` once, then `paint(&mut frame, &client.input.touch_view(), client.size(), client.ui_scale())` after the game's quads; it draws the turn prompt too (KERN-48) |
+| Asking the player to turn the phone | `TouchUi` shows a "turn your phone" prompt while the window is upright and touch is in use (`landscape`, on by default; `force_prompt` asks with no touch too); by hand, `euc_input::turn_to_landscape(width, height)` with `Client::size()` |
 | No long-press menu, zoom or pull to refresh | Nothing: the page `xtask web` writes blocks them, and the client cancels the menu over the canvas |
 
 Because the touch controls are bindings, rebinding, replays and the settings screen keep working,

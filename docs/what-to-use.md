@@ -35,6 +35,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | NPC sight cone, hearing and reaction delay | `euc_gameplay_topdown::Perception`, `SoundEvent`, `heard_by` |
 | A camera that follows with a dead zone | `euc_gameplay_topdown::FollowCamera2d` (any units, so projected pixels work too) |
 | Several places (outdoor areas, rooms) kept apart, with a fade between them | `euc_gameplay_topdown::Places<P>` (`go`, `take_exit`, `tick` gives the `PlaceChange` at the midpoint, `fade()` for a canvas grade or dither dissolve) and `ExitZone`; one `CollisionWorld` and `ChunkCache` per place, not one world cleared on each move |
+| Putting the player in a place with no transition (a loaded save, waking up, a test), a teleport within one place, a fade-in alone, or calling a move off | `Places::set_active`, `Places::hop` or `go_to(id, secs, Arrival)` (a `PlaceChange` with `from == to`), `Places::fade_in`, `Places::cancel` (GAME-59), not `go(id, 0.0)` then `tick(0.0)` or a jump of your own |
+| The heading the player arrives with through an exit, and which exit it was | `ExitZone::with_facing` and `with_tag`, read off the `PlaceChange`'s `facing` and `tag` (GAME-59), not a lookup of your own |
 
 ## Big and endless maps
 
@@ -44,6 +46,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Collision for regions as they arrive | `CollisionWorld::insert_chunk` and `remove_chunk` (a missing chunk reads as the `outside` value) |
 | Laying out regions as the player walks and dropping them, collision and props together | `euc_tilemap::StreamedRegions::update` with a `load` callback (`RegionLoad::set_cells`, `add_blocker`, `contains` to skip props drawn past the edge) and an `unload` callback |
 | A follow camera that never shows past an iso map's edge | `FollowCamera2d`, then `IsoCamera::clamp_to_ground(lo, hi, height)` (the map's projected diamond, not a screen box) |
+| A follow camera that may pass an iso map's edge, or follows on a map smaller than the view | `IsoCamera::clamp_to_ground_with(lo, hi, height, ClampMode::Corners { overscan_m })` or `ClampMode::Centre` |
 | A palette that changes (seasons, night) over baked chunks | Pass the new `Palette` to `ChunkCache::shade_baked`: it shades every chunk again by itself |
 | A `Sun` or `IsoShading` that keeps compiling when fields are added | `Sun::new(dir).with_ambient(..)`, `IsoShading::default().with_dither_amount(..)`, or a literal ending `..Default::default()` |
 | Props of streamed regions drawn into baked chunks that were baked before the props existed | `euc_iso::ChunkProps` (`add` per region, `remove_region`, `in_chunk` in the scenery closure, `invalidate_changed` before `update`) |
@@ -82,15 +85,18 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | A figure standing on a deck or step | `Draw::translated(Vec3::new(0.0, 0.0, height))` |
 | A diorama room on paper, framed at a share of the canvas | `IsoFrame::set_paper`, `IsoCamera::fit_box(lo, hi, fill)` |
 | A frame saved as a PNG with no GPU | `IsoFrame::to_png(scale)` (feature `png`) |
+| Any RGBA8 buffer saved as a PNG | `euc_iso::png::encode(rgba, w, h, scale)` (feature `png`) |
 | Textured ground (grass, road, moving water) under everything | `IsoFrame::draw_ground` with `GroundPaint`, `repaint_animated`; `ChunkCache::update_with_ground` |
 | Roofs thinning round the player, a silhouette through walls | `IsoFrame::cut_near` / `CutAway`, `IsoFrame::xray` with `XRay` |
 | A keyed clip on the arms over procedural legs | `blend_poses` with a `BoneMask` (`Rig::subtree_mask`), `FigureClip::sample_over` |
 | Night: an ambient colour and pools of light round the player and flares | `euc_iso::IsoLights` with `PointLight`s, `IsoFrame::light` (or `light_parallel`); `light_rgba` for figures drawn without depth |
 | A night or mood grade over the whole scene, with lamp glass left bright | `IsoLights::with_grade(SceneGrade::new(mul, add).keeping([lamp_ramp_code]))` |
+| The same grade on a frame a game lights itself, without `IsoLights` | `IsoFrame::grade(&grade)` (`IsoGpuPasses::grade` on the GPU) |
 | A roof's gable ends or a box's walls in another paint | `Draw::with_side_paint` |
 | Shadows only on the ground, or added to shadows already marked | `IsoFrame::shadows_with` with `ShadowPass` and `ShadowReceivers::Ground`, `ShadowPass::keeping` |
 | Long shadows from a low sun without stripes on the walls it grazes | `Sun::with_slope_bias(1.0)` (live and baked shadows, CPU and GPU) |
 | Coloured shadows, shadows on flat ground and flat props | `Sun::with_tint(ShadowTint::new(rgb))`, `ShadowTint::with_ramps` for ramp texels too |
+| A cool shadow on the ground that leaves walls and trunks their own hue | `ShadowTint::with_ground(rgb)` |
 | Shadows longer or flatter than the face light, and a dark spot under each caster | `Sun::with_shadow_offset(per_metre)`; `IsoFrame::contact_marks` with `ContactMark`s (`IsoGpuLight::set_contact_marks` on the GPU) |
 | Shadows of static scenery without drawing every caster each frame | `ChunkCache::with_baked_shadows`, then `shadows_with(.., keeping())` for the moving casters |
 | `compose` over the job pool | `ChunkCache::compose_parallel` |
@@ -127,9 +133,14 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Every finger, with ids | `RawInputKind::Touch { id, phase, x, y, primary }` in the raw events |
 | On-screen controls for a phone: a floating stick, buttons, hold to charge, drag to aim | `TouchLayout` on the action map (`Input::set_touch_layout`), bound as `Control::TouchStick(id)`, `TouchButton(id)` and `TouchAim(id)`; draw `Input::touch_view()` (INPUT-19) |
 | Facing kept after the stick is let go | `TouchStickView::facing` in `touch_view()` |
+| Labels that change with a mode (build mode, say) | `TouchUi::set_buttons(ui, looks)` relabels in place; no new screen (UI-24) |
+| A button shown only in some states | `client.input.set_touch_button_hidden(TouchButtonId(i), true)`: it takes no fingers and is not drawn (INPUT-20) |
+| Tap to walk as well as the stick | Bind `Control::TouchTap(TouchStickId(0))` with `Trigger::Pressed`: a quick touch on the stick that never pushed it (`input.touch_tap_secs`, 0.25 s); `touch_view().sticks[0].tap` is where (INPUT-20) |
+| Thicker or thinner rings | `TouchOverlay { stroke-width: 3; }` in a style sheet (UI-26) |
+| Touch controls in a 2D game without linking the UI | `euc_client::TouchCanvas::new(&canvas, looks)` once, then `paint(&mut frame, &client.input.touch_view(), client.size(), client.ui_scale())` after the game's quads; it draws the turn prompt too (KERN-48) |
 | Drawing those controls (stick, buttons with labels, the aim while dragging) | `euc_ui::TouchUi::new(ui, looks)` once, then `update(ui, &client.input.touch_view(), w, h)` each frame; `TouchButtonLook::aiming` for a drag-to-aim button (UI-23) |
 | A stick and N buttons laid out for two thumbs | `euc_ui::thumb_layout(&ThumbLayout { buttons, scale, .. }, w, h)`, passed to `Input::set_touch_layout` again on resize |
-| Asking the player to turn the phone | `TouchUi` shows its "turn your phone" prompt while the window is upright (`landscape`, on by default); by hand, `euc_input::turn_to_landscape(width, height)` with `Client::size()` |
+| Asking the player to turn the phone | `TouchUi` shows its "turn your phone" prompt while the window is upright and touch is in use (`landscape`, on by default; `force_prompt` asks with no touch too, UI-25); by hand, `euc_input::turn_to_landscape(width, height)` with `Client::size()` |
 | No zoom, scroll, pull to refresh or long-press menu on the web page | Nothing: the page `xtask web` writes blocks them (UI-23) |
 | A web game that stops while its tab is hidden | Nothing: the client pauses its sound and holds its clock (`ClientDesc::pause_when_hidden`, on by default) and the first frame back is one step; `Client::page_hidden()` says whether the page is hidden |
 | A right-button hold or long press in a browser without the page's menu | Nothing: the menu is cancelled over the canvas (`ClientDesc::canvas_context_menu` lets it open) |
@@ -159,3 +170,5 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | A game built into a folder a browser plays, and served on loopback | `cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--serve]` (BUILD-30); add `--package <dir>` for the hashed, precompressed release (PKG-24) |
 | Playing that build in headless Chromium, failing on any console error | `xtask web ... --smoke [shot.png]` (VER-31) |
 | Checking that build where there is no browser: every wasm import provided by the JS, every export the JS calls in the wasm | `xtask web ... --smoke --no-browser` (with `--package` for the release; VER-55), instead of a script of your own |
+| Checking a game's own page against that build: its imports, the names it takes from the module and reads off the wasm's exports, the files it names and the wasm it loads | `xtask web ... --smoke --no-browser --page <page.html>` (or with the browser smoke; VER-57), instead of a script of your own |
+| Building a game whose folder cannot run programs (a mount without exec) | nothing: `xtask web` builds an outside game under the engine's `target/web-games/` (VER-58); `--target-dir <dir>` or `CARGO_TARGET_DIR` picks another |

@@ -21,7 +21,7 @@ use euc_rhi::{
 use super::{invalid, IsoGpu, IsoGpuFrame, COLOR_FORMAT};
 use crate::frame::{Draw, Rgba8};
 use crate::gpu::gpu_instances;
-use crate::light::IsoLights;
+use crate::light::{IsoLights, SceneGrade};
 use crate::passes::{
     caster_projection, sun_projection, ContactMark, EdgeMode, EdgeStyle, ShadowPass,
     ShadowReceivers,
@@ -36,7 +36,7 @@ pub const PASSES_SHADER: &str = include_str!("passes.wgsl");
 /// The light target's format: red 1 where the sun is blocked, green the occlusion byte.
 pub const LIGHT_FORMAT: Format = Format::Rg8Unorm;
 
-const PARAM_WORDS: usize = 88;
+const PARAM_WORDS: usize = 92;
 /// Per ramp: the step count, the steps, then its grain (ISO-13): 1 when it has one, the cell's
 /// two sides and the strength as `f32` bits, and the noise key's low and high words; then its
 /// finish (ISO-26): its own dither amount as `f32` bits or [`NO_DITHER`], and its lowest step;
@@ -391,6 +391,7 @@ impl IsoGpuPasses {
         if let Some(tint) = &sun.tint {
             params.vec4f(14, tint_slot(Some(tint.flat)));
             params.vec4f(15, tint_slot(tint.ramps));
+            params.vec4f(22, tint_slot(tint.ground));
         }
         let marks = u32::try_from(light.contacts.len()).unwrap_or(u32::MAX);
         params.vec4u(16, [marks, 0, 0, 0]);
@@ -751,6 +752,24 @@ impl IsoGpuPasses {
             });
         self.device.destroy_texture(source);
         result
+    }
+
+    /// Grades `frame` by `grade` with no [`IsoLights`] (ISO-45), as
+    /// [`IsoFrame::grade`](crate::IsoFrame::grade) does: the light pass under a white ambient
+    /// with no pools, so each channel of every drawn pixel whose paint the grade does not keep
+    /// becomes `c × mul + add`. Run it last, after shading and edges. An identity grade runs
+    /// nothing.
+    pub fn grade(&self, frame: &mut IsoGpuFrame, grade: &SceneGrade) -> Result<(), RhiError> {
+        if grade.is_identity() {
+            return Ok(());
+        }
+        // With no pools the pass reads no world point and no Bayer cell, so any view will do.
+        let proj = IsoProjection::top_down(1.0);
+        self.light_pass(
+            frame,
+            &proj,
+            &IsoLights::default().with_grade(grade.clone()),
+        )
     }
 
     pub fn read_light(&self, light: &IsoGpuLight) -> Result<Vec<(bool, u8)>, RhiError> {

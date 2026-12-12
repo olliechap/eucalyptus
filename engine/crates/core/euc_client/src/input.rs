@@ -2,7 +2,7 @@
 
 use euc_input::{
     ActionId, ActionMap, DeviceFamily, InputAction, InputContext, InputRecording, InputRuntime,
-    PlayerSlot, TouchLayout, TouchView,
+    PlayerSlot, TouchButtonId, TouchLayout, TouchView,
 };
 use euc_platform::{
     now_ns, GamepadBackend, PointerKind, RawInput, RawInputDesc, RawInputEvent, MOUSE_RAW_KEY,
@@ -187,6 +187,12 @@ impl Input {
     /// base, knob and facing, and each button's press and aim.
     pub fn touch_view(&self) -> TouchView {
         self.runtime.map.touch_view(PLAYER)
+    }
+
+    /// Hides or shows one button of the touch layout (INPUT-20): a hidden button takes no
+    /// fingers and its view says `hidden`, so neither drawing path draws it.
+    pub fn set_touch_button_hidden(&mut self, button: TouchButtonId, hidden: bool) {
+        self.runtime.map.set_touch_button_hidden(button, hidden);
     }
 
     /// What moved the cursor last: the mouse, or the first finger on a touch screen, which

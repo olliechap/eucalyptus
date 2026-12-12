@@ -940,35 +940,11 @@ pub fn check_site(dir: &Path) -> Result<SiteCheck, String> {
         return Err(problems.join("\n"));
     };
     let base = path.parent().unwrap_or(dir).to_path_buf();
-    let mut snippets = 0;
-    for import in module_imports(&js) {
-        snippets += 1;
-        match local_file(&base, &import.from, dir) {
-            Ok(file) if file.is_file() => {}
-            Ok(_) => problems.push(format!(
-                "{name} imports {:?}, which is not in the folder",
-                import.from
-            )),
-            Err(err) => problems.push(format!("{name} imports {err}")),
-        }
-    }
-    let wasm_names: BTreeSet<String> = tokenize(&js)
-        .into_iter()
-        .filter_map(|tok| match tok {
-            Tok::Str(s) if s.ends_with(".wasm") => Some(s),
-            _ => None,
-        })
-        .collect();
-    let wasm_name = match wasm_names.len() {
-        1 => wasm_names.into_iter().next().unwrap_or_default(),
-        0 => {
-            problems.push(format!("{name} names no .wasm file to load"));
-            return Err(problems.join("\n"));
-        }
-        _ => {
-            problems.push(format!(
-                "{name} names more than one .wasm file ({wasm_names:?}); the check cannot tell which it loads"
-            ));
+    let snippets = check_snippets(&name, &js, &base, dir, &mut problems);
+    let wasm_name = match glue_wasm_name(&name, &js) {
+        Ok(wasm_name) => wasm_name,
+        Err(err) => {
+            problems.push(err);
             return Err(problems.join("\n"));
         }
     };
@@ -987,6 +963,713 @@ pub fn check_site(dir: &Path) -> Result<SiteCheck, String> {
             problems.push(err);
             Err(problems.join("\n"))
         }
+    }
+}
+
+/// Checks that every static import of the wasm-bindgen module `name` (its snippets) is a file
+/// under `root`, resolved from `base`; returns how many there are.
+fn check_snippets(
+    name: &str,
+    js: &str,
+    base: &Path,
+    root: &Path,
+    problems: &mut Vec<String>,
+) -> usize {
+    let mut snippets = 0;
+    for import in module_imports(js) {
+        snippets += 1;
+        match local_file(base, &import.from, root) {
+            Ok(file) if file.is_file() => {}
+            Ok(_) => problems.push(format!(
+                "{name} imports {:?}, which is not in the folder",
+                import.from
+            )),
+            Err(err) => problems.push(format!("{name} imports {err}")),
+        }
+    }
+    snippets
+}
+
+/// The one `.wasm` file a wasm-bindgen module names as its default.
+fn glue_wasm_name(name: &str, js: &str) -> Result<String, String> {
+    let wasm_names: BTreeSet<String> = tokenize(js)
+        .into_iter()
+        .filter_map(|tok| match tok {
+            Tok::Str(s) if s.ends_with(".wasm") => Some(s),
+            _ => None,
+        })
+        .collect();
+    match wasm_names.len() {
+        1 => Ok(wasm_names.into_iter().next().unwrap_or_default()),
+        0 => Err(format!("{name} names no .wasm file to load")),
+        _ => Err(format!(
+            "{name} names more than one .wasm file ({wasm_names:?}); the check cannot tell which it loads"
+        )),
+    }
+}
+
+/// One `<script>` of a page: whether it is a module, its `src`, and its inline body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Script {
+    module: bool,
+    src: Option<String>,
+    body: String,
+}
+
+/// One HTML start tag: its lower-case name and its attributes (names lower-case).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Tag {
+    name: String,
+    attrs: BTreeMap<String, String>,
+}
+
+impl Tag {
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.get(name).map(String::as_str)
+    }
+}
+
+/// Parses the attributes of a start tag's text after its name (`a="x" b='y' c=z d`).
+fn tag_attrs(text: &str) -> BTreeMap<String, String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut attrs = BTreeMap::new();
+    let mut i = 0;
+    while i < chars.len() {
+        while i < chars.len() && (chars[i].is_whitespace() || chars[i] == '/') {
+            i += 1;
+        }
+        let start = i;
+        while i < chars.len() && !chars[i].is_whitespace() && !"=/>".contains(chars[i]) {
+            i += 1;
+        }
+        let name: String = chars[start..i].iter().collect::<String>().to_lowercase();
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let mut value = String::new();
+        if chars.get(i) == Some(&'=') {
+            i += 1;
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            match chars.get(i) {
+                Some(&q) if q == '"' || q == '\'' => {
+                    i += 1;
+                    while i < chars.len() && chars[i] != q {
+                        value.push(chars[i]);
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                _ => {
+                    while i < chars.len() && !chars[i].is_whitespace() && chars[i] != '>' {
+                        value.push(chars[i]);
+                        i += 1;
+                    }
+                }
+            }
+        }
+        if name.is_empty() {
+            i += 1;
+        } else {
+            attrs.insert(name, value.replace("&amp;", "&"));
+        }
+    }
+    attrs
+}
+
+/// A page's start tags and its scripts, in order, skipping comments. A script's body is not
+/// read for tags.
+fn page_parts(page: &str) -> (Vec<Tag>, Vec<Script>) {
+    let mut tags = Vec::new();
+    let mut scripts = Vec::new();
+    let mut rest = page;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open..];
+        if rest.starts_with("<!--") {
+            rest = rest.find("-->").map_or("", |end| &rest[end + 3..]);
+            continue;
+        }
+        let Some(end) = rest.find('>') else {
+            break;
+        };
+        let inner = &rest[1..end];
+        rest = &rest[end + 1..];
+        let name_len = inner
+            .find(|c: char| c.is_whitespace() || c == '/')
+            .unwrap_or(inner.len());
+        let name = inner[..name_len].to_lowercase();
+        if name.is_empty() || !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        let tag = Tag {
+            name,
+            attrs: tag_attrs(&inner[name_len..]),
+        };
+        if tag.name == "script" {
+            let close = rest.find("</script").unwrap_or(rest.len());
+            scripts.push(Script {
+                module: tag.attr("type") == Some("module"),
+                src: tag.attr("src").map(str::to_string),
+                body: rest[..close].to_string(),
+            });
+            rest = &rest[close..];
+        }
+        tags.push(tag);
+    }
+    (tags, scripts)
+}
+
+/// A local file a page or script names: `None` for a URL elsewhere (`https:`, `//host`, `data:`,
+/// `blob:`, `#…`, `mailto:`, `javascript:`) or an empty one. Its query and fragment are dropped,
+/// and a leading `/` is taken as the page's folder, the site's root.
+fn local_ref(spec: &str) -> Option<String> {
+    let spec = spec.trim();
+    let lower = spec.to_ascii_lowercase();
+    if spec.is_empty()
+        || spec.starts_with('#')
+        || spec.starts_with("//")
+        || lower.contains("://")
+        || ["data:", "blob:", "mailto:", "javascript:", "about:"]
+            .iter()
+            .any(|scheme| lower.starts_with(scheme))
+    {
+        return None;
+    }
+    let path = spec.split(['?', '#']).next().unwrap_or_default();
+    let path = path.trim_start_matches('/');
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+/// The bindings one `import` declaration (or `await import(...)`) makes in a script.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Bindings {
+    from: String,
+    /// `import x from`: the local name of the default export.
+    default: Option<String>,
+    /// `import * as ns from`, or `const ns = await import(...)`.
+    namespace: Option<String>,
+    /// `{ imported as local }` pairs, from a static import or a destructured dynamic one.
+    named: Vec<(String, String)>,
+    dynamic: bool,
+}
+
+/// The `{ a, b as c }` list of names between `open` and its closing brace: `(a, a), (b, c)`.
+/// `as_word` is `as` for an import and `:` for a destructuring pattern.
+fn name_list(toks: &[Tok], open: usize, as_word: &str) -> (Vec<(String, String)>, usize) {
+    let end = matching(toks, open);
+    let mut names = Vec::new();
+    let mut k = open + 1;
+    while k + 1 < end {
+        let renamed = if as_word == ":" {
+            is_punct(toks.get(k + 1), ":")
+        } else {
+            is_ident(toks.get(k + 1), as_word)
+        };
+        if let Some(Tok::Ident(name) | Tok::Str(name)) = toks.get(k) {
+            let local = match (renamed, toks.get(k + 2)) {
+                (true, Some(Tok::Ident(local))) => local.clone(),
+                _ => name.clone(),
+            };
+            names.push((name.clone(), local));
+        }
+        k += if renamed { 3 } else { 1 };
+        // Skip a default value in a pattern, up to the next comma.
+        while k + 1 < end && !is_punct(toks.get(k), ",") {
+            k += 1;
+        }
+        k += 1;
+    }
+    (names, end)
+}
+
+/// The import bindings of a script: static imports and `await import("…")` with a literal.
+fn import_bindings(toks: &[Tok]) -> Vec<Bindings> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        if !is_ident(toks.get(i), "import")
+            || is_punct(i.checked_sub(1).and_then(|p| toks.get(p)), ".")
+            || is_punct(toks.get(i + 1), ".")
+        {
+            i += 1;
+            continue;
+        }
+        if is_punct(toks.get(i + 1), "(") {
+            if let Some(Tok::Str(from)) = toks.get(i + 2) {
+                let mut binding = Bindings {
+                    from: from.clone(),
+                    dynamic: true,
+                    ..Bindings::default()
+                };
+                // `<pattern> = await import(` before it.
+                let mut j = i;
+                if j >= 1 && is_ident(toks.get(j - 1), "await") {
+                    j -= 1;
+                }
+                if j >= 2 && is_punct(toks.get(j - 1), "=") {
+                    match toks.get(j - 2) {
+                        Some(Tok::Ident(local)) => binding.namespace = Some(local.clone()),
+                        Some(Tok::Punct("}")) => {
+                            let mut open = j - 2;
+                            while open > 0 && !is_punct(toks.get(open), "{") {
+                                open -= 1;
+                            }
+                            binding.named = name_list(toks, open, ":").0;
+                        }
+                        _ => {}
+                    }
+                }
+                out.push(binding);
+            }
+            i += 2;
+            continue;
+        }
+        let mut binding = Bindings::default();
+        let mut j = i + 1;
+        loop {
+            match toks.get(j) {
+                Some(Tok::Str(from)) => {
+                    binding.from = from.clone();
+                    out.push(binding);
+                    break;
+                }
+                Some(Tok::Ident(word)) if word == "from" => {}
+                Some(Tok::Punct("*")) => {
+                    if let Some(Tok::Ident(local)) = toks.get(j + 2) {
+                        binding.namespace = Some(local.clone());
+                    }
+                    j += 2;
+                }
+                Some(Tok::Punct("{")) => {
+                    let (names, end) = name_list(toks, j, "as");
+                    binding.named = names;
+                    j = end - 1;
+                }
+                Some(Tok::Ident(local)) => binding.default = Some(local.clone()),
+                Some(Tok::Punct(",")) => {}
+                _ => break,
+            }
+            j += 1;
+        }
+        i = j + 1;
+    }
+    out
+}
+
+/// The names read off `object` in a script: `object.name` and `object["name"]`, where `object`
+/// is not itself a property (`x.object`).
+fn names_read_off(toks: &[Tok], object: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for i in 0..toks.len() {
+        if !is_ident(toks.get(i), object)
+            || is_punct(i.checked_sub(1).and_then(|p| toks.get(p)), ".")
+        {
+            continue;
+        }
+        let dot = is_punct(toks.get(i + 1), ".") || is_punct(toks.get(i + 1), "?.");
+        if dot && let Some(Tok::Ident(name)) = toks.get(i + 2) {
+            out.insert(name.clone());
+        } else if is_punct(toks.get(i + 1), "[")
+            && let Some(Tok::Str(name)) = toks.get(i + 2)
+            && is_punct(toks.get(i + 3), "]")
+        {
+            out.insert(name.clone());
+        }
+    }
+    out
+}
+
+/// The names a script binds to what a wasm-bindgen init function returns, the wasm's exports:
+/// `x = init(…)`, `x = await init(…)`, and the same through a namespace (`ns.default(…)`,
+/// `ns.initSync(…)`), where `inits` are the init functions' local names and `spaces` the
+/// namespaces of the module.
+fn export_bindings(
+    toks: &[Tok],
+    inits: &BTreeSet<String>,
+    spaces: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for i in 0..toks.len() {
+        let Some(Tok::Ident(local)) = toks.get(i) else {
+            continue;
+        };
+        if !is_punct(toks.get(i + 1), "=") {
+            continue;
+        }
+        let mut j = i + 2;
+        if is_ident(toks.get(j), "await") {
+            j += 1;
+        }
+        let called = match toks.get(j) {
+            Some(Tok::Ident(f)) if inits.contains(f) => j + 1,
+            Some(Tok::Ident(ns))
+                if spaces.contains(ns)
+                    && is_punct(toks.get(j + 1), ".")
+                    && (is_ident(toks.get(j + 2), "default")
+                        || is_ident(toks.get(j + 2), "initSync")) =>
+            {
+                j + 3
+            }
+            _ => continue,
+        };
+        if is_punct(toks.get(called), "(") {
+            out.insert(local.clone());
+        }
+    }
+    out
+}
+
+/// The literal URLs a script loads: `fetch("…")` (against the page), `new URL("…",
+/// import.meta.url)` (against the script), and every string literal ending in `.wasm` (the
+/// wasm handed to init; against the page unless it is in a `new URL`).
+fn script_loads(toks: &[Tok]) -> (Vec<String>, Vec<String>) {
+    let mut page = Vec::new();
+    let mut script = Vec::new();
+    let mut in_url = BTreeSet::new();
+    for i in 0..toks.len() {
+        if is_ident(toks.get(i), "new")
+            && is_ident(toks.get(i + 1), "URL")
+            && is_punct(toks.get(i + 2), "(")
+            && let Some(Tok::Str(spec)) = toks.get(i + 3)
+        {
+            in_url.insert(i + 3);
+            let meta = is_punct(toks.get(i + 4), ",")
+                && is_ident(toks.get(i + 5), "import")
+                && is_punct(toks.get(i + 6), ".")
+                && is_ident(toks.get(i + 7), "meta");
+            if meta {
+                script.push(spec.clone());
+            } else {
+                page.push(spec.clone());
+            }
+        }
+        if is_ident(toks.get(i), "fetch")
+            && is_punct(toks.get(i + 1), "(")
+            && let Some(Tok::Str(spec)) = toks.get(i + 2)
+        {
+            in_url.insert(i + 2);
+            page.push(spec.clone());
+        }
+    }
+    for (i, tok) in toks.iter().enumerate() {
+        if let Tok::Str(spec) = tok
+            && !in_url.contains(&i)
+            && spec
+                .split(['?', '#'])
+                .next()
+                .is_some_and(|s| s.ends_with(".wasm"))
+        {
+            page.push(spec.clone());
+        }
+    }
+    (page, script)
+}
+
+/// What [`check_page`] checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageCheck {
+    /// The wasm-bindgen module the page loads, as a path on disk.
+    pub module: PathBuf,
+    /// The wasm (or wasms) checked against the module.
+    pub wasm: Vec<PathBuf>,
+    pub glue: GlueCheck,
+    /// Module scripts read (inline and `src`).
+    pub scripts: usize,
+    /// Imports (static and dynamic) the scripts make.
+    pub imports: usize,
+    /// Local files the page and its scripts name, each found.
+    pub files: usize,
+    /// Names the scripts read off a module namespace or import from a module.
+    pub module_names: usize,
+    /// Names the scripts read off the wasm's exports (what init returns).
+    pub export_names: usize,
+}
+
+impl PageCheck {
+    pub fn line(&self, page: &Path) -> String {
+        format!(
+            "web page ok: {} ({} module script(s), {} import(s), {} file(s)) loads {} and {}; \
+             every name it takes from a module ({}) is exported and every name it reads off the \
+             wasm's exports ({}) is one; {} provides all {} imports of the wasm",
+            page.display(),
+            self.scripts,
+            self.imports,
+            self.files,
+            self.module.display(),
+            self.wasm
+                .iter()
+                .map(|w| w.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+            self.module_names,
+            self.export_names,
+            self.module.display(),
+            self.glue.imports,
+        )
+    }
+}
+
+/// Checks a game's own page (`--page`, VER-57) without a browser, every path read from the
+/// page's folder as the site's root (a leading `/` included):
+///
+/// - every local file the page names (`src` and `href` of every tag but `<a>`, and the
+///   `euc-content` and `euc-content-variants` metas), and every file its module scripts load by
+///   a literal (`import`, `import("…")`, `fetch("…")`, `new URL("…", import.meta.url)` and any
+///   `.wasm` literal) is there;
+/// - every name a script imports from a module, destructures from `await import(…)` or reads
+///   off a module namespace (`ns.name`) is one that module exports;
+/// - exactly one wasm-bindgen module (one holding `__wbg_get_imports`) is imported, its own
+///   snippet imports are there, and its wasm (the `.wasm` the page hands init, or the module's
+///   default) matches it by [`check_glue`];
+/// - every name a script reads off what init returns (`const w = await init(); w.name`) is one
+///   that wasm exports.
+///
+/// Every miss is listed.
+pub fn check_page(page_path: &Path) -> Result<PageCheck, String> {
+    let read =
+        |path: &Path| fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()));
+    let html = read(page_path)?;
+    let root = page_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
+    let page_name = page_path.file_name().map_or_else(
+        || page_path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let (tags, scripts) = page_parts(&html);
+    let mut problems = Vec::new();
+    let mut files = BTreeSet::new();
+    let mut need =
+        |base: &Path, spec: &str, by: &str, problems: &mut Vec<String>| -> Option<PathBuf> {
+            let rel = local_ref(spec)?;
+            match local_file(base, &rel, &root) {
+                Ok(path) if path.is_file() => {
+                    files.insert(path.clone());
+                    Some(path)
+                }
+                Ok(path) => {
+                    problems.push(format!(
+                        "{by} names {spec:?}, which is not there ({})",
+                        path.display()
+                    ));
+                    None
+                }
+                Err(err) => {
+                    problems.push(format!("{by} names {err}"));
+                    None
+                }
+            }
+        };
+    for tag in &tags {
+        if tag.name != "a" {
+            for attr in ["src", "href"] {
+                if let Some(spec) = tag.attr(attr) {
+                    need(
+                        &root,
+                        spec,
+                        &format!("{page_name}'s <{}>", tag.name),
+                        &mut problems,
+                    );
+                }
+            }
+        }
+        if tag.name == "meta" {
+            let content = tag.attr("content").unwrap_or_default();
+            match tag.attr("name") {
+                Some("euc-content") => {
+                    need(
+                        &root,
+                        content,
+                        &format!("{page_name}'s euc-content meta"),
+                        &mut problems,
+                    );
+                }
+                Some("euc-content-variants") => {
+                    for entry in content.split(';') {
+                        if let Some(url) = entry.split_whitespace().next() {
+                            need(
+                                &root,
+                                url,
+                                &format!("{page_name}'s euc-content-variants meta"),
+                                &mut problems,
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // Every module script, with the folder its own relative imports resolve from.
+    let mut sources = Vec::new();
+    for script in scripts.iter().filter(|s| s.module) {
+        match &script.src {
+            Some(src) => {
+                let Some(path) = local_ref(src).and_then(|rel| local_file(&root, &rel, &root).ok())
+                else {
+                    continue;
+                };
+                if let Ok(body) = fs::read_to_string(&path) {
+                    let base = path.parent().unwrap_or(&root).to_path_buf();
+                    sources.push((path.display().to_string(), base, body));
+                }
+            }
+            None => sources.push((
+                format!("{page_name}'s module script"),
+                root.clone(),
+                script.body.clone(),
+            )),
+        }
+    }
+    if sources.is_empty() {
+        problems.push(format!(
+            "{page_name} has no <script type=\"module\"> to check"
+        ));
+        return Err(problems.join("\n"));
+    }
+    let mut glue: Option<(PathBuf, String)> = None;
+    let mut wasm_loads = Vec::new();
+    let mut wasm_reads: Vec<(String, String, String)> = Vec::new();
+    let (mut imports, mut module_names, mut export_names) = (0, 0, 0);
+    for (by, base, body) in &sources {
+        let toks = tokenize(body);
+        let mut inits = BTreeSet::new();
+        let mut spaces = BTreeSet::new();
+        for binding in import_bindings(&toks) {
+            imports += 1;
+            let Some(path) = need(base, &binding.from, by, &mut problems) else {
+                continue;
+            };
+            let Ok(js) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let exports = module_exports(&js);
+            let mut taken: Vec<String> =
+                binding.named.iter().map(|(name, _)| name.clone()).collect();
+            if binding.default.is_some() {
+                taken.push("default".into());
+            }
+            if let Some(ns) = &binding.namespace {
+                taken.extend(names_read_off(&toks, ns));
+            }
+            for name in &taken {
+                module_names += 1;
+                if !exports.contains(name) {
+                    problems.push(format!(
+                        "{by} takes {} from {:?}, which does not export it",
+                        if name == "default" {
+                            "the default export".to_string()
+                        } else {
+                            format!("{name:?}")
+                        },
+                        binding.from
+                    ));
+                }
+            }
+            if !js.contains("__wbg_get_imports") {
+                continue;
+            }
+            inits.extend(binding.default.iter().cloned());
+            inits.extend(
+                binding
+                    .named
+                    .iter()
+                    .filter(|(name, _)| name == "default" || name == "initSync")
+                    .map(|(_, local)| local.clone()),
+            );
+            spaces.extend(binding.namespace.iter().cloned());
+            match &glue {
+                Some((first, _)) if *first != path => problems.push(format!(
+                    "{by} imports a second wasm-bindgen module, {}, beside {}; the check takes one",
+                    path.display(),
+                    first.display()
+                )),
+                Some(_) => {}
+                None => glue = Some((path, js)),
+            }
+        }
+        let (page_loads, script_loads) = script_loads(&toks);
+        for spec in &page_loads {
+            if let Some(path) = need(&root, spec, by, &mut problems)
+                && path.extension().is_some_and(|e| e == "wasm")
+            {
+                wasm_loads.push(path);
+            }
+        }
+        for spec in &script_loads {
+            if let Some(path) = need(base, spec, by, &mut problems)
+                && path.extension().is_some_and(|e| e == "wasm")
+            {
+                wasm_loads.push(path);
+            }
+        }
+        for local in export_bindings(&toks, &inits, &spaces) {
+            for name in names_read_off(&toks, &local) {
+                export_names += 1;
+                wasm_reads.push((by.clone(), local.clone(), name));
+            }
+        }
+    }
+    let Some((module, js)) = glue else {
+        problems.push(format!(
+            "{page_name} imports no wasm-bindgen module (one holding `__wbg_get_imports`)"
+        ));
+        return Err(problems.join("\n"));
+    };
+    let module_name = module.display().to_string();
+    let base = module.parent().unwrap_or(&root).to_path_buf();
+    check_snippets(&module_name, &js, &base, &root, &mut problems);
+    wasm_loads.sort();
+    wasm_loads.dedup();
+    if wasm_loads.is_empty() {
+        match glue_wasm_name(&module_name, &js).and_then(|name| local_file(&base, &name, &root)) {
+            Ok(path) => wasm_loads.push(path),
+            Err(err) => problems.push(err),
+        }
+    }
+    let mut glue_check = None;
+    for wasm_path in &wasm_loads {
+        let bytes = match fs::read(wasm_path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                problems.push(format!("{}: {err}", wasm_path.display()));
+                continue;
+            }
+        };
+        match check_glue(&bytes, &js) {
+            Ok(check) => glue_check = Some(check),
+            Err(err) => problems.push(format!(
+                "{} against {}: {err}",
+                wasm_path.display(),
+                module.display()
+            )),
+        }
+        if let Ok(interface) = wasm_interface(&bytes) {
+            for (by, local, name) in &wasm_reads {
+                if !interface.exports.contains(name) {
+                    problems.push(format!(
+                        "{by} reads {local}.{name} off the wasm's exports, which {} does not export",
+                        wasm_path.display()
+                    ));
+                }
+            }
+        }
+    }
+    match glue_check {
+        Some(glue) if problems.is_empty() => Ok(PageCheck {
+            module,
+            wasm: wasm_loads,
+            glue,
+            scripts: sources.len(),
+            imports,
+            files: files.len(),
+            module_names,
+            export_names,
+        }),
+        _ => Err(problems.join("\n")),
     }
 }
 
@@ -1267,5 +1950,215 @@ function __wbg_get_imports() {
             "{err}"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A game's own page beside its build in `pkg/`, with a stylesheet, a second module script,
+    /// a fetched level and an icon its script loads.
+    const GAME_PAGE: &str = r#"<!doctype html>
+<html><head>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://example.invalid">
+<meta name="euc-content" content="pkg/content.mpak?v=1">
+<!-- <script type="module" src="gone.js"></script> -->
+</head><body>
+<canvas id="game"></canvas>
+<a href="elsewhere.html">credits</a>
+<script type="module">
+import init, { Thing } from "./pkg/game.js";
+import * as glue from "./pkg/game.js";
+const exports = await init({ module_or_path: "./pkg/game_bg.wasm" });
+exports.__wbindgen_start();
+const thing = new glue.Thing();
+const level = await (await fetch("levels/one.json?v=2")).json();
+</script>
+<script type="module" src="./ui.js"></script>
+</body></html>
+"#;
+
+    const GAME_UI: &str = r#"
+import { Thing } from './pkg/game.js';
+const { default: start } = await import('./pkg/game.js');
+const icon = new URL('icon.png', import.meta.url);
+"#;
+
+    /// Writes the game page's folder; `skip` names files to leave out.
+    fn game_page(name: &str, page: &str, skip: &[&str]) -> PathBuf {
+        let dir = site(name);
+        fs::create_dir_all(dir.join("pkg")).unwrap();
+        fs::create_dir_all(dir.join("levels")).unwrap();
+        let files: [(&str, Vec<u8>); 7] = [
+            ("index.html", page.as_bytes().to_vec()),
+            ("ui.js", GAME_UI.as_bytes().to_vec()),
+            ("style.css", b"canvas { width: 100%; }".to_vec()),
+            ("icon.png", b"png".to_vec()),
+            ("levels/one.json", b"{}".to_vec()),
+            ("pkg/game.js", GLUE.as_bytes().to_vec()),
+            ("pkg/game_bg.wasm", module(&IMPORTS, &EXPORTS)),
+        ];
+        for (file, bytes) in files {
+            if !skip.contains(&file) {
+                fs::write(dir.join(file), bytes).unwrap();
+            }
+        }
+        fs::write(dir.join("pkg/content.mpak"), b"mpak").unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_game_page_that_holds_together_passes() {
+        let dir = game_page("page-ok", GAME_PAGE, &[]);
+        let page = dir.join("index.html");
+        let check = check_page(&page).unwrap();
+        assert_eq!(check.module, dir.join("pkg/game.js"));
+        assert_eq!(check.wasm, vec![dir.join("pkg/game_bg.wasm")]);
+        assert_eq!(check.scripts, 2);
+        // Two static imports in the page, a static and a dynamic one in ui.js.
+        assert_eq!(check.imports, 4);
+        // style.css, ui.js, content.mpak, game.js, game_bg.wasm, one.json, icon.png.
+        assert_eq!(check.files, 7, "{check:?}");
+        // Thing, default, Thing (off the namespace); Thing and default in ui.js.
+        assert_eq!(check.module_names, 5);
+        assert_eq!(check.export_names, 1);
+        assert!(
+            check.line(&page).starts_with("web page ok"),
+            "{}",
+            check.line(&page)
+        );
+
+        // A page that hands init no wasm is checked against the module's own.
+        let plain = GAME_PAGE.replace(r#"{ module_or_path: "./pkg/game_bg.wasm" }"#, "");
+        fs::write(&page, plain).unwrap();
+        assert_eq!(
+            check_page(&page).unwrap().wasm,
+            vec![dir.join("pkg/game_bg.wasm")]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_game_page_that_calls_a_missing_export_fails() {
+        let page = GAME_PAGE
+            .replace("exports.__wbindgen_start()", "exports.run_game()")
+            .replace("new glue.Thing()", "new glue.Widget()")
+            .replace("import init, { Thing }", "import init, { Thing, Gadget }");
+        let dir = game_page("page-export", &page, &[]);
+        let err = check_page(&dir.join("index.html")).unwrap_err();
+        assert!(
+            err.contains("reads exports.run_game off the wasm's exports, which")
+                && err.contains("game_bg.wasm does not export"),
+            "{err}"
+        );
+        assert!(
+            err.contains("takes \"Widget\" from \"./pkg/game.js\", which does not export it"),
+            "{err}"
+        );
+        assert!(
+            err.contains("takes \"Gadget\" from \"./pkg/game.js\", which does not export it"),
+            "{err}"
+        );
+        // The glue against a wasm that lacks what the glue calls fails too.
+        fs::write(
+            dir.join("pkg/game_bg.wasm"),
+            module(&IMPORTS, &EXPORTS[..3]),
+        )
+        .unwrap();
+        let err = check_page(&dir.join("index.html")).unwrap_err();
+        assert!(err.contains("the JS calls wasm.__wbindgen_start"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_game_page_that_names_a_missing_file_fails() {
+        let dir = game_page(
+            "page-file",
+            GAME_PAGE,
+            &[
+                "style.css",
+                "levels/one.json",
+                "icon.png",
+                "pkg/game_bg.wasm",
+            ],
+        );
+        let err = check_page(&dir.join("index.html")).unwrap_err();
+        for missing in [
+            "\"style.css\"",
+            "\"levels/one.json?v=2\"",
+            "\"icon.png\"",
+            "\"./pkg/game_bg.wasm\"",
+        ] {
+            assert!(
+                err.contains(&format!("names {missing}, which is not there")),
+                "{missing}: {err}"
+            );
+        }
+        // Commented-out tags, links and URLs elsewhere are not read.
+        assert!(
+            !err.contains("gone.js") && !err.contains("elsewhere.html"),
+            "{err}"
+        );
+        // A missing module is named, and a page with no wasm-bindgen module says so.
+        fs::remove_file(dir.join("pkg/game.js")).unwrap();
+        let err = check_page(&dir.join("index.html")).unwrap_err();
+        assert!(
+            err.contains("names \"./pkg/game.js\", which is not there"),
+            "{err}"
+        );
+        assert!(err.contains("imports no wasm-bindgen module"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_engine_page_passes_as_a_game_page() {
+        let dir = site("page-engine");
+        fs::write(dir.join("index.html"), crate::web::page("A game")).unwrap();
+        fs::write(dir.join("game.js"), GLUE).unwrap();
+        fs::write(dir.join("game_bg.wasm"), module(&IMPORTS, &EXPORTS)).unwrap();
+        let check = check_page(&dir.join("index.html")).unwrap();
+        assert_eq!(check.module, dir.join("game.js"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn page_tags_and_bindings_are_read() {
+        let (tags, scripts) = page_parts(
+            "<IMG SRC=a.png alt='x > y'><script type=module src=\"m.js\"></script><script>var a = '<b src=x>';</script>",
+        );
+        assert_eq!(tags[0].name, "img");
+        assert_eq!(tags[0].attr("src"), Some("a.png"));
+        assert_eq!(scripts.len(), 2);
+        assert!(scripts[0].module && scripts[0].src.as_deref() == Some("m.js"));
+        assert!(!scripts[1].module);
+        assert_eq!(
+            tags.len(),
+            3,
+            "a script's body is not read for tags: {tags:?}"
+        );
+        assert_eq!(local_ref("/pkg/a.js?x#y").as_deref(), Some("pkg/a.js"));
+        for elsewhere in ["https://x/a.js", "//cdn/a.js", "data:,", "#top", "blob:x"] {
+            assert_eq!(local_ref(elsewhere), None, "{elsewhere}");
+        }
+        let toks = tokenize(
+            "import a, * as ns from './m.js'; import { b as c, d } from \"./n.js\"; const { e: f, g = 1 } = await import('./o.js'); const p = await import('./p.js');",
+        );
+        let bindings = import_bindings(&toks);
+        assert_eq!(bindings[0].default.as_deref(), Some("a"));
+        assert_eq!(bindings[0].namespace.as_deref(), Some("ns"));
+        assert_eq!(
+            bindings[1].named,
+            vec![
+                ("b".to_string(), "c".to_string()),
+                ("d".to_string(), "d".to_string())
+            ]
+        );
+        assert!(bindings[2].dynamic);
+        assert_eq!(
+            bindings[2].named,
+            vec![
+                ("e".to_string(), "f".to_string()),
+                ("g".to_string(), "g".to_string())
+            ]
+        );
+        assert_eq!(bindings[3].namespace.as_deref(), Some("p"));
     }
 }

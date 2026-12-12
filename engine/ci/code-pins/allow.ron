@@ -452,6 +452,7 @@
         (file: "crates/gameplay/euc_input/src/modifier.rs", item: "InputTuning::from_settings", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/gameplay/euc_input/src/mouse.rs", item: "MouseSensitivity::from_settings", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/gameplay/euc_input/src/touch.rs", item: "TouchControls::from_settings", class: "call-only", reason: "called during the call; nothing kept"),
+        (file: "crates/gameplay/euc_input/src/touch.rs", item: "fn touch_tap_secs", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/gameplay/euc_narrative/src/challenge/saving.rs", item: "ActiveChallengeSaves::new", class: "pending: SCRIPT-32b", reason: "a save participant made from a closure; whether its holder is the world's is to confirm"),
         (file: "crates/gameplay/euc_narrative/src/conversation.rs", item: "DialogueSettings::from_values", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/gameplay/euc_narrative/src/dialogue.rs", item: "Dialogue::fill", class: "call-only", reason: "called during the call; nothing kept"),

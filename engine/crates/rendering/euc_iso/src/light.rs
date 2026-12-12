@@ -107,6 +107,16 @@ impl SceneGrade {
         };
         v * (mul + (1.0 - mul) * s) + add * (1.0 - s)
     }
+
+    /// Colour `c` graded with no pools: each channel `c × mul + add`, rounded and clamped.
+    fn apply(&self, c: [u8; 4]) -> [u8; 4] {
+        let ch = |i: usize| {
+            self.channel(f32::from(c[i]), i, 0.0)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        [ch(0), ch(1), ch(2), c[3]]
+    }
 }
 
 /// The light over a scene: an ambient colour everything gets and the point lights that open
@@ -282,6 +292,24 @@ impl IsoFrame {
         jobs.parallel_rows(width, BAND_ROWS, self.texels_mut(), |y0, band| {
             light_rows(band, y0, width, basis, origin, lights);
         });
+    }
+
+    /// Grades the finished picture by `grade` with no [`IsoLights`] (ISO-45), for a game that
+    /// lights its frame itself: each channel of every drawn texel whose paint `grade.keep` does
+    /// not hold becomes `c × mul + add`, rounded and clamped to a byte. The same result, bit for
+    /// bit, as [`IsoFrame::light`] under a white ambient with no pools and this grade. Call it
+    /// where [`IsoFrame::light`] would go: after the shading, edges and exploration mask. An
+    /// identity grade changes nothing; empty pixels stay empty.
+    pub fn grade(&mut self, grade: &SceneGrade) {
+        if grade.is_identity() {
+            return;
+        }
+        for t in self.texels_mut() {
+            if t.is_empty() || grade.keep.contains(&t.paint) {
+                continue;
+            }
+            t.color = grade.apply(t.color);
+        }
     }
 }
 

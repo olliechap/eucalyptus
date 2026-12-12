@@ -2,6 +2,18 @@
 
 use euc_math::{det, Vec2, Vec3};
 
+/// What [`IsoCamera::clamp_to_ground_with`] keeps on the map (ISO-44).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ClampMode {
+    /// The view's four corners, put on the ground, stay within the map grown by `overscan_m`
+    /// metres on every side (0: never past the edge). An overscan that is not positive and
+    /// finite counts as 0.
+    Corners { overscan_m: f32 },
+    /// Only the ground point under the view's centre stays on the map, so the view follows to
+    /// the edge and half a view past it, however small the map.
+    Centre,
+}
+
 /// A fixed orthographic view of the world: ground plane `x`, `y` (x right and y down when `yaw`
 /// is 0, as in the top-down crates), `z` up, in metres.
 ///
@@ -257,19 +269,40 @@ impl IsoCamera {
     /// centre is clamped on each ground axis; on an axis where the view is wider than the map
     /// it is centred. Call it after the follow camera's `look_at_px` and before drawing.
     pub fn clamp_to_ground(&mut self, lo: Vec2, hi: Vec2, height: f32) {
+        self.clamp_to_ground_with(lo, hi, height, ClampMode::Corners { overscan_m: 0.0 });
+    }
+
+    /// [`IsoCamera::clamp_to_ground`] with a choice of what stays on the map (ISO-44).
+    /// [`ClampMode::Corners`] keeps the four corners inside `lo` to `hi` grown by `overscan_m`
+    /// metres on every side, so a game lets the view pass the map's edge on purpose (and a map
+    /// smaller than the view's ground footprint is followed, not centred, once the overscan
+    /// makes room); [`ClampMode::Centre`] keeps only the ground point under the view's centre
+    /// inside `lo` to `hi`. `Corners { overscan_m: 0.0 }` is [`IsoCamera::clamp_to_ground`].
+    pub fn clamp_to_ground_with(&mut self, lo: Vec2, hi: Vec2, height: f32, mode: ClampMode) {
         let unshifted = IsoProjection {
             origin: Vec2::ZERO,
             ..self.projection
         };
         let at = |p: Vec2| unshifted.screen_to_plane(p, height);
-        let g0 = at(Vec2::ZERO);
-        let (gx, gy) = (at(Vec2::new(1.0, 0.0)) - g0, at(Vec2::new(0.0, 1.0)) - g0);
-        let half = self.view * 0.5;
-        // How far the view's corners reach from its centre on each ground axis.
-        let reach = Vec2::new(
-            gx.x.abs() * half.x + gy.x.abs() * half.y,
-            gx.y.abs() * half.x + gy.y.abs() * half.y,
-        );
+        let (lo, hi, reach) = match mode {
+            ClampMode::Corners { overscan_m } => {
+                let o = if overscan_m.is_finite() && overscan_m > 0.0 {
+                    overscan_m
+                } else {
+                    0.0
+                };
+                let g0 = at(Vec2::ZERO);
+                let (gx, gy) = (at(Vec2::new(1.0, 0.0)) - g0, at(Vec2::new(0.0, 1.0)) - g0);
+                let half = self.view * 0.5;
+                // How far the view's corners reach from its centre on each ground axis.
+                let reach = Vec2::new(
+                    gx.x.abs() * half.x + gy.x.abs() * half.y,
+                    gx.y.abs() * half.x + gy.y.abs() * half.y,
+                );
+                (lo - Vec2::splat(o), hi + Vec2::splat(o), reach)
+            }
+            ClampMode::Centre => (lo, hi, Vec2::ZERO),
+        };
         let centre = at(self.center_px);
         let fit = |c: f32, lo: f32, hi: f32, r: f32| {
             if hi - lo <= 2.0 * r {

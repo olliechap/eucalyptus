@@ -4363,3 +4363,108 @@ the cause is recorded with the evidence that it cannot be lifted in a headless r
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak);
 [web-play.md](../../web-play.md) ("Checking it").
+
+### VER-57 `xtask web --page`: check a game's own page without a browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | VER-55 | review |
+
+**Goal.** Filed from a game's feedback: `xtask web --smoke --no-browser` (VER-55) checks only the
+`index.html` it writes, but a game kept a page of its own, whose imports, the names it calls on
+the module and on the wasm's exports, the files it names and the `.wasm` it loads went unchecked.
+`--page <file>` checks that page against the build's JS glue and wasm.
+
+**Read first.** VER-55; `xtask/src/web_static.rs`; `xtask/src/web.rs` (`Args`); `main.rs`'s
+`web`.
+
+**Change.** `web_static.rs`: `check_page` and `PageCheck`, an HTML start-tag reader (comments
+skipped, script bodies not read for tags), import bindings (default, namespace, named, and
+`await import(…)` bound or destructured), the names read off a namespace or off what init
+returns, and the files a script loads by a literal. `web.rs`: `--page`. `main.rs`: the check runs
+after the build in both smoke modes, and without `--smoke` too. Docs: web-play.md, the guide's
+web page, `what-to-use.md`, the verification spec, `progress.md`, the make-a-game skill.
+
+**Steps.** Paths are read from the page's folder as the site's root (a leading `/` too); URLs
+elsewhere (`https:`, `//`, `data:`, `blob:`, `#`) are skipped. Checked:
+- every `src` and `href` of a tag but `<a>`, and the `euc-content` and `euc-content-variants`
+  metas, names a file that is there;
+- every module script (inline or `src`) imports files that are there, takes only names its module
+  exports (named imports, `ns.name` off a namespace, destructured `await import(…)`), and loads
+  files that are there by `fetch("…")`, `new URL("…", import.meta.url)` (from the script's
+  folder) and any `.wasm` literal;
+- exactly one wasm-bindgen module (holding `__wbg_get_imports`) is imported; its snippets are
+  there; the wasm the page hands init (or the module's default) matches it by `check_glue`;
+- every name read off what init returns (`const w = await init(…); w.name`, `initSync`,
+  `ns.default`) is a wasm export.
+
+**Tests.** Fixture pages written by the tests: one that passes (two module scripts, a namespace
+and a dynamic import, a stylesheet, a fetched level, a `new URL` icon, the content meta); a
+missing wasm export, a missing module export and a glue against a wasm without what it calls each
+fail naming the name; missing files fail naming each; the page xtask writes passes as a game page;
+the tag and binding readers.
+
+**Settings.** None.
+
+**Done when.** The tests pass; `web --smoke --no-browser --page <copy of the written page>` passes
+and fails on a page that reads a missing export; `check-plan` passes.
+
+**Review.**
+- Static only: a page that names a file through a computed string is not followed.
+- The browser smoke still plays the page xtask writes; with `--page` the page is checked
+  statically first, in both modes.
+
+**Spec.** [web-play.md](../../web-play.md) ("Checking it"); the verification spec's
+Implementation status.
+
+**Built (review).** As above. With `--package` the page is still checked where it is, against the
+files it names (a game page names the unhashed build, not the release). When the page loads a
+module other than the build's `game.js`, the run prints a note naming both and goes on. Tests: 5
+in `web_static::tests` (`a_game_page_that_holds_together_passes`,
+`a_game_page_that_calls_a_missing_export_fails`, `a_game_page_that_names_a_missing_file_fails`,
+`the_engine_page_passes_as_a_game_page`, `page_tags_and_bindings_are_read`) and
+`web::tests::the_page_and_target_dir_flags_are_read`. Run in a cloud container (wasm-bindgen
+0.2.130): `web --smoke --no-browser` on the fixture, then with `--page` on a copy of the written
+page beside the site, one in its parent folder importing `./site/game.js` and reading
+`exports.memory` off `await init(…)` (both pass), and one reading `exports.not_a_real_export`,
+which fails naming it.
+
+### VER-58 `xtask web` builds an outside game under the engine's target
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | VER-31, PKG-24 | review |
+
+**Goal.** Filed from a game's feedback: with no `CARGO_TARGET_DIR`, `xtask web --manifest-path
+<game>` built into the game's own `target/`, where cargo also runs build scripts, so a game on a
+mount without exec failed with "Permission denied".
+
+**Read first.** `xtask/src/web.rs` (`run`, `Game::read`); `xtask/src/target_guard.rs`;
+`starter.rs`'s `step_env`.
+
+**Change.** `web.rs`: `build_target`, `GAME_TARGETS`, `--target-dir`. Docs: web-play.md, the
+guide's web page, CONTRIBUTING.md, `progress.md`.
+
+**Steps.** The wasm is built in, by precedence: `--target-dir <dir>`; `CARGO_TARGET_DIR` in the
+process or the build's variables (left to cargo); the engine workspace's own target for a game in
+it (the fixtures, as before); otherwise `<engine target>/web-games/<workspace folder>-<16 hex of
+FNV-1a of its path>`, one per game workspace, kept between runs so a rebuild is incremental.
+
+**Tests.** `a_game_outside_the_engine_builds_under_the_engine_target`: the key, its stability and
+its difference for a same-named game elsewhere, each override, and `--target-dir` over all.
+
+**Settings.** None.
+
+**Done when.** The test passes and the fixture smoke builds as before; `check-plan` passes.
+
+**Review.** A game's own `target/` is no longer used by `xtask web` unless `CARGO_TARGET_DIR` or
+`--target-dir` names it. Each game workspace gets its own folder, so engine crates are built once
+per game (as they were in the game's own target), never shared with the engine workspace's
+builds (NETC-27).
+
+**Built (review).** As above. `xtask web` prints `building in <dir>` when it chooses the folder.
+`cargo metadata` and the TLS check are unchanged (they build nothing). Run: the fixture's
+no-browser smoke built in the engine's target as before; a copy of the 2D fixture as a workspace
+of its own in `/tmp` (path dependencies on the engine) built in
+`target/web-games/euc-outside-game-<hash>` with no `target/` in the game's folder, passed the
+no-browser smoke, and a second run (with `--page` on a page beside it) rebuilt in 0.2 s.

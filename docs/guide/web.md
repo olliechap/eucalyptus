@@ -19,6 +19,12 @@ differ), writes the page and its loader, and serves the folder on a loopback por
 picks the bin when there are several; `--content <content.mpak>` ships a cooked package beside
 the page, which the client fetches and reads from memory.
 
+The wasm is built under the engine's target folder (`engine/target/web-games/<game folder>-<hash>`,
+one per game, kept between runs), not in the game's own `target/`, so a game on a mount that
+cannot run programs builds too (VER-58, at `review`). `--target-dir <dir>` or
+`CARGO_TARGET_DIR` picks another folder. A `build.target-dir` in the game's own
+`.cargo/config.toml` is overridden by this default: pass `--target-dir` to keep it.
+
 A 2D game's browser build needs `default-features = false` on `euc_client` (no `world`, `opus`,
 `https` or `online`), as every 2D game already has.
 
@@ -34,6 +40,22 @@ import is provided by the page's script and every export it calls is in the wasm
 to check the release); run the browser smoke where Chromium is installed before a release. A game can also read its own frame back in the page with
 `ClientDesc::frame_checks` and `Client::check_frame`, because a screenshot of a WebGPU canvas is
 blank ([Checking frames](checking-frames.md)).
+
+If the game keeps a page of its own instead of the one xtask writes, add `--page <file>` (VER-57,
+at `review`). Without playing it, xtask checks that every file the page names (`src`, `href`,
+the `euc-content` meta, `fetch("…")`, `new URL("…", import.meta.url)`, the `.wasm` it hands
+init) is there, read from the page's folder; that every name it imports from a module or reads
+off a namespace is exported; that the wasm-bindgen module it imports matches the wasm it loads;
+and that every name it reads off what `init` returns (`const w = await init(); w.name`) is a wasm
+export. It runs with `--smoke --no-browser` and before the browser smoke, which still plays
+xtask's own page:
+
+```bash
+cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <game>/web/pkg --smoke --no-browser --page <game>/web/index.html
+```
+
+Keep the page out of the `--out` folder (xtask writes its own `index.html` there), and name
+files by literal paths: a URL built at run time is not followed.
 
 ## Package a release
 
