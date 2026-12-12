@@ -3214,7 +3214,19 @@ builds them, with the #1044 review's C5 to C7.
   - Added loss on one host's loopback comes out at exactly 0: each side's declared losses equal
     its conditioner's drops. The counts are reported beside the percentages.
   - The page steps from a timer, not `requestAnimationFrame`, for the reason under "The pace".
-- **Evidence.** EVIDENCE_PART2
+- **Evidence.** The logs and reports are in the project's `ci-logs/p4w/ver34/` (`p2-*-de4ccbcf6`),
+  not the repository. At de4ccbcf6 the nightly step's command (3 native clients and 1 in the
+  browser, 3 minutes, seed 1) passed twice, comparing 537 and 535 digests with 0 mismatches and
+  at least 98.3% coverage. The browser client signed in, the unlisted origin's sign-in was
+  refused, no transcript, gateway log or report held the session key, the shared gateway
+  dropped 0 datagrams, the page's inbox dropped 0, and the browser's round trip (p50 112.6 ms)
+  sat beside the native clients' (116 and 128 ms). 4 native and 2 browser clients behind the
+  one gateway passed for 3 minutes (715 digests compared, 0 mismatches, 0 gateway drops). The
+  fault run (2 clients, 1 in the browser, 60 s) failed on `same_state` alone, naming client 1
+  at tick 960. No browser, gateway, services or child was left after any run. The targeted
+  gate (fmt, clippy native and wasm, the session tools', engine tools', transport, client,
+  build and xtask tests, and the deps, server, settings, plan, lockfile, feature-test and
+  test-hook checks) passed at the same head.
 
 ### VER-35 Tests never share a scratch folder
 
