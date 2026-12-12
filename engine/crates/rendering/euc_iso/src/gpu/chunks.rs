@@ -877,7 +877,7 @@ impl GpuChunkCache {
     /// key order) and then `dynamic` gives, and what [`ChunkCache::compose`] then
     /// [`IsoFrame::draw`](crate::IsoFrame::draw) give on the CPU.
     ///
-    /// Swaying rasters land after their chunk's, moved sideways by [`sway_offset`] at the
+    /// Swaying rasters land after their chunk's, moved sideways by [`sway_offset`](crate::sway_offset) at the
     /// flutter step. A layered frame ([`IsoGpu::layered_frame`]) needs a cache with layers
     /// ([`GpuChunkCache::with_layers`]) and gets every layer it keeps (ISO-24).
     pub fn compose(
