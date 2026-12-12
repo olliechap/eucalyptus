@@ -41,6 +41,7 @@ mod web_3d;
 mod web_budget;
 mod web_net;
 mod web_soak;
+mod web_static;
 mod web_storage;
 
 fn main() {
@@ -1040,6 +1041,9 @@ fn ci(args: Vec<String>) {
             }
             println!("{why}, and {} must run", step.name);
             println!("(CONTRIBUTING.md says how to install them; or pass --allow-missing chromium to skip it and say so)");
+            if xtask_args.first().map(String::as_str) == Some("web") {
+                println!("({})", web::NO_BROWSER_HINT);
+            }
             return StepOutcome::failed(why, 0);
         }
         // The wasm-only tests need node, the wasm32 target and the pinned
@@ -1790,11 +1794,17 @@ fn web(args: Vec<String>) {
         }
     };
     args.resolve(&root, &target_guard::target_dir(&root));
-    if args.smoke.is_some()
-        && let Some(missing) = web::smoke_missing(&root)
-    {
-        eprintln!("web smoke: {missing}");
-        std::process::exit(1);
+    if args.smoke.is_some() {
+        // The no-browser smoke needs no Chromium (VER-55); a browser smoke without one names it.
+        let missing = if args.no_browser {
+            web::smoke_missing_for(&root, false)
+        } else {
+            web::smoke_missing_with_hint(&root)
+        };
+        if let Some(missing) = missing {
+            eprintln!("web smoke: {missing}");
+            std::process::exit(1);
+        }
     }
     let built = match web::run(&root, &args) {
         Ok(built) => built,
@@ -1818,7 +1828,18 @@ fn web(args: Vec<String>) {
         }
         None => built.dir.clone(),
     };
-    if let Some(shot) = &args.smoke {
+    if args.smoke.is_some() && args.no_browser {
+        match web_static::check_site(&site) {
+            Ok(check) => println!("{}", check.line()),
+            Err(err) => {
+                eprintln!(
+                    "web smoke (no browser): {} does not hold together:\n{err}",
+                    site.display()
+                );
+                std::process::exit(1);
+            }
+        }
+    } else if let Some(shot) = &args.smoke {
         let adapter;
         match web::smoke(&site, shot, args.fixture) {
             Ok(smoke) => {
@@ -1941,7 +1962,7 @@ fn plays_a_page(xtask_args: &[String]) -> bool {
     matches!(
         xtask_args.first().map(String::as_str),
         Some("web" | "web-3d" | "web-net")
-    )
+    ) && !xtask_args.iter().any(|arg| arg == "--no-browser")
 }
 
 /// `xtask web-net` (KERN-45): a browser client joins a dedicated server through the WebTransport
@@ -2095,6 +2116,8 @@ mod browser_step_tests {
         assert!(plays_a_page(&args(&["web", "--smoke"])));
         assert!(plays_a_page(&args(&["web-3d"])));
         assert!(plays_a_page(&args(&["web-net"])));
+        // VER-55: the no-browser smoke plays nothing.
+        assert!(!plays_a_page(&args(&["web", "--smoke", "--no-browser"])));
         for other in [
             &["web-storage", "--full"][..],
             &["wasm-test"],
