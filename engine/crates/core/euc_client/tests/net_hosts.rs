@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use euc_client::{NetClientDesc, NetClientLoop};
 use euc_ecs::{World, WorldDesc};
 use euc_input::{InputFrame, InputSchema};
-use euc_kernel::{AppDesc, AppMode};
+use euc_kernel::{AppDesc, AppMode, JobMode, JobSystem};
 use euc_netcode::{netcode_channels, InputRequest, NetcodeConfig, Prediction};
 use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, StepMode};
 use euc_replication::{replication_channels, NetClassDesc, ReplicationConfig, ReplicationRegistry};
@@ -78,25 +78,33 @@ fn token() -> ConnectToken {
 }
 
 /// A world with physics in `mode` and the registry both sides share.
-fn world(mode: StepMode) -> (World, std::sync::Arc<ReplicationRegistry>) {
+fn world(
+    mode: StepMode,
+    jobs: Option<&std::sync::Arc<JobSystem>>,
+) -> (World, std::sync::Arc<ReplicationRegistry>) {
     let mut world = World::new(WorldDesc::default());
-    PhysicsPlugin::new(PhysicsWorldDesc {
+    let mut physics = PhysicsPlugin::new(PhysicsWorldDesc {
         tick_hz: HZ,
         ..PhysicsWorldDesc::default()
     })
-    .with_step_mode(mode)
-    .install(&mut world)
-    .unwrap();
+    .with_step_mode(mode);
+    if let Some(jobs) = jobs {
+        physics = physics.with_jobs(std::sync::Arc::clone(jobs));
+    }
+    physics.install(&mut world).unwrap();
     let mut b = ReplicationRegistry::builder();
     b.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
     let registry = std::sync::Arc::new(b.finish(&mut world).unwrap());
     (world, registry)
 }
 
-fn app() -> AppDesc {
+fn app(jobs: Option<&std::sync::Arc<JobSystem>>) -> AppDesc {
     AppDesc {
         mode: AppMode::Test,
         tick_rate: HZ,
+        job_mode: jobs.map_or(JobMode::Normal, |j| j.mode()),
+        // A given pool's own worker count stands (KERN-41 checks the mode).
+        workers: jobs.map_or(AppDesc::default().workers, |_| None),
         ..AppDesc::default()
     }
 }
@@ -128,11 +136,21 @@ fn kept(t: &TelemetryClient) -> Events {
 }
 
 fn server(net: &LoopbackNet, settings: TelemetrySettings) -> DedicatedServerHost {
+    server_on(net, settings, None)
+}
+
+/// [`server`], its app and its world's physics on `jobs` when given (KERN-43).
+fn server_on(
+    net: &LoopbackNet,
+    settings: TelemetrySettings,
+    jobs: Option<&std::sync::Arc<JobSystem>>,
+) -> DedicatedServerHost {
     let mut desc = EndpointDesc::server(PROTOCOL, layout(), key());
     desc.crypto.cookie_key = Some(Key::derive("cookie", b"kern-35"));
-    let (world, registry) = world(StepMode::Full);
+    let (world, registry) = world(StepMode::Full, jobs);
     DedicatedServerHost::new(DedicatedServerDesc {
-        app: app(),
+        app: app(jobs),
+        jobs: jobs.cloned(),
         endpoint: Endpoint::loopback(desc, net, addr(SERVER_PORT)).unwrap(),
         clock: NetClock::Simulated { start: START },
         world,
@@ -152,11 +170,17 @@ fn server(net: &LoopbackNet, settings: TelemetrySettings) -> DedicatedServerHost
 }
 
 fn client(net: &LoopbackNet) -> NetClientLoop {
+    client_on(net, None)
+}
+
+/// [`client`], its app and its world's physics on `jobs` when given (KERN-43).
+fn client_on(net: &LoopbackNet, jobs: Option<&std::sync::Arc<JobSystem>>) -> NetClientLoop {
     let desc = EndpointDesc::client(PROTOCOL, layout());
-    let (world, registry) = world(StepMode::External);
+    let (world, registry) = world(StepMode::External, jobs);
     NetClientLoop::connect(
         NetClientDesc {
-            app: app(),
+            app: app(jobs),
+            jobs: jobs.cloned(),
             endpoint: Endpoint::loopback(desc, net, addr(CLIENT_PORT)).unwrap(),
             token: token(),
             clock: NetClock::Simulated { start: START },
@@ -438,4 +462,45 @@ fn with_upload_off_neither_host_keeps_anything() {
     let run = run(off);
     assert!(run.connected, "the session ran");
     assert_eq!((run.client, run.server), (Vec::new(), Vec::new()));
+}
+
+/// KERN-43: a Deterministic dedicated server and client loop, each given a pool its world's
+/// physics was installed on (`PhysicsPlugin::with_jobs`), pass netcode's job-mode check (PHYS-47)
+/// and run on that one pool: the app's pool is the world's `SimJobs` pool. Before KERN-43 the
+/// hosts made their own pool, so netcode refused such a world or the game ran two pools.
+#[test]
+fn deterministic_hosts_run_on_the_pool_their_worlds_share() {
+    let pool = || {
+        std::sync::Arc::new(JobSystem::with_mode(
+            2,
+            JobMode::Deterministic {
+                single_thread: false,
+            },
+        ))
+    };
+    let (server_pool, client_pool) = (pool(), pool());
+    let net = LoopbackNet::new();
+    let mut server = server_on(&net, on(), Some(&server_pool));
+    let mut client = client_on(&net, Some(&client_pool));
+    let one_pool = |app: &euc_kernel::App, world: &std::sync::Mutex<World>, pool| {
+        let world = world.lock().unwrap();
+        let sim = &world.resource::<euc_physics::SimJobs>().unwrap().0;
+        std::sync::Arc::ptr_eq(app.shared_jobs(), pool) && std::sync::Arc::ptr_eq(sim, pool)
+    };
+    assert!(one_pool(server.app(), server.world(), &server_pool));
+    assert!(one_pool(client.app(), client.world(), &client_pool));
+    let client_t = TelemetryClient::new(
+        EventRegistry::engine().unwrap(),
+        on(),
+        BuildId(0xb1),
+        SessionId(43),
+    );
+    let mut connected = false;
+    for _ in 0..QUIT {
+        server.step_ticks(1);
+        client.frame(DT, &client_t);
+        connected |= client.is_connected();
+    }
+    assert!(connected);
+    assert!(one_pool(client.app(), client.world(), &client_pool));
 }

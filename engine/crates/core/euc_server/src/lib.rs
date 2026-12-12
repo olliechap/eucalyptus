@@ -27,7 +27,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use euc_ecs::World;
 use euc_input::InputSchema;
 use euc_kernel::{
-    App, AppDesc, AppMode, FramePhase, KernelError, LoopClock, ServerRunSummary, TickReport,
+    App, AppDesc, AppMode, FramePhase, JobSystem, KernelError, LoopClock, ServerRunSummary,
+    TickReport,
 };
 use euc_netcode::{
     LocalSeats, NetcodeConfig, NetcodeError, NetcodeServer, NetcodeServerPlugin, Prediction,
@@ -71,6 +72,11 @@ pub struct DedicatedServerDesc {
     /// The kernel app's description. Its mode is set to [`AppMode::Server`]; its tick rate must
     /// be netcode's and the world physics' rate.
     pub app: AppDesc,
+    /// The job pool the app runs on (KERN-43). `Some` builds the app with [`App::with_jobs`],
+    /// which refuses a pool whose mode or worker count is not `app`'s (KERN-41), so the game
+    /// can give the same pool to the world's physics with `PhysicsPlugin::with_jobs` and run one
+    /// pool, not two. `None` makes the app's own pool with [`App::new`].
+    pub jobs: Option<Arc<JobSystem>>,
     /// The server's endpoint, bound (UDP, or loopback in tests) with the game's key and channel
     /// layout, which must carry replication's and netcode's channels.
     pub endpoint: Endpoint,
@@ -161,10 +167,14 @@ impl DedicatedServerHost {
                 asked: desc.local_seats,
             });
         }
-        let mut app = App::new(AppDesc {
+        let app_desc = AppDesc {
             mode: AppMode::Server,
             ..desc.app
-        })?;
+        };
+        let mut app = match desc.jobs {
+            Some(jobs) => App::with_jobs(app_desc, jobs)?,
+            None => App::new(app_desc)?,
+        };
         let endpoint = Arc::new(Mutex::new(desc.endpoint));
         let events = Arc::new(Mutex::new(TransportEvents::default()));
         let world = Arc::new(Mutex::new(desc.world));

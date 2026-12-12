@@ -74,7 +74,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_ecs::{Entity, SystemDesc, World};
 use euc_input::{InputFrame, InputSchema};
-use euc_kernel::{App, EnginePlugin, FramePhase, JobMode, JobSystem};
+use euc_kernel::{App, EnginePlugin, FramePhase, JobMode};
 use euc_physics::{
     PhysicsWorld, SimJobs, StepMode, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_OUT,
     TRANSFORM_ACCESS,
@@ -414,7 +414,6 @@ struct ClientState {
     frame: InputFrame,
     message: Vec<u8>,
     decay: VisualDecay,
-    jobs: JobSystem,
     tick_dt: f64,
     /// Whether a tick was predicted since the last send.
     send: bool,
@@ -548,7 +547,6 @@ impl NetcodeClientPlugin {
             frame: InputFrame::new(0, axes),
             message: Vec::new(),
             decay: VisualDecay::new(),
-            jobs: JobSystem::new(0),
             tick_dt: 1.0 / f64::from(hz),
             send: false,
             last_sent: None,
@@ -721,9 +719,7 @@ impl EnginePlugin for NetcodeClientPlugin {
                     PredictedStep::Hold => {
                         st.counts.holds += 1;
                         // Nothing predicted: kinematic proxies still reach their targets.
-                        if let Some(physics) = world.resource_mut::<PhysicsWorld>()
-                            && let Err(e) = physics.step_subset(&st.jobs, st.tick_dt, &[])
-                        {
+                        if let Some(Err(e)) = st.predict.step_held(&mut world, st.tick_dt) {
                             tracing::warn!("netcode: a held tick's physics failed: {e}");
                         }
                         return;
@@ -936,6 +932,17 @@ impl NetcodeClient {
     /// Clock sync as it stands.
     pub fn clock_sync(&self) -> Option<ClockSync> {
         Some(lock(&self.state, "netcode")?.sync.clone())
+    }
+
+    /// The job modes of the pools the client's last held tick and last predicted tick stepped
+    /// physics on: the world's `SimJobs` pool (NETC-56). `None` before the first of each.
+    pub fn physics_pool_modes(&self) -> (Option<JobMode>, Option<JobMode>) {
+        lock(&self.state, "netcode").map_or((None, None), |st| {
+            (
+                st.predict.held_pool_mode(),
+                st.predict.predicted_pool_mode(),
+            )
+        })
     }
 
     pub fn step_counts(&self) -> StepCounts {

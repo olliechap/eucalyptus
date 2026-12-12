@@ -64,6 +64,7 @@ fn server(net: &LoopbackNet) -> DedicatedServerHost {
             tick_rate: HZ,
             ..AppDesc::default()
         },
+        jobs: None,
         endpoint: Endpoint::loopback(desc, net, addr(SERVER_PORT)).unwrap(),
         clock: NetClock::Simulated { start: START },
         world,
