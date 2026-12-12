@@ -2229,7 +2229,7 @@ Still open:
 - Person check: LGT-34: on the reference GPU, run `measure_capture_encode_two_region` (both variants, one 128² capture) beside APIPE-40's `bench_capture_encode` line, and confirm the default (two-region on at High and Ultra only): if the two-region encode is over the 0.6 ms hard limit, file a WP to turn it off at High or make the score cheaper. (batch39-ruling-a.md P2)
 - Person check: LGT-37: on the reference GPU, run `cargo test --release -p euc_lighting --test probe_pages -- --ignored measure_probe_pages --nocapture` and record `lighting.resolve` flat and paged (lavapipe: 1.95 and 3.59 ms at 256²), and the forward pass with paged probes; a cost a person finds too high goes to a WP (a budget row or a cheaper lookup). (batch39-ruling-a.md P2)
 - Person check: REND-33: run `cargo test --release -p euc_renderer --test bench_rebase -- --ignored --nocapture` on the reference machine and record the `bench_rebase` samples in `verify/baselines/reference/euc_renderer.json` (≤ 1.5 ms, hard limit 3 ms; 4.4 ms on the 2.1 GHz container, almost all for the 16,384 full instances). A hard-limit miss files the cell-relative full instances named in REND-33's Still open.
-- Person check: POST-18: on the reference GPU at 4K with DRS held at 0.5, time the fog, cluster and cloud passes against the same passes at a native 0.5 render size; the difference is the cost of dispatching over the allocation, which POST-27 removes (`reviews/done-sweep/batch42-ruling-a.md` R2); since POST-27 (done) the dispatches cover the rectangle, so the two should be close, and this run is also POST-27's re-timing (`reviews/done-sweep/sweep-all-d-ruling.md` row 10).
+- Person check: POST-18: on the reference GPU at 4K with DRS held at 0.5, time the fog, cluster and cloud passes against the same passes at a native 0.5 render size; the difference is the cost of dispatching over the allocation, which POST-27 removes (`reviews/done-sweep/batch42-ruling-a.md` R2); since POST-27 (done) the dispatches cover the rectangle, so the two should be close, and this run is also POST-27's re-timing (`reviews/done-sweep/sweep-all-d-ruling.md` row 10). In the same session, record post's passes' GPU times (TAA, bloom, composite and tonemap) at those settings: POST-30's `hdr_finite` entry rule runs on every colour post reads and has no hardware figure; a cost a person finds too high goes to a POST WP (`reviews/p4w-pr1037-review.md` N2; `reviews/done-sweep/sweep2-a-ruling.md` row 5).
 - Person check: TERR-26: on reference hardware, run `cargo test --release -p euc_terrain_cook --test bench_editor -- --ignored --nocapture` and record `euc_terrain::bench_brush_stroke` (≤ 8 ms, hard limit 16 ms; 18.5 ms on a 4-core container, so TERR-37 is filed) and `euc_terrain::bench_region_recook` (≤ 1 s, 3 s; 475 ms there) into their rows of `verify/baselines/reference/euc_terrain.json` (`reviews/done-sweep/batch43-ruling-a.md` A1).
 - Person check: WPART-28: WPART-19's incremental HLOD rebuild on the P4 world's cook (`eucalyptus-cook world hlod`, one moved object), against the budget row's 20 s target and 60 s hard limit.
 - Person check: LGT-09: the surface cache update's GPU time at Medium and High on the reference GPU (`measure_surface_cache_update` prints it), against the spec's 1.0 ms for both caches.
@@ -2465,6 +2465,11 @@ Still open:
 - Person check: APIPE-50b, APIPE-50c: on a device with `texture-compression-etc2` (a phone browser's adapter, an Apple GPU or a Vulkan driver with ETC2), run `euc_renderer`'s `etc2_every_mode_matches_the_gpu`, `eac_matches_the_gpu` and `etc2_formats_upload_as_they_are_where_the_device_has_etc2`, `euc_renderer_vt`'s `gpu_block_pages_match_the_twin` and `gpu_without_etc2_transcodes_to_the_same_image`, and `euc_geometry`'s `compressed_impostors_draw_on_a_device_with_or_without_their_family`. Confirm the first two compare rather than skip, and that the default device holds the ETC2 formats as they are (`transcodes()` false, the log's `native true`) while the device with ETC2 withheld decodes and samples the same. On lavapipe only the CPU and transcode paths have run. (sweep-all-a2-ruling rows 8, 9)
 - Person check: APIPE-50b: on a phone browser, load a 3D game's release with both packages; confirm the log names the ETC2 package, record the adapter's compression flags, and measure the load time and memory against the same page with only the BC package, including the single-thread wasm32 CPU decode the container could not measure. Since APIPE-50c, impostor atlases and virtual-texture pages are ETC2 and EAC (HDR pages RGB9E5) in that package, so the figure is the variant's final one; record whether the test game uses either. (`reviews/apipe50-encoder-ruling.md` C10; sweep-all-a2-ruling row 8)
 - Person check: PLAT-35: on Windows, a crash report and a hang report written by a game started from cmd and again from Git Bash (where `HOME` is `/c/Users/<name>` and `USERPROFILE` is `C:\Users\<name>`) write the home folder as `~` in both spellings; `home_dirs()` lists both forms. The rule itself is pure and tested on every host (`windows_reads_both_home_variables_in_both_forms`); this checks the environment Windows gives a process. (sweep-all-b-ruling.md row 6)
+- Person check: PLAT-37, PLAT-38, INPUT-19, UI-23: on an Android phone in Chrome and an iPhone in Safari, open the touch page (VER-60: `cargo run -p xtask -- web --manifest-path engine/xtask/fixtures/web_touch/Cargo.toml --out target/web-touch --serve 8080`; Android `adb reverse tcp:8080 tcp:8080` then `http://localhost:8080`; iPhone over the LAN or a static host). Landscape: a tap on the canvas moves the cursor to the finger and clicks once, and the panel says `pointer: touch`; the page never scrolls, zooms, pulls to refresh or shows a long-press menu (PLAT-37, UI-23's page rules). The first touch shows the controls (Automatic); the stick's knob follows the left thumb, its speed grows with the push and its facing stays on release, and a thumb that leaves the stick's region keeps it; a right thumb on a button acts while the stick is held; a held button's time grows; a drag on the aiming button draws the reach, line and dot (INPUT-19, UI-23). With `input.touch_controls` Off the finger is only the pointer. Loaded upright, no prompt shows until the first touch; then "Turn your phone sideways" covers the controls (UI-25); turned, it goes; save a screenshot each way and say whether the default `thumb_layout` fits a thumb (UI-23). With sound playing, go to the home screen for 10 s and back: the sound stopped and resumes, and the game time did not jump (PLAT-38). (sweep2-b-ruling rows 2, 3, 4, 6)
+- Person check: PLAT-37: on a Windows touch screen, the touch page run natively (`cargo run -p web_touch --release`): one press per tap in the event log; after the finger lifts the panel still says `pointer: touch`, and with `input.touch_controls` Automatic the controls stay shown. winit 0.30.13 forwards Windows's promoted mouse messages unfiltered, so both may flip to the mouse after each lift; if they do, file a platform fix. (sweep2-b-ruling row 2)
+- Person check: PLAT-38: in desktop Chrome, Firefox and Safari with sound out, the touch page (V1's build): start its sound with a click; another tab for 10 s and back: the sound stopped while hidden and resumes where it was, and the game time is one step later, not 10 s; a page opened in a background tab starts paused; a right-button hold over the canvas shows no browser menu and the game sees the press and release. This is also the first real output `AudioEngine::set_output_paused` drives. (sweep2-b-ruling row 3)
+- Person check: INPUT-20, UI-25, KERN-47, KERN-48: on the touch page (VER-60) on an Android phone in Chrome and an iPhone in Safari, as PLAT-37's line above. A quick still touch on the stick (under a quarter second) logs one `euc: touch tap` and moves the marker there, and a slow press or a push and return does not (INPUT-20). "Mode" relabels the buttons in place and hides "Act"; with "Act" held by one finger, "Mode" from another releases it at once, and the held finger neither moves the cursor nor clicks until it lifts (INPUT-20, UI-24). Loaded upright, no prompt until the first touch, then the prompt (UI-25). At a device pixel ratio near 3 (the panel's `ui scale` row), the panel's text and the thumb controls are their desktop size, not a third of it, and the `ui.scale` row at 1.5 grows them at once (KERN-47). On the `TouchCanvas` path the controls look like `TouchUi`'s (rings, discs, held accent, labels, aim) and land under the fingers; save a screenshot of each path (KERN-48). On a desktop, a window narrowed to upright with the mouse shows no prompt unless `force_prompt` (UI-25); and the native page (`cargo run -p web_touch --release`) dragged between displays at 100% and 200% keeps its text and controls the same physical size (KERN-47). (reviews/done-sweep/sweep2-d-ruling.md rows 2, 4, 6, 7)
+- Person check: ISO-26, ISO-30, ISO-31, ISO-32, ISO-33, ISO-35, ISO-36, ISO-40, ISO-43, ISO-45: on real GPU hardware (at least one of Vulkan or DX12 on Windows or Linux, and Metal on an Apple GPU), from `engine/`, run `EUC_REQUIRE_GPU=1 cargo test -p euc_iso --lib gpu::`; the log's "GPU tests run on adapter" line must name the hardware GPU, not llvmpipe, and every test must pass (the round 2 parity tests ran on llvmpipe only; `gpu::tufts_tests` and `dither_amounts_and_ramp_finishes_match_the_cpu_exactly` assert exact equality). A failure goes to a WP. Then, in a game that draws through `IsoGpuPasses` and `GpuChunkCache`, look at a lit scene with a shadow tint, contact marks, gloss and bounce, tinted edges, the night grade with pools of light, a cool ground shadow tint (`ShadowTint::with_ground`) beside warm walls and trunks, the same night grade with no lights (`IsoFrame::grade` or `IsoGpuPasses::grade`), and tufts and bending canopies in a gust, natively and in its web build in desktop Chrome on WebGPU; no golden judges the look. (reviews/done-sweep/sweep2-c-ruling.md C3; reviews/done-sweep/sweep2-d-ruling.md rows 10 and 12)
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
@@ -2927,7 +2932,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | KERN-45, REPL-47, TRAN-41, ONLN-26 | review |
+| P4w | L | KERN-45, REPL-47, TRAN-41, ONLN-26 | done |
 
 **Goal.** P4w's exit: a browser client joins a dedicated-server session beside native clients. The
 UDP net soak (MCP-23, `gate.net_soak_udp`) already runs a server and native bot clients as separate
@@ -3255,6 +3260,8 @@ builds them, with the #1044 review's C5 to C7.
   transcript, the gateway's log, the step log or the report, with the sign-in token printed as
   `<sign-in token>`. Nothing was left running. The fault and two-browser runs at de4ccbcf6
   stand, as the review allows.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-a-ruling.md` row 4: MARK WITH FILING (VER-61, as VER-57 in the ruling: qa-lead's reading of the provisional browser bounds after five nightly runs); built in #1044 (`577bc1413`) and #1046 (`1068b6fb9`), under `reviews/ver34-scope-ruling.md`, reviewed in `reviews/ver34-pr1044-review.md` and `reviews/ver34-pr1046-review.md` (their conditions met); the nightly step "net soak web" signed in the #1046 review (qa-lead, delegated); its runs in `ci-logs/p4w/ver34/`; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### VER-35 Tests never share a scratch folder
 
@@ -4191,7 +4198,7 @@ step stays under its budget. `cargo run -p xtask -- ci` passes.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | VER-31, PKG-24, VER-32 | review |
+| P4w | L | VER-31, PKG-24, VER-32 | done |
 
 - Provisional on: VER-32 (done), per the ruling.
 
@@ -4278,11 +4285,13 @@ resolves a verify setting); `euc_verify/src/settings.rs`; `euc_client/src/web.rs
 
 **Built.** As the ruling's Q2 and Q3 set out; the verification spec's Implementation status says what it measures. Changes from the plan: the mark's wasm test could not run under `xtask wasm-test`, because `euc_client`'s library tests need its default features and native dev-dependencies on wasm32 (rustls does not build there), so `xtask web`'s smoke checks instead that the page holds exactly one mark, on both backends (`the_smoke_wants_exactly_one_first_frame_mark`); the wasm memory is read once at the window's end through `Runtime.queryObjects`, since `Runtime.getHeapUsage`'s backing stores do not include it; and a page whose loading line went without a mark stops the wait at once (a build older than VER-52). Tests: 12 in `web_budget::tests` (among them `figures_are_judged_against_the_settings_targets`, `a_software_adapter_is_not_judged`, `a_hidden_page_invalidates_the_run` and `first_frame_bytes_split_at_the_mark`), `a_range_answer_reads_only_its_range`, `budget_mode_sends_hashed_files_immutable_and_the_page_no_cache` and the smoke's mark check. SwiftShader evidence (`ci-logs/p4w/ver52-swiftshader-*.log` and report folders, headless, `--runs 1 --warm 0 --window 10`): the 2D fixture's first frame 1.91 s, frames median 16.7 ms, p95 33.4 ms, renderer 112 MiB, wasm 26 MiB, 10.00 MB; the 3D fixture's first frame 16.89 s, renderer 391 MiB, GPU process 1703 MiB, wasm 274 MiB, 14.68 MB, and no frame inside the 10 s window at 1920×1080 on SwiftShader (no screenshot either). The 3D fixture serves no package, so its run has no range bytes; the range fix is covered by its unit test. In this container `google-chrome-stable` is a shim for Playwright's Chromium, which the report records by path. `xtask ci` was not run whole, per the project's CI policy: the gate log lists the targeted steps. The review's follow-up (`reviews/p4w-pr1039-review.md` C1 to C8): the binding limit also reads TaskDuration per frame, and the summary prints TaskDuration and ScriptDuration (cold and warm medians); "not at 1080p" labels; the launch arguments and the display's size and device scale in the fingerprint; the minimum, maximum and spread across runs; the frame probe read before `queryObjects`; and the two statements in the verification spec's Implementation status (the proposed web-play.md wording on the GPU process and tab memory, and that the client exposes no WPART-34 cell-arena figure, so VER-20's bullet stays manual). Tests `a_run_off_the_target_canvas_is_labelled_not_at_1080p` and `the_summary_gives_the_spread_across_runs`, and the binding-limit test's task-time case. The 2D evidence was rerun at the follow-up head with `--warm 1` (`ci-logs/p4w/ver52-swiftshader-2d-2.log`).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-a-ruling.md` row 6: MARK; built in #1039 (`a9aac7a76`), filed in #1037, reviewed in `reviews/p4w-pr1039-review.md` (its conditions met); C1 to C8 met at the PR's head (`ci-logs/p4w/ver52-swiftshader-2d-2.log`, `ver52-targeted-a8e035682.log`); the hardware run is VER-33's; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
 ### VER-55 The web smoke without a browser
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-31, PKG-24 | review |
+| P4w | S | VER-31, PKG-24 | done |
 
 **Goal.** Filed from a game's feedback: `xtask web --smoke` (and its `--package` form, which
 smokes `euc-package`'s web release) cannot run without Chromium, so the game checked its build
@@ -4320,7 +4329,7 @@ page, module, snippets and wasm are found from `index.html`, hashed names includ
 **Spec.** [web-play.md](../../web-play.md) ("Checking it"); the verification spec's
 Implementation status.
 
-**Built (review).** As the Change says. `--no-browser` is a mode of `--smoke` only and takes no
+**Built.** As the Change says. `--no-browser` is a mode of `--smoke` only and takes no
 screenshot path; the fixture's golden is not compared in it. The module is the page's import
 holding `__wbg_get_imports`; the wasm is the one `.wasm` name in it (two fail as ambiguous).
 Every miss is listed, one per line. A browser smoke without Chromium, when nothing else is
@@ -4334,6 +4343,8 @@ it too, and the step is not replaced by it. Tests: 7 in `web_static::tests`
 present but unused): `web --smoke --no-browser` passed on the fixture (872 imports, 33 exports
 called; Node's `WebAssembly.Module.imports` gave the same counts), and with `--package` on the
 hashed release, whose report said `wasm-opt: not installed`. `xtask ci` was not run whole.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-a-ruling.md` row 12: MARK (the HOLD released by the stamped log its addendum A3 named); built in #1045 (`e7c870d2f`); no PR review: its Review items checked in that ruling; its four runs at `15e8fcc03` with `wasm-opt` absent from `PATH`, in `ci-logs/p4w/ver55-ver57-15e8fcc03.log` (`EVIDENCE EXIT: 0`; `reviews/done-sweep/sweep2-brief.md`, third note); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### VER-56 Step the browser soak from animation frames
 
@@ -4368,7 +4379,7 @@ the cause is recorded with the evidence that it cannot be lifted in a headless r
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-55 | review |
+| P4w | S | VER-55 | done |
 
 **Goal.** Filed from a game's feedback: `xtask web --smoke --no-browser` (VER-55) checks only the
 `index.html` it writes, but a game kept a page of its own, whose imports, the names it calls on
@@ -4417,7 +4428,7 @@ and fails on a page that reads a missing export; `check-plan` passes.
 **Spec.** [web-play.md](../../web-play.md) ("Checking it"); the verification spec's
 Implementation status.
 
-**Built (review).** As above. With `--package` the page is still checked where it is, against the
+**Built.** As above. With `--package` the page is still checked where it is, against the
 files it names (a game page names the unhashed build, not the release). When the page loads a
 module other than the build's `game.js`, the run prints a note naming both and goes on. Tests: 5
 in `web_static::tests` (`a_game_page_that_holds_together_passes`,
@@ -4429,11 +4440,13 @@ page beside the site, one in its parent folder importing `./site/game.js` and re
 `exports.memory` off `await init(…)` (both pass), and one reading `exports.not_a_real_export`,
 which fails naming it.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 8: MARK (the HOLD released: VER-55 marked in this change, and its Done-when runs logged); built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; its two `--page` runs (pass and fail) at `15e8fcc03` in `ci-logs/p4w/ver55-ver57-15e8fcc03.log` (`EVIDENCE EXIT: 0`; `reviews/done-sweep/sweep2-brief.md`, third note); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
 ### VER-58 `xtask web` builds an outside game under the engine's target
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-31, PKG-24 | review |
+| P4w | S | VER-31, PKG-24 | done |
 
 **Goal.** Filed from a game's feedback: with no `CARGO_TARGET_DIR`, `xtask web --manifest-path
 <game>` built into the game's own `target/`, where cargo also runs build scripts, so a game on a
@@ -4462,12 +4475,14 @@ its difference for a same-named game elsewhere, each override, and `--target-dir
 per game (as they were in the game's own target), never shared with the engine workspace's
 builds (NETC-27).
 
-**Built (review).** As above. `xtask web` prints `building in <dir>` when it chooses the folder.
+**Built.** As above. `xtask web` prints `building in <dir>` when it chooses the folder.
 `cargo metadata` and the TLS check are unchanged (they build nothing). Run: the fixture's
 no-browser smoke built in the engine's target as before; a copy of the 2D fixture as a workspace
 of its own in `/tmp` (path dependencies on the engine) built in
 `target/web-games/euc-outside-game-<hash>` with no `target/` in the game's folder, passed the
 no-browser smoke, and a second run (with `--page` on a page beside it) rebuilt in 0.2 s.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 9: MARK; built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### VER-59 A crashing test binary names the test that was running
 
@@ -4495,3 +4510,92 @@ and one in an `#[euc_test]` fixture each print that test's name under `cargo tes
 `euc_platform`'s crash report still follows; `cargo run -p xtask -- ci`.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test harness).
+
+### VER-60 A touch page for the phone checks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | INPUT-19, INPUT-20, UI-23, UI-24, UI-25, UI-26, KERN-46, KERN-47, KERN-48 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep2-b-ruling.md` row 6 (UI-23), as VER-57 there,
+widened by `reviews/done-sweep/sweep2-d-ruling.md`; renumbered at marking, since #1052 took
+VER-57 and VER-58 and #1053 took VER-59. VER-23 carries phone and touch-screen checks for
+PLAT-37, PLAT-38, INPUT-19, UI-23, INPUT-20, UI-25, KERN-47 and KERN-48, but no page in the
+engine uses the touch controls: the web fixtures press a key or lock the pointer, KERN-46's
+`PanelSample` is not wired to a binary, and VER-57's `--page` checks a page without making one.
+A person with a phone needs one page to load. KERN-48's `TouchCanvas` exists to make a 2D game's
+browser build smaller than `TouchUi` through `update_ui`, and that saving has not been measured.
+
+**Scope.**
+- A fixture crate `engine/xtask/fixtures/web_touch` that runs as a page (`xtask web
+  --manifest-path ...`) and natively (`cargo run -p web_touch`): `PanelSample`'s monospace panel
+  at `Client::ui_scale` and the touch controls over `thumb_layout` at the same scale (one stick,
+  three buttons "Aim", "Mode" and "Act", the first aiming), with rows for `pointer_kind()`,
+  `Client::page_hidden()`, `ui scale`, the game time, each control's value, held time, aim and
+  the stick's last tap; a marker at `Client::cursor_canvas`; a quiet looping chip tune the
+  fixture writes itself, started by the first gesture; and an `euc: touch ...` log line per
+  finger, button and tap event.
+- `Control::TouchTap(TouchStickId(0))` bound with `Trigger::Pressed` moves the marker to the tap.
+  "Mode" toggles a mode that relabels the buttons in place (`TouchUi::set_buttons`) and hides
+  "Act" (`set_touch_button_hidden`).
+- Panel rows the pointer clicks cycle: `input.touch_controls` (Automatic, On, Off), `ui.scale`
+  (1, 1.5), the prompt's `force_prompt`, the ring's `stroke-width` (2, 5), and the drawing path
+  (`TouchUi` through `update_ui`, or `TouchCanvas`).
+- A build switch that leaves `TouchUi` and the UI tree out, so the page builds both ways. The
+  release wasm size of each, built by `xtask web`, is recorded in the Built paragraph and in
+  KERN-48's entry.
+- A way to reach it from a phone: document `adb reverse` for Android; give `xtask web --serve` an
+  opt-in address to listen on beyond loopback (default unchanged), for a phone on the same
+  network.
+- `xtask web --smoke`'s fixture is unchanged; the new page is not a pre-merge step.
+
+**Tests.** The fixture builds for wasm32 and natively (a clippy step or an existing build step
+covers it); a headless native test draws, through each path, one frame with the controls shown
+and the prompt hidden at 640 by 360, and the prompt shown at 360 by 640 once touch is in use.
+
+**Done when.** The test passes; `cargo run -p xtask -- web --manifest-path
+engine/xtask/fixtures/web_touch/Cargo.toml --out <dir> --smoke` plays it in headless Chrome with
+no console errors, and `--page` passes on its page; both sizes are recorded; the VER-23 lines for
+PLAT-37, PLAT-38, INPUT-19, UI-23, INPUT-20, UI-25, KERN-47 and KERN-48 name its command.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (hardware runs);
+[web-play.md](../../web-play.md) ("Checking it").
+
+### VER-61 The browser soak's round-trip and loss bounds after five nightly runs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | VER-34 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep2-a-ruling.md` (VER-34, row 4), as VER-57 there;
+renumbered at marking, since #1052 took VER-57 and VER-58 (`reviews/done-sweep/sweep2-brief.md`,
+second note) and #1053 took VER-59. VER-34 judges a browser client of the UDP soak against the
+native clients of the same run: its added loss within their largest plus 0.5 percentage points, its
+round trip's median within theirs plus 17 ms and its p95 within theirs plus 34 ms.
+`reviews/ver34-scope-ruling.md` made the three bounds provisional: after five nightly runs,
+recorded in `ci-logs/`, qa-lead confirms or moves them. They are the settings
+`verify.soak_udp.browser_loss_slack_pct`, `verify.soak_udp.browser_rtt_p50_slack_ms` and
+`verify.soak_udp.browser_rtt_p95_slack_ms`, and each report records the values it judged by in
+`config.browser_bounds`.
+
+**Scope.**
+- Five runs of the nightly step "net soak web" (`engine/ci/nightly.ron`, its own command), each
+  with its log and `engine/target/soak/net_soak_web.json` copied to `ci-logs/`, stamped with HEAD
+  and tree. An inconclusive run (exit 2, overloaded host) does not count.
+- A table per run: each client's round-trip median and p95, added loss each way with the counts
+  behind it, the browser's margin against the native clients' largest on each bound, and the
+  page's pace (`timer` or `raf`). If VER-56 changes the soak's default pace, only runs at the new
+  pace count.
+- qa-lead confirms each bound or moves it, from the worst counted run with margin. A moved value
+  changes only the setting's default; each help text names the runs and who approved it.
+
+Still open:
+- Person check: VER-61: qa-lead confirms or moves `verify.soak_udp.browser_loss_slack_pct` (0.5),
+  `browser_rtt_p50_slack_ms` (17) and `browser_rtt_p95_slack_ms` (34) from five recorded nightly
+  "net soak web" runs (reviews/ver34-scope-ruling.md; reviews/ver34-pr1046-review.md C4).
+
+**Done when.** Five counted runs are in `ci-logs/`; the decision is recorded in the three settings'
+help text and here; `cargo run -p xtask -- check-settings` and `cargo run -p xtask -- check-plan`.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak);
+[web-play.md](../../web-play.md) ("Checking it").

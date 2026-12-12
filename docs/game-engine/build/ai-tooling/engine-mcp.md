@@ -1963,7 +1963,7 @@ subscription, and one granted `catalogue.read` gets both, with audit lines;
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | MCP-17, MCP-20 | review |
+| P4 | S | MCP-17, MCP-20 | done |
 
 **Goal.** Games built on the engine kept rebuilding what the engine has (crisp UI, the pointer in
 canvas pixels, walk to a point, the follow camera, the web build), because nothing in a new game's
@@ -1982,7 +1982,23 @@ the commit's; a starter commit with a non-UTF-8 file under `examples/` makes a g
 bytes, listed in the files written; `cargo test -p euc_knowledge --lib new_game`;
 `cargo test -p xtask starter`.
 
+**Built.** In #1048. `games_create`, in a game's own repository, writes `CLAUDE.md`
+(`scaffold::claude_md(engine, has_guide, has_skill)`): it names the pinned engine commit, points
+at `docs/guide/README.md` at that commit when the commit has it (otherwise at the engine's
+`main`, read against the pin), and names the `make-a-game` skill only when `AGENT_FILES` copied
+`.claude/skills/make-a-game/SKILL.md` from the commit. Starter files in the copied folders that
+are not UTF-8 (fonts, images, sounds) are copied byte for byte with no names replaced
+(`StarterFiles::binary`), listed in `games_plan`'s files, and written by `xtask starter-check`
+too; a non-UTF-8 `Cargo.toml` still fails where the manifest is read. `games_create`'s
+description names `CLAUDE.md` and the skill; its version (3), permission (`asset.write`) and
+input schema are unchanged. Tests: `a_game_in_its_own_repository_pins_the_engine_by_git`
+(extended), `a_starter_file_that_is_not_text_is_copied_as_it_is` and
+`claude_md_names_only_what_the_pinned_commit_has` (`euc_knowledge`), and xtask's `starter`
+tests. Reviewed in `reviews/guide-pr1048-starter3-review.md`.
+
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (games in their own repositories).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 14: MARK; built in #1048 (`814522069`); reviewed in `reviews/guide-pr1048-starter3-review.md` (its conditions met; security approved there); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ## Module rules for implementers
 

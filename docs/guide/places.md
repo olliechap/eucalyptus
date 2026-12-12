@@ -5,8 +5,6 @@ collides there, what is drawn there and how to move between places.
 
 ## Places and moving between them
 
-_Round 2: built on `main` at `e7c870d`, at `review` (a person has not marked it done yet)._
-
 `euc_gameplay_topdown::Places<P>` holds several places, one active, and a timed move between
 them. `P` is the game's own type: typically the place's `CollisionWorld`, its `ChunkCache` and
 its ground and scenery functions. It runs on ticks and keeps no clock, so it is safe in sim code.
@@ -34,7 +32,7 @@ if let Some(change) = places.tick(dt) {          // once, at the midpoint, when 
   neighbour that shares those coordinates; and `euc_iso::ChunkCache` is keyed by world chunk
   only, so a shared cache can show the neighbour's ground past a place's edge.
 - **Keep `arrive` outside the destination's own exit zones**, or the player is sent straight back.
-- **Without a move** (GAME-59, at `review`): `set_active(id)` puts the player in a place at once,
+- **Without a move** (GAME-59): `set_active(id)` puts the player in a place at once,
   for a loaded save, waking up somewhere or a test; it drops a move under way, and reports no
   `PlaceChange`, so place the player yourself. `fade_in(secs)` fades from 1 to 0 with no move,
   for a first frame or the start of a day (it counts as a move: `is_moving()` is true and `go`
@@ -52,8 +50,6 @@ if let Some(change) = places.tick(dt) {          // once, at the midpoint, when 
 
 ## Streamed regions
 
-_Round 2: built on `main` at `e7c870d`, at `review` (a person has not marked it done yet)._
-
 For an endless area, `euc_tilemap::StreamedRegions::update` lays out the regions round the camera
 and drops the far ones. Its `load` callback fills a region (`RegionLoad::set_cells` for the cells,
 `add_blocker` for its props, `contains` to skip a prop drawn past the region's edge), and its
@@ -64,8 +60,6 @@ For the drawing, `euc_iso::ChunkProps` keeps props by chunk and region (`add` pe
 cache's LRU eviction bounds memory.
 
 ## Diorama rooms
-
-_Round 2: built on `main` at `e7c870d`, at `review` (a person has not marked it done yet)._
 
 A room drawn as a small diorama on paper: `IsoFrame::set_paper(colour)` gives every empty pixel
 the paper colour, and `IsoCamera::fit_box(lo, hi, fill)` frames the room at whole pixels a metre,

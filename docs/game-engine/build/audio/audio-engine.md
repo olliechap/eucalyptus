@@ -816,7 +816,7 @@ item is either charged (a budget test) or written down.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | AUD-21 | review |
+| P4m | XS | AUD-21 | done |
 
 **Goal.** Filed by AUD-21's review (`reviews/p4m-pr971-review.md`, N1 and N2). Two things are
 still open in `euc_audio::decode_media`'s whole decode:
@@ -837,7 +837,7 @@ the browser path (a wasm test, or the documentation line).
 
 **Spec.** [audio-engine.md](../../modules/audio/audio-engine.md) (codecs, memory).
 
-**Built (review).** Both, in code and in the documentation. `load_encoded` (behind
+**Built.** Both, in code and in the documentation. `load_encoded` (behind
 `load_media_encoded`) checks a resident PCM16 or Opus load's declared decoded size
 (`frames × channels × 4`, when within `MAX_WHOLE_DECODE_SAMPLES`; longer media is left to the
 decode's own "stream it" refusal) against `memory_budget_bytes` less the media and stream bytes
@@ -857,11 +857,13 @@ bytes) and `codec::tests::a_whole_decode_of_opus_that_answers_later_names_the_br
 held decoder with nothing let out gets the browser message, not "ended before its declared
 length").
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-e-1033-ruling.md` row 3: MARK; built in #1033 (`fd4d204c1`), reviewed in `reviews/p4m-pr1033-review.md` (its conditions met: C1 in its own test binary, C4 the base below); each whole-decode binary run directly 30 times in the marking's check log; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
 ### AUD-24 An echo on a bus
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** A bus can carry an echo (a delay with feedback and a low-pass in the loop), so a game's
 music and sounds share one space. Asked for by a game whose style puts everything through one
@@ -899,7 +901,7 @@ mixes as before.
 
 **Review.** Real-time safe: no lock or allocation in the callback.
 
-**Built (review).** `Echo` (serde, so a game can keep it in RON) and `AudioEngine::set_bus_echo`
+**Built.** `Echo` (serde, so a game can keep it in RON) and `AudioEngine::set_bus_echo`
 in `euc_audio`; `Bus::echo` reports what a bus has. The echo sits after the bus's low-pass and
 before its volume, so the bus volume scales the tail too, and every bus under it shares it:
 a game puts its music and sounds under one bus with an echo, or puts an echo on the master.
@@ -921,11 +923,13 @@ command ring and frees the replaced one when the audio thread hands it back. The
 column per output channel rather than being stereo, so 5.1 and 7.1.4 outputs echo on every
 channel. Turning an echo off cuts its tail; turning it on again starts from silence.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 10: MARK; built in #1045 (`e7c870d2f`); the audio review of the mixer's real-time path given in the ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
 ### AUD-25 Soft voices for chip songs
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | — | review |
+| P4 | M | — | done |
 
 **Goal.** Chip songs can use soft voices beside the pulse, wave and noise channels: a sine with
 glide and vibrato, a saw through a resonant low-pass, a triangle and a short woodblock, so a
@@ -964,7 +968,7 @@ echo comes from AUD-24 on the music bus, not from the chip.
 
 **Review.** No game's tunes in tests; tests write their own songs.
 
-**Built (review).** `euc_audio_chip/src/soft.rs`: `SoftVoice` and the oscillators. A channel
+**Built.** `euc_audio_chip/src/soft.rs`: `SoftVoice` and the oscillators. A channel
 given a soft voice (`ChipEvent::Voice(Some(..))` in a song, or `ChipSynth::set_soft_voice` for
 an effect made in code) plays it in place of its chip sound, driven by the same registers:
 triggers and frequency writes set its pitch (131,072 / (2048 - f) Hz, or 65,536 on the wave
@@ -990,6 +994,8 @@ the build before this change. Echo: the music is played on a bus with an AUD-24 
 are floating-point oscillators: the same on one platform every time, but unlike the chip's
 integer channels not promised bit for bit across platforms. On the noise channel with a soft
 voice, raw noise notes and drums play the soft voice at its current pitch, not noise.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 11: MARK; built in #1045 (`e7c870d2f`); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ## Module rules for implementers
 

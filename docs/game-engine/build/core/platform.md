@@ -2226,7 +2226,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | PLAT-24 | review |
+| P4w | XS | PLAT-24 | done |
 
 **Goal.** A game seeds a new run from the system's randomness with one call that works the same
 on desktop and in the browser (`crypto.getRandomValues`), then keeps every draw on its seeded
@@ -2259,16 +2259,18 @@ cargo-deny.
 
 **Review.** No new crate; the function is not reachable from a sim crate's tick.
 
-**Built (review).** As above, in `entropy.rs`. Tests: `two_seeds_differ`,
+**Built.** As above, in `entropy.rs`. Tests: `two_seeds_differ`,
 `try_entropy_seed_works_on_this_platform` and `two_fallback_seeds_differ`. The first two are
 also `wasm_bindgen_test`s: `euc_platform` joins `xtask wasm-test`'s crates and both are in its
 `REQUIRED` list, so they run on wasm32 in node, where getrandom reaches `crypto.getRandomValues`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 1: MARK; built in #1042 (`60ac98aa4`); no PR review: retro read and the platform review of the entropy source in the ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### PLAT-37 Touch as the pointer
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | review |
+| P4w | S | PLAT-24 | done |
 
 **Goal.** On a phone or tablet, in the browser or natively, the first finger moves the cursor
 and presses the primary mouse button, so `Client::cursor_canvas`, `euc_ui`'s pointer and a
@@ -2307,7 +2309,7 @@ instead.
 
 **Review.** No gesture recognition (pinch, long press): that is a later WP if a game asks.
 
-**Built (review).** As above, with one change to the API: the emulation lives in `RawInput::push`
+**Built.** As above, with one change to the API: the emulation lives in `RawInput::push`
 rather than in the window-event conversion, so every finger stays in the ring as a
 `RawInputKind::Touch { id, phase, x, y, primary }` (INPUT-19 reads them) and anything pushed
 by hand or replayed behaves the same. `raw_from_window_event` turns `WindowEvent::Touch` into one
@@ -2327,16 +2329,18 @@ carry touches (`.mrec` event kind 11). Tests (`winit_input.rs`):
 round trip and fuzz corpus have a touch.
 
 Still open:
-- `xtask web --smoke` was not run here (no browser in the container); a phone check of a tap on
-  the canvas is a person check.
-- On Windows a touch also arrives as the OS's own promoted mouse events; the press is then seen
-  twice, which a button track takes as one, but a check on a touch screen is still to do.
+- `xtask web --smoke` passed in the done sweep's base (sweep2-b-ruling row 2).
+- Person check (carried to VER-23; sweep2-b-ruling row 2): a tap on the canvas on a real phone,
+  and on a Windows touch screen, where the OS's promoted mouse events may also switch the
+  pointer back to the mouse after each lift (see the VER-23 line).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 2: MARK WITH CARRY (VER-23: a tap on a real phone, and a Windows touch screen); built in #1045 (`e7c870d2f`); no PR review: retro read in the ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### PLAT-38 Page hidden, and no context menu over the canvas
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | review |
+| P4w | S | PLAT-24 | done |
 
 **Goal.** A web game goes quiet and stops its clock when its tab is hidden, and resumes when it
 is shown, with no game code; and right-click over the canvas reaches the game instead of the
@@ -2373,7 +2377,7 @@ unless `canvas_context_menu`.
 
 **Review.** Native builds unchanged.
 
-**Built (review).** `page.rs` has `PageEvent`, `PagePause` (the bookkeeping: repeats ignored,
+**Built.** `page.rs` has `PageEvent`, `PagePause` (the bookkeeping: repeats ignored,
 `paused()` only with pausing on, `frame_dt` 0 while paused) and, on wasm32, `PageWatch`: the
 document's `visibilitychange` (by `document.hidden`), the window's `pagehide` and `pageshow` (not
 while still hidden) queue `PageEvent`s and call a `wake` callback; a `contextmenu` listener on the
@@ -2396,10 +2400,40 @@ browser tests `page::web_tests::hidden_and_shown_raise_page_events` and
 node, both in `xtask wasm-test`'s `REQUIRED`.
 
 Still open:
-- `xtask web --smoke` was not run here (no browser in the container); switching tabs in a real
-  browser (sound stops and comes back where it was, no jump in the game) and a right-button hold
-  on the canvas are person checks.
-- `set_output_paused` on a real device has no automated test (cpal's stream needs a device).
+- `xtask web --smoke` passed in the done sweep's base (sweep2-b-ruling row 3).
+- Person check (carried to VER-23; sweep2-b-ruling row 3): switching tabs in real desktop
+  browsers (sound stops and comes back where it was, no jump in the game), a phone's home
+  screen, and a right-button hold on the canvas; `set_output_paused` meets a real output there.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 3: MARK WITH CARRY (VER-23: hidden tabs and the right button in real desktop browsers, a phone's home screen); built in #1045 (`e7c870d2f`); no PR review: retro read in the ruling; its code-pin rows signed off (qa-lead, delegated); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
+### PLAT-39 A phone page keeps landscape in fullscreen
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | INPUT-19, PLAT-26 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep2-b-ruling.md` row 4 (INPUT-19), from INPUT-19's and
+UI-23's Still open lists: a game played in a phone's browser that wants landscape asks the player
+to turn the phone (UI-23's prompt) but cannot hold the screen there, so the page turns back when
+the phone tips. Browsers allow `screen.orientation.lock` only while the page is fullscreen, which
+the client already asks for on the player's gesture (PLAT-26). The prompt is drawn by `TouchUi`
+or, in a 2D game without the UI, by `TouchCanvas`.
+
+**Scope.**
+- `ClientDesc::lock_landscape` (off by default): on wasm32, when the page enters fullscreen,
+  `screen.orientation.lock("landscape")`; when it leaves, `unlock()`. A refusal or a browser
+  without the API (Safari on iPhone) is caught and logged once, and the prompt stays the fallback.
+- Native builds unchanged.
+
+**Tests.** In node with a stand-in `screen.orientation` (as PLAT-38's page tests): fullscreen
+locks, leaving unlocks, a rejected lock is caught and not retried every frame, a missing API is
+skipped; all in `xtask wasm-test`'s `REQUIRED`.
+
+**Done when.** The wasm tests, clippy wasm32, fmt and `xtask web --smoke`. Person check (VER-23):
+on an Android phone in Chrome, fullscreen holds landscape when the phone is turned upright.
+
+**Spec.** [platform.md](../../modules/core/platform.md) (the page); INPUT-19, UI-23, PLAT-26.
 
 ## Module rules for implementers
 

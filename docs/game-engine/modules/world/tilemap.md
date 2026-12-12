@@ -34,7 +34,7 @@
 
 **Done (draw-in, ragged edges and chunk windows, TILE-11 and TILE-12, done).** `ExploreMask::set_draw_in(Some(rate))` makes reveals raise targets that shown values rise toward through `advance(dt)`, with fractions carried; `set_edge_noise` moves reveal distances by world-space value noise so the rim is ragged. `take_chunk` and `insert_chunk` move a chunk out of the mask and back, keeping reveals made meanwhile. `StreamedGrid` (`stream.rs`) lists the square regions to load within one radius (nearest first) and unload beyond a larger one, for endless maps whose regions the game generates and adds with `CollisionWorld::insert_chunk`.
 
-**Built (scoped blockers and streamed regions, TILE-14 and TILE-15, review).** A blocker may
+**Built (scoped blockers and streamed regions, TILE-14 and TILE-15, done).** A blocker may
 belong to a `BlockerScope`: `Chunk(key)`, removed with that chunk by `remove_chunk` whether or not
 its cells are loaded, or `Group(n)`, a set the game numbers. `add_blocker_in` and
 `add_convex_in` add one; `remove_scope` removes a scope's blockers in one call;

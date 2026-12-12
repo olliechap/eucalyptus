@@ -4,54 +4,58 @@
 |---|---|
 | Module spec | [rendering/iso.md](../../modules/rendering/iso.md) |
 | Crates | `euc_iso` (L3) |
-| Level now | v1 done: the CPU path (ISO-01 to ISO-06, ISO-08 to ISO-12, ISO-14 to ISO-22) and the GPU path (ISO-07a to ISO-07e, ISO-13, ISO-23 to ISO-25) |
+| Level now | v1 done: the CPU path (ISO-01 to ISO-06, ISO-08 to ISO-12, ISO-14 to ISO-22), the GPU path (ISO-07a to ISO-07e, ISO-13, ISO-23 to ISO-25), the fifth round's features on both (ISO-26 to ISO-42) and the sixth round's (ISO-43 to ISO-46) |
 | Next level | v1 in P3c (2D games), Ollie 2026-11-07 |
 | Checked against | `main` at `f19fc89` |
 
 ## Where the code stands
 
-- **Built (review):** the CPU reference path, ISO-01 to ISO-06: projection and picking, primitives
+- **Done:** the CPU reference path, ISO-01 to ISO-06: projection and picking, primitives
   with depth, ramps and dither, shadows, edges and ambient occlusion, bone figures, chunk baking
   and exploration masks. A 2D isometric game in its own repository has a CPU version of most of
   v1; its feedback of 2026-11-07 is the source of these WPs. The engine takes no code or content
   from it: each WP builds from the spec and proves itself with generated scenes.
-- **Built (review):** analytic primitives on the GPU into offscreen targets, matching the CPU
+- **Done:** analytic primitives on the GPU into offscreen targets, matching the CPU
   (ISO-07a).
-- **Built (review):** GPU sprites, the GPU frame shown through the canvas pass, shading passes
+- **Done:** GPU sprites, the GPU frame shown through the canvas pass, shading passes
   and baking (ISO-07b to ISO-07e).
-- **Built (review):** on the CPU path, from the game's second round of feedback: anchors and a
+- **Done:** on the CPU path, from the game's second round of feedback: anchors and a
   fall-through under layer (ISO-08), swaying texels and decals in baked chunks (ISO-09), a
   ground pass (ISO-10), cut-away and x-ray (ISO-11), and pose blending with a bone mask
   (ISO-12).
-- **Built (review):** on the CPU path, from the game's third round of feedback: darkness and
+- **Done:** on the CPU path, from the game's third round of feedback: darkness and
   pools of light (ISO-14), a side paint for upright faces and shadow receivers (ISO-15), shadows
   baked with their chunks (ISO-16), compose over the job pool (ISO-17), surface grain on ramps
   (ISO-18), and a ground layer under the top and under layers (ISO-19).
-- **Built (review):** on the CPU path, from the game's fourth round of feedback: compose that
+- **Done:** on the CPU path, from the game's fourth round of feedback: compose that
   walks only a band's own swaying texels and reads only the layers a pixel holds, and moving
   water repainted over the job pool (ISO-20), shade over the job pool (ISO-21), and shading
   baked with the chunks (ISO-22).
-- **Built (review):** on the GPU, the third round's features a frame of one layer shows: side
+- **Done:** on the GPU, the third round's features a frame of one layer shows: side
   paint, the ground pass with animated ground, shadow receivers and keeping passes, ramp grain,
   and darkness with pools of light (ISO-13).
-- **Built (review):** on the GPU, layered frames with anchors, the under and ground layers, the
+- **Done:** on the GPU, layered frames with anchors, the under and ground layers, the
   fall-through, the anchor-aware mask, cut-away and x-ray (ISO-23).
-- **Built (review):** on the GPU, the chunk cache's layers, baked ground with its water
+- **Done:** on the GPU, the chunk cache's layers, baked ground with its water
   repainted, and swaying scenery (ISO-24).
-- **Built (review):** on the GPU, the chunk cache's decals and baked shadows, with shadow marks
+- **Done:** on the GPU, the chunk cache's decals and baked shadows, with shadow marks
   on every layer (ISO-25).
-- **Built (review):** from the fifth round of feedback, dither amount and ramp finishes, a ramp
+- **Done:** from the fifth round of feedback, dither amount and ramp finishes, a ramp
   recipe, reduced motion, scaled draws, PNG frames, moved draws and diorama paper (ISO-26 to
   ISO-29, ISO-37 to ISO-39).
-- **Built (review):** on the CPU and GPU, the fifth round's shading: a slope-scaled shadow bias,
+- **Done:** on the CPU and GPU, the fifth round's shading: a slope-scaled shadow bias,
   shadow tints, a shadow direction of its own and contact marks, gloss and bounce, edges that
   tint and a scene grade (ISO-30 to ISO-33, ISO-35, ISO-40).
-- **Built (review):** on the CPU and GPU, grass tufts and sway that bends and reaches by height
+- **Done:** on the CPU and GPU, grass tufts and sway that bends and reaches by height
   in a rolling gust (ISO-36).
-- **Missing:** a clamped follow camera (ISO-34).
-- **Built (review):** from the sixth round of feedback, a shadow tint of its own for the ground
+- **Done:** a follow camera clamped to the map's projected diamond (ISO-34), props by chunk for a
+  scenery source that grows (ISO-41), and baked shading that follows the palette, with builders
+  for `Sun` and `IsoShading` (ISO-42).
+- **Done:** from the sixth round of feedback, a shadow tint of its own for the ground
   (CPU and GPU), a camera clamp with overscan or on the centre only, a frame grade without
   lights (CPU and GPU) and a PNG of any RGBA8 buffer (ISO-43 to ISO-46).
+- **Missing:** euc_iso's `png` feature in the pre-merge gate, and one stale sentence in
+  `shade_baked`'s doc (ISO-47).
 
 ## Work packages
 
@@ -2126,7 +2130,7 @@ rule 1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ISO-22, ISO-13 | review |
+| P4 | M | ISO-22, ISO-13 | done |
 
 **Goal.** A scene can soften the dither between ramp steps, a ramp can carry its own finish (a
 dither amount of its own, and a lowest step it never goes below, so figures read as solid), and
@@ -2189,19 +2193,21 @@ PSO `iso.gpu.shade` is rebuilt from new text (a person check, as ISO-23's). The 
 exactly on lavapipe; a GPU that fuses `0.5 + (t − 0.5) × amount` into one multiply-add may flip a
 pixel at an exact tie, which ISO-07d's tolerance covers.
 
-**Built (review).** As above. `dither_threshold` returns the Bayer threshold itself for an
+**Built.** As above. `dither_threshold` returns the Bayer threshold itself for an
 amount of 1 or more, so the default draws the same texels (the hash goldens hold), and `None` for
 0, NaN or infinity. `IsoShading` lost `Eq` (it holds an `f32`); a game that builds it by a struct
 literal adds `..IsoShading::default()`. Tests as listed, in `round5_tests.rs`, `round4_tests.rs`
 and `gpu/passes_tests.rs` (`dither_amounts_and_ramp_finishes_match_the_cpu_exactly`, exact on
 lavapipe). Person check: the PSO `iso.gpu.shade` is rebuilt from new text (its bind group layout
-is unchanged).
+is unchanged). Decided (delegated, Decision Maker, 2026-12-12), `reviews/done-sweep/sweep2-c-ruling.md` P1.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 1: MARK WITH CARRY (VER-23); built in #1042 (`60ac98aa4`); retro read in that ruling; its PSO check decided there (P1); the real-GPU run carried to VER-23 (C3); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### ISO-27 A ramp from a step recipe
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-03 | review |
+| P4 | XS | ISO-03 | done |
 
 **Goal.** A style that defines its ramps by a formula (each step the base scaled, then mixed
 toward a shadow or highlight colour) can build them from a base colour, rather than loading the
@@ -2232,14 +2238,16 @@ more than `MAX_RAMP_STEPS` steps. The recipe is the game's (a style constant), n
 
 **Review.** sRGB bytes, not linear light: that is what the style's formula means.
 
-**Built (review).** As above, with `RampStep::apply` public for a single colour. A scale or
+**Built.** As above, with `RampStep::apply` public for a single colour. A scale or
 mix that is not finite counts as 1 and 0. Tests as listed, in `round5_tests.rs`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 2: MARK; built in #1042 (`60ac98aa4`); retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### ISO-28 Scenery holds still with reduced motion
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-09, ISO-24 | review |
+| P4 | XS | ISO-09, ISO-24 | done |
 
 **Goal.** A player who turns on `ui.reduced_motion` sees swaying scenery hold still, on the CPU
 and GPU chunk caches.
@@ -2272,18 +2280,20 @@ comment at the top of `iso.settings.ron` says so.
 
 **Review.** The setting stays owned by `ui.`; no copy of it under `iso.`.
 
-**Built (review).** As above, plus `GpuChunkCache::reduced_motion`. `REDUCED_MOTION` is the
+**Built.** As above, plus `GpuChunkCache::reduced_motion`. `REDUCED_MOTION` is the
 player setting's key, re-exported; `iso.settings.ron`'s header says the module reads it. Tests:
 `reduced_motion_holds_the_flutter_still` and `reduced_motion_applies_from_the_setting` in
 `bake_tests.rs` (held frames equal the scene baked without a sway: reduced motion composes every
 swaying texel at offset 0, whatever its phase, not at step 0);
 `the_gpu_cache_takes_reduced_motion_from_the_setting` in `gpu/chunks_tests.rs`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 3: MARK; built in #1042 (`60ac98aa4`); retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
 ### ISO-29 Scaled draws
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-02 | review |
+| P4 | XS | ISO-02 | done |
 
 **Goal.** A game draws a figure or creature built as a list of draws at another size (a child, a
 large fish) without rebuilding it.
@@ -2314,14 +2324,16 @@ the draw unchanged.
 
 **Review.** Pure functions; no allocation.
 
-**Built (review).** As above; a `k` of exactly 1 also returns the draw unchanged, so a list
+**Built.** As above; a `k` of exactly 1 also returns the draw unchanged, so a list
 scaled by 1 is bit-identical. Tests as listed, in `round5_tests.rs`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 4: MARK; built in #1042 (`60ac98aa4`); retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### ISO-30 Shadows on flat paint and a shadow tint
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-15, ISO-22, ISO-13 | review |
+| P4 | S | ISO-15, ISO-22, ISO-13 | done |
 
 **Goal.** Shadows show on flat-painted texels too (ground painted per pixel through
 `GroundPaint`, flat props), as a multiply by a tint, so a style can give shadows a colour
@@ -2357,7 +2369,7 @@ nothing changes. The GPU pass does the same.
 
 **Review.** Contact marks (ISO-31) use the same tint path with their own colour.
 
-**Built (review).** As above, plus `ShadowTint::new` and `with_ramps`. A factor is rounded half
+**Built.** As above, plus `ShadowTint::new` and `with_ramps`. A factor is rounded half
 away from zero and clamped to a byte, as the light pass's; one that is not finite counts as 0.
 A flat texel takes the tint only in a frame's shade, never in `ChunkCache::shade_baked`: the
 caches compose flat texels fresh each frame, so the frame's mark (which a live pass may change)
@@ -2373,16 +2385,18 @@ lavapipe).
 
 Still open:
 
-- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+- Person check (decided as built, delegated, Decision Maker, 2026-12-12, `reviews/done-sweep/sweep2-c-ruling.md` P1): the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
   `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with
   `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text; `iso.gpu.shade`'s bind group
   layout gains binding 7 (the colour copy).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 5: MARK WITH CARRY (VER-23); built in #1045 (`e7c870d2f`); retro read in that ruling; its PSO check decided there (P1); the real-GPU run carried to VER-23 (C3); on the web-storage cover: the strict `web-storage --full` at `15e8fcc03` exits 0 (`ci-logs/p4w/web-storage-full-15e8fcc03.log`; C2, met with no cover commit); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### ISO-31 A shadow direction of its own and contact marks
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-30 | review |
+| P4 | S | ISO-30 | done |
 
 **Goal.** Faces keep the light of the sun while shadows fall longer and flatter in their own
 direction, and a small darker ellipse sits under a caster's base apart from its cast shadow.
@@ -2421,7 +2435,7 @@ A note from use: a second `Sun` passed to `shadows_with` already casts in anothe
 `shade` keeps the first sun's face light. Until this WP lands, the module spec's shadows section
 should say so; this WP makes it one `Sun` and bakes it.
 
-**Built (review).** As above. `Sun::shadow_direction` is `(−x, −y, 1)` of the offset, or the
+**Built.** As above. `Sun::shadow_direction` is `(−x, −y, 1)` of the offset, or the
 sun's direction without one; `sun_projection` (so every live, baked and GPU shadow pass) and
 `ChunkCache::shadow_reach` cast along it, and the slope bias (ISO-40) measures θ along it, while
 `Sun::light` keeps `direction`. A cache's baked shadows key on the whole `Sun`, offset included.
@@ -2441,16 +2455,18 @@ and `contact_marks_do_not_stack` (`round5_shading_tests.rs`);
 
 Still open:
 
-- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+- Person check (decided as built, delegated, Decision Maker, 2026-12-12, `reviews/done-sweep/sweep2-c-ruling.md` P1): the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
   `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with
   `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text; `iso.gpu.shade`'s bind group
   layout gains binding 9 (the contact marks).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 6: MARK WITH CARRY (VER-23); built in #1045 (`e7c870d2f`); retro read in that ruling; its PSO check decided there (P1); the real-GPU run carried to VER-23 (C3); on the web-storage cover: the strict `web-storage --full` at `15e8fcc03` exits 0 (`ci-logs/p4w/web-storage-full-15e8fcc03.log`; C2, met with no cover commit); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### ISO-32 Gloss and ground bounce on spheres
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-26 | review |
+| P4 | S | ISO-26 | done |
 
 **Goal.** A ramp can carry a highlight (light above a level becomes a fixed colour) and a
 ground bounce (the lower half of a rounded surface keeps a floor of light that grows downward),
@@ -2486,7 +2502,7 @@ ambient and occlusion and before the pick.
 
 **Review.** Per ramp, so boxes are untouched.
 
-**Built (review).** As above, plus the constructors and getters. The order in `shade`: the sun's
+**Built.** As above, plus the constructors and getters. The order in `shade`: the sun's
 level, the occlusion, the grain and the game's offset, then the bounce's floor, then the gloss,
 which shows only on a lit texel (not in shadow or a contact mark, ISO-31) and so never takes a
 shadow tint. A gloss level or bounce that is not finite is ignored. The GPU's `fs_shade` reads
@@ -2497,16 +2513,18 @@ Tests: `gloss_paints_the_brightest_texels`, `bounce_lifts_the_underside` and
 
 Still open:
 
-- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+- Person check (decided as built, delegated, Decision Maker, 2026-12-12, `reviews/done-sweep/sweep2-c-ruling.md` P1): the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
   `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with
   `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text; their bind group layouts are as
   ISO-31 left them.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 7: MARK WITH CARRY (VER-23); built in #1045 (`e7c870d2f`); retro read in that ruling; its PSO check decided there (P1); the real-GPU run carried to VER-23 (C3); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### ISO-33 Edges that tint
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-04, ISO-13 | review |
+| P4 | S | ISO-04, ISO-13 | done |
 
 **Goal.** Edges can darken or warm the object's own colour instead of replacing it, measure the
 depth jump without the ground's own slope, and leave ground texels alone.
@@ -2540,7 +2558,7 @@ match.
 
 **Review.** `EdgeStyle::default()` draws today's edges.
 
-**Built (review).** As above, with one field more than the first text: the ground's slope needs
+**Built.** As above, with one field more than the first text: the ground's slope needs
 the projection, which neither `IsoFrame::edges` nor `IsoGpuPasses::edges` takes, so
 `EdgeStyle::ground_slope` holds it (the depth the ground gains a pixel row down, `cot(pitch) /
 pixels a metre`), set by `with_ground_slope(proj)`, and is removed from the jumps up and down.
@@ -2557,17 +2575,19 @@ Tests: `replace_is_unchanged`, `tint_multiplies_outlines`, `behind_tint_marks_th
 
 Still open:
 
-- Person check: the PSO `iso.gpu.edges_tint` is new (bindings 0, 1 and 7). The PSOs built from
+- Person check (decided as built, delegated, Decision Maker, 2026-12-12, `reviews/done-sweep/sweep2-c-ruling.md` P1): the PSO `iso.gpu.edges_tint` is new (bindings 0, 1 and 7). The PSOs built from
   `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`, `iso.gpu.ao`, `iso.gpu.shade`,
   `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with `marks.wgsl`
   (`iso.gpu.marks.*`) are rebuilt from new text; their bind group layouts are as ISO-31 left
   them.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 8: MARK WITH CARRY (VER-23); built in #1045 (`e7c870d2f`); retro read in that ruling; its PSO check decided there (P1); the real-GPU run carried to VER-23 (C3); on the web-storage cover: the strict `web-storage --full` at `15e8fcc03` exits 0 (`ci-logs/p4w/web-storage-full-15e8fcc03.log`; C2, met with no cover commit); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
 ### ISO-34 A follow camera on the projected map
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-01, ISO-06 | review |
+| P4 | S | ISO-01, ISO-06 | done |
 
 **Goal.** The open-world framing comes from the engine: `FollowCamera2d`'s dead zone and easing
 in screen pixels, clamped so the view never shows past the map's projected diamond (not a
@@ -2601,17 +2621,19 @@ inside); `a_view_wider_than_the_map_centres`; `the_clamp_keeps_whole_pixels`.
 
 **Review.** No new camera type: the follow stays `FollowCamera2d`.
 
-**Built (review).** `IsoCamera::clamp_to_ground(lo, hi, height)` clamps the ground point under
+**Built.** `IsoCamera::clamp_to_ground(lo, hi, height)` clamps the ground point under
 the view's centre on each ground axis so the four corners, put on the ground at `height`, stay
 in `lo..hi`, and centres an axis the view is wider than; the origin stays on whole pixels.
 `ground_bounds_px` gives the map's projected diamond. The tests are in `round5_tests.rs` (the
 last is `the_clamp_keeps_whole_pixel_origins`).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 9: MARK; built in #1045 (`e7c870d2f`); retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
 ### ISO-35 A scene grade
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-14, ISO-13 | review |
+| P4 | S | ISO-14, ISO-13 | done |
 
 **Goal.** Night (or any mood) as a whole-scene grade, each channel `c × mul + add`, with
 emissive paints (lamp glass) and chosen paints (paper) left ungraded, under ISO-14's pools of
@@ -2643,7 +2665,7 @@ dithered bands. `add` is in bytes.
 
 **Review.** A grade of `mul` 1 and `add` 0 changes nothing.
 
-**Built (review).** As above, plus `SceneGrade::new`, `keeping` and `is_identity`. Each channel
+**Built.** As above, plus `SceneGrade::new`, `keeping` and `is_identity`. Each channel
 of a texel is lit as before (`c × m`, `m` the brightest of the ambient and the pools), then
 graded before rounding: `c × m × (mul + (1 − mul) × s) + add × (1 − s)`, `s` the strongest
 pool's banded strength there. So away from the pools the grade is `(c × ambient) × mul + add`, at
@@ -2661,16 +2683,18 @@ and `an_identity_grade_changes_nothing` (`round5_shading_tests.rs`); `a_scene_gr
 
 Still open:
 
-- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+- Person check (decided as built, delegated, Decision Maker, 2026-12-12, `reviews/done-sweep/sweep2-c-ruling.md` P1): the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
   `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.edges_tint`, `iso.gpu.lights`) and
   from `passes.wgsl` with `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text;
   `iso.gpu.lights`'s bind group layout gains binding 10 (the kept paint codes).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 10: MARK WITH CARRY (VER-23); built in #1045 (`e7c870d2f`); retro read in that ruling; its PSO check decided there (P1); the real-GPU run carried to VER-23 (C3); on the web-storage cover: the strict `web-storage --full` at `15e8fcc03` exits 0 (`ci-logs/p4w/web-storage-full-15e8fcc03.log`; C2, met with no cover commit); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### ISO-36 Grass tufts and bending sway
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ISO-09, ISO-10, ISO-24, ISO-28 | review |
+| P4 | M | ISO-09, ISO-10, ISO-24, ISO-28 | done |
 
 **Goal.** Ground can grow short blades whose tips bend with a rolling gust while their bases stay
 put, and leaf clusters move in x and y with a reach that grows with height.
@@ -2752,7 +2776,7 @@ use: swaying whole spheres tore tree canopies apart, so the game holds trees sti
 `Reach` must move texels by their height within one primitive, the base never parting from the
 trunk.
 
-**Built (review).** As above, in `frame.rs` (`SwayShape`, `Sway::offset_at`, `sway_level`,
+**Built.** As above, in `frame.rs` (`SwayShape`, `Sway::offset_at`, `sway_level`,
 `Gust`), `ground.rs` (`Tufts`, the growing shared by both caches), `bake.rs` (sway groups shared
 by both caches, runs of rows, the gather in `compose_rows`, `with_tufts`, `set_gust`) and
 `gpu/chunks.rs` (a scissored part per run, rasters written from CPU texels). Defaults leave every
@@ -2777,17 +2801,20 @@ Differences from the outline, and why:
 - **Phases are a byte**, so above an amplitude of 63 a gust's phases wrap within 256 steps.
 
 Person check:
+- Decided (delegated, Decision Maker, 2026-12-12), `reviews/done-sweep/sweep2-c-ruling.md` P1.
 - No shader text changed and no PSO added: `iso.gpu.compose` and the layered compose passes now
   set a scissor rectangle before each part (the whole frame for every part but a bent draw's
   run, and before the dynamic draws), which leaves every earlier frame as it was.
 - Tuft rasters are written with `write_texture` (their colour, surface and object targets carry
   `COPY_DST`); their depth target is never drawn, as compose reads depth from the surface.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 11: MARK WITH CARRY (VER-23); built in #1045 (`e7c870d2f`); retro read in that ruling; its PSO check decided there (P1); the real-GPU run carried to VER-23 (C3); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
 ### ISO-37 Frames to images without a GPU
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-02 | review |
+| P4 | XS | ISO-02 | done |
 
 **Goal.** A game's tests and agents can save what an `IsoFrame` shows, scaled by whole pixels,
 as a PNG, with no GPU, window or audio, for style checks and regression shots.
@@ -2813,15 +2840,17 @@ crate (PNG only). The module spec shows the loop a game uses: step its state, dr
 
 **Review.** No new third-party crate.
 
-**Built (review).** As above, behind the `png` feature (`image`, optional). The frame's paper
+**Built.** As above, behind the `png` feature (`image`, optional). The frame's paper
 (ISO-39) fills empty pixels. Test: `a_png_round_trips_the_frame_and_scaling_repeats_pixels`
 (`round5_tests.rs`, with `--features png`).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 12: MARK WITH FILING (ISO-47, as ISO-43 in the ruling); built in #1045 (`e7c870d2f`); retro read in that ruling; the png test and clippy run at `c64f120ff` in `ci-logs/dm/sweep2-c-iso37-png-c64f120ff.log` and again at `15e8fcc03` through `png::encode` in `ci-logs/dm/sweep2-d-round3-15e8fcc03.log`; the gate's png steps filed as ISO-47; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### ISO-38 Moved draws
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-02 | review |
+| P4 | XS | ISO-02 | done |
 
 **Goal.** A figure built as a list of draws stands on a deck, a bridge or a step without the game
 rebuilding it: the same list, moved up by the surface's height. Asked for by the same game, whose
@@ -2850,13 +2879,15 @@ movers and drawers both read is GAME-58's.
 
 **Review.** Pure functions; no allocation.
 
-**Built (review).** As above.
+**Built.** As above.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 13: MARK; built in #1045 (`e7c870d2f`); retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### ISO-39 Paper round a diorama, and a fitted room camera
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-01, ISO-02 | review |
+| P4 | S | ISO-01, ISO-02 | done |
 
 **Goal.** A room drawn as a diorama sits on paper (empty pixels take a colour, not transparency)
 and a fixed camera frames it at a chosen share of the canvas, in whole pixels a metre.
@@ -2888,13 +2919,15 @@ the paper already.
 
 **Review.** The default (transparent) leaves `rgba` byte-identical.
 
-**Built (review).** As above.
+**Built.** As above.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 14: MARK; built in #1045 (`e7c870d2f`); retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### ISO-40 Slope-scaled shadow bias
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-04, ISO-15, ISO-13 | review |
+| P4 | S | ISO-04, ISO-15, ISO-13 | done |
 
 **Goal.** Walls lit at a grazing angle by a low sun take no false shadow (thin vertical stripes),
 so games can keep `ShadowReceivers::All` with long shadows.
@@ -2925,7 +2958,7 @@ on it that no caster covers, with `k` 1, and stripes with `k` 0); `slope_bias_ze
 
 **Review.** Contact shadows at a wall's foot still show (the bias does not detach them).
 
-**Built (review).** As above, with three changes from the first text. The slope bias is on
+**Built.** As above, with three changes from the first text. The slope bias is on
 `Sun` (`Sun::with_slope_bias`, field `slope_bias`), not `ShadowPass`: every shadow pass already
 takes the sun, so the live passes (`shadows`, `shadows_with`), the CPU's baked shadows and the
 GPU chunk cache's marks all read it with no new builder on either chunk cache, and a cache's
@@ -2943,17 +2976,19 @@ lavapipe). A `Sun` built by struct literal adds `..Sun::default()`.
 
 Still open:
 
-- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+- Person check (decided as built, delegated, Decision Maker, 2026-12-12, `reviews/done-sweep/sweep2-c-ruling.md` P1): the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
   `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with
   `marks.wgsl` (`iso.gpu.marks.shadow`, `iso.gpu.marks.decal`, `iso.gpu.marks.decal_ground`,
   `iso.gpu.marks.seed`) are rebuilt from new text (`blocked` adds the slope bias); their bind
   group layouts are unchanged.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 15: MARK WITH CARRY (VER-23); built in #1045 (`e7c870d2f`); retro read in that ruling; its PSO check decided there (P1); the real-GPU run carried to VER-23 (C3); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
 ### ISO-41 Props by chunk for a scenery source that grows
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-06 | review |
+| P4 | S | ISO-06 | done |
 
 **Goal.** A world laid out as the player walks feeds `ChunkCache::update_with_ground` its props
 without its own index and without stale bakes. The `scenery` closure has no notion of a source
@@ -3000,8 +3035,10 @@ fresh cache's).
 **Review.** Deterministic order (`BTreeMap`, insertion order within a chunk); no change to the
 cache's own behaviour.
 
-**Built (review).** As above, plus `in_chunk_with_region`, `has_region`, `len`, `is_empty` and
+**Built.** As above, plus `in_chunk_with_region`, `has_region`, `len`, `is_empty` and
 `chunk_size`. Tests in `props_tests.rs`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 16: MARK; built in #1045 (`e7c870d2f`); retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ## Module rules for implementers
 
@@ -3014,7 +3051,7 @@ cache's own behaviour.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-22, ISO-26 | review |
+| P4 | S | ISO-22, ISO-26 | done |
 
 **Goal.** Two traps a game met. A palette changed for a season left every chunk already baked
 with the old shading until the game called `clear` (or knew of `unshade_baked`). And a new field
@@ -3060,7 +3097,9 @@ no `unshade_baked`, the same palette again shades none, the parallel path too);
 
 **Review.** No allocation while the palette is unchanged.
 
-**Built (review).** As above.
+**Built.** As above.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-c-ruling.md` row 17: MARK WITH FILING (ISO-47, as ISO-43 in the ruling); built in #1045 (`e7c870d2f`); retro read in that ruling; the stale sentence in shade_baked's doc (round 2 guide review E5) filed as ISO-47; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ## Sixth round of feedback (ISO-43 to ISO-46)
 
@@ -3072,7 +3111,7 @@ and proves itself with generated scenes; where both paths draw it, the GPU match
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-30 | review |
+| P4 | XS | ISO-30 | done |
 
 **Goal.** A shadow tint strong enough to make sunlit warm ground read cool turns walls, trunks
 and room walls the same hue. The ground takes a multiply of its own, and everything else keeps
@@ -3111,22 +3150,24 @@ floor of box tops, with and without `ramps`); `without_a_ground_tint_nothing_cha
 
 **Review.** The default output is unchanged: the ISO-30 tests hold as they were.
 
-**Built (review).** As above. A struct literal of `ShadowTint` needs the new field (or
+**Built.** As above. A struct literal of `ShadowTint` needs the new field (or
 `..ShadowTint::new(flat)`); the builders are unchanged. The GPU matches the CPU exactly on
 lavapipe.
 
 Still open:
 
-- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+- Person check (decided as built, delegated, Decision Maker, 2026-12-12, `reviews/done-sweep/sweep2-d-ruling.md` D1): the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
   `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.edges_tint`, `iso.gpu.lights`) and
   from `passes.wgsl` with `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text; the
   shared uniform block grows from 88 to 92 words.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 10: MARK WITH CARRY (VER-23: the parity test on a real GPU, and the look); built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; its PSO check decided there (D1); its GPU test also in `ci-logs/dm/sweep2-d-round3-15e8fcc03.log`; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### ISO-44 A camera clamp with overscan, or on the centre only
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-34 | review |
+| P4 | XS | ISO-34 | done |
 
 **Goal.** `clamp_to_ground` keeps all four view corners on the map, so a map smaller than the
 view's ground footprint centres the camera and it stops following. A game may want the corners
@@ -3157,13 +3198,15 @@ not positive and finite is 0. `Centre` clamps only the ground point under the vi
 
 **Review.** `clamp_to_ground` keeps its signature and its results.
 
-**Built (review).** As above.
+**Built.** As above.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 11: MARK; built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### ISO-45 A frame grade without lights
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-35 | review |
+| P4 | XS | ISO-35 | done |
 
 **Goal.** A game that lights its frame itself, without `IsoLights`, still grades it with a
 `SceneGrade`, keeping the same paints (lamp glass, paper and other kept ramps).
@@ -3194,13 +3237,15 @@ runs nothing.
 
 **Review.** No new pass or PSO.
 
-**Built (review).** As above; exact on lavapipe.
+**Built.** As above; exact on lavapipe.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 12: MARK WITH CARRY (VER-23: the parity test on a real GPU, and the look); built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### ISO-46 A PNG of any RGBA8 buffer
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-37 | review |
+| P4 | XS | ISO-37 | done |
 
 **Goal.** A game saves what it draws outside an `IsoFrame` (a figure sheet, its own composite)
 as a PNG the same way, with no GPU.
@@ -3233,4 +3278,50 @@ output unchanged (an empty frame is still one pixel of paper).
 
 **Review.** No new third-party crate.
 
-**Built (review).** As above.
+**Built.** As above.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 13: MARK; built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; `cargo test -p euc_iso --features png` and its clippy in `ci-logs/dm/sweep2-d-round3-15e8fcc03.log`; the gate's `png` steps are ISO-47's; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
+### ISO-47 euc_iso's `png` feature in the gate, and `shade_baked`'s palette sentence
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ISO-37, ISO-42, ISO-46 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep2-c-ruling.md` (rows 12 and 17), as ISO-43 there,
+widened by `reviews/done-sweep/sweep2-d-ruling.md` (row 13); renumbered at marking, since #1052
+took ISO-43. Two loose ends of the iso work:
+- `IsoFrame::to_png` (ISO-37), `png::encode` (ISO-46) and their four tests sit behind euc_iso's
+  `png` feature, which no workspace crate turns on and no step of `ci/pre-merge.ron` enables, so
+  the gate neither compiles nor runs them, and a regression would land unseen.
+  `check-feature-tests` (BUILD-37) sees only `[[test]]` targets with `required-features`, not a
+  `#[cfg(feature = "png")]` test inside the lib.
+- `ChunkCache::shade_baked`'s doc (`bake.rs`, about line 810) still says to call `unshade_baked`
+  after changing a ramp in the palette. Since ISO-42 a changed palette reshades by itself, as the
+  same doc's first paragraph, `unshade_baked`'s doc and the guide say (round 2 guide review E5).
+
+**Scope.**
+- Add two steps to `ci/pre-merge.ron`, beside the mono-font clippy steps:
+  `(name: "clippy iso png", step: Cargo(["clippy", "-p", "euc_iso", "--features", "png", "--all-targets", "--", "-D", "warnings"]))`
+  and a test step that runs the `png` tests without re-running the crate's GPU tests:
+  `(name: "test iso png", step: Cargo(["test", "-p", "euc_iso", "--features", "png", "--lib", "--", "round5_tests::a_png", "round6_tests::"]))`
+  (12 CPU tests, well under a second after the build; `round5_tests::` alone would also match
+  `gpu::round5_tests::`). Add both names to `the_pre_merge_pipeline_reads` in `euc_build`'s
+  `ci.rs` test module. The step is a qa-lead path.
+- Replace the sentence in `shade_baked`'s doc with one that matches ISO-42: a changed `palette`
+  reshades every baked chunk by itself; `unshade_baked` is for a changed `shade_baked_with`
+  offset.
+- Refresh `ci/web-storage-targets.ron`'s comments, which still list the old iso hashes
+  (`iso.gpu.shade#c976ba`, `iso.gpu.lights#1345c5`) and lack `iso.gpu.edges_tint#66c05c`, from a
+  strict `web-storage --full` (`ci-logs/p4w/web-storage-full-15e8fcc03.log` passed at
+  `15e8fcc03`; `reviews/done-sweep/sweep2-brief.md`, third note). A protected file: qa-lead.
+
+**Tests.** None new: the steps run `a_png_round_trips_the_frame_and_scaling_repeats_pixels`,
+`encode_round_trips_any_buffer_and_scales`, `encode_refuses_empty_and_mismatched_buffers` and
+`a_frames_png_goes_through_encode`.
+
+**Done when.** `cargo test -p euc_build` (the pinned step list), `cargo run -p xtask -- ci` with
+the two new steps run, and `cargo doc -p euc_iso` clean. The targeted gate follows the reader
+table: a `pre-merge.ron` change runs `cargo test -p euc_build`.
+
+**Spec.** [rendering/iso.md](../../modules/rendering/iso.md).

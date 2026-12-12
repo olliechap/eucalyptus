@@ -2457,7 +2457,7 @@ pass netcode's check and run one pool; `cargo test -p euc_telemetry --test net_h
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | TRAN-34, TRAN-35, TRAN-41, KERN-39, VER-31 | review |
+| P4w | M | TRAN-34, TRAN-35, TRAN-41, KERN-39, VER-31 | done |
 
 **Goal.** Filed by `reviews/ver34-scope-ruling.md`. TRAN-34 gave the transport a WebTransport socket
 (`WebTransportIo`, `Endpoint::web_transport`) and TRAN-35 the gateway, but no client opens one:
@@ -2585,20 +2585,22 @@ from the text above, or adds to it:
 - **`xtask check-server`** resolves the browser client with `net` too (`WEB_LEAN`).
 - **ci.** `ci/pre-merge.ron` gains "browser net smoke" (`xtask web-net`, about 15 s warm, so
   pre-merge by the ruling's (b)) and "clippy browser net client wasm32" (`clippy -p web_net` for
-  wasm32, which lints euc_client with `net`); qa-lead's sign-off is pending.
+  wasm32, which lints euc_client with `net`); qa-lead signed both in `reviews/tran41-pr1041-review.md` (delegated), "browser net smoke" on its C2, `timeout_min: Some(15)`, which is met.
 
-Checked (`ci-logs/p4w/kern45/`): `xtask web-net` passed twice (`run1.log`, `run2.log`: connected and
-synced in 302 and 284 ms, rtt 28 ms, 15 and 14 s); the targeted gate (`gate-*.log`): fmt, clippy
+Checked (`ci-logs/p4w/kern45/` and `ci-logs/p4w/pr1041-gate-804ab620c.log`): `xtask web-net` passed twice (`run1.log`, `run2.log`: connected and
+synced in 302 and 284 ms, rtt 28 ms, 15 and 14 s); the targeted gate: fmt, clippy
 with `-D warnings` on the changed crates natively and for wasm32, euc_transport's tests with and
 without `tools`, euc_webtransport_gw's, euc_server's, euc_client's `net_hosts`, xtask's, `xtask
 wasm-test` (33 tests), check-deps, check-server, check-settings, check-plan, check-lockfile and
 check-feature-tests.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-a-ruling.md` row 3: MARK; built in #1041 (`957b5c311`) and #1043 (`b3c2794b9`), reviewed in `reviews/tran41-pr1041-review.md` (its conditions met); its two pre-merge steps signed there (qa-lead, delegated); `xtask web-net` in `ci-logs/p4w/kern45/` and the PR's gate; the base's "browser net smoke" passed and printed `max_datagram=1024`, below the 1,200 floor, the case TRAN-42 holds; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
 ### KERN-46 A sample game whose UI goes through `update_ui`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | UI-22, UI-23 | review |
+| P4w | S | UI-22, UI-23 | done |
 
 **Goal.** No engine sample used `Client::update_ui`, so a game moving its HTML panels into the
 engine's UI had nothing to copy. Asked for by a game whose 13 px monospace panels stay in HTML for
@@ -2638,7 +2640,7 @@ panel_sample`, clippy of the lean client with `mono-font` natively and for wasm3
 
 **Review.** The default client is unchanged; only a build with `mono-font` carries the font.
 
-**Built (review).** `PanelSample` is `EmptyCanvas` with a UI tree the game owns: the bundled
+**Built.** `PanelSample` is `EmptyCanvas` with a UI tree the game owns: the bundled
 monospace font added first-hand (`add_mono_font`), a panel at the top left with the theme's
 `.mono` class at 13 px (`PANEL_SAMPLE_STYLE`) and three rows bound to signals (frame, time, window
 size, labels padded so the values line up), and a `TouchUi` over a `thumb_layout` of one stick and
@@ -2647,8 +2649,8 @@ tree's viewport and the touch layout at `Client::size()`, passes `Input::touch_v
 touch UI and calls `update_ui`, then `render_2d`. Its shot path waits for the panel's glyphs before
 drawing, so the shot shows the text whole. The test opens a headless 2D client at 640 by 360,
 draws a shot, and checks the rows' font is JetBrains Mono at 13 px, the rows' advances are equal,
-the panel's dark box is drawn over the floor with text in it, and no prompt shows; at 360 by 640 a
-frame of play shows the prompt over the whole window. It ran on this container's software Vulkan
+the panel's dark box is drawn over the floor with text in it, and no prompt shows; at 360 by 640 no
+prompt shows until touch is in use, and then the prompt covers the window (UI-25). It ran on this container's software Vulkan
 driver.
 
 Still open:
@@ -2657,11 +2659,13 @@ Still open:
 - The row labels are data strings, not string-table keys, as a sample's debug panel; a game's
   panel uses `TextSource::key`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-a-ruling.md` row 13: MARK (the HOLD released: UI-22 and UI-23 marked in this change, and its addendum A2); built in #1045 (`e7c870d2f`), reviewed in that ruling (no PR review file) (its Review item met); its two pre-merge steps signed in that ruling (qa-lead, delegated); its wasm32 clippy with `mono-font` in `ci-logs/dm/sweep2-d-round3-15e8fcc03.log` (L300 to L462); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
 ### KERN-47 The UI scale in the panel sample
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | KERN-46 | review |
+| P4w | S | KERN-46 | done |
 
 **Goal.** `PanelSample` built its tree at `scale: 1.0`, so on a 3x phone its labels and touch
 controls were a third of their size, and a game copying it did the same. The client gives the
@@ -2687,16 +2691,18 @@ panel_sample`, clippy of the lean client natively and for wasm32.
 
 **Review.** A desktop window at scale 1 looks as before.
 
-**Built (review).** `Client::ui_scale` is the window's scale factor times `ui.scale` (1 when not
+**Built.** `Client::ui_scale` is the window's scale factor times `ui.scale` (1 when not
 finite or not above 0). `PanelSample` makes its tree at it and, whenever the window size or the
 scale changes, calls `set_viewport(width, height, scale)` and sets a `thumb_layout` with
 `ThumbLayout::scale` at it.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 6: MARK WITH CARRY (VER-23: a phone at a device pixel ratio near 3, and two displays of different scale); built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; the lean client's wasm32 clippy with `mono-font` in `ci-logs/dm/sweep2-d-round3-15e8fcc03.log`; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### KERN-48 Touch controls painted into the 2D canvas, with no UI
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | INPUT-20, UI-23 | review |
+| P4w | M | INPUT-20, UI-23 | done |
 
 **Goal.** Drawing the touch controls through `TouchUi` and `update_ui` links the whole UI (layout,
 shaping, text): a game's browser build grew from 5.9 MB to 7.8 MB for a few circles and labels. A
@@ -2738,7 +2744,7 @@ lean client natively and for wasm32, `check-deps`.
 **Review.** Nothing in the module names `euc_ui` or `euc_ui_core`; the look matches the default
 theme's.
 
-**Built (review).** `TouchCanvas` maps the view's window pixels to canvas pixels through the
+**Built.** `TouchCanvas` maps the view's window pixels to canvas pixels through the
 frame's `CanvasLayout` and pushes quads on the frame's HUD (starting it if the game has not):
 anti-aliased ring and disc textures it adds to the canvas once a size (at most 32 kept), labels
 in the built-in 8×8 font at the whole-number scale nearest `font_px` times the scale, an aiming
@@ -2748,5 +2754,8 @@ UI-25 does. Its colours default to the theme's.
 
 Still open:
 - The wasm size was not measured here; `the_painter_needs_no_ui` only checks the module calls no
-  UI code. A game measures its own build with and without `update_ui`.
+  UI code. A game measures its own build with and without `update_ui`. VER-60 builds its touch page both ways and records both sizes (sweep2-d-ruling row 7).
 - Labels are ASCII in the 8×8 font; a game that wants its own font draws labels itself.
+- Person check (carried to VER-23; sweep2-d-ruling row 7): the look beside `TouchUi`, and the controls under real fingers on a phone.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 7: MARK WITH CARRY (VER-23: the look beside `TouchUi` on a real phone); built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; `cargo test -p euc_client --no-default-features --lib touch_canvas` in `ci-logs/dm/sweep2-d-round3-15e8fcc03.log`; the wasm size it saves is measured by VER-60; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.

@@ -21,7 +21,7 @@ the page, which the client fetches and reads from memory.
 
 The wasm is built under the engine's target folder (`engine/target/web-games/<game folder>-<hash>`,
 one per game, kept between runs), not in the game's own `target/`, so a game on a mount that
-cannot run programs builds too (VER-58, at `review`). `--target-dir <dir>` or
+cannot run programs builds too (VER-58). `--target-dir <dir>` or
 `CARGO_TARGET_DIR` picks another folder. A `build.target-dir` in the game's own
 `.cargo/config.toml` is overridden by this default: pass `--target-dir` to keep it.
 
@@ -35,14 +35,13 @@ cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <game>/web --s
 ```
 
 `--smoke` plays the build in headless Chromium, waits for the first frame and reports console
-errors, saving a screenshot. Where there is no Chromium, `--smoke --no-browser` (round 2, at `review`) checks that every wasm
+errors, saving a screenshot. Where there is no Chromium, `--smoke --no-browser` checks that every wasm
 import is provided by the page's script and every export it calls is in the wasm (add `--package`
 to check the release); run the browser smoke where Chromium is installed before a release. A game can also read its own frame back in the page with
 `ClientDesc::frame_checks` and `Client::check_frame`, because a screenshot of a WebGPU canvas is
 blank ([Checking frames](checking-frames.md)).
 
-If the game keeps a page of its own instead of the one xtask writes, add `--page <file>` (VER-57,
-at `review`). Without playing it, xtask checks that every file the page names (`src`, `href`,
+If the game keeps a page of its own instead of the one xtask writes, add `--page <file>` (VER-57). Without playing it, xtask checks that every file the page names (`src`, `href`,
 the `euc-content` meta, `fetch("…")`, `new URL("…", import.meta.url)`, the `.wasm` it hands
 init) is there, read from the page's folder; that every name it imports from a module or reads
 off a namespace is exported; that the wasm-bindgen module it imports matches the wasm it loads;
@@ -70,8 +69,6 @@ names from the shipped wasm. `--serve` and `--smoke` then play the release folde
 release folder as it is to any static host.
 
 ## What the page does for you
-
-Round 2: built on `main` at `e7c870d`, at `review` (a person has not marked it done yet).
 
 - No context menu, long-press menu, zoom, scroll or pull to refresh over the game.
 - While the tab is hidden the client pauses its sound and holds its clock, and the first frame
