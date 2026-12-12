@@ -4,7 +4,9 @@ use euc_input::{
     ActionId, ActionMap, DeviceFamily, InputAction, InputContext, InputRecording, InputRuntime,
     PlayerSlot,
 };
-use euc_platform::{now_ns, GamepadBackend, RawInput, RawInputDesc, RawInputEvent, MOUSE_RAW_KEY};
+use euc_platform::{
+    now_ns, GamepadBackend, PointerKind, RawInput, RawInputDesc, RawInputEvent, MOUSE_RAW_KEY,
+};
 use euc_reflect::settings::SettingValue;
 use euc_ui::{ui_actions, UiFrameInput, UiInputBridge};
 
@@ -170,6 +172,13 @@ impl Input {
 
     pub fn push(&mut self, event: RawInputEvent) {
         self.raw.push(event);
+    }
+
+    /// What moved the cursor last: the mouse, or the first finger on a touch screen, which
+    /// moves the cursor and presses the left button (PLAT-37). A game shows touch hints or
+    /// on-screen controls by it.
+    pub fn pointer_kind(&self) -> PointerKind {
+        self.raw.pointer_kind()
     }
 
     /// Samples devices for this frame. With a menu open the menu context takes everything.

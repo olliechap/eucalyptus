@@ -2268,7 +2268,7 @@ also `wasm_bindgen_test`s: `euc_platform` joins `xtask wasm-test`'s crates and b
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | todo |
+| P4w | S | PLAT-24 | review |
 
 **Goal.** On a phone or tablet, in the browser or natively, the first finger moves the cursor
 and presses the primary mouse button, so `Client::cursor_canvas`, `euc_ui`'s pointer and a
@@ -2285,13 +2285,17 @@ controls.
 
 ```rust
 pub enum PointerKind { Mouse, Touch }
+pub enum TouchPhase { Started, Moved, Ended, Cancelled }
+pub enum RawInputKind { /* as now */ Touch { id: u64, phase: TouchPhase, x: f32, y: f32, primary: bool } }
 impl RawInput { pub fn pointer_kind(&self) -> PointerKind; } // the kind that moved the cursor last
 ```
 
-**Steps.** `WindowEvent::Touch` for the first finger down: cursor to its position, then a left
-press; moved: cursor; ended or cancelled: left release. Other fingers are ignored until the
-first lifts. A mouse event switches the kind back. The page's canvas gets `touch-action: none`
-so the browser does not scroll or zoom instead.
+**Steps.** `WindowEvent::Touch` becomes a `RawInputKind::Touch` on `DeviceId::MOUSE`, every
+finger with its id, so INPUT-19 can read several at once. `RawInput::push` makes the first finger
+down the pointer: cursor to its position, then a left press; moved: cursor; ended or cancelled:
+left release. Other fingers are not the pointer until the first lifts. A mouse event switches the
+kind back. The page's canvas gets `touch-action: none` so the browser does not scroll or zoom
+instead.
 
 **Tests.** `a_tap_presses_and_releases_at_its_position`; `a_second_finger_is_ignored`;
 `a_cancelled_touch_releases`; `mouse_after_touch_switches_the_kind`.
@@ -2302,6 +2306,31 @@ so the browser does not scroll or zoom instead.
 `xtask web --smoke`.
 
 **Review.** No gesture recognition (pinch, long press): that is a later WP if a game asks.
+
+**Built (review).** As above, with one change to the API: the emulation lives in `RawInput::push`
+rather than in the window-event conversion, so every finger stays in the ring as a
+`RawInputKind::Touch { id, phase, x, y, primary }` (INPUT-19 reads them) and anything pushed
+by hand or replayed behaves the same. `raw_from_window_event` turns `WindowEvent::Touch` into one
+(physical window pixels, like the cursor). `push` sets `primary` on the first finger down while
+none is, and pushes that finger's position as `MousePosition` and its touch as a left press and
+release: the touch first when it starts or moves, last when it lifts, so a reader can tell which
+mouse events a finger made. A move or lift of a finger never seen down is kept but is never the
+pointer. Losing focus cancels every finger still down (and so releases the press), as UI-17 does
+for keys. `RawInput::pointer_kind` (and `euc_client::Input::pointer_kind`) is `Touch` from the
+primary finger's first event until a mouse's motion, button or wheel. `Client::push_input` fits
+a finger's position to the drawing size as it does the cursor's, so `Client::cursor_canvas` and
+`euc_ui`'s pointer work with a finger. The client sets `touch-action: none` on the canvas it
+takes (`web::take_touch`), and the page `xtask web` writes has it in its style too. Recordings
+carry touches (`.mrec` event kind 11). Tests (`winit_input.rs`):
+`a_tap_presses_and_releases_at_its_position`, `a_second_finger_is_ignored`,
+`a_cancelled_touch_releases` (and focus loss), `mouse_after_touch_switches_the_kind`; the `.mrec`
+round trip and fuzz corpus have a touch.
+
+Still open:
+- `xtask web --smoke` was not run here (no browser in the container); a phone check of a tap on
+  the canvas is a person check.
+- On Windows a touch also arrives as the OS's own promoted mouse events; the press is then seen
+  twice, which a button track takes as one, but a check on a touch screen is still to do.
 
 ### PLAT-38 Page hidden, and no context menu over the canvas
 

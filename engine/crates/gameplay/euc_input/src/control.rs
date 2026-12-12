@@ -331,7 +331,8 @@ impl PlayerControls {
             | RawInputKind::PadMotion { .. }
             | RawInputKind::Char(_)
             | RawInputKind::ImePreedit { .. }
-            | RawInputKind::ImeCommit { .. } => None,
+            | RawInputKind::ImeCommit { .. }
+            | RawInputKind::Touch { .. } => None,
         };
         self.touched.extend(key);
         match *kind {
@@ -374,11 +375,13 @@ impl PlayerControls {
                 }
             }
             RawInputKind::MousePosition { x, y } => self.cursor = Some(Vec2::new(x, y)),
-            // Motion goes to the gyro look, and text to text fields, not to actions.
+            // Motion goes to the gyro look, and text to text fields, not to actions. The
+            // pointer's finger reaches actions as the cursor and the left button.
             RawInputKind::PadMotion { .. }
             | RawInputKind::Char(_)
             | RawInputKind::ImePreedit { .. }
-            | RawInputKind::ImeCommit { .. } => {}
+            | RawInputKind::ImeCommit { .. }
+            | RawInputKind::Touch { .. } => {}
         }
     }
 

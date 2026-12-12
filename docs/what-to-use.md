@@ -103,6 +103,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Repeat while held: a menu cursor, auto-fire | `Trigger::Repeat { delay_secs, interval_secs }` (a key-repeat delay), `Trigger::Pulse` (one interval from the press) |
 | Hold to charge (a cast that goes further the longer it is held) | `ActionState::held_secs` on any binding, mouse buttons included |
 | Hold, tap, double tap | `Trigger::Hold`, `Tap`, `DoubleTap` |
+| Taps and drags on a phone or tablet working as the mouse | Nothing: the first finger moves the cursor and presses the left button (PLAT-37); `Input::pointer_kind()` says whether a mouse or a finger moved it last |
+| Every finger, with ids | `RawInputKind::Touch { id, phase, x, y, primary }` in the raw events |
 
 ## Saving and files
 

@@ -197,6 +197,31 @@ impl PadAxis {
     }
 }
 
+/// Where a finger is in its touch: down, moving, lifted, or taken away by the system (a
+/// gesture the OS claimed, the window losing focus).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TouchPhase {
+    Started,
+    Moved,
+    Ended,
+    Cancelled,
+}
+
+impl TouchPhase {
+    /// Ended or cancelled: the finger no longer touches.
+    pub fn is_up(self) -> bool {
+        matches!(self, TouchPhase::Ended | TouchPhase::Cancelled)
+    }
+}
+
+/// What moved the cursor last: a mouse, or the first finger on a touch screen (PLAT-37).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PointerKind {
+    #[default]
+    Mouse,
+    Touch,
+}
+
 /// Left or right: a stick, a trigger, a motor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Side {
@@ -263,6 +288,23 @@ pub enum RawInputKind {
     /// The IME committed text: [`RawInput::ime_text`]`(id)`.
     ImeCommit {
         id: u32,
+    },
+    /// One finger on a touch screen, in physical window pixels like
+    /// [`RawInputKind::MousePosition`]. `id` stays the same from `Started` to `Ended` or
+    /// `Cancelled`; the system may reuse it for a later touch. Touches come on
+    /// [`DeviceId::MOUSE`], the pointer device, with every finger reported (PLAT-37).
+    ///
+    /// `primary` marks the finger that drives the pointer: [`RawInput::push`] sets it (a
+    /// producer passes `false`) on the first finger down while no other is, and pushes that
+    /// finger's moves as [`RawInputKind::MousePosition`] and its touch as a left button press
+    /// and release beside it: before them when it starts and moves, after them when it lifts.
+    /// Other fingers are not the pointer until the primary one lifts and a new touch starts.
+    Touch {
+        id: u64,
+        phase: TouchPhase,
+        x: f32,
+        y: f32,
+        primary: bool,
     },
 }
 
@@ -452,6 +494,11 @@ pub struct RawInput {
     keys_held: Vec<KeyCode>,
     /// Mouse buttons pushed as down and not yet up, bit `button as u8` (UI-17).
     buttons_held: u8,
+    /// Fingers down, in the order they touched, with their last position (PLAT-37).
+    touches_held: Vec<(u64, f32, f32)>,
+    /// The finger that drives the pointer while it is down.
+    primary_touch: Option<u64>,
+    pointer_kind: PointerKind,
 }
 
 /// Room for this many keys held at once before `keys_held` grows.
@@ -575,6 +622,9 @@ impl RawInput {
             raw_held: 0,
             keys_held: Vec::with_capacity(KEYS_HELD),
             buttons_held: 0,
+            touches_held: Vec::new(),
+            primary_touch: None,
+            pointer_kind: PointerKind::Mouse,
         }
     }
 
@@ -652,10 +702,23 @@ impl RawInput {
         }
     }
 
-    /// Pushes a release for each key still down, in the order they went down, then for each
-    /// mouse button still down.
+    /// Pushes a release for each key still down, in the order they went down, then cancels
+    /// each finger still down, then releases each mouse button still down.
     fn release_held(&mut self) {
         let t_ns = now_ns();
+        for (id, x, y) in std::mem::take(&mut self.touches_held) {
+            self.push(RawInputEvent {
+                device: DeviceId::MOUSE,
+                t_ns,
+                kind: RawInputKind::Touch {
+                    id,
+                    phase: TouchPhase::Cancelled,
+                    x,
+                    y,
+                    primary: false,
+                },
+            });
+        }
         let keys = std::mem::take(&mut self.keys_held);
         for &key in &keys {
             self.push(RawInputEvent {
@@ -845,8 +908,108 @@ impl RawInput {
         self.pads = Some(link);
     }
 
-    /// Adds one event (keyboard and mouse from the app's window, or a backend's).
+    /// What moved the cursor last: the mouse (the default), or the first finger on a touch
+    /// screen. A mouse's motion, button or wheel switches it back (PLAT-37).
+    pub fn pointer_kind(&self) -> PointerKind {
+        self.pointer_kind
+    }
+
+    /// Adds one event (keyboard and mouse from the app's window, or a backend's). A
+    /// [`RawInputKind::Touch`] is kept with its `primary` flag set, and the primary finger
+    /// also moves the cursor and presses the left mouse button (PLAT-37).
     pub fn push(&mut self, event: RawInputEvent) {
+        match event.kind {
+            RawInputKind::Touch {
+                id, phase, x, y, ..
+            } => return self.push_touch(event.device, event.t_ns, id, phase, [x, y]),
+            RawInputKind::MouseMove { .. }
+            | RawInputKind::MousePosition { .. }
+            | RawInputKind::MouseButton { .. }
+            | RawInputKind::MouseWheel { .. } => self.pointer_kind = PointerKind::Mouse,
+            _ => {}
+        }
+        self.push_event(event);
+    }
+
+    /// A finger: kept as a touch event, and the primary one as the pointer too.
+    fn push_touch(
+        &mut self,
+        device: DeviceId,
+        t_ns: u64,
+        id: u64,
+        phase: TouchPhase,
+        at: [f32; 2],
+    ) {
+        let [x, y] = at;
+        let held = self.touches_held.iter().position(|t| t.0 == id);
+        match (phase, held) {
+            (TouchPhase::Started, None) => self.touches_held.push((id, x, y)),
+            (TouchPhase::Started | TouchPhase::Moved, Some(i)) => self.touches_held[i] = (id, x, y),
+            (TouchPhase::Ended | TouchPhase::Cancelled, Some(i)) => {
+                self.touches_held.remove(i);
+            }
+            // A move or a lift of a finger never seen down (it went down before focus came
+            // back): kept as it is, and never the pointer.
+            _ => {}
+        }
+        if phase == TouchPhase::Started && self.primary_touch.is_none() && held.is_none() {
+            self.primary_touch = Some(id);
+        }
+        let primary = self.primary_touch == Some(id);
+        let touch = RawInputEvent {
+            device,
+            t_ns,
+            kind: RawInputKind::Touch {
+                id,
+                phase,
+                x,
+                y,
+                primary,
+            },
+        };
+        if !primary {
+            self.push_event(touch);
+            return;
+        }
+        self.pointer_kind = PointerKind::Touch;
+        let mouse = |kind| RawInputEvent {
+            device: DeviceId::MOUSE,
+            t_ns,
+            kind,
+        };
+        let position = mouse(RawInputKind::MousePosition { x, y });
+        let left = |pressed| {
+            mouse(RawInputKind::MouseButton {
+                button: MouseButton::Left,
+                pressed,
+            })
+        };
+        match phase {
+            TouchPhase::Started => {
+                self.push_event(touch);
+                self.push_event(position);
+                self.push_event(left(true));
+            }
+            TouchPhase::Moved => {
+                self.push_event(touch);
+                self.push_event(position);
+            }
+            TouchPhase::Ended => {
+                self.push_event(position);
+                self.push_event(left(false));
+                self.push_event(touch);
+                self.primary_touch = None;
+            }
+            TouchPhase::Cancelled => {
+                self.push_event(left(false));
+                self.push_event(touch);
+                self.primary_touch = None;
+            }
+        }
+    }
+
+    /// Adds one event as it is, keeping the keys and buttons held.
+    fn push_event(&mut self, event: RawInputEvent) {
         match event.kind {
             RawInputKind::Key { key, pressed, .. } => {
                 let at = self.keys_held.iter().position(|&k| k == key);

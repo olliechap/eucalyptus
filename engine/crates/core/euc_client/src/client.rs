@@ -678,6 +678,8 @@ impl Client {
             .create_window(attributes)
             .map_err(|e| format!("could not open a window: {e}"))?;
         let window = Arc::new(window);
+        #[cfg(target_arch = "wasm32")]
+        crate::web::take_touch(&window);
         if desc.display
             && !cfg!(target_arch = "wasm32")
             && display.mode == WindowMode::Exclusive
@@ -1006,14 +1008,17 @@ impl Client {
 
     /// Hands a window's input event to the game's actions, unless it is the overlay key. A
     /// key press or click also lets a browser's sound start ([`Audio::gesture`]), and a cursor
-    /// position is moved onto the drawing size when that was fitted to the GPU ([`Client::size`]).
+    /// or finger position is moved onto the drawing size when that was fitted to the GPU
+    /// ([`Client::size`]). The first finger on a touch screen is the pointer: it moves the
+    /// cursor and presses the left button (PLAT-37, [`euc_platform::RawInput::pointer_kind`]).
     pub fn push_input(&mut self, mut event: RawInputEvent) {
         if let Some(audio) = &mut self.audio
             && crate::audio::is_gesture(&event.kind)
         {
             audio.gesture();
         }
-        if let RawInputKind::MousePosition { x, y } = &mut event.kind
+        if let RawInputKind::MousePosition { x, y } | RawInputKind::Touch { x, y, .. } =
+            &mut event.kind
             && let Some(parts) = &self.window
         {
             // A window cursor is in CSS (logical) pixels times the ratio, the drawing size

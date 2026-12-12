@@ -131,6 +131,7 @@ impl DeviceManager {
             | K::PadButton { pressed, .. }
             | K::MouseButton { pressed, .. } => pressed,
             K::MouseWheel { .. } | K::Char(_) | K::ImeCommit { .. } => true,
+            K::Touch { phase, .. } => phase == euc_platform::TouchPhase::Started,
             // A pad in the hand always moves a little; motion alone does not switch glyphs.
             K::MousePosition { .. } | K::PadMotion { .. } | K::ImePreedit { .. } => false,
         };
