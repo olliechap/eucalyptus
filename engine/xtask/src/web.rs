@@ -602,7 +602,7 @@ pub fn page(title: &str) -> String {
     page_with(title, None)
 }
 
-/// [`page`], naming a WebTransport gateway and its development certificate hashes in the metas
+/// `page`, naming a WebTransport gateway and its development certificate hashes in the metas
 /// a browser client reads (`euc_client::WebGateway::from_page`, KERN-45).
 pub fn page_with(title: &str, gateway: Option<(&str, &[String])>) -> String {
     let mut metas = String::new();
