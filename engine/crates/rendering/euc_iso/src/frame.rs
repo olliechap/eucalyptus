@@ -308,7 +308,8 @@ impl<'a> Draw<'a> {
 pub struct Sway {
     /// Steps into the cycle the primitive starts at, so neighbours do not move together.
     pub phase: u8,
-    /// The farthest the texels move either way, in pixels; 0 holds them still.
+    /// The farthest the texels move either way, in pixels; 0 holds them still. Keep it to 63
+    /// or less: a cycle is at most 256 steps, so a larger sway covers only part of its swing.
     pub amplitude: u8,
     /// How the offset spreads over the primitive's texels (ISO-36); [`SwayShape::Shift`] by
     /// default, which moves them all alike.
@@ -855,6 +856,14 @@ impl IsoFrame {
     pub fn to_png(&mut self, scale: u32) -> Vec<u8> {
         let k = scale.clamp(1, 8) as usize;
         let (w, h) = (self.width as usize, self.height as usize);
+        if w == 0 || h == 0 {
+            // PNG has no empty image: an empty frame is one pixel of paper.
+            let mut png = Vec::new();
+            image::codecs::png::PngEncoder::new(&mut png)
+                .write_image(&self.paper, 1, 1, image::ExtendedColorType::Rgba8)
+                .expect("encoding one RGBA8 pixel into memory does not fail");
+            return png;
+        }
         let src = self.rgba();
         let mut out = Vec::with_capacity(w * h * k * k * 4);
         for row in src.chunks_exact(w.max(1) * 4).take(h) {

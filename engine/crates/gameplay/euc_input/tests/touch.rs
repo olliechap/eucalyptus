@@ -281,3 +281,36 @@ fn auto_shows_the_controls_after_a_touch_and_hides_them_for_a_mouse() {
     screen.sample(1);
     assert!(!screen.map.touch_view(P0).shown);
 }
+
+#[test]
+fn a_button_the_layout_loses_under_a_finger_is_released() {
+    let mut screen = Screen::new();
+    screen.finger(1, TouchPhase::Started, 800.0, 300.0);
+    screen.sample(1);
+    assert!(screen.map.pressed(P0, CAST.id));
+    // The layout shrinks (a resize) while the finger holds the second button.
+    let mut small = layout();
+    small.buttons.truncate(1);
+    screen.map.set_touch_layout(small);
+    screen.finger(1, TouchPhase::Ended, 800.0, 300.0);
+    screen.sample(1);
+    assert!(
+        !screen.map.pressed(P0, CAST.id),
+        "released, not held for ever"
+    );
+}
+
+#[test]
+fn a_second_start_for_a_finger_already_down_moves_it() {
+    let mut screen = Screen::new();
+    screen.finger(1, TouchPhase::Started, 800.0, 300.0);
+    screen.sample(1);
+    // A lost lift: the same finger starts again elsewhere. It keeps its button.
+    screen.finger(1, TouchPhase::Started, 100.0, 100.0);
+    screen.sample(1);
+    assert!(screen.map.pressed(P0, CAST.id));
+    assert_eq!(screen.stick(), Vec2::ZERO);
+    screen.finger(1, TouchPhase::Ended, 100.0, 100.0);
+    screen.sample(1);
+    assert!(!screen.map.pressed(P0, CAST.id));
+}

@@ -488,6 +488,9 @@ struct RtEcho {
     lp: [f32; MAX_CHANNELS],
 }
 
+/// Below this an echo's state is flushed to zero (about -400 dB).
+const DENORMAL_FLOOR: f32 = 1e-20;
+
 impl RtEcho {
     const OFF: RtEcho = RtEcho {
         params: None,
@@ -514,6 +517,11 @@ impl RtEcho {
             let tap = &mut line[self.pos * channels..(self.pos + 1) * channels];
             for ((x, d), lp) in frame.iter_mut().zip(tap.iter_mut()).zip(&mut self.lp) {
                 *lp += p.lowpass * (*d - *lp);
+                // A tail decayed past hearing is flushed to zero: denormals cost the audio
+                // thread far more than normal numbers.
+                if lp.abs() < DENORMAL_FLOOR {
+                    *lp = 0.0;
+                }
                 *d = *x + p.feedback * *lp;
                 *x += p.wet * *lp;
             }

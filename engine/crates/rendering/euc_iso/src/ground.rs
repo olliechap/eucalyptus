@@ -291,7 +291,8 @@ pub struct Tufts {
     pub height: [u8; 2],
     /// The share of tufts that bloom, 0 to 1: their tip is painted [`Tufts::bloom`].
     pub bloom_share: f32,
-    /// How far a tip sways either way, in pixels ([`Sway::amplitude`]); 0 holds the grass still.
+    /// How far a tip sways either way, in pixels ([`Sway::amplitude`], 63 or less); 0 holds the
+    /// grass still.
     pub amplitude: u8,
     pub seed: u64,
     /// The paint of a blade. A ramp paint shades as ground does: a blade faces up.
@@ -344,9 +345,15 @@ pub(crate) fn grow_tufts(
     // By phase and level.
     type Placed = Vec<([i32; 2], Texel)>;
     let mut groups: BTreeMap<(u8, u8), Placed> = BTreeMap::new();
+    // A share that is not a number grows none.
+    let share = if tufts.share.is_finite() {
+        tufts.share
+    } else {
+        0.0
+    };
     for &[x, y] in roots.iter() {
         let h = rng.u64(x as u32 as u64, y as u32 as u64, stream);
-        if unit(h) >= tufts.share {
+        if unit(h) >= share {
             continue;
         }
         let h2 = rng.u64(x as u32 as u64, (y as u32 as u64) | (1 << 32), stream);

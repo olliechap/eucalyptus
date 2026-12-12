@@ -382,6 +382,12 @@ impl PlayerControls {
             if !(x.is_finite() && y.is_finite()) {
                 return;
             }
+            // A button the layout lost while a finger held it is released now: its finger's
+            // lift would find no button to release.
+            for i in self.touch.fit(layout) {
+                self.touched.insert(ControlKey::TouchButton(i));
+                self.button(ControlKey::TouchButton(i), false, t_ns);
+            }
             let out = self
                 .touch
                 .apply(layout, mode, id, phase, Vec2::new(x, y), primary);

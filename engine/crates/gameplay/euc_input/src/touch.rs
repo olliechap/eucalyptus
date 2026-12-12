@@ -232,12 +232,27 @@ impl TouchState {
         }
     }
 
-    /// Fits the state to `layout`: a control gone lets its finger go.
-    fn fit(&mut self, layout: &TouchLayout) {
+    /// Fits the state to `layout`: a control gone lets its finger go. Returns the buttons
+    /// that were held and are gone, which the caller releases (empty, with no allocation, when
+    /// the layout did not shrink under a finger).
+    pub(crate) fn fit(&mut self, layout: &TouchLayout) -> Vec<u8> {
+        let mut dropped = Vec::new();
+        for (i, b) in self.buttons.iter().enumerate().skip(layout.buttons.len()) {
+            if let Some(f) = b.finger {
+                self.fingers.remove(&f);
+                dropped.push(i as u8);
+            }
+        }
+        for s in self.sticks.iter().skip(layout.sticks.len()) {
+            if let Some(f) = s.finger {
+                self.fingers.remove(&f);
+            }
+        }
         self.sticks
             .resize(layout.sticks.len(), StickState::default());
         self.buttons
             .resize(layout.buttons.len(), ButtonState::default());
+        dropped
     }
 
     /// The start of a sample: a button released last sample no longer aims.
@@ -291,6 +306,13 @@ impl TouchState {
         let mut out = TouchOutcome::default();
         let shown = self.shown(mode);
         self.touch_last = true;
+        // A second start for a finger already down (a lost lift) moves it: its control is
+        // not claimed twice.
+        let phase = if phase == TouchPhase::Started && self.fingers.contains_key(&id) {
+            TouchPhase::Moved
+        } else {
+            phase
+        };
         let owner = match phase {
             TouchPhase::Started => {
                 let owner = if shown {

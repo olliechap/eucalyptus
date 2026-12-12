@@ -942,6 +942,12 @@ impl RawInput {
     ) {
         let [x, y] = at;
         let held = self.touches_held.iter().position(|t| t.0 == id);
+        // A second start for a finger already down (a lost lift) moves it: no second press.
+        let phase = if phase == TouchPhase::Started && held.is_some() {
+            TouchPhase::Moved
+        } else {
+            phase
+        };
         match (phase, held) {
             (TouchPhase::Started, None) => self.touches_held.push((id, x, y)),
             (TouchPhase::Started | TouchPhase::Moved, Some(i)) => self.touches_held[i] = (id, x, y),
