@@ -3135,7 +3135,11 @@ it lands.
   compared 534 and 538 digests with 0 mismatches, 0 incomplete and at least 98.3% coverage.
   The browser client's round trip was 122 and 117 ms beside the native clients' 116 to 127
   ms, and every client's shots were all judged. The fault run (2 clients, 1 in the browser,
-  60 s) failed on `same_state` alone, naming client 1 at tick 900.
+  60 s) failed on `same_state` alone, naming client 1 at tick 900. After the #1044 review's
+  fixes, at 99ee2a1b3, the command above passed again (533 digests compared, 0 mismatches) and
+  left no browser, gateway or child running, and the gateway printed its counters as it stopped;
+  `gate.net_soak_udp`'s own profile (16 native clients, 10 minutes) passed with 9,487 digests
+  compared, 0 mismatches and at least 96.3% coverage.
 - **Deviations.**
   - Answers come back as `Runtime.evaluate`'s return value, not as chunked console lines. The
     host reads them from the child's stdout under the same `RecordLimits`.
