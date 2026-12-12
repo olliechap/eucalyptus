@@ -18,13 +18,14 @@ use crate::event::{
 };
 use crate::ring::{channel, Consumer, Producer};
 use crate::rt::{
-    AudioRenderer, GainMatrix, Media, RtCommand, RtEvent, RtShared, VoiceStart, MAX_BUSES,
+    AudioRenderer, GainMatrix, Media, RtCommand, RtEchoParams, RtEvent, RtShared, VoiceStart,
+    MAX_BUSES,
 };
 use crate::spatial::{
     apparent_spread_deg, doppler_pitch, pan, EmitterPose, ListenerPose, OutputProfile, MAX_CHANNELS,
 };
 use crate::stream::StreamFeed;
-use crate::{db_to_gain, AudioConfig, AudioError, Bus, BusId, EventInstance};
+use crate::{db_to_gain, AudioConfig, AudioError, Bus, BusId, Echo, EventInstance};
 
 /// Fade used when a voice is stolen or promoted.
 pub const STEAL_FADE_MS: u32 = 10;
@@ -155,6 +156,8 @@ struct BusState {
     name: String,
     bindings: Vec<(ParamId, ParamTarget, Vec<[f32; 2]>)>,
     sent: Option<(f32, f32)>,
+    /// Frames the audio thread's echo line for this bus holds; 0 before it has one.
+    echo_line_frames: usize,
 }
 
 enum MediaSlot {
@@ -665,11 +668,13 @@ impl AudioEngine {
             id,
             parent,
             volume_db,
+            echo: None,
         });
         self.bus_state.push(BusState {
             name: name.to_string(),
             bindings: Vec::new(),
             sent: None,
+            echo_line_frames: 0,
         });
         id
     }
@@ -701,6 +706,51 @@ impl AudioEngine {
 
     pub fn set_bus_volume_db(&mut self, bus: BusId, volume_db: f32) -> Result<(), AudioError> {
         self.bus_mut(bus)?.volume_db = volume_db;
+        Ok(())
+    }
+
+    /// Puts an echo on a bus, changes it, or takes it off with `None` (AUD-24). Everything that
+    /// plays on the bus or on a bus under it goes through the one echo. Fields out of range are
+    /// clamped (see [`Echo`]); a field that is not a finite number is refused.
+    ///
+    /// The delay line is allocated here, on the game thread, when the bus first gets an echo or
+    /// a longer delay than its line holds, and the old line comes back to be freed here; the
+    /// audio thread never allocates. Turning an echo off cuts its tail; turning it on again
+    /// starts from silence.
+    pub fn set_bus_echo(&mut self, bus: BusId, echo: Option<Echo>) -> Result<(), AudioError> {
+        self.bus(bus)?;
+        let echo = match echo {
+            Some(e) => Some(
+                e.clamped()
+                    .ok_or_else(|| AudioError::Config(format!("echo {e:?} is not finite")))?,
+            ),
+            None => None,
+        };
+        let index = bus.0 as usize;
+        let was_on = self.buses[index].echo.is_some();
+        self.buses[index].echo = echo;
+        let params = echo.map(|e| {
+            let rate = self.config.sample_rate as f32;
+            RtEchoParams {
+                delay_frames: ((e.delay_s * rate).round() as usize).max(1),
+                feedback: e.feedback,
+                lowpass: one_pole(e.lowpass_hz, rate),
+                wet: e.wet,
+            }
+        });
+        let state = &mut self.bus_state[index];
+        let line = match params {
+            Some(p) if !was_on || p.delay_frames > state.echo_line_frames => {
+                state.echo_line_frames = p.delay_frames;
+                Some(vec![0.0f32; p.delay_frames * self.channels].into_boxed_slice())
+            }
+            _ => None,
+        };
+        self.send(RtCommand::Echo {
+            bus: bus.0,
+            params,
+            line,
+        });
         Ok(())
     }
 
@@ -1992,6 +2042,7 @@ impl AudioEngine {
                     }
                 }
                 RtEvent::StreamReturned(stream) => drop(stream),
+                RtEvent::EchoLineReturned(line) => drop(line),
                 RtEvent::MediaDetached { slot, media } => {
                     drop(media);
                     if let Some(entry) = self.media.get_mut(slot as usize)

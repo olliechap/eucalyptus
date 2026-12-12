@@ -10,6 +10,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::soft::{SoftState, SoftVoice};
+
 /// The chip's clock, in hertz.
 pub const CHIP_CLOCK_HZ: u32 = 4_194_304;
 /// Clocks between envelope steps (64 Hz).
@@ -59,19 +61,19 @@ impl ChipChannel {
 
 /// A volume envelope: a start volume that steps up or down every `period` 64ths of a second.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Envelope {
+pub(crate) struct Envelope {
     /// The register byte: volume in the high nibble, bit 3 up, bits 0-2 period.
-    byte: u8,
-    volume: u8,
+    pub(crate) byte: u8,
+    pub(crate) volume: u8,
     timer: u8,
 }
 
 impl Envelope {
-    fn dac_on(&self) -> bool {
+    pub(crate) fn dac_on(&self) -> bool {
         self.byte & 0xf8 != 0
     }
 
-    fn trigger(&mut self) {
+    pub(crate) fn trigger(&mut self) {
         self.volume = self.byte >> 4;
         self.timer = self.byte & 7;
     }
@@ -144,6 +146,8 @@ pub struct ChipSynth {
     sweep_timer: i64,
     hp_charge: f32,
     hp: [f32; 2],
+    /// A soft voice per channel, which plays in place of the channel's chip sound (AUD-25).
+    soft: [Option<SoftState>; 4],
 }
 
 impl ChipSynth {
@@ -178,7 +182,32 @@ impl ChipSynth {
             sweep_timer: 0,
             hp_charge,
             hp: [0.0; 2],
+            soft: [None, None, None, None],
         }
+    }
+
+    /// Gives a channel a soft voice (AUD-25), which plays in place of its chip sound, or takes
+    /// it away with `None`. The registers drive it as they drive the channel: triggers and
+    /// frequency writes set its pitch, the envelope register its level (on the wave channel
+    /// too), and routing and the master volume apply. Changing the voice silences the channel;
+    /// giving it the voice it has does nothing.
+    pub fn set_soft_voice(&mut self, channel: ChipChannel, voice: Option<SoftVoice>) {
+        let rate = self.sample_rate;
+        let slot = &mut self.soft[channel.index()];
+        if slot.as_ref().map(SoftState::voice) == voice {
+            return;
+        }
+        *slot = voice.map(|v| SoftState::new(v, channel, rate));
+        self.silence_chip(channel);
+    }
+
+    /// The channel's soft voice, if it has one.
+    pub fn soft_voice(&self, channel: ChipChannel) -> Option<SoftVoice> {
+        self.soft[channel.index()].as_ref().map(SoftState::voice)
+    }
+
+    fn soft_mut(&mut self, channel: ChipChannel) -> Option<&mut SoftState> {
+        self.soft[channel.index()].as_mut()
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -202,6 +231,13 @@ impl ChipSynth {
     /// bit 3 to rise rather than fall, and the step period in 64ths of a second in bits 0-2
     /// (0 holds the volume). A byte with no volume and no rise turns the channel off.
     pub fn set_envelope(&mut self, channel: ChipChannel, byte: u8) {
+        if let Some(soft) = self.soft_mut(channel) {
+            soft.env.byte = byte;
+            if !soft.env.dac_on() {
+                soft.on = false;
+            }
+            return;
+        }
         let env = match channel {
             ChipChannel::Pulse1 => &mut self.pulse[0].env,
             ChipChannel::Pulse2 => &mut self.pulse[1].env,
@@ -229,6 +265,10 @@ impl ChipSynth {
     /// Hz. The noise channel ignores it.
     pub fn set_frequency(&mut self, channel: ChipChannel, freq: u16) {
         let freq = freq & 0x7ff;
+        if let Some(soft) = self.soft_mut(channel) {
+            soft.freq = freq;
+            return;
+        }
         match channel {
             ChipChannel::Pulse1 => self.pulse[0].freq = freq,
             ChipChannel::Pulse2 => self.pulse[1].freq = freq,
@@ -285,6 +325,10 @@ impl ChipSynth {
     /// the noise channel restarts its shift register. The envelope reloads its volume.
     pub fn trigger(&mut self, channel: ChipChannel, freq: u16) {
         let freq = freq & 0x7ff;
+        if let Some(soft) = self.soft_mut(channel) {
+            soft.trigger(freq);
+            return;
+        }
         match channel {
             ChipChannel::Pulse1 | ChipChannel::Pulse2 => {
                 let units = self.units((2048 - i64::from(freq)) * 4);
@@ -322,8 +366,15 @@ impl ChipSynth {
         }
     }
 
-    /// Stops a channel at once.
+    /// Stops a channel at once (a soft voice fades out over a couple of milliseconds).
     pub fn silence(&mut self, channel: ChipChannel) {
+        if let Some(soft) = self.soft_mut(channel) {
+            soft.on = false;
+        }
+        self.silence_chip(channel);
+    }
+
+    fn silence_chip(&mut self, channel: ChipChannel) {
         match channel {
             ChipChannel::Pulse1 => self.pulse[0].on = false,
             ChipChannel::Pulse2 => self.pulse[1].on = false,
@@ -334,6 +385,9 @@ impl ChipSynth {
 
     /// Whether a channel is sounding (on, with a volume above nothing).
     pub fn is_audible(&self, channel: ChipChannel) -> bool {
+        if let Some(soft) = &self.soft[channel.index()] {
+            return soft.audible();
+        }
         match channel {
             ChipChannel::Pulse1 => self.pulse[0].on && self.pulse[0].env.volume > 0,
             ChipChannel::Pulse2 => self.pulse[1].on && self.pulse[1].env.volume > 0,
@@ -344,6 +398,9 @@ impl ChipSynth {
 
     /// The current volume of a pulse or noise channel's envelope, 0-15 (0 for the wave).
     pub fn volume(&self, channel: ChipChannel) -> u8 {
+        if let Some(soft) = &self.soft[channel.index()] {
+            return soft.env.volume;
+        }
         match channel {
             ChipChannel::Pulse1 => self.pulse[0].env.volume,
             ChipChannel::Pulse2 => self.pulse[1].env.volume,
@@ -354,6 +411,9 @@ impl ChipSynth {
 
     /// The first pulse channel's frequency register, which the sweep moves.
     pub fn frequency(&self, channel: ChipChannel) -> u16 {
+        if let Some(soft) = &self.soft[channel.index()] {
+            return soft.freq;
+        }
         match channel {
             ChipChannel::Pulse1 => self.pulse[0].freq,
             ChipChannel::Pulse2 => self.pulse[1].freq,
@@ -381,6 +441,9 @@ impl ChipSynth {
             self.pulse[0].env.step();
             self.pulse[1].env.step();
             self.noise.env.step();
+            for soft in self.soft.iter_mut().flatten() {
+                soft.env.step();
+            }
         }
         self.sweep_timer += span;
         while self.sweep_timer >= SWEEP_CLOCKS * rate {
@@ -390,7 +453,7 @@ impl ChipSynth {
         let mut level = [0f32; 4];
         for (i, out) in level.iter_mut().take(2).enumerate() {
             let p = &mut self.pulse[i];
-            if !p.on {
+            if !p.on || self.soft[i].is_some() {
                 continue;
             }
             let period = (2048 - i64::from(p.freq)) * 4 * rate;
@@ -408,7 +471,7 @@ impl ChipSynth {
             p.timer -= left;
             *out = volume * (acc as f32 / span as f32) / 15.0;
         }
-        if self.wave.on && self.wave.level > 0 {
+        if self.wave.on && self.wave.level > 0 && self.soft[2].is_none() {
             let w = &mut self.wave;
             let period = (2048 - i64::from(w.freq)) * 2 * rate;
             let shift = w.level - 1;
@@ -424,7 +487,7 @@ impl ChipSynth {
             w.timer -= left;
             level[2] = acc as f32 / span as f32 / 15.0;
         }
-        if self.noise.on {
+        if self.noise.on && self.soft[3].is_none() {
             let n = &mut self.noise;
             let volume = f32::from(n.env.volume);
             let high = |lfsr: u16| i64::from(!lfsr & 1);
@@ -444,6 +507,11 @@ impl ChipSynth {
                     level[3] = volume * (acc as f32 / span as f32) / 15.0;
                 }
                 None => level[3] = volume * high(n.lfsr) as f32 / 15.0,
+            }
+        }
+        for (out, soft) in level.iter_mut().zip(&mut self.soft) {
+            if let Some(soft) = soft {
+                *out = soft.sample();
             }
         }
         let mut out = [0f32; 2];

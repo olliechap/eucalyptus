@@ -213,6 +213,23 @@ pub(crate) enum RtCommand {
         night: bool,
         muted: bool,
     },
+    /// A bus's echo: its settings (`None` turns it off) and, when the bus needs one, a new
+    /// zeroed delay line `delay_frames * channels` long. The old line goes back to be freed.
+    Echo {
+        bus: u32,
+        params: Option<RtEchoParams>,
+        line: Option<Box<[f32]>>,
+    },
+}
+
+/// A bus echo's settings as the audio thread uses them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RtEchoParams {
+    pub delay_frames: usize,
+    pub feedback: f32,
+    /// One-pole low-pass coefficient in the loop; 1 is open.
+    pub lowpass: f32,
+    pub wet: f32,
 }
 
 /// Audio thread to game thread.
@@ -229,6 +246,8 @@ pub(crate) enum RtEvent {
     StreamReturned(StreamReader),
     /// Media the game asked to detach, returned so it is freed off the audio thread.
     MediaDetached { slot: u32, media: Arc<Media> },
+    /// A bus echo's delay line that a new one replaced, freed on the game thread.
+    EchoLineReturned(Box<[f32]>),
     /// A marked voice's first sample: the callback that rendered it started at callback_at,
     /// the sample is offset frames into that callback's rames.
     VoiceStarted {
@@ -458,6 +477,54 @@ impl RtBus {
     };
 }
 
+/// A bus's echo on the audio thread: a delay line the game thread allocated, read and written
+/// at `pos`, and the loop's low-pass state per channel.
+struct RtEcho {
+    params: Option<RtEchoParams>,
+    line: Option<Box<[f32]>>,
+    /// A replaced line waiting for room in the event ring to go back.
+    returning: Option<Box<[f32]>>,
+    pos: usize,
+    lp: [f32; MAX_CHANNELS],
+}
+
+impl RtEcho {
+    const OFF: RtEcho = RtEcho {
+        params: None,
+        line: None,
+        returning: None,
+        pos: 0,
+        lp: [0.0; MAX_CHANNELS],
+    };
+
+    /// Runs one bus's block through the echo; does nothing when it is off.
+    fn process(&mut self, own: &mut [f32], channels: usize) {
+        let (Some(p), Some(line)) = (self.params, self.line.as_deref_mut()) else {
+            return;
+        };
+        // The game sizes the line for the delay; a shorter one (never sent) plays at its length.
+        let delay = p.delay_frames.min(line.len() / channels);
+        if delay == 0 {
+            return;
+        }
+        if self.pos >= delay {
+            self.pos = 0;
+        }
+        for frame in own.chunks_exact_mut(channels) {
+            let tap = &mut line[self.pos * channels..(self.pos + 1) * channels];
+            for ((x, d), lp) in frame.iter_mut().zip(tap.iter_mut()).zip(&mut self.lp) {
+                *lp += p.lowpass * (*d - *lp);
+                *d = *x + p.feedback * *lp;
+                *x += p.wet * *lp;
+            }
+            self.pos += 1;
+            if self.pos == delay {
+                self.pos = 0;
+            }
+        }
+    }
+}
+
 struct Master {
     mono: bool,
     night: bool,
@@ -477,6 +544,9 @@ pub struct AudioRenderer {
     pending_returns: usize,
     pending_reports: usize,
     buses: [RtBus; MAX_BUSES],
+    echoes: [RtEcho; MAX_BUSES],
+    /// Replaced echo lines waiting to go back.
+    pending_lines: usize,
     bus_count: usize,
     bus_buf: Box<[f32]>,
     commands: Consumer<RtCommand>,
@@ -514,6 +584,8 @@ impl AudioRenderer {
             pending_returns: 0,
             pending_reports: 0,
             buses: [RtBus::DEFAULT; MAX_BUSES],
+            echoes: [const { RtEcho::OFF }; MAX_BUSES],
+            pending_lines: 0,
             bus_count: 1,
             bus_buf: vec![0.0; MAX_BUSES * BLOCK * channels].into_boxed_slice(),
             commands,
@@ -696,6 +768,22 @@ impl AudioRenderer {
                     self.master.night = night;
                     self.master.muted = muted;
                 }
+                RtCommand::Echo { bus, params, line } => {
+                    let Some(echo) = self.echoes.get_mut(bus as usize) else {
+                        if let Some(line) = line {
+                            self.return_line(line);
+                        }
+                        continue;
+                    };
+                    echo.params = params;
+                    if let Some(line) = line {
+                        echo.pos = 0;
+                        echo.lp = [0.0; MAX_CHANNELS];
+                        if let Some(old) = echo.line.replace(line) {
+                            self.return_line(old);
+                        }
+                    }
+                }
             }
         }
     }
@@ -769,7 +857,38 @@ impl AudioRenderer {
         }
     }
 
+    /// Sends a replaced echo line back to the game thread, or keeps it until there is room.
+    fn return_line(&mut self, line: Box<[f32]>) {
+        if let Err(RtEvent::EchoLineReturned(line)) =
+            self.events.push(RtEvent::EchoLineReturned(line))
+        {
+            match self.echoes.iter_mut().find(|e| e.returning.is_none()) {
+                Some(echo) => {
+                    echo.returning = Some(line);
+                    self.pending_lines += 1;
+                }
+                // Every bus already holds a line waiting: leaking one is better than freeing
+                // it on this thread.
+                None => std::mem::forget(line),
+            }
+        }
+    }
+
     fn retry_returns(&mut self) {
+        if self.pending_lines > 0 {
+            for echo in self.echoes.iter_mut() {
+                if let Some(line) = echo.returning.take() {
+                    match self.events.push(RtEvent::EchoLineReturned(line)) {
+                        Ok(()) => self.pending_lines -= 1,
+                        Err(RtEvent::EchoLineReturned(line)) => {
+                            echo.returning = Some(line);
+                            break;
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
         if self.pending_reports > 0 {
             for (index, v) in self.voices.iter_mut().enumerate() {
                 if let VoiceState::Unreported { natural } = v.state {
@@ -846,14 +965,19 @@ impl AudioRenderer {
             let parent = b.parent as usize;
             let (lower, upper) = self.bus_buf.split_at_mut(bus * BLOCK * channels);
             let own = &mut upper[..span];
-            for f in 0..frames {
-                let g = start_gain + (end_gain - start_gain) * (f + 1) as f32 / frames as f32;
-                for c in 0..channels {
-                    let x = &mut own[f * channels + c];
-                    if a < 1.0 {
-                        b.lp[c] += a * (*x - b.lp[c]);
-                        *x = b.lp[c];
+            if a < 1.0 {
+                for frame in own.chunks_exact_mut(channels) {
+                    for (x, lp) in frame.iter_mut().zip(&mut b.lp) {
+                        *lp += a * (*x - *lp);
+                        *x = *lp;
                     }
+                }
+            }
+            // The echo sits after the bus's low-pass and before its volume (AUD-24).
+            self.echoes[bus].process(own, channels);
+            for (f, frame) in own.chunks_exact_mut(channels).enumerate() {
+                let g = start_gain + (end_gain - start_gain) * (f + 1) as f32 / frames as f32;
+                for x in frame {
                     *x *= g;
                 }
             }

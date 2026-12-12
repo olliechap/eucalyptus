@@ -115,6 +115,48 @@ pub struct Bus {
     pub id: BusId,
     pub parent: Option<BusId>,
     pub volume_db: f32,
+    /// The bus's echo, set with [`AudioEngine::set_bus_echo`] (AUD-24).
+    pub echo: Option<Echo>,
+}
+
+/// Longest echo delay a bus takes, in seconds.
+pub const MAX_ECHO_DELAY_S: f32 = 2.0;
+/// Highest echo feedback; more is clamped to it, so the loop always dies away.
+pub const MAX_ECHO_FEEDBACK: f32 = 0.95;
+
+/// An echo on a bus (AUD-24): a delay line whose output feeds back into it through a one-pole
+/// low-pass, so each repeat is quieter and darker than the one before. It sits after the bus's
+/// own low-pass and before its volume, so the bus volume also scales the tail.
+///
+/// Every sound on the bus, and on the buses under it, shares the one echo: put a game's music and
+/// sounds under one bus with an echo and they sound in the same space. The output is the dry
+/// signal plus `wet` times the delayed one.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Echo {
+    /// Time between repeats, clamped to (0, [`MAX_ECHO_DELAY_S`]].
+    pub delay_s: f32,
+    /// How much of each repeat goes round again, clamped to 0..=[`MAX_ECHO_FEEDBACK`].
+    pub feedback: f32,
+    /// Cutoff of the low-pass in the loop; at or above 0.45 of the sample rate the loop is open.
+    pub lowpass_hz: f32,
+    /// Level of the delayed signal added to the dry one, clamped to 0..=1.
+    pub wet: f32,
+}
+
+impl Echo {
+    /// An echo with every field in its range, or `None` when one is not a finite number.
+    pub fn clamped(self) -> Option<Self> {
+        let all = [self.delay_s, self.feedback, self.lowpass_hz, self.wet];
+        if !all.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        Some(Self {
+            delay_s: self.delay_s.clamp(0.0, MAX_ECHO_DELAY_S),
+            feedback: self.feedback.clamp(0.0, MAX_ECHO_FEEDBACK),
+            lowpass_hz: self.lowpass_hz.max(0.0),
+            wet: self.wet.clamp(0.0, 1.0),
+        })
+    }
 }
 
 /// Engine configuration. Most fields come from `snd.*` settings through
