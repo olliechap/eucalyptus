@@ -565,6 +565,60 @@ Still open:
   fullscreen) was not added to `euc_client/src/web.rs`.
 - `xtask web --smoke` and a check on a real phone were not run here.
 
+### INPUT-20 Hidden touch buttons and taps on a stick
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | INPUT-19 | review |
+
+**Goal.** A game that moved to the engine's touch controls had to swap whole layouts to hide one
+button (a build mode, a button shown only by state), and had to time a quick touch in the stick's
+region itself to tell a tap-to-walk from a push. A game hides a button by id, and a quick still
+touch on a stick is a bindable tap.
+
+**Read first.** INPUT-19; `euc_input/src/touch.rs`, `control.rs` and `map.rs`.
+
+**Change.** `euc_input` (`touch.rs`, `control.rs`, `map.rs`, `glyphs.rs`); `euc_client`
+(`Input::set_touch_button_hidden`, reading `input.touch_tap_secs` in `apply_settings`);
+`input.settings.ron`.
+
+**API.**
+
+```rust
+pub enum Control { /* as now */ TouchTap(TouchStickId) } // text `TouchTap:0`, digital
+impl ActionMap {
+    pub fn set_touch_button_hidden(&mut self, button: TouchButtonId, hidden: bool);
+    pub fn touch_button_hidden(&self, button: TouchButtonId) -> bool;
+    pub fn set_touch_tap_secs(&mut self, secs: f32);
+    pub fn touch_tap_secs(&self) -> f32;
+}
+pub struct TouchButtonView { /* as now */ pub hidden: bool }
+pub struct TouchStickView { /* as now */ pub tap: Option<Vec2> }
+pub fn touch_tap_secs(get: impl Fn(&str) -> Option<SettingValue>) -> f32;
+pub const TOUCH_TAP_SECS_KEY: &str; pub const TOUCH_TAP_SECS_DEFAULT: f32;
+```
+
+**Tests.** `tests/touch.rs`: `a_hidden_button_takes_no_finger_and_lets_its_finger_go`,
+`a_quick_still_touch_on_the_stick_is_a_tap`; unit `the_tap_time_reads_from_settings`.
+
+**Settings.** `input.touch_tap_secs` (0.25 s; live, read by the client).
+
+**Done when.** `cargo test -p euc_input`, clippy native and wasm32, `check-settings`,
+`check-code-pins`.
+
+**Review.** Mouse and pad play is unchanged; a layout with nothing hidden and no `TouchTap`
+binding behaves as before.
+
+**Built (review).** A hidden button is skipped when a finger claims a control, so the finger
+falls to a stick's region or the pointer; a button hidden under a finger is released at the start
+of the next sample (or the next touch), and its finger goes to no control until it lifts. Hidden
+ids live on the `ActionMap` and outlive a new layout. A stick's finger that lifts (`Ended`, not
+`Cancelled`) within the tap time, never having read past the dead zone, is a tap: `TouchTap(id)`
+is pressed and released at the lift's time (bind it `Trigger::Pressed`) and the stick's view has
+`tap: Some(where it lifted)` for that sample. The stick read zero throughout, as before. Adding
+`hidden` and `tap` to the view structs breaks a struct literal that names every field; both
+views now derive `Default` for `..Default::default()`.
+
 ## Module rules for implementers
 
 1. Every input that reaches simulation goes through `InputFrame`, so replays and netcode match.

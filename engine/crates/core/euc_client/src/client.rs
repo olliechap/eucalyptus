@@ -940,6 +940,19 @@ impl Client {
         self.window().map_or(1.0, |w| w.scale_factor() as f32)
     }
 
+    /// The UI's scale: the window's scale factor times the player's `ui.scale` (KERN-47). A
+    /// game passes it to `UiTree::set_viewport` and to its touch layout, and sets them again
+    /// when it changes (a window dragged to another display, or the setting), so text and
+    /// controls keep their size on a high-density screen.
+    pub fn ui_scale(&self) -> f32 {
+        let s = self.scale_factor() * self.settings.ui_scale();
+        if s.is_finite() && s > 0.0 {
+            s
+        } else {
+            1.0
+        }
+    }
+
     /// Resizes the swapchain to the window's new inner size, `width` by `height` physical
     /// pixels, fitted to the GPU's largest texture as [`Client::size`] is. In a browser the
     /// canvas's CSS box is measured again instead, as [`Client::size`] measures it.
@@ -1347,6 +1360,11 @@ impl Client {
             .set_touch_controls(euc_input::TouchControls::from_settings(|k| {
                 settings.value(k)
             }));
+        // How quick a still touch on a stick is a tap (INPUT-20).
+        self.input
+            .runtime
+            .map
+            .set_touch_tap_secs(euc_input::touch_tap_secs(|k| settings.value(k)));
         for listener in &mut self.settings_listeners {
             listener(&|k| settings.value(k));
         }

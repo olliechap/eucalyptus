@@ -131,9 +131,14 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Every finger, with ids | `RawInputKind::Touch { id, phase, x, y, primary }` in the raw events |
 | On-screen controls for a phone: a floating stick, buttons, hold to charge, drag to aim | `TouchLayout` on the action map (`Input::set_touch_layout`), bound as `Control::TouchStick(id)`, `TouchButton(id)` and `TouchAim(id)`; draw `Input::touch_view()` (INPUT-19) |
 | Facing kept after the stick is let go | `TouchStickView::facing` in `touch_view()` |
+| Labels that change with a mode (build mode, say) | `TouchUi::set_buttons(ui, looks)` relabels in place; no new screen (UI-24) |
+| A button shown only in some states | `client.input.set_touch_button_hidden(TouchButtonId(i), true)`: it takes no fingers and is not drawn (INPUT-20) |
+| Tap to walk as well as the stick | Bind `Control::TouchTap(TouchStickId(0))` with `Trigger::Pressed`: a quick touch on the stick that never pushed it (`input.touch_tap_secs`, 0.25 s); `touch_view().sticks[0].tap` is where (INPUT-20) |
+| Thicker or thinner rings | `TouchOverlay { stroke-width: 3; }` in a style sheet (UI-26) |
+| Touch controls in a 2D game without linking the UI | `euc_client::TouchCanvas::new(&canvas, looks)` once, then `paint(&mut frame, &client.input.touch_view(), client.size(), client.ui_scale())` after the game's quads; it draws the turn prompt too (KERN-48) |
 | Drawing those controls (stick, buttons with labels, the aim while dragging) | `euc_ui::TouchUi::new(ui, looks)` once, then `update(ui, &client.input.touch_view(), w, h)` each frame; `TouchButtonLook::aiming` for a drag-to-aim button (UI-23) |
 | A stick and N buttons laid out for two thumbs | `euc_ui::thumb_layout(&ThumbLayout { buttons, scale, .. }, w, h)`, passed to `Input::set_touch_layout` again on resize |
-| Asking the player to turn the phone | `TouchUi` shows its "turn your phone" prompt while the window is upright (`landscape`, on by default); by hand, `euc_input::turn_to_landscape(width, height)` with `Client::size()` |
+| Asking the player to turn the phone | `TouchUi` shows its "turn your phone" prompt while the window is upright and touch is in use (`landscape`, on by default; `force_prompt` asks with no touch too, UI-25); by hand, `euc_input::turn_to_landscape(width, height)` with `Client::size()` |
 | No zoom, scroll, pull to refresh or long-press menu on the web page | Nothing: the page `xtask web` writes blocks them (UI-23) |
 | A web game that stops while its tab is hidden | Nothing: the client pauses its sound and holds its clock (`ClientDesc::pause_when_hidden`, on by default) and the first frame back is one step; `Client::page_hidden()` says whether the page is hidden |
 | A right-button hold or long press in a browser without the page's menu | Nothing: the menu is cancelled over the canvas (`ClientDesc::canvas_context_menu` lets it open) |

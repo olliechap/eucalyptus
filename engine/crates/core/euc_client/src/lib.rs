@@ -96,6 +96,7 @@ mod scene_spawn;
 mod smoke;
 mod starter;
 mod telemetry;
+mod touch_canvas;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -154,3 +155,4 @@ pub use smoke::{draw_smoke, install_smoke_occluders, SMOKE_OCCLUDERS};
 pub use starter::EmptyScene;
 pub use starter::{EmptyCanvas, EMPTY_CANVAS_SIZE, QUIT, SHOT_WARM_FRAMES};
 pub use telemetry::{forward_settings, open_telemetry, telemetry_settings};
+pub use touch_canvas::{TouchCanvas, TouchCanvasLook, TouchCanvasStyle, TOUCH_CANVAS_TURN_TEXT};

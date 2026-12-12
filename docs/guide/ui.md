@@ -21,7 +21,7 @@ use euc_ui::{Button, Panel, ReactiveCx, ScreenLayer, Text, TextSource, UiAction,
 
 // Once, at start. The window's size comes from the client.
 let (w, h) = client.size();
-let mut ui = UiTree::new(UiRootDesc { width: w as f32, height: h as f32, scale: client.scale_factor() });
+let mut ui = UiTree::new(UiRootDesc { width: w as f32, height: h as f32, scale: client.ui_scale() });
 ui.text_system().add_font("ui", font_bytes)?;      // the game's own TTF
 ui.add_style_sheet(r#"
     .hud { padding: 8; gap: 6; align-items: start; }
@@ -45,7 +45,7 @@ ui.set_id(reset, "reset");
 
 // Each frame, after the canvas is submitted and before render_2d.
 let (w, h) = client.size();
-ui.set_viewport(w as f32, h as f32, client.scale_factor()); // follows window resizes
+ui.set_viewport(w as f32, h as f32, client.ui_scale()); // follows resizes, displays and ui.scale
 let out = client.update_ui(&mut ui, &mut cx, dt); // after client.input.sample(ui.wants_input())
 for command in out.commands {
     if command.id.as_deref() == Some("reset") && command.action == UiAction::Activated {
@@ -76,7 +76,9 @@ Points that are easy to miss:
   `Client::update_ui(&mut ui, &mut cx, dt)` before `render` or `render_2d`;
   `euc_client::PanelSample` is a small working example.
 - **Settings.** `ui.scale`, `ui.reduced_motion` and `ui.locale` are the player's settings; the
-  client applies them. Multiply by `client.scale_factor()` in the root description, as above.
+  client applies them. Pass `client.ui_scale()` (the display's scale factor times `ui.scale`,
+  round 2, at `review`) in the root description and to `set_viewport` each frame, as above, so a
+  3x phone draws text three times as large; give the same scale to `ThumbLayout::scale`.
 - **Templates.** Screens can also be data (`UiTemplate`, RON) with bindings, if you prefer
   that to building the tree in code.
 

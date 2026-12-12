@@ -85,6 +85,7 @@ pub fn glyph_label(control: &Control) -> String {
         Control::TouchStick(id) => format!("Touch Stick {}", id.0),
         Control::TouchButton(id) => format!("Touch Button {}", id.0),
         Control::TouchAim(id) => format!("Touch Aim {}", id.0),
+        Control::TouchTap(id) => format!("Touch Tap {}", id.0),
         Control::Composite2D {
             up,
             down,
