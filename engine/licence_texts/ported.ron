@@ -10,4 +10,9 @@
         notice: "fidelityfx-fsr.txt",
         why: "src/fsr.rs ports AMD FidelityFX Super Resolution 1 (EASU, RCAS, SRTM) to Rust and WGSL under MIT; FSR_WGSL is compiled into every binary that links euc_post",
     ),
+    (
+        krate: "euc_ui",
+        notice: "jetbrains-mono.txt",
+        why: "src/fonts.rs builds in the font JetBrains Mono Regular (OFL-1.1) with the mono-font feature (UI-21); the notice ships with every build that links euc_ui, since a pack does not see features, and a notice for a font left out costs nothing",
+    ),
 ]

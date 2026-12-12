@@ -15,6 +15,8 @@ pub enum HudData {
     Damage(Vec<DamageArc>),
     Map(MapView),
     Markers(Vec<ScreenMarker>),
+    /// The touch controls as they stand (`euc_ui`'s `TouchOverlay`, UI-22).
+    Touch(euc_input::TouchView),
 }
 
 /// One damage indicator: where the damage came from, in degrees clockwise from straight ahead,

@@ -55,6 +55,9 @@ struct Font {
     /// The full name, such as `Barlow Condensed Bold`.
     full: String,
     weight: u16,
+    /// Every glyph has the same advance (the `post` table's fixed pitch), so a style's
+    /// `font-family: monospace` picks it.
+    monospace: bool,
     data: Vec<u8>,
     offset: u32,
     key: CacheKey,
@@ -98,7 +101,8 @@ impl BitmapFace {
     }
 }
 
-/// Family names that stand for "any font": they match the head of the chain.
+/// Family names that stand for "any font": they match the head of the chain. `monospace` first
+/// picks the first monospaced font in the chain ([`TextSystem::is_monospace`]), when there is one.
 const GENERIC_FAMILIES: [&str; 7] = [
     "sans-serif",
     "serif",
@@ -550,6 +554,7 @@ impl TextSystem {
         let family = name_string(&font, &[StringId::TypographicFamily, StringId::Family]);
         let full = name_string(&font, &[StringId::Full]);
         let weight = font.attributes().weight().0.clamp(1, 1000);
+        let monospace = font.metrics(&[]).is_monospace;
         if self.fonts.len() >= usize::from(BITMAP_FONT_BASE) {
             return Err(UiError::Font("too many fonts".into()));
         }
@@ -558,6 +563,7 @@ impl TextSystem {
             family,
             full,
             weight,
+            monospace,
             data,
             offset,
             key,
@@ -660,10 +666,19 @@ impl TextSystem {
         self.fonts.get(usize::from(font.0)).map(|f| f.weight)
     }
 
+    /// Whether `font` is a monospaced vector font: its `post` table says every glyph has the
+    /// same advance. False for a bitmap font, which `font-family: monospace` never picks.
+    pub fn is_monospace(&self, font: FontId) -> bool {
+        self.fonts
+            .get(usize::from(font.0))
+            .is_some_and(|f| f.monospace)
+    }
+
     /// The font for a style's `font-family` list and `font-weight`, or `None` for the head of
     /// the chain. Each name is tried in order against a font's full name and the name it was
-    /// added under (or that file's stem), then its family; generic names such as `sans-serif`
-    /// are skipped. Among a family's fonts the weight nearest `weight` (400 when unset) wins.
+    /// added under (or that file's stem), then its family; `monospace` picks the family of the
+    /// first monospaced font in the chain when there is one; other generic names such as
+    /// `sans-serif` (and `monospace` with no monospaced font) are skipped. Among a family's fonts the weight nearest `weight` (400 when unset) wins.
     /// A weight with no family looks among the head font's family. A bitmap font matches by the
     /// name it was added under, before any other font of that name.
     pub fn find_font(&self, families: &[String], weight: Option<u16>) -> Option<FontId> {
@@ -675,6 +690,17 @@ impl TextSystem {
         };
         let want = weight.unwrap_or(400);
         for family in families {
+            if family.eq_ignore_ascii_case("monospace")
+                && let Some(first) = self.fonts.iter().position(|f| f.monospace)
+            {
+                let in_family: Vec<usize> = (0..self.fonts.len())
+                    .filter(|i| {
+                        self.fonts[*i].monospace
+                            && self.fonts[*i].family == self.fonts[first].family
+                    })
+                    .collect();
+                return nearest(in_family, want);
+            }
             if GENERIC_FAMILIES
                 .iter()
                 .any(|g| g.eq_ignore_ascii_case(family))
@@ -1703,6 +1729,65 @@ pub(crate) mod tests {
         text.layout("\u{10FFFF}", 20.0, None, TextAlign::Start);
         assert!(!text.take_missing().is_empty());
         assert!(text.add_font("junk", vec![1, 2, 3]).is_err());
+    }
+
+    /// UI-21: the engine's monospace font is found by `font-family: monospace` and lays out
+    /// with equal advances, while `monospace` with no monospaced font keeps the chain's head.
+    #[test]
+    fn monospace_picks_the_monospaced_font_and_its_advances_are_equal() {
+        let mut text = text_system();
+        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(
+            !text.is_monospace(FontId(0)),
+            "the engine font is proportional"
+        );
+        assert_eq!(
+            text.find_font(&names(&["monospace"]), None),
+            None,
+            "no monospaced font: the head"
+        );
+        let mono = text
+            .load_font(
+                &Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../content/fonts/JetBrainsMono-Regular.ttf"),
+            )
+            .unwrap();
+        assert!(text.is_monospace(mono));
+        assert_eq!(text.font_family(mono), Some("JetBrains Mono"));
+        assert_eq!(text.find_font(&names(&["monospace"]), None), Some(mono));
+        assert_eq!(
+            text.find_font(&names(&["Nope", "monospace", "Ubuntu"]), Some(700)),
+            Some(mono),
+            "the only weight of the family"
+        );
+        assert_eq!(
+            text.find_font(&names(&["JetBrains Mono"]), None),
+            Some(mono)
+        );
+        assert_eq!(text.find_font(&names(&["sans-serif"]), None), None);
+
+        for size in [13.0, 16.0, 24.0] {
+            let line = "il|WM@0 .,_x";
+            let layout = text.layout_in(Some(mono), line, size, None, TextAlign::Start);
+            let glyphs = &layout.lines[0].glyphs;
+            assert_eq!(glyphs.len(), line.chars().count());
+            assert!(glyphs.iter().all(|g| g.font == mono));
+            let advance = glyphs[1].x - glyphs[0].x;
+            assert!(advance > size * 0.4, "{size} px: advance {advance}");
+            for pair in glyphs.windows(2) {
+                let step = pair[1].x - pair[0].x;
+                assert!(
+                    (step - advance).abs() < 1e-3,
+                    "{size} px: every advance is {advance}, not {step}"
+                );
+            }
+            let proportional = text.layout_in(None, "iiii", size, None, TextAlign::Start);
+            let wide = text.layout_in(None, "WWWW", size, None, TextAlign::Start);
+            assert!(
+                proportional.width < wide.width,
+                "the head font is proportional"
+            );
+        }
     }
 
     #[test]

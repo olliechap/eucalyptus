@@ -5,6 +5,8 @@
 (
     files: [
         (path: "fonts/Ubuntu-Light.ttf", origin: "Ubuntu font family (Dalton Maag for Canonical), Ubuntu Font Licence 1.0; the licence is fonts/UFL.txt"),
+        (path: "fonts/JetBrainsMono-Regular.ttf", origin: "JetBrains Mono 2.304 Regular (The JetBrains Mono Project Authors, https://github.com/JetBrains/JetBrainsMono), SIL Open Font License 1.1; the licence is fonts/OFL.txt (UI-21)"),
+        (path: "fonts/OFL.txt", origin: "The SIL Open Font License 1.1 text with JetBrains Mono's copyright line, shipped beside the font it covers"),
         (path: "fonts/UFL.txt", origin: "The Ubuntu Font Licence 1.0 text, shipped beside the font it covers"),
         (path: "meshes/box.gltf", origin: "Engine sample box, written for the engine, CC0-1.0"),
         (path: "graphs/locomotion.magraph", origin: "Sample animation graph written for the engine's animation tests, MIT OR Apache-2.0"),

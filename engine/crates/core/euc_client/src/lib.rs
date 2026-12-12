@@ -42,7 +42,9 @@
 //! reports the connection through telemetry and closes it on quit (KERN-35).
 //!
 //! [`EmptyScene`] is the scene a new 3D game's window shows until it draws its own, and
-//! [`EmptyCanvas`] a new 2D game's.
+//! [`EmptyCanvas`] a new 2D game's. With the `mono-font` feature, `PanelSample` is a small
+//! sample game whose UI goes through [`Client::update_ui`]: a monospace panel and the drawn
+//! touch controls over the empty canvas (KERN-46).
 //!
 //! The 3D world features, [`WorldFeatures`] and [`EmptyScene`] need the `world` feature, on by
 //! default. A 2D game builds with `default-features = false`: its client links the canvas, the
@@ -80,6 +82,8 @@ mod net_web;
 #[cfg(feature = "online")]
 mod online_events;
 mod overlay;
+#[cfg(feature = "mono-font")]
+mod panel_sample;
 mod play;
 #[cfg(feature = "online")]
 mod region;
@@ -123,6 +127,8 @@ pub use net_web::{WebConnect, WebGateway, WebNetConnect, GATEWAY_CERT_HASHES_MET
 #[cfg(feature = "online")]
 pub use online_events::{online_call, online_failure, report_online_error};
 pub use overlay::OVERLAY_NODE_ID;
+#[cfg(feature = "mono-font")]
+pub use panel_sample::{PanelSample, PANEL_SAMPLE_STYLE};
 #[cfg(feature = "online")]
 pub use region::region_choice;
 #[cfg(feature = "online")]
