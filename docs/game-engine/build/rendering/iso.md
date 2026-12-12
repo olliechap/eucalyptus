@@ -2940,6 +2940,60 @@ Still open:
   `iso.gpu.marks.seed`) are rebuilt from new text (`blocked` adds the slope bias); their bind
   group layouts are unchanged.
 
+### ISO-41 Props by chunk for a scenery source that grows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-06 | review |
+
+**Goal.** A world laid out as the player walks feeds `ChunkCache::update_with_ground` its props
+without its own index and without stale bakes. The `scenery` closure has no notion of a source
+that grows: a chunk baked before the region next to it was laid out keeps showing it empty, and
+props drawn past a region's edge land in a neighbour's chunk. Asked for by a game with an
+endless streamed forest (TILE-15).
+
+**Read first.** `bake.rs` (`ChunkCache::update`, `update_with_ground`, `invalidate`, the rule that
+each primitive belongs to one chunk); TILE-15.
+
+**Change.** `euc_iso/src/props.rs` (new), `lib.rs`, a test file; the iso spec, `progress.md`,
+`docs/what-to-use.md`.
+
+**API.**
+
+```rust
+pub struct ChunkProps<T> { /* props by chunk, owned by region keys, and the chunks changed */ }
+impl<T> ChunkProps<T> {
+    pub fn new(chunk_size: f32) -> Self;
+    pub fn for_cache(cache: &ChunkCache) -> Self;
+    pub fn chunk_of(&self, at: Vec2) -> ChunkKey;
+    pub fn add(&mut self, region: (i32, i32), at: Vec2, prop: T) -> ChunkKey;
+    pub fn remove_region(&mut self, region: (i32, i32)) -> usize;
+    pub fn in_chunk(&self, key: ChunkKey) -> impl Iterator<Item = &T>;
+    pub fn take_changed(&mut self) -> Vec<ChunkKey>;
+    pub fn invalidate_changed(&mut self, cache: &mut ChunkCache) -> usize;
+}
+```
+
+**Steps.** A prop is listed under the chunk its ground point is in, as `ChunkCache::chunk_of`
+finds it; a chunk's props come in the order they were added. Adding or removing a region marks
+the chunks its props are in; `invalidate_changed` invalidates them (with the shadow reach the
+cache already adds) before the next update. `T` is the game's (a `Draw`, an index into its own
+prop list). It lives in `euc_iso` because its keys are the cache's; it needs no projection.
+
+**Tests.** `props_are_listed_by_chunk_and_leave_with_their_region`,
+`props_added_after_a_bake_are_baked_and_dropped_ones_go` (the frame after invalidating equals a
+fresh cache's).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** Deterministic order (`BTreeMap`, insertion order within a chunk); no change to the
+cache's own behaviour.
+
+**Built (review).** As above, plus `in_chunk_with_region`, `has_region`, `len`, `is_empty` and
+`chunk_size`. Tests in `props_tests.rs`.
+
 ## Module rules for implementers
 
 1. The CPU path is the reference: every GPU result is checked against it.

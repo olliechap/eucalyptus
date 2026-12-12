@@ -182,6 +182,13 @@ default grass. On the GPU a bent draw's raster is drawn once and composed a run 
 time under a scissor, and tufts are grown on the CPU and written into rasters of their own; the
 composed frames match the CPU's per pixel on lavapipe.
 
+**Built (ISO-41, review).** `ChunkProps<T>` (`props.rs`) keeps a game's props by the chunk
+their ground point is in, each owned by a region key: `add(region, at, prop)`,
+`remove_region(region)`, `in_chunk(key)` for the scenery closure, and the chunks a region's
+props touch marked changed for `invalidate_changed(&mut ChunkCache)` (or `take_changed` for the
+GPU cache), so a scenery source that grows as streamed regions are laid out bakes again where it
+changed. Tests in `props_tests.rs`.
+
 **Done (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
 when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and
 `IsoGpu::ready` says whether every pipeline on the device has settled, so a page draws its first
@@ -273,6 +280,12 @@ Names are a sketch; the build spec's WPs bind them.
   picture (REND-26), cursor to canvas pixel (REND-25), painted canvas textures (the GPU path, ISO-07c).
 - **Top-down gameplay:** `FollowCamera2d` already works in any unit; the iso camera feeds it the
   target in screen pixels.
+- **Places (GAME-58):** a game with several places (outdoor areas and rooms) keeps a `ChunkCache`
+  (and its ground and scenery functions) per place in `euc_gameplay_topdown::Places`, not one
+  cache cleared on every move, so a place's ground never shows a neighbour's past its edge. At the
+  `PlaceChange` that `Places::tick` reports at a transition's midpoint, the game moves the player
+  and snaps the camera (`IsoCamera::look_at_px`, or `fit_box` for a room); `Places::fade` (0 to 1
+  to 0) drives a `SceneGrade` toward black or a dither dissolve over the transition.
 - **Tilemap:** collision and exploration masks stay on the ground plane; the module draws them.
 - **Runtime kernel:** `parallel_for` (KERN-21) splits rows over the job pool.
 

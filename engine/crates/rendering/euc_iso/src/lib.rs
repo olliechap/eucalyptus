@@ -25,6 +25,7 @@ mod layers;
 mod light;
 mod passes;
 mod projection;
+mod props;
 mod shade;
 
 pub use bake::{
@@ -59,6 +60,7 @@ pub use passes::{
     MAX_SHADOW_SIDE,
 };
 pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
+pub use props::ChunkProps;
 pub use shade::{
     bayer_threshold, dither_threshold, lightness, Bounce, Gloss, Grain, IsoShading, Palette, Ramp,
     RampStep, ShadowTint, StepOffset, Sun, BAYER4, DITHER, DITHER_AMOUNT, MAX_RAMP_STEPS,
@@ -79,6 +81,8 @@ mod layers_tests;
 mod light_tests;
 #[cfg(test)]
 mod passes_tests;
+#[cfg(test)]
+mod props_tests;
 #[cfg(test)]
 mod round3_tests;
 #[cfg(test)]

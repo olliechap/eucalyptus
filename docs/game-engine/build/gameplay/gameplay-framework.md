@@ -2710,7 +2710,7 @@ Tests: `a_walk_arrives`, `a_walled_in_goal_is_stuck_and_a_pinned_body_gives_up`,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GAME-57, ISO-06 | todo |
+| P4 | M | GAME-57, ISO-06 | review |
 
 **Goal.** A game with several places (outdoor areas and rooms) keeps each one apart: its own
 collision, its own chunk cache and ground, and a transition between them, instead of laying them
@@ -2754,6 +2754,20 @@ no clock.
 **Done when.** `cargo test -p euc_gameplay_topdown`, clippy and fmt.
 
 **Review.** Generic over the place type: no renderer or iso dependency in a sim crate.
+
+**Built (review).** As above, with these additions. `Places::new(first)` takes the first place,
+so there is always an active one (`PlaceId(0)`); `add` panics past 65,536 places. `go` returns
+`bool` (false, and nothing starts, for the active place, an unknown id, or while a transition
+runs, so an exit zone tested every tick starts one transition). `take_exit(&ExitZone, secs)` is
+`go` that carries the zone's `arrive` in the `PlaceChange { from, to, arrive }`, since the game
+needs it at the midpoint, not when the player stepped in. A `secs` of 0 switches at the next
+tick; a `dt` past the end switches and ends at once; bad `dt`s count as 0. The midpoint is met
+with 0.1 ms of slack so 30 ticks of 1/60 s switch a 1 s transition on tick 30. Also `current`,
+`current_mut`, `iter`, `len`, `is_moving`, `ExitZone::contains` and `ExitZone::find`. Docs:
+`what-to-use.md`, the iso spec's integration points (a cache and camera per place, the fade into
+a `SceneGrade`), the framework spec and `progress.md`. Tests (`tests.rs`):
+`a_transition_switches_at_its_midpoint`, `fade_rises_and_falls`,
+`going_to_the_active_place_does_nothing`, `exit_zones_send_to_their_place`.
 
 ## Module rules for implementers
 

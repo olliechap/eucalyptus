@@ -28,10 +28,12 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Path following round obstacles, or to the nearest reachable cell of a blocked goal | `euc_gameplay_topdown::GridPathFollower` (`plan`, `plan_near`) |
 | Knowing a walk arrived or gave up (tap to walk) | `GridPathFollower::with_give_up` and `status()` (`FollowStatus`) |
 | A fence or bench the player places or removes | `CollisionWorld::add_blocker` and `remove_blocker`, not a rebuilt chunk |
+| Blockers that come and go together (a region's props, a door, a dressing pass) | `CollisionWorld::add_blocker_in` with a `BlockerScope` (`Chunk(key)` goes with `remove_chunk`; `Group(n)`), `remove_scope`, `set_scope_enabled` to mask |
 | "Who is in this arc in front of me" (melee, cones) | `euc_tilemap::Sector`, `overlap_arc`, `CollisionWorld::overlap_arc_visible`; `overlap_circle` for a radius |
 | "The first body this ray passes within r of, before a wall" (bullets, pellets) | `CollisionWorld::raycast_bodies` over a `Body` slice |
 | NPC sight cone, hearing and reaction delay | `euc_gameplay_topdown::Perception`, `SoundEvent`, `heard_by` |
 | A camera that follows with a dead zone | `euc_gameplay_topdown::FollowCamera2d` (any units, so projected pixels work too) |
+| Several places (outdoor areas, rooms) kept apart, with a fade between them | `euc_gameplay_topdown::Places<P>` (`go`, `take_exit`, `tick` gives the `PlaceChange` at the midpoint, `fade()` for a canvas grade or dither dissolve) and `ExitZone`; one `CollisionWorld` and `ChunkCache` per place, not one world cleared on each move |
 
 ## Big and endless maps
 
@@ -39,6 +41,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 |---|---|
 | Which regions to generate or load round the player, and which to drop | `euc_tilemap::StreamedGrid` and `StreamChanges` |
 | Collision for regions as they arrive | `CollisionWorld::insert_chunk` and `remove_chunk` (a missing chunk reads as the `outside` value) |
+| Laying out regions as the player walks and dropping them, collision and props together | `euc_tilemap::StreamedRegions::update` with a `load` callback (`RegionLoad::set_cells`, `add_blocker`, `contains` to skip props drawn past the edge) and an `unload` callback |
+| Props of streamed regions drawn into baked chunks that were baked before the props existed | `euc_iso::ChunkProps` (`add` per region, `remove_region`, `in_chunk` in the scenery closure, `invalidate_changed` before `update`) |
 | Fog of war, a "seen" map | `euc_tilemap::ExploreMask`: `reveal_visible`, `changed_since`, `snapshot` |
 | Seen ground that fills in over a second, a ragged rim | `ExploreMask::set_draw_in` and `advance`, `set_edge_noise` |
 | Keeping only the mask near the camera | `ExploreMask::take_chunk` and `insert_chunk` |

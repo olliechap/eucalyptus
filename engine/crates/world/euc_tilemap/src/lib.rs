@@ -40,6 +40,8 @@ mod polygon;
 mod query;
 #[cfg(test)]
 mod query_tests;
+#[cfg(test)]
+mod scope_tests;
 mod stream;
 #[cfg(test)]
 mod stream_tests;
@@ -48,7 +50,8 @@ mod stream_tests;
 pub use agent_surface::TilemapSurface;
 pub use asset::{TileMapAsset, ValueLayer, MAP_ASSET_VERSION};
 pub use collision::{
-    Blocker, BlockerId, CellClass, CellClasses, CellGrid, CollisionWorld, Moved, RayHit,
+    Blocker, BlockerId, BlockerScope, CellClass, CellClasses, CellGrid, CollisionWorld, Moved,
+    RayHit,
 };
 pub use convex::{ConvexBlocker, MAX_CONVEX_POINTS};
 pub use explore::{
@@ -60,7 +63,7 @@ pub use objects::{
 };
 pub use polygon::{convex_pieces, MAX_POLYGON_POINTS};
 pub use query::{overlap_arc, overlap_circle, Body, BodyHit, Sector};
-pub use stream::{StreamChanges, StreamedGrid, MAX_STREAM_SPAN};
+pub use stream::{RegionLoad, StreamChanges, StreamedGrid, StreamedRegions, MAX_STREAM_SPAN};
 
 use std::collections::BTreeMap;
 

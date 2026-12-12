@@ -1525,3 +1525,142 @@ fn a_new_plan_resets_the_status() {
     }
     assert_eq!(patient.status(), FollowStatus::Walking);
 }
+
+// GAME-58: places and moving between them.
+
+fn three_places() -> (Places<&'static str>, PlaceId, PlaceId) {
+    let mut places = Places::new("outside");
+    let hall = places.add("hall");
+    let cellar = places.add("cellar");
+    (places, hall, cellar)
+}
+
+#[test]
+fn a_transition_switches_at_its_midpoint() {
+    let (mut places, hall, _) = three_places();
+    assert_eq!(places.active(), PlaceId(0));
+    assert_eq!(places.get(hall), Some(&"hall"));
+    assert!(places.go(hall, 1.0));
+    assert!(places.is_moving());
+    // A second go while one runs is ignored.
+    assert!(!places.go(PlaceId(2), 1.0));
+    let mut changes = Vec::new();
+    for tick in 1..=60 {
+        if let Some(change) = places.tick(DT) {
+            changes.push((tick, change));
+        }
+        if tick < 30 {
+            assert_eq!(places.active(), PlaceId(0), "tick {tick}");
+        }
+    }
+    assert_eq!(
+        changes,
+        vec![(
+            30,
+            PlaceChange {
+                from: PlaceId(0),
+                to: hall,
+                arrive: None
+            }
+        )]
+    );
+    assert_eq!(places.active(), hall);
+    assert_eq!(*places.current(), "hall");
+    assert!(!places.is_moving());
+    assert_eq!(places.tick(DT), None);
+    // Unknown places are refused; a zero-length move switches at the next tick, however short.
+    assert!(!places.go(PlaceId(9), 1.0));
+    assert!(places.go(PlaceId(0), 0.0));
+    assert_eq!(places.tick(0.0).map(|c| c.to), Some(PlaceId(0)));
+    assert!(!places.is_moving());
+    // One tick longer than the whole move switches and ends it.
+    assert!(places.go(hall, 0.5));
+    assert_eq!(places.tick(2.0).map(|c| c.to), Some(hall));
+    assert!(!places.is_moving());
+}
+
+#[test]
+fn fade_rises_and_falls() {
+    let (mut places, hall, _) = three_places();
+    assert_eq!(places.fade(), 0.0);
+    places.go(hall, 1.0);
+    assert_eq!(places.fade(), 0.0);
+    let mut fades = Vec::new();
+    for _ in 0..60 {
+        places.tick(DT);
+        fades.push(places.fade());
+    }
+    let peak = fades
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .unwrap();
+    assert!((28..=30).contains(&peak.0), "{peak:?}");
+    assert!(*peak.1 > 0.99);
+    assert!(fades[..29].windows(2).all(|w| w[1] >= w[0]));
+    assert!(fades[30..59].windows(2).all(|w| w[1] <= w[0]));
+    assert!((fades[14] - 0.5).abs() < 0.01, "{}", fades[14]);
+    // The last tick ends the move: nothing covers the screen.
+    assert_eq!(places.fade(), 0.0);
+    // Bad steps advance nothing.
+    places.go(PlaceId(0), 1.0);
+    places.tick(f32::NAN);
+    places.tick(-1.0);
+    assert_eq!(places.fade(), 0.0);
+}
+
+#[test]
+fn going_to_the_active_place_does_nothing() {
+    let (mut places, _, _) = three_places();
+    assert!(!places.go(PlaceId(0), 1.0));
+    assert!(!places.is_moving());
+    assert_eq!(places.tick(1.0), None);
+    assert_eq!(places.fade(), 0.0);
+    assert_eq!(places.active(), PlaceId(0));
+}
+
+#[test]
+fn exit_zones_send_to_their_place() {
+    let (mut places, hall, cellar) = three_places();
+    let zones = [
+        ExitZone {
+            min: Vec2::new(0.0, 0.0),
+            max: Vec2::new(1.0, 1.0),
+            to: hall,
+            arrive: Vec2::new(5.0, 6.0),
+        },
+        ExitZone {
+            min: Vec2::new(4.0, 0.0),
+            max: Vec2::new(5.0, 2.0),
+            to: cellar,
+            arrive: Vec2::new(1.0, 1.0),
+        },
+    ];
+    assert_eq!(ExitZone::find(&zones, Vec2::new(2.0, 0.5)), None);
+    assert_eq!(ExitZone::find(&zones, Vec2::new(f32::NAN, 0.5)), None);
+    // Edges count.
+    let exit = *ExitZone::find(&zones, Vec2::new(5.0, 2.0)).unwrap();
+    assert_eq!(exit.to, cellar);
+    assert!(places.take_exit(&exit, 0.5));
+    // Standing in the zone the next tick starts nothing new.
+    assert!(!places.take_exit(&exit, 0.5));
+    let mut change = None;
+    for _ in 0..30 {
+        change = change.or(places.tick(DT));
+    }
+    assert_eq!(
+        change,
+        Some(PlaceChange {
+            from: PlaceId(0),
+            to: cellar,
+            arrive: Some(Vec2::new(1.0, 1.0)),
+        })
+    );
+    assert_eq!(places.active(), cellar);
+    *places.get_mut(cellar).unwrap() = "dark cellar";
+    assert_eq!(
+        places.iter().map(|(_, p)| *p).collect::<Vec<_>>(),
+        vec!["outside", "hall", "dark cellar"]
+    );
+    assert_eq!(places.len(), 3);
+}
