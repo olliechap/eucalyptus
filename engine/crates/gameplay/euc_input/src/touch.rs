@@ -47,12 +47,12 @@ pub const TOUCH_TAP_SECS_KEY: &str = "input.touch_tap_secs";
 pub const TOUCH_TAP_SECS_DEFAULT: f32 = 0.25;
 
 /// `input.touch_tap_secs` from resolved settings: unset or not a number is the default, and it
-/// is kept within 0 to 2 seconds.
+/// is kept within 0.05 to 1 second, the range the setting declares.
 pub fn touch_tap_secs(get: impl Fn(&str) -> Option<SettingValue>) -> f32 {
     get(TOUCH_TAP_SECS_KEY)
         .and_then(|v| v.as_f64())
         .filter(|v| v.is_finite())
-        .map_or(TOUCH_TAP_SECS_DEFAULT, |v| v.clamp(0.0, 2.0) as f32)
+        .map_or(TOUCH_TAP_SECS_DEFAULT, |v| v.clamp(0.05, 1.0) as f32)
 }
 
 /// A stick of the layout: its index in [`TouchLayout::sticks`].
@@ -644,7 +644,8 @@ mod tests {
             touch_tap_secs(move |k| (k == TOUCH_TAP_SECS_KEY).then_some(SettingValue::Float(v)))
         };
         assert_eq!(read(0.4), 0.4f64 as f32);
-        assert_eq!(read(9.0), 2.0);
+        assert_eq!(read(9.0), 1.0);
+        assert_eq!(read(0.0), 0.05);
         assert_eq!(read(f64::NAN), TOUCH_TAP_SECS_DEFAULT);
     }
 

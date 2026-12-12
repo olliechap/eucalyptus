@@ -1410,7 +1410,7 @@ impl PageCheck {
     }
 }
 
-/// Checks a game's own page (`--page`, VER-56) without a browser, every path read from the
+/// Checks a game's own page (`--page`, VER-57) without a browser, every path read from the
 /// page's folder as the site's root (a leading `/` included):
 ///
 /// - every local file the page names (`src` and `href` of every tag but `<a>`, and the

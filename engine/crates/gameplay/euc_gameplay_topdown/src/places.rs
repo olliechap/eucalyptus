@@ -38,7 +38,7 @@ pub struct Arrival {
     /// Where the player arrives.
     pub at: Option<Vec2>,
     /// The heading the player arrives with, in radians from +x toward +y (as
-    /// [`Dir8::from_angle`](crate::Dir8::from_heading) reads one).
+    /// [`Dir8::from_heading`](crate::Dir8::from_heading) reads one).
     pub facing: Option<f32>,
     /// A game's own number for the move (a door's sound, a spawn rule); the engine only carries
     /// it.

@@ -1828,7 +1828,7 @@ fn web(args: Vec<String>) {
         }
         None => built.dir.clone(),
     };
-    // A game's own page is checked without a browser in either mode (VER-56); the browser
+    // A game's own page is checked without a browser in either mode (VER-57); the browser
     // smoke still plays the page xtask writes.
     if let Some(page) = &args.page {
         match web_static::check_page(page) {

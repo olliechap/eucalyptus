@@ -168,6 +168,13 @@ impl TouchCanvas {
         if !prompt && !view.shown {
             return Ok(());
         }
+        // Sizes left from earlier scales go before any quad of this frame is pushed: a texture
+        // removed mid-frame would leave this frame's quads pointing at nothing.
+        if self.circles.len() >= MAX_CIRCLES {
+            for (_, t) in std::mem::take(&mut self.circles) {
+                self.canvas.remove_texture(t);
+            }
+        }
         if frame.hud_from.is_none() {
             frame.begin_hud();
         }
@@ -367,11 +374,6 @@ impl TouchCanvas {
     fn circle(&mut self, r: u32, w: u32) -> Result<CanvasTexture, String> {
         if let Some(t) = self.circles.get(&(r, w)) {
             return Ok(*t);
-        }
-        if self.circles.len() >= MAX_CIRCLES {
-            for (_, t) in std::mem::take(&mut self.circles) {
-                self.canvas.remove_texture(t);
-            }
         }
         let side = 2 * r + 2;
         let t = self.canvas.add_texture(side, side, circle_rgba(r, w))?;

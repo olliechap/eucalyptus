@@ -22,7 +22,8 @@ the page, which the client fetches and reads from memory.
 The wasm is built under the engine's target folder (`engine/target/web-games/<game folder>-<hash>`,
 one per game, kept between runs), not in the game's own `target/`, so a game on a mount that
 cannot run programs builds too (VER-58, at `review`). `--target-dir <dir>` or
-`CARGO_TARGET_DIR` picks another folder.
+`CARGO_TARGET_DIR` picks another folder. A `build.target-dir` in the game's own
+`.cargo/config.toml` is overridden by this default: pass `--target-dir` to keep it.
 
 A 2D game's browser build needs `default-features = false` on `euc_client` (no `world`, `opus`,
 `https` or `online`), as every 2D game already has.

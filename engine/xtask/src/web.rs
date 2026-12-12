@@ -59,10 +59,10 @@ pub struct Args {
     /// the soak page's `test-faults`, VER-34).
     pub features: Vec<String>,
     /// `--target-dir`: where cargo builds the game's wasm, over `CARGO_TARGET_DIR` and the
-    /// default under the engine's target folder ([`build_target`], VER-57).
+    /// default under the engine's target folder ([`build_target`], VER-58).
     pub target_dir: Option<PathBuf>,
     /// `--page`: a game's own HTML page, checked against the build's module and wasm by
-    /// [`crate::web_static::check_page`] (VER-56).
+    /// [`crate::web_static::check_page`] (VER-57).
     pub page: Option<PathBuf>,
 }
 
@@ -478,7 +478,7 @@ pub fn package(engine: &Path, args: &Args, built: &Built, release: &Path) -> Res
 pub const GAME_TARGETS: &str = "web-games";
 
 /// Where cargo builds a game's wasm, as `CARGO_TARGET_DIR` for the build, or `None` to leave it
-/// to cargo (VER-57):
+/// to cargo (VER-58):
 ///
 /// 1. `--target-dir`, made absolute against the current folder;
 /// 2. else `None` when `CARGO_TARGET_DIR` is set, in the process (`env_target`) or in the
@@ -487,7 +487,8 @@ pub const GAME_TARGETS: &str = "web-games";
 /// 3. else `<engine target>/web-games/<workspace folder>-<hash>`: one folder per game
 ///    workspace, keyed by its folder's name and a hash of its path. It stays between runs, so a
 ///    rebuild is incremental, and no game builds in its own `target/`, which fails on a mount
-///    that may not run programs (build scripts run from the target folder).
+///    that may not run programs (build scripts run from the target folder). This overrides a
+///    `build.target-dir` in the game's own cargo config; `--target-dir` keeps one.
 pub fn build_target(
     args: &Args,
     engine_target: &Path,
