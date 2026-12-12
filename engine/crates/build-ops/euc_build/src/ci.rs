@@ -799,6 +799,7 @@ mod tests {
                 "test ui mono-font",
                 "test 2d client panel sample",
                 "test gameplay world saves",
+                "test cell arenas web memory",
                 "web storage",
                 "determinism",
                 "miri",
