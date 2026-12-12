@@ -19,7 +19,8 @@ use std::process::ExitCode;
 
 use euc_verify_bots::net_soak::{project_root, run, SoakBudgets, SoakConfig, Spike};
 use euc_verify_bots::net_soak_udp::{self, Flood, Stop, UdpSoakConfig};
-use euc_verify_bots::scenes::process::Launcher;
+use euc_verify_bots::scenes::process::{Launcher, WebLauncher};
+use euc_verify_bots::scenes::udp::WebClients;
 use euc_verify_bots::HostRule;
 
 /// The report may not grow past this.
@@ -47,6 +48,8 @@ struct Args {
     spike: bool,
     /// Each link's loss in percent, when not the gate profile's 1% (NETC-25's 0% runs).
     loss_pct: Option<f32>,
+    /// Of the clients, how many run in a browser page through the gateway (VER-34).
+    web_clients: usize,
 }
 
 fn parse_flood(value: &str) -> Result<Flood, String> {
@@ -76,6 +79,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         scratch: false,
         spike: false,
         loss_pct: None,
+        web_clients: 0,
     };
     while let Some(flag) = args.next() {
         if flag == "--scratch" {
@@ -104,6 +108,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--seconds" => parsed.seconds = number()?,
             "--clients" => parsed.clients = number()? as usize,
             "--seed" => parsed.seed = number()?,
+            "--web-clients" => parsed.web_clients = number()? as usize,
             "--out" => parsed.out = Some(PathBuf::from(&value)),
             "--flood" => parsed.flood = Some(parse_flood(&value)?),
             "--loss" => {
@@ -120,6 +125,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if !(1..=32).contains(&parsed.clients) {
         return Err("--clients must be from 1 to 32".into());
+    }
+    if parsed.web_clients > parsed.clients {
+        return Err("--web-clients must be at most --clients".into());
+    }
+    if parsed.web_clients > 0 && parsed.transport != Transport::Udp {
+        return Err("--web-clients is for --transport udp".into());
     }
     if !(1..=36_000).contains(&parsed.seconds) {
         return Err("the run must be from 1 second to 600 minutes".into());
@@ -142,6 +153,34 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         return Err("--spike needs at least 20 seconds: the spike is 10 s in".into());
     }
     Ok(parsed)
+}
+
+/// How each browser client's child starts (VER-34): `xtask soak net --web-clients` writes it to
+/// `EUC_WEB_CHILD`, from its own build.
+fn web_clients(count: usize) -> Result<Option<WebClients>, String> {
+    if count == 0 {
+        return Ok(None);
+    }
+    let text = std::env::var("EUC_WEB_CHILD").map_err(|_| {
+        "--web-clients is run by `cargo run -p xtask -- soak net --transport udp --web-clients <n>`, which builds the page and says how to start it (EUC_WEB_CHILD)".to_string()
+    })?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|_| "EUC_WEB_CHILD is not JSON".to_string())?;
+    let exe = value["exe"].as_str().ok_or("EUC_WEB_CHILD names no exe")?;
+    let args = value["args"]
+        .as_array()
+        .ok_or("EUC_WEB_CHILD has no args")?
+        .iter()
+        .map(|a| a.as_str().map(String::from))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("EUC_WEB_CHILD's args are not text")?;
+    Ok(Some(WebClients {
+        count,
+        launcher: WebLauncher {
+            exe: PathBuf::from(exe),
+            args,
+        },
+    }))
 }
 
 /// Writes the report, at most [`REPORT_CAP`] bytes.
@@ -225,6 +264,14 @@ fn udp(args: &Args, budgets: &SoakBudgets) -> ExitCode {
     let config = UdpSoakConfig {
         flood: args.flood,
         loss_pct: args.loss_pct.unwrap_or(gate.loss_pct),
+        web_clients: args.web_clients,
+        web: match web_clients(args.web_clients) {
+            Ok(web) => web,
+            Err(err) => {
+                eprintln!("net-soak: {err}");
+                return ExitCode::from(2);
+            }
+        },
         ..gate
     };
     let requested = || {

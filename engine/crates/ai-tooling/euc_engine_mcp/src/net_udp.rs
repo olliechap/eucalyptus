@@ -40,25 +40,18 @@ use euc_transport::{DisconnectReason, Key, NetInstant};
 use serde_json::{json, Value};
 
 use crate::net_session::{
-    axis_of, client_row, link_seed, pawn_rows, poisoned, predicted_pawn, scene_setup, LinkArgs,
+    axis_of, client_row, link_seed, parse_link, pawn_rows, poisoned, scene_setup, LinkArgs,
 };
 use crate::process::{encode_result, resident_mb, EXIT_MEMORY};
 use crate::sessions::state_hash;
 use euc_verify_scenes::soak::{self, records};
 use euc_verify_scenes::udp;
+use euc_verify_scenes::udp_client::{
+    self, keep_newest, predicted_pawn, step_client, CatchUp, Settle, PERIOD,
+};
 
 /// The exit code of a UDP session child whose session's wall time ran out.
 pub use euc_verify_scenes::process::EXIT_WALL;
-/// One tick at 60 Hz.
-const PERIOD: Duration = Duration::from_nanos(16_666_667);
-/// Ticks a client stands, connected, synced and predicting, before its script starts: as
-/// `Scene::try_connect_and_own` lets clock sync settle.
-const SETTLE_TICKS: u64 = 180;
-/// Ticks of the harness's per-tick records a UDP child keeps (#440 review, F6): a free-running
-/// child would otherwise grow by a row a tick for its whole wall time. One minute at 60 Hz.
-pub const KEPT_TICKS: usize = 3600;
-/// A stall longer than this is skipped rather than caught up.
-const MAX_CATCH_UP: u32 = 60;
 
 /// Whether a child's first line asks for this mode.
 pub(crate) fn is_start(value: &Value) -> bool {
@@ -83,6 +76,8 @@ struct Start {
     clients: usize,
     setup: Setup,
     key: Key,
+    /// The gateway a server trusts when its session has browser clients (VER-34).
+    gateway: Option<std::net::Ipv4Addr>,
     wall_s: u64,
     /// The soak scene: each side keeps its record (MCP-23 PR 2b).
     soak: bool,
@@ -104,7 +99,7 @@ impl Start {
             } => Role::Client {
                 index: *index,
                 server_port: *server_port,
-                link: LinkArgs::parse(Some(link).filter(|l| !l.is_null()), "/link")
+                link: parse_link(Some(link).filter(|l| !l.is_null()), "/link")
                     .map_err(|_| bad("link"))?,
                 seed: *seed,
             },
@@ -113,7 +108,9 @@ impl Start {
             role,
             clients: start.clients,
             setup,
-            key: start.key(),
+            // A browser client's line carries a token, which only a page reads (VER-34).
+            key: start.key().ok_or_else(|| bad("key"))?,
+            gateway: start.gateway,
             wall_s: start.wall_s,
             soak: start.scene == "soak",
         })
@@ -165,9 +162,8 @@ enum Part {
         key: Key,
         /// Frames the client draws each tick (`Setup::frames_per_tick`).
         frames_per_tick: u32,
-        /// Ticks it has stood connected, synced and predicting, until its script starts.
-        settled: u64,
-        ready: bool,
+        /// Its settle, until its script starts.
+        settle: Settle,
     },
 }
 
@@ -221,57 +217,6 @@ struct Shared {
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         poisoned(self.inner.lock())
-    }
-}
-
-/// What the child's loop does when it wakes `behind` its schedule (NETC-43, I12).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CatchUp {
-    /// Ticks due now, run as one pass.
-    due: u32,
-    /// Of those, the ticks run more than a tick late.
-    late: u64,
-    /// Ticks skipped by a stall past [`MAX_CATCH_UP`].
-    skipped: u64,
-}
-
-impl CatchUp {
-    fn of(behind: Duration) -> Self {
-        let periods = behind.as_nanos() / PERIOD.as_nanos();
-        if behind > PERIOD * MAX_CATCH_UP {
-            // A stall (the host was descheduled): skip it rather than run a burst.
-            return Self {
-                due: 1,
-                late: 0,
-                skipped: periods as u64,
-            };
-        }
-        let due = periods as u32 + 1;
-        Self {
-            due,
-            late: u64::from(due - 1),
-            skipped: 0,
-        }
-    }
-}
-
-/// A client's catch-up: `due` ticks as one frame, as the kernel's own frame loop runs a slow
-/// frame's ticks, so it sends one input message for them, not one a tick (NETC-43, I12). A
-/// frame runs at most [`euc_kernel::MAX_TICKS_PER_ADVANCE`] ticks, so a longer catch-up is a
-/// frame per that many. One tick runs as `frames_per_tick` frames, as before.
-fn step_client(app: &mut euc_kernel::App, due: u32, frames_per_tick: u32) {
-    if due > 1 {
-        let mut left = due;
-        while left > 0 {
-            let k = left.min(euc_kernel::MAX_TICKS_PER_ADVANCE);
-            app.step_frames(1, DT * f64::from(k));
-            left -= k;
-        }
-        return;
-    }
-    let n = frames_per_tick.max(1);
-    for _ in 0..n {
-        app.step_frames(1, DT / f64::from(n));
     }
 }
 
@@ -333,33 +278,15 @@ impl Inner {
             Part::Client {
                 client,
                 frames_per_tick,
-                settled,
-                ready,
+                settle,
                 ..
             } => {
                 step_client(&mut client.app, due, *frames_per_tick);
                 if let Some(SoakTrack::Client(track)) = &mut self.soak {
                     track.tick(client);
                 }
-                keep_newest(&client.record);
-                keep_newest(&client.weapons);
-                keep_newest(&client.projectiles);
-                keep_last(&client.receipts);
-                keep_last(&client.presented);
-                keep_last(&client.presented_yaw);
-                if !*ready {
-                    let synced = client.netcode.clock_sync().is_some_and(|s| s.is_synced());
-                    let owns = predicted_pawn(&mut world_of(&client.world)).is_some();
-                    if synced && owns {
-                        *settled += 1;
-                    }
-                    if *settled >= SETTLE_TICKS
-                        && let Some(newest) = client.netcode.newest_tick()
-                    {
-                        *poisoned(client.start.lock()) = Some(newest + 5);
-                        *ready = true;
-                    }
-                }
+                udp_client::trim_client(client);
+                settle.tick(client);
             }
         }
     }
@@ -380,27 +307,15 @@ impl Inner {
                 track.begin(part);
                 Ok(json!({ "server_tick": server_tick(part) }))
             }
-            ("soak_begin", SoakTrack::Client(track), Part::Client { client, .. }) => {
-                let script_start = args["script_start"]
-                    .as_u64()
-                    .ok_or_else(|| ToolError::invalid("/script_start", "a server tick"))?;
-                let snap_m = args["snap_m"].as_f64().unwrap_or(f64::INFINITY);
-                track.begin(client, script_start, snap_m);
-                Ok(json!({ "script_start": script_start }))
+            (_, SoakTrack::Client(track), Part::Client { client, .. }) => {
+                udp_client::soak_call(track, client, tool, args).map_err(tool_error)
             }
             ("soak_end", SoakTrack::Server(track), Part::Server { part, .. }) => {
                 track.end(part);
                 Ok(json!({ "server_tick": server_tick(part) }))
             }
-            ("soak_end", SoakTrack::Client(track), Part::Client { client, .. }) => {
-                track.end(client);
-                Ok(json!({}))
-            }
             ("soak_feet", _, Part::Server { part, .. }) => {
                 Ok(json!({ "feet": records::pawn_feet(&mut world_of(&part.world)) }))
-            }
-            ("soak_feet", _, Part::Client { client, .. }) => {
-                Ok(json!({ "feet": records::pawn_feet(&mut world_of(&client.world)) }))
             }
             _ => Err(ToolError::failed(format!("`{tool}` has no handler"))),
         }
@@ -424,20 +339,7 @@ impl Inner {
                 ))
             }
             ("soak_records", Some(SoakTrack::Client(track))) => {
-                let verdicts: Vec<(u32, u64)> =
-                    euc_verify_scenes::Wire::from_json(&args["verdicts"])
-                        .ok_or_else(|| ToolError::invalid("/verdicts", "[[seq, tick], ...]"))?;
-                let synthesized_at: Vec<u64> =
-                    euc_verify_scenes::Wire::from_json(&args["synthesized_at"])
-                        .ok_or_else(|| ToolError::invalid("/synthesized_at", "[tick, ...]"))?;
-                if track.measuring() {
-                    return Err(not_yet());
-                }
-                let record = track.record(&verdicts, &synthesized_at);
-                Ok((
-                    records::to_lines(&record, &records::CLIENT_LISTS),
-                    json!({ "record": "client" }),
-                ))
+                udp_client::soak_records(track, args).map_err(tool_error)
             }
             (_, None) => Err(ToolError::failed(
                 "this session is not a soak (scene `soak`)",
@@ -487,21 +389,8 @@ impl Inner {
                     .count()
                     .into();
             }
-            Part::Client { client, ready, .. } => {
-                let connected = poisoned(client._endpoint.lock())
-                    .connections()
-                    .any(|c| c.is_connected());
-                out["connected"] = connected.into();
-                out["synced"] = client
-                    .netcode
-                    .clock_sync()
-                    .is_some_and(|s| s.is_synced())
-                    .into();
-                out["owns_pawn"] = predicted_pawn(&mut world_of(&client.world))
-                    .is_some()
-                    .into();
-                out["ready"] = (*ready).into();
-                out["predicted_tick"] = json!(client.netcode.newest_tick());
+            Part::Client { client, settle, .. } => {
+                udp_client::client_status(client, settle.ready, &mut out);
             }
         }
         Ok(out)
@@ -581,7 +470,7 @@ impl Inner {
         let mut endpoint = poisoned(client._endpoint.lock());
         match tool {
             "link_set" => {
-                let new = LinkArgs::parse(args.get("link"), "/link")?;
+                let new = parse_link(args.get("link"), "/link")?;
                 if !endpoint.set_conditioner(&new.conditioner(link_seed(*seed, *index))) {
                     return Err(ToolError::failed(format!(
                         "client {index} has no conditioner in its path"
@@ -625,20 +514,11 @@ fn reconnect_nth(args: &Value) -> Result<u64, ToolError> {
         .ok_or_else(|| ToolError::invalid("/nth", "a reconnect needs its `nth`, 1 or more"))
 }
 
-/// Drops all but the newest [`KEPT_TICKS`] ticks of a per-tick record.
-fn keep_newest<V>(record: &Mutex<std::collections::BTreeMap<u64, V>>) {
-    let mut record = poisoned(record.lock());
-    while record.len() > KEPT_TICKS {
-        record.pop_first();
-    }
-}
-
-/// Drops all but the newest [`KEPT_TICKS`] rows of a list a client appends to.
-fn keep_last<T>(rows: &Mutex<Vec<T>>) {
-    let mut rows = poisoned(rows.lock());
-    if rows.len() > 2 * KEPT_TICKS {
-        let extra = rows.len() - KEPT_TICKS;
-        rows.drain(..extra);
+/// A shared client call's refusal as a tool error.
+fn tool_error(err: udp_client::CallError) -> ToolError {
+    match err.pointer {
+        Some(pointer) => ToolError::invalid(pointer, err.message),
+        None => ToolError::failed(err.message),
     }
 }
 
@@ -677,6 +557,31 @@ fn own_pawns(part: &mut ServerPart, clients: usize) {
     }
 }
 
+/// The server's session values when its session has browser clients: `net.trusted_gateways`
+/// naming the gateway, checked against the transport's catalogue, as a dedicated server's launch
+/// arguments are (TRAN-41, VER-34).
+fn gateway_session(
+    gateway: Option<std::net::Ipv4Addr>,
+) -> Result<Option<euc_reflect::settings::SessionValues>, String> {
+    use euc_reflect::settings::{Catalogue, ModuleSettings, SessionValues, SettingValue, Values};
+    let Some(gateway) = gateway else {
+        return Ok(None);
+    };
+    let catalogue = Catalogue::new(vec![ModuleSettings::from_ron(
+        euc_transport::TRANSPORT_SETTINGS,
+    )
+    .map_err(|err| format!("the transport's settings: {err}"))?]);
+    let mut values = Values::new();
+    values.set(
+        euc_transport::relay::TRUSTED_GATEWAYS_KEY.to_string(),
+        SettingValue::Text(gateway.to_string()),
+    );
+    let mut session = SessionValues::from_values(&catalogue, &values)
+        .map_err(|problems| format!("net.trusted_gateways: {problems:?}"))?;
+    session.open();
+    Ok(Some(session))
+}
+
 /// Builds the part on the stepping thread (the scene's per-thread state lives where it steps),
 /// sends back what the host needs, then steps it at 60 Hz until the process exits.
 fn step_forever(
@@ -685,14 +590,18 @@ fn step_forever(
     built: mpsc::Sender<Result<(Arc<Shared>, Value), String>>,
 ) {
     let part = match start.role {
-        Role::Server => ServerPart::build(
-            start.clients,
-            start.setup,
-            Net::Udp {
-                server_port: None,
-                key: start.key,
-            },
-        )
+        Role::Server => gateway_session(start.gateway).and_then(|session| {
+            ServerPart::build_with_session(
+                start.clients,
+                start.setup,
+                Net::Udp {
+                    server_port: None,
+                    key: start.key,
+                },
+                session.as_ref(),
+            )
+            .map_err(|err| err.to_string())
+        })
         .map(|part| {
             let port = part.port();
             (
@@ -729,17 +638,17 @@ fn step_forever(
                     server_port,
                     key: start.key,
                     frames_per_tick: start.setup.frames_per_tick,
-                    settled: 0,
-                    ready: false,
+                    settle: Settle::default(),
                 },
                 json!({ "role": "client", "client": index, "build": euc_verify_scenes::BUILD_IDENTITY }),
             )
-        }),
+        })
+        .map_err(|err| err.to_string()),
     };
     let (part, answer) = match part {
         Ok(built) => built,
         Err(err) => {
-            let _ = built.send(Err(err.to_string()));
+            let _ = built.send(Err(err));
             return;
         }
     };
@@ -964,6 +873,7 @@ pub(crate) fn serve(start: &Value, memory_mb: Option<u64>) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use euc_verify_scenes::udp_client::{keep_last, KEPT_TICKS, MAX_CATCH_UP};
 
     /// NETC-43 (I12, I13): a child that wakes k ticks behind runs them as one pass, counts
     /// k - 1 of them late, and skips a stall past `MAX_CATCH_UP`.

@@ -27,7 +27,7 @@ use euc_agent_surface::ToolError;
 use euc_verify_scenes::udp::{self, UdpConfig, UdpError, UdpScene};
 use serde_json::{json, Value};
 
-use crate::net_session::{LinkArgs, OpenArgs, Side, MAX_NET_STEP, SNAPSHOT_WP};
+use crate::net_session::{parse_link, LinkArgs, OpenArgs, Side, MAX_NET_STEP, SNAPSHOT_WP};
 use crate::process::ProcessConfig;
 use crate::sessions::RecordedCall;
 
@@ -116,6 +116,7 @@ pub(crate) fn open(
             clients,
             link: link.json(),
             seed,
+            web: None,
         },
     )
     .map_err(tool_error)?;
@@ -345,7 +346,7 @@ impl UdpSession {
                 }))
             }
             "netsim_link_set" => {
-                let link = LinkArgs::parse(args.get("link"), "/link")?;
+                let link = parse_link(args.get("link"), "/link")?;
                 let clients: Vec<usize> = match args.get("client") {
                     None => (0..self.n()).collect(),
                     Some(_) => vec![self.client_arg(args)?],

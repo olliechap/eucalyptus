@@ -40,6 +40,7 @@ mod web;
 mod web_3d;
 mod web_budget;
 mod web_net;
+mod web_soak;
 mod web_storage;
 
 fn main() {
@@ -90,6 +91,7 @@ fn main() {
         Some("web-storage") => web_storage_cmd(args.collect()),
         Some("web-3d") => web_3d_cmd(args.collect()),
         Some("web-net") => web_net_cmd(args.collect()),
+        Some("web-soak-child") => web_soak_child_cmd(args.collect()),
         Some("web-budget") => web_budget_cmd(args.collect()),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- build --profile <name> [-p <crate>]... [--dry-run] [--time]");
@@ -149,6 +151,7 @@ fn main() {
             eprintln!("       {}", web::USAGE);
             eprintln!("       {}", web_3d::USAGE);
             eprintln!("       {}", web_net::USAGE);
+            eprintln!("       {}", web_soak::USAGE);
             eprintln!("       {}", web_budget::USAGE);
             eprintln!("       cargo run -p xtask -- wasm-test");
             eprintln!(
@@ -1966,6 +1969,22 @@ fn web_net_cmd(args: Vec<String>) {
             eprintln!("{err}");
             std::process::exit(1);
         }
+    }
+}
+
+/// `xtask web-soak-child` (VER-34): one browser client of a mixed net soak, started by the soak's
+/// host, never by hand.
+fn web_soak_child_cmd(args: Vec<String>) {
+    let parsed = match web_soak::parse(&args) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
+        }
+    };
+    if let Err(err) = web_soak::child(&parsed) {
+        eprintln!("web-soak-child: {err}");
+        std::process::exit(1);
     }
 }
 

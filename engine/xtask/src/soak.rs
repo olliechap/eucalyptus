@@ -173,6 +173,62 @@ fn built_exe(json_lines: &str, bin: &str) -> Option<PathBuf> {
     })
 }
 
+/// The environment variable that tells `net-soak` how to start a browser client's child: a JSON
+/// object `{"exe": ..., "args": [...]}` this xtask writes (VER-34).
+pub const WEB_CHILD_ENV: &str = "EUC_WEB_CHILD";
+
+/// `--web-clients <n>` among net-soak's arguments, or 0.
+fn web_clients(args: &[String]) -> Result<usize, String> {
+    match args.iter().position(|a| a == "--web-clients") {
+        None => Ok(0),
+        Some(at) => args
+            .get(at + 1)
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(|| "--web-clients takes a count".to_string()),
+    }
+}
+
+/// Builds the browser client's page (with `identity`, which its first answer names) and the
+/// gateway, and says how to start a browser client's child.
+fn web_child(workspace: &Path, identity: &str, fault: bool) -> Result<serde_json::Value, String> {
+    if let Some(missing) = crate::web::smoke_missing(workspace) {
+        return Err(format!("--web-clients: {missing}"));
+    }
+    let target = crate::target_guard::target_dir(workspace);
+    let site = target
+        .join("web-soak")
+        .join(if fault { "site-fault" } else { "site" });
+    let args = crate::web::Args {
+        manifest_path: workspace.join(crate::web_soak::FIXTURE_SOAK),
+        out: site.clone(),
+        debug_assertions: true,
+        cargo_env: vec![("EUC_BUILD_IDENTITY".into(), identity.into())],
+        features: if fault {
+            vec!["test-faults".into()]
+        } else {
+            Vec::new()
+        },
+        ..crate::web::Args::default()
+    };
+    crate::web::run(workspace, &args)?;
+    let status = Command::new(cargo())
+        .args(["build", "-q", "--release", "--manifest-path"])
+        .arg(workspace.join("Cargo.toml"))
+        .args(["-p", "euc_webtransport_gw"])
+        .status()
+        .map_err(|err| format!("could not run cargo: {err}"))?;
+    if !status.success() {
+        return Err("building the gateway failed".into());
+    }
+    let gateway = target.join("release").join("euc-webtransport-gw");
+    let chromium = crate::cdp::find_chromium().ok_or("no Chromium: set CHROME or install one")?;
+    let exe = std::env::current_exe().map_err(|err| format!("this xtask's path: {err}"))?;
+    Ok(serde_json::json!({
+        "exe": exe,
+        "args": crate::web_soak::launcher_args(&site, &gateway, &chromium),
+    }))
+}
+
 /// `soak net [net-soak's arguments]`.
 pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
     let release = !cfg!(debug_assertions);
@@ -214,8 +270,28 @@ pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
         None
     };
     let exe = build("euc_verify_bots", "net-soak", identity.as_deref())?;
+    // `--web-fault` is this xtask's: the page is built with REPL-47's digest fault (VER-34's
+    // fault run), and net-soak never sees the flag.
+    let web_fault = args.iter().any(|a| a == "--web-fault");
+    let args: Vec<String> = args
+        .iter()
+        .filter(|a| *a != "--web-fault")
+        .cloned()
+        .collect();
+    let args = &args[..];
     let mut command = Command::new(&exe);
     command.args(args);
+    // Browser clients (VER-34): the page from this tree, with this tree's identity, the gateway,
+    // and this xtask as each browser client's child.
+    if web_clients(args)? > 0 {
+        let identity = identity
+            .as_deref()
+            .ok_or("--web-clients needs --transport udp")?;
+        command.env(
+            WEB_CHILD_ENV,
+            web_child(workspace, identity, web_fault)?.to_string(),
+        );
+    }
     // net-soak over UDP refuses to be any build but this one (#465 F2).
     if let Some(identity) = &identity {
         command.env("EUC_EXPECT_BUILD", identity);

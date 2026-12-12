@@ -72,6 +72,7 @@ fn scene(clients: usize) -> UdpScene {
         clients,
         link: json!({ "latency_ms": 25, "jitter_ms": 1 }),
         seed: 3,
+        web: None,
     }
 }
 
