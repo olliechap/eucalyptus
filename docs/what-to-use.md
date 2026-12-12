@@ -62,6 +62,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Fog of war drawn over an iso frame | `euc_iso::draw_explore_mask` |
 | Objects that appear whole when the ground they stand on is seen, with the ground behind showing until then | `Draw::with_anchor`, `IsoFrame::with_under_layer` (or `ChunkCache::with_under_layer`), `reveal_anchors` |
 | Leaves and grass that sway in baked chunks; stains added after the bake | `Draw::with_sway` and `ChunkCache::set_flutter_time`; `ChunkCache::add_decal` with a `Decal` |
+| Grass tufts on baked ground, and canopies or stalks that bend from their base in a rolling gust | `ChunkCache::with_tufts(Tufts { .. })` (or `GpuChunkCache`'s) with `update_with_ground`; `Sway::bend` / `Sway::reach`; `ChunkCache::set_gust(Some(Gust::new(direction, wavelength)))` |
 | Swaying scenery that holds still for players who turn on reduced motion | `ChunkCache::apply_setting` with `ui.reduced_motion` (or `set_reduced_motion`) |
 | Softer dither, and figures that read as solid | `IsoShading::dither_amount` (`iso.dither_amount`), `Ramp::with_dither`, `Ramp::solid` |
 | Spheres and capsules that read as round: a glint and light bounced on the underside | `Ramp::with_gloss(Gloss::new(level, colour))`, `Ramp::with_bounce(Bounce::new(floor, grow))` |

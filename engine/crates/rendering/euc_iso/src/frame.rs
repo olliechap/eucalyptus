@@ -302,19 +302,139 @@ impl<'a> Draw<'a> {
 }
 
 /// How a baked primitive sways (ISO-09): its texels move sideways by
-/// [`sway_offset`]`(phase, step, amplitude)` whole pixels at each flutter step.
+/// [`sway_offset`]`(phase, step, amplitude)` whole pixels at each flutter step, all alike or,
+/// with a [`SwayShape`] other than [`SwayShape::Shift`], by their height (ISO-36).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Sway {
     /// Steps into the cycle the primitive starts at, so neighbours do not move together.
     pub phase: u8,
     /// The farthest the texels move either way, in pixels; 0 holds them still.
     pub amplitude: u8,
+    /// How the offset spreads over the primitive's texels (ISO-36); [`SwayShape::Shift`] by
+    /// default, which moves them all alike.
+    pub shape: SwayShape,
+}
+
+/// How a sway's offset spreads over a primitive's texels (ISO-36).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SwayShape {
+    /// Every texel moves by the whole offset, sideways (ISO-09).
+    #[default]
+    Shift,
+    /// Bends from the base: a texel moves sideways by the offset scaled by its height above the
+    /// primitive's base over the primitive's height, in whole pixels, so the base never moves
+    /// and the top moves by the whole offset.
+    Bend,
+    /// As [`SwayShape::Bend`] sideways, with a smaller up-and-down motion a quarter period
+    /// later, scaled by height too: leaves that reach round in a loop.
+    Reach,
 }
 
 impl Sway {
+    /// A sway that shifts every texel alike ([`SwayShape::Shift`]).
     pub const fn new(phase: u8, amplitude: u8) -> Self {
-        Self { phase, amplitude }
+        Self {
+            phase,
+            amplitude,
+            shape: SwayShape::Shift,
+        }
     }
+
+    /// A sway that bends from the base ([`SwayShape::Bend`]).
+    pub const fn bend(phase: u8, amplitude: u8) -> Self {
+        Self::new(phase, amplitude).with_shape(SwayShape::Bend)
+    }
+
+    /// A sway that bends and reaches ([`SwayShape::Reach`]).
+    pub const fn reach(phase: u8, amplitude: u8) -> Self {
+        Self::new(phase, amplitude).with_shape(SwayShape::Reach)
+    }
+
+    /// The sway with another shape.
+    pub const fn with_shape(self, shape: SwayShape) -> Self {
+        Self { shape, ..self }
+    }
+
+    /// How far, in whole pixels (x, y), a texel at `level` (0 at the base to `amplitude` at the
+    /// top, see [`sway_level`]) moves at flutter `step`. [`SwayShape::Shift`] moves every level
+    /// by [`sway_offset`]; [`SwayShape::Bend`] by `offset × level / amplitude`, rounded half away
+    /// from zero; [`SwayShape::Reach`] as `Bend` in x, and in y by the offset a quarter period
+    /// later times `level / (2 × amplitude)`, rounded toward zero. Integer only.
+    pub fn offset_at(&self, step: u32, level: u8) -> [i32; 2] {
+        let a = self.amplitude as i32;
+        if a == 0 {
+            return [0, 0];
+        }
+        let ox = sway_offset(self.phase, step, self.amplitude);
+        let l = level.min(self.amplitude) as i32;
+        match self.shape {
+            SwayShape::Shift => [ox, 0],
+            SwayShape::Bend => [div_round(ox * l, a), 0],
+            SwayShape::Reach => {
+                // A quarter period is `amplitude` steps.
+                let oy = sway_offset(self.phase, step.wrapping_add(a as u32), self.amplitude);
+                [div_round(ox * l, a), oy * l / (2 * a)]
+            }
+        }
+    }
+}
+
+/// `n / d` rounded half away from zero, for `d > 0`.
+fn div_round(n: i32, d: i32) -> i32 {
+    n.signum() * ((2 * n.abs() + d) / (2 * d))
+}
+
+/// The level of a texel `height` pixels above its primitive's base, of a primitive `of` pixels
+/// tall, for a sway of `amplitude` (ISO-36): `amplitude × height / of` rounded half up, from 0
+/// at the base (and below it) to `amplitude` at the top (and above it).
+pub fn sway_level(height: i32, of: i32, amplitude: u8) -> u8 {
+    let a = amplitude as i64;
+    if height <= 0 {
+        return 0;
+    }
+    if of <= 0 || height >= of {
+        return amplitude;
+    }
+    ((2 * a * height as i64 + of as i64) / (2 * of as i64)) as u8
+}
+
+/// A primitive's base ground point and the screen rows, at `basis`, of its base and its top
+/// (ISO-36): the rows a [`SwayShape::Bend`] measures heights between. `None` for a primitive
+/// with a point that is not finite.
+pub(crate) fn sway_extent(basis: &IsoBasis, prim: &Prim<'_>) -> Option<(Vec2, i32, i32)> {
+    let up = |z: f32| Vec3::new(0.0, 0.0, z);
+    let (low, high) = match *prim {
+        Prim::Box { center, half, .. } => (center - up(half.z.abs()), center + up(half.z.abs())),
+        Prim::Sphere { center, radius } => (center - up(radius.abs()), center + up(radius.abs())),
+        Prim::Capsule { a, b, radius } => {
+            let (lo, hi) = if a.z <= b.z { (a, b) } else { (b, a) };
+            (lo - up(radius.abs()), hi + up(radius.abs()))
+        }
+        Prim::Cylinder { base, height, .. } | Prim::Roof { base, height, .. } => {
+            let top = base + up(height);
+            if height >= 0.0 {
+                (base, top)
+            } else {
+                (top, base)
+            }
+        }
+        Prim::Sprite { feet, anchor, .. } => {
+            if !finite(feet) {
+                return None;
+            }
+            let row = basis.world_to_screen(feet).y.floor() as i32;
+            return Some((Vec2::new(feet.x, feet.y), row, row - anchor[1].max(0)));
+        }
+    };
+    if !finite(low) || !finite(high) {
+        return None;
+    }
+    let (b, t) = (basis.world_to_screen(low).y, basis.world_to_screen(high).y);
+    if !b.is_finite() || !t.is_finite() {
+        return None;
+    }
+    let (b, t) = (b.floor() as i32, t.floor() as i32);
+    Some((Vec2::new(low.x, low.y), b, t.min(b)))
 }
 
 /// The sideways offset, in whole pixels, of a sway at flutter `step`: a triangle wave of period
@@ -333,6 +453,65 @@ pub fn sway_offset(phase: u8, step: u32, amplitude: u8) -> i32 {
         2 * a - s
     } else {
         s - 4 * a
+    }
+}
+
+/// A gust (ISO-36): a wave of sway that rolls across the ground along `direction`, one cycle
+/// every `wavelength` metres. A [`crate::ChunkCache`] with a gust starts each swaying
+/// primitive's cycle (and each grass tuft's) from where its base stands along the direction,
+/// at bake, so neighbours down the wind follow one another. The wave moves `wavelength` metres
+/// every `4 × amplitude` flutter steps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gust {
+    /// Where the wind blows toward, on the ground; need not be a unit vector.
+    pub direction: Vec2,
+    /// Metres from one crest to the next.
+    pub wavelength: f32,
+}
+
+impl Gust {
+    pub const fn new(direction: Vec2, wavelength: f32) -> Self {
+        Self {
+            direction,
+            wavelength,
+        }
+    }
+
+    /// The phase, in flutter steps, of a sway of `amplitude` whose base stands at ground point
+    /// `p`: one period less the steps the wave takes to reach `p` from the line through the
+    /// world's origin, so a point a wavelength further along lags a whole cycle. 0 for a gust
+    /// without a direction or a positive wavelength, or no amplitude.
+    pub fn phase_at(&self, p: Vec2, amplitude: u8) -> u8 {
+        // A phase is a byte, so sways above 63 pixels take theirs within 256 steps.
+        let period = (4 * amplitude as i64).min(256);
+        let dir = self.direction.normalize_or_zero();
+        if period == 0
+            || dir == Vec2::ZERO
+            || !(self.wavelength > 0.0 && self.wavelength.is_finite())
+            || !p.x.is_finite()
+            || !p.y.is_finite()
+        {
+            return 0;
+        }
+        let lag = (dir.dot(p) / self.wavelength * period as f32).floor();
+        if !lag.is_finite() {
+            return 0;
+        }
+        (-(lag as i64)).rem_euclid(period) as u8
+    }
+
+    /// `sway` started where its base `p` stands (its phase moved by [`Gust::phase_at`], within
+    /// one period).
+    pub fn sway_at(&self, sway: Sway, p: Vec2) -> Sway {
+        let period = (4 * sway.amplitude as u32).min(256);
+        if period == 0 {
+            return sway;
+        }
+        let phase = (sway.phase as u32 + self.phase_at(p, sway.amplitude) as u32) % period;
+        Sway {
+            phase: phase as u8,
+            ..sway
+        }
     }
 }
 

@@ -500,7 +500,10 @@ fn a_clamped_view_never_shows_past_the_map() {
             // A pixel of slack for the whole-pixel origin.
             let slack = 2.0 / 16.0;
             assert!(
-                g.x >= lo.x - slack && g.x <= hi.x + slack && g.y >= lo.y - slack && g.y <= hi.y + slack,
+                g.x >= lo.x - slack
+                    && g.x <= hi.x + slack
+                    && g.y >= lo.y - slack
+                    && g.y <= hi.y + slack,
                 "{i}: {g:?}"
             );
         }
@@ -521,7 +524,9 @@ fn a_view_wider_than_the_map_centres() {
     let (lo, hi) = (Vec2::new(0.0, 0.0), Vec2::new(4.0, 3.0));
     cam.look_at_px(cam.target_px(Vec3::new(30.0, -8.0, 0.0)));
     cam.clamp_to_ground(lo, hi, 0.0);
-    let mid = cam.view_projection().screen_to_plane(Vec2::new(160.0, 90.0), 0.0);
+    let mid = cam
+        .view_projection()
+        .screen_to_plane(Vec2::new(160.0, 90.0), 0.0);
     assert!((mid - Vec2::new(2.0, 1.5)).length() < 0.2, "{mid:?}");
     // The diamond's corners are the map's corners on screen.
     let px = cam.ground_bounds_px(lo, hi, 0.0);

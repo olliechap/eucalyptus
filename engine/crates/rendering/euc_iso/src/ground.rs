@@ -1,13 +1,18 @@
 //! The ground pass (ISO-10): a plane under everything, coloured per pixel by the game, with
 //! animated ground (water) recoloured each frame without tracing it again.
 
-use euc_math::{Vec2, Vec3};
+use std::collections::BTreeMap;
+
+use euc_math::{HashRng, StreamId, Vec2, Vec3};
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use euc_kernel::JobSystem;
 
-use crate::frame::{insert, world_point, IsoFrame, IsoImage, Paint, Rgba8, Texel, BAND_ROWS};
+use crate::bake::SwayMotion;
+use crate::frame::{
+    insert, sway_level, world_point, Gust, IsoFrame, IsoImage, Paint, Rgba8, Sway, Texel, BAND_ROWS,
+};
 use crate::projection::{IsoBasis, IsoProjection};
 
 /// One ground pixel the game colours.
@@ -268,4 +273,143 @@ fn repaint_rows(
         }
     }
     count
+}
+
+/// Grass tufts grown from baked ground (ISO-36): at bake, a ground texel chosen by a seeded hash
+/// of its world-fixed pixel grows a blade a few pixels tall straight up the screen, swaying as
+/// [`crate::SwayShape::Bend`] from its foot, so the ground under it never moves and the tip moves the
+/// most. A [`crate::ChunkCache`] or [`crate::GpuChunkCache`] with tufts grows them over the
+/// ground of [`crate::ChunkCache::update_with_ground`]. The hash reads only the pixel and the
+/// seed, so a chunk baked again, or a pixel on a chunk's edge, grows the same tuft. The engine
+/// has no default: the shares, heights and paints are the game's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tufts {
+    /// The share of ground texels that grow a tuft, 0 to 1.
+    pub share: f32,
+    /// The least and the most pixels a blade stands above its ground texel; each blade's height
+    /// is hashed between them.
+    pub height: [u8; 2],
+    /// The share of tufts that bloom, 0 to 1: their tip is painted [`Tufts::bloom`].
+    pub bloom_share: f32,
+    /// How far a tip sways either way, in pixels ([`Sway::amplitude`]); 0 holds the grass still.
+    pub amplitude: u8,
+    pub seed: u64,
+    /// The paint of a blade. A ramp paint shades as ground does: a blade faces up.
+    pub blade: Paint,
+    /// The paint of a bloom's tip.
+    pub bloom: Paint,
+}
+
+/// One group of tuft texels that move alike: a phase and a level (ISO-36). Each pixel holds one
+/// texel, the nearest of the group's (the first of equals), in row order.
+pub(crate) struct TuftGroup {
+    pub(crate) motion: SwayMotion,
+    /// Unshifted screen pixels and their texels.
+    pub(crate) texels: Vec<([i32; 2], Texel)>,
+}
+
+/// Grows `tufts` from the ground texels at the world-fixed pixels `roots` of ground at
+/// `ground_height` seen through `cache` (whose origin is ignored), each phase from `gust` when
+/// there is one and from the hash otherwise. Sorts `roots`.
+pub(crate) fn grow_tufts(
+    tufts: &Tufts,
+    gust: Option<&Gust>,
+    cache: &IsoProjection,
+    ground_height: f32,
+    roots: &mut Vec<[i32; 2]>,
+) -> Vec<TuftGroup> {
+    roots.sort_by_key(|p| (p[1], p[0]));
+    roots.dedup();
+    let proj = IsoProjection {
+        origin: Vec2::ZERO,
+        ..*cache
+    };
+    let basis = proj.basis();
+    let ppm = proj.pixels_per_metre;
+    // As a sprite's card: a pixel up the screen is this much nearer.
+    let rise = if basis.cos_pitch > 0.01 && ppm > 0.0 {
+        basis.sin_pitch / (ppm * basis.cos_pitch)
+    } else {
+        0.0
+    };
+    let amplitude = tufts.amplitude;
+    let period = (4 * amplitude as u64).clamp(1, 256);
+    let [lo, hi] = [
+        tufts.height[0].min(tufts.height[1]),
+        tufts.height[0].max(tufts.height[1]),
+    ];
+    let rng = HashRng::new(tufts.seed);
+    let stream = StreamId::from_name("euc_iso.tufts");
+    let unit = |v: u64| (v >> 40) as f32 / (1u64 << 24) as f32;
+    // By phase and level.
+    type Placed = Vec<([i32; 2], Texel)>;
+    let mut groups: BTreeMap<(u8, u8), Placed> = BTreeMap::new();
+    for &[x, y] in roots.iter() {
+        let h = rng.u64(x as u32 as u64, y as u32 as u64, stream);
+        if unit(h) >= tufts.share {
+            continue;
+        }
+        let h2 = rng.u64(x as u32 as u64, (y as u32 as u64) | (1 << 32), stream);
+        let height = lo + (h2 % (hi as u64 - lo as u64 + 1)) as u8;
+        if height == 0 {
+            continue;
+        }
+        let bloom = unit(h2.rotate_left(24)) < tufts.bloom_share;
+        let g = basis.screen_to_plane(Vec2::new(x as f32 + 0.5, y as f32 + 0.5), ground_height);
+        if !g.x.is_finite() || !g.y.is_finite() {
+            continue;
+        }
+        let phase = match gust {
+            Some(gust) => gust.phase_at(g, amplitude),
+            None => ((h >> 8) % period) as u8,
+        };
+        // Ground depth hangs on the screen row alone (screen x runs across the view), so it is
+        // taken at the row's first pixel: blades whose feet share a row tie exactly, and both
+        // caches break the tie alike, the earlier group winning.
+        let row = basis.screen_to_plane(Vec2::new(0.5, y as f32 + 0.5), ground_height);
+        let depth = basis.depth(Vec3::new(row.x, row.y, ground_height));
+        if !depth.is_finite() {
+            continue;
+        }
+        for k in 1..=height {
+            let paint = if bloom && k == height {
+                tufts.bloom
+            } else {
+                tufts.blade
+            };
+            let level = sway_level(k as i32, height as i32, amplitude);
+            groups.entry((phase, level)).or_default().push((
+                [x, y - k as i32],
+                Texel {
+                    color: paint.color(),
+                    depth: depth + rise * k as f32,
+                    normal: [0, 0, 127],
+                    paint: paint.code(),
+                    ..Texel::EMPTY
+                },
+            ));
+        }
+    }
+    groups
+        .into_iter()
+        .map(|((phase, level), mut texels)| {
+            // Stable: of a pixel's texels, the first nearest stays.
+            texels.sort_by_key(|(p, _)| (p[1], p[0]));
+            let mut kept: Vec<([i32; 2], Texel)> = Vec::with_capacity(texels.len());
+            for (p, t) in texels {
+                match kept.last_mut() {
+                    Some((q, k)) if *q == p => {
+                        if t.depth > k.depth {
+                            *k = t;
+                        }
+                    }
+                    _ => kept.push((p, t)),
+                }
+            }
+            TuftGroup {
+                motion: SwayMotion::whole(Sway::bend(phase, amplitude), level),
+                texels: kept,
+            }
+        })
+        .collect()
 }

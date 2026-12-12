@@ -166,6 +166,22 @@ A scene grade (ISO-35): `IsoLights::with_grade(SceneGrade)` maps each channel `c
 after the ambient, for night or any mood, leaving the paints it keeps (lamp glass, paper)
 ungraded; pools of light fade the grade out toward their centres in their dithered bands.
 
+**Built (ISO-36, review).** Sway that bends by height, a gust and grass tufts, on the CPU and GPU
+chunk caches. `Sway` has a `shape` (`SwayShape`): `Shift` (the default, as before), `Bend` (each
+screen row of a primitive moves by the offset times its level, `sway_level` of its height above
+the primitive's base row over the rows up to its top, so the base never moves and a canopy stays
+on its trunk) and `Reach` (as `Bend`, plus a smaller up-and-down motion a quarter period later);
+`Sway::offset_at` gives the whole-pixel offset of a level. Each destination row takes its run's
+offset, so a bent primitive neither tears nor overlaps itself. `ChunkCache::set_gust(Gust)` starts
+each swaying draw's (and tuft's) phase from where its base stands along the wind, so a wave rolls
+across; phases are fixed at bake, so a new gust drops the baked chunks. `ChunkCache::with_tufts(Tufts)`
+grows blades (and blooms) 1 to a few pixels tall from ground texels chosen by a seeded hash of
+their world-fixed pixel, at bake, nearer than the ground like an upright card so props in front
+still cover them; they sway as `Bend` and hold still with reduced motion. The engine has no
+default grass. On the GPU a bent draw's raster is drawn once and composed a run of rows at a
+time under a scissor, and tufts are grown on the CPU and written into rasters of their own; the
+composed frames match the CPU's per pixel on lavapipe.
+
 **Done (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
 when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and
 `IsoGpu::ready` says whether every pipeline on the device has settled, so a page draws its first

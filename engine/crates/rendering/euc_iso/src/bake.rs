@@ -12,10 +12,10 @@ use euc_reflect::settings::SettingValue;
 use euc_tilemap::ExploreMask;
 
 use crate::frame::{
-    insert, sway_offset, world_point, world_point_at, Draw, IsoFrame, IsoImage, Paint, Rgba8, Sway,
-    Texel,
+    insert, sway_extent, world_point, world_point_at, Draw, Gust, IsoFrame, IsoImage, Paint, Rgba8,
+    Sway, SwayShape, Texel,
 };
-use crate::ground::{GroundPaint, GroundSample};
+use crate::ground::{grow_tufts, GroundPaint, GroundSample, Tufts};
 use crate::layers::unseen;
 use crate::passes::{mark_shadows, ShadowPass, ShadowReceivers, SunView};
 use crate::projection::{IsoBasis, IsoProjection};
@@ -172,7 +172,150 @@ struct FlutterTexel {
     x: i32,
     y: i32,
     texel: Texel,
-    sway: Sway,
+}
+
+/// Rows `rows[0]..rows[1]` of unshifted screen pixels whose swaying texels sit at one level
+/// (ISO-36).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SwayRun {
+    pub(crate) rows: [i32; 2],
+    pub(crate) level: u8,
+}
+
+/// How a group of swaying texels moves (ISO-36): a sway, and the level of each run of rows.
+/// Each destination row takes its run's offset: a texel lands on a row of its run, from the row
+/// its run's `dy` above, so the runs of one primitive never overlap nor leave a gap.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SwayMotion {
+    pub(crate) sway: Sway,
+    pub(crate) runs: Vec<SwayRun>,
+}
+
+impl SwayMotion {
+    /// Every row at `level`.
+    pub(crate) fn whole(sway: Sway, level: u8) -> Self {
+        Self {
+            sway,
+            runs: vec![SwayRun {
+                rows: [i32::MIN, i32::MAX],
+                level,
+            }],
+        }
+    }
+
+    /// Rows by their height above `base` over the rows from `base` up to `top`
+    /// ([`sway_level`]): level 0 from the base row down, the sway's amplitude from the top row
+    /// up.
+    pub(crate) fn by_height(sway: Sway, base: i32, top: i32) -> Self {
+        let a = sway.amplitude;
+        if a == 0 {
+            return Self::whole(sway, 0);
+        }
+        let (b, h) = (base as i64, (base as i64 - top as i64).max(0));
+        let clamp = |v: i64| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        // The least height at each level: ceil(h × (2L − 1) / 2A) for a positive height.
+        let least = |l: i64| {
+            if h == 0 {
+                1
+            } else {
+                ((h * (2 * l - 1) + 2 * a as i64 - 1) / (2 * a as i64)).max(1)
+            }
+        };
+        let mut runs = Vec::new();
+        for l in (0..=a).rev() {
+            // Heights least(l)..least(l + 1), rows b − height.
+            let hi_h = if l == a {
+                i64::MAX
+            } else {
+                least(l as i64 + 1)
+            };
+            let lo_h = if l == 0 { i64::MIN } else { least(l as i64) };
+            if lo_h >= hi_h {
+                continue;
+            }
+            let rows = [
+                if hi_h == i64::MAX {
+                    i32::MIN
+                } else {
+                    clamp(b - hi_h + 1)
+                },
+                if lo_h == i64::MIN {
+                    i32::MAX
+                } else {
+                    clamp(b - lo_h + 1)
+                },
+            ];
+            if rows[0] < rows[1] {
+                runs.push(SwayRun { rows, level: l });
+            }
+        }
+        debug_assert!(runs.windows(2).all(|w| w[0].rows[1] == w[1].rows[0]));
+        Self { sway, runs }
+    }
+
+    /// The offset of each run at flutter `step`, or at rest for `None` (ISO-28).
+    pub(crate) fn offsets(
+        &self,
+        step: Option<u32>,
+    ) -> impl Iterator<Item = (SwayRun, [i32; 2])> + '_ {
+        self.runs
+            .iter()
+            .map(move |r| (*r, step.map_or([0, 0], |s| self.sway.offset_at(s, r.level))))
+    }
+}
+
+/// The swaying draws of a chunk in the groups they bake in (ISO-09, ISO-36), in the order both
+/// caches bake them: the draws of one [`SwayShape::Shift`] sway together, each
+/// [`SwayShape::Bend`] or [`SwayShape::Reach`] draw alone (its heights are its own), sorted by
+/// phase, amplitude, shape and then draw order. With `gust`, each draw's phase starts from its
+/// anchor, or its base, along the gust.
+pub(crate) struct DrawGroup {
+    pub(crate) motion: SwayMotion,
+    pub(crate) draws: Vec<usize>,
+}
+
+pub(crate) fn sway_groups(
+    basis: &IsoBasis,
+    draws: &[Draw<'_>],
+    gust: Option<&Gust>,
+) -> Vec<DrawGroup> {
+    // By phase, amplitude, shape and (for a draw baked alone) the draw.
+    type Key = (u8, u8, SwayShape, Option<usize>);
+    let mut groups: BTreeMap<Key, (SwayMotion, Vec<usize>)> = BTreeMap::new();
+    for (i, d) in draws.iter().enumerate() {
+        let Some(sway) = d.sway else { continue };
+        let extent = sway_extent(basis, &d.prim);
+        let base = d.anchor.or(extent.map(|e| e.0));
+        let sway = match (gust, base) {
+            (Some(g), Some(p)) => g.sway_at(sway, p),
+            _ => sway,
+        };
+        let alone = sway.shape != SwayShape::Shift;
+        let key = (sway.phase, sway.amplitude, sway.shape, alone.then_some(i));
+        groups
+            .entry(key)
+            .or_insert_with(|| {
+                let motion = match (alone, extent) {
+                    (false, _) => SwayMotion::whole(sway, sway.amplitude),
+                    (true, Some((_, base, top))) => SwayMotion::by_height(sway, base, top),
+                    (true, None) => SwayMotion::whole(sway, 0),
+                };
+                (motion, Vec::new())
+            })
+            .1
+            .push(i);
+    }
+    groups
+        .into_values()
+        .map(|(motion, draws)| DrawGroup { motion, draws })
+        .collect()
+}
+
+/// A group of swaying texels baked together and composed alike (ISO-36), in row order.
+#[derive(Clone, Debug)]
+struct FlutterGroup {
+    motion: SwayMotion,
+    texels: Vec<FlutterTexel>,
 }
 
 /// One chunk's static scenery drawn at the cache's projection, in unshifted screen pixels.
@@ -187,8 +330,9 @@ struct Baked {
     under: Vec<Texel>,
     /// The ground layer (ISO-19), when the cache keeps one; otherwise empty.
     ground: Vec<Texel>,
-    /// Swaying texels, composed with an offset each flutter step, in row order (ISO-20).
-    flutter: Vec<FlutterTexel>,
+    /// Swaying texels in groups, composed with an offset each flutter step, each group's in
+    /// row order (ISO-20, ISO-36).
+    flutter: Vec<FlutterGroup>,
     /// The frame it was last composed in.
     used: u64,
     /// The sun and settings its ramp texels were shaded with (ISO-22), if they were.
@@ -208,7 +352,14 @@ impl Baked {
 
     fn bytes(&self) -> usize {
         (self.texels.len() + self.under.len() + self.ground.len()) * std::mem::size_of::<Texel>()
-            + self.flutter.len() * std::mem::size_of::<FlutterTexel>()
+            + self
+                .flutter
+                .iter()
+                .map(|g| {
+                    g.texels.len() * std::mem::size_of::<FlutterTexel>()
+                        + g.motion.runs.len() * std::mem::size_of::<SwayRun>()
+                })
+                .sum::<usize>()
             + self.mask.len()
     }
 
@@ -259,7 +410,7 @@ impl Baked {
                 shade_rows(layer, 0, w, &at, true);
             }
         }
-        for f in &mut self.flutter {
+        for f in self.flutter.iter_mut().flat_map(|g| &mut g.texels) {
             at.shade(&mut f.texel, f.x as u32, f.y as u32, true);
         }
         self.shaded_with = Some((*sun, *shading));
@@ -354,6 +505,10 @@ pub struct ChunkCache {
     ground_layer: bool,
     /// The sun and receivers of baked shadows (ISO-16), when the cache bakes them.
     shadows: Option<(Sun, ShadowReceivers)>,
+    /// Grass grown from the baked ground (ISO-36).
+    tufts: Option<Tufts>,
+    /// The gust swaying scenery's phases start from (ISO-36).
+    gust: Option<Gust>,
 }
 
 impl ChunkCache {
@@ -385,7 +540,43 @@ impl ChunkCache {
             decals: Vec::new(),
             ground_layer: false,
             shadows: None,
+            tufts: None,
+            gust: None,
         }
+    }
+
+    /// Grows `tufts` from the ground of every chunk baked with
+    /// [`ChunkCache::update_with_ground`] (ISO-36): short blades that bend with the flutter
+    /// step from their foot. Drops what is baked.
+    pub fn with_tufts(mut self, tufts: Tufts) -> Self {
+        self.set_tufts(Some(tufts));
+        self
+    }
+
+    pub(crate) fn set_tufts(&mut self, tufts: Option<Tufts>) {
+        self.tufts = tufts;
+        self.baked.clear();
+    }
+
+    /// The grass grown from baked ground, if any.
+    pub fn tufts(&self) -> Option<&Tufts> {
+        self.tufts.as_ref()
+    }
+
+    /// Starts each swaying primitive's and tuft's phase from where its base stands along
+    /// `gust` (ISO-36), so a wave rolls across the scenery; `None` keeps each sway's own phase.
+    /// Phases are fixed at bake, so a different gust drops what is baked: set it once, or
+    /// rarely, rather than each frame.
+    pub fn set_gust(&mut self, gust: Option<Gust>) {
+        if self.gust != gust {
+            self.gust = gust;
+            self.baked.clear();
+        }
+    }
+
+    /// The gust phases start from, if any.
+    pub fn gust(&self) -> Option<Gust> {
+        self.gust
     }
 
     /// Bakes a ground layer with every chunk (ISO-19): the ground pass's texels kept apart,
@@ -845,6 +1036,10 @@ impl ChunkCache {
         if ground.is_some() {
             let s = self.chunk_size;
             let base = Vec2::new(key.x as f32 * s, key.y as f32 * s);
+            // Tufts stand up to their tallest above the ground (ISO-36).
+            let blades = self
+                .tufts
+                .map_or(0, |t| t.height[0].max(t.height[1]) as i32);
             for c in [(0.0, 0.0), (s, 0.0), (0.0, s), (s, s)] {
                 let p = basis.world_to_screen(Vec3::new(
                     base.x + c.0,
@@ -852,7 +1047,10 @@ impl ChunkCache {
                     self.ground_height,
                 ));
                 if p.x.is_finite() && p.y.is_finite() {
-                    lo = [lo[0].min(p.x.floor() as i32), lo[1].min(p.y.floor() as i32)];
+                    lo = [
+                        lo[0].min(p.x.floor() as i32),
+                        lo[1].min(p.y.floor() as i32 - blades),
+                    ];
                     hi = [
                         hi[0].max(p.x.ceil() as i32 + 1),
                         hi[1].max(p.y.ceil() as i32 + 1),
@@ -887,12 +1085,19 @@ impl ChunkCache {
             origin: Vec2::new(-lo[0] as f32, -lo[1] as f32),
             ..self.projection
         };
+        // The world-fixed pixels of the chunk's ground, which tufts grow from (ISO-36).
+        let mut roots = Vec::new();
         if let Some(ground) = ground {
+            let tufts = self.tufts.is_some();
             frame.draw_ground(&proj, self.ground_height, |g| {
-                (self.chunk_of(g.world) == key).then(|| ground(g)).flatten()
+                let paint = (self.chunk_of(g.world) == key).then(|| ground(g)).flatten();
+                if tufts && paint.is_some() {
+                    roots.push(g.pixel);
+                }
+                paint
             });
         }
-        let swaying = draws.iter().any(|d| d.sway.is_some());
+        let swaying = draws.iter().any(|d| d.sway.is_some()) || !roots.is_empty();
         if swaying {
             let still: Vec<Draw<'_>> = draws.iter().filter(|d| d.sway.is_none()).copied().collect();
             frame.draw(&proj, &still);
@@ -912,7 +1117,7 @@ impl ChunkCache {
             }
         };
         let flutter = if swaying {
-            self.bake_flutter(&proj, draws, w, h, &shade)
+            self.bake_flutter(&proj, draws, &mut roots, lo, w, h, &shade)
         } else {
             Vec::new()
         };
@@ -939,42 +1144,67 @@ impl ChunkCache {
         baked
     }
 
-    /// The texels of the swaying primitives, drawn one sway at a time so each keeps its own,
-    /// with their baked shadows marked by `shade`.
+    /// The texels of the swaying primitives, drawn a group at a time so each keeps its own
+    /// ([`sway_groups`]), then the tufts grown from the ground at `roots` ([`grow_tufts`]), with
+    /// their baked shadows marked by `shade`. The raster's corner is `at`.
+    #[allow(clippy::too_many_arguments)]
     fn bake_flutter(
         &self,
         proj: &IsoProjection,
         draws: &[Draw<'_>],
+        roots: &mut Vec<[i32; 2]>,
+        at: [i32; 2],
         w: u32,
         h: u32,
         shade: &dyn Fn(&mut [Texel]),
-    ) -> Vec<FlutterTexel> {
-        let mut sways: Vec<Sway> = draws.iter().filter_map(|d| d.sway).collect();
-        sways.sort_by_key(|s| (s.phase, s.amplitude));
-        sways.dedup();
+    ) -> Vec<FlutterGroup> {
         let mut frame = IsoFrame::new(w, h);
         let mut group = Vec::new();
         let mut out = Vec::new();
-        for sway in sways {
+        let mut keep = |frame: &IsoFrame, motion: SwayMotion| {
+            let texels = frame
+                .texels()
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| !t.is_empty())
+                .map(|(i, t)| FlutterTexel {
+                    x: (i as u32 % w) as i32,
+                    y: (i as u32 / w) as i32,
+                    texel: *t,
+                })
+                .collect();
+            out.push(FlutterGroup { motion, texels });
+        };
+        let basis = self.projection.basis();
+        for g in sway_groups(&basis, draws, self.gust.as_ref()) {
             frame.clear();
             group.clear();
-            group.extend(draws.iter().filter(|d| d.sway == Some(sway)).copied());
+            group.extend(g.draws.iter().map(|&i| draws[i]));
             frame.draw(proj, &group);
             shade(frame.texels_mut());
-            for (i, t) in frame.texels().iter().enumerate() {
-                if !t.is_empty() {
-                    out.push(FlutterTexel {
-                        x: (i as u32 % w) as i32,
-                        y: (i as u32 / w) as i32,
-                        texel: *t,
-                        sway,
-                    });
+            keep(&frame, g.motion);
+        }
+        if let Some(tufts) = &self.tufts {
+            let groups = grow_tufts(
+                tufts,
+                self.gust.as_ref(),
+                &self.projection,
+                self.ground_height,
+                roots,
+            );
+            for g in groups {
+                frame.clear();
+                let texels = frame.texels_mut();
+                for ([x, y], t) in g.texels {
+                    let (x, y) = (x - at[0], y - at[1]);
+                    if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
+                        texels[y as usize * w as usize + x as usize] = t;
+                    }
                 }
+                shade(frame.texels_mut());
+                keep(&frame, g.motion);
             }
         }
-        // Row order, so a compose band finds its rows by a search (ISO-20). The sort is
-        // stable: within a pixel the sways keep their order.
-        out.sort_by_key(|f| f.y);
         out
     }
 
@@ -1130,28 +1360,37 @@ fn compose_rows(
                 }
             }
         }
-        // The swaying texels on the band's rows: they are in row order.
-        let (f_lo, f_hi) = (band_lo - by, band_hi.min(at.fh) - by);
-        if f_lo >= f_hi || b.flutter.is_empty() {
-            continue;
-        }
-        let first = b.flutter.partition_point(|f| f.y < f_lo);
-        let last = first + b.flutter[first..].partition_point(|f| f.y < f_hi);
-        for f in &b.flutter[first..last] {
-            let dx = at
-                .step
-                .map_or(0, |step| sway_offset(f.sway.phase, step, f.sway.amplitude));
-            let x = bx + f.x + dx;
-            let y = by + f.y;
-            if x < 0 || x >= at.fw {
+        // The swaying texels, a group at a time and a run at a time: each destination row of
+        // the band takes its run's offset, from the source rows that offset away; a group's
+        // texels are in row order (ISO-20, ISO-36).
+        let band_hi = band_hi.min(at.fh);
+        for g in &b.flutter {
+            if g.texels.is_empty() {
                 continue;
             }
-            let di = (y - band_lo) as usize * width + x as usize;
-            insert(
-                &mut top[di],
-                under.as_deref_mut().map(|u| &mut u[di]),
-                f.texel,
-            );
+            for (run, [dx, dy]) in g.motion.offsets(at.step) {
+                let d0 = run.rows[0].saturating_add(oy).max(band_lo);
+                let d1 = run.rows[1].saturating_add(oy).min(band_hi);
+                if d0 >= d1 {
+                    continue;
+                }
+                // The raster rows that land on frame rows d0..d1.
+                let (s0, s1) = (d0 - dy - by, d1 - dy - by);
+                let first = g.texels.partition_point(|f| f.y < s0);
+                let last = first + g.texels[first..].partition_point(|f| f.y < s1);
+                for f in &g.texels[first..last] {
+                    let x = bx + f.x + dx;
+                    if x < 0 || x >= at.fw {
+                        continue;
+                    }
+                    let di = (by + f.y + dy - band_lo) as usize * width + x as usize;
+                    insert(
+                        &mut top[di],
+                        under.as_deref_mut().map(|u| &mut u[di]),
+                        f.texel,
+                    );
+                }
+            }
         }
     }
 }

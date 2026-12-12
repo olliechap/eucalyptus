@@ -37,7 +37,8 @@ pub use figure::{
     MAX_LOOPS_PER_TICK,
 };
 pub use frame::{
-    sway_offset, Draw, IsoFrame, IsoImage, Paint, Prim, Rgba8, Sway, Texel, BAND_ROWS,
+    sway_level, sway_offset, Draw, Gust, IsoFrame, IsoImage, Paint, Prim, Rgba8, Sway, SwayShape,
+    Texel, BAND_ROWS,
 };
 pub use gpu::{
     gpu_baked_texel_bytes, gpu_instances, DepthRange, GpuChunkCache, IsoGpu, IsoGpuCanvas,
@@ -50,7 +51,7 @@ pub use gpu::{
     PASSES_SHADER,
 };
 pub use gpu::{IsoGpuLayerPasses, IsoGpuLayers, IsoGpuTexels, LAYERS_SHADER, OBJECT_FORMAT};
-pub use ground::{GroundImage, GroundPaint, GroundSample};
+pub use ground::{GroundImage, GroundPaint, GroundSample, Tufts};
 pub use layers::{reveal_anchors, CutAway, XRay, CUT_AWAY_DENSITY};
 pub use light::{light_rgba, IsoLights, PointLight, SceneGrade};
 pub use passes::{
@@ -90,3 +91,5 @@ mod round5_tests;
 mod shade_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tufts_tests;

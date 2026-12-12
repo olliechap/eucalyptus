@@ -46,7 +46,9 @@
 - **Built (review):** on the CPU and GPU, the fifth round's shading: a slope-scaled shadow bias,
   shadow tints, a shadow direction of its own and contact marks, gloss and bounce, edges that
   tint and a scene grade (ISO-30 to ISO-33, ISO-35, ISO-40).
-- **Missing:** a clamped follow camera and grass tufts (ISO-34, ISO-36).
+- **Built (review):** on the CPU and GPU, grass tufts and sway that bends and reaches by height
+  in a rolling gust (ISO-36).
+- **Missing:** a clamped follow camera (ISO-34).
 
 ## Work packages
 
@@ -2659,33 +2661,78 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ISO-09, ISO-10, ISO-24, ISO-28 | todo |
+| P4 | M | ISO-09, ISO-10, ISO-24, ISO-28 | review |
 
 **Goal.** Ground can grow short blades whose tips bend with a rolling gust while their bases stay
 put, and leaf clusters move in x and y with a reach that grows with height.
 
-**Read first.** ISO-09, ISO-10, ISO-24; `frame.rs` (`Sway`, `sway_offset`), `ground.rs`,
-`bake.rs`.
+**Read first.** ISO-09, ISO-10, ISO-24, ISO-28; `frame.rs` (`Sway`, `sway_offset`), `ground.rs`,
+`bake.rs` (`bake_flutter`, `compose_rows`), `gpu/chunks.rs` (`parts`, the swaying rasters).
 
-**Change.** `frame.rs`, `ground.rs`, `bake.rs`, the GPU chunk cache.
+**Change.** `frame.rs`, `ground.rs`, `bake.rs`, `gpu/chunks.rs`. No shader text, setting or
+dependency.
 
 **API.**
 
 ```rust
-pub struct Tufts { pub share: f32, pub height: [u8; 2], pub bloom_share: f32, pub seed: u64, pub blade: Paint, pub bloom: Paint }
-pub enum SwayShape { Shift, Bend, Reach } // Sway gains `pub shape: SwayShape`, default Shift
-pub struct Gust { pub direction: Vec2, pub wavelength: f32, pub speed: f32 }
-impl ChunkCache { pub fn with_tufts(self, tufts: Tufts) -> Self; pub fn set_gust(&mut self, gust: Option<Gust>); }
+pub enum SwayShape { #[default] Shift, Bend, Reach }      // Sway gains `pub shape: SwayShape`
+impl Sway {
+    pub const fn bend(phase: u8, amplitude: u8) -> Self;
+    pub const fn reach(phase: u8, amplitude: u8) -> Self;
+    pub const fn with_shape(self, shape: SwayShape) -> Self;
+    pub fn offset_at(&self, step: u32, level: u8) -> [i32; 2];  // whole pixels, x and y
+}
+pub fn sway_level(height: i32, of: i32, amplitude: u8) -> u8;
+pub struct Gust { pub direction: Vec2, pub wavelength: f32 }
+impl Gust { pub const fn new(direction: Vec2, wavelength: f32) -> Self;
+    pub fn phase_at(&self, p: Vec2, amplitude: u8) -> u8; pub fn sway_at(&self, sway: Sway, p: Vec2) -> Sway; }
+pub struct Tufts { pub share: f32, pub height: [u8; 2], pub bloom_share: f32, pub amplitude: u8,
+    pub seed: u64, pub blade: Paint, pub bloom: Paint }
+impl ChunkCache {
+    pub fn with_tufts(self, tufts: Tufts) -> Self; pub fn tufts(&self) -> Option<&Tufts>;
+    pub fn set_gust(&mut self, gust: Option<Gust>); pub fn gust(&self) -> Option<Gust>;
+}
+impl GpuChunkCache { /* the same four */ }
 ```
 
-**Steps.** Tufts are generated per ground texel from the seed at bake (a share of texels grow a
-blade 1 to 3 px tall; a smaller share are blooms), kept with the swaying texels. `Bend` moves a
-texel by its height above the base, `Reach` in x and y scaled by height; a `Gust` gives each
-texel's phase from its ground point, so a wave rolls across. Reduced motion (ISO-28) holds them
-still.
+**Steps.**
+1. Levels. A texel's level is `sway_level(height, of, amplitude)`: `amplitude × height / of`
+   rounded half up, 0 at and below the base, `amplitude` at and above the top.
+   `Sway::offset_at(step, level)` is, for `Shift`, the whole `sway_offset` (as ISO-09); for
+   `Bend`, `offset × level / amplitude` rounded half away from zero; for `Reach`, the same in x
+   and, in y, the offset a quarter period (`amplitude` steps) later times
+   `level / (2 × amplitude)`, rounded toward zero. Integer only.
+2. Bend and Reach draws. A draw's height is measured in screen rows between its base and its top
+   (the rows of its lowest and highest points: a box's bottom and top centres, a sphere's south
+   and north poles, a cylinder's base and top, a sprite's feet and top row), so a canopy's
+   bottom rows stay with its trunk. Each such draw bakes alone, into one group whose rows fall
+   into runs of one level. Compose fills each destination row from its run's offset away (a
+   gather), so a bent primitive neither tears (no empty row) nor overlaps itself. Shift sways bake
+   as before, the draws of one sway together.
+3. Gust. With `set_gust`, each swaying draw's phase (`Gust::sway_at`) is moved by
+   `Gust::phase_at` of its anchor, or its base, so a point a wavelength further along the wind is a
+   whole cycle behind: the wave rolls across at `wavelength` per `4 × amplitude` flutter steps.
+   Phases are fixed at bake, so a different gust drops the baked chunks.
+4. Tufts. With `with_tufts`, `update_with_ground` grows, from every ground texel of the chunk
+   that a seeded hash of its world-fixed pixel picks (`share`), a blade `height[0]..=height[1]`
+   pixels tall straight up the screen, its tip painted `bloom` for a `bloom_share` of them; a
+   blade texel `k` pixels up is an upright card's (depth rises as a sprite's), so props in front
+   cover it and it covers what stands behind its foot, and faces up, so a ramp paint shades as
+   ground does. Blades sway as `Bend` of `amplitude`, level `sway_level(k, height)`, so the ground
+   under them never moves; their phase is the gust's at their foot, or hashed. They are kept in
+   groups of one phase and level.
+5. GPU. A bent draw's raster is drawn once and composed once a run of rows, moved by the run's
+   offset under a scissor of the run's rows; tufts are grown on the CPU (the same code) and
+   written into rasters of their own, one a group, each texel its own object. Reduced motion
+   (ISO-28) composes every run at offset 0.
 
-**Tests.** `tufts_are_the_same_every_bake`; `blade_bases_never_move`; `a_gust_rolls_across`;
-`reach_grows_with_height`; GPU match.
+**Tests.** `tufts_tests.rs`: `bend_levels_scale_the_offset_by_height`,
+`bend_keeps_the_base_still_and_moves_the_top`, `reach_grows_with_height`, `a_gust_rolls_across`,
+`tufts_are_the_same_every_bake`, `blade_bases_never_move`, `reduced_motion_holds_tufts_still`,
+`tufts_grow_only_on_baked_ground_and_stay_in_front_of_what_stands_behind`. `gpu/tufts_tests.rs`:
+`bend_and_reach_compose_like_the_cpu` (plain and `UNDER`, with and without a gust, twelve
+steps), `tufts_compose_like_the_cpu` (plain, `UNDER` and `ALL`, with and without a gust, eight
+steps, and held by reduced motion), every layer asserted exactly equal to the CPU's. Earlier tests and hash goldens unchanged.
 
 **Settings.** None.
 
@@ -2695,6 +2742,37 @@ still.
 use: swaying whole spheres tore tree canopies apart, so the game holds trees still; `Bend` and
 `Reach` must move texels by their height within one primitive, the base never parting from the
 trunk.
+
+**Built (review).** As above, in `frame.rs` (`SwayShape`, `Sway::offset_at`, `sway_level`,
+`Gust`), `ground.rs` (`Tufts`, the growing shared by both caches), `bake.rs` (sway groups shared
+by both caches, runs of rows, the gather in `compose_rows`, `with_tufts`, `set_gust`) and
+`gpu/chunks.rs` (a scissored part per run, rasters written from CPU texels). Defaults leave every
+earlier output unchanged: a `Shift` sway is one run at its amplitude, and groups keep ISO-09's
+order (by phase, then amplitude). On lavapipe every composed frame of the GPU tests equals the
+CPU's in every layer kept: no pixel differs, and the tests assert it. A blade's depth is taken
+from its foot's screen row alone (ground depth hangs only on the row), so blades whose feet share
+a row tie exactly and both caches break the tie alike (the earlier group wins); with the depth
+of each foot's own pixel, float noise broke those ties differently on the GPU. 214 tests in the
+crate pass with the GPU tests run.
+
+Differences from the outline, and why:
+- **Height in screen rows, per draw.** Heights are rows between the draw's base and top points
+  rather than each texel's world height, so the GPU needs no new shader (a run of rows is a
+  scissor) and a row moves as a whole, which keeps a bent primitive free of tears. Bend and
+  Reach draws bake one draw a group (each has its own base); Shift draws still share a group.
+- **No `speed` in `Gust`.** The flutter step is a fixed triangle wave of `4 × amplitude` steps,
+  so a wave's speed is `wavelength × iso.flutter_fps / (4 × amplitude)`: speed and wavelength
+  cannot both be free. A game sets the wavelength (and the fps).
+- **`Tufts::amplitude`.** Added: how far a tip sways is the game's, like the shares.
+- **A bloom is a blade's tip** painted `bloom`, not a texel of its own.
+- **Phases are a byte**, so above an amplitude of 63 a gust's phases wrap within 256 steps.
+
+Person check:
+- No shader text changed and no PSO added: `iso.gpu.compose` and the layered compose passes now
+  set a scissor rectangle before each part (the whole frame for every part but a bent draw's
+  run, and before the dynamic draws), which leaves every earlier frame as it was.
+- Tuft rasters are written with `write_texture` (their colour, surface and object targets carry
+  `COPY_DST`); their depth target is never drawn, as compose reads depth from the surface.
 
 ### ISO-37 Frames to images without a GPU
 
