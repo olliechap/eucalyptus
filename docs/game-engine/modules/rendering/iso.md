@@ -189,6 +189,18 @@ props touch marked changed for `invalidate_changed(&mut ChunkCache)` (or `take_c
 GPU cache), so a scenery source that grows as streamed regions are laid out bakes again where it
 changed. Tests in `props_tests.rs`.
 
+**Built (ISO-34, review).** `IsoCamera::clamp_to_ground(lo, hi, height)` keeps a follow camera's
+view inside the map's projected diamond, not a screen box: the ground point under the view's
+centre is clamped per ground axis so every corner stays on the map, and an axis wider than the
+map is centred. `ground_bounds_px` gives the diamond. The loop is `FollowCamera2d`, then
+`look_at_px`, then `clamp_to_ground`, then `chunks_near` and `update`.
+
+**Built (ISO-42, review).** `ChunkCache::shade_baked` (and its `_with` and `_parallel` forms)
+notices a changed palette and shades every baked chunk again, so a season's palette shows
+without clearing the cache. `Sun::new`, `Sun::with_ambient` and `IsoShading`'s `with_dither`,
+`with_edge_outlines` and `with_dither_amount` build both types without struct literals, which
+break when a round adds a field; a literal needs `..Default::default()`.
+
 **Done (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
 when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and
 `IsoGpu::ready` says whether every pipeline on the device has settled, so a page draws its first

@@ -42,6 +42,9 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Which regions to generate or load round the player, and which to drop | `euc_tilemap::StreamedGrid` and `StreamChanges` |
 | Collision for regions as they arrive | `CollisionWorld::insert_chunk` and `remove_chunk` (a missing chunk reads as the `outside` value) |
 | Laying out regions as the player walks and dropping them, collision and props together | `euc_tilemap::StreamedRegions::update` with a `load` callback (`RegionLoad::set_cells`, `add_blocker`, `contains` to skip props drawn past the edge) and an `unload` callback |
+| A follow camera that never shows past an iso map's edge | `FollowCamera2d`, then `IsoCamera::clamp_to_ground(lo, hi, height)` (the map's projected diamond, not a screen box) |
+| A palette that changes (seasons, night) over baked chunks | Pass the new `Palette` to `ChunkCache::shade_baked`: it shades every chunk again by itself |
+| A `Sun` or `IsoShading` that keeps compiling when fields are added | `Sun::new(dir).with_ambient(..)`, `IsoShading::default().with_dither_amount(..)`, or a literal ending `..Default::default()` |
 | Props of streamed regions drawn into baked chunks that were baked before the props existed | `euc_iso::ChunkProps` (`add` per region, `remove_region`, `in_chunk` in the scenery closure, `invalidate_changed` before `update`) |
 | Fog of war, a "seen" map | `euc_tilemap::ExploreMask`: `reveal_visible`, `changed_since`, `snapshot` |
 | Seen ground that fills in over a second, a ragged rim | `ExploreMask::set_draw_in` and `advance`, `set_edge_noise` |

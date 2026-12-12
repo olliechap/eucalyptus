@@ -543,3 +543,34 @@ fn the_clamp_keeps_whole_pixel_origins() {
     let o = cam.view_projection().origin;
     assert_eq!((o.x.fract(), o.y.fract()), (0.0, 0.0));
 }
+
+#[test]
+fn builders_make_the_same_sun_and_shading_as_literals() {
+    use euc_math::Vec3;
+    let dir = Vec3::new(0.2, 0.5, 0.9);
+    let sun = Sun::new(dir).with_ambient(0.4).with_slope_bias(1.0);
+    assert_eq!(
+        sun,
+        Sun {
+            direction: dir,
+            ambient: 0.4,
+            slope_bias: 1.0,
+            ..Sun::default()
+        }
+    );
+    let shading = IsoShading::default()
+        .with_dither(false)
+        .with_edge_outlines(false)
+        .with_dither_amount(0.5);
+    assert_eq!(
+        shading,
+        IsoShading {
+            dither: false,
+            edge_outlines: false,
+            dither_amount: 0.5,
+        }
+    );
+    // A NaN amount keeps the one there, so baked shading still compares equal.
+    assert_eq!(shading.with_dither_amount(f32::NAN), shading);
+    assert_eq!(shading.with_dither_amount(3.0).dither_amount, 1.0);
+}

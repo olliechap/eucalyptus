@@ -2564,7 +2564,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-01, ISO-06 | todo |
+| P4 | S | ISO-01, ISO-06 | review |
 
 **Goal.** The open-world framing comes from the engine: `FollowCamera2d`'s dead zone and easing
 in screen pixels, clamped so the view never shows past the map's projected diamond (not a
@@ -2597,6 +2597,12 @@ inside); `a_view_wider_than_the_map_centres`; `the_clamp_keeps_whole_pixels`.
 **Done when.** `cargo test -p euc_iso`, clippy and fmt.
 
 **Review.** No new camera type: the follow stays `FollowCamera2d`.
+
+**Built (review).** `IsoCamera::clamp_to_ground(lo, hi, height)` clamps the ground point under
+the view's centre on each ground axis so the four corners, put on the ground at `height`, stay
+in `lo..hi`, and centres an axis the view is wider than; the origin stays on whole pixels.
+`ground_bounds_px` gives the map's projected diamond. The tests are in `round5_tests.rs` (the
+last is `the_clamp_keeps_whole_pixel_origins`).
 
 ### ISO-35 A scene grade
 
@@ -3000,3 +3006,55 @@ cache's own behaviour.
 2. No game's art, palettes or scenes in tests; tests generate their scenes.
 3. Movement, collision and pathing stay in the top-down crates; this module only projects and
    draws.
+
+### ISO-42 Baked shading that follows the palette, and builders that keep compiling
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-22, ISO-26 | review |
+
+**Goal.** Two traps a game met. A palette changed for a season left every chunk already baked
+with the old shading until the game called `clear` (or knew of `unshade_baked`). And a new field
+on `IsoShading` (ISO-26) broke every struct literal of it in the game, as `Sun`'s new fields
+would. Asked for by a game that moved to a newer engine revision.
+
+**Read first.** `bake.rs` (`ChunkCache::shade_baked`, `shaded_with`, `unshade_baked`);
+`shade.rs` (`Sun`, `IsoShading`).
+
+**Change.** `bake.rs`, `shade.rs`, `round4_tests.rs`, `round5_tests.rs`; the iso spec,
+`progress.md`, `docs/what-to-use.md`.
+
+**API.**
+
+```rust
+impl Sun {
+    pub fn new(direction: Vec3) -> Self;
+    pub fn with_ambient(self, ambient: f32) -> Self;
+}
+impl IsoShading {
+    pub fn with_dither(self, dither: bool) -> Self;
+    pub fn with_edge_outlines(self, on: bool) -> Self;
+    pub fn with_dither_amount(self, amount: f32) -> Self;
+}
+```
+
+**Steps.** The cache keeps a copy of the palette its chunks were last shaded with. Each
+`shade_baked*` call compares it with the one passed (one comparison of the ramps) and, when they
+differ, unshades every chunk and copies the new one, so a palette change shows on the next call
+with no clear and no rebake. `#[non_exhaustive]` is not used: it would refuse
+`..Default::default()` literals outside the crate too. Instead both types' docs say to build them
+with the builders or with `..Default::default()`, and the builders cover every field. A
+`with_dither_amount` that is not finite keeps the amount (a NaN would never compare equal and
+shade every chunk on every call).
+
+**Tests.** `shading_follows_the_sun_and_the_palette` (a changed ramp reshades every chunk with
+no `unshade_baked`, the same palette again shades none, the parallel path too);
+`builders_make_the_same_sun_and_shading_as_literals`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** No allocation while the palette is unchanged.
+
+**Built (review).** As above.

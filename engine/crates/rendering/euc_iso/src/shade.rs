@@ -407,7 +407,8 @@ impl Palette {
 
 /// One sun and an ambient floor.
 ///
-/// Build one with `..Sun::default()` after the fields you set: later rounds add fields.
+/// Build one with [`Sun::new`] and the `with_*` builders, or with `..Sun::default()` after the
+/// fields you set: later rounds add fields, and a literal without it stops compiling.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sun {
     /// The direction toward the sun; normalised when used.
@@ -472,6 +473,20 @@ impl Default for Sun {
 }
 
 impl Sun {
+    /// The default sun lighting from `direction` (ISO-42): with the `with_*` builders, a game
+    /// builds a sun that keeps compiling when later rounds add fields.
+    pub fn new(direction: Vec3) -> Self {
+        Self {
+            direction,
+            ..Self::default()
+        }
+    }
+
+    /// The sun with an ambient floor of `ambient` (0 to 1).
+    pub fn with_ambient(self, ambient: f32) -> Self {
+        Self { ambient, ..self }
+    }
+
     /// The sun with a slope-scaled shadow bias of `k` (ISO-40), in every shadow pass that
     /// takes it, live and baked, CPU and GPU. A `k` that is not positive and finite is 0.
     pub fn with_slope_bias(self, k: f32) -> Self {
@@ -521,6 +536,10 @@ impl Sun {
 }
 
 /// How [`IsoFrame::shade`] works, from the module's settings.
+///
+/// Build one with `IsoShading::default()` and the `with_*` builders, or with
+/// `..IsoShading::default()` after the fields you set (ISO-42): later rounds add fields, and a
+/// literal without it stops compiling.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IsoShading {
     /// [`DITHER`].
@@ -541,6 +560,33 @@ impl Default for IsoShading {
             dither: true,
             edge_outlines: true,
             dither_amount: 1.0,
+        }
+    }
+}
+
+impl IsoShading {
+    /// The shading with [`IsoShading::dither`] set (ISO-42).
+    pub fn with_dither(self, dither: bool) -> Self {
+        Self { dither, ..self }
+    }
+
+    /// The shading with [`IsoShading::edge_outlines`] set.
+    pub fn with_edge_outlines(self, edge_outlines: bool) -> Self {
+        Self {
+            edge_outlines,
+            ..self
+        }
+    }
+
+    /// The shading with [`IsoShading::dither_amount`] set; a value that is not finite keeps the
+    /// current amount, for the reason that field gives.
+    pub fn with_dither_amount(self, amount: f32) -> Self {
+        if !amount.is_finite() {
+            return self;
+        }
+        Self {
+            dither_amount: amount.clamp(0.0, 1.0),
+            ..self
         }
     }
 }

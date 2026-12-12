@@ -509,6 +509,9 @@ pub struct ChunkCache {
     tufts: Option<Tufts>,
     /// The gust swaying scenery's phases start from (ISO-36).
     gust: Option<Gust>,
+    /// The palette the baked chunks were last shaded with: a different one shades them all
+    /// again.
+    shaded_palette: Option<Palette>,
 }
 
 impl ChunkCache {
@@ -542,6 +545,7 @@ impl ChunkCache {
             shadows: None,
             tufts: None,
             gust: None,
+            shaded_palette: None,
         }
     }
 
@@ -798,7 +802,8 @@ impl ChunkCache {
     /// frame, with its baked shadow and grain, and flagged [`Texel::SHADED`], so
     /// [`IsoFrame::shade`] after [`ChunkCache::compose`] only shades what was drawn this frame.
     /// Call it after every [`ChunkCache::update`]: it shades the chunks baked since, and all of
-    /// them again when `sun` or `shading` differ from last time. Returns the chunks shaded.
+    /// them again when `sun`, `shading` or `palette` differ from last time (ISO-42). Returns
+    /// the chunks shaded.
     ///
     /// A ramp texel whose ramp `palette` does not hold yet is left for the frame's shade. A
     /// swaying texel keeps the shade of where it rests, so its grain and dither move with it.
@@ -828,6 +833,7 @@ impl ChunkCache {
         shading: &IsoShading,
         offset: Option<StepOffset<'_>>,
     ) -> u32 {
+        self.note_palette(palette);
         let proj = &self.projection;
         let mut shaded = 0;
         for b in self.baked.values_mut() {
@@ -869,6 +875,7 @@ impl ChunkCache {
         shading: &IsoShading,
         offset: Option<StepOffset<'_>>,
     ) -> u32 {
+        self.note_palette(palette);
         let proj = &self.projection;
         let mut todo: Vec<&mut Baked> = self
             .baked
@@ -884,8 +891,19 @@ impl ChunkCache {
         shaded
     }
 
+    /// Unshades every baked chunk when `palette` is not the one they were last shaded with, so
+    /// a changed palette (a season, a night grade) shows without clearing the cache. One
+    /// comparison of the ramps a call; the palette is copied only when it changes.
+    fn note_palette(&mut self, palette: &Palette) {
+        if self.shaded_palette.as_ref() != Some(palette) {
+            self.unshade_baked();
+            self.shaded_palette = Some(palette.clone());
+        }
+    }
+
     /// Forgets which chunks are shaded, so the next [`ChunkCache::shade_baked`] shades them
-    /// all again (after a ramp changed).
+    /// all again. A changed palette does this by itself; call it after changing what a
+    /// [`ChunkCache::shade_baked_with`] offset returns.
     pub fn unshade_baked(&mut self) {
         for b in self.baked.values_mut() {
             b.shaded_with = None;

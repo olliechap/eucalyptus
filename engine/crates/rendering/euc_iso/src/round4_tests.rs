@@ -516,10 +516,10 @@ fn shading_follows_the_sun_and_the_palette() {
         report.baked.len() as u32
     );
 
-    // After a ramp changes, unshade_baked shades every chunk again with it.
+    // After a ramp changes, every chunk is shaded again with it, with no call to clear or
+    // unshade the cache (ISO-42); the same palette again shades nothing.
     let mut warm = palette.clone();
     warm.ramps[2] = Ramp::generate([200, 120, 60, 255], 4, 0.2);
-    c.unshade_baked();
     assert_eq!(
         c.shade_baked(&warm, &noon, &shading),
         c.keys().count() as u32
@@ -530,6 +530,12 @@ fn shading_follows_the_sun_and_the_palette() {
     assert_eq!(
         colours(&shaded_frame(&mut c, &proj, &[], &warm, &noon)),
         colours(&want)
+    );
+    assert_eq!(c.shade_baked(&warm, &noon, &shading), 0);
+    let jobs = JobSystem::with_mode(2, JobMode::Normal);
+    assert_eq!(
+        c.shade_baked_parallel(&jobs, &palette, &noon, &shading),
+        c.keys().count() as u32
     );
 }
 
