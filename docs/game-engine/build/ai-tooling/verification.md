@@ -3081,8 +3081,12 @@ not deterministic, like MCP-23's soak.
 -p xtask -- soak net --transport udp --clients 3 --web-clients 1 --minutes 3 --seed 1` runs the
 UDP soak with its last `--web-clients` clients in headless Chromium. Part 2 is still to do: the
 round-trip and loss rows, the gateway's and the browser socket's counters, the ONLN-26 sign-in,
-the nightly step with its timing test, and the key test on a whole run's outputs. The status
-stays `doing` until it lands.
+the nightly step with its timing test, and the key test on a whole run's outputs. From the
+#1044 review, part 2 also: steps the page from `requestAnimationFrame`, or measures why it
+cannot (C5); runs every browser client through one gateway, so shared load and the gateway's
+per-address limits are exercised (C6); counts Chromium in the host's CPU and memory figures,
+and sets a floor on how many digests the server sampled (C7). The status stays `doing` until
+it lands.
 - **Start lines** (`euc_verify_scenes::udp`). For a browser client, the host mints a connect token
   with `harness::udp_token` and writes it, as hex, in place of the key. A native child refuses a
   line without a key, the browser child refuses a line with one, and a token on a server's line
@@ -3114,10 +3118,16 @@ stays `doing` until it lands.
   `link_seed`) moved to `euc_verify_scenes::link`, so the browser's conditioner is built by the
   same code as a native client's.
 - **Same state.** Each side's soak record carries its REPL-47 digests, sampled every 60 ticks
-  and drained every tick while measuring. `compare_digests` applies REPL-47's comparison rule,
-  and the `same_state` row fails on any mismatch or on coverage under 90%. The row names the
-  client, the tick and both entity counts. A browser client's row is marked `browser`, and every
-  native row judges it.
+  and drained every tick while measuring, keyed by (tick, piece), so a piece decoded a frame
+  after its tick's first is still taken (#1044 review C3). `compare_digests` applies REPL-47's
+  comparison rule, and the `same_state` row fails on any mismatch or on coverage under 90%. The
+  row names the client, the tick and both entity counts. A browser client's row is marked
+  `browser`, and every native row judges it. The row applies to every UDP soak run, so the
+  nightly `gate.net_soak_udp` (16 native clients) is judged on it too (#1044 review C2).
+- **Stopping a browser client** (#1044 review C1). Its child runs in a process group of its own.
+  To stop it, the host closes its stdin and gives it `WEB_CHILD_GRACE` (30 s) to stop its
+  browser and gateway and print their last lines, then kills the whole group, so nothing it
+  started outlives the run.
 - **The fault run.** `--web-fault` builds the page with `test-faults`. At `soak_begin`, it flips
   the digest of the first sampled tick at least 600 ticks after the script starts.
 - **Evidence.** The logs and reports are in the project's `ci-logs/p4w/ver34/`, not the
