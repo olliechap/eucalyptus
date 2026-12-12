@@ -62,6 +62,18 @@ pub struct WebLauncher {
     /// what it gave the page and what the page and its servers printed, which the host checks
     /// for the session key (VER-34).
     pub transcripts: Option<PathBuf>,
+    /// The WebTransport gateway the host starts once for every browser client (#1044 review
+    /// C6); without it each child runs its own.
+    pub gateway: Option<PathBuf>,
+}
+
+/// What a browser client's child is told about the shared gateway: the port to serve its page
+/// on (an origin the gateway allows) and the gateway's address and certificate hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebGatewayArgs {
+    pub page_port: u16,
+    pub url: String,
+    pub hash: String,
 }
 
 /// A browser client's transcript in `dir` (VER-34).
@@ -137,13 +149,24 @@ impl Child {
 
     /// Starts a browser client's child (VER-34): `web`'s program with its arguments and the
     /// memory limit, which holds the child's own process, not the browser it drives.
-    pub fn spawn_web(web: &WebLauncher, index: usize, memory_mb: u64) -> Result<Self, String> {
+    pub fn spawn_web(
+        web: &WebLauncher,
+        index: usize,
+        memory_mb: u64,
+        gateway: Option<WebGatewayArgs>,
+    ) -> Result<Self, String> {
         let mut command = Command::new(&web.exe);
         command
             .args(&web.args)
             .args(["--memory-mb", &memory_mb.to_string()]);
         if let Some(dir) = &web.transcripts {
             command.arg("--transcript").arg(transcript_path(dir, index));
+        }
+        if let Some(g) = gateway {
+            command
+                .args(["--page-port", &g.page_port.to_string()])
+                .args(["--gateway-url", &g.url])
+                .args(["--gateway-hash", &g.hash]);
         }
         Self::start_group(command, &web.exe, WEB_CHILD_GRACE)
     }

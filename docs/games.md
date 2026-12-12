@@ -245,7 +245,8 @@ longer than the connection timeout disconnects with `Timeout`. `xtask web-net` c
 in headless Chromium. To run a mixed session locally, browser and native clients against one
 dedicated server, run `cargo run --release -p xtask -- soak net --transport udp --clients 3
 --web-clients 1 --minutes 3 --seed 1` from the engine (VER-34): it builds the page, starts a
-gateway per browser client and judges every client on the same rows.
+gateway and the online services per browser client, signs the page in, and judges every client on
+the same rows.
 
 Cargo merges every entry for one dependency that applies to the target being built, so a
 wasm32-only entry with `default-features = false` beside a normal entry with defaults still gets

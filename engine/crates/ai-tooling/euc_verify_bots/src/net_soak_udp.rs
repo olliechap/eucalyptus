@@ -301,8 +301,6 @@ pub struct WebRow {
     pub max_datagram: Option<u64>,
     /// Judged at 0.
     pub inbox_dropped: Option<u64>,
-    /// The gateway's dropped datagrams, both ways; judged at 0.
-    pub gateway_dropped: Option<u64>,
     pub frame_ms_p50: Option<f64>,
     pub frame_ms_p95: Option<f64>,
     /// The ONLN-26 sign-in from the page's origin: signed in, and the profile read back under
@@ -320,7 +318,6 @@ impl WebRow {
         Self {
             max_datagram: stats["max_datagram"].as_u64(),
             inbox_dropped: stats["inbox_dropped"].as_u64(),
-            gateway_dropped: stats["gateway"]["datagrams_dropped"].as_u64(),
             frame_ms_p50: stats["frame_ms_p50"].as_f64(),
             frame_ms_p95: stats["frame_ms_p95"].as_f64(),
             signin_ok: stats.get("signin").map(|v| {
@@ -433,19 +430,20 @@ pub fn browser_faults(report: &UdpSoakReport) -> Vec<(&'static str, String)> {
                         w.stats["cors"]
                     )));
                 }
-                if w.gateway_dropped != Some(0) {
-                    out.push((
-                        "browser_loss",
-                        format!(
-                            "browser client {c}'s gateway dropped {:?} datagrams (must be 0)",
-                            w.gateway_dropped
-                        ),
-                    ));
-                }
             }
         }
     }
+    let dropped = report.gateway.as_ref().and_then(GatewayRow::dropped);
+    if dropped != Some(0) {
+        out.push((
+            "browser_loss",
+            format!("the browser clients' gateway dropped {dropped:?} datagrams (must be 0)"),
+        ));
+    }
     if let Some(k) = &report.key {
+        if k.gateway_log_holds_key {
+            out.push(("key", "the gateway's log holds the session key".to_string()));
+        }
         for t in &k.transcripts {
             if t.bytes == 0 {
                 out.push((
@@ -479,12 +477,27 @@ pub fn browser_faults(report: &UdpSoakReport) -> Vec<(&'static str, String)> {
     out
 }
 
+/// The shared gateway's counters, from the line it printed as it stopped (VER-34).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct GatewayRow {
+    /// `None` when it printed no counters.
+    pub counters: Option<BTreeMap<String, u64>>,
+}
+
+impl GatewayRow {
+    /// Datagrams it dropped, both ways; judged at 0.
+    pub fn dropped(&self) -> Option<u64> {
+        self.counters.as_ref()?.get("datagrams_dropped").copied()
+    }
+}
+
 /// The session key looked for in what a page or a log could see (VER-34): each browser
 /// client's transcript (what its child gave the page, the page's console, its gateway's and
 /// its services' logs) and the report itself.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct KeyRow {
     pub transcripts: Vec<TranscriptRow>,
+    pub gateway_log_holds_key: bool,
     pub report_holds_key: bool,
 }
 
@@ -495,6 +508,9 @@ pub struct TranscriptRow {
     pub bytes: u64,
     pub holds_key: bool,
 }
+
+/// The shared gateway's log, beside the transcripts, which the key check reads too.
+const GATEWAY_LOG: &str = "gateway.log";
 
 /// Reads each browser client's transcript and looks for the key (VER-34).
 fn transcripts_row(
@@ -518,8 +534,12 @@ fn transcripts_row(
             }
         })
         .collect();
+    let gateway_log = dir
+        .and_then(|d| std::fs::read(d.join(GATEWAY_LOG)).ok())
+        .unwrap_or_default();
     Some(KeyRow {
         transcripts: rows,
+        gateway_log_holds_key: key.holds(&gateway_log),
         report_holds_key: false,
     })
 }
@@ -534,6 +554,8 @@ fn transcripts_row(
 pub struct DigestRow {
     /// Digests the server sampled for this client in the window, empty pieces left out.
     pub server: u64,
+    /// The ticks those were sampled on: the floor reads them (#1044 review C7).
+    pub server_ticks: u64,
     /// Of those, the ones the client also holds complete, compared.
     pub compared: u64,
     /// Of those, the ones the client holds with fewer entities (a missing baseline).
@@ -542,6 +564,27 @@ pub struct DigestRow {
     pub mismatches: u64,
     /// The first mismatches: (tick, server's entities, client's entities).
     pub first_mismatches: Vec<(u64, u64, u64)>,
+}
+
+/// The least share of a run's sampling ticks on which the server must have sampled a digest for
+/// each client (#1044 review C7): a server that sampled too little makes coverage hollow.
+pub const DIGEST_TICKS_FLOOR_PCT: f64 = 90.0;
+
+/// The sampling ticks a run of `seconds` holds: one every
+/// [`records::DIGEST_EVERY_TICKS`] at `hz`.
+pub fn digest_ticks_expected(seconds: u64, hz: u64) -> u64 {
+    seconds * hz / records::DIGEST_EVERY_TICKS
+}
+
+/// The floor's verdict on one client's row.
+pub fn digest_floor_fault(c: usize, row: &DigestRow, expected: u64) -> Option<String> {
+    let floor = expected as f64 * DIGEST_TICKS_FLOOR_PCT / 100.0;
+    ((row.server_ticks as f64) < floor).then(|| {
+        format!(
+            "the server sampled digests for client {c} on {} ticks, under {DIGEST_TICKS_FLOOR_PCT}% of the run's {expected} sampling ticks",
+            row.server_ticks
+        )
+    })
 }
 
 /// The least share of the server's sampled digests a client must hold (VER-34).
@@ -554,8 +597,10 @@ const DIGEST_MISMATCHES_LISTED: usize = 8;
 pub fn compare_digests(server: &[[u64; 4]], client: &[[u64; 4]]) -> DigestRow {
     let held: BTreeMap<(u64, u64), [u64; 4]> = client.iter().map(|d| ((d[0], d[1]), *d)).collect();
     let mut row = DigestRow::default();
+    let mut ticks = std::collections::BTreeSet::new();
     for s in server.iter().filter(|s| !(s[1] == u64::MAX && s[3] == 0)) {
         row.server += 1;
+        ticks.insert(s[0]);
         let Some(c) = held.get(&(s[0], s[1])) else {
             continue;
         };
@@ -571,6 +616,7 @@ pub fn compare_digests(server: &[[u64; 4]], client: &[[u64; 4]]) -> DigestRow {
             }
         }
     }
+    row.server_ticks = ticks.len() as u64;
     row.coverage_pct = if row.server > 0 {
         row.compared as f64 * 100.0 / row.server as f64
     } else {
@@ -767,6 +813,9 @@ pub struct UdpSoakReport {
     /// The key check on the browser clients' transcripts and this report (VER-34); `None`
     /// without browser clients.
     pub key: Option<KeyRow>,
+    /// The gateway the browser clients shared (#1044 review C6): its counters as it stopped.
+    /// `None` without browser clients.
+    pub gateway: Option<GatewayRow>,
     /// The newest 60-tick windows: the most and the mean payload sent to a client.
     pub windows: Vec<UdpWindow>,
     pub anticheat: UdpAntiCheat,
@@ -931,11 +980,17 @@ impl UdpSoakReport {
             );
             if let Some(w) = &r.web {
                 out += &format!(
-                    "; largest datagram {:?} B, inbox dropped {:?}, gateway dropped {:?}, frame p50 {:?} ms, p95 {:?} ms",
-                    w.max_datagram, w.inbox_dropped, w.gateway_dropped, w.frame_ms_p50, w.frame_ms_p95,
+                    "; largest datagram {:?} B, inbox dropped {:?}, frame p50 {:?} ms, p95 {:?} ms",
+                    w.max_datagram, w.inbox_dropped, w.frame_ms_p50, w.frame_ms_p95,
                 );
             }
             out += "\n";
+        }
+        if let Some(g) = &self.gateway {
+            out += &format!(
+                "  gateway (shared by the browser clients): {:?}\n",
+                g.counters
+            );
         }
         let rl = &self.relay;
         out += &format!(
@@ -1540,6 +1595,22 @@ pub fn run(
         report.flood = Some(f.finish());
     }
     probe.sample(&pids);
+    let gateway = session.stop_gateway();
+    if let Some((_, log)) = &gateway {
+        for line in log {
+            eprintln!("gateway: {line}");
+        }
+        // Its log joins the transcripts the key check reads.
+        if let Some(dir) = config
+            .web
+            .as_ref()
+            .and_then(|w| w.launcher.transcripts.as_ref())
+        {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(dir.join(GATEWAY_LOG), log.join("\n"));
+        }
+    }
+    report.gateway = gateway.map(|(counters, _)| GatewayRow { counters });
     let key = session.key_check();
     drop(session);
     report.host = probe.finish(rule);
@@ -1612,9 +1683,13 @@ fn measure(
             for row in rows {
                 detectors.observe(&row, script_start, begin_tick);
             }
-            let rss: u64 = pids[..pids.len() - 1]
-                .iter()
-                .filter_map(|&pid| resident_mb(pid))
+            // Every process this run started, with each browser client's Chromium, its
+            // services and the shared gateway (#1044 review C7); not net-soak itself.
+            let me = std::process::id();
+            let rss: u64 = with_descendants(&[me])
+                .into_iter()
+                .filter(|&pid| pid != me)
+                .filter_map(resident_mb)
                 .sum();
             rss_peak = rss_peak.max(rss);
             probe.sample(pids);
@@ -2016,6 +2091,14 @@ pub fn judge(report: &mut UdpSoakReport) {
         }
         if let Some(why) = digest_fault(c, &r.digests) {
             fail("same_state", why, None);
+        } else if report.not_started.is_none()
+            && let Some(why) = digest_floor_fault(
+                c,
+                &r.digests,
+                digest_ticks_expected(config.seconds, u64::from(soak_hz())),
+            )
+        {
+            fail("same_state", why, None);
         }
         if f64::from(r.rtt_ms) < rtt - 5.0 || f64::from(r.rtt_ms) > rtt + 50.0 {
             fail(
@@ -2289,7 +2372,6 @@ mod tests {
         };
         let clean = WebRow {
             inbox_dropped: Some(0),
-            gateway_dropped: Some(0),
             signin_ok: Some(true),
             cors_refused: Some(true),
             ..WebRow::default()
@@ -2301,7 +2383,11 @@ mod tests {
             web,
             ..UdpClientRow::default()
         };
+        let shared = Some(GatewayRow {
+            counters: Some(BTreeMap::from([("datagrams_dropped".to_string(), 0)])),
+        });
         let report = |browser: UdpClientRow| UdpSoakReport {
+            gateway: shared.clone(),
             clients: vec![
                 row(1, false, link(115.0, 130.0, 0.1, 0.2), None),
                 row(2, false, link(122.0, 140.0, 0.3, 0.1), None),
@@ -2350,16 +2436,14 @@ mod tests {
         ));
         assert_eq!(names(&slow), ["browser_rtt", "browser_rtt"]);
 
-        let dropped = report(row(
-            3,
-            true,
-            link(119.0, 130.0, 0.1, 0.1),
-            Some(WebRow {
-                gateway_dropped: Some(2),
-                ..clean.clone()
-            }),
-        ));
+        let mut dropped = good.clone();
+        dropped.gateway = Some(GatewayRow {
+            counters: Some(BTreeMap::from([("datagrams_dropped".to_string(), 2)])),
+        });
         assert_eq!(names(&dropped), ["browser_loss"]);
+        let mut unsaid = good.clone();
+        unsaid.gateway = Some(GatewayRow { counters: None });
+        assert_eq!(names(&unsaid), ["browser_loss"]);
         let silent = report(row(3, true, link(119.0, 130.0, 0.1, 0.1), None));
         assert_eq!(names(&silent), ["browser_loss"]);
 
@@ -2402,6 +2486,7 @@ mod tests {
                 bytes: 900,
                 holds_key: false,
             }],
+            gateway_log_holds_key: false,
             report_holds_key: false,
         });
         assert!(browser_faults(&keyed).is_empty());
@@ -2414,10 +2499,16 @@ mod tests {
                     bytes,
                     holds_key: holds,
                 }],
+                gateway_log_holds_key: false,
                 report_holds_key: in_report,
             });
             assert_eq!(names(&bad), ["key"]);
         }
+        let mut gateway_keyed = keyed.clone();
+        if let Some(k) = &mut gateway_keyed.key {
+            k.gateway_log_holds_key = true;
+        }
+        assert_eq!(names(&gateway_keyed), ["key"]);
 
         let mut relay = good.clone();
         relay.relay.malformed = 1;
@@ -2457,6 +2548,30 @@ mod tests {
         assert!(
             BUILDS_S + run <= minutes * 60,
             "{BUILDS_S} s of builds and a {run} s run do not fit in {minutes} min"
+        );
+    }
+
+    /// #1044 review C7: the server must have sampled on 90% of the run's sampling ticks.
+    #[test]
+    fn a_server_that_sampled_too_few_ticks_fails() {
+        assert_eq!(digest_ticks_expected(180, 60), 180);
+        let server: Vec<[u64; 4]> = (0..180).map(|t| [t * 60, 7, 1000 + t, 3]).collect();
+        let row = compare_digests(&server, &server);
+        assert_eq!(row.server_ticks, 180);
+        assert_eq!(digest_floor_fault(2, &row, 180), None);
+        // Two pieces on a tick count it once.
+        let mut doubled = server[..161].to_vec();
+        doubled.extend((0..161).map(|t| [t * 60, 8, 1, 3]));
+        let row = compare_digests(&doubled, &doubled);
+        assert_eq!((row.server, row.server_ticks), (322, 161));
+        let why = digest_floor_fault(2, &row, 180).unwrap();
+        assert!(
+            why.contains("client 2") && why.contains("161 ticks"),
+            "{why}"
+        );
+        assert_eq!(
+            digest_floor_fault(2, &compare_digests(&server[..162], &server), 180),
+            None
         );
     }
 

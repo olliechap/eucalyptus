@@ -24,7 +24,7 @@ use std::net::SocketAddr;
 use euc_transport::{ConnectToken, ConnectTokenPublic, Key, PRIVATE_TOKEN_BYTES};
 use serde_json::{json, Value};
 
-use crate::process::{Child, Launcher, RecordLimits, WebLauncher};
+use crate::process::{Child, Launcher, RecordLimits, WebGatewayArgs, WebLauncher};
 
 /// The longest record line a UDP child may write (L6).
 pub const MAX_RECORD_LINE_BYTES: usize = 256 * 1024;
@@ -523,6 +523,8 @@ pub struct UdpSession {
     clients: Vec<Child>,
     /// Which clients run in a browser (VER-34).
     web: Vec<bool>,
+    /// The gateway the browser clients share (#1044 review C6).
+    gateway: Option<crate::gateway::Gateway>,
     /// The session key, kept to check that no browser client's transcript holds it (VER-34).
     key: Key,
     port: u16,
@@ -602,6 +604,30 @@ impl UdpSession {
             .filter(|&p| p != 0)
             .ok_or_else(|| failed("the server gave no port".into()))?;
 
+        // The one gateway every browser client goes through (#1044 review C6), for each
+        // browser client's page origin, on ports picked here for the children to serve on.
+        let mut gateway = None;
+        let mut page_ports = Vec::new();
+        if let Some(web) = &scene.web
+            && let Some(exe) = &web.launcher.gateway
+        {
+            for _ in 0..web.count {
+                let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                    .map_err(|e| failed(format!("no loopback port for a page: {e}")))?;
+                page_ports.push(
+                    listener
+                        .local_addr()
+                        .map_err(|e| failed(e.to_string()))?
+                        .port(),
+                );
+            }
+            let origins: Vec<String> = page_ports
+                .iter()
+                .map(|p| format!("http://127.0.0.1:{p}"))
+                .collect();
+            gateway = Some(crate::gateway::Gateway::start(exe, port, &origins).map_err(failed)?);
+        }
+
         // Every client, then every answer.
         for index in 0..scene.clients {
             let role = Role::Client {
@@ -624,8 +650,17 @@ impl UdpSession {
                     let token = token_bytes(&token)
                         .ok_or_else(|| failed("the connect token did not encode".into()))?;
                     (
-                        Child::spawn_web(&web.launcher, index, memory_mb)
-                            .map_err(UdpError::Spawn)?,
+                        Child::spawn_web(
+                            &web.launcher,
+                            index,
+                            memory_mb,
+                            gateway.as_ref().map(|g| WebGatewayArgs {
+                                page_port: page_ports[index - (scene.clients - web.count)],
+                                url: g.url.clone(),
+                                hash: g.hash.clone(),
+                            }),
+                        )
+                        .map_err(UdpError::Spawn)?,
                         Credential::Token(hex(&token)),
                     )
                 }
@@ -667,6 +702,7 @@ impl UdpSession {
         let clients: Vec<Child> = children.collect();
         Ok(Self {
             web: (0..clients.len()).map(|i| scene.is_web(i)).collect(),
+            gateway,
             key,
             records: vec![record_limits(); clients.len() + 1],
             server,
@@ -690,6 +726,16 @@ impl UdpSession {
 
     pub fn server_pid(&self) -> u32 {
         self.server.pid()
+    }
+
+    /// Stops the browser clients' gateway: its counters, from the line it prints as it stops,
+    /// and everything it printed. `None` without one.
+    pub fn stop_gateway(
+        &mut self,
+    ) -> Option<(Option<std::collections::BTreeMap<String, u64>>, Vec<String>)> {
+        let gateway = self.gateway.as_mut()?;
+        let counters = gateway.stop();
+        Some((counters, gateway.log()))
     }
 
     /// A check for the session key in what a browser client's page or a log could see

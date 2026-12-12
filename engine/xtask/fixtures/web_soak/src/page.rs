@@ -16,7 +16,9 @@ use serde_json::{json, Value};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
-/// The page timer's period: finer than a tick, so a tick starts within 4 ms of its time.
+/// The page timer's period when the page is paced by a timer (`#...&pace=timer`): finer than a
+/// tick, so a tick starts within 4 ms of its time. By default the page steps from
+/// `requestAnimationFrame`, as a game does (#1044 review C5).
 const TIMER_MS: i32 = 4;
 /// How long the session may take to open.
 const OPEN_DEADLINE_MS: u32 = 20_000;
@@ -87,7 +89,9 @@ fn animation_frame(callback: &Function) {
     }
 }
 
-fn start_frames() {
+/// Asks for animation frames for the page's life: each records its interval while the soak
+/// measures, and with `raf` steps the client too.
+fn start_frames(raf: bool) {
     let slot: std::rc::Rc<RefCell<Option<Function>>> = std::rc::Rc::new(RefCell::new(None));
     let again = slot.clone();
     let frame = Closure::<dyn FnMut(f64)>::new(move |at: f64| {
@@ -100,6 +104,9 @@ fn start_frames() {
             }
             f.last = Some(at);
         });
+        if raf {
+            step();
+        }
         if let Some(callback) = again.borrow().as_ref() {
             animation_frame(callback);
         }
@@ -108,6 +115,12 @@ fn start_frames() {
     frame.forget();
     *slot.borrow_mut() = Some(callback.clone());
     animation_frame(&callback);
+}
+
+/// A property of the page's `document`, reached by name.
+fn page_document(name: &str) -> Option<JsValue> {
+    let document = Reflect::get(&js_sys::global(), &"document".into()).ok()?;
+    Reflect::get(&document, &name.into()).ok()
 }
 
 fn global_set(name: &str, value: &JsValue) {
@@ -232,15 +245,19 @@ pub fn start() {
     let call = Closure::<dyn FnMut(String) -> String>::new(call);
     global_set("eucSoakCall", call.as_ref());
     call.forget();
-    let tick = Closure::<dyn FnMut()>::new(step);
-    let set_interval: Function = Reflect::get(&js_sys::global(), &"setInterval".into())
-        .ok()
-        .and_then(|f| f.dyn_into().ok())
-        .expect("the page has setInterval");
-    let _ = set_interval.call2(&JsValue::NULL, tick.as_ref(), &TIMER_MS.into());
-    // The timer runs for the page's life.
-    tick.forget();
-    start_frames();
+    let timer = fragment("pace").as_deref() == Some("timer");
+    log(&format!("pace {}", if timer { "timer" } else { "raf" }));
+    if timer {
+        let tick = Closure::<dyn FnMut()>::new(step);
+        let set_interval: Function = Reflect::get(&js_sys::global(), &"setInterval".into())
+            .ok()
+            .and_then(|f| f.dyn_into().ok())
+            .expect("the page has setInterval");
+        let _ = set_interval.call2(&JsValue::NULL, tick.as_ref(), &TIMER_MS.into());
+        // The timer runs for the page's life.
+        tick.forget();
+    }
+    start_frames(!timer);
 }
 
 fn step() {
@@ -357,6 +374,12 @@ impl Running {
             "frame_ms_p50": at(50),
             "frame_ms_p95": at(95),
             "frames": frames.len(),
+            "pace": if fragment("pace").as_deref() == Some("timer") { "timer" } else { "raf" },
+            "visibility": page_document("visibilityState").and_then(|v| v.as_string()),
+            "focused": page_document("hasFocus")
+                .and_then(|f| f.dyn_into::<Function>().ok())
+                .and_then(|f| f.call0(&Reflect::get(&js_sys::global(), &"document".into()).ok()?).ok())
+                .and_then(|v| v.as_bool()),
         })
     }
 

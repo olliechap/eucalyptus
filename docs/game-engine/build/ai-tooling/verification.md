@@ -2927,7 +2927,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | KERN-45, REPL-47, TRAN-41, ONLN-26 | doing |
+| P4w | L | KERN-45, REPL-47, TRAN-41, ONLN-26 | review |
 
 **Goal.** P4w's exit: a browser client joins a dedicated-server session beside native clients. The
 UDP net soak (MCP-23, `gate.net_soak_udp`) already runs a server and native bot clients as separate
@@ -3081,12 +3081,8 @@ not deterministic, like MCP-23's soak.
 -p xtask -- soak net --transport udp --clients 3 --web-clients 1 --minutes 3 --seed 1` runs the
 UDP soak with its last `--web-clients` clients in headless Chromium. Part 2 is still to do: the
 round-trip and loss rows, the gateway's and the browser socket's counters, the ONLN-26 sign-in,
-the nightly step with its timing test, and the key test on a whole run's outputs. From the
-#1044 review, part 2 also: steps the page from `requestAnimationFrame`, or measures why it
-cannot (C5); runs every browser client through one gateway, so shared load and the gateway's
-per-address limits are exercised (C6); counts Chromium in the host's CPU and memory figures,
-and sets a floor on how many digests the server sampled (C7). The status stays `doing` until
-it lands.
+the nightly step with its timing test, and the key test on a whole run's outputs. Part 2 below
+builds them, with the #1044 review's C5 to C7.
 - **Start lines** (`euc_verify_scenes::udp`). For a browser client, the host mints a connect token
   with `harness::udp_token` and writes it, as hex, in place of the key. A native child refuses a
   line without a key, the browser child refuses a line with one, and a token on a server's line
@@ -3184,6 +3180,18 @@ it lands.
   keeps 12 minutes of builds and the run's own deadline inside the limit. `xtask ci` treats the
   step as a browser step, so a missing Chromium fails it unless `--allow-missing chromium`. The
   report goes to `engine/target/soak/net_soak_web.json`.
+- **Deviations.**
+  - `euc_transport` and `euc_client` gain one read-only accessor each, the WebTransport
+    socket's inbox drops (`WebTransportIo::inbox_drops`, `WebNetConnect::inbox_drops`), which
+    the row needs and nothing had exposed. Nothing else changes in either.
+  - The CORS check runs in the same browser tab before the session page, from a second loopback
+    port the child serves, rather than in a second page beside it.
+  - Added loss on one host's loopback comes out at exactly 0: each side's declared losses equal
+    its conditioner's drops. The counts are reported beside the percentages.
+  - Headless Chromium paces `requestAnimationFrame` at about 15 Hz (66.6 ms) for this page.
+    The frame interval is reported, not judged, as the WP says, and the client steps from its
+    timer.
+- **Evidence.** EVIDENCE_PART2
 
 ### VER-35 Tests never share a scratch folder
 

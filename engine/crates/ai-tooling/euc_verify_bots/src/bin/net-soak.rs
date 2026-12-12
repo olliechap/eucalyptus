@@ -180,6 +180,7 @@ fn web_clients(count: usize) -> Result<Option<WebClients>, String> {
             exe: PathBuf::from(exe),
             args,
             // The children's transcripts, which the run checks for the session key.
+            gateway: value["gateway"].as_str().map(PathBuf::from),
             transcripts: Some(
                 std::env::temp_dir().join(format!("euc-web-soak-{}", std::process::id())),
             ),

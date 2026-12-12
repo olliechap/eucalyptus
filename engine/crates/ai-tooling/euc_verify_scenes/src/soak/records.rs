@@ -1550,8 +1550,12 @@ pub const MAX_DIGESTS: usize = 7200;
 /// build with this crate's `digests` feature: the session children and the browser page, never
 /// `net-soak`, whose tree keeps replication's `tools` off (L4/L8).
 #[cfg(feature = "digests")]
-pub const DIGEST_SAMPLER: euc_replication::DigestSampler =
-    euc_replication::DigestSampler { every_ticks: 60 };
+pub const DIGEST_SAMPLER: euc_replication::DigestSampler = euc_replication::DigestSampler {
+    every_ticks: DIGEST_EVERY_TICKS,
+};
+
+/// The digest sampler's period, in ticks, which the host's floor on sampled ticks reads.
+pub const DIGEST_EVERY_TICKS: u64 = 60;
 
 /// Moves the digests in `ring` not taken before into `into`, as `[tick, piece, digest,
 /// entities]`, up to [`MAX_DIGESTS`]. They are keyed by (tick, piece): a client decodes a tick's

@@ -243,7 +243,8 @@ fn web_child(workspace: &Path, identity: &str, fault: bool) -> Result<serde_json
     let exe = std::env::current_exe().map_err(|err| format!("this xtask's path: {err}"))?;
     Ok(serde_json::json!({
         "exe": exe,
-        "args": crate::web_soak::launcher_args(&site, &gateway, &chromium, &online),
+        "args": crate::web_soak::launcher_args(&site, &chromium, &online),
+        "gateway": gateway,
     }))
 }
 
