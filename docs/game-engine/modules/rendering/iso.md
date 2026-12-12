@@ -137,6 +137,12 @@ for styles whose ramps are a formula. `ChunkCache::apply_setting` (and `GpuChunk
 `Prim::scaled_about` and `Draw::scaled_about` scale a primitive or a list of draws about a pivot;
 sprites move but keep their size. Filed for the rest of the notes: ISO-30 to ISO-37.
 
+**Built (ISO-37 to ISO-39, review).** `IsoFrame::to_png(scale)` behind the `png` feature, for
+checking frames with no GPU. `Prim::translated` and `Draw::translated` move a list of draws (a
+figure on a deck). `IsoFrame::set_paper` gives empty pixels a colour in `rgba` and `upload`,
+the texels staying empty; `IsoCamera::fit_box` frames a diorama room at whole pixels a metre and
+returns the share of the view it covers. Filed: ISO-40 (slope-scaled shadow bias).
+
 **Done (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
 when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and
 `IsoGpu::ready` says whether every pipeline on the device has settled, so a page draws its first

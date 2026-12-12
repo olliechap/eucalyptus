@@ -2303,6 +2303,44 @@ so the browser does not scroll or zoom instead.
 
 **Review.** No gesture recognition (pinch, long press): that is a later WP if a game asks.
 
+### PLAT-38 Page hidden, and no context menu over the canvas
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | PLAT-24 | todo |
+
+**Goal.** A web game goes quiet and stops its clock when its tab is hidden, and resumes when it
+is shown, with no game code; and right-click over the canvas reaches the game instead of the
+browser's menu. Asked for by a game whose sound kept playing in a hidden tab and which binds a
+right-button hold.
+
+**Read first.** `euc_platform/src/page.rs`, `euc_client/src/web.rs`, the client's frame clock and
+audio pause.
+
+**Change.** `page.rs`, `web.rs`.
+
+**API.**
+
+```rust
+pub enum PageEvent { Hidden, Shown }
+impl Client { pub fn page_hidden(&self) -> bool; }
+pub struct ClientDesc { /* as now */ pub pause_when_hidden: bool, pub canvas_context_menu: bool }
+```
+
+**Steps.** `visibilitychange` and `pagehide` raise `PageEvent`s; with `pause_when_hidden` (on by
+default) the client pauses the audio engine and holds the tick clock while hidden, and the first
+frame after shown does not catch up the hidden time. `contextmenu` on the canvas is cancelled
+unless `canvas_context_menu`.
+
+**Tests.** `hidden_pauses_audio_and_the_clock` (a fake page in node); `shown_does_not_catch_up`;
+`the_context_menu_is_cancelled_over_the_canvas`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_client`, the wasm tests, clippy (wasm32), fmt and `xtask web --smoke`.
+
+**Review.** Native builds unchanged.
+
 ## Module rules for implementers
 
 1. `pump_events` returns within its budget and never blocks on the OS queue.

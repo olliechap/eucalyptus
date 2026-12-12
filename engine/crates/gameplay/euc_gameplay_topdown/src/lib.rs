@@ -32,7 +32,7 @@ pub use car::{ArcadeCar, CarInput, CarParams};
 pub use dir8::Dir8;
 /// The shared stamina meter (GAME-51): the same type `euc_gameplay`'s 3D sprint uses.
 pub use euc_gameplay_stamina::{Stamina, StaminaParams};
-pub use follower::GridPathFollower;
+pub use follower::{FollowStatus, GridPathFollower};
 pub use perception::{heard_by, Awareness, Perception, PerceptionParams, SoundEvent, TopDownSight};
 pub use walker::{Walker, WalkerParams};
 pub use world::{TopDownGrid, TopDownWorld};

@@ -472,6 +472,53 @@ the `input_diff_recordings` example (`agent_surface.rs`:527), which names files 
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row INPUT-18; record `reviews/done-sweep/INPUT-18.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
+### INPUT-19 Touch controls for phones
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | PLAT-37 | todo |
+
+**Goal.** A game played in a phone's browser gets a floating virtual stick (speed from how far it
+is pushed, facing kept on release) and on-screen buttons (tap, hold to charge, drag to aim) as
+ordinary bound controls, with several fingers at once, and a prompt to turn the phone when the
+page is upright. Asked for by a game that treats phone browsers as a main target and needs direct
+facing for combat.
+
+**Read first.** The input module spec (controls, actions, triggers); `euc_input`'s `control.rs`
+and `trigger.rs` (`held_secs`); PLAT-37.
+
+**Change.** `euc_platform` (all touches with ids, not only the first), `euc_input`
+(`touch.rs`), `euc_client/src/web.rs` (orientation), `euc_ui` (drawing the stick and buttons as
+widgets).
+
+**API.**
+
+```rust
+pub enum Control { /* as now */ TouchStick(TouchStickId), TouchButton(TouchButtonId) }
+pub struct TouchStick { pub region: Rect, pub radius_px: f32, pub dead_zone: f32 }
+pub struct TouchButton { pub center: Vec2, pub radius_px: f32 }
+pub struct TouchLayout { pub sticks: Vec<TouchStick>, pub buttons: Vec<TouchButton> }
+impl ActionMap { pub fn set_touch_layout(&mut self, layout: TouchLayout); }
+pub fn landscape_wanted(width: u32, height: u32) -> bool;
+```
+
+**Steps.** A touch that starts in a stick's region centres the stick there and drives a 2D value
+by its offset over the radius; a touch on a button presses it, and its drag offset is the button's
+aim value while held. Each touch belongs to the control it started on until it lifts. Actions bind
+these like any control, so hold-to-charge is the trigger's `held_secs`. The client draws the
+layout with `euc_ui` and shows a "turn your phone" screen while `landscape_wanted` is true and
+the game asked for landscape.
+
+**Tests.** `a_stick_follows_its_finger_and_centres_where_it_starts`; `two_fingers_drive_a_stick_and_a_button`;
+`a_held_button_charges`; `a_finger_keeps_its_control_when_it_leaves_the_region`.
+
+**Settings.** `input.touch_controls` (Auto, On, Off; Auto shows them after the first touch).
+
+**Done when.** `cargo test -p euc_input -p euc_platform`, clippy (native and wasm32), fmt and
+`xtask web --smoke`.
+
+**Review.** Mouse and pad play is unchanged; the layout is the game's.
+
 ## Module rules for implementers
 
 1. Every input that reaches simulation goes through `InputFrame`, so replays and netcode match.

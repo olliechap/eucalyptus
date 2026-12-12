@@ -1642,6 +1642,7 @@ dependencies = [
  "euc_rhi",
  "euc_tilemap",
  "euc_verify_harness",
+ "image",
 ]
 
 [[package]]

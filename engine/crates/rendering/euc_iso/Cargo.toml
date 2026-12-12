@@ -10,6 +10,10 @@ publish.workspace = true
 side = "client"
 ships = true
 
+[features]
+# `IsoFrame::to_png` (ISO-37), through the workspace's image crate.
+png = ["dep:image"]
+
 [dependencies]
 euc_kernel = { workspace = true }
 euc_math = { workspace = true }
@@ -22,6 +26,7 @@ euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
 # Exploration masks drawn as a dither over baked chunks (TILE-08, ISO-06).
 euc_tilemap = { workspace = true }
+image = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The iso camera feeds the top-down follow camera its target in screen pixels (ISO-01).

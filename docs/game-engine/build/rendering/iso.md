@@ -2383,6 +2383,10 @@ base's height) by its tint once, on top of a cast shadow but never twice.
 
 **Review.** The shadow's sun view for baked shadows is keyed by the offset, so a change re-bakes.
 
+A note from use: a second `Sun` passed to `shadows_with` already casts in another direction while
+`shade` keeps the first sun's face light. Until this WP lands, the module spec's shadows section
+should say so; this WP makes it one `Sun` and bakes it.
+
 ### ISO-32 Gloss and ground bounce on spheres
 
 | Milestone | Size | Depends on | Status |
@@ -2564,13 +2568,16 @@ still.
 
 **Done when.** `cargo test -p euc_iso`, clippy and fmt.
 
-**Review.** Shares and heights are the game's; the engine has no default grass.
+**Review.** Shares and heights are the game's; the engine has no default grass. A note from
+use: swaying whole spheres tore tree canopies apart, so the game holds trees still; `Bend` and
+`Reach` must move texels by their height within one primitive, the base never parting from the
+trunk.
 
 ### ISO-37 Frames to images without a GPU
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-02 | todo |
+| P4 | XS | ISO-02 | review |
 
 **Goal.** A game's tests and agents can save what an `IsoFrame` shows, scaled by whole pixels,
 as a PNG, with no GPU, window or audio, for style checks and regression shots.
@@ -2595,6 +2602,117 @@ crate (PNG only). The module spec shows the loop a game uses: step its state, dr
 **Done when.** `cargo test -p euc_iso --features png`, clippy and fmt.
 
 **Review.** No new third-party crate.
+
+**Built (review).** As above, behind the `png` feature (`image`, optional). The frame's paper
+(ISO-39) fills empty pixels. Test: `a_png_round_trips_the_frame_and_scaling_repeats_pixels`
+(`round5_tests.rs`, with `--features png`).
+
+### ISO-38 Moved draws
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ISO-02 | review |
+
+**Goal.** A figure built as a list of draws stands on a deck, a bridge or a step without the game
+rebuilding it: the same list, moved up by the surface's height. Asked for by the same game, whose
+player sank into a jetty deck.
+
+**Read first.** ISO-02, ISO-29; `frame.rs` (`Prim`, `Draw`).
+
+**Change.** `frame.rs`.
+
+**API.**
+
+```rust
+impl<'a> Prim<'a> { pub fn translated(self, offset: Vec3) -> Self; }
+impl<'a> Draw<'a> { pub fn translated(self, offset: Vec3) -> Self; }
+```
+
+**Steps.** Every point moves by `offset`; sizes and yaw are kept; the anchor (a ground point)
+moves by the offset's x and y. Where the height comes from is the game's: a collision layer that
+movers and drawers both read is GAME-58's.
+
+**Tests.** `a_translated_draw_moves_every_point_and_its_anchor` (`round5_tests.rs`).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** Pure functions; no allocation.
+
+**Built (review).** As above.
+
+### ISO-39 Paper round a diorama, and a fitted room camera
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-01, ISO-02 | review |
+
+**Goal.** A room drawn as a diorama sits on paper (empty pixels take a colour, not transparency)
+and a fixed camera frames it at a chosen share of the canvas, in whole pixels a metre.
+
+**Read first.** ISO-01 (`IsoCamera`), ISO-02 (`IsoFrame::rgba`, `upload`).
+
+**Change.** `frame.rs`, `projection.rs`.
+
+**API.**
+
+```rust
+impl IsoFrame { pub fn set_paper(&mut self, paper: Rgba8); pub fn paper(&self) -> Rgba8; }
+impl IsoCamera { pub fn fit_box(&mut self, lo: Vec3, hi: Vec3, fill: f32) -> f32; }
+```
+
+**Steps.** `rgba` (and so `upload`) gives empty texels the paper colour, transparent by default;
+the texels stay empty, so picking and every pass still see nothing there. `fit_box` projects the
+box's eight corners at one pixel a metre, picks the largest whole pixels a metre at which the
+bounds fit `fill` of the view on both axes (at least 1), centres the view on them, and returns
+the share of the view's area the bounds cover. On the GPU path the canvas pass's clear colour is
+the paper already.
+
+**Tests.** `paper_fills_empty_pixels_and_only_them`; `a_fitted_room_fills_the_view_and_is_centred`
+(`round5_tests.rs`).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** The default (transparent) leaves `rgba` byte-identical.
+
+**Built (review).** As above.
+
+### ISO-40 Slope-scaled shadow bias
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-04, ISO-15, ISO-13 | todo |
+
+**Goal.** Walls lit at a grazing angle by a low sun take no false shadow (thin vertical stripes),
+so games can keep `ShadowReceivers::All` with long shadows.
+
+**Read first.** ISO-04, ISO-15, ISO-16; `passes.rs` (the bias of 2 pixels of the sun view, in
+`shadows_with` and the baked shadows), `gpu/passes.wgsl` (`fs_shadow`).
+
+**Change.** `passes.rs`, `bake.rs`, the GPU shadow pass and mark pass.
+
+**API.**
+
+```rust
+impl ShadowPass { pub fn with_slope_bias(self, k: f32) -> Self; } // default 1
+```
+
+**Steps.** The bias becomes `(2 + k × tan θ) / sun pixels a metre`, θ the angle between the
+receiver's normal and the sun, `tan θ` capped at 8. Baked and live shadows use the same formula.
+`k = 0` is today's bias.
+
+**Tests.** `a_grazing_wall_takes_no_stripes` (a wall facing +y under a low sun: no shadowed texel
+on it that no caster covers, with `k` 1, and stripes with `k` 0); `slope_bias_zero_is_unchanged`
+(goldens); GPU match.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** Contact shadows at a wall's foot still show (the bias does not detach them).
 
 ## Module rules for implementers
 

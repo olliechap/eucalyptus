@@ -4,6 +4,8 @@
 use euc_kernel::JobSystem;
 use euc_math::{det, Vec2, Vec3};
 use euc_renderer::{Canvas2d, CanvasTexture};
+#[cfg(feature = "png")]
+use image::ImageEncoder;
 
 use crate::projection::{IsoBasis, IsoProjection};
 
@@ -82,6 +84,56 @@ pub enum Prim<'a> {
 }
 
 impl<'a> Prim<'a> {
+    /// The primitive moved by `offset` metres (ISO-38): a figure standing on a deck, a bridge or
+    /// a step, drawn from the same list as on the ground.
+    pub fn translated(self, offset: Vec3) -> Self {
+        match self {
+            Prim::Box { center, half, yaw } => Prim::Box {
+                center: center + offset,
+                half,
+                yaw,
+            },
+            Prim::Sphere { center, radius } => Prim::Sphere {
+                center: center + offset,
+                radius,
+            },
+            Prim::Capsule { a, b, radius } => Prim::Capsule {
+                a: a + offset,
+                b: b + offset,
+                radius,
+            },
+            Prim::Cylinder {
+                base,
+                radius,
+                height,
+            } => Prim::Cylinder {
+                base: base + offset,
+                radius,
+                height,
+            },
+            Prim::Roof {
+                base,
+                half,
+                height,
+                yaw,
+            } => Prim::Roof {
+                base: base + offset,
+                half,
+                height,
+                yaw,
+            },
+            Prim::Sprite {
+                feet,
+                image,
+                anchor,
+            } => Prim::Sprite {
+                feet: feet + offset,
+                image,
+                anchor,
+            },
+        }
+    }
+
     /// The primitive scaled by `k` about `pivot` (ISO-29): points move to `pivot + (p − pivot)
     /// × k`, and radii, halves and heights scale by `k`; yaw is kept. A sprite's feet move but
     /// the sprite keeps its size, since pixel art does not resample. A `k` of 1, or one that is
@@ -219,6 +271,16 @@ impl<'a> Draw<'a> {
     pub const fn with_side_paint(self, side: Paint) -> Self {
         Self {
             side: Some(side),
+            ..self
+        }
+    }
+
+    /// The draw moved by `offset` metres (ISO-38), as [`Prim::translated`]. The anchor, a ground
+    /// point, moves by the offset's x and y; paints and sway are kept.
+    pub fn translated(self, offset: Vec3) -> Self {
+        Self {
+            prim: self.prim.translated(offset),
+            anchor: self.anchor.map(|a| a + Vec2::new(offset.x, offset.y)),
             ..self
         }
     }
@@ -419,6 +481,8 @@ pub struct IsoFrame {
     /// Scratch texels the x-ray pass draws into, kept so a frame allocates once (ISO-11).
     pub(crate) scratch: Vec<Texel>,
     rgba: Vec<u8>,
+    /// The colour [`IsoFrame::rgba`] gives pixels where nothing was drawn (ISO-39).
+    paper: Rgba8,
 }
 
 impl IsoFrame {
@@ -432,7 +496,20 @@ impl IsoFrame {
             ground: Vec::new(),
             scratch: Vec::new(),
             rgba: vec![0; n * 4],
+            paper: [0; 4],
         }
+    }
+
+    /// The colour [`IsoFrame::rgba`] (and so [`IsoFrame::upload`]) gives pixels where nothing
+    /// was drawn (ISO-39): white paper round a diorama room, a sky. Transparent by default. The
+    /// texels stay empty, so picking, edges and every pass still see nothing there.
+    pub fn set_paper(&mut self, paper: Rgba8) {
+        self.paper = paper;
+    }
+
+    /// The colour empty pixels take in [`IsoFrame::rgba`].
+    pub fn paper(&self) -> Rgba8 {
+        self.paper
     }
 
     /// A frame that also keeps an under layer (ISO-08): under each pixel's top texel, the
@@ -568,9 +645,11 @@ impl IsoFrame {
         }
     }
 
-    /// The pixels as RGBA8 rows (transparent where nothing was drawn), in a buffer the frame
-    /// keeps, so a frame allocates nothing after the first.
+    /// The pixels as RGBA8 rows (the [`IsoFrame::paper`] colour, transparent by default, where
+    /// nothing was drawn), in a buffer the frame keeps, so a frame allocates nothing after the
+    /// first.
     pub fn rgba(&mut self) -> &[u8] {
+        let paper = self.paper;
         for (out, t) in self
             .rgba
             .as_chunks_mut::<4>()
@@ -578,9 +657,41 @@ impl IsoFrame {
             .iter_mut()
             .zip(&self.texels)
         {
-            *out = t.color;
+            *out = if t.is_empty() { paper } else { t.color };
         }
         &self.rgba
+    }
+
+    /// The frame as a PNG (ISO-37): [`IsoFrame::rgba`] scaled up `scale` times (1 to 8) by
+    /// repeating pixels, for checking a frame with no GPU, window or browser. Needs the `png`
+    /// feature.
+    #[cfg(feature = "png")]
+    pub fn to_png(&mut self, scale: u32) -> Vec<u8> {
+        let k = scale.clamp(1, 8) as usize;
+        let (w, h) = (self.width as usize, self.height as usize);
+        let src = self.rgba();
+        let mut out = Vec::with_capacity(w * h * k * k * 4);
+        for row in src.chunks_exact(w.max(1) * 4).take(h) {
+            let mut line = Vec::with_capacity(w * k * 4);
+            for px in row.as_chunks::<4>().0 {
+                for _ in 0..k {
+                    line.extend_from_slice(px);
+                }
+            }
+            for _ in 0..k {
+                out.extend_from_slice(&line);
+            }
+        }
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(
+                &out,
+                (w * k) as u32,
+                (h * k) as u32,
+                image::ExtendedColorType::Rgba8,
+            )
+            .expect("encoding RGBA8 into memory does not fail");
+        png
     }
 
     /// Writes the pixels into a streaming canvas texture of the frame's size (REND-27).

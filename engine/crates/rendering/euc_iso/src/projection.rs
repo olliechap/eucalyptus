@@ -203,6 +203,53 @@ impl IsoCamera {
         }
     }
 
+    /// Frames a fixed diorama (ISO-39): picks the whole pixels a metre at which the box `lo` to
+    /// `hi` (a room with its walls, in metres) fills at most `fill` of the view on each axis
+    /// (0.6 leaves a margin of paper), at least 1, and centres the view on the box. Returns the
+    /// share of the view's area the box's projected bounds then cover, to check against a
+    /// style's range. A `fill` that is not in (0, 1] counts as 1.
+    pub fn fit_box(&mut self, lo: Vec3, hi: Vec3, fill: f32) -> f32 {
+        let fill = if fill > 0.0 && fill <= 1.0 { fill } else { 1.0 };
+        let unit = IsoProjection {
+            origin: Vec2::ZERO,
+            pixels_per_metre: 1.0,
+            ..self.projection
+        };
+        let (mut a, mut b) = (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN));
+        for i in 0..8 {
+            let p = Vec3::new(
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            );
+            let s = unit.world_to_screen(p);
+            a = a.min(s);
+            b = b.max(s);
+        }
+        let size = b - a;
+        let fit = |view: f32, extent: f32| {
+            if extent > 0.0 {
+                view * fill / extent
+            } else {
+                f32::MAX
+            }
+        };
+        let ppm = fit(self.view.x, size.x).min(fit(self.view.y, size.y));
+        let ppm = if ppm.is_finite() && ppm < f32::MAX {
+            ppm.floor().max(1.0)
+        } else {
+            self.projection.pixels_per_metre
+        };
+        self.projection.pixels_per_metre = ppm;
+        self.center_px = (a + b) * 0.5 * ppm;
+        let area = self.view.x * self.view.y;
+        if area > 0.0 {
+            (size.x * ppm) * (size.y * ppm) / area
+        } else {
+            0.0
+        }
+    }
+
     /// The view's top-left corner in whole unshifted screen pixels.
     pub fn origin_px(&self) -> [i32; 2] {
         let o = self.view_projection().origin;

@@ -26,6 +26,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | A stamina meter (sprint, dodge) with a regen delay and an exhausted state | `euc_gameplay_topdown::Stamina` |
 | A car that drifts | `euc_gameplay_topdown::ArcadeCar` |
 | Path following round obstacles, or to the nearest reachable cell of a blocked goal | `euc_gameplay_topdown::GridPathFollower` (`plan`, `plan_near`) |
+| Knowing a walk arrived or gave up (tap to walk) | `GridPathFollower::with_give_up` and `status()` (`FollowStatus`) |
+| A fence or bench the player places or removes | `CollisionWorld::add_blocker` and `remove_blocker`, not a rebuilt chunk |
 | "Who is in this arc in front of me" (melee, cones) | `euc_tilemap::Sector`, `overlap_arc`, `CollisionWorld::overlap_arc_visible`; `overlap_circle` for a radius |
 | "The first body this ray passes within r of, before a wall" (bullets, pellets) | `CollisionWorld::raycast_bodies` over a `Body` slice |
 | NPC sight cone, hearing and reaction delay | `euc_gameplay_topdown::Perception`, `SoundEvent`, `heard_by` |
@@ -64,6 +66,9 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | A game's own step offset on baked scenery too | `ChunkCache::shade_baked_with` (as `IsoFrame::shade_with` on the frame) |
 | Ramps from a style's formula (scale, then mix toward a colour) | `Ramp::from_recipe` with `RampStep`s |
 | A figure or creature drawn at another size | `Draw::scaled_about(pivot, k)` |
+| A figure standing on a deck or step | `Draw::translated(Vec3::new(0.0, 0.0, height))` |
+| A diorama room on paper, framed at a share of the canvas | `IsoFrame::set_paper`, `IsoCamera::fit_box(lo, hi, fill)` |
+| A frame saved as a PNG with no GPU | `IsoFrame::to_png(scale)` (feature `png`) |
 | Textured ground (grass, road, moving water) under everything | `IsoFrame::draw_ground` with `GroundPaint`, `repaint_animated`; `ChunkCache::update_with_ground` |
 | Roofs thinning round the player, a silhouette through walls | `IsoFrame::cut_near` / `CutAway`, `IsoFrame::xray` with `XRay` |
 | A keyed clip on the arms over procedural legs | `blend_poses` with a `BoneMask` (`Rig::subtree_mask`), `FigureClip::sample_over` |
@@ -96,6 +101,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Actions bound to keys and pads, contexts with priorities | `euc_input` actions and `ContextDef` (RON) |
 | Fire once on press | `Trigger::Pressed` |
 | Repeat while held: a menu cursor, auto-fire | `Trigger::Repeat { delay_secs, interval_secs }` (a key-repeat delay), `Trigger::Pulse` (one interval from the press) |
+| Hold to charge (a cast that goes further the longer it is held) | `ActionState::held_secs` on any binding, mouse buttons included |
 | Hold, tap, double tap | `Trigger::Hold`, `Tap`, `DoubleTap` |
 
 ## Saving and files

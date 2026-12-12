@@ -2665,7 +2665,7 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | todo |
+| P4 | XS | — | review |
 
 **Goal.** Tap-to-walk is a few lines: `GridPathFollower` already plans, steers and re-plans when
 pinned; it also says when the body has arrived and when it has given up, so a game stops the
@@ -2680,7 +2680,7 @@ walk and shows the player. Asked for by a game that wrote its own steering and s
 ```rust
 pub enum FollowStatus { Idle, Walking, Arrived, Stuck }
 impl GridPathFollower {
-    pub fn with_give_up(self, pinned_replans: u32) -> Self;
+    pub fn with_give_up(self, pinned_steers: u32) -> Self;
     pub fn status(&self) -> FollowStatus;
 }
 ```
@@ -2698,6 +2698,62 @@ plan. A new `plan` resets it. `what-to-use.md` gets a row: tap to walk is `curso
 **Done when.** `cargo test -p euc_gameplay_topdown`, clippy and fmt.
 
 **Review.** Deterministic: counts in ticks, no clock.
+
+**Built (review).** As above, with one change: the give-up count is of `steer` calls in a row
+that leave the body pinned (re-plans toward the same goal keep the count; a plan toward a new
+goal, or a free step, resets it), since the early re-plan already fires on the first pinned
+steer. `Partial` plans keep walking (the cadence re-plans); `Arrived` needs a `Found` plan.
+Tests: `a_walk_arrives`, `a_walled_in_goal_is_stuck_and_a_pinned_body_gives_up`,
+`a_new_plan_resets_the_status` (`tests.rs`).
+
+### GAME-58 Places and moving between them
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | GAME-57, ISO-06 | todo |
+
+**Goal.** A game with several places (outdoor areas and rooms) keeps each one apart: its own
+collision, its own chunk cache and ground, and a transition between them, instead of laying them
+side by side in one world and clearing the cache on every change. Asked for by a game with three
+outdoor places and three rooms whose ground showed a neighbour's sea past its edge.
+
+**Read first.** `euc_gameplay_topdown`'s `TopDownWorld`; `euc_tilemap`'s `CollisionWorld`;
+`euc_iso`'s `ChunkCache` (ISO-06); the canvas grade in `euc_renderer`.
+
+**Change.** `euc_gameplay_topdown/src/places.rs` (new), `docs/what-to-use.md`, the iso module
+spec's camera section.
+
+**API.**
+
+```rust
+pub struct PlaceId(pub u16);
+pub struct Places<P> { /* one P per place, the active one, and a transition */ }
+impl<P> Places<P> {
+    pub fn add(&mut self, place: P) -> PlaceId;
+    pub fn active(&self) -> PlaceId;
+    pub fn get(&self, id: PlaceId) -> Option<&P>;
+    pub fn get_mut(&mut self, id: PlaceId) -> Option<&mut P>;
+    pub fn go(&mut self, to: PlaceId, secs: f32);
+    pub fn tick(&mut self, dt: f32) -> Option<PlaceChange>;
+    pub fn fade(&self) -> f32; // 0 to 1 to 0 over the transition
+}
+pub struct ExitZone { pub min: Vec2, pub max: Vec2, pub to: PlaceId, pub arrive: Vec2 }
+```
+
+**Steps.** `P` is the game's (typically a `CollisionWorld`, a `ChunkCache` and its draw and
+ground functions). `go` starts a transition; `tick` reports the switch at its midpoint so the game
+moves the player and the camera then; `fade` gives the level a canvas grade or a dither dissolve
+reads. Exit zones are rectangles the game tests the player's position against. Sim-safe: ticks,
+no clock.
+
+**Tests.** `a_transition_switches_at_its_midpoint`; `fade_rises_and_falls`; `going_to_the_active_place_does_nothing`;
+`exit_zones_send_to_their_place`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_gameplay_topdown`, clippy and fmt.
+
+**Review.** Generic over the place type: no renderer or iso dependency in a sim crate.
 
 ## Module rules for implementers
 

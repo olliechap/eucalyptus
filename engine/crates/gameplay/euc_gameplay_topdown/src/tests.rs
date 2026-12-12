@@ -1444,3 +1444,84 @@ fn sounds_are_heard_within_their_radius_through_walls() {
     npc.step(&p, &w, eye, west, hidden, &[], f32::NAN);
     assert_eq!(npc, before);
 }
+
+#[test]
+fn a_walk_arrives() {
+    let w = open(12, 6);
+    let p = walker_params();
+    let (from, to) = (Vec2::new(1.5, 1.5), Vec2::new(9.5, 3.5));
+    let mut follower = GridPathFollower::new(30);
+    assert_eq!(follower.status(), FollowStatus::Idle);
+    follower.plan(&w, from, to, p.radius, 4096);
+    assert_eq!(follower.status(), FollowStatus::Walking);
+    let mut walker = Walker::new(from, Dir8::E);
+    let mut last: Option<Moved> = None;
+    for _ in 0..600 {
+        if follower.tick() {
+            follower.plan(&w, walker.pos, to, p.radius, 4096);
+        }
+        let wish = follower.steer(walker.pos, 0.2, last.as_ref());
+        if follower.status() == FollowStatus::Arrived {
+            break;
+        }
+        last = Some(walker.step(&p, wish, DT, &w));
+    }
+    assert_eq!(follower.status(), FollowStatus::Arrived);
+    assert!((walker.pos - to).length() < 0.3, "{:?}", walker.pos);
+}
+
+#[test]
+fn a_walled_in_goal_is_stuck_and_a_pinned_body_gives_up() {
+    // Unreachable: stuck at once.
+    let w = world(&["....#...", "....#...", "....#..."]);
+    let mut follower = GridPathFollower::new(100).with_give_up(3);
+    follower.plan(&w, Vec2::new(1.5, 1.5), Vec2::new(6.5, 1.5), 0.3, 1000);
+    assert_eq!(follower.status(), FollowStatus::Stuck);
+    // Pinned head-on: walking until the third pinned steer in a row.
+    let open_w = open(20, 20);
+    let to = Vec2::new(12.5, 2.5);
+    follower.plan(&open_w, Vec2::new(2.5, 2.5), to, 0.3, 1000);
+    assert_eq!(follower.status(), FollowStatus::Walking);
+    let wall = Moved {
+        pos: Vec2::new(2.5, 2.5),
+        blocked: true,
+        normal: Some(Vec2::new(-1.0, 0.0)),
+    };
+    for n in 1..=3 {
+        follower.steer(Vec2::new(2.5, 2.5), 0.2, Some(&wall));
+        let want = if n < 3 {
+            FollowStatus::Walking
+        } else {
+            FollowStatus::Stuck
+        };
+        assert_eq!(follower.status(), want, "{n}");
+    }
+    // A re-plan toward the same goal keeps the count; a free step resets it.
+    follower.plan(&open_w, Vec2::new(2.5, 2.5), to, 0.3, 1000);
+    assert_eq!(follower.status(), FollowStatus::Stuck);
+    follower.steer(Vec2::new(2.5, 2.5), 0.2, None);
+    assert_eq!(follower.status(), FollowStatus::Walking);
+}
+
+#[test]
+fn a_new_plan_resets_the_status() {
+    let w = open(20, 20);
+    let mut follower = GridPathFollower::new(100).with_give_up(1);
+    follower.plan(&w, Vec2::new(2.5, 2.5), Vec2::new(12.5, 2.5), 0.3, 1000);
+    let wall = Moved {
+        pos: Vec2::new(2.5, 2.5),
+        blocked: true,
+        normal: Some(Vec2::new(-1.0, 0.0)),
+    };
+    follower.steer(Vec2::new(2.5, 2.5), 0.2, Some(&wall));
+    assert_eq!(follower.status(), FollowStatus::Stuck);
+    follower.plan(&w, Vec2::new(2.5, 2.5), Vec2::new(2.5, 12.5), 0.3, 1000);
+    assert_eq!(follower.status(), FollowStatus::Walking);
+    // Without a give-up count a pinned body never gives up.
+    let mut patient = GridPathFollower::new(100);
+    patient.plan(&w, Vec2::new(2.5, 2.5), Vec2::new(12.5, 2.5), 0.3, 1000);
+    for _ in 0..50 {
+        patient.steer(Vec2::new(2.5, 2.5), 0.2, Some(&wall));
+    }
+    assert_eq!(patient.status(), FollowStatus::Walking);
+}
