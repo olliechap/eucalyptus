@@ -127,12 +127,14 @@ where
         let started = crate::web::with_content(desc, move |desc| {
             let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
             event_loop.set_control_flow(ControlFlow::Wait);
+            let wake = event_loop.create_proxy();
             event_loop.spawn_app(Runner {
                 start: Some((desc, make)),
                 running: None,
                 error: None,
                 opening: None,
                 shown: false,
+                wake,
             });
             Ok(())
         });
@@ -218,6 +220,10 @@ struct Runner<G, F> {
     /// renderer's pipelines have settled (REND-47), not when the game is made.
     #[cfg(target_arch = "wasm32")]
     shown: bool,
+    /// On a page, wakes the loop for the page's hidden and shown events (PLAT-38), which come
+    /// while no frame runs.
+    #[cfg(target_arch = "wasm32")]
+    wake: winit::event_loop::EventLoopProxy<()>,
 }
 
 impl<G, F> Runner<G, F>
@@ -231,6 +237,13 @@ where
             Ok(running) => {
                 // On a page the loading line stays until the first frame is drawn (REND-47).
                 self.running = Some(running);
+                #[cfg(target_arch = "wasm32")]
+                if let Some((client, _)) = &mut self.running {
+                    let wake = self.wake.clone();
+                    client.watch_page(move || {
+                        let _ = wake.send_event(());
+                    });
+                }
             }
             Err(e) => {
                 #[cfg(target_arch = "wasm32")]
@@ -320,8 +333,6 @@ where
             }
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => client.resize(size.width, size.height),
-            #[cfg(target_arch = "wasm32")]
-            WindowEvent::Occluded(hidden) => client.page_hidden(hidden),
             WindowEvent::Focused(focused) => {
                 client.input.raw.set_window_focused(focused);
                 if let Some(audio) = &mut client.audio {
@@ -359,6 +370,15 @@ where
                 }
             },
             _ => {}
+        }
+    }
+
+    /// The page was hidden or shown (PLAT-38): the client pauses or resumes now, since a hidden
+    /// page runs no frames.
+    #[cfg(target_arch = "wasm32")]
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        if let Some((client, _)) = self.running.as_mut() {
+            client.poll_page();
         }
     }
 

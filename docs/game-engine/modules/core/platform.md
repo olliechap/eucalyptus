@@ -81,6 +81,8 @@
 
 **Built (touch as the pointer, PLAT-37, review).** `RawInputKind::Touch { id, phase, x, y, primary }` (`TouchPhase`: `Started`, `Moved`, `Ended`, `Cancelled`) carries every finger from winit's `WindowEvent::Touch` on `DeviceId::MOUSE`, in physical window pixels. `RawInput::push` makes the first finger down while none is the pointer (`primary`): its moves also become `MousePosition` and its touch a left press and release, so the cursor, `euc_ui`'s pointer and a game's tap-to-move work with a finger. Other fingers are reported but are not the pointer until it lifts. Losing focus cancels fingers still down. `RawInput::pointer_kind()` (`PointerKind::Mouse` or `Touch`) is what moved the cursor last. Recordings carry touches; the client sets `touch-action: none` on its canvas.
 
+**Built (page hidden and the context menu, PLAT-38, review).** `page::PageEvent` (`Hidden`, `Shown`) and `PagePause`, the bookkeeping that says when a web game is paused (repeats ignored; the clock's `frame_dt` is 0 while paused). On wasm32 `PageWatch` turns `visibilitychange`, `pagehide` and `pageshow` into `PageEvent`s, queued and with a wake callback since a hidden page runs no frames, and cancels `contextmenu` over the canvas unless asked to let the browser's menu open. The client pauses its sound output and holds its frame clock while hidden (`ClientDesc::pause_when_hidden`, on by default) and restarts the clock when shown, so the hidden time is never caught up; `Client::page_hidden()` says whether the page is hidden.
+
 ## Purpose and scope
 
 `euc_platform` is the only place in Eucalyptus that talks to the operating system (graphics APIs

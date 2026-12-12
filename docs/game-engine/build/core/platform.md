@@ -2336,7 +2336,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | todo |
+| P4w | S | PLAT-24 | review |
 
 **Goal.** A web game goes quiet and stops its clock when its tab is hidden, and resumes when it
 is shown, with no game code; and right-click over the canvas reaches the game instead of the
@@ -2352,8 +2352,11 @@ audio pause.
 
 ```rust
 pub enum PageEvent { Hidden, Shown }
+pub struct PagePause; // new(pause_when_hidden), apply(PageEvent) -> Option<PageEvent>, paused(), frame_dt(dt)
+pub struct PageWatch; // wasm32: start(canvas, context_menu, wake) -> Option<Self>, take() -> Vec<PageEvent>
 impl Client { pub fn page_hidden(&self) -> bool; }
 pub struct ClientDesc { /* as now */ pub pause_when_hidden: bool, pub canvas_context_menu: bool }
+impl AudioEngine { pub fn set_output_paused(&mut self, paused: bool) -> Result<(), AudioError>; }
 ```
 
 **Steps.** `visibilitychange` and `pagehide` raise `PageEvent`s; with `pause_when_hidden` (on by
@@ -2369,6 +2372,34 @@ unless `canvas_context_menu`.
 **Done when.** `cargo test -p euc_client`, the wasm tests, clippy (wasm32), fmt and `xtask web --smoke`.
 
 **Review.** Native builds unchanged.
+
+**Built (review).** `page.rs` has `PageEvent`, `PagePause` (the bookkeeping: repeats ignored,
+`paused()` only with pausing on, `frame_dt` 0 while paused) and, on wasm32, `PageWatch`: the
+document's `visibilitychange` (by `document.hidden`), the window's `pagehide` and `pageshow` (not
+while still hidden) queue `PageEvent`s and call a `wake` callback; a `contextmenu` listener on the
+canvas, in the capture phase, cancels the menu, or with `canvas_context_menu` stops the event
+reaching winit's own listener (which would cancel it) so the browser shows its menu. Its listeners
+go when it is dropped. The web runner makes a `PageWatch` once the game is made, with an
+`EventLoopProxy` as `wake`, and applies the events in `user_event`, at once, since a hidden page
+runs no animation frames; it no longer takes winit's `Occluded`, which also fires when the canvas
+is merely scrolled out of view. A page opened in a background tab starts hidden. The client's
+rule is `page_actions` (pure, tested natively): hidden mutes at once (as before) and, with
+`pause_when_hidden`, pauses the sound output; shown undoes both and restarts the frame pacer,
+and `begin_frame` takes `PagePause::frame_dt`, so the clock holds while hidden and the first frame
+back is one step. Pausing the output needed `AudioEngine::set_output_paused` in `euc_audio`
+(cpal's `pause`/`play`, which suspends and resumes a browser's audio context; nothing for an
+engine without a device): a small addition outside the WP's named files. Tests:
+`hidden_pauses_audio_and_the_clock` and `shown_does_not_catch_up` (`euc_client`, natively, on the
+client's rule and frame pacer), `page_events_change_the_pause_once` (`euc_platform`), and the
+browser tests `page::web_tests::hidden_and_shown_raise_page_events` and
+`page::web_tests::the_context_menu_is_cancelled_over_the_canvas` on stand-in event targets in
+node, both in `xtask wasm-test`'s `REQUIRED`.
+
+Still open:
+- `xtask web --smoke` was not run here (no browser in the container); switching tabs in a real
+  browser (sound stops and comes back where it was, no jump in the game) and a right-button hold
+  on the canvas are person checks.
+- `set_output_paused` on a real device has no automated test (cpal's stream needs a device).
 
 ## Module rules for implementers
 

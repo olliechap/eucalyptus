@@ -602,6 +602,19 @@ impl AudioEngine {
         Ok(())
     }
 
+    /// Pauses the output device, or plays it again (PLAT-38: a browser page that is hidden).
+    /// Paused, the audio thread mixes nothing, so every voice holds where it is until the
+    /// output plays again; a browser's audio context is suspended. An engine without a device
+    /// (headless, split, or still waiting for a gesture) does nothing.
+    pub fn set_output_paused(&mut self, paused: bool) -> Result<(), AudioError> {
+        #[cfg(feature = "device")]
+        if let Backend::Device(stream) = &self.backend {
+            return stream.set_paused(paused);
+        }
+        let _ = paused;
+        Ok(())
+    }
+
     // ---------------------------------------------------------------- buses
 
     pub fn master(&self) -> BusId {
