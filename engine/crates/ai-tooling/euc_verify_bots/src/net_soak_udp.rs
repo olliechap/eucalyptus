@@ -236,6 +236,286 @@ pub struct UdpClientRow {
     /// It ran in a browser page and reached the server through the WebTransport gateway
     /// (VER-34); it is judged on every row a native client is.
     pub browser: bool,
+    /// Its round trip and added loss over the window (VER-34's round-trip and loss rows).
+    pub link: LinkRow,
+    /// A browser client's page and gateway numbers (VER-34).
+    pub web: Option<WebRow>,
+}
+
+/// A client's round trip, sampled once a measured second, and the loss its transport saw beyond
+/// its conditioner's own drops, each way (VER-34).
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct LinkRow {
+    pub rtt_samples: usize,
+    pub rtt_p50_ms: f64,
+    pub rtt_p95_ms: f64,
+    /// Up: packets its transport declared lost less its conditioner's upstream drops, over the
+    /// packets it sent, in percent.
+    pub added_up_loss_pct: f64,
+    /// Down: the server's declared losses to it less its conditioner's downstream drops, over
+    /// the packets the server sent it, in percent.
+    pub added_down_loss_pct: f64,
+}
+
+impl LinkRow {
+    fn of(c: &ClientRecord, s: &records::ServerClient) -> Self {
+        let mut rtt: Vec<f64> = c
+            .seconds
+            .iter()
+            .map(|sec| f64::from(sec.rtt_ms))
+            .filter(|&v| v > 0.0)
+            .collect();
+        rtt.sort_by(f64::total_cmp);
+        let at = |p: usize| {
+            if rtt.is_empty() {
+                return 0.0;
+            }
+            rtt[((rtt.len() * p).div_ceil(100)).clamp(1, rtt.len()) - 1]
+        };
+        let pct = |lost: u64, link: u64, sent: u64| {
+            if sent == 0 {
+                return 0.0;
+            }
+            (lost as f64 - link as f64) * 100.0 / sent as f64
+        };
+        Self {
+            rtt_samples: rtt.len(),
+            rtt_p50_ms: at(50),
+            rtt_p95_ms: at(95),
+            added_up_loss_pct: pct(c.up_declared_lost, c.link_up_dropped, c.up_packets),
+            added_down_loss_pct: pct(s.down_lost, c.link_down_dropped, s.down_packets),
+        }
+    }
+}
+
+/// A browser client's own numbers (VER-34): the page's (`maxDatagramSize`, inbox drops, frame
+/// interval) and its gateway's counters, from its child's `web_stats`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct WebRow {
+    pub max_datagram: Option<u64>,
+    /// Judged at 0.
+    pub inbox_dropped: Option<u64>,
+    /// The gateway's dropped datagrams, both ways; judged at 0.
+    pub gateway_dropped: Option<u64>,
+    pub frame_ms_p50: Option<f64>,
+    pub frame_ms_p95: Option<f64>,
+    /// The ONLN-26 sign-in from the page's origin: signed in, and the profile read back under
+    /// the same name. Judged.
+    pub signin_ok: Option<bool>,
+    /// The same call from an origin the services do not list failed as a refused fetch (the
+    /// browser's CORS refusal). Judged.
+    pub cors_refused: Option<bool>,
+    /// The whole answer, reported: the gateway's per-session counts and the renderer's CPU.
+    pub stats: Value,
+}
+
+impl WebRow {
+    fn of(stats: &Value) -> Self {
+        Self {
+            max_datagram: stats["max_datagram"].as_u64(),
+            inbox_dropped: stats["inbox_dropped"].as_u64(),
+            gateway_dropped: stats["gateway"]["datagrams_dropped"].as_u64(),
+            frame_ms_p50: stats["frame_ms_p50"].as_f64(),
+            frame_ms_p95: stats["frame_ms_p95"].as_f64(),
+            signin_ok: stats.get("signin").map(|v| {
+                v["ok"] == true
+                    && v["name"].as_str().is_some_and(|n| !n.is_empty())
+                    && v["profile_name"] == v["name"]
+            }),
+            cors_refused: stats.get("cors").map(|v| {
+                v["ok"] == false
+                    && v["error"]
+                        .as_str()
+                        .is_some_and(|e| e.contains(CORS_REFUSAL))
+            }),
+            stats: stats.clone(),
+        }
+    }
+}
+
+/// How `FetchTransport` reports a refused fetch, a CORS refusal among them (ONLN-26).
+pub const CORS_REFUSAL: &str = "fetch failed";
+
+/// VER-34's bounds against the native clients of the same run: added loss within half a
+/// percentage point, each way; the round trip's median within a 60 Hz frame and its p95 within
+/// two (provisional until qa-lead reads five nightly runs).
+pub const BROWSER_LOSS_SLACK_PCT: f64 = 0.5;
+pub const BROWSER_RTT_P50_SLACK_MS: f64 = 17.0;
+pub const BROWSER_RTT_P95_SLACK_MS: f64 = 34.0;
+
+/// The browser rows of VER-34: each browser client against the native clients of the same run,
+/// its page's and gateway's drops, and the server's relay faults.
+pub fn browser_faults(report: &UdpSoakReport) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    let browsers: Vec<&UdpClientRow> = report.clients.iter().filter(|r| r.browser).collect();
+    if browsers.is_empty() {
+        return out;
+    }
+    let natives: Vec<&UdpClientRow> = report.clients.iter().filter(|r| !r.browser).collect();
+    let max = |f: &dyn Fn(&UdpClientRow) -> f64| {
+        natives
+            .iter()
+            .map(|r| f(r))
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    for b in &browsers {
+        let c = b.client;
+        if !natives.is_empty() {
+            for (way, mine, theirs) in [
+                (
+                    "up",
+                    b.link.added_up_loss_pct,
+                    max(&|r| r.link.added_up_loss_pct),
+                ),
+                (
+                    "down",
+                    b.link.added_down_loss_pct,
+                    max(&|r| r.link.added_down_loss_pct),
+                ),
+            ] {
+                if mine > theirs + BROWSER_LOSS_SLACK_PCT {
+                    out.push(("browser_loss", format!(
+                        "browser client {c}'s added loss {way} is {mine:.2}%, over the native clients' largest {theirs:.2}% + {BROWSER_LOSS_SLACK_PCT}"
+                    )));
+                }
+            }
+            for (name, mine, theirs, slack) in [
+                (
+                    "median",
+                    b.link.rtt_p50_ms,
+                    max(&|r| r.link.rtt_p50_ms),
+                    BROWSER_RTT_P50_SLACK_MS,
+                ),
+                (
+                    "p95",
+                    b.link.rtt_p95_ms,
+                    max(&|r| r.link.rtt_p95_ms),
+                    BROWSER_RTT_P95_SLACK_MS,
+                ),
+            ] {
+                if mine > theirs + slack {
+                    out.push(("browser_rtt", format!(
+                        "browser client {c}'s round-trip {name} is {mine:.1} ms, over the native clients' largest {theirs:.1} ms + {slack}"
+                    )));
+                }
+            }
+        }
+        match &b.web {
+            None => out.push((
+                "browser_loss",
+                format!("browser client {c} gave no page or gateway numbers (web_stats)"),
+            )),
+            Some(w) => {
+                if w.inbox_dropped != Some(0) {
+                    out.push(("browser_loss", format!(
+                        "browser client {c}'s WebTransport inbox dropped {:?} datagrams (must be 0)",
+                        w.inbox_dropped
+                    )));
+                }
+                if w.signin_ok != Some(true) {
+                    out.push((
+                        "signin",
+                        format!(
+                        "browser client {c}'s ONLN-26 sign-in and profile read did not succeed: {}",
+                        w.stats["signin"]
+                    ),
+                    ));
+                }
+                if w.cors_refused != Some(true) {
+                    out.push(("signin", format!(
+                        "browser client {c}'s call from an unlisted origin was not refused as CORS: {}",
+                        w.stats["cors"]
+                    )));
+                }
+                if w.gateway_dropped != Some(0) {
+                    out.push((
+                        "browser_loss",
+                        format!(
+                            "browser client {c}'s gateway dropped {:?} datagrams (must be 0)",
+                            w.gateway_dropped
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(k) = &report.key {
+        for t in &k.transcripts {
+            if t.bytes == 0 {
+                out.push((
+                    "key",
+                    format!(
+                        "browser client {}'s transcript is missing, so the key check saw nothing",
+                        t.client
+                    ),
+                ));
+            } else if t.holds_key {
+                out.push((
+                    "key",
+                    format!(
+                        "browser client {}'s transcript holds the session key",
+                        t.client
+                    ),
+                ));
+            }
+        }
+        if k.report_holds_key {
+            out.push(("key", "the report holds the session key".to_string()));
+        }
+    }
+    let r = &report.relay;
+    if r.untrusted + r.malformed + r.peer_changed > 0 {
+        out.push(("relay", format!(
+            "the server counted relay faults: {} untrusted, {} malformed, {} peer changed (each must be 0)",
+            r.untrusted, r.malformed, r.peer_changed
+        )));
+    }
+    out
+}
+
+/// The session key looked for in what a page or a log could see (VER-34): each browser
+/// client's transcript (what its child gave the page, the page's console, its gateway's and
+/// its services' logs) and the report itself.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct KeyRow {
+    pub transcripts: Vec<TranscriptRow>,
+    pub report_holds_key: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct TranscriptRow {
+    pub client: usize,
+    /// Its length; 0 when it is missing, which fails as a key found would.
+    pub bytes: u64,
+    pub holds_key: bool,
+}
+
+/// Reads each browser client's transcript and looks for the key (VER-34).
+fn transcripts_row(
+    web: Option<&WebClients>,
+    clients: usize,
+    key: &euc_verify_scenes::udp::KeyCheck,
+) -> Option<KeyRow> {
+    let web = web?;
+    let dir = web.launcher.transcripts.as_ref();
+    let rows = (clients - web.count..clients)
+        .map(|client| {
+            let text = dir
+                .and_then(|d| {
+                    std::fs::read(euc_verify_scenes::process::transcript_path(d, client)).ok()
+                })
+                .unwrap_or_default();
+            TranscriptRow {
+                client,
+                bytes: text.len() as u64,
+                holds_key: key.holds(&text),
+            }
+        })
+        .collect();
+    Some(KeyRow {
+        transcripts: rows,
+        report_holds_key: false,
+    })
 }
 
 /// One client's REPL-47 digests against the server's (VER-34, "same state", exact), by REPL-47's
@@ -475,6 +755,12 @@ pub struct UdpSoakReport {
     pub inconclusive: Option<String>,
     pub server_ticks: u64,
     pub clients: Vec<UdpClientRow>,
+    /// The server endpoint's relay counters (TRAN-41; VER-34 judges the faults at 0).
+    #[serde(serialize_with = "wire_json")]
+    pub relay: records::RelayCounters,
+    /// The key check on the browser clients' transcripts and this report (VER-34); `None`
+    /// without browser clients.
+    pub key: Option<KeyRow>,
     /// The newest 60-tick windows: the most and the mean payload sent to a client.
     pub windows: Vec<UdpWindow>,
     pub anticheat: UdpAntiCheat,
@@ -624,6 +910,30 @@ impl UdpSoakReport {
                 .min(100.0),
             browsers,
         );
+        for r in c {
+            out += &format!(
+                "  client {}{}: round trip p50 {:.1} ms, p95 {:.1} ms over {} s; added loss up {:.2}%, down {:.2}%",
+                r.client,
+                if r.browser { " (browser)" } else { "" },
+                r.link.rtt_p50_ms,
+                r.link.rtt_p95_ms,
+                r.link.rtt_samples,
+                r.link.added_up_loss_pct,
+                r.link.added_down_loss_pct,
+            );
+            if let Some(w) = &r.web {
+                out += &format!(
+                    "; largest datagram {:?} B, inbox dropped {:?}, gateway dropped {:?}, frame p50 {:?} ms, p95 {:?} ms",
+                    w.max_datagram, w.inbox_dropped, w.gateway_dropped, w.frame_ms_p50, w.frame_ms_p95,
+                );
+            }
+            out += "\n";
+        }
+        let rl = &self.relay;
+        out += &format!(
+            "  relay: {} frames, {} untrusted, {} malformed, {} peer changed\n",
+            rl.frames, rl.untrusted, rl.malformed, rl.peer_changed,
+        );
         let k = &self.kernel_drops;
         out += &format!(
             "  server kernel drops: {:?} over {} IO threads ({}){}; {} (reported)\n",
@@ -721,6 +1031,49 @@ fn process_cpu(pid: u32) -> Option<u64> {
     Some(utime + stime)
 }
 
+/// `pids` and every process descended from them, from `/proc` (VER-34).
+fn with_descendants(pids: &[u32]) -> Vec<u32> {
+    let mut parents: Vec<(u32, u32)> = Vec::new();
+    if let Ok(dir) = std::fs::read_dir("/proc") {
+        for entry in dir.flatten() {
+            let Some(pid) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            if let Some(ppid) = parent_pid(pid) {
+                parents.push((pid, ppid));
+            }
+        }
+    }
+    descendants(pids, &parents)
+}
+
+fn parent_pid(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &stat[stat.rfind(')')? + 1..];
+    // After the name: state, then the parent's pid.
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// `roots` and every pid whose chain of parents in `parents` (pid, parent) reaches one.
+fn descendants(roots: &[u32], parents: &[(u32, u32)]) -> Vec<u32> {
+    let mut out: Vec<u32> = roots.to_vec();
+    let mut at = 0;
+    while at < out.len() {
+        let parent = out[at];
+        for &(pid, ppid) in parents {
+            if ppid == parent && !out.contains(&pid) {
+                out.push(pid);
+            }
+        }
+        at += 1;
+    }
+    out
+}
+
 struct Probe {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<Vec<u32>>>,
@@ -758,8 +1111,10 @@ impl Probe {
     }
 
     /// Samples the session's processes' CPU time: their first and latest readings are kept.
+    /// A browser client's gateway and Chromium are the web child's descendants (VER-34), so
+    /// every descendant of the session's processes is sampled too.
     fn sample(&mut self, pids: &[u32]) {
-        for &pid in pids {
+        for pid in with_descendants(pids) {
             if let Some(cpu) = process_cpu(pid) {
                 self.session0.entry(pid).or_insert(cpu);
                 self.session.insert(pid, cpu);
@@ -1079,6 +1434,8 @@ struct Collected {
     distances: Vec<f64>,
     settle_ticks: u64,
     status: Vec<Value>,
+    /// Each browser client's `web_stats` answer (VER-34); `None` for a native client.
+    web: Vec<Option<Value>>,
 }
 
 /// Runs the soak over UDP and judges it: `launcher` starts the children (`eucalyptus-session`
@@ -1175,9 +1532,17 @@ pub fn run(
         report.flood = Some(f.finish());
     }
     probe.sample(&pids);
+    let key = session.key_check();
     drop(session);
     report.host = probe.finish(rule);
     assemble(&mut report, collected, n);
+    report.key = transcripts_row(config.web.as_ref(), n, &key);
+    if report.key.is_some() {
+        let text = serde_json::to_vec(&report).unwrap_or_default();
+        if let Some(k) = &mut report.key {
+            k.report_holds_key = key.holds(&text);
+        }
+    }
     report.wall_s = wall.elapsed().as_secs_f64();
     report.signal = (stop.requested)().map(|(_, n)| n);
     report.inconclusive = host_verdict(&report.host);
@@ -1333,6 +1698,15 @@ fn measure(
         .chain(session.ask_clients("status", &json!({})))
         .map(|a| a.unwrap_or_default())
         .collect();
+    // Last, as it stops each browser client's gateway: the page's and the gateway's numbers.
+    collected.web = (0..n)
+        .map(|i| {
+            session
+                .is_web(i)
+                .then(|| session.ask(Side::Client(i), "web_stats", &json!({})).ok())
+                .flatten()
+        })
+        .collect();
     Ok(collected)
 }
 
@@ -1362,6 +1736,7 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
         first: server.anticheat.first.clone(),
     };
     report.obs_dropped_ticks = server.obs_dropped_ticks;
+    report.relay = server.relay.clone();
     report.server_tick_p99_us = server.tick_time.p99_us;
     if let Some(status) = collected.status.first() {
         report.server_late_ticks = status["late_ticks"].as_u64().unwrap_or(0);
@@ -1467,6 +1842,13 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
                 .config
                 .as_ref()
                 .is_some_and(|config| i + config.web_clients >= n),
+            link: LinkRow::of(&c, &s),
+            web: collected
+                .web
+                .get(i)
+                .cloned()
+                .flatten()
+                .map(|w| WebRow::of(&w)),
             ..UdpClientRow::default()
         };
         if let Some(status) = collected.status.get(i + 1) {
@@ -1874,6 +2256,9 @@ pub fn judge(report: &mut UdpSoakReport) {
     for found in &report.detectors {
         fail("detectors", found.clone(), None);
     }
+    for (criterion, why) in browser_faults(report) {
+        fail(criterion, why, None);
+    }
     report.passed = failures.is_empty();
     report.failures = failures;
 }
@@ -1884,6 +2269,196 @@ mod tests {
 
     /// VER-34's exact row: a mismatch fails naming the client, the tick and the entity counts;
     /// coverage under 90% fails; none sampled fails; a clean pairing passes.
+    #[test]
+    fn browser_rows_fail_on_added_loss_a_slow_round_trip_drops_and_relay_faults() {
+        let link = |p50, p95, up, down| LinkRow {
+            rtt_samples: 100,
+            rtt_p50_ms: p50,
+            rtt_p95_ms: p95,
+            added_up_loss_pct: up,
+            added_down_loss_pct: down,
+        };
+        let clean = WebRow {
+            inbox_dropped: Some(0),
+            gateway_dropped: Some(0),
+            signin_ok: Some(true),
+            cors_refused: Some(true),
+            ..WebRow::default()
+        };
+        let row = |client, browser, link: LinkRow, web: Option<WebRow>| UdpClientRow {
+            client,
+            browser,
+            link,
+            web,
+            ..UdpClientRow::default()
+        };
+        let report = |browser: UdpClientRow| UdpSoakReport {
+            clients: vec![
+                row(1, false, link(115.0, 130.0, 0.1, 0.2), None),
+                row(2, false, link(122.0, 140.0, 0.3, 0.1), None),
+                browser,
+            ],
+            ..UdpSoakReport::default()
+        };
+        let names = |r: &UdpSoakReport| -> Vec<&'static str> {
+            browser_faults(r).into_iter().map(|(n, _)| n).collect()
+        };
+        // Within the slack of the native clients' largest: passes.
+        let good = report(row(
+            3,
+            true,
+            link(138.0, 173.0, 0.7, 0.6),
+            Some(clean.clone()),
+        ));
+        assert!(
+            browser_faults(&good).is_empty(),
+            "{:?}",
+            browser_faults(&good)
+        );
+        // No browser clients: nothing to judge.
+        let mut natives = good.clone();
+        natives.clients.pop();
+        assert!(browser_faults(&natives).is_empty());
+
+        let lossy = report(row(
+            3,
+            true,
+            link(119.0, 130.0, 0.9, 0.2),
+            Some(clean.clone()),
+        ));
+        let faults = browser_faults(&lossy);
+        assert_eq!(names(&lossy), ["browser_loss"]);
+        assert!(
+            faults[0].1.contains("client 3") && faults[0].1.contains("up"),
+            "{faults:?}"
+        );
+
+        let slow = report(row(
+            3,
+            true,
+            link(140.0, 175.0, 0.1, 0.1),
+            Some(clean.clone()),
+        ));
+        assert_eq!(names(&slow), ["browser_rtt", "browser_rtt"]);
+
+        let dropped = report(row(
+            3,
+            true,
+            link(119.0, 130.0, 0.1, 0.1),
+            Some(WebRow {
+                gateway_dropped: Some(2),
+                ..clean.clone()
+            }),
+        ));
+        assert_eq!(names(&dropped), ["browser_loss"]);
+        let silent = report(row(3, true, link(119.0, 130.0, 0.1, 0.1), None));
+        assert_eq!(names(&silent), ["browser_loss"]);
+
+        // The sign-in, read from the child's answer.
+        let stats = json!({
+            "signin": { "ok": true, "name": "web-soak-3", "profile_name": "web-soak-3" },
+            "cors": { "ok": false, "error": "transport: fetch failed" },
+        });
+        let read = WebRow::of(&stats);
+        assert_eq!(
+            (read.signin_ok, read.cors_refused),
+            (Some(true), Some(true))
+        );
+        let mut open_cors = stats.clone();
+        open_cors["cors"] =
+            json!({ "ok": true, "name": "web-soak-3", "profile_name": "web-soak-3" });
+        assert_eq!(WebRow::of(&open_cors).cors_refused, Some(false));
+        let mut no_signin = stats.clone();
+        no_signin["signin"] = json!({ "ok": false, "error": "transport: fetch failed" });
+        let unsigned = report(row(
+            3,
+            true,
+            link(119.0, 130.0, 0.1, 0.1),
+            Some(WebRow::of(&no_signin)),
+        ));
+        let faults = browser_faults(&unsigned);
+        assert!(
+            faults
+                .iter()
+                .any(|(n, w)| *n == "signin" && w.contains("sign-in")),
+            "{faults:?}"
+        );
+        assert_eq!(WebRow::of(&json!({})).signin_ok, None);
+
+        // The key: a missing transcript, a transcript holding it, the report holding it.
+        let mut keyed = good.clone();
+        keyed.key = Some(KeyRow {
+            transcripts: vec![TranscriptRow {
+                client: 3,
+                bytes: 900,
+                holds_key: false,
+            }],
+            report_holds_key: false,
+        });
+        assert!(browser_faults(&keyed).is_empty());
+        for (bytes, holds, in_report) in [(0, false, false), (900, true, false), (900, false, true)]
+        {
+            let mut bad = keyed.clone();
+            bad.key = Some(KeyRow {
+                transcripts: vec![TranscriptRow {
+                    client: 3,
+                    bytes,
+                    holds_key: holds,
+                }],
+                report_holds_key: in_report,
+            });
+            assert_eq!(names(&bad), ["key"]);
+        }
+
+        let mut relay = good.clone();
+        relay.relay.malformed = 1;
+        assert_eq!(names(&relay), ["relay"]);
+    }
+
+    /// VER-34's nightly step: at most 12 min of cold builds and the run's own deadline for its
+    /// measured minutes fit inside the step's limit.
+    #[test]
+    fn the_nightly_web_soak_fits_its_limit() {
+        let nightly = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ci/nightly.ron"),
+        )
+        .unwrap();
+        let line = nightly
+            .lines()
+            .find(|l| l.contains("name: \"net soak web\""))
+            .expect("the net soak web step");
+        let minutes: u64 = line
+            .split("timeout_min: Some(")
+            .nth(1)
+            .and_then(|rest| rest.split(')').next())
+            .and_then(|n| n.parse().ok())
+            .expect("its timeout_min");
+        assert_eq!(minutes, 30);
+        let measured: u64 = line
+            .split("\"--minutes\", \"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|n| n.parse().ok())
+            .expect("its --minutes");
+        assert!(line.contains("\"--web-clients\", \"1\""), "{line}");
+        const BUILDS_S: u64 = 12 * 60;
+        let run = UdpSoakConfig::gate(3, measured * 60, 1)
+            .deadline()
+            .as_secs();
+        assert!(
+            BUILDS_S + run <= minutes * 60,
+            "{BUILDS_S} s of builds and a {run} s run do not fit in {minutes} min"
+        );
+    }
+
+    #[test]
+    fn descendants_follow_the_parent_chain() {
+        let parents = [(10, 1), (11, 10), (12, 11), (13, 2), (14, 10)];
+        let mut found = descendants(&[10], &parents);
+        found.sort_unstable();
+        assert_eq!(found, [10, 11, 12, 14]);
+    }
+
     #[test]
     fn digests_fail_on_a_mismatch_and_on_thin_coverage() {
         let server: Vec<[u64; 4]> = (0..20).map(|t| [t * 60, 7, 1000 + t, 3]).collect();

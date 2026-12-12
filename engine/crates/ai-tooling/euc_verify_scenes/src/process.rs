@@ -58,6 +58,15 @@ pub struct Launcher {
 pub struct WebLauncher {
     pub exe: PathBuf,
     pub args: Vec<String>,
+    /// Where each browser client's child writes its transcript, `web-client-<index>.log`:
+    /// what it gave the page and what the page and its servers printed, which the host checks
+    /// for the session key (VER-34).
+    pub transcripts: Option<PathBuf>,
+}
+
+/// A browser client's transcript in `dir` (VER-34).
+pub fn transcript_path(dir: &Path, index: usize) -> PathBuf {
+    dir.join(format!("web-client-{index}.log"))
 }
 
 /// How long a browser client's child may take to stop its browser, gateway and services once
@@ -128,11 +137,14 @@ impl Child {
 
     /// Starts a browser client's child (VER-34): `web`'s program with its arguments and the
     /// memory limit, which holds the child's own process, not the browser it drives.
-    pub fn spawn_web(web: &WebLauncher, memory_mb: u64) -> Result<Self, String> {
+    pub fn spawn_web(web: &WebLauncher, index: usize, memory_mb: u64) -> Result<Self, String> {
         let mut command = Command::new(&web.exe);
         command
             .args(&web.args)
             .args(["--memory-mb", &memory_mb.to_string()]);
+        if let Some(dir) = &web.transcripts {
+            command.arg("--transcript").arg(transcript_path(dir, index));
+        }
         Self::start_group(command, &web.exe, WEB_CHILD_GRACE)
     }
 

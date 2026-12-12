@@ -237,6 +237,12 @@ impl WebTransportIo {
         self.lock().dropped
     }
 
+    /// A handle that reads [`Self::inbox_dropped`] after the session has moved into an
+    /// [`Endpoint`] (VER-34's browser soak judges it at 0).
+    pub fn inbox_drops(&self) -> WebInboxDrops {
+        WebInboxDrops(Arc::clone(&self.shared))
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -408,6 +414,26 @@ impl DatagramIo for WebTransportIo {
             }
         }
         Ok(())
+    }
+}
+
+/// Reads a WebTransport session's inbox drops ([`WebTransportIo::inbox_drops`]).
+#[derive(Clone)]
+pub struct WebInboxDrops(Arc<Mutex<Shared>>);
+
+impl WebInboxDrops {
+    /// Datagrams the session dropped because its inbox was full, so far.
+    pub fn get(&self) -> u64 {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .dropped
+    }
+}
+
+impl std::fmt::Debug for WebInboxDrops {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("WebInboxDrops").field(&self.get()).finish()
     }
 }
 

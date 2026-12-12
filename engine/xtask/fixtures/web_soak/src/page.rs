@@ -37,6 +37,9 @@ enum Phase {
 
 struct Running {
     client: Client,
+    /// The session's `maxDatagramSize` and its inbox drops (VER-34, part 2).
+    max_datagram: usize,
+    inbox_drops: euc_transport::WebInboxDrops,
     track: ClientTrack,
     settle: Settle,
     /// When the next tick is due, in page milliseconds.
@@ -55,8 +58,56 @@ struct State {
     phase: Phase,
 }
 
+/// The sign-in before the session, and whether a session follows it.
+struct Before {
+    signin: crate::signin::SignIn,
+    then_open: bool,
+}
+
 thread_local! {
+    static BEFORE: RefCell<Option<Before>> = const { RefCell::new(None) };
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static FRAMES: RefCell<Frames> = const { RefCell::new(Frames { last: None, measuring: false, intervals: Vec::new() }) };
+}
+
+/// The page's `requestAnimationFrame` intervals while the soak measures (VER-34, reported).
+struct Frames {
+    last: Option<f64>,
+    measuring: bool,
+    intervals: Vec<f64>,
+}
+
+/// The most frame intervals kept: ten minutes at 60 Hz.
+const MAX_FRAMES: usize = 36_000;
+
+/// Asks for the next animation frame, which records its interval and asks again.
+fn animation_frame(callback: &Function) {
+    if let Some(window) = web_sys::window() {
+        let _ = window.request_animation_frame(callback);
+    }
+}
+
+fn start_frames() {
+    let slot: std::rc::Rc<RefCell<Option<Function>>> = std::rc::Rc::new(RefCell::new(None));
+    let again = slot.clone();
+    let frame = Closure::<dyn FnMut(f64)>::new(move |at: f64| {
+        FRAMES.with(|f| {
+            let mut f = f.borrow_mut();
+            if let (Some(last), true) = (f.last, f.measuring)
+                && f.intervals.len() < MAX_FRAMES
+            {
+                f.intervals.push(at - last);
+            }
+            f.last = Some(at);
+        });
+        if let Some(callback) = again.borrow().as_ref() {
+            animation_frame(callback);
+        }
+    });
+    let callback: Function = frame.as_ref().unchecked_ref::<Function>().clone();
+    frame.forget();
+    *slot.borrow_mut() = Some(callback.clone());
+    animation_frame(&callback);
 }
 
 fn global_set(name: &str, value: &JsValue) {
@@ -88,17 +139,20 @@ fn failed(why: &str) {
     first(&json!({ "error": { "code": "failed", "message": why } }));
 }
 
-/// The start line in the page's fragment, `#start=<hex of the line>`.
+/// One `key=value` of the page's fragment (`#start=<hex>&signin=<port>.<hex>`).
+fn fragment(key: &str) -> Option<String> {
+    let hash = web_sys::window()?.location().hash().ok()?;
+    hash.strip_prefix('#')?.split('&').find_map(|pair| {
+        pair.strip_prefix(key)?
+            .strip_prefix('=')
+            .map(str::to_string)
+    })
+}
+
+/// The start line in the page's fragment, `start=<hex of the line>`.
 fn page_start() -> Result<Value, String> {
-    let hash = web_sys::window()
-        .ok_or("no window")?
-        .location()
-        .hash()
-        .map_err(|_| "the page has no URL fragment")?;
-    let text = hash
-        .strip_prefix("#start=")
-        .ok_or("the page's URL has no #start= fragment")?;
-    udp::unhex(text)
+    let text = fragment("start").ok_or("the page's URL has no #start= fragment")?;
+    udp::unhex(&text)
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .ok_or_else(|| "the page's start line does not read".to_string())
 }
@@ -139,12 +193,42 @@ fn open() -> Result<State, String> {
     })
 }
 
+/// Sets `globalThis.eucSignIn` and logs it (no token is in it).
+fn signed_in(outcome: &Value) {
+    log(&format!("sign-in {outcome}"));
+    global_set("eucSignIn", &outcome.to_string().into());
+}
+
+/// Opens the session and keeps it, or reports why it did not open.
+fn open_session() {
+    match open() {
+        Ok(state) => STATE.with(|s| *s.borrow_mut() = Some(state)),
+        Err(why) => failed(&why),
+    }
+}
+
 pub fn start() {
-    let state = match open() {
-        Ok(state) => state,
-        Err(why) => return failed(&why),
-    };
-    STATE.with(|s| *s.borrow_mut() = Some(state));
+    let then_open = fragment("start").is_some();
+    match fragment("signin") {
+        Some(text) => match crate::signin::parse(&text) {
+            Some((port, token)) => match crate::signin::SignIn::start(port, token) {
+                Ok(signin) => BEFORE.with(|b| *b.borrow_mut() = Some(Before { signin, then_open })),
+                Err(outcome) => {
+                    signed_in(&outcome);
+                    if then_open {
+                        open_session();
+                    }
+                }
+            },
+            None => {
+                signed_in(&json!({ "ok": false, "error": "the signin fragment does not read" }));
+                if then_open {
+                    open_session();
+                }
+            }
+        },
+        None => open_session(),
+    }
     let call = Closure::<dyn FnMut(String) -> String>::new(call);
     global_set("eucSoakCall", call.as_ref());
     call.forget();
@@ -156,9 +240,19 @@ pub fn start() {
     let _ = set_interval.call2(&JsValue::NULL, tick.as_ref(), &TIMER_MS.into());
     // The timer runs for the page's life.
     tick.forget();
+    start_frames();
 }
 
 fn step() {
+    let opened = BEFORE.with(|b| {
+        let mut b = b.borrow_mut();
+        let outcome = b.as_mut()?.signin.poll()?;
+        signed_in(&outcome);
+        b.take().map(|before| before.then_open)
+    });
+    if opened == Some(true) {
+        open_session();
+    }
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         let Some(state) = s.as_mut() else {
@@ -173,10 +267,8 @@ fn step() {
                     Phase::Failed
                 }
                 WebConnect::Ready(endpoint) => {
-                    log(&format!(
-                        "open max_datagram={}",
-                        connect.max_datagram().unwrap_or(0)
-                    ));
+                    let max_datagram = connect.max_datagram().unwrap_or(0);
+                    log(&format!("open max_datagram={max_datagram}"));
                     match ClientPart::build_on(
                         state.index,
                         state.setup,
@@ -195,6 +287,8 @@ fn step() {
                             }}));
                             Phase::Running(Box::new(Running {
                                 client,
+                                max_datagram,
+                                inbox_drops: connect.inbox_drops(),
                                 track: ClientTrack::new(state.index),
                                 settle: Settle::default(),
                                 next_ms: now_ms(),
@@ -240,10 +334,30 @@ impl Running {
         let due = catch_up.due.max(1);
         step_client(&mut self.client.app, due, frames_per_tick);
         self.track.tick(&self.client);
+        let measuring = self.track.measuring();
+        FRAMES.with(|f| f.borrow_mut().measuring = measuring);
         udp_client::trim_client(&self.client);
         self.settle.tick(&self.client);
         self.tick += u64::from(due);
         self.next_ms += PERIOD.as_secs_f64() * 1000.0 * f64::from(due);
+    }
+
+    /// The page's own numbers (VER-34): the session's `maxDatagramSize` and inbox drops, and
+    /// the page's frame interval over the window from `requestAnimationFrame`.
+    fn web_stats(&self) -> Value {
+        let mut frames = FRAMES.with(|f| f.borrow().intervals.clone());
+        frames.sort_by(f64::total_cmp);
+        let at = |p: usize| {
+            (!frames.is_empty())
+                .then(|| frames[((frames.len() * p).div_ceil(100)).clamp(1, frames.len()) - 1])
+        };
+        json!({
+            "max_datagram": self.max_datagram,
+            "inbox_dropped": self.inbox_drops.get(),
+            "frame_ms_p50": at(50),
+            "frame_ms_p95": at(95),
+            "frames": frames.len(),
+        })
     }
 
     fn status(&self) -> Value {
@@ -277,6 +391,7 @@ impl Running {
                 Ok((Vec::new(), json!({ "idle": self.idle })))
             }
             "soak_records" => udp_client::soak_records(&mut self.track, args),
+            "web_stats" => Ok((Vec::new(), self.web_stats())),
             #[cfg(feature = "test-faults")]
             "soak_begin" => {
                 // The fault run: one sampled tick's digest is wrong on this client alone.

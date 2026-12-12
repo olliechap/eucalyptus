@@ -3149,6 +3149,42 @@ it lands.
     `Net::Endpoint` variant.
   - Each browser client has a gateway of its own.
 
+**Built, part 2 (round trip and loss, the sign-in, the key check and the nightly step).**
+- **Round trip and loss** (`net_soak_udp::browser_faults`). Each client's record carries its
+  transport's smoothed round trip once per measured second, its packets sent and declared lost,
+  and its conditioner's drops each way (`records::link_dropped`). `LinkRow` turns them into the
+  round trip's median and p95 and the added loss each way. A browser client fails `browser_loss`
+  when its added loss is over the native clients' largest plus 0.5 points, its socket's
+  `inbox_dropped` is not 0, or its gateway's `datagrams_dropped` is not 0. It fails
+  `browser_rtt` when its median is over the native clients' largest plus 17 ms, or its p95 over
+  theirs plus 34 ms. The server record carries the endpoint's relay counters, and `relay` fails
+  on any untrusted, malformed or peer-changed frame.
+- **Reported.** The page's `web_stats` answer gives `maxDatagramSize`, the inbox drops and the
+  frame interval's median and p95, from a `requestAnimationFrame` loop that records while the
+  soak measures. The child adds the gateway's counters, from the line it prints as it stops,
+  and the renderers' CPU over the window, from `/proc`. The summary prints a line per client.
+  The host probe counts every descendant of the session's processes, so Chromium and the
+  gateway are in the session's CPU share.
+- **The ONLN-26 sign-in.** Each browser client's child starts `online-accounts --dev-auth` (a
+  `tools` build) on loopback with a dev key, session keys and a settings file made for the run
+  in a folder of its own, outside the served site, with `online.web_origins` set to the page's
+  origin alone. It mints the page's dev sign-in token itself. It first opens the page from a
+  second loopback port with only `#signin=<port>.<token>`, and the page's sign-in through
+  `FetchTransport` must fail as `fetch failed`: the browser's CORS refusal. It then opens the
+  page from its own origin with the start line and the sign-in. The page signs in, reads its
+  profile, and only then opens the session. `signin` fails unless the sign-in succeeded with the
+  profile under the same name, and the call from the second origin was refused.
+- **The key.** Each browser client's child writes a transcript as it goes: the start line, the
+  page it served, every URL and script it gave the page, every answer, the page's console, and
+  the gateway's and the services' logs. The host checks each transcript, and the report, for the
+  session key's bytes and its hex in either case (`udp::KeyCheck`). `key` fails on a missing
+  transcript or on any match. The transcripts are deleted after the check.
+- **Nightly.** `ci/nightly.ron` has the step "net soak web" (`soak net --transport udp
+  --clients 3 --web-clients 1 --minutes 3 --seed 1`, 30 minutes). A test in `net_soak_udp`
+  keeps 12 minutes of builds and the run's own deadline inside the limit. `xtask ci` treats the
+  step as a browser step, so a missing Chromium fails it unless `--allow-missing chromium`. The
+  report goes to `engine/target/soak/net_soak_web.json`.
+
 ### VER-35 Tests never share a scratch folder
 
 | Milestone | Size | Depends on | Status |

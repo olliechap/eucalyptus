@@ -215,6 +215,19 @@ wire_struct! {
         pub socket: Option<SocketRecord>,
         /// Detector rows dropped because the host did not drain them in time.
         pub obs_dropped_ticks: u64,
+        /// The endpoint's relay counters since it bound (TRAN-35, TRAN-41): the frames trusted
+        /// gateways relayed, and the faults VER-34's loss row judges at 0.
+        pub relay: RelayCounters,
+    }
+}
+
+wire_struct! {
+    /// A server endpoint's relay counters since it bound (VER-34).
+    pub struct RelayCounters {
+        pub frames: u64,
+        pub untrusted: u64,
+        pub malformed: u64,
+        pub peer_changed: u64,
     }
 }
 
@@ -650,6 +663,15 @@ impl ServerTrack {
             },
             socket,
             obs_dropped_ticks: 0,
+            relay: {
+                let c = lock(&part.endpoint).counters();
+                RelayCounters {
+                    frames: c.relay_frames,
+                    untrusted: c.relay_untrusted,
+                    malformed: c.relay_malformed,
+                    peer_changed: c.relay_peer_changed,
+                }
+            },
         });
     }
 
@@ -947,6 +969,8 @@ wire_struct! {
         pub visible_snaps: u64,
         pub starved_frames: u64,
         pub shots: u64,
+        /// Its transport's smoothed round trip at the second's end (VER-34's round-trip row).
+        pub rtt_ms: f32,
     }
 }
 
@@ -1002,12 +1026,25 @@ wire_struct! {
         /// REPL-47's digests of the snapshots it decoded at sampled ticks in the window:
         /// `[tick, piece, digest, entities]` (VER-34), at most [`MAX_DIGESTS`].
         pub digests: Vec<[u64; 4]>,
+        /// Its transport's packets sent and declared lost over the window (VER-34's loss row).
+        pub up_packets: u64,
+        pub up_declared_lost: u64,
+        /// Its conditioner's datagrams offered and dropped over the window, each way: the
+        /// link's own loss, which the loss row takes off the transport's.
+        pub link_up_offered: u64,
+        pub link_up_dropped: u64,
+        pub link_down_offered: u64,
+        pub link_down_dropped: u64,
     }
 }
 
 #[derive(Clone, Copy, Default)]
 struct ClientCounters {
     up_wire: u64,
+    up_packets: u64,
+    up_lost: u64,
+    link_up: (u64, u64),
+    link_down: (u64, u64),
     rollbacks: u64,
     resimulated: u64,
     corrected: u64,
@@ -1024,6 +1061,12 @@ fn client_counters(client: &Client) -> ClientCounters {
         .map(|c| c.stats().clone())
     {
         c.up_wire = stats.wire_bytes_sent;
+        c.up_packets = stats.packets_sent;
+        c.up_lost = stats.packets_lost;
+    }
+    if let Some((up, down)) = lock(&client._endpoint).link_stats() {
+        c.link_up = (up.offered, link_dropped(&up));
+        c.link_down = (down.offered, link_dropped(&down));
     }
     if let Some(p) = client.netcode.inspect(|p, _, _| p.stats().clone()) {
         c.rollbacks = p.rollbacks;
@@ -1040,9 +1083,23 @@ fn client_counters(client: &Client) -> ClientCounters {
     c
 }
 
+/// Datagrams a conditioner dropped itself: its loss model, an outage, a full queue or one too
+/// big for the link.
+fn link_dropped(stats: &euc_transport::LinkStats) -> u64 {
+    stats.lost + stats.outage_drops + stats.queue_drops + stats.too_big
+}
+
 /// The client's upstream datagrams its conditioner dropped so far.
 fn up_lost(client: &Client) -> Option<u64> {
     lock(&client._endpoint).link_stats().map(|(up, _)| up.lost)
+}
+
+/// The client's transport's smoothed round trip now; 0 while it is not connected.
+fn srtt_ms(client: &Client) -> f32 {
+    lock(&client._endpoint)
+        .connections()
+        .find(|c| c.is_connected())
+        .map_or(0.0, |c| c.stats().srtt_ms)
 }
 
 /// The client's upstream conditioner counts now.
@@ -1234,6 +1291,7 @@ impl ClientTrack {
             self.second.resimulated_ticks = now.resimulated.saturating_sub(self.edge.resimulated);
             self.second.starved_frames =
                 now.interp_starved.saturating_sub(self.edge.interp_starved);
+            self.second.rtt_ms = srtt_ms(client);
             self.edge = now;
             push_capped(&mut self.record.seconds, std::mem::take(&mut self.second));
         }
@@ -1277,10 +1335,13 @@ impl ClientTrack {
         let now = client_counters(client);
         let t0 = self.t0;
         let r = &mut self.record;
-        r.rtt_ms = lock(&client._endpoint)
-            .connections()
-            .find(|c| c.is_connected())
-            .map_or(0.0, |c| c.stats().srtt_ms);
+        r.rtt_ms = srtt_ms(client);
+        r.up_packets = now.up_packets.saturating_sub(t0.up_packets);
+        r.up_declared_lost = now.up_lost.saturating_sub(t0.up_lost);
+        r.link_up_offered = now.link_up.0.saturating_sub(t0.link_up.0);
+        r.link_up_dropped = now.link_up.1.saturating_sub(t0.link_up.1);
+        r.link_down_offered = now.link_down.0.saturating_sub(t0.link_down.0);
+        r.link_down_dropped = now.link_down.1.saturating_sub(t0.link_down.1);
         r.resyncs = now.resyncs.saturating_sub(t0.resyncs);
         r.up_wire_bytes = now.up_wire.saturating_sub(t0.up_wire);
         r.rollbacks = now.rollbacks.saturating_sub(t0.rollbacks);

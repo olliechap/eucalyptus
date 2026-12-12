@@ -179,6 +179,10 @@ fn web_clients(count: usize) -> Result<Option<WebClients>, String> {
         launcher: WebLauncher {
             exe: PathBuf::from(exe),
             args,
+            // The children's transcripts, which the run checks for the session key.
+            transcripts: Some(
+                std::env::temp_dir().join(format!("euc-web-soak-{}", std::process::id())),
+            ),
         },
     }))
 }
@@ -293,12 +297,24 @@ fn udp(args: &Args, budgets: &SoakBudgets) -> ExitCode {
         workers: 1,
     };
     let mut report = net_soak_udp::run(&config, budgets, rule, &launcher, &stop);
+    // The browser clients' transcripts were checked for the session key: they go now.
+    if let Some(dir) = config
+        .web
+        .as_ref()
+        .and_then(|w| w.launcher.transcripts.as_ref())
+    {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     report.scratch = args.scratch;
     print!("{}", report.summary());
-    let out = args
-        .out
-        .clone()
-        .unwrap_or_else(|| root.join("engine/target/soak/net_soak_udp.json"));
+    let out = args.out.clone().unwrap_or_else(|| {
+        // A run with browser clients is VER-34's nightly step, reported apart.
+        root.join(if config.web_clients > 0 {
+            "engine/target/soak/net_soak_web.json"
+        } else {
+            "engine/target/soak/net_soak_udp.json"
+        })
+    });
     if let Err(err) = write_report(&out, &report) {
         eprintln!("{err}");
         if report.exit_code() == 0 {

@@ -302,6 +302,31 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// The session key, held only to look for it (VER-34). `Debug` never shows it.
+pub struct KeyCheck(Key);
+
+impl std::fmt::Debug for KeyCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyCheck(..)")
+    }
+}
+
+impl KeyCheck {
+    /// Whether `bytes` hold the key: its raw bytes, or its hex in either case.
+    pub fn holds(&self, bytes: &[u8]) -> bool {
+        holds_key(&self.0, bytes)
+    }
+}
+
+/// Whether `bytes` hold `key`: raw, or as hex in either case.
+pub(crate) fn holds_key(key: &Key, bytes: &[u8]) -> bool {
+    let lower = key_hex(key);
+    let upper = lower.to_ascii_uppercase();
+    [key.0.as_slice(), lower.as_bytes(), upper.as_bytes()]
+        .iter()
+        .any(|needle| bytes.windows(needle.len()).any(|w| w == *needle))
+}
+
 fn key_hex(key: &Key) -> String {
     key.0.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -496,6 +521,10 @@ impl Drop for Opening {
 pub struct UdpSession {
     server: Child,
     clients: Vec<Child>,
+    /// Which clients run in a browser (VER-34).
+    web: Vec<bool>,
+    /// The session key, kept to check that no browser client's transcript holds it (VER-34).
+    key: Key,
     port: u16,
     /// Record lines each child may still write: the server's, then each client's.
     records: Vec<RecordLimits>,
@@ -595,7 +624,8 @@ impl UdpSession {
                     let token = token_bytes(&token)
                         .ok_or_else(|| failed("the connect token did not encode".into()))?;
                     (
-                        Child::spawn_web(&web.launcher, memory_mb).map_err(UdpError::Spawn)?,
+                        Child::spawn_web(&web.launcher, index, memory_mb)
+                            .map_err(UdpError::Spawn)?,
                         Credential::Token(hex(&token)),
                     )
                 }
@@ -636,6 +666,8 @@ impl UdpSession {
         let server = children.next().expect("the server");
         let clients: Vec<Child> = children.collect();
         Ok(Self {
+            web: (0..clients.len()).map(|i| scene.is_web(i)).collect(),
+            key,
             records: vec![record_limits(); clients.len() + 1],
             server,
             clients,
@@ -658,6 +690,17 @@ impl UdpSession {
 
     pub fn server_pid(&self) -> u32 {
         self.server.pid()
+    }
+
+    /// A check for the session key in what a browser client's page or a log could see
+    /// (VER-34), usable after the session is closed.
+    pub fn key_check(&self) -> KeyCheck {
+        KeyCheck(self.key)
+    }
+
+    /// Whether client `index` runs in a browser (VER-34).
+    pub fn is_web(&self, index: usize) -> bool {
+        self.web.get(index).copied().unwrap_or(false)
     }
 
     pub fn client_pids(&self) -> Vec<u32> {
@@ -887,6 +930,12 @@ mod tests {
         }
         .line();
         assert!(!line.to_string().contains(&key_hex(&key)));
+        assert!(!holds_key(&key, line.to_string().as_bytes()));
+        assert!(!holds_key(&key, &bytes));
+        let mut leaky = b"page ".to_vec();
+        leaky.extend(key_hex(&key).to_ascii_uppercase().bytes());
+        assert!(holds_key(&key, &leaky));
+        assert!(holds_key(&key, &[[1u8].as_slice(), &key.0, &[2]].concat()));
         let start = Start::parse(&line, 32).expect("parses");
         assert!(start.key().is_none());
         assert_eq!(unhex(start.token_hex().unwrap()), Some(bytes));

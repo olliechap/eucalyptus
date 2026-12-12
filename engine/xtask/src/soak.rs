@@ -188,8 +188,8 @@ fn web_clients(args: &[String]) -> Result<usize, String> {
     }
 }
 
-/// Builds the browser client's page (with `identity`, which its first answer names) and the
-/// gateway, and says how to start a browser client's child.
+/// Builds the browser client's page (with `identity`, which its first answer names), the
+/// gateway and the online services, and says how to start a browser client's child.
 fn web_child(workspace: &Path, identity: &str, fault: bool) -> Result<serde_json::Value, String> {
     if let Some(missing) = crate::web::smoke_missing(workspace) {
         return Err(format!("--web-clients: {missing}"));
@@ -221,11 +221,29 @@ fn web_child(workspace: &Path, identity: &str, fault: bool) -> Result<serde_json
         return Err("building the gateway failed".into());
     }
     let gateway = target.join("release").join("euc-webtransport-gw");
+    // The services for the ONLN-26 sign-in: dev sign-in needs the `tools` build.
+    let status = Command::new(cargo())
+        .args(["build", "-q", "--release", "--manifest-path"])
+        .arg(workspace.join("Cargo.toml"))
+        .args([
+            "-p",
+            "euc_online_svc",
+            "--features",
+            "tools",
+            "--bin",
+            "online-accounts",
+        ])
+        .status()
+        .map_err(|err| format!("could not run cargo: {err}"))?;
+    if !status.success() {
+        return Err("building online-accounts failed".into());
+    }
+    let online = target.join("release").join("online-accounts");
     let chromium = crate::cdp::find_chromium().ok_or("no Chromium: set CHROME or install one")?;
     let exe = std::env::current_exe().map_err(|err| format!("this xtask's path: {err}"))?;
     Ok(serde_json::json!({
         "exe": exe,
-        "args": crate::web_soak::launcher_args(&site, &gateway, &chromium),
+        "args": crate::web_soak::launcher_args(&site, &gateway, &chromium, &online),
     }))
 }
 
