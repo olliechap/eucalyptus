@@ -266,19 +266,22 @@ pub fn start() {
     start_frames(!timer);
 }
 
+/// One timer or frame callback. Its work time counts only when it ran a tick (the #1046
+/// review's note), so `step_ms` is the time of a step, not of a callback that had nothing due.
 fn step() {
     let began = now_ms();
-    step_once();
+    let ran = step_once();
     let took = now_ms() - began;
     FRAMES.with(|f| {
         let mut f = f.borrow_mut();
-        if f.measuring && f.work.len() < MAX_FRAMES * 4 {
+        if ran && f.measuring && f.work.len() < MAX_FRAMES * 4 {
             f.work.push(took);
         }
     });
 }
 
-fn step_once() {
+/// Whether it ran at least one tick.
+fn step_once() -> bool {
     let opened = BEFORE.with(|b| {
         let mut b = b.borrow_mut();
         let outcome = b.as_mut()?.signin.poll()?;
@@ -291,8 +294,9 @@ fn step_once() {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         let Some(state) = s.as_mut() else {
-            return;
+            return false;
         };
+        let mut ran = false;
         let phase = std::mem::replace(&mut state.phase, Phase::Failed);
         state.phase = match phase {
             Phase::Opening { mut connect, token } => match connect.poll() {
@@ -341,20 +345,21 @@ fn step_once() {
                 }
             },
             Phase::Running(mut run) => {
-                run.step(state.frames_per_tick);
+                ran = run.step(state.frames_per_tick);
                 Phase::Running(run)
             }
             Phase::Failed => Phase::Failed,
         };
-    });
+        ran
+    })
 }
 
 impl Running {
-    /// Runs the ticks now due, as a native client's child does.
-    fn step(&mut self, frames_per_tick: u32) {
+    /// Runs the ticks now due, as a native client's child does; whether any were.
+    fn step(&mut self, frames_per_tick: u32) -> bool {
         let now = now_ms();
         if now < self.next_ms {
-            return;
+            return false;
         }
         let behind = Duration::from_secs_f64((now - self.next_ms) / 1000.0);
         let catch_up = CatchUp::of(behind);
@@ -375,6 +380,7 @@ impl Running {
         self.settle.tick(&self.client);
         self.tick += u64::from(due);
         self.next_ms += PERIOD.as_secs_f64() * 1000.0 * f64::from(due);
+        true
     }
 
     /// The page's own numbers (VER-34): the session's `maxDatagramSize` and inbox drops, and

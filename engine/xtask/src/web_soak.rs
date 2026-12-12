@@ -170,8 +170,9 @@ fn report(events: &[Value], seen: &mut usize, index: u64, transcript: &mut Trans
     let mut lines = console_lines(events);
     lines.extend(page_errors(events));
     for line in lines.iter().skip(*seen) {
+        let line = redact(line);
         eprintln!("web client {index}: {line}");
-        transcript.note("console", line);
+        transcript.note("console", &line);
     }
     *seen = lines.len();
 }
@@ -265,12 +266,28 @@ fn start_online(exe: &Path, index: u64, origin: &str) -> Result<Online, String> 
         .and_then(|a| a.trim().parse::<SocketAddr>().ok())
         .map(|a| a.port())
         .ok_or_else(|| format!("online-accounts named no address: {listening}"))?;
+    let token_hex: String = token.iter().map(|b| format!("{b:02x}")).collect();
+    let _ = SIGNIN_TOKEN.set(token_hex.clone());
     Ok(Online {
         proc,
         port,
         dir,
-        token_hex: token.iter().map(|b| format!("{b:02x}")).collect(),
+        token_hex,
     })
+}
+
+/// This child's dev sign-in token, once made: printed lines name it as [`REDACTED`] (the #1046
+/// review's note: Chromium's CORS error quotes the page's URL, fragment and all, into the step
+/// log).
+static SIGNIN_TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+const REDACTED: &str = "<sign-in token>";
+
+/// `line` with the sign-in token, if any, taken out.
+fn redact(line: &str) -> String {
+    match SIGNIN_TOKEN.get() {
+        Some(token) if !token.is_empty() => line.replace(token.as_str(), REDACTED),
+        _ => line.to_string(),
+    }
 }
 
 /// The services' saved values for this run: browser calls from the page's origin only.
@@ -503,7 +520,7 @@ pub fn child(args: &ChildArgs) -> Result<(), String> {
     if let Some(mut online) = online {
         online.proc.stop(Duration::from_secs(10));
         for line in &online.proc.log {
-            eprintln!("web client {index} online-accounts: {line}");
+            eprintln!("web client {index} online-accounts: {}", redact(line));
         }
         let _ = fs::remove_dir_all(&online.dir);
     }
@@ -689,6 +706,18 @@ mod tests {
                 .unwrap();
         assert_eq!(out["ok"]["signin"], signin);
         assert_eq!(out["ok"]["cors"], cors);
+    }
+
+    #[test]
+    fn printed_lines_carry_no_signin_token() {
+        let _ = SIGNIN_TOKEN.set("010a77beef".to_string());
+        let token = SIGNIN_TOKEN.get().unwrap();
+        let line = format!("blocked by CORS policy http://127.0.0.1:4100/#signin=39931.{token}");
+        let out = redact(&line);
+        assert!(
+            !out.contains(token.as_str()) && out.contains(REDACTED),
+            "{out}"
+        );
     }
 
     #[test]

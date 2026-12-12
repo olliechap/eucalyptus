@@ -21,7 +21,7 @@ use euc_verify_bots::net_soak::{project_root, run, SoakBudgets, SoakConfig, Spik
 use euc_verify_bots::net_soak_udp::{self, Flood, Stop, UdpSoakConfig};
 use euc_verify_bots::scenes::process::{Launcher, WebLauncher};
 use euc_verify_bots::scenes::udp::WebClients;
-use euc_verify_bots::HostRule;
+use euc_verify_bots::{BrowserBounds, HostRule};
 
 /// The report may not grow past this.
 const REPORT_CAP: usize = 1_000_000;
@@ -188,6 +188,10 @@ fn web_clients(count: usize) -> Result<Option<WebClients>, String> {
     }))
 }
 
+/// The file `xtask soak net` copies this run's output into, which the key check reads (#1046
+/// review C5).
+const STEP_LOG_ENV: &str = "EUC_STEP_LOG";
+
 /// Writes the report, at most [`REPORT_CAP`] bytes.
 fn write_report(out: &PathBuf, report: &impl serde::Serialize) -> Result<(), String> {
     let text = serde_json::to_string_pretty(report)
@@ -270,6 +274,9 @@ fn udp(args: &Args, budgets: &SoakBudgets) -> ExitCode {
         flood: args.flood,
         loss_pct: args.loss_pct.unwrap_or(gate.loss_pct),
         web_clients: args.web_clients,
+        // The browser clients' bounds, from verification.settings.ron too (#1046 review C4).
+        browser_bounds: BrowserBounds::load(&root),
+        step_log: std::env::var_os(STEP_LOG_ENV).map(PathBuf::from),
         web: match web_clients(args.web_clients) {
             Ok(web) => web,
             Err(err) => {

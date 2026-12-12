@@ -3151,11 +3151,18 @@ builds them, with the #1044 review's C5 to C7.
   and its conditioner's drops each way (`records::link_dropped`). `LinkRow` turns them into the
   round trip's median and p95 and the added loss each way. A browser client fails `browser_loss`
   when its added loss is over the native clients' largest plus 0.5 points, or its socket's
-  `inbox_dropped` is not 0; and every browser client fails it when the shared gateway's
-  `datagrams_dropped` is not 0 or it printed no counters. It fails
-  `browser_rtt` when its median is over the native clients' largest plus 17 ms, or its p95 over
-  theirs plus 34 ms. The server record carries the endpoint's relay counters, and `relay` fails
-  on any untrusted, malformed or peer-changed frame.
+  `inbox_dropped` is not 0; and the run fails it when the shared gateway's `datagrams_dropped`
+  or `datagrams_shed` (its per-address budget, #1046 review C2) is not 0, or it printed no
+  counters. It fails `browser_rtt` when its median is over the native clients' largest plus
+  17 ms, or its p95 over theirs plus 34 ms. The three bounds are settings,
+  `verify.soak_udp.browser_loss_slack_pct`, `browser_rtt_p50_slack_ms` and
+  `browser_rtt_p95_slack_ms` in `verification.settings.ron` (#1046 review C4), read into
+  `BrowserBounds` and recorded in the report's `config.browser_bounds`. No row passes for want
+  of numbers (#1046 review C3): a run with browser clients and no native one (`--web-clients`
+  equal to `--clients`) fails both rows, a client (browser or native) with a round trip on
+  under 90% of the measured seconds fails `browser_rtt`, and a client that sent no packets or
+  was sent none fails `browser_loss`. The server record carries the endpoint's
+  relay counters, and `relay` fails on any untrusted, malformed or peer-changed frame.
 - **One gateway** (#1044 review C6). Once the server has its port, the host
   (`euc_verify_scenes::gateway`) picks a loopback port for each browser client's page and
   starts one `euc-webtransport-gw` for them all, with an `--origin` per page, in a process
@@ -3165,7 +3172,8 @@ builds them, with the #1044 review's C5 to C7.
   the transcripts for the key check.
 - **Reported.** The page's `web_stats` answer gives `maxDatagramSize`, the inbox drops, the
   frame interval's median and p95 from a `requestAnimationFrame` loop that records while the
-  soak measures, each step's time on the page's thread, the page's visibility and focus, and
+  soak measures, each step's time on the page's thread (only callbacks that ran a tick count,
+  #1046 review note), the page's visibility and focus, and
   its pace. The child adds the renderers' CPU over the window, from `/proc`. The summary prints
   a line per client, with the loss counts behind the percentages, and the gateway's counters.
 - **Host figures** (#1044 review C7). The host probe's CPU share and the children's peak RSS
@@ -3195,13 +3203,27 @@ builds them, with the #1044 review's C5 to C7.
   page from its own origin with the start line and the sign-in. The page signs in, reads its
   profile, and only then opens the session. `signin` fails unless the sign-in succeeded with the
   profile under the same name, and the call from the second origin was refused.
-- **The key.** Each browser client's child writes a transcript as it goes: the start line, the
-  page it served, every URL and script it gave the page, every answer, the page's console, and
-  the services' logs. The host checks each transcript, the shared gateway's log and the report for the
-  session key's bytes and its hex in either case (`udp::KeyCheck`). `key` fails on a missing
-  transcript or on any match. The transcripts are deleted after the check.
+- **The key** (#1046 review C5). The check looks for the session key's bytes and its hex in
+  either case (`udp::KeyCheck`) in exactly these:
+  - each browser client's transcript, which its child writes as it goes: the start line, the
+    page it served, every URL and script it gave the page, every answer, and the page's
+    console and errors;
+  - the shared gateway's log, everything it printed;
+  - the step's log: `xtask soak net` copies net-soak's stdout and stderr, and so the server's,
+    the native clients' and the browser clients' children's stderr (the services' log lines
+    among them, which each child prints as it stops them), into a file as it prints them
+    (`EUC_STEP_LOG`), and the check reads it once every child has stopped;
+  - the report.
+
+  It does not read the services' own files, the browser's profile or cache, or the summary
+  lines net-soak prints after the check. `key` fails on a missing or empty transcript or step
+  log, a run given no step log, or any match. The transcripts and the step log are deleted
+  after the run. The child replaces the dev sign-in token with `<sign-in token>` in the
+  console and services' lines it prints, since Chromium's CORS error quotes the page's URL
+  (#1046 review note).
 - **Nightly.** `ci/nightly.ron` has the step "net soak web" (`soak net --transport udp
-  --clients 3 --web-clients 1 --minutes 3 --seed 1`, 30 minutes). A test in `net_soak_udp`
+  --clients 3 --web-clients 1 --minutes 3 --seed 1`: 2 native clients and 1 in the browser,
+  30 minutes), signed off in reviews/ver34-pr1046-review.md. A test in `net_soak_udp`
   keeps 12 minutes of builds and the run's own deadline inside the limit. `xtask ci` treats the
   step as a browser step, so a missing Chromium fails it unless `--allow-missing chromium`. The
   report goes to `engine/target/soak/net_soak_web.json`.
@@ -3215,18 +3237,18 @@ builds them, with the #1044 review's C5 to C7.
     its conditioner's drops. The counts are reported beside the percentages.
   - The page steps from a timer, not `requestAnimationFrame`, for the reason under "The pace".
 - **Evidence.** The logs and reports are in the project's `ci-logs/p4w/ver34/` (`p2-*-de4ccbcf6`),
-  not the repository. At de4ccbcf6 the nightly step's command (3 native clients and 1 in the
+  not the repository. At de4ccbcf6 the nightly step's command (3 clients, 2 native and 1 in the
   browser, 3 minutes, seed 1) passed twice, comparing 537 and 535 digests with 0 mismatches and
   at least 98.3% coverage. The browser client signed in, the unlisted origin's sign-in was
   refused, no transcript, gateway log or report held the session key, the shared gateway
   dropped 0 datagrams, the page's inbox dropped 0, and the browser's round trip (p50 112.6 ms)
-  sat beside the native clients' (116 and 128 ms). 4 native and 2 browser clients behind the
-  one gateway passed for 3 minutes (715 digests compared, 0 mismatches, 0 gateway drops). The
+  sat beside the native clients' (116 and 128 ms). 4 clients, 2 native and 2 in the
+  browser, behind the one gateway passed for 3 minutes (715 digests compared, 0 mismatches, 0 gateway drops). The
   fault run (2 clients, 1 in the browser, 60 s) failed on `same_state` alone, naming client 1
   at tick 960. No browser, gateway, services or child was left after any run. The targeted
   gate (fmt, clippy native and wasm, the session tools', engine tools', transport, client,
   build and xtask tests, and the deps, server, settings, plan, lockfile, feature-test and
-  test-hook checks) passed at the same head.
+  test-hook checks) passed at the same head. EVIDENCE_C6
 
 ### VER-35 Tests never share a scratch folder
 

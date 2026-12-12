@@ -31,6 +31,7 @@
         // the settle and the collection, with its margin); `net_soak_udp`'s test keeps the two
         // inside it. A missing Chromium fails it unless `--allow-missing chromium`; it runs on
         // Linux only, like the UDP soak. The report is target/soak/net_soak_web.json.
+        // Approved: reviews/ver34-pr1046-review.md, qa-lead (delegated, 2026-12-12)
         (name: "net soak web", step: Xtask(["soak", "net", "--transport", "udp", "--clients", "3", "--web-clients", "1", "--minutes", "3", "--seed", "1"]), timeout_min: Some(30)),
     ],
 )

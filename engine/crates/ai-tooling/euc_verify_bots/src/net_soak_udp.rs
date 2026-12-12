@@ -40,8 +40,8 @@ use serde_json::{json, Value};
 
 use crate::net_soak::{SoakBudgets, END_STATE_M, ENGINE_VALIDATORS, SECOND_ROWS, SETTLE_TICKS};
 use crate::{
-    BotObservation, BotSettings, Detector, DetectorObservation, FallThroughDetector, HostRule,
-    ObjectiveView, OutOfBoundsDetector, SoftLockDetector, StuckDetector,
+    BotObservation, BotSettings, BrowserBounds, Detector, DetectorObservation, FallThroughDetector,
+    HostRule, ObjectiveView, OutOfBoundsDetector, SoftLockDetector, StuckDetector,
 };
 
 /// The scene's name in every report.
@@ -147,6 +147,14 @@ pub struct UdpSoakConfig {
     /// How each browser client's child starts, from `xtask soak net --web-clients`.
     #[serde(skip)]
     pub web: Option<WebClients>,
+    /// How far a browser client may fall behind the native clients, from
+    /// `verification.settings.ron` (#1046 review C4); recorded in the report.
+    pub browser_bounds: BrowserBounds,
+    /// The file `xtask soak net` copies this run's stdout and stderr into as it prints them
+    /// (`EUC_STEP_LOG`): the step's log, with the server's and native clients' stderr, which
+    /// the key check reads too (#1046 review C5).
+    #[serde(skip)]
+    pub step_log: Option<std::path::PathBuf>,
 }
 
 impl UdpSoakConfig {
@@ -162,6 +170,8 @@ impl UdpSoakConfig {
             flood: None,
             web_clients: 0,
             web: None,
+            browser_bounds: BrowserBounds::default(),
+            step_log: None,
         }
     }
 
@@ -362,22 +372,62 @@ pub fn browser_warnings(report: &UdpSoakReport) -> Vec<String> {
 /// How `FetchTransport` reports a refused fetch, a CORS refusal among them (ONLN-26).
 pub const CORS_REFUSAL: &str = "fetch failed";
 
-/// VER-34's bounds against the native clients of the same run: added loss within half a
-/// percentage point, each way; the round trip's median within a 60 Hz frame and its p95 within
-/// two (provisional until qa-lead reads five nightly runs).
-pub const BROWSER_LOSS_SLACK_PCT: f64 = 0.5;
-pub const BROWSER_RTT_P50_SLACK_MS: f64 = 17.0;
-pub const BROWSER_RTT_P95_SLACK_MS: f64 = 34.0;
+/// The share of the measured seconds on which each client of a browser run must have read a
+/// round trip (#1046 review C3 (b)).
+pub const RTT_SAMPLES_PCT: u64 = 90;
 
 /// The browser rows of VER-34: each browser client against the native clients of the same run,
-/// its page's and gateway's drops, and the server's relay faults.
+/// within the run's [`BrowserBounds`] (from `verification.settings.ron`, recorded in the
+/// report's config), its page's and gateway's drops and sheds, and the server's relay faults.
+/// None of them passes for want of numbers (#1046 review C3): a run with no native client to
+/// compare with, a client with no round-trip samples, or a client or server that sent nothing
+/// fails.
+#[allow(clippy::too_many_lines)]
 pub fn browser_faults(report: &UdpSoakReport) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     let browsers: Vec<&UdpClientRow> = report.clients.iter().filter(|r| r.browser).collect();
     if browsers.is_empty() {
         return out;
     }
+    let bounds = report
+        .config
+        .as_ref()
+        .map(|c| c.browser_bounds)
+        .unwrap_or_default();
     let natives: Vec<&UdpClientRow> = report.clients.iter().filter(|r| !r.browser).collect();
+    if natives.is_empty() {
+        for criterion in ["browser_rtt", "browser_loss"] {
+            out.push((
+                criterion,
+                "no native client in the run to compare with (--web-clients must be under --clients)".to_string(),
+            ));
+        }
+    }
+    // Every client in the comparison, the browsers and the native baseline, needs a round trip
+    // on at least RTT_SAMPLES_PCT of the measured seconds.
+    let seconds = report.config.as_ref().map_or(0, |c| c.seconds);
+    let rtt_floor = (seconds * RTT_SAMPLES_PCT).div_ceil(100).max(1);
+    for r in &report.clients {
+        let c = r.client;
+        if (r.link.rtt_samples as u64) < rtt_floor {
+            out.push((
+                "browser_rtt",
+                format!(
+                    "client {c} has {} round-trip samples, under {rtt_floor} ({RTT_SAMPLES_PCT}% of {seconds} measured seconds), so its round trip was not compared",
+                    r.link.rtt_samples
+                ),
+            ));
+        }
+        if r.link.up_counts[0] == 0 || r.link.down_counts[0] == 0 {
+            out.push((
+                "browser_loss",
+                format!(
+                    "client {c} sent {} packets and the server sent it {}, so its loss was not compared (each must be over 0)",
+                    r.link.up_counts[0], r.link.down_counts[0]
+                ),
+            ));
+        }
+    }
     let max = |f: &dyn Fn(&UdpClientRow) -> f64| {
         natives
             .iter()
@@ -399,9 +449,10 @@ pub fn browser_faults(report: &UdpSoakReport) -> Vec<(&'static str, String)> {
                     max(&|r| r.link.added_down_loss_pct),
                 ),
             ] {
-                if mine > theirs + BROWSER_LOSS_SLACK_PCT {
+                if mine > theirs + bounds.loss_slack_pct {
                     out.push(("browser_loss", format!(
-                        "browser client {c}'s added loss {way} is {mine:.2}%, over the native clients' largest {theirs:.2}% + {BROWSER_LOSS_SLACK_PCT}"
+                        "browser client {c}'s added loss {way} is {mine:.2}%, over the native clients' largest {theirs:.2}% + {}",
+                        bounds.loss_slack_pct
                     )));
                 }
             }
@@ -410,13 +461,13 @@ pub fn browser_faults(report: &UdpSoakReport) -> Vec<(&'static str, String)> {
                     "median",
                     b.link.rtt_p50_ms,
                     max(&|r| r.link.rtt_p50_ms),
-                    BROWSER_RTT_P50_SLACK_MS,
+                    bounds.rtt_p50_slack_ms,
                 ),
                 (
                     "p95",
                     b.link.rtt_p95_ms,
                     max(&|r| r.link.rtt_p95_ms),
-                    BROWSER_RTT_P95_SLACK_MS,
+                    bounds.rtt_p95_slack_ms,
                 ),
             ] {
                 if mine > theirs + slack {
@@ -456,11 +507,21 @@ pub fn browser_faults(report: &UdpSoakReport) -> Vec<(&'static str, String)> {
             }
         }
     }
-    let dropped = report.gateway.as_ref().and_then(GatewayRow::dropped);
+    let gateway = report.gateway.as_ref();
+    let dropped = gateway.and_then(|g| g.counter("datagrams_dropped"));
     if dropped != Some(0) {
         out.push((
             "browser_loss",
             format!("the browser clients' gateway dropped {dropped:?} datagrams (must be 0)"),
+        ));
+    }
+    // Its shared per-address budget, which one gateway in front of every browser client exists
+    // to load (#1044 review C6, #1046 review C2).
+    let shed = gateway.and_then(|g| g.counter("datagrams_shed"));
+    if shed != Some(0) {
+        out.push((
+            "browser_loss",
+            format!("the browser clients' gateway shed {shed:?} datagrams over its per-address budget (must be 0)"),
         ));
     }
     if let Some(k) = &report.key {
@@ -486,6 +547,20 @@ pub fn browser_faults(report: &UdpSoakReport) -> Vec<(&'static str, String)> {
                 ));
             }
         }
+        match &k.step_log {
+            None => out.push((
+                "key",
+                "the run was given no step log (EUC_STEP_LOG, set by `xtask soak net`), so the key check did not read it".to_string(),
+            )),
+            Some(l) if l.bytes == 0 => out.push((
+                "key",
+                "the step log was empty, so the key check saw nothing".to_string(),
+            )),
+            Some(l) if l.holds_key => {
+                out.push(("key", "the step's log holds the session key".to_string()));
+            }
+            Some(_) => {}
+        }
         if k.report_holds_key {
             out.push(("key", "the report holds the session key".to_string()));
         }
@@ -508,20 +583,57 @@ pub struct GatewayRow {
 }
 
 impl GatewayRow {
-    /// Datagrams it dropped, both ways; judged at 0.
-    pub fn dropped(&self) -> Option<u64> {
-        self.counters.as_ref()?.get("datagrams_dropped").copied()
+    /// One counter; `datagrams_dropped` and `datagrams_shed` are judged at 0.
+    pub fn counter(&self, name: &str) -> Option<u64> {
+        self.counters.as_ref()?.get(name).copied()
     }
 }
 
-/// The session key looked for in what a page or a log could see (VER-34): each browser
-/// client's transcript (what its child gave the page, the page's console, its gateway's and
-/// its services' logs) and the report itself.
+/// The session key looked for in what a page or a log could see (VER-34, #1046 review C5):
+/// - each browser client's transcript: every navigation and answer its child gave the page,
+///   the page's console and errors, and the page's call answers;
+/// - the shared gateway's log, everything it printed;
+/// - the step's log as `xtask soak net` printed it so far ([`StepLogRow`]): net-soak's own
+///   lines, and the server's, the native clients' and the browser clients' children's stderr,
+///   up to the moment every child had stopped;
+/// - and this report.
+///
+/// It does not read the online services' own log files (each browser client's child prints
+/// their lines into the step log as it stops them), the browser's profile or cache on disk, or
+/// what the report summary prints after the check.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct KeyRow {
     pub transcripts: Vec<TranscriptRow>,
     pub gateway_log_holds_key: bool,
+    /// `None` when the run was given no step log (not through `xtask soak net`), which fails.
+    pub step_log: Option<StepLogRow>,
     pub report_holds_key: bool,
+}
+
+/// The step's log as the key check read it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct StepLogRow {
+    /// Its length when read; 0 fails as a key found would.
+    pub bytes: u64,
+    pub holds_key: bool,
+}
+
+/// How long the key check waits, once every child has stopped, for `xtask` to copy the last
+/// lines they printed into the step log.
+const STEP_LOG_SETTLE: Duration = Duration::from_millis(500);
+
+/// Reads the step log for the key (#1046 review C5).
+fn step_log_row(
+    path: Option<&std::path::Path>,
+    key: &euc_verify_scenes::udp::KeyCheck,
+) -> Option<StepLogRow> {
+    let path = path?;
+    std::thread::sleep(STEP_LOG_SETTLE);
+    let text = std::fs::read(path).unwrap_or_default();
+    Some(StepLogRow {
+        bytes: text.len() as u64,
+        holds_key: key.holds(&text),
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -563,6 +675,7 @@ fn transcripts_row(
     Some(KeyRow {
         transcripts: rows,
         gateway_log_holds_key: key.holds(&gateway_log),
+        step_log: None,
         report_holds_key: false,
     })
 }
@@ -1644,6 +1757,9 @@ pub fn run(
     report.host = probe.finish(rule);
     assemble(&mut report, collected, n);
     report.key = transcripts_row(config.web.as_ref(), n, &key);
+    if let Some(k) = &mut report.key {
+        k.step_log = step_log_row(config.step_log.as_deref(), &key);
+    }
     if report.key.is_some() {
         let text = serde_json::to_vec(&report).unwrap_or_default();
         if let Some(k) = &mut report.key {
@@ -2397,7 +2513,8 @@ mod tests {
             rtt_p95_ms: p95,
             added_up_loss_pct: up,
             added_down_loss_pct: down,
-            ..LinkRow::default()
+            up_counts: [10_000, 50, 50],
+            down_counts: [10_000, 50, 50],
         };
         let clean = WebRow {
             inbox_dropped: Some(0),
@@ -2412,9 +2529,15 @@ mod tests {
             web,
             ..UdpClientRow::default()
         };
-        let shared = Some(GatewayRow {
-            counters: Some(BTreeMap::from([("datagrams_dropped".to_string(), 0)])),
-        });
+        let gateway = |dropped: u64, shed: u64| {
+            Some(GatewayRow {
+                counters: Some(BTreeMap::from([
+                    ("datagrams_dropped".to_string(), dropped),
+                    ("datagrams_shed".to_string(), shed),
+                ])),
+            })
+        };
+        let shared = gateway(0, 0);
         let report = |browser: UdpClientRow| UdpSoakReport {
             gateway: shared.clone(),
             clients: vec![
@@ -2466,13 +2589,16 @@ mod tests {
         assert_eq!(names(&slow), ["browser_rtt", "browser_rtt"]);
 
         let mut dropped = good.clone();
-        dropped.gateway = Some(GatewayRow {
-            counters: Some(BTreeMap::from([("datagrams_dropped".to_string(), 2)])),
-        });
+        dropped.gateway = gateway(2, 0);
         assert_eq!(names(&dropped), ["browser_loss"]);
+        let mut shed = good.clone();
+        shed.gateway = gateway(0, 3);
+        assert_eq!(names(&shed), ["browser_loss"]);
+        assert!(browser_faults(&shed)[0].1.contains("shed"));
         let mut unsaid = good.clone();
         unsaid.gateway = Some(GatewayRow { counters: None });
-        assert_eq!(names(&unsaid), ["browser_loss"]);
+        // Neither its drops nor its sheds are known.
+        assert_eq!(names(&unsaid), ["browser_loss", "browser_loss"]);
         let silent = report(row(3, true, link(119.0, 130.0, 0.1, 0.1), None));
         assert_eq!(names(&silent), ["browser_loss"]);
 
@@ -2516,6 +2642,10 @@ mod tests {
                 holds_key: false,
             }],
             gateway_log_holds_key: false,
+            step_log: Some(StepLogRow {
+                bytes: 4000,
+                holds_key: false,
+            }),
             report_holds_key: false,
         });
         assert!(browser_faults(&keyed).is_empty());
@@ -2529,8 +2659,30 @@ mod tests {
                     holds_key: holds,
                 }],
                 gateway_log_holds_key: false,
+                step_log: Some(StepLogRow {
+                    bytes: 4000,
+                    holds_key: false,
+                }),
                 report_holds_key: in_report,
             });
+            assert_eq!(names(&bad), ["key"]);
+        }
+        // The step log: not given, empty, or holding the key.
+        for log in [
+            None,
+            Some(StepLogRow {
+                bytes: 0,
+                holds_key: false,
+            }),
+            Some(StepLogRow {
+                bytes: 4000,
+                holds_key: true,
+            }),
+        ] {
+            let mut bad = keyed.clone();
+            if let Some(k) = &mut bad.key {
+                k.step_log = log;
+            }
             assert_eq!(names(&bad), ["key"]);
         }
         let mut gateway_keyed = keyed.clone();
@@ -2542,6 +2694,82 @@ mod tests {
         let mut relay = good.clone();
         relay.relay.malformed = 1;
         assert_eq!(names(&relay), ["relay"]);
+
+        // The bounds come from the run's config (C4): a tighter p50 slack fails the same row.
+        let mut tight = good.clone();
+        tight.config = Some(UdpSoakConfig {
+            browser_bounds: BrowserBounds {
+                rtt_p50_slack_ms: 10.0,
+                ..BrowserBounds::default()
+            },
+            ..UdpSoakConfig::gate(3, 60, 1)
+        });
+        assert_eq!(names(&tight), ["browser_rtt"]);
+    }
+
+    /// No vacuous pass (#1046 review C3): no native client to compare with, a client with no
+    /// round-trip samples, or one that sent nothing fails.
+    #[test]
+    fn a_browser_run_with_nothing_to_compare_fails() {
+        let link = || LinkRow {
+            rtt_samples: 100,
+            rtt_p50_ms: 120.0,
+            rtt_p95_ms: 130.0,
+            up_counts: [10_000, 50, 50],
+            down_counts: [10_000, 50, 50],
+            ..LinkRow::default()
+        };
+        let web = WebRow {
+            inbox_dropped: Some(0),
+            signin_ok: Some(true),
+            cors_refused: Some(true),
+            ..WebRow::default()
+        };
+        let row = |client, browser, link: LinkRow| UdpClientRow {
+            client,
+            browser,
+            link,
+            web: browser.then(|| web.clone()),
+            ..UdpClientRow::default()
+        };
+        let report = |clients| UdpSoakReport {
+            gateway: Some(GatewayRow {
+                counters: Some(BTreeMap::from([
+                    ("datagrams_dropped".to_string(), 0),
+                    ("datagrams_shed".to_string(), 0),
+                ])),
+            }),
+            clients,
+            ..UdpSoakReport::default()
+        };
+        let names = |r: &UdpSoakReport| -> Vec<&'static str> {
+            browser_faults(r).into_iter().map(|(n, _)| n).collect()
+        };
+        assert!(names(&report(vec![row(0, false, link()), row(1, true, link())])).is_empty());
+        assert_eq!(
+            names(&report(vec![row(0, true, link()), row(1, true, link())])),
+            ["browser_rtt", "browser_loss"]
+        );
+        // Under 90% of the measured seconds with a round trip, the browser's or a native's.
+        let mut deaf = link();
+        deaf.rtt_samples = 0;
+        assert_eq!(
+            names(&report(vec![row(0, false, deaf), row(1, true, link())])),
+            ["browser_rtt"]
+        );
+        let mut thin = report(vec![row(0, false, link()), row(1, true, link())]);
+        thin.config = Some(UdpSoakConfig::gate(2, 180, 1));
+        thin.clients[0].link.rtt_samples = 180;
+        thin.clients[1].link.rtt_samples = 161;
+        assert_eq!(names(&thin), ["browser_rtt"]);
+        thin.clients[1].link.rtt_samples = 162;
+        assert!(names(&thin).is_empty());
+        let mut mute = link();
+        mute.up_counts[0] = 0;
+        assert_eq!(
+            names(&report(vec![row(0, false, link()), row(1, true, mute)])),
+            ["browser_loss"]
+        );
     }
 
     /// VER-34's nightly step: at most 12 min of cold builds and the run's own deadline for its

@@ -315,10 +315,77 @@ pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
     if let Some(identity) = &identity {
         command.env("EUC_EXPECT_BUILD", identity);
     }
+    if web_clients(args)? > 0 {
+        return run_teed(command, &exe);
+    }
     let status = command
         .status()
         .map_err(|err| format!("could not run {}: {err}", exe.display()))?;
     Ok(status.code().unwrap_or(1))
+}
+
+/// The environment variable naming the file this xtask copies net-soak's output into, which its
+/// key check reads (#1046 review C5).
+pub const STEP_LOG_ENV: &str = "EUC_STEP_LOG";
+
+/// Runs net-soak with its stdout and stderr, and so its children's, printed as they come and
+/// copied into a step log it reads for the session key (VER-34, #1046 review C5). The log is
+/// removed after the run.
+fn run_teed(mut command: Command, exe: &Path) -> Result<i32, String> {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    let log_path = std::env::temp_dir().join(format!("euc-step-log-{}.txt", std::process::id()));
+    let log = Arc::new(Mutex::new(
+        std::fs::File::create(&log_path).map_err(|err| format!("{}: {err}", log_path.display()))?,
+    ));
+    command
+        .env(STEP_LOG_ENV, &log_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("could not run {}: {err}", exe.display()))?;
+    let copy = |mut from: Box<dyn Read + Send>, to_stderr: bool| {
+        let log = Arc::clone(&log);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = from.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if to_stderr {
+                    let mut err = std::io::stderr().lock();
+                    let _ = err.write_all(&buf[..n]).and_then(|()| err.flush());
+                } else {
+                    let mut out = std::io::stdout().lock();
+                    let _ = out.write_all(&buf[..n]).and_then(|()| out.flush());
+                }
+                if let Ok(mut file) = log.lock() {
+                    let _ = file.write_all(&buf[..n]).and_then(|()| file.flush());
+                }
+            }
+        })
+    };
+    let readers = [
+        child.stdout.take().map(|s| copy(Box::new(s), false)),
+        child.stderr.take().map(|s| copy(Box::new(s), true)),
+    ];
+    let status = child
+        .wait()
+        .map_err(|err| format!("could not run {}: {err}", exe.display()));
+    // A reader still open after this is held by a process net-soak should have stopped; the
+    // run's own check reports that, and this xtask does not wait on it.
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    for reader in readers.into_iter().flatten() {
+        while !reader.is_finished() && std::time::Instant::now() < by {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if reader.is_finished() {
+            let _ = reader.join();
+        }
+    }
+    let _ = std::fs::remove_file(&log_path);
+    Ok(status?.code().unwrap_or(1))
 }
 
 #[cfg(test)]
