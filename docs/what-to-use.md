@@ -93,6 +93,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Play media louder or quieter, panned left or right, at another pitch | `AudioEngine::play_media_with` with `PlayOptions` |
 | Sounds placed in the world, quieter with distance, with variation | load the media under a name (`load_media` or `load_effect`), name it in a `SoundEvent` of a `SoundBank`, `post` it on an emitter; `ListenerPose::overhead` for a top-down or iso listener |
 | Crossfading music | `AudioEngine::stop(instance, fade_ms)` and a second `play_media` |
+| An echo that music and sounds share (a delay, feedback, a low-pass in the loop) | `AudioEngine::set_bus_echo` with an `Echo` on a bus; play everything that shares it on that bus or buses under it |
+| Chip music through that echo | `euc_audio_chip::load_song`, then `play_media` on the echo bus (or a bus of its own under `music`, made with `add_named_bus`, so the music volume still applies) |
 
 ## Input
 

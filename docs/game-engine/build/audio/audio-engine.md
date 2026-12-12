@@ -841,7 +841,7 @@ the browser path (a wasm test, or the documentation line).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** A bus can carry an echo (a delay with feedback and a low-pass in the loop), so a game's
 music and sounds share one space. Asked for by a game whose style puts everything through one
@@ -856,12 +856,19 @@ echo (0.3 s, feedback 0.35, low-pass at 2.2 kHz), which found no delay in the en
 
 ```rust
 pub struct Echo { pub delay_s: f32, pub feedback: f32, pub lowpass_hz: f32, pub wet: f32 }
-impl Bus { pub fn with_echo(self, echo: Echo) -> Self; } // Bus gains `pub echo: Option<Echo>`
+impl Echo { pub fn clamped(self) -> Option<Echo>; }
+pub const MAX_ECHO_DELAY_S: f32 = 2.0;
+pub const MAX_ECHO_FEEDBACK: f32 = 0.95;
+// Bus gains `pub echo: Option<Echo>`, which the engine reports through `buses()`.
+impl AudioEngine {
+    pub fn set_bus_echo(&mut self, bus: BusId, echo: Option<Echo>) -> Result<(), AudioError>;
+}
 ```
 
-**Steps.** A stereo delay line sized at bus creation (at most 2 s), a one-pole low-pass inside
-the feedback loop, `feedback` clamped below 0.95. No allocation on the audio thread. A bus
-without an echo mixes as before.
+**Steps.** A delay line per output channel, allocated on the game thread when the bus gets an
+echo (at most 2 s) and sent to the audio thread, a one-pole low-pass inside the feedback loop,
+`feedback` clamped to at most 0.95. No allocation on the audio thread. A bus without an echo
+mixes as before.
 
 **Tests.** `an_impulse_repeats_at_the_delay_and_decays_by_the_feedback`;
 `the_loop_darkens_each_repeat`; `no_echo_is_bit_identical`; `the_mixer_allocates_nothing`.
@@ -871,6 +878,28 @@ without an echo mixes as before.
 **Done when.** `cargo test -p euc_audio`, clippy and fmt.
 
 **Review.** Real-time safe: no lock or allocation in the callback.
+
+**Built (review).** `Echo` (serde, so a game can keep it in RON) and `AudioEngine::set_bus_echo`
+in `euc_audio`; `Bus::echo` reports what a bus has. The echo sits after the bus's low-pass and
+before its volume, so the bus volume scales the tail too, and every bus under it shares it:
+a game puts its music and sounds under one bus with an echo, or puts an echo on the master.
+Chip music goes through it like any media: `load_song`, then `play_media` on the echo bus (or on
+a bus of its own under `music`, so the player's music volume still applies;
+`euc_audio_chip` test `chip_music_plays_through_an_echo_bus`). The output is the dry signal
+plus `wet` times the loop's output, so the first repeat is `wet` and each later one `feedback`
+quieter and once more low-passed. Fields are clamped (delay to 2 s, feedback to 0.95, wet to 1);
+a field that is not finite is refused. Tests: the four listed (`tests.rs`; the allocation check
+is `the_mixer_allocates_nothing` in `tests/rt_alloc.rs`, which grows, shrinks, turns off and
+on echoes on the music bus and the master while music plays), plus
+`an_echo_is_clamped_regrown_and_refused_when_not_finite`. Deviations: the WP's
+`Bus::with_echo(self, echo) -> Self` became `AudioEngine::set_bus_echo(bus, Option<Echo>)`,
+because games never build a `Bus` value (the engine makes buses through `add_bus` and
+`add_named_bus`), and an echo can then be changed or taken off while the game runs. The delay
+line is not sized at bus creation (32 buses of 2 s would hold 24 MiB for nothing): the game
+thread allocates it when the echo is set or its delay outgrows the line, sends it through the
+command ring and frees the replaced one when the audio thread hands it back. The line has one
+column per output channel rather than being stereo, so 5.1 and 7.1.4 outputs echo on every
+channel. Turning an echo off cuts its tail; turning it on again starts from silence.
 
 ### AUD-25 Soft voices for chip songs
 

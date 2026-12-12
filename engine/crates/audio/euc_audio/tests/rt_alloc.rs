@@ -3,7 +3,7 @@
 use euc_audio::encode_media;
 use euc_audio::{
     AcousticRay, AttenuationCurve, AudioConfig, AudioEngine, ContainerNode, DistanceBands,
-    DuckRule, EmitterPose, MediaCodec, MixSettings, OcclusionResult, OutputProfile, ParamId,
+    DuckRule, Echo, EmitterPose, MediaCodec, MixSettings, OcclusionResult, OutputProfile, ParamId,
     ParamTarget, SoundBank, SoundEvent, SoundEventId, SpatialMode, VoicePriority, BANK_VERSION,
 };
 use euc_ecs::Entity;
@@ -121,6 +121,7 @@ fn main() {
         stats.callbacks
     );
     cue_bar();
+    the_mixer_allocates_nothing();
 }
 
 /// The cue bar on the audio thread: HRTF voices with moving delays, occluded voices, ducked
@@ -220,4 +221,54 @@ fn cue_bar() {
         stats.occlusion_rays,
         audio.latency_marker().count
     );
+}
+
+/// Bus echoes (AUD-24): an echo on the music bus, changed, grown, turned off and on again while
+/// music plays, so delay lines are sent to the audio thread and replaced ones come back. The
+/// audio thread still neither allocates nor frees.
+fn the_mixer_allocates_nothing() {
+    let (mut audio, mut renderer) = AudioEngine::with_renderer(AudioConfig::default()).unwrap();
+    let wave: Vec<f32> = (0..9600).map(|i| (i as f32 * 0.05).sin() * 0.2).collect();
+    let tone = audio.load_media("tone", &wave, 1, 48_000).unwrap();
+    let music = audio.bus_named("music").unwrap();
+    let master = audio.master();
+    audio.play_media(tone, music, 0.5, true).unwrap();
+    let mut out = vec![0.0f32; 256 * 2];
+    let (mut allocs, mut frees) = (0, 0);
+    for i in 0..1500u32 {
+        if i % 10 == 0 {
+            // Delays from 50 ms up to 1.95 s, so the line is grown again and again.
+            let k = (i / 10) % 40;
+            let echo = (k % 7 != 6).then_some(Echo {
+                delay_s: 0.05 * (k + 1) as f32,
+                feedback: 0.35,
+                lowpass_hz: 2_200.0,
+                wet: 0.5,
+            });
+            audio.set_bus_echo(music, echo).unwrap();
+        }
+        if i % 75 == 0 {
+            // The master's echo changes too, with no new line when it shrinks.
+            let echo = Echo {
+                delay_s: 0.3 - 0.001 * (i % 100) as f32,
+                feedback: 0.35,
+                lowpass_hz: 2_200.0,
+                wet: 0.2,
+            };
+            audio.set_bus_echo(master, Some(echo)).unwrap();
+        }
+        audio.update();
+        let before = GLOBAL.report();
+        renderer.process(&mut out);
+        let after = GLOBAL.report();
+        allocs += after.allocations - before.allocations;
+        frees += after.frees - before.frees;
+    }
+    assert_eq!(
+        (allocs, frees),
+        (0, 0),
+        "an echo allocated or freed in process"
+    );
+    assert!(out.iter().any(|s| s.abs() > 1e-3), "the music should play");
+    println!("rt_alloc: bus echoes ok");
 }
