@@ -1,0 +1,36 @@
+[package]
+name = "web_net"
+description = "The browser net smoke's page (KERN-45): a lean client that reads its gateway from the page and its connect token from the URL fragment, connects through the WebTransport gateway, syncs its clock and quits."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "client"
+ships = false
+
+# A lean client: `net` only, no world, no GPU context, no TLS (KERN-19).
+[dependencies]
+euc_client = { workspace = true, features = ["net"] }
+euc_ecs = { workspace = true }
+euc_input = { workspace = true }
+euc_kernel = { workspace = true }
+euc_netcode = { workspace = true }
+euc_physics = { workspace = true }
+euc_replication = { workspace = true }
+euc_telemetry = { workspace = true, default-features = false }
+euc_transport = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }
+web-sys = { workspace = true, features = ["console", "Location", "Window"] }
+
+[[bin]]
+name = "web-net"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

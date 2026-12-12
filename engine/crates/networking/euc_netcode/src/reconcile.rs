@@ -24,8 +24,8 @@ use euc_physics::{
     RigidBody, VisualOffset, WorldTransform,
 };
 use euc_replication::{
-    ComponentNetId, NetEntity, Owner, RegisteredComponent, ReplicationClient, ReplicationError,
-    ReplicationServer, ReplicationSink, SinkRemoval, SinkValue,
+    ComponentNetId, NetEntity, Owner, RegisteredComponent, Replicated, ReplicationClient,
+    ReplicationError, ReplicationServer, ReplicationSink, SinkRemoval, SinkValue,
 };
 use euc_transport::ConnectionId;
 
@@ -38,11 +38,17 @@ use crate::press::PressViews;
 use crate::smooth::{smooth, NetVisualOffset, NoVisualSmoothing, SmoothingConfig};
 use crate::spawn::{self, BodyAt, PredictedDespawn, PredictedSpawn, SpawnKey, Unspawned};
 use crate::{
-    InputHistory, NetcodeError, PredictedStep, ServerInputs, ServerTimingReport, VisualError,
+    InputHistory, NetTeleport, NetcodeError, PredictedStep, ServerInputs, ServerTimingReport,
+    VisualError,
 };
 
 /// The predicted components' newest server values, shared with the sink.
 type Shared = Arc<Mutex<Vec<Box<dyn Erased>>>>;
+
+/// The newest [`NetTeleport`] each server state carried for an entity the reconciler holds, with
+/// that state's tick, keyed by entity bits (NETC-41, ruling A4): the stamp the reconciler judges
+/// comes from the same state as the values it compares, never from the world.
+type Stamps = Arc<Mutex<BTreeMap<u64, (Entity, u64, NetTeleport)>>>;
 
 /// The entities holding `T`, in entity order.
 fn holding<T: Component>(world: &mut World) -> Vec<Entity> {
@@ -56,6 +62,12 @@ fn holding<T: Component>(world: &mut World) -> Vec<Entity> {
 
 fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Vec<Box<dyn Erased>>> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn lock_stamps(
+    stamps: &Stamps,
+) -> std::sync::MutexGuard<'_, BTreeMap<u64, (Entity, u64, NetTeleport)>> {
+    stamps.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The longest a predicted spawn waits for its server entity, in milliseconds, when the history
@@ -121,8 +133,13 @@ pub struct ReconcileReport {
     /// Server states whose [`NetTeleport`](crate::NetTeleport) stamp changed: the server moved
     /// the entity outside its step (NETC-41). Written and re-simulated (or snapped to, outside
     /// the history) like a correction, but counted here and not as a correction, a rollback or
-    /// a snap, and drawn as a cut.
+    /// a snap, and drawn as a cut. A teleport that is re-simulated still counts its ticks in
+    /// `ticks_resimulated`, because they cost the same CPU.
     pub teleports: u32,
+    /// Of `teleports`, the ones that landed as a too-old or ahead state and were snapped to: not
+    /// counted in `too_old`, `ahead` or the snaps, but here, so a stall that coincides with a
+    /// teleport still shows (ruling A6).
+    pub teleport_snaps: u32,
     /// Ownership changes whose `at_tick` the predicted timeline had already passed when they
     /// arrived; prediction started or stopped at once.
     pub late_ownership: u32,
@@ -156,6 +173,8 @@ pub struct PredictionStats {
     pub snaps: u64,
     /// See [`ReconcileReport::teleports`] (NETC-41).
     pub teleports: u64,
+    /// See [`ReconcileReport::teleport_snaps`] (NETC-41).
+    pub teleport_snaps: u64,
     /// See [`ReconcileReport::too_old_skipped`] (NETC-45).
     pub too_old_skipped: u64,
     /// Skip windows opened: the first too-old state skipped after a compare inside the history.
@@ -196,15 +215,41 @@ struct Slot {
 struct PredictionSink {
     names: Vec<&'static str>,
     shared: Shared,
+    stamps: Stamps,
 }
 
 impl ReplicationSink for PredictionSink {
     fn accepts(&self, component: &RegisteredComponent, _owned: bool) -> bool {
-        self.names.contains(&component.name)
+        self.names.contains(&component.name) || component.name == NetTeleport::NAME
     }
 
     fn receive(&mut self, world: &mut World, entity: Entity, tick: u64, value: SinkValue<'_>) {
         let name = value.component().name;
+        if name == NetTeleport::NAME {
+            let Some(stamp) = value.downcast_ref::<NetTeleport>().copied() else {
+                return;
+            };
+            // Kept with its state's tick for the reconciler (ruling A4), as the predicted
+            // values of the same state are.
+            if world.get::<Predicted>(entity).is_some()
+                || world.get::<PredictedDespawn>(entity).is_some()
+                || world.get::<Unspawned>(entity).is_some()
+            {
+                let mut stamps = lock_stamps(&self.stamps);
+                let slot = stamps
+                    .entry(entity.to_bits())
+                    .or_insert((entity, tick, stamp));
+                if tick >= slot.1 {
+                    *slot = (entity, tick, stamp);
+                }
+            }
+            // The world holds the newest, as replication would write it: interpolation reads it
+            // for a remote entity (NETC-26), and nothing rolls it back.
+            if world.get::<NetTeleport>(entity) != Some(&stamp) {
+                let _ = world.insert(entity, stamp);
+            }
+            return;
+        }
         if let Some(k) = self.names.iter().position(|n| *n == name) {
             let mut shared = lock(&self.shared);
             // An entity waiting on its predicted despawn stays with the reconciler, which sees
@@ -241,6 +286,7 @@ impl ReplicationSink for PredictionSink {
         for c in lock(&self.shared).iter_mut() {
             c.forget(entity);
         }
+        lock_stamps(&self.stamps).remove(&entity.to_bits());
     }
 }
 
@@ -308,6 +354,8 @@ impl ReplicationSink for InterpolationSink {
 pub struct PredictionClient {
     prediction: Prediction,
     shared: Shared,
+    /// The teleport stamps the sink kept with their states (ruling A4).
+    stamps: Stamps,
     config: PredictionConfig,
     jobs: JobSystem,
     set: Option<RollbackSet>,
@@ -333,9 +381,10 @@ pub struct PredictionClient {
     /// entity's compares, which close the client's window, cannot keep one entity skipping for
     /// ever (NETC-45 review, C1). Sorted by entity.
     skipping: Vec<(Entity, u64)>,
-    /// Each predicted entity's [`NetTeleport`](crate::NetTeleport) sequence as last reconciled:
-    /// the first one seen is a baseline (NETC-41). Sorted by entity.
-    teleport_seq: Vec<(Entity, u8)>,
+    /// Each predicted entity's [`NetTeleport`] as last accepted: the stamp of the last state
+    /// applied (compared or snapped to), never of one skipped. The first one seen is a baseline
+    /// (NETC-41, rulings A4 and A5). Sorted by entity.
+    teleport_seen: Vec<(Entity, NetTeleport)>,
     /// Whether the last reconcile snapped, and the newest tick of the last snap warning: one
     /// warning a streak of snapping reconciles, at most one a `tick_hz` predicted ticks.
     snapping: bool,
@@ -407,6 +456,7 @@ impl PredictionClient {
         Self {
             prediction,
             shared,
+            stamps: Stamps::default(),
             config,
             jobs: JobSystem::new(0),
             set: None,
@@ -417,7 +467,7 @@ impl PredictionClient {
             armed: false,
             skip_window: None,
             skipping: Vec::new(),
-            teleport_seq: Vec::new(),
+            teleport_seen: Vec::new(),
             snapping: false,
             snap_warned: None,
             seen: BTreeMap::new(),
@@ -537,6 +587,7 @@ impl PredictionClient {
         client.add_sink(Box::new(PredictionSink {
             names: self.prediction.names.clone(),
             shared: Arc::clone(&self.shared),
+            stamps: Arc::clone(&self.stamps),
         }))?;
         // On the final lists, whatever order the game registered in: a predicted name never goes
         // to the interpolation sink.
@@ -736,6 +787,9 @@ impl PredictionClient {
         for c in lock(&self.shared).iter_mut() {
             c.clear();
         }
+        // A resync's first stamps are baselines (ruling A5).
+        lock_stamps(&self.stamps).clear();
+        self.teleport_seen.clear();
         let owned: Vec<NetEntity> = holding::<Predicted>(world)
             .into_iter()
             .filter_map(|e| client.map().net(e))
@@ -1542,6 +1596,7 @@ impl PredictionClient {
             for c in lock(&self.shared).iter_mut() {
                 c.clear();
             }
+            lock_stamps(&self.stamps).clear();
             self.last = report.clone();
             return report;
         };
@@ -1580,6 +1635,8 @@ impl PredictionClient {
             else {
                 continue;
             };
+            // The state's own tick, for its teleport stamp (ruling A4).
+            let state_tick = t;
             let t = t.saturating_sub(self.state_lag(e));
             let carried = match self
                 .carried
@@ -1652,7 +1709,7 @@ impl PredictionClient {
             }
             report.compared += 1;
             // The server moved it outside its step (NETC-41): not a misprediction.
-            let teleport = self.note_teleport(world, e);
+            let teleport = self.note_teleport(e, state_tick);
             if teleport {
                 report.teleports += 1;
                 teleported.push(e);
@@ -1661,7 +1718,9 @@ impl PredictionClient {
             let _ = world.insert(e, state(ServerStateOutcome::Matched));
             if t > newest {
                 self.stop_skipping(e);
-                if !teleport {
+                if teleport {
+                    report.teleport_snaps += 1;
+                } else {
                     report.ahead += 1;
                     first_snap.get_or_insert((t, "ahead"));
                 }
@@ -1675,7 +1734,9 @@ impl PredictionClient {
             // Compared inside the history or snapped below: either way its skip bound ends.
             self.stop_skipping(e);
             let Some(slot) = self.slot(t).filter(|_| t >= oldest && !forced) else {
-                if !teleport {
+                if teleport {
+                    report.teleport_snaps += 1;
+                } else {
                     report.too_old += 1;
                     first_snap.get_or_insert((t, "too_old"));
                 }
@@ -1840,12 +1901,14 @@ impl PredictionClient {
         self.skipping.retain(|&(e, _)| {
             world.get::<Predicted>(e).is_some() || world.get::<PredictedDespawn>(e).is_some()
         });
-        self.teleport_seq.retain(|&(e, _)| {
+        self.teleport_seen.retain(|&(e, _)| {
             world.get::<Predicted>(e).is_some() || world.get::<PredictedDespawn>(e).is_some()
         });
         for c in lock(&self.shared).iter_mut() {
             c.keep_only(&keep);
         }
+        // A skipped state's stamp stays with its kept values; the rest is consumed.
+        lock_stamps(&self.stamps).retain(|bits, _| keep.binary_search(bits).is_ok());
         self.entities = entities;
         let s = &mut self.stats;
         s.compared += u64::from(report.compared);
@@ -1857,6 +1920,7 @@ impl PredictionClient {
         s.snaps += u64::from(report.too_old) + u64::from(report.ahead);
         s.too_old_skipped += u64::from(report.too_old_skipped);
         s.teleports += u64::from(report.teleports);
+        s.teleport_snaps += u64::from(report.teleport_snaps);
         s.late_ownership += u64::from(report.late_ownership);
         self.last = report.clone();
         report
@@ -1894,23 +1958,31 @@ impl PredictionClient {
         report.ticks_resimulated += (newest - from) as u32;
     }
 
-    /// Whether `entity`'s [`NetTeleport`](crate::NetTeleport) stamp changed since the last
-    /// reconcile read it, and notes the new one. The first stamp seen is a baseline.
-    fn note_teleport(&mut self, world: &World, entity: Entity) -> bool {
-        let Some(stamp) = world.get::<crate::NetTeleport>(entity) else {
+    /// Whether the teleport stamp that came with `entity`'s server state of `tick` differs from
+    /// the last one accepted, and accepts it: call it only for a state that is applied (compared
+    /// or snapped to), never for one skipped (ruling A4). The stamp is the one the sink kept with
+    /// that state, not the world's, which may be newer. A teleport is a change of the whole stamp,
+    /// `seq` and `tick` (ruling A3). The first stamp seen is a baseline (ruling A5). A state
+    /// that carried no stamp judges nothing.
+    fn note_teleport(&mut self, entity: Entity, tick: u64) -> bool {
+        let Some(stamp) = lock_stamps(&self.stamps)
+            .get(&entity.to_bits())
+            .filter(|s| s.1 == tick)
+            .map(|s| s.2)
+        else {
             return false;
         };
         match self
-            .teleport_seq
+            .teleport_seen
             .binary_search_by_key(&entity.to_bits(), |(e, _)| e.to_bits())
         {
             Ok(k) => {
-                let changed = self.teleport_seq[k].1 != stamp.seq;
-                self.teleport_seq[k].1 = stamp.seq;
+                let changed = self.teleport_seen[k].1 != stamp;
+                self.teleport_seen[k].1 = stamp;
                 changed
             }
             Err(k) => {
-                self.teleport_seq.insert(k, (entity, stamp.seq));
+                self.teleport_seen.insert(k, (entity, stamp));
                 false
             }
         }
@@ -2167,5 +2239,32 @@ mod tests {
                 "{tick_hz} Hz, far over the cap"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod teleport_tests {
+    use super::*;
+    use euc_ecs::WorldDesc;
+
+    /// NETC-41 review C1 (ruling A4): the stamp is judged only when it came with the compared
+    /// state's tick. A kept stamp of another tick judges nothing and moves no baseline.
+    #[test]
+    fn a_kept_stamp_of_another_tick_judges_nothing() {
+        let mut world = World::new(WorldDesc::default());
+        let e = world.spawn();
+        let mut p = PredictionClient::new(Prediction::new(), PredictionConfig::default());
+        let keep = |p: &PredictionClient, tick: u64, seq: u8| {
+            lock_stamps(&p.stamps).insert(e.to_bits(), (e, tick, NetTeleport { seq, tick: 1 }));
+        };
+        keep(&p, 10, 0);
+        assert!(!p.note_teleport(e, 10), "the first stamp is a baseline");
+        // A changed stamp kept at tick 12 does not belong to the state of tick 11.
+        keep(&p, 12, 1);
+        assert!(!p.note_teleport(e, 11));
+        assert_eq!(p.teleport_seen, vec![(e, NetTeleport { seq: 0, tick: 1 })]);
+        // With its own state it is the teleport.
+        assert!(p.note_teleport(e, 12));
+        assert!(!p.note_teleport(e, 12), "accepted once");
     }
 }

@@ -1456,3 +1456,28 @@ call's request body is wiped once encoded.
 1. No secrets, tokens or keys in the repository.
 2. Anything that runs publicly is deployed by a person.
 3. Player data export and deletion work from the first version.
+
+### ONLN-31 A server allocation tells a browser client where its gateway is
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | ONLN-26, TRAN-43 | todo |
+
+**Goal.** Filed by `reviews/ver34-scope-ruling.md` (F4). `ServerAllocation` carries
+`endpoint: SocketAddr` and a connect token. A browser cannot send UDP: it reaches a server only through
+the gateway beside it (TRAN-35, TRAN-43). A web client that queues today gets an address it cannot use.
+
+**Scope.**
+- `MatchRequest` says whether the client plays over UDP or WebTransport.
+- `ServerAllocation` gains `web_gateway: Option<String>` (an https URL) as a new optional proto field,
+  regenerated with `cargo run -p xtask -- proto`. It is filled from the fleet's record of the server's
+  gateway sidecar for a WebTransport request.
+- A WebTransport request to a region whose servers have no gateway is refused with
+  `FailedPrecondition`.
+- The allocation never carries certificate hashes: a deployed gateway uses the web PKI.
+- `FakeOnline` and the contract cover it.
+
+**Tests.** The contract on `FakeOnline` and the real service: a UDP request gets no gateway, a
+WebTransport request gets one, and a region without one refuses.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md).

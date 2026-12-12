@@ -360,6 +360,13 @@ pub fn make_networked(world: &mut World, pawn: Entity, class: NetClass) -> Optio
         .insert(pawn, NetMovementParams::capture(&params))
         .ok()?;
     world.insert(pawn, rig).ok()?;
+    // The teleport stamp from the start, so it is in the pawn's `Spawn` and a teleport moves no
+    // archetype (NETC-41, ruling A5).
+    if world.get::<euc_netcode::NetTeleport>(pawn).is_none() {
+        world
+            .insert(pawn, euc_netcode::NetTeleport::default())
+            .ok()?;
+    }
     if stepped_by_prediction(world, pawn) {
         world.insert(pawn, ExternalStep).ok()?;
     }

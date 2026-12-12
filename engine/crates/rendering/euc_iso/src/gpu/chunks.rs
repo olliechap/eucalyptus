@@ -519,7 +519,8 @@ impl GpuChunkCache {
         }
     }
 
-    /// Applies [`crate::FLUTTER_FPS`], as [`ChunkCache::apply_setting`] does.
+    /// Applies [`crate::FLUTTER_FPS`] or [`crate::REDUCED_MOTION`], as
+    /// [`ChunkCache::apply_setting`] does.
     pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
         self.layout.apply_setting(key, value)
     }
@@ -534,9 +535,20 @@ impl GpuChunkCache {
         self.layout.flutter_step()
     }
 
-    /// Sets the flutter step directly.
+    /// Sets the flutter step directly; 0 while reduced motion is on.
     pub fn set_flutter_step(&mut self, step: u32) {
         self.layout.set_flutter_step(step);
+    }
+
+    /// Holds swaying scenery still while `on`, as [`ChunkCache::set_reduced_motion`] does
+    /// (ISO-28).
+    pub fn set_reduced_motion(&mut self, on: bool) {
+        self.layout.set_reduced_motion(on);
+    }
+
+    /// Whether swaying scenery is held still.
+    pub fn reduced_motion(&self) -> bool {
+        self.layout.reduced_motion()
     }
 
     /// Sets the flutter step from the frame clock, as [`ChunkCache::set_flutter_time`] does.
@@ -922,15 +934,15 @@ impl GpuChunkCache {
     /// span (infinities the wrong way round for none).
     fn parts(&self, proj: &IsoProjection, view: [u32; 2]) -> (Vec<Part<'_>>, f32, f32) {
         let origin = floored(proj);
-        let step = self.layout.flutter_step();
+        let step = self.layout.sway_step();
         let mut parts = Vec::new();
         let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
         for b in self.baked.values() {
             let still = b.raster.iter().map(|r| (r, 0, true));
-            let swaying = b
-                .flutter
-                .iter()
-                .map(|(s, r)| (r, sway_offset(s.phase, step, s.amplitude), false));
+            let swaying = b.flutter.iter().map(|(s, r)| {
+                let dx = step.map_or(0, |step| sway_offset(s.phase, step, s.amplitude));
+                (r, dx, false)
+            });
             for (raster, dx, still) in still.chain(swaying) {
                 let rect = rect_in(raster, origin, dx);
                 if !lands(rect, view) {

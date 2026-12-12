@@ -408,6 +408,11 @@ struct Planned {
 /// Scratch reused across ticks, so a steady send allocates nothing.
 #[derive(Debug, Default)]
 struct Scratch {
+    /// This send's sampled snapshot digests (REPL-47), moved into the rings after it.
+    #[cfg(feature = "tools")]
+    digests: Vec<crate::digest::SnapshotDigest>,
+    #[cfg(feature = "tools")]
+    digest_state: StateBuf,
     nets: Vec<NetEntity>,
     spawns: Vec<NetEntity>,
     /// A view's dirty entities this send, sorted.
@@ -557,6 +562,11 @@ pub struct ReplicationServer {
     keyframe_pins: Vec<euc_kernel::code_pin::CodePin>,
     /// Set when a recording starts: no source is added after.
     keyframe_hooks_closed: bool,
+    /// REPL-47: when to digest a sent snapshot, and the digests by connection.
+    #[cfg(feature = "tools")]
+    digest_sampler: Option<crate::digest::DigestSampler>,
+    #[cfg(feature = "tools")]
+    digests: BTreeMap<ConnectionId, crate::digest::DigestRing>,
     table: Table<Record>,
     by_entity: ByEntity,
     /// Per index, the generation of the latest NetEntity there.
@@ -754,6 +764,10 @@ impl ReplicationServer {
             keyframe_sources: Vec::new(),
             keyframe_pins: Vec::new(),
             keyframe_hooks_closed: false,
+            #[cfg(feature = "tools")]
+            digest_sampler: None,
+            #[cfg(feature = "tools")]
+            digests: BTreeMap::new(),
             table: Table::default(),
             by_entity: ByEntity::default(),
             generations: Vec::new(),
@@ -1031,6 +1045,30 @@ impl ReplicationServer {
     }
 
     /// The tick rate the server's `Hello` announces; the plugin sets it from the kernel clock.
+    /// REPL-47 (`tools`): digest every `SnapshotMsg` sent at a tick divisible by the sampler's
+    /// `every_ticks`, or none (`None`, the default).
+    #[cfg(feature = "tools")]
+    pub fn set_digest_sampler(&mut self, sampler: Option<crate::digest::DigestSampler>) {
+        self.digest_sampler = sampler;
+        for &id in self.clients.keys() {
+            self.digests
+                .entry(id)
+                .or_insert_with(crate::digest::DigestRing::new);
+        }
+    }
+
+    /// The last [`crate::DIGEST_RING`] snapshot digests sent to `connection`, oldest first.
+    #[cfg(feature = "tools")]
+    pub fn snapshot_digests(
+        &self,
+        connection: ConnectionId,
+    ) -> impl Iterator<Item = &crate::digest::SnapshotDigest> + '_ {
+        self.digests
+            .get(&connection)
+            .into_iter()
+            .flat_map(|r| r.iter())
+    }
+
     pub fn set_tick_rate(&mut self, hz: u16) {
         self.tick_rate = hz;
         self.relevancy.set_tick_rate(hz);
@@ -1654,6 +1692,8 @@ impl ReplicationServer {
                 .map(|c| c.0)
                 .max()
                 .unwrap_or(priority::UNIT),
+            #[cfg(feature = "tools")]
+            digest: self.digest_sampler,
             min_due: self
                 .class_times
                 .iter()
@@ -1686,6 +1726,8 @@ impl ReplicationServer {
         cx.scratch.facts_used = 0;
         let mut stalled = Vec::new();
         cx.scratch.timed_out.clear();
+        #[cfg(feature = "tools")]
+        cx.scratch.digests.clear();
         for (&id, view) in self.clients.iter_mut() {
             let Some(conn) = endpoint.connection_mut(id) else {
                 view.walked = false;
@@ -1714,6 +1756,13 @@ impl ReplicationServer {
             send_client(&mut cx, conn, view, &mut report);
         }
         // A join whose batch was never acked ends with the connection (REPL-10).
+        #[cfg(feature = "tools")]
+        for d in self.scratch.digests.drain(..) {
+            self.digests
+                .entry(d.connection)
+                .or_insert_with(crate::digest::DigestRing::new)
+                .push(d);
+        }
         for i in 0..self.scratch.timed_out.len() {
             let id = self.scratch.timed_out[i];
             tracing::warn!(
@@ -2985,6 +3034,9 @@ struct SendCtx<'a> {
     /// The highest component priority, quantised, and the shortest due time of any class.
     comp_max: u8,
     min_due: u32,
+    /// REPL-47's sampler, when set.
+    #[cfg(feature = "tools")]
+    digest: Option<crate::digest::DigestSampler>,
 }
 
 impl SendCtx<'_> {
@@ -4142,6 +4194,8 @@ fn send_full_states(
         };
         match put(conn, cx.channels.snapshot, &cx.scratch.msg[..len], report) {
             Put::Sent(_) => {
+                #[cfg(feature = "tools")]
+                sample_digest(cx, entries, true);
                 for p in entries {
                     report.full_states += 1;
                     if let Some(slot) = view.spawned.slot(p.net) {
@@ -4942,6 +4996,51 @@ fn judge(cx: &SendCtx<'_>, view: &mut ClientState, net: NetEntity, slot: usize) 
     }
 }
 
+/// REPL-47: on a sampled tick, the digest of a sent `SnapshotMsg`'s `entries` (in wire order),
+/// over each entity's whole state at the tick as this connection is sent it: from the history
+/// with the connection's filter, or, for the oracle's full states, from the source.
+#[cfg(feature = "tools")]
+fn sample_digest(cx: &mut SendCtx<'_>, entries: &[Planned], from_source: bool) {
+    if !cx.digest.is_some_and(|d| d.due(cx.tick)) {
+        return;
+    }
+    let mut hash = crate::digest::Fnv::default();
+    let mut state = std::mem::take(&mut cx.scratch.digest_state);
+    let owner = OwnerHistory {
+        exact: cx.exact,
+        ids: cx.exact_ids,
+    };
+    for p in entries {
+        if from_source {
+            state.clear();
+            let meta = cx.meta;
+            let facts = p.facts;
+            let st = &mut state;
+            cx.source.each(p.net, |c, bits, bytes| {
+                let (stream, condition) = meta[usize::from(c.index())];
+                if stream == StreamKind::Snapshot && passes(condition, facts) {
+                    st.push(c, bits, bytes);
+                }
+            });
+        } else {
+            filtered(
+                cx.history, owner, p.net, cx.tick, p.facts, cx.meta, &mut state,
+            );
+        }
+        hash.entity(p.net, state.exact, state.len(), state.iter());
+    }
+    cx.scratch.digest_state = state;
+    cx.scratch.digests.push(crate::digest::SnapshotDigest {
+        tick: cx.tick,
+        piece: entries
+            .first()
+            .map_or(u64::MAX, |p| u64::from(p.net.to_bits())),
+        connection: cx.id,
+        digest: hash.finish(),
+        entities: entries.len() as u32,
+    });
+}
+
 /// Puts `plan` in wire order: groups by offset, largest first, and by index within a group.
 fn order_plan(plan: &mut [Planned]) {
     plan.sort_unstable_by_key(|p| (std::cmp::Reverse(p.offset), p.net.index()));
@@ -4981,6 +5080,8 @@ fn flush_plan(
     };
     let result = match put {
         Put::Sent(id) => {
+            #[cfg(feature = "tools")]
+            sample_digest(cx, plan, false);
             if view.slot_set {
                 note_slot(view, id, tick);
             }

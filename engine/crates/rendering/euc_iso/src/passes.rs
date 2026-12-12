@@ -37,9 +37,18 @@ impl Default for EdgeStyle {
 }
 
 impl IsoShading {
-    /// Applies one of this module's settings ([`crate::DITHER`], [`EDGE_OUTLINES`]). True when
-    /// the key is one of them and the value fits.
+    /// Applies one of this module's settings ([`crate::DITHER`], [`crate::DITHER_AMOUNT`],
+    /// [`EDGE_OUTLINES`]). True when the key is one of them and the value fits.
     pub fn apply_setting(&mut self, key: &str, value: &SettingValue) -> bool {
+        if key == crate::DITHER_AMOUNT {
+            return match value.as_f64() {
+                Some(v) if v.is_finite() => {
+                    self.dither_amount = (v as f32).clamp(0.0, 1.0);
+                    true
+                }
+                _ => false,
+            };
+        }
         let field = match key {
             crate::DITHER => &mut self.dither,
             EDGE_OUTLINES => &mut self.edge_outlines,

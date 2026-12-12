@@ -1,8 +1,10 @@
 // Isometric pixel rendering settings. Format: docs/game-engine/settings.md.
 //
-// This module owns `iso.`. `euc_iso::IsoShading` reads the first two (ISO-03, ISO-04),
-// `ChunkCache::apply_setting` reads `iso.flutter_fps` (ISO-09) and `CutAway::apply_setting`
-// reads `iso.cut_away_density` (ISO-11).
+// This module owns `iso.`. `euc_iso::IsoShading` reads the first two (ISO-03, ISO-04) and
+// `iso.dither_amount` (ISO-26), `ChunkCache::apply_setting` reads `iso.flutter_fps` (ISO-09) and
+// `CutAway::apply_setting` reads `iso.cut_away_density` (ISO-11). `ChunkCache::apply_setting`
+// also reads `ui.reduced_motion`, which player settings own, and holds swaying scenery still
+// while it is on (ISO-28).
 (
     module: "iso",
     prefixes: ["iso."],
@@ -28,6 +30,20 @@
             default: true,
             scope: Game,
             phase: 3,
+            spec: "Purpose and scope",
+            live: true,
+        ),
+        // 1 is the full-step dither ISO-03 built; a game that wants softer faces lowers it, and a
+        // ramp may carry its own amount (`Ramp::with_dither`, ISO-26).
+        (
+            key: "iso.dither_amount",
+            name: "Dither amount",
+            help: "How wide a band of light the dither blends across between two ramp steps. 1 blends across the whole step; lower values keep more of each face one colour; 0 shows hard bands.",
+            section: "Isometric",
+            kind: Float(min: 0.0, max: 1.0),
+            default: 1.0,
+            scope: Game,
+            phase: 4,
             spec: "Purpose and scope",
             live: true,
         ),

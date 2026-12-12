@@ -1,6 +1,11 @@
 //! Time as the sans-IO core sees it: a microsecond count passed in by the caller.
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::time::{SystemTime, UNIX_EPOCH};
+// std's `SystemTime::now` panics in a browser build; web-time reads the page's `Date.now()`
+// (KERN-45).
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use web_time::{SystemTime, UNIX_EPOCH};
 
 /// A point in time in microseconds. The core never reads a clock: callers pass `now` in.
 ///

@@ -221,3 +221,14 @@ async fn a_refused_or_ended_session_is_closed() {
         io.state()
     );
 }
+
+/// The wall clock in a browser (KERN-45): std's `SystemTime::now` panics on wasm32, so
+/// `NetInstant::now` reads the page's clock; it is after 2020-01-01 and never goes back.
+#[wasm_bindgen_test]
+fn the_wall_clock_reads_the_pages_time() {
+    const JAN_2020: u64 = 1_577_836_800;
+    let first = NetInstant::now();
+    assert!(first.as_secs() > JAN_2020, "{first:?}");
+    let second = NetInstant::now();
+    assert!(second >= first, "{second:?} < {first:?}");
+}

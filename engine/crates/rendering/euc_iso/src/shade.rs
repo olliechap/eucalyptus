@@ -11,6 +11,10 @@ use crate::projection::{IsoBasis, IsoProjection};
 /// `iso.dither`: blends neighbouring ramp steps with a 4×4 Bayer dither. Off shows hard bands.
 pub const DITHER: &str = "iso.dither";
 
+/// `iso.dither_amount`: how wide a band of light, in ramp steps, the dither blends across
+/// (ISO-26). 1 is the full step; 0 rounds to the nearest step.
+pub const DITHER_AMOUNT: &str = "iso.dither_amount";
+
 /// The most steps a ramp holds.
 pub const MAX_RAMP_STEPS: usize = 16;
 
@@ -76,17 +80,70 @@ impl Grain {
     }
 }
 
+/// One step of a ramp recipe (ISO-27): the base colour scaled by `scale`, then mixed toward
+/// `toward` by `mix` (0 keeps the scaled base, 1 is `toward`), per channel in sRGB bytes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RampStep {
+    pub scale: f32,
+    pub toward: Rgba8,
+    pub mix: f32,
+}
+
+impl RampStep {
+    pub const fn new(scale: f32, toward: Rgba8, mix: f32) -> Self {
+        Self { scale, toward, mix }
+    }
+
+    /// The step's colour for `base`: `base × scale + (toward − base × scale) × mix` on each of
+    /// red, green and blue, rounded and clamped to a byte, with the base's alpha. A scale or mix
+    /// that is not finite counts as 1 and 0.
+    pub fn apply(&self, base: Rgba8) -> Rgba8 {
+        let scale = if self.scale.is_finite() {
+            self.scale
+        } else {
+            1.0
+        };
+        let mix = if self.mix.is_finite() {
+            self.mix.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let ch = |i: usize| {
+            let scaled = base[i] as f32 * scale;
+            let v = scaled + (self.toward[i] as f32 - scaled) * mix;
+            v.round().clamp(0.0, 255.0) as u8
+        };
+        [ch(0), ch(1), ch(2), base[3]]
+    }
+}
+
 /// A material's colours from darkest to lightest: a few steps, built by hand or generated.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ramp {
     steps: Vec<Rgba8>,
     grain: Option<Grain>,
+    /// The ramp's own dither amount (ISO-26), in place of the scene's.
+    dither: Option<f32>,
+    /// The lowest step the ramp picks (ISO-26).
+    lowest: usize,
 }
 
 impl Ramp {
     /// `None` without steps or with more than [`MAX_RAMP_STEPS`].
     pub fn new(steps: Vec<Rgba8>) -> Option<Self> {
-        (!steps.is_empty() && steps.len() <= MAX_RAMP_STEPS).then_some(Self { steps, grain: None })
+        (!steps.is_empty() && steps.len() <= MAX_RAMP_STEPS).then_some(Self {
+            steps,
+            grain: None,
+            dither: None,
+            lowest: 0,
+        })
+    }
+
+    /// A ramp built from `base` by a recipe (ISO-27), one step per [`RampStep`], darkest first:
+    /// for styles that define their ramps by a formula in sRGB. `None` for an empty recipe or
+    /// one longer than [`MAX_RAMP_STEPS`].
+    pub fn from_recipe(base: Rgba8, recipe: &[RampStep]) -> Option<Self> {
+        Self::new(recipe.iter().map(|s| s.apply(base)).collect())
     }
 
     /// The ramp with a surface grain (ISO-18).
@@ -99,6 +156,40 @@ impl Ramp {
 
     pub fn grain(&self) -> Option<&Grain> {
         self.grain.as_ref()
+    }
+
+    /// The ramp with a dither amount of its own (ISO-26), used in place of
+    /// [`IsoShading::dither_amount`] when the scene dithers: 1 is the full step, 0 rounds. A
+    /// value that is not finite is ignored; others are clamped to 0 to 1.
+    pub fn with_dither(self, amount: f32) -> Self {
+        Self {
+            dither: amount.is_finite().then(|| amount.clamp(0.0, 1.0)),
+            ..self
+        }
+    }
+
+    /// The ramp never picks a step below `step` (ISO-26): light still spreads over every step,
+    /// and the levels that would pick a lower one pick `step`. Clamped to the top step.
+    pub fn with_lowest_step(self, step: usize) -> Self {
+        Self {
+            lowest: step.min(self.steps.len() - 1),
+            ..self
+        }
+    }
+
+    /// A solid finish for figures (ISO-26): no dither and never the darkest step.
+    pub fn solid(self) -> Self {
+        self.with_dither(0.0).with_lowest_step(1)
+    }
+
+    /// The ramp's own dither amount, if it has one.
+    pub fn dither(&self) -> Option<f32> {
+        self.dither
+    }
+
+    /// The lowest step the ramp picks.
+    pub fn lowest_step(&self) -> usize {
+        self.lowest
     }
 
     /// `steps` colours (2 to [`MAX_RAMP_STEPS`]) around `base`, from a dark shadow to a light
@@ -146,6 +237,8 @@ impl Ramp {
         Self {
             steps: out,
             grain: None,
+            dither: None,
+            lowest: 0,
         }
     }
 
@@ -154,7 +247,7 @@ impl Ramp {
     }
 
     /// The step for a light level in 0 to 1, dithered by `threshold` (0 to 1, from the Bayer
-    /// matrix) or rounded when `threshold` is `None`.
+    /// matrix) or rounded when `threshold` is `None`, never below [`Ramp::lowest_step`].
     pub fn pick(&self, light: f32, threshold: Option<f32>) -> Rgba8 {
         let n = self.steps.len();
         let f = light.clamp(0.0, 1.0) * (n - 1) as f32;
@@ -164,7 +257,7 @@ impl Ramp {
             Some(_) => lo as usize,
             None => f.round() as usize,
         };
-        self.steps[i.min(n - 1)]
+        self.steps[i.clamp(self.lowest, n - 1)]
     }
 }
 
@@ -272,12 +365,18 @@ impl Sun {
 }
 
 /// How [`IsoFrame::shade`] works, from the module's settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IsoShading {
     /// [`DITHER`].
     pub dither: bool,
     /// [`crate::EDGE_OUTLINES`]: [`IsoFrame::edges`] does nothing when off.
     pub edge_outlines: bool,
+    /// [`DITHER_AMOUNT`] (ISO-26): the width, in ramp steps, of the band the dither blends
+    /// across, 0 to 1. A ramp's own [`Ramp::with_dither`] wins over it. Keep it a number:
+    /// shading reads NaN as 0, but a NaN never equals itself, so
+    /// [`ChunkCache::shade_baked`](crate::ChunkCache::shade_baked) would shade every chunk on
+    /// every call. `apply_setting` refuses one.
+    pub dither_amount: f32,
 }
 
 impl Default for IsoShading {
@@ -285,8 +384,23 @@ impl Default for IsoShading {
         Self {
             dither: true,
             edge_outlines: true,
+            dither_amount: 1.0,
         }
     }
+}
+
+/// The threshold a Bayer `threshold` becomes with a dither `amount` (ISO-26): the band the
+/// dither spans narrows round the midpoint between two steps, `0.5 + (threshold - 0.5) ×
+/// amount`. An amount of 1 keeps the threshold, and one of 0 or less (or not finite) gives
+/// `None`, which rounds, so it picks exactly the steps [`DITHER`] off picks.
+pub fn dither_threshold(threshold: f32, amount: f32) -> Option<f32> {
+    if !(amount.is_finite() && amount > 0.0) {
+        return None;
+    }
+    if amount >= 1.0 {
+        return Some(threshold);
+    }
+    Some(0.5 + (threshold - 0.5) * amount)
 }
 
 /// The Bayer threshold (0 to 1) of a pixel, fixed to the world: `x`, `y` are canvas pixels and
@@ -401,6 +515,7 @@ pub(crate) struct ShadeAt<'a> {
     palette: &'a Palette,
     sun: &'a Sun,
     dither: bool,
+    dither_amount: f32,
     offset: Option<StepOffset<'a>>,
 }
 
@@ -418,6 +533,7 @@ impl<'a> ShadeAt<'a> {
             palette,
             sun,
             dither: shading.dither,
+            dither_amount: shading.dither_amount,
             offset,
         }
     }
@@ -447,7 +563,12 @@ impl<'a> ShadeAt<'a> {
                 light += steps / span;
             }
         }
-        let threshold = self.dither.then(|| bayer_threshold(x, y, self.origin));
+        let threshold = if self.dither {
+            let amount = ramp.dither.unwrap_or(self.dither_amount);
+            dither_threshold(bayer_threshold(x, y, self.origin), amount)
+        } else {
+            None
+        };
         t.color = ramp.pick(light, threshold);
         if mark {
             t.flags |= Texel::SHADED;

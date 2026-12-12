@@ -1235,6 +1235,12 @@ impl Connection {
         self.loss.sum(now)
     }
 
+    /// Path MTU discovery off for this connection: it stays at `net.mtu_floor` (a relayed
+    /// browser's, KERN-45).
+    pub(crate) fn hold_mtu_at_floor(&mut self) {
+        self.pmtu = Pmtu::new(self.config.mtu, self.config.mtu);
+    }
+
     /// Starts the path MTU search again, so the next flush may probe.
     #[cfg(test)]
     pub(crate) fn restart_pmtu(&mut self) {

@@ -110,19 +110,47 @@ pub fn find_chromium() -> Option<PathBuf> {
     None
 }
 
+/// How [`Browser::launch_with`] starts Chromium. The default is the smokes': headless, on
+/// SwiftShader.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    /// A window a person can watch, rather than headless.
+    pub headed: bool,
+    /// Chrome's own adapter choice: no SwiftShader switches.
+    pub real_gpu: bool,
+}
+
 /// A headless Chromium with its own throwaway profile. Dropping it ends the process and removes
 /// the profile.
 pub struct Browser {
     child: Child,
     profile: PathBuf,
     port: u16,
+    /// The arguments this launch gave Chrome, for a report to show which flags a run had.
+    args: Vec<String>,
 }
 
 impl Browser {
+    /// The arguments the launch gave Chrome.
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+
     /// Starts `exe` headless with SwiftShader for WebGL, so it needs no GPU, with a window of
     /// `size` CSS pixels and the `extra` switches (the ones that turn WebGPU on or off, and may
     /// pick another ANGLE backend with `--use-angle=`).
     pub fn launch(exe: &Path, size: (u32, u32), extra: &[&str]) -> Result<Self, String> {
+        Self::launch_with(exe, size, extra, Launch::default())
+    }
+
+    /// [`Self::launch`] with a choice of window and adapter: a person's run on real hardware
+    /// (VER-33's `web-budget`) opens a window and leaves the GPU to Chrome.
+    pub fn launch_with(
+        exe: &Path,
+        size: (u32, u32),
+        extra: &[&str],
+        launch: Launch,
+    ) -> Result<Self, String> {
         let profile =
             std::env::temp_dir().join(format!("euc-smoke-profile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&profile);
@@ -132,8 +160,11 @@ impl Browser {
         if running_as_root() {
             command.arg("--no-sandbox");
         }
-        let mut child = command
-            .arg("--headless=new")
+        if !launch.headed {
+            command.arg("--headless=new");
+        }
+        let software = !launch.real_gpu;
+        command
             .arg("--remote-debugging-port=0")
             .arg("--remote-debugging-address=127.0.0.1")
             .arg(format!("--user-data-dir={}", profile.display()))
@@ -141,11 +172,11 @@ impl Browser {
             .args(extra)
             // SwiftShader's GL unless `extra` picks another ANGLE backend (the WebGPU run's).
             .args(
-                (!extra.iter().any(|s| s.starts_with("--use-angle=")))
+                (software && !extra.iter().any(|s| s.starts_with("--use-angle=")))
                     .then_some("--use-angle=swiftshader"),
             )
+            .args(software.then_some("--enable-unsafe-swiftshader"))
             .args([
-                "--enable-unsafe-swiftshader",
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--disable-extensions",
@@ -154,7 +185,12 @@ impl Browser {
                 "--disable-sync",
                 "--mute-audio",
                 "about:blank",
-            ])
+            ]);
+        let args = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -185,6 +221,7 @@ impl Browser {
             child,
             profile,
             port: 0,
+            args,
         };
         browser.port = match port.recv_timeout(CALL_TIMEOUT) {
             Ok(Ok(port)) => port,
@@ -221,6 +258,68 @@ impl Browser {
             events: Vec::new(),
         })
     }
+
+    /// The browser's own target, for the domains a page has not (`SystemInfo`, `Browser`).
+    pub fn browser_target(&self) -> Result<Page, String> {
+        let version = http_get(self.port, "/json/version")?;
+        let version: Value =
+            serde_json::from_str(&version).map_err(|e| format!("DevTools /json/version: {e}"))?;
+        let url = version["webSocketDebuggerUrl"]
+            .as_str()
+            .ok_or("Chromium named no browser target")?;
+        let path = url
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
+            .ok_or_else(|| format!("odd DevTools address {url}"))?;
+        Ok(Page {
+            socket: WebSocket::connect(self.port, path)?,
+            next_id: 0,
+            events: Vec::new(),
+        })
+    }
+}
+
+/// Which browser [`find_chrome`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// Desktop Google Chrome, from its install folder or `PATH`.
+    Chrome,
+    /// Whatever `CHROME` names (Chrome, or Edge, labelled as such by its version).
+    Given,
+    /// Playwright's or another Chromium, only when it was allowed.
+    Chromium,
+}
+
+/// Desktop Google Chrome for a budget run (VER-52): `CHROME`, then Chrome's install folders,
+/// then `google-chrome`, `google-chrome-stable` or `chrome` on `PATH`; any Chromium
+/// ([`find_chromium`]) only when `allow_chromium`.
+pub fn find_chrome(allow_chromium: bool) -> Option<(PathBuf, Found)> {
+    if let Some(path) = std::env::var_os("CHROME").map(PathBuf::from) {
+        return path.is_file().then_some((path, Found::Given));
+    }
+    if let Some(chrome) = installed_chrome().into_iter().find(|p| p.is_file()) {
+        return Some((chrome, Found::Chrome));
+    }
+    let names: &[&str] = if cfg!(windows) {
+        &["chrome.exe"]
+    } else {
+        &["google-chrome-stable", "google-chrome", "chrome"]
+    };
+    let on_path = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .unwrap_or_default();
+    for dir in &on_path {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some((candidate, Found::Chrome));
+            }
+        }
+    }
+    if allow_chromium {
+        return find_chromium().map(|path| (path, Found::Chromium));
+    }
+    None
 }
 
 impl Drop for Browser {

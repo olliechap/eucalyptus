@@ -81,6 +81,64 @@ pub enum Prim<'a> {
     },
 }
 
+impl<'a> Prim<'a> {
+    /// The primitive scaled by `k` about `pivot` (ISO-29): points move to `pivot + (p − pivot)
+    /// × k`, and radii, halves and heights scale by `k`; yaw is kept. A sprite's feet move but
+    /// the sprite keeps its size, since pixel art does not resample. A `k` of 1, or one that is
+    /// not positive and finite, returns the primitive unchanged.
+    pub fn scaled_about(self, pivot: Vec3, k: f32) -> Self {
+        if !(k > 0.0 && k.is_finite()) || k == 1.0 {
+            return self;
+        }
+        let at = |p: Vec3| pivot + (p - pivot) * k;
+        match self {
+            Prim::Box { center, half, yaw } => Prim::Box {
+                center: at(center),
+                half: half * k,
+                yaw,
+            },
+            Prim::Sphere { center, radius } => Prim::Sphere {
+                center: at(center),
+                radius: radius * k,
+            },
+            Prim::Capsule { a, b, radius } => Prim::Capsule {
+                a: at(a),
+                b: at(b),
+                radius: radius * k,
+            },
+            Prim::Cylinder {
+                base,
+                radius,
+                height,
+            } => Prim::Cylinder {
+                base: at(base),
+                radius: radius * k,
+                height: height * k,
+            },
+            Prim::Roof {
+                base,
+                half,
+                height,
+                yaw,
+            } => Prim::Roof {
+                base: at(base),
+                half: half * k,
+                height: height * k,
+                yaw,
+            },
+            Prim::Sprite {
+                feet,
+                image,
+                anchor,
+            } => Prim::Sprite {
+                feet: at(feet),
+                image,
+                anchor,
+            },
+        }
+    }
+}
+
 /// What a primitive's pixels are painted with. Sprites always use their own texels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Paint {
@@ -161,6 +219,21 @@ impl<'a> Draw<'a> {
     pub const fn with_side_paint(self, side: Paint) -> Self {
         Self {
             side: Some(side),
+            ..self
+        }
+    }
+
+    /// The draw scaled by `k` about `pivot` (ISO-29), as [`Prim::scaled_about`]: a figure or
+    /// creature built as a list of draws, at another size. The anchor, a ground point, moves
+    /// with the pivot's x and y. Paints and sway are kept.
+    pub fn scaled_about(self, pivot: Vec3, k: f32) -> Self {
+        if !(k > 0.0 && k.is_finite()) || k == 1.0 {
+            return self;
+        }
+        let p = Vec2::new(pivot.x, pivot.y);
+        Self {
+            prim: self.prim.scaled_about(pivot, k),
+            anchor: self.anchor.map(|a| p + (a - p) * k),
             ..self
         }
     }

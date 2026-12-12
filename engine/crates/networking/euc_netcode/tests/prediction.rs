@@ -453,6 +453,7 @@ fn registry(world: &mut World) -> Arc<ReplicationRegistry> {
     b.register::<SpawnKey>().unwrap();
     b.register::<ShotTag>().unwrap();
     b.register::<Rank>().unwrap();
+    b.register::<euc_netcode::NetTeleport>().unwrap();
     b.register_class(NetClassDesc::new("pawn", 150.0)).unwrap();
     b.register_class(NetClassDesc::new("shot", 150.0)).unwrap();
     Arc::new(b.finish(world).unwrap())
@@ -536,6 +537,9 @@ struct Client {
     skip_reconciles: u64,
     skip_allocations: u64,
     plain_allocations: u64,
+    /// NETC-41 review C1: written over the own pawn's `NetTeleport` in the client world after
+    /// each receive, before the reconcile, so the world holds a stamp no state carried.
+    world_stamp: Option<euc_netcode::NetTeleport>,
 }
 
 /// A frame between two ticks on which a reconcile corrected the own pawn (REND-17).
@@ -695,6 +699,7 @@ impl Scene {
                 skip_reconciles: 0,
                 skip_allocations: 0,
                 plain_allocations: u64::MAX,
+                world_stamp: None,
             });
         }
         let class = reg.class("pawn").unwrap();
@@ -719,6 +724,10 @@ impl Scene {
                         vz: 0.0,
                     },
                 )
+                .unwrap();
+            // NETC-41: every entity the server may teleport carries the stamp from its spawn.
+            world
+                .insert(e, euc_netcode::NetTeleport::default())
                 .unwrap();
             e
         };
@@ -902,6 +911,9 @@ impl Scene {
                 .receive(&mut c.world, &mut c.endpoint, &c.events)
                 .unwrap();
             let own = pawn_nets[i].and_then(|n| c.core.map().entity(n));
+            if let (Some(e), Some(stamp)) = (own, c.world_stamp) {
+                c.world.insert(e, stamp).unwrap();
+            }
             let drawn_before = own.and_then(|e| drawn(&c.world, e));
             // REND-17: a frame between two ticks, a quarter or three quarters of the way.
             let alpha = if tick.is_multiple_of(2) { 0.25 } else { 0.75 };
@@ -3644,4 +3656,155 @@ fn prediction_trace() {
         writeln!(out, "{line}").unwrap();
     }
     out.flush().unwrap();
+}
+
+/// NETC-41: the server teleports pawn `i` by `dx` metres along x and bumps its stamp, in the
+/// tick it is about to run.
+fn teleport(s: &mut Scene, i: usize, dx: f32) {
+    shove(s, i, dx);
+    let tick = s.server_tick + 1;
+    euc_netcode::mark_teleport_at(&mut s.server_world, s.pawns[i], tick);
+}
+
+/// NETC-41, ruling A4: the client misses three steps right after a teleport, so one reconcile
+/// takes several states, the teleport's the older ones. The stamp judged is the newest state's,
+/// which carries the bump: one teleport, no correction of 20 m.
+#[test]
+fn two_states_between_reconciles_with_the_teleport_in_the_older_one() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    let before = s.clients[0].predict.stats().clone();
+    let from = s.clients[0].corrections.len();
+    teleport(&mut s, 0, 20.0);
+    s.run(1);
+    s.clients[0].frozen = 3;
+    let seen = watch(&mut s, 120);
+    let st = s.clients[0].predict.stats().clone();
+    assert_eq!(st.teleports - before.teleports, 1, "{st:?}");
+    assert_eq!(st.teleport_snaps, before.teleport_snaps, "{st:?}");
+    assert_eq!(st.snaps, before.snaps, "{st:?}");
+    // The reconcile that took it took more than one state since the last.
+    let k = seen
+        .iter()
+        .position(|v| v.report.teleports > 0)
+        .unwrap_or_else(|| panic!("{seen:?}"));
+    assert!(k >= 3, "taken after the client's three missed steps: {k}");
+    // No reconcile read the 20 m move as an error.
+    let worst = s.clients[0].corrections[from..]
+        .iter()
+        .copied()
+        .fold(0.0f32, f32::max);
+    assert!(worst < 5.0, "{worst}");
+    let (predicted, server) = s.pair(0, s.pawns[0]);
+    assert!(
+        PawnState::matches(&predicted, &server),
+        "{predicted:?} {server:?}"
+    );
+    // The other client predicts nothing of pawn 0.
+    assert_eq!(s.clients[1].predict.stats().teleports, 0);
+}
+
+/// NETC-41, ruling A4: a teleport whose state arrives older than the ring is skipped with the
+/// burst a latency spike delivers; the stamp last accepted does not move with it. The first
+/// state back inside the ring carries the bump and is taken as the teleport: no snap, no
+/// correction of 20 m.
+#[test]
+fn a_skipped_too_old_teleport_is_taken_from_the_first_state_inside_the_ring() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    let before = s.clients[0].predict.stats().clone();
+    let from = s.clients[0].corrections.len();
+    s.clients[0].endpoint.set_conditioner(&link(9, 0.0, 400.0));
+    teleport(&mut s, 0, 20.0);
+    s.run(2);
+    s.clients[0].endpoint.set_conditioner(&clean(0));
+    let seen = watch(&mut s, 360);
+    let st = s.clients[0].predict.stats().clone();
+    assert!(st.too_old_skipped > before.too_old_skipped, "{st:?}");
+    assert_eq!(st.teleports - before.teleports, 1, "{st:?}");
+    assert_eq!(st.teleport_snaps, before.teleport_snaps, "{st:?}");
+    assert_eq!(st.snaps, before.snaps, "{st:?}");
+    let skipped = seen
+        .iter()
+        .position(|v| v.report.too_old_skipped > 0)
+        .unwrap_or_else(|| panic!("{seen:?}"));
+    let taken = seen
+        .iter()
+        .position(|v| v.report.teleports > 0)
+        .unwrap_or_else(|| panic!("{seen:?}"));
+    assert!(taken > skipped, "skipped at {skipped}, taken at {taken}");
+    let worst = s.clients[0].corrections[from..]
+        .iter()
+        .copied()
+        .fold(0.0f32, f32::max);
+    assert!(worst < 5.0, "{worst}");
+    let (predicted, server) = s.pair(0, s.pawns[0]);
+    assert!(
+        PawnState::matches(&predicted, &server),
+        "{predicted:?} {server:?}"
+    );
+}
+
+/// NETC-41, ruling A6: a teleport whose state lands older than the ring (a 50 ms window, so
+/// every state does) is snapped to and counted in `teleports` and in `teleport_snaps`, never in
+/// `too_old` or the snaps.
+#[test]
+fn a_teleport_that_lands_too_old_is_counted_apart() {
+    let config = PredictionConfig {
+        max_rewind_ms: 50,
+        ..PredictionConfig::default()
+    };
+    let mut s = Scene::new(clean, config);
+    s.run(100);
+    let before = s.clients[0].predict.stats().clone();
+    assert!(before.too_old > 0, "{before:?}");
+    teleport(&mut s, 0, 20.0);
+    let seen = watch(&mut s, 30);
+    let st = s.clients[0].predict.stats().clone();
+    assert_eq!(st.teleports - before.teleports, 1, "{st:?}");
+    assert_eq!(st.teleport_snaps - before.teleport_snaps, 1, "{st:?}");
+    let k = seen
+        .iter()
+        .position(|v| v.report.teleports > 0)
+        .unwrap_or_else(|| panic!("{seen:?}"));
+    let r = &seen[k].report;
+    assert_eq!((r.teleport_snaps, r.too_old), (1, 0), "{r:?}");
+    // Every other state of the run snapped as too old, counted as before.
+    let others: u64 = seen.iter().map(|v| u64::from(v.report.too_old)).sum();
+    assert_eq!(st.too_old - before.too_old, others, "{st:?}");
+    assert_eq!(st.snaps - before.snaps, others, "{st:?}");
+}
+
+/// NETC-41 review C1 (ruling A4): the client world's `NetTeleport` differs from the stamp the
+/// compared state carried. For 30 steps a stamp no state carried is written into the world after
+/// each receive, before the reconcile: the states compared then carry the unchanged stamp and
+/// count no teleport. Then the server teleports the pawn while the world still holds that
+/// stamp: the state carrying the bump counts one teleport and no correction. Reading the world's
+/// stamp instead fails both halves.
+#[test]
+fn the_stamp_judged_is_the_states_not_the_worlds() {
+    let mut s = Scene::new(clean, PredictionConfig::default());
+    s.run(60);
+    let before = s.clients[0].predict.stats().clone();
+    let foreign = euc_netcode::NetTeleport {
+        seq: 200,
+        tick: 4321,
+    };
+    s.clients[0].world_stamp = Some(foreign);
+    s.run(30);
+    let st = s.clients[0].predict.stats().clone();
+    assert_eq!(st.teleports, before.teleports, "{st:?}");
+    assert!(in_history(&st) > in_history(&before), "{st:?}");
+    // The teleport, with the world still holding the foreign stamp.
+    let from = s.clients[0].corrections.len();
+    teleport(&mut s, 0, 20.0);
+    s.run(60);
+    let st = s.clients[0].predict.stats().clone();
+    assert_eq!(st.teleports - before.teleports, 1, "{st:?}");
+    let worst = s.clients[0].corrections[from..]
+        .iter()
+        .copied()
+        .fold(0.0f32, f32::max);
+    assert!(worst < 5.0, "{worst}");
+    s.clients[0].world_stamp = None;
 }

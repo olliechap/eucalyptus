@@ -342,6 +342,7 @@
             restart: true,
             phase: 4,
             spec: "Relay framing",
+            live: true,
         ),
         (
             // TRAN-35's gateway (reviews/tran35-crate-ruling.md C4). The spec names no numbers for

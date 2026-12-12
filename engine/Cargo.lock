@@ -1252,6 +1252,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "wasm-bindgen-test",
  "web-sys",
  "winit",
 ]
@@ -2004,6 +2005,7 @@ dependencies = [
  "euc_platform",
  "euc_reflect",
  "euc_verify_harness",
+ "getrandom 0.4.3",
  "gilrs",
  "libc",
  "libloading 0.9.0",
@@ -2011,6 +2013,7 @@ dependencies = [
  "socket2",
  "thiserror 2.0.21",
  "wasm-bindgen",
+ "wasm-bindgen-test",
  "web-sys",
  "web-time",
  "windows-sys 0.61.2",
@@ -2314,6 +2317,7 @@ dependencies = [
  "euc_kernel",
  "euc_netcode",
  "euc_physics",
+ "euc_reflect",
  "euc_replication",
  "euc_telemetry",
  "euc_transport",
@@ -2500,6 +2504,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "web-time",
 ]
 
 [[package]]
@@ -6797,6 +6802,40 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "web_net"
+version = "0.1.0"
+dependencies = [
+ "euc_client",
+ "euc_ecs",
+ "euc_input",
+ "euc_kernel",
+ "euc_netcode",
+ "euc_physics",
+ "euc_replication",
+ "euc_telemetry",
+ "euc_transport",
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "web_net_server"
+version = "0.1.0"
+dependencies = [
+ "euc_ecs",
+ "euc_input",
+ "euc_kernel",
+ "euc_netcode",
+ "euc_physics",
+ "euc_reflect",
+ "euc_replication",
+ "euc_server",
+ "euc_telemetry",
+ "euc_transport",
 ]
 
 [[package]]

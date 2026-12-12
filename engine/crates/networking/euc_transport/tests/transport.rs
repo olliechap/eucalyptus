@@ -1002,7 +1002,7 @@ fn a_tools_session_with_allow_insecure_accepts_a_dev_token() {
     use euc_reflect::settings::SettingValue;
     let on = session(&[("net.allow_insecure", SettingValue::Bool(true))]);
     let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
-    sdesc.apply_session(&on);
+    sdesc.apply_session(&on).unwrap();
     // Only a `tools` build maps it; any other build ignores the value.
     assert_eq!(
         dev_token_connects(sdesc, &TokenMinter::new(PROTOCOL, dev_key())),
@@ -1014,7 +1014,7 @@ fn a_tools_session_with_allow_insecure_accepts_a_dev_token() {
         vec![],
     ] {
         let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
-        sdesc.apply_session(&session(&values));
+        sdesc.apply_session(&session(&values)).unwrap();
         assert!(!dev_token_connects(
             sdesc,
             &TokenMinter::new(PROTOCOL, dev_key())
@@ -1022,9 +1022,47 @@ fn a_tools_session_with_allow_insecure_accepts_a_dev_token() {
     }
     // A client endpoint has nothing to accept: the value leaves it as it was.
     let mut cdesc = EndpointDesc::client(PROTOCOL, layout());
-    cdesc.apply_session(&on);
+    cdesc.apply_session(&on).unwrap();
     #[cfg(feature = "tools")]
     assert!(!cdesc.crypto.insecure_dev);
+}
+
+#[test]
+fn a_server_session_sets_its_trusted_gateways_and_refuses_a_bad_list() {
+    use euc_reflect::settings::SettingValue;
+    let text = |t: &str| session(&[("net.trusted_gateways", SettingValue::Text(t.into()))]);
+    let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+    sdesc.apply_session(&text("127.0.0.13, ::1")).unwrap();
+    assert_eq!(
+        sdesc.trusted_gateways,
+        vec![
+            "127.0.0.13".parse::<std::net::IpAddr>().unwrap(),
+            "::1".parse().unwrap()
+        ]
+    );
+    // A value that does not parse, or is not loopback, refuses to start and names the setting.
+    for bad in ["gateway", "127.0.0.13, 10.0.0.2"] {
+        let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+        let err = sdesc.apply_session(&text(bad)).unwrap_err().to_string();
+        assert!(err.contains("net.trusted_gateways"), "{bad}: {err}");
+    }
+    // Empty or absent leaves what the game set.
+    let set = vec!["127.0.0.7".parse::<std::net::IpAddr>().unwrap()];
+    for s in [text(""), session(&[])] {
+        let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
+        sdesc.trusted_gateways = set.clone();
+        sdesc.apply_session(&s).unwrap();
+        assert_eq!(sdesc.trusted_gateways, set);
+    }
+    // A direct client from an address the list leaves out still connects.
+    let listed = text("127.0.0.13");
+    let mut world = World::with(1, |_| None, |d| d.apply_session(&listed).unwrap());
+    world.run(200, 10);
+    assert!(world.all_connected());
+    // A client has no gateway to trust: even a bad value leaves it as it was.
+    let mut cdesc = EndpointDesc::client(PROTOCOL, layout());
+    cdesc.apply_session(&text("not an address")).unwrap();
+    assert!(cdesc.trusted_gateways.is_empty());
 }
 
 #[test]
@@ -1038,7 +1076,7 @@ fn resolved_values_never_reach_allow_insecure() {
     let resolved = catalogue.resolve(&saved, None);
     let mut sdesc = EndpointDesc::server(PROTOCOL, layout(), server_key());
     sdesc.config = TransportConfig::from_settings(|key| resolved.get(key).cloned());
-    sdesc.apply_session(&session(&[]));
+    sdesc.apply_session(&session(&[])).unwrap();
     assert!(!dev_token_connects(
         sdesc,
         &TokenMinter::new(PROTOCOL, dev_key())

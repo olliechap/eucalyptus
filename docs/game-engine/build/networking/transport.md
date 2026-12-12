@@ -2445,22 +2445,43 @@ or pin rustls below 0.23.48 for now; then this WP makes the change in `euc_tls` 
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (`euc_tls`); TELE-03.
 
-### TRAN-41 The dedicated server host reads `net.trusted_gateways`
+### TRAN-41 The dedicated server reads `net.trusted_gateways`
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | TRAN-35 | todo |
+| P4w | S | TRAN-35 | review |
 
-**Goal.** Filed by the PR #1013 review (TRAN-35). The dedicated server host passes
-`net.trusted_gateways` to `EndpointDesc::trusted_gateways` and binds through
-`ServerUdpIo::bind_with_gateways`, so a gateway beside it is trusted without code changes; the
-setting turns `live: true`.
+**Goal.** Filed by the PR #1013 review (TRAN-35); scope amended by `reviews/ver34-scope-ruling.md`
+(F1). `Endpoint::bind_udp` already gives `EndpointDesc::trusted_gateways` to
+`ServerUdpIo::bind_with_gateways`, and `DedicatedServerHost` takes an endpoint the game has already
+bound. What is missing is anything that turns the `net.trusted_gateways` session value into that field,
+so a gateway beside a server is trusted only by code that sets the field by hand.
 
-**Done when.** A test starts the dedicated server host with the setting, and a relayed frame from
-that loopback address is accepted while one from another is counted in `relay_untrusted`;
-`cargo run -p xtask -- ci`. Networking code gets a person's review (module rule 4).
+**Scope.**
+- `EndpointDesc::apply_session` reads `net.trusted_gateways` on a server, in every build (not only
+  `tools`), through `relay::parse_trusted_gateways`. It now returns `Result<(), TransportError>`, so a
+  value that does not parse refuses to start, naming the setting; a non-loopback entry is still refused
+  where the endpoint starts. A client endpoint ignores the value. The `net.allow_insecure` mapping is
+  unchanged (TRAN-38 wires its caller).
+- `euc_server` gains `bind_server_endpoint(desc: EndpointDesc, addr: SocketAddr, session: &SessionValues)
+  -> Result<Endpoint, TransportError>`: `apply_session`, then `Endpoint::bind_udp`. `DedicatedServerHost`'s
+  docs say a game's server binds its endpoint through it.
+- `net.trusted_gateways` turns `live: true`. It stays `Session`, `restart`, in `LOCKED_CVARS`.
 
-**Spec.** [transport.md](../../modules/networking/transport.md) ("Relay framing").
+**Tests.**
+- A server bound through `bind_server_endpoint` with the setting accepts a relayed frame from the
+  listed loopback address, and counts one from another loopback address in `relay_untrusted`.
+- A value that does not parse, and a non-loopback entry, each refuse to start and name the setting.
+- A client endpoint given the value ignores it; a direct client from an unlisted address still connects.
+- `cargo test -p euc_transport`, `cargo test -p euc_server`, `cargo run -p xtask -- check-settings`,
+  `cargo run -p xtask -- ci`.
+
+**Review.** Networking code gets a person's review (delegated review is enough).
+
+**Spec.** [transport.md](../../modules/networking/transport.md) ("Relay framing"); update its
+Implementation status and the transport row of `progress.md`.
+
+**Built.** As scoped. `apply_session` reads the list into `trusted_gateways` and refuses a bad one by name; a non-loopback entry is refused there already, since `parse_trusted_gateways` checks loopback, and `Endpoint::new` still checks again. `euc_server::bind_server_endpoint` applies the session and binds; `euc_server` takes `euc_reflect` for `SessionValues`. Tests: `a_server_session_sets_its_trusted_gateways_and_refuses_a_bad_list` (euc_transport) and `euc_server/tests/gateways.rs` (2). `xtask ci` was not run whole, per the project's CI policy; the PR's gate log lists the targeted steps.
 
 ### TRAN-42 The WebTransport gateway reads the game's saved `net.gateway.*` values
 
@@ -2472,7 +2493,14 @@ that loopback address is accepted while one from another is counted in `relay_un
 whose defaults equal the settings' defaults. It reads the game's saved `net.gateway.*` values
 instead (flags still override), and those settings turn `live: true`.
 
-**Done when.** A test starts the gateway from saved values and its limits follow them;
+It also reads the server's `net.mtu_floor` (#1041 review C5). A relayed connection is held at
+that floor (KERN-45), so a game that sets it above a session's `maxDatagramSize`, or a browser that
+reports less than it (`MIN_WEB_DATAGRAM` lets one as low as 1,000 open), would lose every
+full-size packet at the gateway with no error. The gateway refuses such a session at open and
+counts it, with a log line naming both sizes.
+
+**Done when.** A test starts the gateway from saved values and its limits follow them; a test
+opens a session whose `maxDatagramSize` is below the floor and the gateway refuses and counts it;
 `cargo run -p xtask -- ci`.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway").

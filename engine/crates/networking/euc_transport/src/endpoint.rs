@@ -16,9 +16,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use euc_diagnostics::{MetricRegistry, Metrics};
-use euc_reflect::settings::SessionValues;
-#[cfg(feature = "tools")]
-use euc_reflect::settings::SettingValue;
+use euc_reflect::settings::{SessionValues, SettingValue};
 
 use crate::channel::ChannelLayout;
 use crate::config::TransportConfig;
@@ -130,20 +128,38 @@ impl EndpointDesc {
     /// Applies a running session's values to this endpoint: the session builder's step, after the
     /// game's resolved settings are in [`Self::config`] (TRAN-29).
     ///
+    /// `net.trusted_gateways` sets [`Self::trusted_gateways`] on a server, in every build
+    /// (TRAN-41): a value that does not parse, or names an address that is not loopback, is an
+    /// error naming the setting, so the server refuses to start. An empty or absent value leaves
+    /// the field as the game set it. A client endpoint ignores the value.
+    ///
     /// `net.allow_insecure` turns on [`CryptoConfig::insecure_dev`] on a server, and only in a
-    /// build with the `tools` feature; any other build ignores it. It is read here, from the
+    /// build with the `tools` feature; any other build ignores it. Both are read here, from the
     /// session's own values, and never from resolved settings: a saved value, a project, remote
     /// config or a player cannot reach a [`SessionValues`], which only Play, `session_open`, a
     /// test or a server's launch arguments make, each checked against the catalogue.
-    pub fn apply_session(&mut self, session: &SessionValues) {
+    pub fn apply_session(&mut self, session: &SessionValues) -> Result<(), TransportError> {
+        if self.role == EndpointRole::Server
+            && let Some(value) = session.get(crate::relay::TRUSTED_GATEWAYS_KEY)
+        {
+            let SettingValue::Text(text) = value else {
+                return Err(TransportError::Config(format!(
+                    "{}: {value:?} is not text",
+                    crate::relay::TRUSTED_GATEWAYS_KEY
+                )));
+            };
+            let list = crate::relay::parse_trusted_gateways(text)?;
+            if !list.is_empty() {
+                self.trusted_gateways = list;
+            }
+        }
         #[cfg(feature = "tools")]
         if self.role == EndpointRole::Server
             && session.get(crate::config::ALLOW_INSECURE_KEY) == Some(&SettingValue::Bool(true))
         {
             self.crypto.insecure_dev = true;
         }
-        #[cfg(not(feature = "tools"))]
-        let _ = session;
+        Ok(())
     }
 }
 
@@ -1265,6 +1281,12 @@ impl Endpoint {
             packet_log: self.config.packet_log.logs(true),
         });
         conn.peer = peer;
+        if peer != from {
+            // A player a gateway relays is a browser whose WebTransport session carries
+            // datagrams of its `maxDatagramSize` at most, and the gateway drops a larger one:
+            // never probe past the floor for it (KERN-45, found by `xtask web-net`).
+            conn.hold_mtu_at_floor();
+        }
         // The response's sequence is spent; the client's payloads continue after it.
         conn.replay.mark(seq);
         conn.track_response(at, seq);

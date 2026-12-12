@@ -192,3 +192,24 @@ fn the_gpu_mask_hides_unseen_ground_as_the_cpu_does() {
     // The dither's edge may round either way where a world point sits on a cell boundary.
     assert!(n as f64 <= 0.002 * (VIEW[0] * VIEW[1]) as f64, "{n}");
 }
+
+#[test]
+fn the_gpu_cache_takes_reduced_motion_from_the_setting() {
+    // ISO-28: the GPU cache forwards the setting to the layout its compose reads.
+    use euc_reflect::settings::SettingValue;
+    let Some(device) = device() else {
+        return;
+    };
+    let gpu = IsoGpu::new(&device).expect("pipeline");
+    let iso = IsoProjection::dimetric_2to1(12.0);
+    let mut cache = GpuChunkCache::new(&gpu, iso, CHUNK, 2.0, usize::MAX).expect("cache");
+    cache.set_flutter_step(5);
+    assert!(cache.apply_setting(crate::REDUCED_MOTION, &SettingValue::Bool(true)));
+    assert!(cache.reduced_motion());
+    assert_eq!(cache.flutter_step(), 0);
+    cache.set_flutter_time(2.0);
+    assert_eq!(cache.flutter_step(), 0);
+    cache.set_reduced_motion(false);
+    cache.set_flutter_time(1.0);
+    assert_eq!(cache.flutter_step(), 8);
+}

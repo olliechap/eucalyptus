@@ -857,6 +857,78 @@ bytes) and `codec::tests::a_whole_decode_of_opus_that_answers_later_names_the_br
 held decoder with nothing let out gets the browser message, not "ended before its declared
 length").
 
+### AUD-24 An echo on a bus
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** A bus can carry an echo (a delay with feedback and a low-pass in the loop), so a game's
+music and sounds share one space. Asked for by a game whose style puts everything through one
+echo (0.3 s, feedback 0.35, low-pass at 2.2 kHz), which found no delay in the engine.
+
+**Read first.** The audio module spec's mixer and bus sections; `euc_audio/src/lib.rs` (`Bus`),
+`rt.rs` (the mixer).
+
+**Change.** `euc_audio/src/lib.rs`, `rt.rs`.
+
+**API.**
+
+```rust
+pub struct Echo { pub delay_s: f32, pub feedback: f32, pub lowpass_hz: f32, pub wet: f32 }
+impl Bus { pub fn with_echo(self, echo: Echo) -> Self; } // Bus gains `pub echo: Option<Echo>`
+```
+
+**Steps.** A stereo delay line sized at bus creation (at most 2 s), a one-pole low-pass inside
+the feedback loop, `feedback` clamped below 0.95. No allocation on the audio thread. A bus
+without an echo mixes as before.
+
+**Tests.** `an_impulse_repeats_at_the_delay_and_decays_by_the_feedback`;
+`the_loop_darkens_each_repeat`; `no_echo_is_bit_identical`; `the_mixer_allocates_nothing`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_audio`, clippy and fmt.
+
+**Review.** Real-time safe: no lock or allocation in the callback.
+
+### AUD-25 Soft voices for chip songs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | todo |
+
+**Goal.** Chip songs can use soft voices beside the pulse, wave and noise channels: a sine with
+glide and vibrato, a saw through a resonant low-pass, a triangle and a short woodblock, so a
+gentle style's music is written in the same song format.
+
+**Read first.** `euc_audio_chip` (`chip.rs`, `sequencer.rs`), the audio module spec's chip
+section.
+
+**Change.** `euc_audio_chip/src/` (a `soft.rs`), the song format's version.
+
+**API.**
+
+```rust
+pub enum SoftVoice { Sine, SawLowpass { cutoff_hz: f32, resonance: f32 }, Triangle, Woodblock }
+pub enum ChipEvent { /* as now */ Voice(SoftVoice) }
+```
+
+**Steps.** A song may give a channel a soft voice; the sequencer's notes, vibrato, volume and
+the existing `PitchSlide` (the glide) drive it as they drive the pulse channel. The song format's
+version goes up by one, and the loader, which today refuses any version but the current one
+(`sequencer.rs`), accepts every version up to it, so older songs load unchanged. The style's
+echo comes from AUD-24 on the music bus, not from the chip.
+
+**Tests.** `each_voice_has_its_pitch` (zero crossings); `glide_reaches_the_target`;
+`old_songs_render_the_same` (hash).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_audio_chip`, clippy and fmt.
+
+**Review.** No game's tunes in tests; tests write their own songs.
+
 ## Module rules for implementers
 
 1. The device thread never allocates, frees or locks; `tests/rt_alloc.rs` guards it.
