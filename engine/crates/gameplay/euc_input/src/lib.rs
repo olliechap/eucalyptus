@@ -31,6 +31,9 @@
 //! - [`GyroLook`] turns pad motion into look: stationary calibration, local, player and world
 //!   space, real-world sensitivity, and [`FlickStick`], off by default.
 //!
+//! - [`TouchLayout`] puts floating sticks and buttons on a touch screen as bound controls,
+//!   several fingers at once ([`ActionMap::set_touch_layout`], INPUT-19).
+//!
 //! Not built yet: chords and combos, smoothing, and late latch for gyro still in the ring.
 
 #![forbid(unsafe_code)]
@@ -58,6 +61,7 @@ mod mouse;
 mod rebind;
 mod record;
 mod runtime;
+mod touch;
 mod trigger;
 
 pub use action::{ActionId, ActionPhase, ActionState, ActionValue, ActionValueKind, InputAction};
@@ -118,6 +122,11 @@ pub use rebind::{
 };
 pub use record::{InputRecorder, InputRecording, RecordedSample, MREC_VERSION};
 pub use runtime::{InputClock, InputPlugin, InputRuntime, INPUT_PLUGIN, LATE_LATCH_KEY};
+pub use touch::{
+    stick_value, turn_to_landscape, TouchButton, TouchButtonId, TouchButtonView, TouchControls,
+    TouchLayout, TouchRect, TouchStick, TouchStickId, TouchStickView, TouchView,
+    TOUCH_CONTROLS_KEY,
+};
 pub use trigger::Trigger;
 
 #[cfg(test)]

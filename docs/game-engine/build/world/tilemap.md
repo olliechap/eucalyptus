@@ -1024,6 +1024,116 @@ Tests (`stream_tests.rs`): `chunks_leave_and_come_back_without_losing_reveals`,
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-11-22): `reviews/done-sweep/batch21-ruling-b.md` B5, with the Done when line added; record `reviews/done-sweep/TILE-12.md`, on `main` bb187e10 (`ci-logs/done-sweep/main-ci-bb187e10.log`, "ci ok", no skips; the code was read at bb187e10; main d6ce5c29 adds only #570 (`xtask`) and #571 (`euc_package`, tested with its dependents in `ci-logs/pkg20-targeted-c9a08ca.log`)). Every dependency is `done`.
 
+### TILE-14 Blockers scoped to a chunk or a group
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TILE-07 | review |
+
+**Goal.** A streamed world drops a region's props with the region, and a game removes or hides a
+set of blockers (a door, a dressing pass) in one call. Blockers are global in `CollisionWorld`
+today, so a prop a region laid out (some drawn past its edge for looks) keeps blocking after
+the region is dropped, and the area that later shares those coordinates is blocked by it. Asked
+for by a game with an endless streamed forest of 64 m blocks.
+
+**Read first.** `euc_tilemap/src/collision.rs` (the blocker slots and the TILE-07 index); the
+tilemap spec's collision section.
+
+**Change.** `collision.rs`, `lib.rs`, a test file; the tilemap spec, `progress.md`,
+`docs/what-to-use.md`.
+
+**API.**
+
+```rust
+pub enum BlockerScope { Chunk((i32, i32)), Group(u32) }
+impl CollisionWorld {
+    pub fn add_blocker_in(&mut self, scope: BlockerScope, blocker: Blocker) -> BlockerId;
+    pub fn add_convex_in(&mut self, scope: BlockerScope, blocker: ConvexBlocker) -> BlockerId;
+    pub fn blocker_scope(&self, id: BlockerId) -> Option<BlockerScope>;
+    pub fn scope_len(&self, scope: BlockerScope) -> usize;
+    pub fn remove_scope(&mut self, scope: BlockerScope) -> usize;
+    pub fn set_scope_enabled(&mut self, scope: BlockerScope, enabled: bool) -> bool;
+    pub fn scope_enabled(&self, scope: BlockerScope) -> bool;
+}
+```
+
+**Steps.** `remove_chunk(key)` also removes the blockers scoped `Chunk(key)`, whether or not
+the chunk's cells are loaded. A masked scope's blockers leave the index but keep their ids and
+shapes, so queries are unchanged in cost and order for the rest. Unscoped blockers and every
+existing call work as before. Scope bookkeeping is in `BTreeMap`/`BTreeSet`, so it stays
+deterministic.
+
+**Tests.** `chunk_blockers_leave_with_their_chunk`, `removing_a_scope_removes_only_its_blockers`,
+`a_masked_scope_blocks_nothing_until_unmasked`; the existing index-against-linear-scan tests.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_tilemap`, clippy and fmt.
+
+**Review.** No query allocates or changes order; a masked blocker is invisible to every query
+(moves, rays, sight, path costs).
+
+**Built (review).** As above. `CollisionWorld` also gains `cell_size()`, `chunk_cells()` and
+`has_chunk(key)`. The mask is held on the scope, not the blockers: blockers added to a masked
+scope start masked, and the mask outlasts `remove_scope` and `remove_chunk` until unmasked.
+Tests in `scope_tests.rs`.
+
+### TILE-15 Streamed regions over a collision world's chunks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TILE-12, TILE-14 | review |
+
+**Goal.** A game lays out a block when the player nears it and drops it when far in a few lines:
+the engine drives `StreamedGrid`, puts each near region's cells and scoped blockers into the
+collision world through a callback, and removes far ones' cells and blockers before telling the
+game, which drops what it drew there (ISO-41's `ChunkProps::remove_region`). Asked for by the
+same game, which wrote this loop itself.
+
+**Read first.** `stream.rs` (`StreamedGrid`, TILE-12); TILE-14.
+
+**Change.** `stream.rs`, `lib.rs`, the TILE-14 test file; the tilemap spec, `progress.md`,
+`docs/what-to-use.md`.
+
+**API.**
+
+```rust
+pub struct StreamedRegions { /* a StreamedGrid and its last changes */ }
+impl StreamedRegions {
+    pub fn new(world: &CollisionWorld, load_radius: f32, unload_radius: f32) -> Result<Self, TilemapError>;
+    pub fn grid(&self) -> &StreamedGrid;
+    pub fn update(&mut self, world: &mut CollisionWorld, center: Vec2,
+        load: impl FnMut(&mut RegionLoad<'_>), unload: impl FnMut((i32, i32))) -> &StreamChanges;
+    pub fn unload_all(&mut self, world: &mut CollisionWorld, unload: impl FnMut((i32, i32)));
+}
+pub struct RegionLoad<'w> { /* the world, the key and its square */ }
+impl RegionLoad<'_> {
+    pub fn key(&self) -> (i32, i32);
+    pub fn bounds(&self) -> (Vec2, Vec2);
+    pub fn contains(&self, p: Vec2) -> bool;
+    pub fn set_cells(&mut self, grid: CellGrid) -> Result<(), TilemapError>;
+    pub fn add_blocker(&mut self, blocker: Blocker) -> BlockerId;
+    pub fn add_convex(&mut self, blocker: ConvexBlocker) -> BlockerId;
+    pub fn world(&self) -> &CollisionWorld;
+}
+```
+
+**Steps.** One region is one collision chunk, so the world's chunks must be square. Unloads run
+first (in key order), then loads (nearest first), as `StreamChanges` lists them. A region whose
+`load` sets no cells reads as the world's `outside` value. It is bookkeeping and callbacks: what
+a region holds stays the game's.
+
+**Tests.** `streamed_regions_lay_out_and_drop_chunks_with_their_blockers`,
+`streamed_regions_need_square_chunks`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_tilemap`, clippy and fmt.
+
+**Review.** A dropped region leaves no chunk and no scoped blocker behind.
+
+**Built (review).** As above. Tests in `scope_tests.rs`.
+
 ## Module rules for implementers
 
 1. The engine never names a game's tile meanings; flags are the game's.

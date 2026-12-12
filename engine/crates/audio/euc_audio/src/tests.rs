@@ -952,3 +952,143 @@ fn user_gesture_without_a_held_output_does_nothing() {
     split.user_gesture().unwrap();
     assert!(!split.output_waiting());
 }
+
+// ---------------------------------------------------------------- bus echo (AUD-24)
+
+/// The left channel of `frames` frames after one sample on `bus`, scaled so the sample is 1.
+/// The sample is played at half scale, under the master limiter's ceiling.
+fn impulse_response(audio: &mut AudioEngine, bus: BusId, frames: usize) -> Vec<f32> {
+    audio.play(&[0.5], bus, 1.0).unwrap();
+    audio
+        .mix(frames)
+        .iter()
+        .step_by(2)
+        .map(|s| s * 2.0)
+        .collect()
+}
+
+fn echo(delay_s: f32, feedback: f32, lowpass_hz: f32, wet: f32) -> Echo {
+    Echo {
+        delay_s,
+        feedback,
+        lowpass_hz,
+        wet,
+    }
+}
+
+#[test]
+fn an_impulse_repeats_at_the_delay_and_decays_by_the_feedback() {
+    let mut audio = headless();
+    let bus = audio.add_named_bus("space", None, 0.0).unwrap();
+    // 10 ms at 48 kHz is 480 frames; a cutoff above the Nyquist limit leaves the loop open.
+    audio
+        .set_bus_echo(bus, Some(echo(0.01, 0.5, 30_000.0, 0.6)))
+        .unwrap();
+    let left = impulse_response(&mut audio, bus, 2400);
+    for (i, s) in left.iter().enumerate() {
+        let want = match i {
+            0 => 1.0,
+            i if i % 480 == 0 => 0.6 * 0.5f32.powi(i as i32 / 480 - 1),
+            _ => 0.0,
+        };
+        assert!((s - want).abs() < 1e-5, "frame {i}: {s}, want {want}");
+    }
+    // The bus reports the echo it has.
+    assert_eq!(audio.buses()[bus.0 as usize].echo.unwrap().feedback, 0.5);
+}
+
+#[test]
+fn the_loop_darkens_each_repeat() {
+    let mut audio = headless();
+    let bus = audio.add_named_bus("space", None, 0.0).unwrap();
+    audio
+        .set_bus_echo(bus, Some(echo(0.01, 0.5, 2_000.0, 1.0)))
+        .unwrap();
+    let left = impulse_response(&mut audio, bus, 480 * 5);
+    // Each repeat goes through the low-pass once more: its level (the sum, the low-pass's gain at
+    // DC is 1) falls by the feedback, and its share of high frequencies falls too.
+    let mut last_brightness = f32::INFINITY;
+    for k in 1..4 {
+        let repeat = &left[480 * k..480 * (k + 1)];
+        let level: f32 = repeat.iter().sum();
+        let want = 0.5f32.powi(k as i32 - 1);
+        assert!((level - want).abs() < 0.01 * want, "repeat {k}: {level}");
+        let energy: f32 = repeat.iter().map(|s| s * s).sum();
+        let edges: f32 = repeat.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+        let brightness = edges / energy;
+        assert!(
+            brightness < last_brightness,
+            "repeat {k} is not darker: {brightness} after {last_brightness}"
+        );
+        last_brightness = brightness;
+    }
+}
+
+#[test]
+fn no_echo_is_bit_identical() {
+    let noise: Vec<f32> = (0..4000u32)
+        .map(|i| ((i.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_536.0 - 0.5) * 0.4)
+        .collect();
+    let render = |setup: &dyn Fn(&mut AudioEngine, BusId)| {
+        let mut audio = headless();
+        let sfx = audio.bus_named("sfx").unwrap();
+        // A bus low-pass too, so the split passes over the bus are covered.
+        let param = ParamId::from_name("cutoff");
+        audio
+            .bind_bus_param(sfx, param, ParamTarget::LowpassHz, &[[0.0, 3_000.0]])
+            .unwrap();
+        setup(&mut audio, sfx);
+        audio.play(&noise, sfx, 0.7).unwrap();
+        audio.mix(6000)
+    };
+    let plain = render(&|_, _| {});
+    // An echo taken off again.
+    let removed = render(&|audio, sfx| {
+        audio
+            .set_bus_echo(sfx, Some(echo(0.05, 0.6, 2_000.0, 0.5)))
+            .unwrap();
+        audio.mix(64);
+        audio.set_bus_echo(sfx, None).unwrap();
+    });
+    // An echo on a bus where nothing plays.
+    let elsewhere = render(&|audio, _| {
+        let ui = audio.bus_named("ui").unwrap();
+        audio
+            .set_bus_echo(ui, Some(echo(0.05, 0.6, 2_000.0, 0.5)))
+            .unwrap();
+    });
+    assert!(plain.iter().any(|s| s.abs() > 0.01));
+    assert_eq!(plain, removed);
+    assert_eq!(plain, elsewhere);
+}
+
+#[test]
+fn an_echo_is_clamped_regrown_and_refused_when_not_finite() {
+    let mut audio = headless();
+    let bus = audio.add_named_bus("space", None, 0.0).unwrap();
+    audio
+        .set_bus_echo(bus, Some(echo(5.0, 1.5, 2_000.0, 2.0)))
+        .unwrap();
+    let set = audio.buses()[bus.0 as usize].echo.unwrap();
+    assert_eq!(
+        (set.delay_s, set.feedback, set.wet),
+        (MAX_ECHO_DELAY_S, MAX_ECHO_FEEDBACK, 1.0)
+    );
+    assert!(audio
+        .set_bus_echo(bus, Some(echo(f32::NAN, 0.5, 2_000.0, 0.5)))
+        .is_err());
+    assert!(audio
+        .set_bus_echo(BusId(99), Some(echo(0.1, 0.5, 2_000.0, 0.5)))
+        .is_err());
+    // A short line, then a longer delay: the line is replaced and the repeat moves.
+    audio
+        .set_bus_echo(bus, Some(echo(0.005, 0.5, 30_000.0, 1.0)))
+        .unwrap();
+    audio.mix(64);
+    audio
+        .set_bus_echo(bus, Some(echo(0.02, 0.5, 30_000.0, 1.0)))
+        .unwrap();
+    let left = impulse_response(&mut audio, bus, 1000);
+    assert!(left[240].abs() < 1e-6, "{}", left[240]);
+    assert!((left[960] - 1.0).abs() < 1e-5, "{}", left[960]);
+}

@@ -203,6 +203,107 @@ impl IsoCamera {
         }
     }
 
+    /// Frames a fixed diorama (ISO-39): picks the whole pixels a metre at which the box `lo` to
+    /// `hi` (a room with its walls, in metres) fills at most `fill` of the view on each axis
+    /// (0.6 leaves a margin of paper), at least 1, and centres the view on the box. Returns the
+    /// share of the view's area the box's projected bounds then cover, to check against a
+    /// style's range. A `fill` that is not in (0, 1] counts as 1.
+    pub fn fit_box(&mut self, lo: Vec3, hi: Vec3, fill: f32) -> f32 {
+        let fill = if fill > 0.0 && fill <= 1.0 { fill } else { 1.0 };
+        let unit = IsoProjection {
+            origin: Vec2::ZERO,
+            pixels_per_metre: 1.0,
+            ..self.projection
+        };
+        let (mut a, mut b) = (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN));
+        for i in 0..8 {
+            let p = Vec3::new(
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            );
+            let s = unit.world_to_screen(p);
+            a = a.min(s);
+            b = b.max(s);
+        }
+        let size = b - a;
+        let fit = |view: f32, extent: f32| {
+            if extent > 0.0 {
+                view * fill / extent
+            } else {
+                f32::MAX
+            }
+        };
+        let ppm = fit(self.view.x, size.x).min(fit(self.view.y, size.y));
+        let ppm = if ppm.is_finite() && ppm < f32::MAX {
+            ppm.floor().max(1.0)
+        } else {
+            self.projection.pixels_per_metre
+        };
+        self.projection.pixels_per_metre = ppm;
+        self.center_px = (a + b) * 0.5 * ppm;
+        let area = self.view.x * self.view.y;
+        if area > 0.0 {
+            (size.x * ppm) * (size.y * ppm) / area
+        } else {
+            0.0
+        }
+    }
+
+    /// Keeps the view on the map (ISO-34): moves `center_px` so the view's four corners, put on
+    /// the ground at `height`, lie inside the ground rectangle `lo` to `hi` (the map's bounds in
+    /// metres). On screen that rectangle is a diamond under an iso projection, so a box clamp in
+    /// screen pixels would show past the map's corners. The ground point under the view's
+    /// centre is clamped on each ground axis; on an axis where the view is wider than the map
+    /// it is centred. Call it after the follow camera's `look_at_px` and before drawing.
+    pub fn clamp_to_ground(&mut self, lo: Vec2, hi: Vec2, height: f32) {
+        let unshifted = IsoProjection {
+            origin: Vec2::ZERO,
+            ..self.projection
+        };
+        let at = |p: Vec2| unshifted.screen_to_plane(p, height);
+        let g0 = at(Vec2::ZERO);
+        let (gx, gy) = (at(Vec2::new(1.0, 0.0)) - g0, at(Vec2::new(0.0, 1.0)) - g0);
+        let half = self.view * 0.5;
+        // How far the view's corners reach from its centre on each ground axis.
+        let reach = Vec2::new(
+            gx.x.abs() * half.x + gy.x.abs() * half.y,
+            gx.y.abs() * half.x + gy.y.abs() * half.y,
+        );
+        let centre = at(self.center_px);
+        let fit = |c: f32, lo: f32, hi: f32, r: f32| {
+            if hi - lo <= 2.0 * r {
+                (lo + hi) * 0.5
+            } else {
+                c.clamp(lo + r, hi - r)
+            }
+        };
+        let clamped = Vec2::new(
+            fit(centre.x, lo.x, hi.x, reach.x),
+            fit(centre.y, lo.y, hi.y, reach.y),
+        );
+        if clamped != centre && clamped.x.is_finite() && clamped.y.is_finite() {
+            self.center_px = unshifted.world_to_screen(Vec3::new(clamped.x, clamped.y, height));
+        }
+    }
+
+    /// The map's ground rectangle `lo` to `hi` at `height` in unshifted screen pixels, corner by
+    /// corner (`lo`, then x, then both, then y): the diamond [`IsoCamera::clamp_to_ground`]
+    /// keeps the view inside, for drawing or checking it.
+    pub fn ground_bounds_px(&self, lo: Vec2, hi: Vec2, height: f32) -> [Vec2; 4] {
+        let unshifted = IsoProjection {
+            origin: Vec2::ZERO,
+            ..self.projection
+        };
+        [
+            Vec2::new(lo.x, lo.y),
+            Vec2::new(hi.x, lo.y),
+            Vec2::new(hi.x, hi.y),
+            Vec2::new(lo.x, hi.y),
+        ]
+        .map(|g| unshifted.world_to_screen(Vec3::new(g.x, g.y, height)))
+    }
+
     /// The view's top-left corner in whole unshifted screen pixels.
     pub fn origin_px(&self) -> [i32; 2] {
         let o = self.view_projection().origin;

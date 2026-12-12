@@ -4170,3 +4170,60 @@ resolves a verify setting); `euc_verify/src/settings.rs`; `euc_client/src/web.rs
 - Main-thread time and process memory are present, not stubbed.
 
 **Built.** As the ruling's Q2 and Q3 set out; the verification spec's Implementation status says what it measures. Changes from the plan: the mark's wasm test could not run under `xtask wasm-test`, because `euc_client`'s library tests need its default features and native dev-dependencies on wasm32 (rustls does not build there), so `xtask web`'s smoke checks instead that the page holds exactly one mark, on both backends (`the_smoke_wants_exactly_one_first_frame_mark`); the wasm memory is read once at the window's end through `Runtime.queryObjects`, since `Runtime.getHeapUsage`'s backing stores do not include it; and a page whose loading line went without a mark stops the wait at once (a build older than VER-52). Tests: 12 in `web_budget::tests` (among them `figures_are_judged_against_the_settings_targets`, `a_software_adapter_is_not_judged`, `a_hidden_page_invalidates_the_run` and `first_frame_bytes_split_at_the_mark`), `a_range_answer_reads_only_its_range`, `budget_mode_sends_hashed_files_immutable_and_the_page_no_cache` and the smoke's mark check. SwiftShader evidence (`ci-logs/p4w/ver52-swiftshader-*.log` and report folders, headless, `--runs 1 --warm 0 --window 10`): the 2D fixture's first frame 1.91 s, frames median 16.7 ms, p95 33.4 ms, renderer 112 MiB, wasm 26 MiB, 10.00 MB; the 3D fixture's first frame 16.89 s, renderer 391 MiB, GPU process 1703 MiB, wasm 274 MiB, 14.68 MB, and no frame inside the 10 s window at 1920×1080 on SwiftShader (no screenshot either). The 3D fixture serves no package, so its run has no range bytes; the range fix is covered by its unit test. In this container `google-chrome-stable` is a shim for Playwright's Chromium, which the report records by path. `xtask ci` was not run whole, per the project's CI policy: the gate log lists the targeted steps. The review's follow-up (`reviews/p4w-pr1039-review.md` C1 to C8): the binding limit also reads TaskDuration per frame, and the summary prints TaskDuration and ScriptDuration (cold and warm medians); "not at 1080p" labels; the launch arguments and the display's size and device scale in the fingerprint; the minimum, maximum and spread across runs; the frame probe read before `queryObjects`; and the two statements in the verification spec's Implementation status (the proposed web-play.md wording on the GPU process and tab memory, and that the client exposes no WPART-34 cell-arena figure, so VER-20's bullet stays manual). Tests `a_run_off_the_target_canvas_is_labelled_not_at_1080p` and `the_summary_gives_the_spread_across_runs`, and the binding-limit test's task-time case. The 2D evidence was rerun at the follow-up head with `--warm 1` (`ci-logs/p4w/ver52-swiftshader-2d-2.log`).
+
+### VER-55 The web smoke without a browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | VER-31, PKG-24 | review |
+
+**Goal.** Filed from a game's feedback: `xtask web --smoke` (and its `--package` form, which
+smokes `euc-package`'s web release) cannot run without Chromium, so the game checked its build
+with a Node script of its own. `xtask web --smoke --no-browser` builds the same folder (the web
+release with `--package`, where a missing binaryen means no `wasm-opt`, said in the report) and
+checks without a browser that every import of the wasm is provided by the JS glue the page loads,
+and that every wasm export the JS calls exists. A browser smoke run without Chromium names the
+no-browser mode instead of only failing.
+
+**Read first.** VER-31, PKG-24 and PKG-27; `xtask/src/web.rs` (`Args`, `smoke_missing`, `page`);
+`euc_package/src/web.rs` (how the release renames the module and wasm).
+
+**Change.** `xtask/src/web_static.rs` (new): a wasm reader for the import and export sections, and
+a small JavaScript tokenizer that reads the page's module imports, the module's exports and
+snippet imports, the object `__wbg_get_imports` returns, and the module's `wasm.<name>` reads.
+`web.rs`: `--no-browser`, `smoke_missing_for`, the hint. `main.rs`: the mode, and a `web` step
+with `--no-browser` does not count as playing a page. No new crate: `wasmparser` is not in the
+lock.
+
+**Tests.** Hand-built wasm modules (no wat): a missing import and a missing export each fail
+naming the name; the 0.2.130 glue shape and the older `imports.wbg.*` shape both read; a site's
+page, module, snippets and wasm are found from `index.html`, hashed names included.
+
+**Settings.** none.
+
+**Done when.** The tests pass; `cargo run -p xtask -- web --smoke --no-browser` and the same with
+`--package` pass in a container without binaryen; `cargo run -p xtask -- check-plan` passes.
+
+**Review.**
+- The `browser smoke` step in `xtask ci` is unchanged: it still plays the page, and a missing
+  Chromium still fails it unless `--allow-missing chromium`.
+- The no-browser pass says nothing was played.
+- No game's name or content is in the engine or its tests.
+
+**Spec.** [web-play.md](../../web-play.md) ("Checking it"); the verification spec's
+Implementation status.
+
+**Built (review).** As the Change says. `--no-browser` is a mode of `--smoke` only and takes no
+screenshot path; the fixture's golden is not compared in it. The module is the page's import
+holding `__wbg_get_imports`; the wasm is the one `.wasm` name in it (two fail as ambiguous).
+Every miss is listed, one per line. A browser smoke without Chromium, when nothing else is
+missing, fails with a second line naming `--smoke --no-browser`; the ci step's failure line names
+it too, and the step is not replaced by it. Tests: 7 in `web_static::tests`
+(`a_missing_import_fails_and_names_it`, `a_missing_export_fails_and_names_it`,
+`the_glue_provides_every_import_and_calls_only_exports`, `the_older_imports_shape_is_read_too`,
+`the_wasm_reader_lists_imports_and_exports`, `the_page_and_module_imports_and_exports_are_read`,
+`a_site_is_checked_from_its_page`), `web::tests::the_no_browser_smoke_parses`, and a case in
+`browser_step_tests`. Run in a cloud container without binaryen (wasm-bindgen 0.2.130, Node 22
+present but unused): `web --smoke --no-browser` passed on the fixture (872 imports, 33 exports
+called; Node's `WebAssembly.Module.imports` gave the same counts), and with `--package` on the
+hashed release, whose report said `wasm-opt: not installed`. `xtask ci` was not run whole.

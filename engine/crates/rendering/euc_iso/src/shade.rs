@@ -6,6 +6,7 @@ use euc_math::{Noise, Vec2, Vec3};
 use euc_kernel::JobSystem;
 
 use crate::frame::{world_point, IsoFrame, Rgba8, Texel, BAND_ROWS};
+use crate::passes::{contact_tint, ContactMark};
 use crate::projection::{IsoBasis, IsoProjection};
 
 /// `iso.dither`: blends neighbouring ramp steps with a 4×4 Bayer dither. Off shows hard bands.
@@ -117,6 +118,42 @@ impl RampStep {
     }
 }
 
+/// A highlight on a ramp (ISO-32): a lit texel whose light level is above `above` takes
+/// `color`, undithered, so a sphere or capsule shows a glint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gloss {
+    /// The light level (0 to 1, after the ambient, occlusion and grain) above which the
+    /// highlight shows.
+    pub above: f32,
+    pub color: Rgba8,
+}
+
+impl Gloss {
+    pub fn new(above: f32, color: Rgba8) -> Self {
+        Self { above, color }
+    }
+}
+
+/// Light bounced up from the ground onto a ramp's undersides (ISO-32): a texel whose normal
+/// points down keeps at least `floor + grow × (−n.z)` of light, so the lower half of a rounded
+/// surface reads as round rather than flat dark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bounce {
+    pub floor: f32,
+    pub grow: f32,
+}
+
+impl Bounce {
+    pub fn new(floor: f32, grow: f32) -> Self {
+        Self { floor, grow }
+    }
+
+    /// The least light a texel facing `normal` keeps: `None` for one that does not face down.
+    pub fn level(&self, normal: Vec3) -> Option<f32> {
+        (normal.z < 0.0).then(|| self.floor + self.grow * -normal.z)
+    }
+}
+
 /// A material's colours from darkest to lightest: a few steps, built by hand or generated.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ramp {
@@ -126,6 +163,10 @@ pub struct Ramp {
     dither: Option<f32>,
     /// The lowest step the ramp picks (ISO-26).
     lowest: usize,
+    /// A highlight (ISO-32).
+    gloss: Option<Gloss>,
+    /// Light bounced onto the undersides (ISO-32).
+    bounce: Option<Bounce>,
 }
 
 impl Ramp {
@@ -136,6 +177,8 @@ impl Ramp {
             grain: None,
             dither: None,
             lowest: 0,
+            gloss: None,
+            bounce: None,
         })
     }
 
@@ -192,6 +235,32 @@ impl Ramp {
         self.lowest
     }
 
+    /// The ramp with a highlight (ISO-32). A gloss whose level is not finite is ignored.
+    pub fn with_gloss(self, gloss: Gloss) -> Self {
+        Self {
+            gloss: gloss.above.is_finite().then_some(gloss),
+            ..self
+        }
+    }
+
+    /// The ramp with light bounced onto its undersides (ISO-32). A bounce that is not finite is
+    /// ignored.
+    pub fn with_bounce(self, bounce: Bounce) -> Self {
+        let ok = bounce.floor.is_finite() && bounce.grow.is_finite();
+        Self {
+            bounce: ok.then_some(bounce),
+            ..self
+        }
+    }
+
+    pub fn gloss(&self) -> Option<&Gloss> {
+        self.gloss.as_ref()
+    }
+
+    pub fn bounce(&self) -> Option<&Bounce> {
+        self.bounce.as_ref()
+    }
+
     /// `steps` colours (2 to [`MAX_RAMP_STEPS`]) around `base`, from a dark shadow to a light
     /// highlight with even steps of perceived lightness (OKLab), the hue turned by up to
     /// `hue_shift` radians toward cool blue in the shadows and toward warm yellow in the
@@ -239,6 +308,8 @@ impl Ramp {
             grain: None,
             dither: None,
             lowest: 0,
+            gloss: None,
+            bounce: None,
         }
     }
 
@@ -335,24 +406,124 @@ impl Palette {
 }
 
 /// One sun and an ambient floor.
+///
+/// Build one with [`Sun::new`] and the `with_*` builders, or with `..Sun::default()` after the
+/// fields you set: later rounds add fields, and a literal without it stops compiling.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sun {
     /// The direction toward the sun; normalised when used.
     pub direction: Vec3,
     /// The light level (0 to 1) a surface facing away from the sun, or in shadow, keeps.
     pub ambient: f32,
+    /// The slope-scaled part of the shadow bias (ISO-40), `k` in `(2 + k × tan θ)` sun texels,
+    /// θ the angle between a receiver's normal and the sun, `tan θ` capped at
+    /// [`MAX_SLOPE`]: a wall lit at a grazing angle takes no false shadow. 0 (the default) is
+    /// the fixed bias of two sun texels; 1 is what a low sun wants.
+    pub slope_bias: f32,
+    /// What shadowed texels are multiplied by (ISO-30); `None` keeps today's shading, where a
+    /// shadow only drops a ramp texel to the ambient level.
+    pub tint: Option<ShadowTint>,
+    /// The ground offset of a shadow per metre of height (ISO-31), when shadows fall in a
+    /// direction of their own: longer and flatter than the face light's, say. `None` casts
+    /// along [`Sun::direction`].
+    pub shadow: Option<Vec2>,
 }
+
+/// A shadow's colour as a multiply (ISO-30), so a style can give shadows a hue rather than only
+/// the ambient step of a ramp. Shadows do not stack: a texel is in shadow or not, and is
+/// tinted once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowTint {
+    /// What a shadowed flat texel's colour (flat paint, ground painted per pixel, sprites) is
+    /// multiplied by, per channel.
+    pub flat: [f32; 3],
+    /// What a shadowed ramp texel's picked step is multiplied by, when set; the ambient step
+    /// still applies under it.
+    pub ramps: Option<[f32; 3]>,
+}
+
+impl ShadowTint {
+    /// A tint of flat texels only.
+    pub fn new(flat: [f32; 3]) -> Self {
+        Self { flat, ramps: None }
+    }
+
+    /// The tint with ramp texels multiplied by `ramps` too.
+    pub fn with_ramps(self, ramps: [f32; 3]) -> Self {
+        Self {
+            ramps: Some(ramps),
+            ..self
+        }
+    }
+}
+
+/// The most `tan θ` the slope-scaled shadow bias ([`Sun::slope_bias`]) counts (ISO-40).
+pub const MAX_SLOPE: f32 = 8.0;
 
 impl Default for Sun {
     fn default() -> Self {
         Self {
             direction: Vec3::new(0.1, 0.6, 0.8),
             ambient: 0.25,
+            slope_bias: 0.0,
+            tint: None,
+            shadow: None,
         }
     }
 }
 
 impl Sun {
+    /// The default sun lighting from `direction` (ISO-42): with the `with_*` builders, a game
+    /// builds a sun that keeps compiling when later rounds add fields.
+    pub fn new(direction: Vec3) -> Self {
+        Self {
+            direction,
+            ..Self::default()
+        }
+    }
+
+    /// The sun with an ambient floor of `ambient` (0 to 1).
+    pub fn with_ambient(self, ambient: f32) -> Self {
+        Self { ambient, ..self }
+    }
+
+    /// The sun with a slope-scaled shadow bias of `k` (ISO-40), in every shadow pass that
+    /// takes it, live and baked, CPU and GPU. A `k` that is not positive and finite is 0.
+    pub fn with_slope_bias(self, k: f32) -> Self {
+        Self {
+            slope_bias: if k.is_finite() && k > 0.0 { k } else { 0.0 },
+            ..self
+        }
+    }
+
+    /// The sun with shadows tinted by `tint` (ISO-30).
+    pub fn with_tint(self, tint: ShadowTint) -> Self {
+        Self {
+            tint: Some(tint),
+            ..self
+        }
+    }
+
+    /// The sun with shadows cast along their own ground offset (ISO-31): a point `h` metres up
+    /// shadows the ground `per_metre × h` away from it, while faces keep the light of
+    /// [`Sun::direction`]. Live and baked shadows both take it. An offset that is not finite
+    /// is ignored.
+    pub fn with_shadow_offset(self, per_metre: Vec2) -> Self {
+        Self {
+            shadow: (per_metre.x.is_finite() && per_metre.y.is_finite()).then_some(per_metre),
+            ..self
+        }
+    }
+
+    /// The direction toward the sun that shadows are cast along: from
+    /// [`Sun::shadow`] when set, else [`Sun::direction`]. Not normalised.
+    pub fn shadow_direction(&self) -> Vec3 {
+        match self.shadow {
+            Some(o) if o.x.is_finite() && o.y.is_finite() => Vec3::new(-o.x, -o.y, 1.0),
+            _ => self.direction,
+        }
+    }
+
     /// The light level (0 to 1) of a surface facing `normal`, lit or in shadow.
     pub fn light(&self, normal: Vec3, lit: bool) -> f32 {
         let ambient = self.ambient.clamp(0.0, 1.0);
@@ -365,6 +536,10 @@ impl Sun {
 }
 
 /// How [`IsoFrame::shade`] works, from the module's settings.
+///
+/// Build one with `IsoShading::default()` and the `with_*` builders, or with
+/// `..IsoShading::default()` after the fields you set (ISO-42): later rounds add fields, and a
+/// literal without it stops compiling.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IsoShading {
     /// [`DITHER`].
@@ -385,6 +560,33 @@ impl Default for IsoShading {
             dither: true,
             edge_outlines: true,
             dither_amount: 1.0,
+        }
+    }
+}
+
+impl IsoShading {
+    /// The shading with [`IsoShading::dither`] set (ISO-42).
+    pub fn with_dither(self, dither: bool) -> Self {
+        Self { dither, ..self }
+    }
+
+    /// The shading with [`IsoShading::edge_outlines`] set.
+    pub fn with_edge_outlines(self, edge_outlines: bool) -> Self {
+        Self {
+            edge_outlines,
+            ..self
+        }
+    }
+
+    /// The shading with [`IsoShading::dither_amount`] set; a value that is not finite keeps the
+    /// current amount, for the reason that field gives.
+    pub fn with_dither_amount(self, amount: f32) -> Self {
+        if !amount.is_finite() {
+            return self;
+        }
+        Self {
+            dither_amount: amount.clamp(0.0, 1.0),
+            ..self
         }
     }
 }
@@ -421,8 +623,11 @@ impl IsoFrame {
     /// of its ramp, dithered with [`BAYER4`] when `shading.dither` is on. Pixels marked in
     /// shadow get the ambient level, and ambient occlusion dims the level. A ramp with a
     /// [`Grain`] moves the step by the grain at the texel's world point. Flat and sprite pixels
-    /// keep their colour. A pixel whose ramp is not in `palette` turns magenta, so a missing
-    /// ramp shows. Texels already [`Texel::SHADED`] (ISO-22) keep their colour.
+    /// keep their colour, unless the sun has a [`ShadowTint`] (ISO-30): then a shadowed one is
+    /// multiplied by its `flat` once and flagged [`Texel::SHADED`], so a second shade does not
+    /// tint it again (draw or compose the frame again before shading it under other shadows). A
+    /// pixel whose ramp is not in `palette` turns magenta, so a missing ramp shows. Texels
+    /// already [`Texel::SHADED`] (ISO-22) keep their colour.
     pub fn shade(
         &mut self,
         proj: &IsoProjection,
@@ -483,8 +688,10 @@ impl IsoFrame {
         offset: Option<StepOffset<'_>>,
     ) {
         let width = self.width() as usize;
-        let at = ShadeAt::new(proj, palette, sun, shading, offset);
+        let contacts = std::mem::take(&mut self.contacts);
+        let at = ShadeAt::new(proj, palette, sun, shading, offset).with_contacts(&contacts);
         shade_rows(self.texels_mut(), 0, width, &at, false);
+        self.contacts = contacts;
     }
 
     fn shade_parallel_inner(
@@ -500,10 +707,12 @@ impl IsoFrame {
         if width == 0 {
             return;
         }
-        let at = &ShadeAt::new(proj, palette, sun, shading, offset);
+        let contacts = std::mem::take(&mut self.contacts);
+        let at = &ShadeAt::new(proj, palette, sun, shading, offset).with_contacts(&contacts);
         jobs.parallel_rows(width, BAND_ROWS, self.texels_mut(), |y0, band| {
             shade_rows(band, y0, width, at, false);
         });
+        self.contacts = contacts;
     }
 }
 
@@ -517,6 +726,8 @@ pub(crate) struct ShadeAt<'a> {
     dither: bool,
     dither_amount: f32,
     offset: Option<StepOffset<'a>>,
+    /// The frame's contact marks (ISO-31), for texels flagged [`Texel::CONTACT`].
+    contacts: &'a [ContactMark],
 }
 
 impl<'a> ShadeAt<'a> {
@@ -535,22 +746,48 @@ impl<'a> ShadeAt<'a> {
             dither: shading.dither,
             dither_amount: shading.dither_amount,
             offset,
+            contacts: &[],
         }
+    }
+
+    /// Reads `contacts` for the texels flagged [`Texel::CONTACT`] (ISO-31).
+    pub(crate) fn with_contacts(self, contacts: &'a [ContactMark]) -> Self {
+        Self { contacts, ..self }
     }
 
     /// Shades texel `t` at pixel (`x`, `y`). With `mark`, a shaded texel is flagged
     /// [`Texel::SHADED`]; a texel whose ramp is missing is left for a later shade.
+    ///
+    /// A flat texel takes the sun's [`ShadowTint::flat`] only on a frame (without `mark`): the
+    /// chunk caches compose their flat texels fresh each frame, so the frame's shadow mark,
+    /// which a live pass may change, decides. A texel in a contact mark (ISO-31) takes the
+    /// mark's tint in place of the shadow's, and a ramp texel there the ambient level.
     #[inline]
     pub(crate) fn shade(&self, t: &mut Texel, x: u32, y: u32, mark: bool) {
-        let Some(id) = t.ramp() else { return };
+        let contact = if t.flags & Texel::CONTACT != 0 {
+            contact_tint(self.contacts, &self.basis, t, x, y)
+        } else {
+            None
+        };
+        let Some(id) = t.ramp() else {
+            if mark || t.is_empty() || t.is_shaded() {
+                return;
+            }
+            let shadow = t.shadowed.then(|| self.sun.tint.map(|tint| tint.flat));
+            if let Some(m) = contact.or(shadow.flatten()) {
+                t.color = tinted(t.color, m);
+                t.flags |= Texel::SHADED;
+            }
+            return;
+        };
         let Some(ramp) = self.palette.ramps.get(id as usize) else {
             if !mark {
                 t.color = [255, 0, 255, 255];
             }
             return;
         };
-        let mut light =
-            self.sun.light(t.normal(), !t.shadowed) * (1.0 - t.occlusion as f32 / 255.0);
+        let lit = !t.shadowed && contact.is_none();
+        let mut light = self.sun.light(t.normal(), lit) * (1.0 - t.occlusion as f32 / 255.0);
         if ramp.grain.is_some() || self.offset.is_some() {
             let p = world_point(&self.basis, x, y, t.depth);
             let n = t.normal();
@@ -563,6 +800,19 @@ impl<'a> ShadeAt<'a> {
                 light += steps / span;
             }
         }
+        if let Some(floor) = ramp.bounce.and_then(|b| b.level(t.normal())) {
+            light = light.max(floor);
+        }
+        if let Some(g) = ramp.gloss
+            && lit
+            && light > g.above
+        {
+            t.color = g.color;
+            if mark {
+                t.flags |= Texel::SHADED;
+            }
+            return;
+        }
         let threshold = if self.dither {
             let amount = ramp.dither.unwrap_or(self.dither_amount);
             dither_threshold(bayer_threshold(x, y, self.origin), amount)
@@ -570,10 +820,26 @@ impl<'a> ShadeAt<'a> {
             None
         };
         t.color = ramp.pick(light, threshold);
+        let shadow = t
+            .shadowed
+            .then(|| self.sun.tint.and_then(|tint| tint.ramps));
+        if let Some(m) = contact.or(shadow.flatten()) {
+            t.color = tinted(t.color, m);
+        }
         if mark {
             t.flags |= Texel::SHADED;
         }
     }
+}
+
+/// `c` times `m` on red, green and blue, each rounded half away from zero and clamped to a byte;
+/// alpha kept. A factor that is not finite counts as 0 (the GPU's `scaled` does the same).
+pub(crate) fn tinted(c: Rgba8, m: [f32; 3]) -> Rgba8 {
+    let ch = |v: u8, k: f32| {
+        let k = if k.is_finite() { k } else { 0.0 };
+        (f32::from(v) * k).round().clamp(0.0, 255.0) as u8
+    };
+    [ch(c[0], m[0]), ch(c[1], m[1]), ch(c[2], m[2]), c[3]]
 }
 
 /// Shades a band of rows starting at row `y0` of a `width`-wide raster. Without `mark`, texels

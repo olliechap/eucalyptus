@@ -5,7 +5,8 @@
 //! [`GridPathFollower`] that walks the navigation module's smoothed grid paths and slides off
 //! what blocks it. Bodies move through any [`TopDownWorld`]: the tilemap's
 //! [`CollisionWorld`](euc_tilemap::CollisionWorld) is one, and a game that collides another way
-//! implements the trait for its own world.
+//! implements the trait for its own world. A game with several places (areas and rooms) keeps
+//! each apart in a [`Places`], which times the move between them (GAME-58).
 //!
 //! Unlike `euc_gameplay_grid`, which steps a pawn one cell at a time, movement here is free, in
 //! metres. Everything but the camera steps on the fixed tick and is deterministic: trig goes
@@ -21,6 +22,7 @@ mod car;
 mod dir8;
 mod follower;
 mod perception;
+mod places;
 mod walker;
 mod world;
 
@@ -32,8 +34,9 @@ pub use car::{ArcadeCar, CarInput, CarParams};
 pub use dir8::Dir8;
 /// The shared stamina meter (GAME-51): the same type `euc_gameplay`'s 3D sprint uses.
 pub use euc_gameplay_stamina::{Stamina, StaminaParams};
-pub use follower::GridPathFollower;
+pub use follower::{FollowStatus, GridPathFollower};
 pub use perception::{heard_by, Awareness, Perception, PerceptionParams, SoundEvent, TopDownSight};
+pub use places::{ExitZone, PlaceChange, PlaceId, Places};
 pub use walker::{Walker, WalkerParams};
 pub use world::{TopDownGrid, TopDownWorld};
 // The types a `TopDownWorld` implementation names, so a game needs no direct dependency on the

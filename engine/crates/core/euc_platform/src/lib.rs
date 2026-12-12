@@ -92,8 +92,9 @@ pub use display::{
 pub use entropy::{entropy_seed, try_entropy_seed, EntropyError};
 pub use input::{
     now_ns, DeviceDesc, DeviceEvent, DeviceId, DeviceInfo, DeviceKind, GamepadBackend,
-    HapticsCommand, PadAxis, PadButton, PadTriggerEffect, RawInput, RawInputDesc, RawInputEvent,
-    RawInputKind, RingStats, Side, IME_TEXT_RING, INPUT_RING_KEY, MOUSE_RAW_KEY, RING_GROWTH,
+    HapticsCommand, PadAxis, PadButton, PadTriggerEffect, PointerKind, RawInput, RawInputDesc,
+    RawInputEvent, RawInputKind, RingStats, Side, TouchPhase, IME_TEXT_RING, INPUT_RING_KEY,
+    MOUSE_RAW_KEY, RING_GROWTH,
 };
 pub use keys::KeyCode;
 #[cfg(not(target_arch = "wasm32"))]

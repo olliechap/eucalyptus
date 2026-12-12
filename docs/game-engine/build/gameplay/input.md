@@ -472,6 +472,99 @@ the `input_diff_recordings` example (`agent_surface.rs`:527), which names files 
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-02): `reviews/done-sweep/batch-m1-ruling.md` row INPUT-18; record `reviews/done-sweep/INPUT-18.md`, on the full ci with Miri at main 370b9143 (`ci-logs/p4w/main-370b9143-ci.log`). Every dependency is `done`.
 
+### INPUT-19 Touch controls for phones
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | PLAT-37 | review |
+
+**Goal.** A game played in a phone's browser gets a floating virtual stick (speed from how far it
+is pushed, facing kept on release) and on-screen buttons (tap, hold to charge, drag to aim) as
+ordinary bound controls, with several fingers at once, and a prompt to turn the phone when the
+page is upright. Asked for by a game that treats phone browsers as a main target and needs direct
+facing for combat.
+
+**Read first.** The input module spec (controls, actions, triggers); `euc_input`'s `control.rs`
+and `trigger.rs` (`held_secs`); PLAT-37.
+
+**Change.** `euc_platform` (all touches with ids, not only the first), `euc_input`
+(`touch.rs`), `euc_client/src/web.rs` (orientation), `euc_ui` (drawing the stick and buttons as
+widgets).
+
+**API.**
+
+```rust
+pub enum Control { /* as now */ TouchStick(TouchStickId), TouchButton(TouchButtonId), TouchAim(TouchButtonId) }
+pub struct TouchStickId(pub u8);  // index in TouchLayout::sticks
+pub struct TouchButtonId(pub u8); // index in TouchLayout::buttons
+pub struct TouchRect { pub min: Vec2, pub max: Vec2 }
+pub struct TouchStick { pub region: TouchRect, pub radius_px: f32, pub dead_zone: f32 }
+pub struct TouchButton { pub center: Vec2, pub radius_px: f32, pub dead_zone: f32 }
+pub struct TouchLayout { pub sticks: Vec<TouchStick>, pub buttons: Vec<TouchButton> }
+pub enum TouchControls { Auto, On, Off } // input.touch_controls
+impl ActionMap {
+    pub fn set_touch_layout(&mut self, layout: TouchLayout);
+    pub fn set_touch_controls(&mut self, mode: TouchControls);
+    pub fn touch_view(&self, player: PlayerSlot) -> TouchView; // what to draw
+}
+pub fn stick_value(base: Vec2, finger: Vec2, radius_px: f32, dead_zone: f32) -> Vec2;
+pub fn turn_to_landscape(width: u32, height: u32) -> bool;
+```
+
+**Steps.** A touch that starts in a stick's region centres the stick there and drives a 2D value
+by its offset over the radius; a touch on a button presses it, and its drag offset is the button's
+aim value while held. Each touch belongs to the control it started on until it lifts. Actions bind
+these like any control, so hold-to-charge is the trigger's `held_secs`. The client draws the
+layout with `euc_ui` and shows a "turn your phone" screen while `landscape_wanted` is true and
+the game asked for landscape.
+
+**Tests.** `a_stick_follows_its_finger_and_centres_where_it_starts`; `two_fingers_drive_a_stick_and_a_button`;
+`a_held_button_charges`; `a_finger_keeps_its_control_when_it_leaves_the_region`.
+
+**Settings.** `input.touch_controls` (Auto, On, Off; Auto shows them after the first touch).
+
+**Done when.** `cargo test -p euc_input -p euc_platform`, clippy (native and wasm32), fmt and
+`xtask web --smoke`.
+
+**Review.** Mouse and pad play is unchanged; the layout is the game's.
+
+**Built (review).** In `euc_input/src/touch.rs`, with these changes to the API above, which the
+WP text now shows: the aim is its own control, `Control::TouchAim(id)`, so a button stays digital
+(its hold is `held_secs`) and an `Axis2D` action reads its aim, both through `InputFrame`;
+`TouchButton` has a `dead_zone` so a tap aims nowhere; `TouchRect` is the region (euc_input has no
+rect type and sits below `euc_ui_core`); the landscape helper is `turn_to_landscape` (true when the
+window is upright), since `landscape_wanted` read as its opposite; and `TouchControls` and
+`touch_view` were added. Platform already reported every finger with its id since PLAT-37, so
+`euc_platform` did not change. Behaviour: a finger that starts within a free button presses the
+nearest; else one that starts in a free stick's region centres the stick there; the stick reads
+its offset over the radius, up and right positive, zero in the dead zone and rescaled past it, at
+most 1 (`stick_value`), and past the radius its base follows the finger; released, it reads zero
+and `TouchStickView::facing` keeps the last direction. A button's drag from where it touched, over
+its radius, is its aim, kept through the sample it is released in (a cast on release reads where it
+aimed) and zero after; a cancel aims nowhere. A finger keeps its control until it lifts. When the
+pointer's finger (PLAT-37's `primary`) starts on a control, the cursor and left-button events it
+makes are dropped until it lifts, so a stick does not also tap-to-move or click the UI; a finger on
+no control is the pointer's as before. `input.touch_controls` is new (Automatic, On, Off; `live`,
+read by the client in `apply_settings`); Automatic takes fingers once the last pointer was a finger
+and stops when a mouse is used with no finger down, so the first touch on a phone shows them and is
+itself the pointer's. `euc_client::Input` has `set_touch_layout` and `touch_view`. Glyph labels:
+`Touch Stick 0`, `Touch Button 1`, `Touch Aim 1`; the controls are in the keyboard-and-mouse family,
+with the pointer. Tests (`tests/touch.rs`): `a_stick_follows_its_finger_and_centres_where_it_starts`,
+`two_fingers_drive_a_stick_and_a_button` (and a third finger, and Off), `a_held_button_charges`
+(held time and aim kept through the release sample), `a_finger_keeps_its_control_when_it_leaves_the_region`,
+`auto_shows_the_controls_after_a_touch_and_hides_them_for_a_mouse`; unit tests for the stick math,
+the landscape helper, the setting and the control's text form.
+
+Still open:
+- Drawing. `euc_ui` has no immediate circle or knob widget that fits cleanly, so the client does
+  not draw the layout or a "turn your phone" screen: a game draws `Input::touch_view()` (bases,
+  knobs, buttons, presses, aim) and its own prompt while `turn_to_landscape(client.size())` holds.
+  Widgets for both are a later WP if more than one game wants the same look.
+  Filed and built as UI-23 (review): `euc_ui::TouchUi`, `TouchOverlay` and `thumb_layout`.
+- Locking the screen's orientation (`screen.orientation.lock`, which browsers allow only in
+  fullscreen) was not added to `euc_client/src/web.rs`.
+- `xtask web --smoke` and a check on a real phone were not run here.
+
 ## Module rules for implementers
 
 1. Every input that reaches simulation goes through `InputFrame`, so replays and netcode match.

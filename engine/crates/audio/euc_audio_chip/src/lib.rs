@@ -4,11 +4,17 @@
 //! [`render_song`] plays a song into PCM with its loop point, and [`load_song`] loads it into an
 //! [`AudioEngine`] as looping media the mixer plays like any other. Sound effects made in code
 //! render frame by frame with [`ChipSynth::render_frames`] and load with [`load_effect`].
+//!
+//! A channel can play a [`SoftVoice`] in place of its chip sound (a sine, a saw through a
+//! resonant low-pass, a triangle, a woodblock; [`ChipEvent::Voice`]). For an echo that the
+//! music shares with the game's sounds, play the loaded song with `play_media` on a bus that has
+//! one (`AudioEngine::set_bus_echo`).
 
 #![forbid(unsafe_code)]
 
 mod chip;
 mod sequencer;
+mod soft;
 
 use euc_audio::{AudioEngine, AudioError, MediaId};
 
@@ -17,6 +23,7 @@ pub use sequencer::{
     note_frequency, render_song, ChipEvent, ChipPlayer, ChipSong, ChipSongError, ChipTrack,
     RenderedSong, CHIP_SONG_VERSION, FRAME_CLOCKS, NOTE_TABLE, TEMPO_ONE_FRAME,
 };
+pub use soft::SoftVoice;
 
 /// Renders `song` at the engine's sample rate and loads it under `name`, looping at its loop
 /// point when it has one. Returns the media and whether it loops.

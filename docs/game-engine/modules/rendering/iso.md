@@ -137,6 +137,70 @@ for styles whose ramps are a formula. `ChunkCache::apply_setting` (and `GpuChunk
 `Prim::scaled_about` and `Draw::scaled_about` scale a primitive or a list of draws about a pivot;
 sprites move but keep their size. Filed for the rest of the notes: ISO-30 to ISO-37.
 
+**Built (ISO-37 to ISO-39, review).** `IsoFrame::to_png(scale)` behind the `png` feature, for
+checking frames with no GPU. `Prim::translated` and `Draw::translated` move a list of draws (a
+figure on a deck). `IsoFrame::set_paper` gives empty pixels a colour in `rgba` and `upload`,
+the texels staying empty; `IsoCamera::fit_box` frames a diorama room at whole pixels a metre and
+returns the share of the view it covers. Filed: ISO-40 (slope-scaled shadow bias).
+
+**Built (the fifth round's shading, review).** A slope-scaled shadow bias (ISO-40):
+`Sun::with_slope_bias(k)` makes the bias `(2 + k × tan θ)` sun texels, θ between the sun and the
+blocker's normal, capped at `MAX_SLOPE`, in every shadow pass, live and baked, CPU and GPU, so a
+wall a low sun grazes takes no stripes while shadows still meet their casters' feet. The default
+(0) is the old fixed bias. A shadow tint (ISO-30): `Sun::with_tint(ShadowTint)` multiplies
+shadowed flat texels (flat paint, painted ground, sprites) by a colour once, and with
+`ShadowTint::with_ramps` the picked step of shadowed ramp texels too, so shadows can take a hue.
+A shadow direction of its own (ISO-31): `Sun::with_shadow_offset(per_metre)` casts every shadow,
+live and baked, along a ground offset per metre of height while faces keep the sun's light (a
+second `Sun` passed to `shadows_with` still works too); `IsoFrame::contact_marks` lays small
+ellipses under casters' bases that shading darkens by their own tint in place of the shadow's,
+never twice (`IsoGpuLight::set_contact_marks` on the GPU).
+Gloss and bounce on a ramp (ISO-32): `Ramp::with_gloss(Gloss)` paints lit texels above a light
+level in a fixed colour, and `Ramp::with_bounce(Bounce)` keeps a floor of light on undersides
+that grows as they face further down, so spheres and capsules read as round.
+Edges that tint (ISO-33): `EdgeStyle::tinted()` (`EdgeMode::Tint`) darkens silhouettes and the
+pixels just behind a nearer object by a multiply and warms top and left rims toward a colour,
+keeping each pixel's own colour; `skip_ground` keeps ground texels out of the edges and
+`with_ground_slope(proj)` removes the ground's own slope from the depth jumps, in either mode.
+A scene grade (ISO-35): `IsoLights::with_grade(SceneGrade)` maps each channel `c × mul + add`
+after the ambient, for night or any mood, leaving the paints it keeps (lamp glass, paper)
+ungraded; pools of light fade the grade out toward their centres in their dithered bands.
+
+**Built (ISO-36, review).** Sway that bends by height, a gust and grass tufts, on the CPU and GPU
+chunk caches. `Sway` has a `shape` (`SwayShape`): `Shift` (the default, as before), `Bend` (each
+screen row of a primitive moves by the offset times its level, `sway_level` of its height above
+the primitive's base row over the rows up to its top, so the base never moves and a canopy stays
+on its trunk) and `Reach` (as `Bend`, plus a smaller up-and-down motion a quarter period later);
+`Sway::offset_at` gives the whole-pixel offset of a level. Each destination row takes its run's
+offset, so a bent primitive neither tears nor overlaps itself. `ChunkCache::set_gust(Gust)` starts
+each swaying draw's (and tuft's) phase from where its base stands along the wind, so a wave rolls
+across; phases are fixed at bake, so a new gust drops the baked chunks. `ChunkCache::with_tufts(Tufts)`
+grows blades (and blooms) 1 to a few pixels tall from ground texels chosen by a seeded hash of
+their world-fixed pixel, at bake, nearer than the ground like an upright card so props in front
+still cover them; they sway as `Bend` and hold still with reduced motion. The engine has no
+default grass. On the GPU a bent draw's raster is drawn once and composed a run of rows at a
+time under a scissor, and tufts are grown on the CPU and written into rasters of their own; the
+composed frames match the CPU's per pixel on lavapipe.
+
+**Built (ISO-41, review).** `ChunkProps<T>` (`props.rs`) keeps a game's props by the chunk
+their ground point is in, each owned by a region key: `add(region, at, prop)`,
+`remove_region(region)`, `in_chunk(key)` for the scenery closure, and the chunks a region's
+props touch marked changed for `invalidate_changed(&mut ChunkCache)` (or `take_changed` for the
+GPU cache), so a scenery source that grows as streamed regions are laid out bakes again where it
+changed. Tests in `props_tests.rs`.
+
+**Built (ISO-34, review).** `IsoCamera::clamp_to_ground(lo, hi, height)` keeps a follow camera's
+view inside the map's projected diamond, not a screen box: the ground point under the view's
+centre is clamped per ground axis so every corner stays on the map, and an axis wider than the
+map is centred. `ground_bounds_px` gives the diamond. The loop is `FollowCamera2d`, then
+`look_at_px`, then `clamp_to_ground`, then `chunks_near` and `update`.
+
+**Built (ISO-42, review).** `ChunkCache::shade_baked` (and its `_with` and `_parallel` forms)
+notices a changed palette and shades every baked chunk again, so a season's palette shows
+without clearing the cache. `Sun::new`, `Sun::with_ambient` and `IsoShading`'s `with_dither`,
+`with_edge_outlines` and `with_dither_amount` build both types without struct literals, which
+break when a round adds a field; a literal needs `..Default::default()`.
+
 **Done (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
 when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and
 `IsoGpu::ready` says whether every pipeline on the device has settled, so a page draws its first
@@ -228,6 +292,12 @@ Names are a sketch; the build spec's WPs bind them.
   picture (REND-26), cursor to canvas pixel (REND-25), painted canvas textures (the GPU path, ISO-07c).
 - **Top-down gameplay:** `FollowCamera2d` already works in any unit; the iso camera feeds it the
   target in screen pixels.
+- **Places (GAME-58):** a game with several places (outdoor areas and rooms) keeps a `ChunkCache`
+  (and its ground and scenery functions) per place in `euc_gameplay_topdown::Places`, not one
+  cache cleared on every move, so a place's ground never shows a neighbour's past its edge. At the
+  `PlaceChange` that `Places::tick` reports at a transition's midpoint, the game moves the player
+  and snaps the camera (`IsoCamera::look_at_px`, or `fit_box` for a room); `Places::fade` (0 to 1
+  to 0) drives a `SceneGrade` toward black or a dither dissolve over the transition.
 - **Tilemap:** collision and exploration masks stay on the ground plane; the module draws them.
 - **Runtime kernel:** `parallel_for` (KERN-21) splits rows over the job pool.
 

@@ -29,6 +29,26 @@ pub struct GridPathFollower {
     replan_ticks: u32,
     pinned: bool,
     early_used: bool,
+    /// GAME-57: the goal of the last plan, whether that plan reached it in full, whether it was
+    /// unreachable, the pinned steers in a row, and how many of those give up.
+    goal: Option<Vec2>,
+    found: bool,
+    unreachable: bool,
+    pinned_run: u32,
+    give_up: Option<u32>,
+}
+
+/// Where a [`GridPathFollower`]'s walk stands (GAME-57).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FollowStatus {
+    /// No plan yet.
+    Idle,
+    /// On the way.
+    Walking,
+    /// Passed the last point of a plan that reached the goal.
+    Arrived,
+    /// The goal is unreachable, or the body stayed pinned for the give-up count.
+    Stuck,
 }
 
 impl GridPathFollower {
@@ -40,6 +60,35 @@ impl GridPathFollower {
             replan_ticks,
             pinned: false,
             early_used: false,
+            goal: None,
+            found: false,
+            unreachable: false,
+            pinned_run: 0,
+            give_up: None,
+        }
+    }
+
+    /// Gives up (GAME-57): after `pinned_steers` calls to [`GridPathFollower::steer`] in a row
+    /// that leave the body pinned, re-plans included, [`GridPathFollower::status`] is
+    /// [`FollowStatus::Stuck`]. 0 never gives up (the default).
+    pub fn with_give_up(self, pinned_steers: u32) -> Self {
+        Self {
+            give_up: (pinned_steers > 0).then_some(pinned_steers),
+            ..self
+        }
+    }
+
+    /// Where the walk stands (GAME-57). A plan toward a new goal starts it again; the
+    /// follower's own re-plans toward the same goal keep the pinned count.
+    pub fn status(&self) -> FollowStatus {
+        if self.goal.is_none() {
+            FollowStatus::Idle
+        } else if self.unreachable || self.give_up.is_some_and(|n| self.pinned_run >= n) {
+            FollowStatus::Stuck
+        } else if self.found && !self.points.is_empty() && self.next >= self.points.len() {
+            FollowStatus::Arrived
+        } else {
+            FollowStatus::Walking
         }
     }
 
@@ -81,6 +130,30 @@ impl GridPathFollower {
     ) -> GridPath {
         self.since = 0;
         self.pinned = false;
+        if self.goal != Some(to) {
+            self.pinned_run = 0;
+        }
+        self.goal = Some(to);
+        self.found = false;
+        self.unreachable = false;
+        let result = self.plan_inner(world, from, to, radius, max_expansions, max_ring);
+        match &result {
+            GridPath::Unreachable => self.unreachable = true,
+            GridPath::Found(_) => self.found = true,
+            GridPath::Partial(_) => {}
+        }
+        result
+    }
+
+    fn plan_inner(
+        &mut self,
+        world: &(impl TopDownGrid + ?Sized),
+        from: Vec2,
+        to: Vec2,
+        radius: f32,
+        max_expansions: u32,
+        max_ring: u32,
+    ) -> GridPath {
         let radius = body_radius(radius);
         let start = world.cell_at(from);
         let goal_cell = world.cell_at(to);
@@ -182,19 +255,27 @@ impl GridPathFollower {
             return Vec2::ZERO;
         };
         let wish = (point - pos).normalize_or_zero();
-        match last {
+        let mut pinned = false;
+        let out = match last {
             Some(moved) if moved.blocked => match moved.normal {
                 Some(normal) => {
                     let slid = remove_into(wish, normal);
                     if slid.length() < PINNED * wish.length() {
                         self.pinned = true;
+                        pinned = true;
                     }
                     slid
                 }
                 None => wish,
             },
             _ => wish,
-        }
+        };
+        self.pinned_run = if pinned {
+            self.pinned_run.saturating_add(1)
+        } else {
+            0
+        };
+        out
     }
 }
 

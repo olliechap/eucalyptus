@@ -40,9 +40,15 @@
   repainted, and swaying scenery (ISO-24).
 - **Built (review):** on the GPU, the chunk cache's decals and baked shadows, with shadow marks
   on every layer (ISO-25).
-- **Missing:** the fifth round of feedback (ISO-26 to ISO-37): dither amount and ramp finishes,
-  a ramp recipe, reduced motion, scaled draws, shadow tints and direction, gloss and bounce, tinted
-  edges, a clamped follow camera, a scene grade, grass tufts and PNG frames.
+- **Built (review):** from the fifth round of feedback, dither amount and ramp finishes, a ramp
+  recipe, reduced motion, scaled draws, PNG frames, moved draws and diorama paper (ISO-26 to
+  ISO-29, ISO-37 to ISO-39).
+- **Built (review):** on the CPU and GPU, the fifth round's shading: a slope-scaled shadow bias,
+  shadow tints, a shadow direction of its own and contact marks, gloss and bounce, edges that
+  tint and a scene grade (ISO-30 to ISO-33, ISO-35, ISO-40).
+- **Built (review):** on the CPU and GPU, grass tufts and sway that bends and reaches by height
+  in a rolling gust (ISO-36).
+- **Missing:** a clamped follow camera (ISO-34).
 
 ## Work packages
 
@@ -2312,7 +2318,7 @@ scaled by 1 is bit-identical. Tests as listed, in `round5_tests.rs`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-15, ISO-22, ISO-13 | todo |
+| P4 | S | ISO-15, ISO-22, ISO-13 | review |
 
 **Goal.** Shadows show on flat-painted texels too (ground painted per pixel through
 `GroundPaint`, flat props), as a multiply by a tint, so a style can give shadows a colour
@@ -2327,6 +2333,7 @@ that are not ramp texels), `passes.rs`, `gpu/passes.wgsl`.
 
 ```rust
 pub struct ShadowTint { pub flat: [f32; 3], pub ramps: Option<[f32; 3]> }
+impl ShadowTint { pub fn new(flat: [f32; 3]) -> Self; pub fn with_ramps(self, ramps: [f32; 3]) -> Self; }
 impl Sun { pub fn with_tint(self, tint: ShadowTint) -> Self; } // Sun gains `pub tint: Option<ShadowTint>`
 ```
 
@@ -2347,11 +2354,32 @@ nothing changes. The GPU pass does the same.
 
 **Review.** Contact marks (ISO-31) use the same tint path with their own colour.
 
+**Built (review).** As above, plus `ShadowTint::new` and `with_ramps`. A factor is rounded half
+away from zero and clamped to a byte, as the light pass's; one that is not finite counts as 0.
+A flat texel takes the tint only in a frame's shade, never in `ChunkCache::shade_baked`: the
+caches compose flat texels fresh each frame, so the frame's mark (which a live pass may change)
+decides, and a baked tint could not be lifted again. Outside the Change list, one line in
+`ground.rs`: `repaint_animated` clears `Texel::SHADED` on the texels it recolours, so repainted
+water is shaded and tinted again. On the GPU, `fs_shade` tints a shadowed flat pixel from a copy
+of the colour drawn (made only when the sun has a tint), so run it once a frame; its uniforms
+grow two vec4s (`tint_flat`, `tint_ramps`). Tests: `a_tint_darkens_shadowed_flat_ground`,
+`flat_texels_are_tinted_once`, `no_tint_changes_nothing`, `ramp_tint_multiplies_the_picked_step`,
+`baked_flat_texels_take_the_frames_shadow_once` and `repainted_ground_is_tinted_again`
+(`round5_shading_tests.rs`); `shadow_tints_match_the_cpu` (`gpu/round5_tests.rs`, exact on
+lavapipe).
+
+Still open:
+
+- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+  `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with
+  `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text; `iso.gpu.shade`'s bind group
+  layout gains binding 7 (the colour copy).
+
 ### ISO-31 A shadow direction of its own and contact marks
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-30 | todo |
+| P4 | S | ISO-30 | review |
 
 **Goal.** Faces keep the light of the sun while shadows fall longer and flatter in their own
 direction, and a small darker ellipse sits under a caster's base apart from its cast shadow.
@@ -2364,9 +2392,12 @@ direction, and a small darker ellipse sits under a caster's base apart from its 
 **API.**
 
 ```rust
-impl Sun { pub fn with_shadow_offset(self, per_metre: Vec2) -> Self; } // Sun gains `pub shadow: Option<Vec2>`
+impl Sun { pub fn with_shadow_offset(self, per_metre: Vec2) -> Self; pub fn shadow_direction(&self) -> Vec3; } // Sun gains `pub shadow: Option<Vec2>`
 pub struct ContactMark { pub base: Vec3, pub half: Vec2, pub tint: [f32; 3] }
+impl ContactMark { pub fn new(base: Vec3, half: Vec2, tint: [f32; 3]) -> Self; }
 impl IsoFrame { pub fn contact_marks(&mut self, proj: &IsoProjection, marks: &[ContactMark]); }
+impl IsoGpuLight { pub fn set_contact_marks(&mut self, marks: &[ContactMark]); pub fn contact_marks(&self) -> &[ContactMark]; }
+impl Texel { pub const CONTACT: u8 = 8; }
 ```
 
 **Steps.** With `shadow` set, the shadow passes (live and baked) cast along the ground offset
@@ -2383,11 +2414,40 @@ base's height) by its tint once, on top of a cast shadow but never twice.
 
 **Review.** The shadow's sun view for baked shadows is keyed by the offset, so a change re-bakes.
 
+A note from use: a second `Sun` passed to `shadows_with` already casts in another direction while
+`shade` keeps the first sun's face light. Until this WP lands, the module spec's shadows section
+should say so; this WP makes it one `Sun` and bakes it.
+
+**Built (review).** As above. `Sun::shadow_direction` is `(−x, −y, 1)` of the offset, or the
+sun's direction without one; `sun_projection` (so every live, baked and GPU shadow pass) and
+`ChunkCache::shadow_reach` cast along it, and the slope bias (ISO-40) measures θ along it, while
+`Sun::light` keeps `direction`. A cache's baked shadows key on the whole `Sun`, offset included.
+Contact marks: `contact_marks` flags the texels of every layer that face up, lie within a pixel
+of the mark's height and inside its ellipse `Texel::CONTACT` (a change clears `SHADED`) and keeps
+the marks on the frame (each call replaces them; a frame field, so `frame.rs` changes too); the
+shade then multiplies such a texel by the first covering mark's tint once, in place of the
+shadow's tint, so a mark never stacks on a cast shadow or another mark (a ramp texel there takes
+the ambient level, as in shadow, then the tint; a flat one takes the tint with or without a
+`ShadowTint`). That is the reading of "on top of a cast shadow but never twice" that matches the
+game's own post pass (contact or cast, never both). On the GPU the marks ride on the light target
+(`IsoGpuLight::set_contact_marks`) and `fs_shade` makes the same test per pixel from a storage
+buffer (binding 9) and a seventeenth uniform vec4. Tests:
+`a_shadow_offset_moves_the_shadow_and_not_the_faces`, `baked_and_live_shadows_agree_with_an_offset`
+and `contact_marks_do_not_stack` (`round5_shading_tests.rs`);
+`shadow_offsets_and_contact_marks_match_the_cpu` (`gpu/round5_tests.rs`, exact on lavapipe).
+
+Still open:
+
+- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+  `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with
+  `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text; `iso.gpu.shade`'s bind group
+  layout gains binding 9 (the contact marks).
+
 ### ISO-32 Gloss and ground bounce on spheres
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-26 | todo |
+| P4 | S | ISO-26 | review |
 
 **Goal.** A ramp can carry a highlight (light above a level becomes a fixed colour) and a
 ground bounce (the lower half of a rounded surface keeps a floor of light that grows downward),
@@ -2402,7 +2462,12 @@ so spheres and capsules read as round.
 ```rust
 pub struct Gloss { pub above: f32, pub color: Rgba8 }
 pub struct Bounce { pub floor: f32, pub grow: f32 }
-impl Ramp { pub fn with_gloss(self, gloss: Gloss) -> Self; pub fn with_bounce(self, bounce: Bounce) -> Self; }
+impl Gloss { pub fn new(above: f32, color: Rgba8) -> Self; }
+impl Bounce { pub fn new(floor: f32, grow: f32) -> Self; pub fn level(&self, normal: Vec3) -> Option<f32>; }
+impl Ramp {
+    pub fn with_gloss(self, gloss: Gloss) -> Self; pub fn with_bounce(self, bounce: Bounce) -> Self;
+    pub fn gloss(&self) -> Option<&Gloss>; pub fn bounce(&self) -> Option<&Bounce>;
+}
 ```
 
 **Steps.** Gloss: a lit level above `above` takes `color` (no dither). Bounce: a texel whose
@@ -2418,11 +2483,27 @@ ambient and occlusion and before the pick.
 
 **Review.** Per ramp, so boxes are untouched.
 
+**Built (review).** As above, plus the constructors and getters. The order in `shade`: the sun's
+level, the occlusion, the grain and the game's offset, then the bounce's floor, then the gloss,
+which shows only on a lit texel (not in shadow or a contact mark, ISO-31) and so never takes a
+shadow tint. A gloss level or bounce that is not finite is ignored. The GPU's `fs_shade` reads
+five more words a ramp (`RAMP_WORDS` 25 to 30: flags, the gloss level and colour, the bounce).
+Tests: `gloss_paints_the_brightest_texels`, `bounce_lifts_the_underside` and
+`ramps_without_them_are_unchanged` (`round5_shading_tests.rs`); `gloss_and_bounce_match_the_cpu`
+(`gpu/round5_tests.rs`, exact on lavapipe with dither on and off).
+
+Still open:
+
+- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+  `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with
+  `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text; their bind group layouts are as
+  ISO-31 left them.
+
 ### ISO-33 Edges that tint
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-04, ISO-13 | todo |
+| P4 | S | ISO-04, ISO-13 | review |
 
 **Goal.** Edges can darken or warm the object's own colour instead of replacing it, measure the
 depth jump without the ground's own slope, and leave ground texels alone.
@@ -2434,8 +2515,9 @@ depth jump without the ground's own slope, and leave ground texels alone.
 **API.**
 
 ```rust
-pub enum EdgeMode { Replace, Tint }
-pub struct EdgeStyle { /* as now */ pub mode: EdgeMode, pub outline_tint: [f32; 3], pub behind_tint: [f32; 3], pub rim_toward: Rgba8, pub rim_mix: [f32; 3], pub skip_ground: bool }
+pub enum EdgeMode { Replace, Tint } // Default: Replace
+pub struct EdgeStyle { /* as now */ pub mode: EdgeMode, pub outline_tint: [f32; 3], pub behind_tint: [f32; 3], pub rim_toward: Rgba8, pub rim_mix: [f32; 3], pub skip_ground: bool, pub ground_slope: f32 }
+impl EdgeStyle { pub fn tinted(self) -> Self; pub fn with_ground_slope(self, proj: &IsoProjection) -> Self; }
 ```
 
 **Steps.** In `Tint` mode: an object texel whose neighbour is ground or empty is multiplied by
@@ -2455,11 +2537,34 @@ match.
 
 **Review.** `EdgeStyle::default()` draws today's edges.
 
+**Built (review).** As above, with one field more than the first text: the ground's slope needs
+the projection, which neither `IsoFrame::edges` nor `IsoGpuPasses::edges` takes, so
+`EdgeStyle::ground_slope` holds it (the depth the ground gains a pixel row down, `cot(pitch) /
+pixels a metre`), set by `with_ground_slope(proj)`, and is removed from the jumps up and down.
+It and `skip_ground` apply in both modes and default to off, so `EdgeStyle::default()` draws
+today's edges (the goldens hold). In `Tint`, the first that holds of: a farther neighbour that is
+ground or empty (outline), a neighbour nearer by the threshold that is not ground (behind), a
+farther object above or to the left (rim, so a rim is never laid against ground or open sky).
+Tints and mixes round half away from zero; a factor that is not finite counts as 0. On the GPU,
+`Tint` runs a new pass, `fs_edges_tint` (PSO `iso.gpu.edges_tint`), over a copy of the colour;
+`Replace` keeps `fs_edges`, which reads the new flags and slope. The uniforms grow three vec4s.
+Tests: `replace_is_unchanged`, `tint_multiplies_outlines`, `behind_tint_marks_the_farther_object`,
+`rims_mix_toward_the_colour` and `ground_never_edges` (`round5_shading_tests.rs`);
+`tinted_edges_match_the_cpu` (`gpu/round5_tests.rs`, exact on lavapipe).
+
+Still open:
+
+- Person check: the PSO `iso.gpu.edges_tint` is new (bindings 0, 1 and 7). The PSOs built from
+  `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`, `iso.gpu.ao`, `iso.gpu.shade`,
+  `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with `marks.wgsl`
+  (`iso.gpu.marks.*`) are rebuilt from new text; their bind group layouts are as ISO-31 left
+  them.
+
 ### ISO-34 A follow camera on the projected map
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-01, ISO-06 | todo |
+| P4 | S | ISO-01, ISO-06 | review |
 
 **Goal.** The open-world framing comes from the engine: `FollowCamera2d`'s dead zone and easing
 in screen pixels, clamped so the view never shows past the map's projected diamond (not a
@@ -2493,11 +2598,17 @@ inside); `a_view_wider_than_the_map_centres`; `the_clamp_keeps_whole_pixels`.
 
 **Review.** No new camera type: the follow stays `FollowCamera2d`.
 
+**Built (review).** `IsoCamera::clamp_to_ground(lo, hi, height)` clamps the ground point under
+the view's centre on each ground axis so the four corners, put on the ground at `height`, stay
+in `lo..hi`, and centres an axis the view is wider than; the origin stays on whole pixels.
+`ground_bounds_px` gives the map's projected diamond. The tests are in `round5_tests.rs` (the
+last is `the_clamp_keeps_whole_pixel_origins`).
+
 ### ISO-35 A scene grade
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-14, ISO-13 | todo |
+| P4 | S | ISO-14, ISO-13 | review |
 
 **Goal.** Night (or any mood) as a whole-scene grade, each channel `c × mul + add`, with
 emissive paints (lamp glass) and chosen paints (paper) left ungraded, under ISO-14's pools of
@@ -2511,7 +2622,8 @@ light.
 
 ```rust
 pub struct SceneGrade { pub mul: [f32; 3], pub add: [f32; 3], pub keep: Vec<u16> }
-impl IsoLights { pub fn with_grade(self, grade: SceneGrade) -> Self; }
+impl SceneGrade { pub fn new(mul: [f32; 3], add: [f32; 3]) -> Self; pub fn keeping(self, codes: impl IntoIterator<Item = u16>) -> Self; pub fn is_identity(&self) -> bool; }
+impl IsoLights { pub fn with_grade(self, grade: SceneGrade) -> Self; } // IsoLights gains `pub grade: Option<SceneGrade>`
 ```
 
 **Steps.** `IsoFrame::light` grades every drawn texel whose paint is not in `keep` before the
@@ -2528,49 +2640,151 @@ dithered bands. `add` is in bytes.
 
 **Review.** A grade of `mul` 1 and `add` 0 changes nothing.
 
+**Built (review).** As above, plus `SceneGrade::new`, `keeping` and `is_identity`. Each channel
+of a texel is lit as before (`c × m`, `m` the brightest of the ambient and the pools), then
+graded before rounding: `c × m × (mul + (1 − mul) × s) + add × (1 − s)`, `s` the strongest
+pool's banded strength there. So away from the pools the grade is `(c × ambient) × mul + add`, at
+a pool's full strength the texel is the ungraded lit colour, and between the bands step from one
+to the other; a grade of `mul` 1 and `add` 0 is the same arithmetic as no grade (bit for bit), and
+`is_daylight` counts it as daylight. A factor that is not finite counts as 1 for `mul` and 0 for
+`add`. `keep` holds paint codes, so it can keep ramps (lamp glass, paper) but not one flat colour:
+every flat paint shares `Texel::FLAT_PAINT`. Kept texels still take the ambient and the pools; a
+game that wants them bright uses the grade, not the ambient, for its darkness. `light_rgba`
+grades every pixel (a picture without depth has no paints). On the GPU, `fs_lights` does the same
+with two more uniform vec4s and the kept codes in a storage buffer (binding 10). Tests:
+`a_grade_maps_each_channel`, `kept_paints_are_not_graded`, `pools_lift_toward_the_ungraded_colour`
+and `an_identity_grade_changes_nothing` (`round5_shading_tests.rs`); `a_scene_grade_matches_the_cpu`
+(`gpu/round5_tests.rs`, exact on lavapipe).
+
+Still open:
+
+- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+  `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.edges_tint`, `iso.gpu.lights`) and
+  from `passes.wgsl` with `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text;
+  `iso.gpu.lights`'s bind group layout gains binding 10 (the kept paint codes).
+
 ### ISO-36 Grass tufts and bending sway
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ISO-09, ISO-10, ISO-24, ISO-28 | todo |
+| P4 | M | ISO-09, ISO-10, ISO-24, ISO-28 | review |
 
 **Goal.** Ground can grow short blades whose tips bend with a rolling gust while their bases stay
 put, and leaf clusters move in x and y with a reach that grows with height.
 
-**Read first.** ISO-09, ISO-10, ISO-24; `frame.rs` (`Sway`, `sway_offset`), `ground.rs`,
-`bake.rs`.
+**Read first.** ISO-09, ISO-10, ISO-24, ISO-28; `frame.rs` (`Sway`, `sway_offset`), `ground.rs`,
+`bake.rs` (`bake_flutter`, `compose_rows`), `gpu/chunks.rs` (`parts`, the swaying rasters).
 
-**Change.** `frame.rs`, `ground.rs`, `bake.rs`, the GPU chunk cache.
+**Change.** `frame.rs`, `ground.rs`, `bake.rs`, `gpu/chunks.rs`. No shader text, setting or
+dependency.
 
 **API.**
 
 ```rust
-pub struct Tufts { pub share: f32, pub height: [u8; 2], pub bloom_share: f32, pub seed: u64, pub blade: Paint, pub bloom: Paint }
-pub enum SwayShape { Shift, Bend, Reach } // Sway gains `pub shape: SwayShape`, default Shift
-pub struct Gust { pub direction: Vec2, pub wavelength: f32, pub speed: f32 }
-impl ChunkCache { pub fn with_tufts(self, tufts: Tufts) -> Self; pub fn set_gust(&mut self, gust: Option<Gust>); }
+pub enum SwayShape { #[default] Shift, Bend, Reach }      // Sway gains `pub shape: SwayShape`
+impl Sway {
+    pub const fn bend(phase: u8, amplitude: u8) -> Self;
+    pub const fn reach(phase: u8, amplitude: u8) -> Self;
+    pub const fn with_shape(self, shape: SwayShape) -> Self;
+    pub fn offset_at(&self, step: u32, level: u8) -> [i32; 2];  // whole pixels, x and y
+}
+pub fn sway_level(height: i32, of: i32, amplitude: u8) -> u8;
+pub struct Gust { pub direction: Vec2, pub wavelength: f32 }
+impl Gust { pub const fn new(direction: Vec2, wavelength: f32) -> Self;
+    pub fn phase_at(&self, p: Vec2, amplitude: u8) -> u8; pub fn sway_at(&self, sway: Sway, p: Vec2) -> Sway; }
+pub struct Tufts { pub share: f32, pub height: [u8; 2], pub bloom_share: f32, pub amplitude: u8,
+    pub seed: u64, pub blade: Paint, pub bloom: Paint }
+impl ChunkCache {
+    pub fn with_tufts(self, tufts: Tufts) -> Self; pub fn tufts(&self) -> Option<&Tufts>;
+    pub fn set_gust(&mut self, gust: Option<Gust>); pub fn gust(&self) -> Option<Gust>;
+}
+impl GpuChunkCache { /* the same four */ }
 ```
 
-**Steps.** Tufts are generated per ground texel from the seed at bake (a share of texels grow a
-blade 1 to 3 px tall; a smaller share are blooms), kept with the swaying texels. `Bend` moves a
-texel by its height above the base, `Reach` in x and y scaled by height; a `Gust` gives each
-texel's phase from its ground point, so a wave rolls across. Reduced motion (ISO-28) holds them
-still.
+**Steps.**
+1. Levels. A texel's level is `sway_level(height, of, amplitude)`: `amplitude × height / of`
+   rounded half up, 0 at and below the base, `amplitude` at and above the top.
+   `Sway::offset_at(step, level)` is, for `Shift`, the whole `sway_offset` (as ISO-09); for
+   `Bend`, `offset × level / amplitude` rounded half away from zero; for `Reach`, the same in x
+   and, in y, the offset a quarter period (`amplitude` steps) later times
+   `level / (2 × amplitude)`, rounded toward zero. Integer only.
+2. Bend and Reach draws. A draw's height is measured in screen rows between its base and its top
+   (the rows of its lowest and highest points: a box's bottom and top centres, a sphere's south
+   and north poles, a cylinder's base and top, a sprite's feet and top row), so a canopy's
+   bottom rows stay with its trunk. Each such draw bakes alone, into one group whose rows fall
+   into runs of one level. Compose fills each destination row from its run's offset away (a
+   gather), so a bent primitive neither tears (no empty row) nor overlaps itself. Shift sways bake
+   as before, the draws of one sway together.
+3. Gust. With `set_gust`, each swaying draw's phase (`Gust::sway_at`) is moved by
+   `Gust::phase_at` of its anchor, or its base, so a point a wavelength further along the wind is a
+   whole cycle behind: the wave rolls across at `wavelength` per `4 × amplitude` flutter steps.
+   Phases are fixed at bake, so a different gust drops the baked chunks.
+4. Tufts. With `with_tufts`, `update_with_ground` grows, from every ground texel of the chunk
+   that a seeded hash of its world-fixed pixel picks (`share`), a blade `height[0]..=height[1]`
+   pixels tall straight up the screen, its tip painted `bloom` for a `bloom_share` of them; a
+   blade texel `k` pixels up is an upright card's (depth rises as a sprite's), so props in front
+   cover it and it covers what stands behind its foot, and faces up, so a ramp paint shades as
+   ground does. Blades sway as `Bend` of `amplitude`, level `sway_level(k, height)`, so the ground
+   under them never moves; their phase is the gust's at their foot, or hashed. They are kept in
+   groups of one phase and level.
+5. GPU. A bent draw's raster is drawn once and composed once a run of rows, moved by the run's
+   offset under a scissor of the run's rows; tufts are grown on the CPU (the same code) and
+   written into rasters of their own, one a group, each texel its own object. Reduced motion
+   (ISO-28) composes every run at offset 0.
 
-**Tests.** `tufts_are_the_same_every_bake`; `blade_bases_never_move`; `a_gust_rolls_across`;
-`reach_grows_with_height`; GPU match.
+**Tests.** `tufts_tests.rs`: `bend_levels_scale_the_offset_by_height`,
+`bend_keeps_the_base_still_and_moves_the_top`, `reach_grows_with_height`, `a_gust_rolls_across`,
+`tufts_are_the_same_every_bake`, `blade_bases_never_move`, `reduced_motion_holds_tufts_still`,
+`tufts_grow_only_on_baked_ground_and_stay_in_front_of_what_stands_behind`. `gpu/tufts_tests.rs`:
+`bend_and_reach_compose_like_the_cpu` (plain and `UNDER`, with and without a gust, twelve
+steps), `tufts_compose_like_the_cpu` (plain, `UNDER` and `ALL`, with and without a gust, eight
+steps, and held by reduced motion), every layer asserted exactly equal to the CPU's. Earlier tests and hash goldens unchanged.
 
 **Settings.** None.
 
 **Done when.** `cargo test -p euc_iso`, clippy and fmt.
 
-**Review.** Shares and heights are the game's; the engine has no default grass.
+**Review.** Shares and heights are the game's; the engine has no default grass. A note from
+use: swaying whole spheres tore tree canopies apart, so the game holds trees still; `Bend` and
+`Reach` must move texels by their height within one primitive, the base never parting from the
+trunk.
+
+**Built (review).** As above, in `frame.rs` (`SwayShape`, `Sway::offset_at`, `sway_level`,
+`Gust`), `ground.rs` (`Tufts`, the growing shared by both caches), `bake.rs` (sway groups shared
+by both caches, runs of rows, the gather in `compose_rows`, `with_tufts`, `set_gust`) and
+`gpu/chunks.rs` (a scissored part per run, rasters written from CPU texels). Defaults leave every
+earlier output unchanged: a `Shift` sway is one run at its amplitude, and groups keep ISO-09's
+order (by phase, then amplitude). On lavapipe every composed frame of the GPU tests equals the
+CPU's in every layer kept: no pixel differs, and the tests assert it. A blade's depth is taken
+from its foot's screen row alone (ground depth hangs only on the row), so blades whose feet share
+a row tie exactly and both caches break the tie alike (the earlier group wins); with the depth
+of each foot's own pixel, float noise broke those ties differently on the GPU. 214 tests in the
+crate pass with the GPU tests run.
+
+Differences from the outline, and why:
+- **Height in screen rows, per draw.** Heights are rows between the draw's base and top points
+  rather than each texel's world height, so the GPU needs no new shader (a run of rows is a
+  scissor) and a row moves as a whole, which keeps a bent primitive free of tears. Bend and
+  Reach draws bake one draw a group (each has its own base); Shift draws still share a group.
+- **No `speed` in `Gust`.** The flutter step is a fixed triangle wave of `4 × amplitude` steps,
+  so a wave's speed is `wavelength × iso.flutter_fps / (4 × amplitude)`: speed and wavelength
+  cannot both be free. A game sets the wavelength (and the fps).
+- **`Tufts::amplitude`.** Added: how far a tip sways is the game's, like the shares.
+- **A bloom is a blade's tip** painted `bloom`, not a texel of its own.
+- **Phases are a byte**, so above an amplitude of 63 a gust's phases wrap within 256 steps.
+
+Person check:
+- No shader text changed and no PSO added: `iso.gpu.compose` and the layered compose passes now
+  set a scissor rectangle before each part (the whole frame for every part but a bent draw's
+  run, and before the dynamic draws), which leaves every earlier frame as it was.
+- Tuft rasters are written with `write_texture` (their colour, surface and object targets carry
+  `COPY_DST`); their depth target is never drawn, as compose reads depth from the surface.
 
 ### ISO-37 Frames to images without a GPU
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-02 | todo |
+| P4 | XS | ISO-02 | review |
 
 **Goal.** A game's tests and agents can save what an `IsoFrame` shows, scaled by whole pixels,
 as a PNG, with no GPU, window or audio, for style checks and regression shots.
@@ -2596,9 +2810,251 @@ crate (PNG only). The module spec shows the loop a game uses: step its state, dr
 
 **Review.** No new third-party crate.
 
+**Built (review).** As above, behind the `png` feature (`image`, optional). The frame's paper
+(ISO-39) fills empty pixels. Test: `a_png_round_trips_the_frame_and_scaling_repeats_pixels`
+(`round5_tests.rs`, with `--features png`).
+
+### ISO-38 Moved draws
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ISO-02 | review |
+
+**Goal.** A figure built as a list of draws stands on a deck, a bridge or a step without the game
+rebuilding it: the same list, moved up by the surface's height. Asked for by the same game, whose
+player sank into a jetty deck.
+
+**Read first.** ISO-02, ISO-29; `frame.rs` (`Prim`, `Draw`).
+
+**Change.** `frame.rs`.
+
+**API.**
+
+```rust
+impl<'a> Prim<'a> { pub fn translated(self, offset: Vec3) -> Self; }
+impl<'a> Draw<'a> { pub fn translated(self, offset: Vec3) -> Self; }
+```
+
+**Steps.** Every point moves by `offset`; sizes and yaw are kept; the anchor (a ground point)
+moves by the offset's x and y. Where the height comes from is the game's: a collision layer that
+movers and drawers both read is GAME-58's.
+
+**Tests.** `a_translated_draw_moves_every_point_and_its_anchor` (`round5_tests.rs`).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** Pure functions; no allocation.
+
+**Built (review).** As above.
+
+### ISO-39 Paper round a diorama, and a fitted room camera
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-01, ISO-02 | review |
+
+**Goal.** A room drawn as a diorama sits on paper (empty pixels take a colour, not transparency)
+and a fixed camera frames it at a chosen share of the canvas, in whole pixels a metre.
+
+**Read first.** ISO-01 (`IsoCamera`), ISO-02 (`IsoFrame::rgba`, `upload`).
+
+**Change.** `frame.rs`, `projection.rs`.
+
+**API.**
+
+```rust
+impl IsoFrame { pub fn set_paper(&mut self, paper: Rgba8); pub fn paper(&self) -> Rgba8; }
+impl IsoCamera { pub fn fit_box(&mut self, lo: Vec3, hi: Vec3, fill: f32) -> f32; }
+```
+
+**Steps.** `rgba` (and so `upload`) gives empty texels the paper colour, transparent by default;
+the texels stay empty, so picking and every pass still see nothing there. `fit_box` projects the
+box's eight corners at one pixel a metre, picks the largest whole pixels a metre at which the
+bounds fit `fill` of the view on both axes (at least 1), centres the view on them, and returns
+the share of the view's area the bounds cover. On the GPU path the canvas pass's clear colour is
+the paper already.
+
+**Tests.** `paper_fills_empty_pixels_and_only_them`; `a_fitted_room_fills_the_view_and_is_centred`
+(`round5_tests.rs`).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** The default (transparent) leaves `rgba` byte-identical.
+
+**Built (review).** As above.
+
+### ISO-40 Slope-scaled shadow bias
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-04, ISO-15, ISO-13 | review |
+
+**Goal.** Walls lit at a grazing angle by a low sun take no false shadow (thin vertical stripes),
+so games can keep `ShadowReceivers::All` with long shadows.
+
+**Read first.** ISO-04, ISO-15, ISO-16; `passes.rs` (the bias of 2 pixels of the sun view, in
+`shadows_with` and the baked shadows), `gpu/passes.wgsl` (`fs_shadow`).
+
+**Change.** `shade.rs`, `passes.rs`, the GPU shadow pass and mark pass.
+
+**API.**
+
+```rust
+impl Sun { pub fn with_slope_bias(self, k: f32) -> Self; } // Sun gains `pub slope_bias: f32`, default 0
+pub const MAX_SLOPE: f32 = 8.0;
+```
+
+**Steps.** The bias becomes `(2 + k × tan θ) / sun pixels a metre`, θ the angle between the
+sun and the normal of the blocker the sun's view holds, `tan θ` capped at `MAX_SLOPE`. Baked and
+live shadows use the same formula. `k = 0` is today's bias and the default.
+
+**Tests.** `a_grazing_wall_takes_no_stripes` (a wall facing +y under a low sun: no shadowed texel
+on it that no caster covers, with `k` 1, and stripes with `k` 0); `slope_bias_zero_is_unchanged`
+(goldens); GPU match.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** Contact shadows at a wall's foot still show (the bias does not detach them).
+
+**Built (review).** As above, with three changes from the first text. The slope bias is on
+`Sun` (`Sun::with_slope_bias`, field `slope_bias`), not `ShadowPass`: every shadow pass already
+takes the sun, so the live passes (`shadows`, `shadows_with`), the CPU's baked shadows and the
+GPU chunk cache's marks all read it with no new builder on either chunk cache, and a cache's
+baked shadows key on it with the sun. The default is 0, not 1, so existing output and the hash
+goldens do not move; a game with a low sun sets 1. θ is measured at the blocker the sun's view
+holds, not at the receiver: where a surface would shadow itself the blocker is that surface, so
+grazing walls lose their stripes the same, but where another caster blocks, its sunlit face is
+not steep to the sun, so the bias stays small and the shadow still meets the caster's foot. At the
+receiver, ground under a sun 19° up would take nearly three more sun texels and the shadow would
+part from a wall's foot by about half a metre at 10 pixels a metre. A sprite (no normal) takes
+no slope. Tests: `a_grazing_wall_takes_no_stripes`, `the_slope_bias_keeps_contact_shadows`,
+`slope_bias_zero_is_unchanged` and `baked_and_live_shadows_take_the_same_slope_bias`
+(`round5_shading_tests.rs`); `the_slope_bias_matches_the_cpu` (`gpu/round5_tests.rs`, exact on
+lavapipe). A `Sun` built by struct literal adds `..Sun::default()`.
+
+Still open:
+
+- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+  `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with
+  `marks.wgsl` (`iso.gpu.marks.shadow`, `iso.gpu.marks.decal`, `iso.gpu.marks.decal_ground`,
+  `iso.gpu.marks.seed`) are rebuilt from new text (`blocked` adds the slope bias); their bind
+  group layouts are unchanged.
+
+### ISO-41 Props by chunk for a scenery source that grows
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-06 | review |
+
+**Goal.** A world laid out as the player walks feeds `ChunkCache::update_with_ground` its props
+without its own index and without stale bakes. The `scenery` closure has no notion of a source
+that grows: a chunk baked before the region next to it was laid out keeps showing it empty, and
+props drawn past a region's edge land in a neighbour's chunk. Asked for by a game with an
+endless streamed forest (TILE-15).
+
+**Read first.** `bake.rs` (`ChunkCache::update`, `update_with_ground`, `invalidate`, the rule that
+each primitive belongs to one chunk); TILE-15.
+
+**Change.** `euc_iso/src/props.rs` (new), `lib.rs`, a test file; the iso spec, `progress.md`,
+`docs/what-to-use.md`.
+
+**API.**
+
+```rust
+pub struct ChunkProps<T> { /* props by chunk, owned by region keys, and the chunks changed */ }
+impl<T> ChunkProps<T> {
+    pub fn new(chunk_size: f32) -> Self;
+    pub fn for_cache(cache: &ChunkCache) -> Self;
+    pub fn chunk_of(&self, at: Vec2) -> ChunkKey;
+    pub fn add(&mut self, region: (i32, i32), at: Vec2, prop: T) -> ChunkKey;
+    pub fn remove_region(&mut self, region: (i32, i32)) -> usize;
+    pub fn in_chunk(&self, key: ChunkKey) -> impl Iterator<Item = &T>;
+    pub fn take_changed(&mut self) -> Vec<ChunkKey>;
+    pub fn invalidate_changed(&mut self, cache: &mut ChunkCache) -> usize;
+}
+```
+
+**Steps.** A prop is listed under the chunk its ground point is in, as `ChunkCache::chunk_of`
+finds it; a chunk's props come in the order they were added. Adding or removing a region marks
+the chunks its props are in; `invalidate_changed` invalidates them (with the shadow reach the
+cache already adds) before the next update. `T` is the game's (a `Draw`, an index into its own
+prop list). It lives in `euc_iso` because its keys are the cache's; it needs no projection.
+
+**Tests.** `props_are_listed_by_chunk_and_leave_with_their_region`,
+`props_added_after_a_bake_are_baked_and_dropped_ones_go` (the frame after invalidating equals a
+fresh cache's).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** Deterministic order (`BTreeMap`, insertion order within a chunk); no change to the
+cache's own behaviour.
+
+**Built (review).** As above, plus `in_chunk_with_region`, `has_region`, `len`, `is_empty` and
+`chunk_size`. Tests in `props_tests.rs`.
+
 ## Module rules for implementers
 
 1. The CPU path is the reference: every GPU result is checked against it.
 2. No game's art, palettes or scenes in tests; tests generate their scenes.
 3. Movement, collision and pathing stay in the top-down crates; this module only projects and
    draws.
+
+### ISO-42 Baked shading that follows the palette, and builders that keep compiling
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | ISO-22, ISO-26 | review |
+
+**Goal.** Two traps a game met. A palette changed for a season left every chunk already baked
+with the old shading until the game called `clear` (or knew of `unshade_baked`). And a new field
+on `IsoShading` (ISO-26) broke every struct literal of it in the game, as `Sun`'s new fields
+would. Asked for by a game that moved to a newer engine revision.
+
+**Read first.** `bake.rs` (`ChunkCache::shade_baked`, `shaded_with`, `unshade_baked`);
+`shade.rs` (`Sun`, `IsoShading`).
+
+**Change.** `bake.rs`, `shade.rs`, `round4_tests.rs`, `round5_tests.rs`; the iso spec,
+`progress.md`, `docs/what-to-use.md`.
+
+**API.**
+
+```rust
+impl Sun {
+    pub fn new(direction: Vec3) -> Self;
+    pub fn with_ambient(self, ambient: f32) -> Self;
+}
+impl IsoShading {
+    pub fn with_dither(self, dither: bool) -> Self;
+    pub fn with_edge_outlines(self, on: bool) -> Self;
+    pub fn with_dither_amount(self, amount: f32) -> Self;
+}
+```
+
+**Steps.** The cache keeps a copy of the palette its chunks were last shaded with. Each
+`shade_baked*` call compares it with the one passed (one comparison of the ramps) and, when they
+differ, unshades every chunk and copies the new one, so a palette change shows on the next call
+with no clear and no rebake. `#[non_exhaustive]` is not used: it would refuse
+`..Default::default()` literals outside the crate too. Instead both types' docs say to build them
+with the builders or with `..Default::default()`, and the builders cover every field. A
+`with_dither_amount` that is not finite keeps the amount (a NaN would never compare equal and
+shade every chunk on every call).
+
+**Tests.** `shading_follows_the_sun_and_the_palette` (a changed ramp reshades every chunk with
+no `unshade_baked`, the same palette again shades none, the parallel path too);
+`builders_make_the_same_sun_and_shading_as_literals`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** No allocation while the palette is unchanged.
+
+**Built (review).** As above.

@@ -55,6 +55,9 @@ net = [
     "dep:euc_ecs",
     "euc_telemetry/net",
 ]
+# The engine's monospace font in the UI (`euc_ui/mono-font`, UI-22, about 260 KiB) and the
+# sample game that draws a monospace panel through `Client::update_ui` (`PanelSample`, KERN-46).
+mono-font = ["euc_ui/mono-font"]
 
 [dependencies]
 # Animated poses in the character draw (`install_character_poses`, CHAR-18): animation is
@@ -112,7 +115,7 @@ winit = { workspace = true }
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
-web-sys = { workspace = true, features = ["CanvasRenderingContext2d", "console", "Document", "Element", "Headers", "HtmlCanvasElement", "HtmlElement", "ImageData", "Node", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "Response", "Window"] }
+web-sys = { workspace = true, features = ["CanvasRenderingContext2d", "console", "CssStyleDeclaration", "Document", "Element", "Headers", "HtmlCanvasElement", "HtmlElement", "ImageData", "Node", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "Response", "Window"] }
 
 [dev-dependencies]
 # content_plays_cooked_opus writes a sound's .meta and cooks it; the overlay's unit tests name an
@@ -155,6 +158,10 @@ required-features = ["net"]
 [[test]]
 name = "smoke"
 required-features = ["gameplay-vfx"]
+
+[[test]]
+name = "panel_sample"
+required-features = ["mono-font"]
 
 [[test]]
 name = "character_poses"

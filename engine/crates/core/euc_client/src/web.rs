@@ -291,6 +291,23 @@ pub(crate) fn canvas_colours(points: &[[u32; 2]]) -> Result<Vec<Option<[u8; 3]>>
         .collect()
 }
 
+/// The CSS `touch-action` the game's canvas gets: the browser neither scrolls nor zooms the page
+/// when a finger moves on it, so every touch reaches the game (PLAT-37).
+pub(crate) const CANVAS_TOUCH_ACTION: &str = "none";
+
+/// Readies the game's canvas for touch ([`CANVAS_TOUCH_ACTION`]), whether the page wrote it or
+/// winit added it.
+pub(crate) fn take_touch(window: &winit::window::Window) {
+    use winit::platform::web::WindowExtWebSys;
+    if let Some(canvas) = window.canvas()
+        && let Err(e) = canvas
+            .style()
+            .set_property("touch-action", CANVAS_TOUCH_ACTION)
+    {
+        warn(&format!("could not set the canvas's touch-action: {e:?}"));
+    }
+}
+
 /// The page's `<canvas id="euc-canvas">`, when it has one.
 pub(crate) fn page_canvas() -> Option<web_sys::HtmlCanvasElement> {
     web_sys::window()?

@@ -29,16 +29,18 @@ use euc_tilemap::ExploreMask;
 
 use super::ground::GroundPaints;
 use super::instances::instances_with;
-use super::layered::{built, greater, layered_targets, Objects};
+use super::layered::{built, greater, layered_targets, Objects, OBJECT_FORMAT};
+use super::layered::{Layered, UNANCHORED};
 use super::marks::{DecalUpload, LayerKind, MarkPipes, SunCasters};
 use super::{
     destroy_frame_on, globals, gpu_instances, invalid, DepthRange, IsoGpu, IsoGpuFrame,
     IsoGpuLayers, IsoGpuLight, IsoGpuReport, COLOR_FORMAT, DEPTH_FORMAT, GLOBALS_BYTES,
     INSTANCE_BYTES, SURFACE_FORMAT,
 };
-use crate::bake::{decal_rect, BakeReport, ChunkCache, ChunkKey, Decal};
-use crate::frame::{screen_bounds, sway_offset, Draw, Paint, Rgba8, Sway};
-use crate::ground::{GroundPaint, GroundSample};
+use super::{DRAWN, FLAGS_SHIFT, MARK};
+use crate::bake::{decal_rect, sway_groups, BakeReport, ChunkCache, ChunkKey, Decal, SwayMotion};
+use crate::frame::{screen_bounds, Draw, Gust, Paint, Rgba8, Texel};
+use crate::ground::{grow_tufts, GroundPaint, GroundSample, Tufts};
 use crate::passes::ShadowReceivers;
 use crate::projection::IsoProjection;
 use crate::shade::Sun;
@@ -87,8 +89,9 @@ impl Raster {
 struct GpuBaked {
     /// The still scenery and the ground; `None` for a chunk with nothing to draw.
     raster: Option<Raster>,
-    /// One raster a sway, in the order the CPU bakes them (ISO-09).
-    flutter: Vec<(Sway, Raster)>,
+    /// One raster a group of swaying texels, in the order the CPU bakes them (ISO-09,
+    /// ISO-36): the swaying draws' groups, then the tufts'.
+    flutter: Vec<(SwayMotion, Raster)>,
     /// The chunk's ground paints, kept when some are animated so they can be repainted.
     ground: Option<GroundPaints>,
     used: u64,
@@ -207,6 +210,9 @@ struct Part<'a> {
     raster: &'a Raster,
     /// Whether it is a chunk's still raster, whose under and ground layers compose too.
     still: bool,
+    /// The frame's pixels it may write, x, y, width and height: a run of rows for a swaying
+    /// raster that bends (ISO-36), the whole frame otherwise.
+    scissor: [u32; 4],
 }
 
 /// Cached chunk rasters on the GPU. Like [`ChunkCache`], they are drawn at the cache's
@@ -478,6 +484,34 @@ impl GpuChunkCache {
         self.layers
     }
 
+    /// Grows `tufts` from the baked ground, as [`ChunkCache::with_tufts`] does (ISO-36): the
+    /// blades are grown on the CPU at bake and written into rasters of their own, one a phase
+    /// and level, composed like swaying draws. Drops what is baked.
+    pub fn with_tufts(mut self, tufts: Tufts) -> Self {
+        self.layout.set_tufts(Some(tufts));
+        self.drop_baked();
+        self
+    }
+
+    /// The grass grown from baked ground, if any.
+    pub fn tufts(&self) -> Option<&Tufts> {
+        self.layout.tufts()
+    }
+
+    /// Starts each swaying draw's and tuft's phase from where it stands along `gust`, as
+    /// [`ChunkCache::set_gust`] does (ISO-36). A different gust drops what is baked.
+    pub fn set_gust(&mut self, gust: Option<Gust>) {
+        if self.layout.gust() != gust {
+            self.layout.set_gust(gust);
+            self.drop_baked();
+        }
+    }
+
+    /// The gust phases start from, if any.
+    pub fn gust(&self) -> Option<Gust> {
+        self.layout.gust()
+    }
+
     /// The height of the ground [`GpuChunkCache::update_with_ground`] bakes, metres (0 unless
     /// set). Drops what is baked.
     pub fn with_ground_height(mut self, height: f32) -> Self {
@@ -711,6 +745,9 @@ impl GpuChunkCache {
             ground: None,
             used: self.frame,
         };
+        // The world-fixed pixels of the chunk's ground, which tufts grow from (ISO-36).
+        let mut roots: Vec<[i32; 2]> = Vec::new();
+        let tufts = self.layout.tufts().copied();
         let result = (|| {
             if lo[0] < hi[0] && lo[1] < hi[1] {
                 let (w, h) = ((hi[0] - lo[0]) as u32, (hi[1] - lo[1]) as u32);
@@ -720,10 +757,15 @@ impl GpuChunkCache {
                 let drawn = match ground {
                     Some(ground) => {
                         let layout = &self.layout;
+                        let roots = &mut roots;
                         let paints = GroundPaints::new(&proj, w, h, self.ground_height, |g| {
-                            (layout.chunk_of(g.world) == key)
+                            let paint = (layout.chunk_of(g.world) == key)
                                 .then(|| ground(g))
-                                .flatten()
+                                .flatten();
+                            if tufts.is_some() && paint.is_some() {
+                                roots.push(g.pixel);
+                            }
+                            paint
                         });
                         let r = gpu.draw_over_ground(&mut frame, &proj, &paints, &still);
                         if paints.animated() > 0 {
@@ -736,16 +778,9 @@ impl GpuChunkCache {
                 baked.raster = Some(raster(lo, frame, still.len()));
                 drawn?;
             }
-            // The swaying draws, one raster a sway, in the CPU's order.
-            let mut sways: Vec<Sway> = draws.iter().filter_map(|d| d.sway).collect();
-            sways.sort_by_key(|s| (s.phase, s.amplitude));
-            sways.dedup();
-            for sway in sways {
-                let group: Vec<Draw<'_>> = draws
-                    .iter()
-                    .filter(|d| d.sway == Some(sway))
-                    .copied()
-                    .collect();
+            // The swaying draws, one raster a group, in the CPU's order.
+            for g in sway_groups(&basis, draws, self.layout.gust().as_ref()) {
+                let group: Vec<Draw<'_>> = g.draws.iter().map(|&i| draws[i]).collect();
                 let (lo, hi) = bounds(&basis, &group);
                 if lo[0] >= hi[0] || lo[1] >= hi[1] {
                     continue;
@@ -753,8 +788,26 @@ impl GpuChunkCache {
                 let (w, h) = ((hi[0] - lo[0]) as u32, (hi[1] - lo[1]) as u32);
                 let mut frame = self.raster_frame(gpu, w, h, IsoGpuLayers::ANCHORS)?;
                 let drawn = gpu.draw(&mut frame, &at_corner(&self.projection, lo), &group);
-                baked.flutter.push((sway, raster(lo, frame, group.len())));
+                baked
+                    .flutter
+                    .push((g.motion, raster(lo, frame, group.len())));
                 drawn?;
+            }
+            // The tufts, one raster a group, written from the texels the CPU grows (ISO-36).
+            if let Some(tufts) = &tufts {
+                let gust = self.layout.gust();
+                let groups = grow_tufts(
+                    tufts,
+                    gust.as_ref(),
+                    &self.projection,
+                    self.ground_height,
+                    &mut roots,
+                );
+                for g in groups {
+                    if let Some(r) = written_raster(gpu, self.layers.is_some(), &g.texels)? {
+                        baked.flutter.push((g.motion, r));
+                    }
+                }
             }
             // The marks (ISO-25): baked shadows on every layer, then the kept decals in order,
             // as the CPU's bake marks then paints.
@@ -808,7 +861,7 @@ impl GpuChunkCache {
             let (Some(r), Some(paints)) = (b.raster.as_mut(), b.ground.as_mut()) else {
                 continue;
             };
-            let rect = rect_in(r, origin, 0);
+            let rect = rect_in(r, origin, 0, 0);
             if !lands(rect, view) {
                 continue;
             }
@@ -888,6 +941,8 @@ impl GpuChunkCache {
             });
             enc.set_pipeline(self.compose);
             for (p, rect) in parts.iter().zip(&rects) {
+                let [x, y, w, h] = p.scissor;
+                enc.set_scissor(x, y, w, h);
                 enc.bind_transient(
                     0,
                     &BindGroupDesc::sequential(
@@ -937,15 +992,26 @@ impl GpuChunkCache {
         let step = self.layout.sway_step();
         let mut parts = Vec::new();
         let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        let whole = [0, 0, view[0], view[1]];
         for b in self.baked.values() {
-            let still = b.raster.iter().map(|r| (r, 0, true));
-            let swaying = b.flutter.iter().map(|(s, r)| {
-                let dx = step.map_or(0, |step| sway_offset(s.phase, step, s.amplitude));
-                (r, dx, false)
-            });
-            for (raster, dx, still) in still.chain(swaying) {
-                let rect = rect_in(raster, origin, dx);
-                if !lands(rect, view) {
+            let mut placed: Vec<(&Raster, [i32; 2], bool, [u32; 4])> = Vec::new();
+            if let Some(r) = &b.raster {
+                placed.push((r, [0, 0], true, whole));
+            }
+            for (motion, raster) in &b.flutter {
+                // Each run of rows lands moved by its own offset (ISO-36).
+                for (run, offset) in motion.offsets(step) {
+                    let y0 = run.rows[0].saturating_add(origin[1]).max(0);
+                    let y1 = run.rows[1].saturating_add(origin[1]).min(view[1] as i32);
+                    if y0 < y1 {
+                        let scissor = [0, y0 as u32, view[0], (y1 - y0) as u32];
+                        placed.push((raster, offset, false, scissor));
+                    }
+                }
+            }
+            for (raster, [dx, dy], still, scissor) in placed {
+                let rect = rect_in(raster, origin, dx, dy);
+                if !lands(rect, view) || scissor[2] == 0 {
                     continue;
                 }
                 lo = lo.min(raster.lo);
@@ -954,6 +1020,7 @@ impl GpuChunkCache {
                     rect: rect.map(|v| v as f32),
                     raster,
                     still,
+                    scissor,
                 });
             }
         }
@@ -1123,11 +1190,14 @@ impl GpuChunkCache {
             });
             enc.set_pipeline(compose.top);
             for (p, u) in parts.iter().zip(&uniforms) {
+                let [x, y, sw, sh] = p.scissor;
+                enc.set_scissor(x, y, sw, sh);
                 for l in layers_of(p) {
                     enc.bind_transient(0, &group(compose.top_layout, *u, l, None));
                     enc.draw(6, 1, 0, 0);
                 }
             }
+            enc.set_scissor(0, 0, w, h);
             if let Some(v) = vertices {
                 enc.set_pipeline(pipes.top);
                 enc.bind_transient(
@@ -1156,11 +1226,14 @@ impl GpuChunkCache {
                 });
                 enc.set_pipeline(compose.under);
                 for (p, u) in parts.iter().zip(&uniforms) {
+                    let [x, y, sw, sh] = p.scissor;
+                    enc.set_scissor(x, y, sw, sh);
                     for l in layers_of(p) {
                         enc.bind_transient(0, &group(compose.under_layout, *u, l, Some(object)));
                         enc.draw(6, 1, 0, 0);
                     }
                 }
+                enc.set_scissor(0, 0, w, h);
                 if let Some(v) = vertices {
                     enc.set_pipeline(pipes.under);
                     enc.bind_transient(
@@ -1408,6 +1481,110 @@ fn paint_decal(
     Ok(true)
 }
 
+/// A raster holding `texels` (unshifted screen pixels, one texel a pixel) written from the CPU
+/// (ISO-36), cropped to them; layered with an object a texel (each unanchored, its own
+/// object, as the CPU's unanchored texels are) when `layered`. `None` for no texels.
+fn written_raster(
+    gpu: &IsoGpu,
+    layered: bool,
+    texels: &[([i32; 2], Texel)],
+) -> Result<Option<Raster>, RhiError> {
+    let (mut lo, mut hi) = ([i32::MAX; 2], [i32::MIN; 2]);
+    let (mut dlo, mut dhi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for ([x, y], t) in texels {
+        lo = [lo[0].min(*x), lo[1].min(*y)];
+        hi = [hi[0].max(x + 1), hi[1].max(y + 1)];
+        dlo = dlo.min(t.depth);
+        dhi = dhi.max(t.depth);
+    }
+    if lo[0] >= hi[0] || lo[1] >= hi[1] {
+        return Ok(None);
+    }
+    let (w, h) = ((hi[0] - lo[0]) as u32, (hi[1] - lo[1]) as u32);
+    let n = w as usize * h as usize;
+    let mut color = vec![0u8; n * 4];
+    let mut surface = vec![0u32; n * 4];
+    let mut object = vec![0u32; n];
+    for (k, ([x, y], t)) in texels.iter().enumerate() {
+        let i = (y - lo[1]) as usize * w as usize + (x - lo[0]) as usize;
+        color[i * 4..i * 4 + 4].copy_from_slice(&t.color);
+        let [nx, ny, nz] = t.normal.map(|v| v as u8 as u32);
+        surface[i * 4..i * 4 + 4].copy_from_slice(&[
+            t.depth.to_bits(),
+            nx | (ny << 8) | (nz << 16),
+            u32::from(t.paint),
+            DRAWN | (u32::from(t.flags) << FLAGS_SHIFT) | if t.shadowed { MARK } else { 0 },
+        ]);
+        object[i] = UNANCHORED | k as u32;
+    }
+    let device = gpu.device();
+    let usage = TextureUsage::COLOR_TARGET
+        | TextureUsage::SAMPLED
+        | TextureUsage::COPY_SRC
+        | TextureUsage::COPY_DST;
+    let mut made: Vec<Texture> = Vec::new();
+    let result = (|| {
+        let mut target = |label: &str, format, bytes: &[u8]| {
+            let t = device.create_texture(&TextureDesc::d2(label, w, h, format, usage))?;
+            made.push(t);
+            device.write_texture(t, &TextureRegion::full(w, h), bytes, None)?;
+            Ok::<_, RhiError>(t)
+        };
+        let words = |v: &[u32]| -> Vec<u8> { v.iter().flat_map(|w| w.to_le_bytes()).collect() };
+        let color = target("iso.gpu.color", COLOR_FORMAT, &color)?;
+        let surface = target("iso.gpu.surface", SURFACE_FORMAT, &words(&surface))?;
+        let object = if layered {
+            Some(target("iso.gpu.object", OBJECT_FORMAT, &words(&object))?)
+        } else {
+            None
+        };
+        // Never drawn into: compose reads the depth from the surface.
+        let depth = device.create_texture(&TextureDesc::d2(
+            "iso.gpu.depth",
+            w,
+            h,
+            DEPTH_FORMAT,
+            TextureUsage::DEPTH_STENCIL,
+        ))?;
+        made.push(depth);
+        Ok::<_, RhiError>((color, surface, object, depth))
+    })();
+    let (color, surface, object, depth) = match result {
+        Ok(t) => t,
+        Err(e) => {
+            made.into_iter().for_each(|t| device.destroy_texture(t));
+            return Err(e);
+        }
+    };
+    let frame = IsoGpuFrame {
+        width: w,
+        height: h,
+        color,
+        surface,
+        depth,
+        range: None,
+        layered: object.map(|object| {
+            Box::new(Layered {
+                layers: IsoGpuLayers::ANCHORS,
+                object,
+                under: None,
+                ground: None,
+                copies: None,
+                anchors: Vec::new(),
+            })
+        }),
+        scratch: None,
+    };
+    Ok(Some(Raster {
+        at: lo,
+        frame,
+        lo: dlo,
+        hi: dhi,
+        anchors: Vec::new(),
+        draws: u32::try_from(texels.len()).unwrap_or(u32::MAX),
+    }))
+}
+
 /// The bounds of `draws`' pixels at `basis`: the low corner and one past the high corner.
 fn bounds(basis: &crate::projection::IsoBasis, draws: &[Draw<'_>]) -> ([i32; 2], [i32; 2]) {
     let (mut lo, mut hi) = ([i32::MAX; 2], [i32::MIN; 2]);
@@ -1456,11 +1633,11 @@ fn floored(proj: &IsoProjection) -> [i32; 2] {
 }
 
 /// A raster's corner in the pixels of a frame whose floored origin is `origin`, moved `dx`
-/// sideways, and its width and height.
-fn rect_in(r: &Raster, origin: [i32; 2], dx: i32) -> [i32; 4] {
+/// sideways and `dy` down, and its width and height.
+fn rect_in(r: &Raster, origin: [i32; 2], dx: i32, dy: i32) -> [i32; 4] {
     [
         r.at[0] + origin[0] + dx,
-        r.at[1] + origin[1],
+        r.at[1] + origin[1] + dy,
         r.frame.width() as i32,
         r.frame.height() as i32,
     ]

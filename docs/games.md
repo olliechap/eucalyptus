@@ -38,6 +38,14 @@ at the new commit, when it has one; the next build fetches the engine and trims 
 bare `cargo update` for this: it also updates every other dependency. Read the
 engine's `progress.md` and the build specs of the modules the game uses to see what changed.
 
+A newer engine can add fields to public structs and variants to public enums. Two habits keep a
+game compiling across the move. Build structs through their constructors and builders (`ClientDesc::new` then its fields,
+`Sun::new` and `IsoShading::default()` with their `with_*` builders), or with a literal that
+ends `..Default::default()`: `Sun`, `IsoShading`, `ClientDesc` and `euc_audio::Bus` have grown
+fields this way. And give every `match` on an engine enum the game does not own a
+`_` arm, unless the game wants the compiler to point at each new case (`RawInputKind::Touch`,
+`Control::Touch*` and `ControlKey::Touch*` arrived this way).
+
 ## Toolchain
 
 Copy the engine's `engine/rust-toolchain.toml` into the game's repository root, so both build with

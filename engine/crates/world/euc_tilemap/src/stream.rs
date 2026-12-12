@@ -5,13 +5,15 @@
 //! world with `CollisionWorld::insert_chunk`) and those that went beyond the unload radius (to
 //! save and drop). The gap between the radii keeps a player walking along a region edge from
 //! loading and unloading it every tick. It is bookkeeping only: what a region holds is the
-//! game's.
+//! game's. [`StreamedRegions`] drives one over a collision world's chunks (TILE-15).
 
 use std::collections::BTreeSet;
 
 use euc_math::Vec2;
 
-use crate::TilemapError;
+use crate::{
+    Blocker, BlockerId, BlockerScope, CellGrid, CollisionWorld, ConvexBlocker, TilemapError,
+};
 
 /// The most regions one update may consider on a side of its square, so a radius typo cannot
 /// visit billions of keys.
@@ -154,5 +156,132 @@ impl StreamedGrid {
             self.loaded.insert(key);
             changes.load.push(key);
         }
+    }
+}
+
+/// A [`StreamedGrid`] whose regions are the chunks of a [`CollisionWorld`] (TILE-15): each
+/// update lays out the regions that came near through the game's `load` callback, which fills
+/// the chunk's cells and adds its blockers scoped to it, and drops the regions that went far,
+/// cells and scoped blockers together, before telling the game through `unload` so it drops
+/// what it drew there. What a region holds stays the game's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StreamedRegions {
+    grid: StreamedGrid,
+    changes: StreamChanges,
+}
+
+impl StreamedRegions {
+    /// Regions one chunk of `world` across: its chunks must be square. Fails as
+    /// [`StreamedGrid::new`] does, or when the chunks are not square.
+    pub fn new(
+        world: &CollisionWorld,
+        load_radius: f32,
+        unload_radius: f32,
+    ) -> Result<Self, TilemapError> {
+        let (w, h) = world.chunk_cells();
+        if w != h {
+            return Err(TilemapError::Stream(format!(
+                "streamed regions need square chunks, not {w}x{h} cells"
+            )));
+        }
+        Ok(Self {
+            grid: StreamedGrid::new(w as f32 * world.cell_size(), load_radius, unload_radius)?,
+            changes: StreamChanges::default(),
+        })
+    }
+
+    /// The grid that keeps which regions are loaded.
+    pub fn grid(&self) -> &StreamedGrid {
+        &self.grid
+    }
+
+    /// Moves the centre to `center`. For each region gone beyond the unload radius, in key
+    /// order: removes its chunk from `world` ([`CollisionWorld::remove_chunk`], which takes its
+    /// scoped blockers too), then calls `unload`. Then for each region come within the load
+    /// radius, nearest first: calls `load` with a [`RegionLoad`] for it. A region whose `load`
+    /// sets no cells reads as the world's `outside` value. Returns what changed.
+    pub fn update(
+        &mut self,
+        world: &mut CollisionWorld,
+        center: Vec2,
+        mut load: impl FnMut(&mut RegionLoad<'_>),
+        mut unload: impl FnMut((i32, i32)),
+    ) -> &StreamChanges {
+        self.grid.update(center, &mut self.changes);
+        for &key in &self.changes.unload {
+            world.remove_chunk(key);
+            unload(key);
+        }
+        for &key in &self.changes.load {
+            let (min, max) = self.grid.region_bounds(key);
+            load(&mut RegionLoad {
+                world: &mut *world,
+                key,
+                min,
+                max,
+            });
+        }
+        &self.changes
+    }
+
+    /// Unloads every loaded region as [`StreamedRegions::update`] does, in key order, so the
+    /// next update lays out afresh: for a game leaving the place or rebuilding it.
+    pub fn unload_all(&mut self, world: &mut CollisionWorld, mut unload: impl FnMut((i32, i32))) {
+        let keys: Vec<(i32, i32)> = self.grid.loaded().collect();
+        for key in keys {
+            self.grid.forget(key);
+            world.remove_chunk(key);
+            unload(key);
+        }
+    }
+}
+
+/// One region being laid out by [`StreamedRegions::update`]: its key and square, and the
+/// world to put its cells and blockers in.
+pub struct RegionLoad<'w> {
+    world: &'w mut CollisionWorld,
+    key: (i32, i32),
+    min: Vec2,
+    max: Vec2,
+}
+
+impl RegionLoad<'_> {
+    /// The region's key, which is also its collision chunk's key.
+    pub fn key(&self) -> (i32, i32) {
+        self.key
+    }
+
+    /// The region's corner nearest the origin and its far corner, in metres.
+    pub fn bounds(&self) -> (Vec2, Vec2) {
+        (self.min, self.max)
+    }
+
+    /// True when `p` lies in the region (its far edges excluded). A prop drawn past the edge
+    /// for looks can be given no blocker, so it never blocks the neighbouring region.
+    pub fn contains(&self, p: Vec2) -> bool {
+        p.x >= self.min.x && p.x < self.max.x && p.y >= self.min.y && p.y < self.max.y
+    }
+
+    /// Sets the region's cells ([`CollisionWorld::insert_chunk`]); the grid must be the chunk
+    /// size.
+    pub fn set_cells(&mut self, grid: CellGrid) -> Result<(), TilemapError> {
+        self.world.insert_chunk(self.key, grid)
+    }
+
+    /// Adds a blocker scoped to the region's chunk, so it goes when the region unloads.
+    pub fn add_blocker(&mut self, blocker: Blocker) -> BlockerId {
+        self.world
+            .add_blocker_in(BlockerScope::Chunk(self.key), blocker)
+    }
+
+    /// Adds a convex blocker scoped to the region's chunk.
+    pub fn add_convex(&mut self, blocker: ConvexBlocker) -> BlockerId {
+        self.world
+            .add_convex_in(BlockerScope::Chunk(self.key), blocker)
+    }
+
+    /// The world as it stands, for a layout that reads its neighbours.
+    pub fn world(&self) -> &CollisionWorld {
+        self.world
     }
 }
