@@ -6,7 +6,12 @@
 //! stack (HUD, menus, modals), string tables keyed by [`LocKey`] and HUD widgets ([`Prompt`],
 //! [`Meter`], [`RingMeter`], [`Toast`], [`Subtitle`], [`Compass`]) and the mission HUD
 //! set ([`Crosshair`], [`HitMarker`], [`DamageIndicator`], [`KillFeed`], [`ObjectiveTracker`],
-//! [`Minimap`], [`WorldMarkers`] with [`project_markers`]).
+//! [`Minimap`], [`WorldMarkers`] with [`project_markers`]), and the drawn touch controls
+//! ([`TouchOverlay`], [`TouchUi`] with its "turn your phone" prompt and [`thumb_layout`], UI-22).
+//!
+//! The `mono-font` feature builds in the engine's monospace font (JetBrains Mono, OFL-1.1),
+//! which `add_mono_font` adds and `font-family: monospace` (the theme's `.mono`) picks
+//! (UI-21).
 //!
 //! A frame produces a [`DrawList`] of boxes, rounded boxes, circles, arcs, images, glyph quads
 //! with atlas UVs, soft glyph shadows and clip rectangles. [`UiFeature`] draws it on the GPU at the renderer's `Ui`
@@ -76,6 +81,7 @@ mod agent_surface;
 mod bridge;
 mod driver;
 mod feature;
+mod fonts;
 mod gpu;
 mod hud;
 mod menu;
@@ -85,6 +91,7 @@ mod sample;
 mod session_browser;
 mod template;
 mod text_field;
+mod touch;
 mod widgets;
 
 // The tree, signals, layout, styling and text are `euc_ui_core`'s; these names keep the
@@ -104,6 +111,9 @@ pub use driver::{UiDriver, UiKey, UiNodeInfo};
 pub use euc_reflect::LocKey;
 pub use euc_ui_core::{hud_data, widget};
 pub use feature::UiFeature;
+#[cfg(feature = "mono-font")]
+pub use fonts::{add_mono_font, MONO_FONT, MONO_FONT_LICENCE};
+pub use fonts::{MONO_FAMILY, MONO_FONT_FILE, MONO_FONT_LICENCE_ID};
 pub use geom::{Color, Dir, Edges, Rect, Size};
 pub use gpu::{
     instance_layout, layout_descs, UiDraw, UiFrameHandle, UiRenderError, UiRenderStats, UiRenderer,
@@ -150,6 +160,10 @@ pub use text::{
     TextSystem, ATLAS_PAGE, FIELD_EM_PX, FIELD_MIN_PX, FIELD_RANGE,
 };
 pub use text_field::{TextField, TextInput};
+pub use touch::{
+    add_touch_strings, thumb_layout, ThumbLayout, TouchButtonLook, TouchOverlay, TouchUi,
+    TurnPhoneIcon, TOUCH_STRINGS, TURN_PROMPT_CLASS,
+};
 pub use tree::{
     nav_score, ScreenId, ScreenLayer, UiAction, UiCommand, UiFrameInput, UiFrameOutput, UiNodeId,
     UiRootDesc, UiStats, UiTree,

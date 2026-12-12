@@ -79,10 +79,16 @@ pub struct PortedNotice {
 const PORTED_RON: &str = include_str!("../../../../licence_texts/ported.ron");
 
 /// Every notice file `ported.ron` names, embedded by name. A test checks the two agree.
-const PORTED_TEXTS: &[(&str, &str)] = &[(
-    "fidelityfx-fsr.txt",
-    include_str!("../../../../licence_texts/fidelityfx-fsr.txt"),
-)];
+const PORTED_TEXTS: &[(&str, &str)] = &[
+    (
+        "fidelityfx-fsr.txt",
+        include_str!("../../../../licence_texts/fidelityfx-fsr.txt"),
+    ),
+    (
+        "jetbrains-mono.txt",
+        include_str!("../../../../licence_texts/jetbrains-mono.txt"),
+    ),
+];
 
 /// The engine's list of code ported into first-party crates, with each notice's text
 /// (PKG-25). An entry whose file is not embedded has an empty text, which [`Notices::new`]
@@ -1220,6 +1226,20 @@ pub(crate) mod tests {
         assert!(other.ported.is_empty());
         assert!(!other.to_text().contains("Code ported"));
         assert!(!other.to_json().unwrap().contains("ported"));
+    }
+
+    #[test]
+    fn a_package_linking_euc_ui_carries_the_mono_font_licence() {
+        // UI-21: the monospace font's OFL-1.1 text ships with any build that links euc_ui.
+        let notices = Notices::new("game", vec![first_party("euc_ui")], Vec::new()).unwrap();
+        assert_eq!(notices.ported.len(), 1);
+        let text = notices.to_text();
+        assert!(
+            text.contains("---- euc_ui (jetbrains-mono.txt) ----"),
+            "{text}"
+        );
+        assert!(text.contains("Copyright 2020 The JetBrains Mono Project Authors"));
+        assert!(text.contains("SIL OPEN FONT LICENSE Version 1.1"));
     }
 
     #[test]

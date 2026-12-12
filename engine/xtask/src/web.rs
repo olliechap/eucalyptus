@@ -646,12 +646,12 @@ const PAGE: &str = r#"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 {gateway}
 <title>{title}</title>
 <link rel="icon" href="data:,">
 <style>
-html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; touch-action: none; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 #euc-canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
 #euc-status { position: fixed; left: 1em; bottom: 1em; color: #ccc; font: 14px system-ui, sans-serif; }
 </style>
@@ -662,7 +662,11 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
 <script type="module">
 import init from "./game.js";
 const status = document.getElementById("euc-status");
-document.getElementById("euc-canvas").focus();
+const canvas = document.getElementById("euc-canvas");
+canvas.focus();
+// Off the canvas, a long press opens no menu and a pinch does not zoom; on it the engine decides.
+document.addEventListener("contextmenu", (e) => { if (e.target !== canvas) e.preventDefault(); });
+document.addEventListener("gesturestart", (e) => e.preventDefault());
 init().catch((err) => {
   status.textContent = "The game could not start: " + err;
   console.error(err);
@@ -2461,6 +2465,25 @@ mod tests {
         assert!(page.contains("Loading Walker &lt;2D&gt;..."), "{page}");
         // A finger on the canvas reaches the game; the page does not scroll or zoom (PLAT-37).
         assert!(page.contains("touch-action: none"), "{page}");
+        // UI-22: nor does the rest of the page: no pinch or double-tap zoom, no pull to refresh,
+        // no long-press selection, callout or menu off the canvas.
+        assert!(page.contains("user-scalable=no"), "{page}");
+        assert!(page.contains("maximum-scale=1"), "{page}");
+        assert!(page.contains("html, body {"), "{page}");
+        for rule in [
+            "overscroll-behavior: none",
+            "user-select: none",
+            "-webkit-touch-callout: none",
+        ] {
+            assert!(page.contains(rule), "{rule}: {page}");
+        }
+        assert!(page.matches("touch-action: none").count() >= 2, "{page}");
+        assert!(page.contains(r#"addEventListener("contextmenu""#), "{page}");
+        assert!(page.contains("e.target !== canvas"), "{page}");
+        assert!(
+            page.contains(r#"addEventListener("gesturestart""#),
+            "{page}"
+        );
         // The client takes the loading line down once the game has started (IO-16).
         assert!(!page.contains("remove()"), "{page}");
         // Nothing from outside the folder.
