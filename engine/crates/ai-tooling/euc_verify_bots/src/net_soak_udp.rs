@@ -255,6 +255,10 @@ pub struct LinkRow {
     /// Down: the server's declared losses to it less its conditioner's downstream drops, over
     /// the packets the server sent it, in percent.
     pub added_down_loss_pct: f64,
+    /// The counts behind them, reported: [sent, declared lost, the conditioner's drops], up
+    /// (the client's) and down (the server's to it, and the client's conditioner's).
+    pub up_counts: [u64; 3],
+    pub down_counts: [u64; 3],
 }
 
 impl LinkRow {
@@ -284,6 +288,8 @@ impl LinkRow {
             rtt_p95_ms: at(95),
             added_up_loss_pct: pct(c.up_declared_lost, c.link_up_dropped, c.up_packets),
             added_down_loss_pct: pct(s.down_lost, c.link_down_dropped, s.down_packets),
+            up_counts: [c.up_packets, c.up_declared_lost, c.link_up_dropped],
+            down_counts: [s.down_packets, s.down_lost, c.link_down_dropped],
         }
     }
 }
@@ -912,7 +918,7 @@ impl UdpSoakReport {
         );
         for r in c {
             out += &format!(
-                "  client {}{}: round trip p50 {:.1} ms, p95 {:.1} ms over {} s; added loss up {:.2}%, down {:.2}%",
+                "  client {}{}: round trip p50 {:.1} ms, p95 {:.1} ms over {} s; added loss up {:.2}%, down {:.2}% (sent, declared lost, conditioner drops: up {:?}, down {:?})",
                 r.client,
                 if r.browser { " (browser)" } else { "" },
                 r.link.rtt_p50_ms,
@@ -920,6 +926,8 @@ impl UdpSoakReport {
                 r.link.rtt_samples,
                 r.link.added_up_loss_pct,
                 r.link.added_down_loss_pct,
+                r.link.up_counts,
+                r.link.down_counts,
             );
             if let Some(w) = &r.web {
                 out += &format!(
@@ -2277,6 +2285,7 @@ mod tests {
             rtt_p95_ms: p95,
             added_up_loss_pct: up,
             added_down_loss_pct: down,
+            ..LinkRow::default()
         };
         let clean = WebRow {
             inbox_dropped: Some(0),

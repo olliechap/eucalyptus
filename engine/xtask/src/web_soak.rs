@@ -257,7 +257,8 @@ fn start_online(exe: &Path, index: u64, origin: &str) -> Result<Online, String> 
 
 /// The services' saved values for this run: browser calls from the page's origin only.
 fn online_settings(origin: &str) -> String {
-    format!("{{\n    \"online.web_origins\": Text({origin:?}),\n}}\n")
+    // euc_reflect's values format: a text value is a plain string.
+    format!("{{\n    \"online.web_origins\": {origin:?},\n}}\n")
 }
 
 /// Polls `globalThis.eucSignIn` until the page sets it, or `limit` passes.
@@ -706,7 +707,7 @@ mod tests {
     fn the_services_allow_the_pages_origin_alone() {
         let text = online_settings("http://127.0.0.1:4100");
         assert!(
-            text.contains("\"online.web_origins\": Text(\"http://127.0.0.1:4100\")"),
+            text.contains("\"online.web_origins\": \"http://127.0.0.1:4100\","),
             "{text}"
         );
     }
