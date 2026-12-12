@@ -1,4 +1,4 @@
-//! Drawn touch controls (UI-22): the floating sticks and buttons of `euc_input`'s touch layout
+//! Drawn touch controls (UI-23): the floating sticks and buttons of `euc_input`'s touch layout
 //! (INPUT-19) and a "turn your phone" prompt, as widgets.
 //!
 //! - [`TouchOverlay`] paints a [`TouchView`] (`euc_input::ActionMap::touch_view`, or

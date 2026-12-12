@@ -35,9 +35,9 @@
 - No holes where contours meet: a pass that mends a channel where the field, drawn, reads the
   wrong side deep inside a quad of texels; only `*` changes (UI-20, review).
 - A bundled monospace font, JetBrains Mono Regular (OFL-1.1), behind the `mono-font` feature and
-  picked by `font-family: monospace` (UI-21, review).
+  picked by `font-family: monospace` (UI-22, review).
 - Drawn touch controls (`TouchOverlay`, `TouchUi` with a "turn your phone" prompt,
-  `thumb_layout`) over INPUT-19's touch view (UI-22, review).
+  `thumb_layout`) over INPUT-19's touch view (UI-23, review).
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -1046,7 +1046,33 @@ Still open:
 - Person check: accept the pass's cost, 4.3% more instructions a glyph (1.98 M to 2.06 M; wall
   time within noise here), on top of `bench_msdf` already over its 150 µs limit.
 
-### UI-21 A bundled monospace font
+### UI-21 Clickable widgets on a HUD screen while the game keeps its input
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** A game can put a button on a HUD screen (a toolbar, a build palette, an inventory slot)
+and click it during play, while the game's own actions stay live, and can ask whether the pointer
+is over a widget so a click on the UI is not also a click on the world. Today HUD screens never
+take input or focus (`ScreenLayer::takes_focus`), and the UI's pointer action (`UI_POINT`) is
+bound only in the menu context, which `UiInputBridge::sync` pushes while a menu is open; a
+`Button` on a HUD screen is drawn but cannot be clicked. Found writing the game guide
+(`docs/guide/ui.md`).
+
+**Scope.** Pointer hover, press and activate for enabled widgets on HUD screens, from the pointer
+alone (no focus, no navigation), with the pointer read from the action map whether or not the
+menu context is pushed; `UiTree::pointer_over(x, y) -> bool` (or the widget under it) for the
+game. Menus and modals keep their behaviour and still take everything while open.
+
+**Done when.** A test where a HUD button is clicked with no menu open yields its `UiCommand`,
+the game's own action bound to the same mouse button still fires unless the game checks
+`pointer_over`, and a menu opened over it still traps input; `cargo test -p euc_ui`;
+`docs/guide/ui.md` updated.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (screens, pointer input).
+
+### UI-22 A bundled monospace font
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -1113,7 +1139,7 @@ Still open:
 - Bold, italic and other weights are not bundled; a game that wants them ships its own.
 - No GPU golden draws the font; the sample game's test (KERN-46) checks it on an adapter.
 
-### UI-22 Drawn touch controls and the "turn your phone" prompt
+### UI-23 Drawn touch controls and the "turn your phone" prompt
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|

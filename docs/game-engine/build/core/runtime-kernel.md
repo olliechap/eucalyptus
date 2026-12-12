@@ -2598,7 +2598,7 @@ check-feature-tests.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | UI-21, UI-22 | review |
+| P4w | S | UI-22, UI-23 | review |
 
 **Goal.** No engine sample used `Client::update_ui`, so a game moving its HTML panels into the
 engine's UI had nothing to copy. Asked for by a game whose 13 px monospace panels stay in HTML for
@@ -2606,7 +2606,7 @@ now. One small sample game draws a monospace panel and the touch controls throug
 a 2D game builds the client, and is tested headless.
 
 **Read first.** `euc_client/src/starter.rs` (`EmptyCanvas`, the starter scenes' shot path);
-`client.rs` (`update_ui`, `render_2d`, `capture`); `tests/client_2d.rs`; UI-21 and UI-22.
+`client.rs` (`update_ui`, `render_2d`, `capture`); `tests/client_2d.rs`; UI-22 and UI-23.
 
 **Change.** `euc_client`: the `mono-font` feature (`euc_ui/mono-font`), `src/panel_sample.rs`,
 `tests/panel_sample.rs`; `ci/pre-merge.ron` (the lean client with `mono-font`, clippy and test).

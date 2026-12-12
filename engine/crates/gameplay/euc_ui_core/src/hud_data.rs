@@ -15,7 +15,7 @@ pub enum HudData {
     Damage(Vec<DamageArc>),
     Map(MapView),
     Markers(Vec<ScreenMarker>),
-    /// The touch controls as they stand (`euc_ui`'s `TouchOverlay`, UI-22).
+    /// The touch controls as they stand (`euc_ui`'s `TouchOverlay`, UI-23).
     Touch(euc_input::TouchView),
 }
 

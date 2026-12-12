@@ -13,6 +13,6 @@
     (
         krate: "euc_ui",
         notice: "jetbrains-mono.txt",
-        why: "src/fonts.rs builds in the font JetBrains Mono Regular (OFL-1.1) with the mono-font feature (UI-21); the notice ships with every build that links euc_ui, since a pack does not see features, and a notice for a font left out costs nothing",
+        why: "src/fonts.rs builds in the font JetBrains Mono Regular (OFL-1.1) with the mono-font feature (UI-22); the notice ships with every build that links euc_ui, since a pack does not see features, and a notice for a font left out costs nothing",
     ),
 ]

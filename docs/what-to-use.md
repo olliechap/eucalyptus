@@ -3,6 +3,7 @@
 A short map from what a game needs to what the engine already has, for game makers (and the
 agents working for them). It covers 2D games first, since that is where most questions have come
 from. Each row names the crate and the type or function; the crate docs and module specs say more.
+The [game developer guide](guide/README.md) walks through each task with an example.
 If what you need is not here, check the crate table in [`engine/README.md`](../engine/README.md)
 before writing it yourself, and record a real gap in your game's `docs/engine-improvements.md`.
 
@@ -59,7 +60,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | The mouse in canvas pixels | `Client::cursor_canvas` |
 | Small HUD text | `BitmapFont::small` (a built-in 4 × 6 font); `BitmapFont::debug` is 8 × 8 |
 | Text that stays readable over busy ground | `TextStyle::outlined`, `shadowed`, `boxed` with `BitmapFont::styled_quads` |
-| A monospace UI font (panels, stats, logs) | `euc_ui`'s `mono-font` feature (or `euc_client`'s), `euc_ui::add_mono_font(ui.text_system())`, then `font-family: monospace` or the theme's `.mono` class (UI-21; JetBrains Mono, OFL-1.1) |
+| A monospace UI font (panels, stats, logs) | `euc_ui`'s `mono-font` feature (or `euc_client`'s), `euc_ui::add_mono_font(ui.text_system())`, then `font-family: monospace` or the theme's `.mono` class (UI-22; JetBrains Mono, OFL-1.1) |
 | A panel in the engine's UI drawn each frame over the game | Your own `UiTree` and signals, then `Client::update_ui(&mut ui, &mut cx, dt)` before `render`/`render_2d`; `euc_client::PanelSample` is a small example (KERN-46) |
 | Text at window resolution over a scaled canvas, menus | `euc_ui`, which draws after the canvas |
 | Isometric or dimetric projection, picking a ground point at a height | `euc_iso::IsoProjection`, `IsoCamera`, `screen_to_plane` |
@@ -126,10 +127,10 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Every finger, with ids | `RawInputKind::Touch { id, phase, x, y, primary }` in the raw events |
 | On-screen controls for a phone: a floating stick, buttons, hold to charge, drag to aim | `TouchLayout` on the action map (`Input::set_touch_layout`), bound as `Control::TouchStick(id)`, `TouchButton(id)` and `TouchAim(id)`; draw `Input::touch_view()` (INPUT-19) |
 | Facing kept after the stick is let go | `TouchStickView::facing` in `touch_view()` |
-| Drawing those controls (stick, buttons with labels, the aim while dragging) | `euc_ui::TouchUi::new(ui, looks)` once, then `update(ui, &client.input.touch_view(), w, h)` each frame; `TouchButtonLook::aiming` for a drag-to-aim button (UI-22) |
+| Drawing those controls (stick, buttons with labels, the aim while dragging) | `euc_ui::TouchUi::new(ui, looks)` once, then `update(ui, &client.input.touch_view(), w, h)` each frame; `TouchButtonLook::aiming` for a drag-to-aim button (UI-23) |
 | A stick and N buttons laid out for two thumbs | `euc_ui::thumb_layout(&ThumbLayout { buttons, scale, .. }, w, h)`, passed to `Input::set_touch_layout` again on resize |
 | Asking the player to turn the phone | `TouchUi` shows its "turn your phone" prompt while the window is upright (`landscape`, on by default); by hand, `euc_input::turn_to_landscape(width, height)` with `Client::size()` |
-| No zoom, scroll, pull to refresh or long-press menu on the web page | Nothing: the page `xtask web` writes blocks them (UI-22) |
+| No zoom, scroll, pull to refresh or long-press menu on the web page | Nothing: the page `xtask web` writes blocks them (UI-23) |
 | A web game that stops while its tab is hidden | Nothing: the client pauses its sound and holds its clock (`ClientDesc::pause_when_hidden`, on by default) and the first frame back is one step; `Client::page_hidden()` says whether the page is hidden |
 | A right-button hold or long press in a browser without the page's menu | Nothing: the menu is cancelled over the canvas (`ClientDesc::canvas_context_menu` lets it open) |
 

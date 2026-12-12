@@ -1230,7 +1230,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_package_linking_euc_ui_carries_the_mono_font_licence() {
-        // UI-21: the monospace font's OFL-1.1 text ships with any build that links euc_ui.
+        // UI-22: the monospace font's OFL-1.1 text ships with any build that links euc_ui.
         let notices = Notices::new("game", vec![first_party("euc_ui")], Vec::new()).unwrap();
         assert_eq!(notices.ported.len(), 1);
         let text = notices.to_text();

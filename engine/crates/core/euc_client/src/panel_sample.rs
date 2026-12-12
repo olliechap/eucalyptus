@@ -1,7 +1,7 @@
 //! A small sample game whose UI goes through [`Client::update_ui`] (KERN-46): the empty 2D scene
 //! ([`EmptyCanvas`]) with a panel of 13 px monospace text in the engine's monospace font
-//! (`euc_ui`'s `mono-font`, UI-21) and the drawn touch controls with their "turn your phone"
-//! prompt (`euc_ui::TouchUi`, UI-22). It needs the `mono-font` feature.
+//! (`euc_ui`'s `mono-font`, UI-22) and the drawn touch controls with their "turn your phone"
+//! prompt (`euc_ui::TouchUi`, UI-23). It needs the `mono-font` feature.
 //!
 //! What a game copies from it: the tree and its signals live in the game; each frame the game
 //! sets its signals, keeps the tree's viewport at the window's size, and calls `update_ui`, which

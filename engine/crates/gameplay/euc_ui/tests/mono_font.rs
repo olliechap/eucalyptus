@@ -1,4 +1,4 @@
-//! UI-21: the built-in monospace font (`mono-font` feature) is the file in `engine/content/fonts`
+//! UI-22: the built-in monospace font (`mono-font` feature) is the file in `engine/content/fonts`
 //! with its licence, `font-family: monospace` and the theme's `.mono` pick it, and it lays out
 //! with equal advances.
 

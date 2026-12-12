@@ -40,7 +40,7 @@
         // turns on: a 2D client links no material system (MAT-18, KERN-16).
         (name: "clippy ui materials", step: Cargo(["clippy", "-p", "euc_ui", "--features", "materials", "--all-targets", "--", "-D", "warnings"])),
         // The built-in monospace font and the sample game that draws it through update_ui compile
-        // only with the mono-font feature, which no workspace crate turns on (UI-21, KERN-46).
+        // only with the mono-font feature, which no workspace crate turns on (UI-22, KERN-46).
         (name: "clippy ui mono-font", step: Cargo(["clippy", "-p", "euc_ui", "--features", "mono-font", "--all-targets", "--", "-D", "warnings"])),
         (name: "clippy 2d client mono-font", step: Cargo(["clippy", "-p", "euc_client", "--no-default-features", "--features", "mono-font", "--all-targets", "--", "-D", "warnings"])),
         // The save store over world partition compiles only with euc_gameplay's world feature,
@@ -93,7 +93,7 @@
         // The same, tested: material quads drawn by their materials on an adapter (MAT-18).
         (name: "test ui materials", step: Cargo(["test", "-p", "euc_ui", "--features", "materials", "--test", "materials"])),
         // The same, tested: the built-in font's bytes and advances, and the sample game's panel
-        // drawn on an adapter (UI-21, KERN-46).
+        // drawn on an adapter (UI-22, KERN-46).
         (name: "test ui mono-font", step: Cargo(["test", "-p", "euc_ui", "--features", "mono-font", "--test", "mono_font"])),
         (name: "test 2d client panel sample", step: Cargo(["test", "-p", "euc_client", "--no-default-features", "--features", "mono-font", "--test", "panel_sample"])),
         // The same, tested: cell deltas saved and loaded with a streamed world (GAME-45).

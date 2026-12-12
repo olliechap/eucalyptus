@@ -55,7 +55,7 @@ net = [
     "dep:euc_ecs",
     "euc_telemetry/net",
 ]
-# The engine's monospace font in the UI (`euc_ui/mono-font`, UI-21, about 260 KiB) and the
+# The engine's monospace font in the UI (`euc_ui/mono-font`, UI-22, about 260 KiB) and the
 # sample game that draws a monospace panel through `Client::update_ui` (`PanelSample`, KERN-46).
 mono-font = ["euc_ui/mono-font"]
 

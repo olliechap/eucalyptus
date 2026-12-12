@@ -1731,7 +1731,7 @@ pub(crate) mod tests {
         assert!(text.add_font("junk", vec![1, 2, 3]).is_err());
     }
 
-    /// UI-21: the engine's monospace font is found by `font-family: monospace` and lays out
+    /// UI-22: the engine's monospace font is found by `font-family: monospace` and lays out
     /// with equal advances, while `monospace` with no monospaced font keeps the chain's head.
     #[test]
     fn monospace_picks_the_monospaced_font_and_its_advances_are_equal() {

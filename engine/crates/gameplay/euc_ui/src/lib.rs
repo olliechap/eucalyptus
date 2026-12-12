@@ -7,11 +7,11 @@
 //! [`Meter`], [`RingMeter`], [`Toast`], [`Subtitle`], [`Compass`]) and the mission HUD
 //! set ([`Crosshair`], [`HitMarker`], [`DamageIndicator`], [`KillFeed`], [`ObjectiveTracker`],
 //! [`Minimap`], [`WorldMarkers`] with [`project_markers`]), and the drawn touch controls
-//! ([`TouchOverlay`], [`TouchUi`] with its "turn your phone" prompt and [`thumb_layout`], UI-22).
+//! ([`TouchOverlay`], [`TouchUi`] with its "turn your phone" prompt and [`thumb_layout`], UI-23).
 //!
 //! The `mono-font` feature builds in the engine's monospace font (JetBrains Mono, OFL-1.1),
 //! which `add_mono_font` adds and `font-family: monospace` (the theme's `.mono`) picks
-//! (UI-21).
+//! (UI-22).
 //!
 //! A frame produces a [`DrawList`] of boxes, rounded boxes, circles, arcs, images, glyph quads
 //! with atlas UVs, soft glyph shadows and clip rectangles. [`UiFeature`] draws it on the GPU at the renderer's `Ui`

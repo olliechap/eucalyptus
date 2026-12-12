@@ -2,7 +2,7 @@ JetBrains Mono
 
 engine/crates/gameplay/euc_ui/src/fonts.rs builds in JetBrains Mono Regular 2.304
 (https://github.com/JetBrains/JetBrainsMono), engine/content/fonts/JetBrainsMono-Regular.ttf, when
-euc_ui's `mono-font` feature is on (UI-21). The font is under the SIL Open Font License 1.1; its
+euc_ui's `mono-font` feature is on (UI-22). The font is under the SIL Open Font License 1.1; its
 copyright line and the licence follow verbatim, as engine/content/fonts/OFL.txt has them.
 
 == OFL-1.1 ==

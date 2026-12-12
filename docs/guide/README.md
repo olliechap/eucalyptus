@@ -1,0 +1,53 @@
+# Making a game on Eucalyptus
+
+This guide is for people, and the agents working for them, who build a game on the engine. Each
+page answers one "how do I…" question: what the engine already has for it, the calls to make,
+a short example, and what is not built yet. It is generic: no game's names or content.
+
+Before you write a system of your own, read the page for it. Games have rebuilt crisp UI, the
+pointer in canvas pixels, walk-to-point, the follow camera and the web build, each of which the
+engine already had. When a page does not cover what you need, look it up in
+[What to use for X](../what-to-use.md), then in the crate table in
+[`engine/README.md`](../../engine/README.md), then in the crate's own docs
+(`cargo doc -p <crate> --open` in your game, or the source at your pinned revision). Only then
+write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
+
+## Pages
+
+| I want to… | Page |
+|---|---|
+| Start a game, run it, test it | [Start a game](start.md) |
+| Draw menus, panels and text at screen resolution over a pixel canvas | [UI](ui.md) |
+| Read keys, pads, the mouse, clicks and touch | [Input](input.md) |
+| Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
+| Follow the player with the camera, top-down or isometric | [Camera](camera.md) |
+| Have several places or rooms and move between them | [Places and rooms](places.md) |
+| Shade an isometric pixel scene: ramps, dither, shadows, light, sway | [Isometric style](iso-style.md) |
+| Play music and sound effects | [Audio](audio.md) |
+| Build for the browser and package a release | [Web build](web.md) |
+| Check frames without a person looking: screenshots, replays, CPU frames | [Checking frames](checking-frames.md) |
+| Tell the engine team what is missing | [Engine feedback](engine-feedback.md) |
+
+The [2D starter's `examples/tour.rs`](https://github.com/olliechap/eucalyptus-2d-starter/blob/main/examples/tour.rs)
+is a small game that uses most of these the way the pages describe: a pixel canvas, a `euc_ui`
+pause menu, keys and click-to-walk, the follow camera, a chip sound and headless tests. Every game
+made from the 2D top-down template gets a copy in its own `examples/`.
+
+## Three rules
+
+1. **Pin one engine revision.** Every engine line in the game's `Cargo.toml` names the same
+   `rev`, and the game copies the engine's `Cargo.lock` at that revision ([Games in their own
+   repositories](../games.md)). Read the docs and source at that revision, not at `main`: a page
+   here says what `main` has, and the game has what its pin has.
+2. **Never fork an `euc_*` crate.** A game is a plugin crate in its own repository. What it
+   needs from the engine goes in its `docs/engine-improvements.md` and to the engine team.
+3. **Prefer the engine's way, even when your own is shorter today.** The engine's version gets
+   the browser, settings, accessibility (reduced motion, UI scale), replays and headless checks
+   for free; a game's own copy has to add each one.
+
+## Keeping this guide right
+
+A page names types and functions, not their signatures, and links to the crate for the rest.
+When a work package changes what a page describes, update the page in the same change. A page's
+"Not built yet" list names work packages by id: `cargo run -p xtask -- plan` (from `engine/`)
+and [`progress.md`](../../progress.md) say where each one stands.

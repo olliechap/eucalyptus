@@ -16,7 +16,7 @@ tools = ["dep:euc_agent_surface", "dep:serde_json"]
 # UI materials (MAT-18): `DrawCmd::Material` quads drawn by their Ui-domain materials. Off by
 # default: a 2D client links no material system (KERN-16), and draws a material quad's tint.
 materials = ["dep:euc_materials"]
-# The engine's monospace font built in (UI-21): JetBrains Mono Regular, OFL-1.1, about 260 KiB,
+# The engine's monospace font built in (UI-22): JetBrains Mono Regular, OFL-1.1, about 260 KiB,
 # from engine/content/fonts/. Off by default, so a game that does not ask for it carries none of it.
 mono-font = []
 

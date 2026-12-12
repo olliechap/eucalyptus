@@ -560,7 +560,7 @@ Still open:
   not draw the layout or a "turn your phone" screen: a game draws `Input::touch_view()` (bases,
   knobs, buttons, presses, aim) and its own prompt while `turn_to_landscape(client.size())` holds.
   Widgets for both are a later WP if more than one game wants the same look.
-  Filed and built as UI-22 (review): `euc_ui::TouchUi`, `TouchOverlay` and `thumb_layout`.
+  Filed and built as UI-23 (review): `euc_ui::TouchUi`, `TouchOverlay` and `thumb_layout`.
 - Locking the screen's orientation (`screen.orientation.lock`, which browsers allow only in
   fullscreen) was not added to `euc_client/src/web.rs`.
 - `xtask web --smoke` and a check on a real phone were not run here.

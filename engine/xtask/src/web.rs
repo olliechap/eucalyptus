@@ -622,7 +622,7 @@ pub fn page(title: &str) -> String {
     page_with(title, None)
 }
 
-/// [`page`], naming a WebTransport gateway and its development certificate hashes in the metas
+/// `page`, naming a WebTransport gateway and its development certificate hashes in the metas
 /// a browser client reads (`euc_client::WebGateway::from_page`, KERN-45).
 pub fn page_with(title: &str, gateway: Option<(&str, &[String])>) -> String {
     let mut metas = String::new();
@@ -2465,7 +2465,7 @@ mod tests {
         assert!(page.contains("Loading Walker &lt;2D&gt;..."), "{page}");
         // A finger on the canvas reaches the game; the page does not scroll or zoom (PLAT-37).
         assert!(page.contains("touch-action: none"), "{page}");
-        // UI-22: nor does the rest of the page: no pinch or double-tap zoom, no pull to refresh,
+        // UI-23: nor does the rest of the page: no pinch or double-tap zoom, no pull to refresh,
         // no long-press selection, callout or menu off the canvas.
         assert!(page.contains("user-scalable=no"), "{page}");
         assert!(page.contains("maximum-scale=1"), "{page}");

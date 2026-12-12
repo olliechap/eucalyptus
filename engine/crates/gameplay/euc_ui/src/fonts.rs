@@ -1,4 +1,4 @@
-//! The engine's bundled monospace font (UI-21): JetBrains Mono Regular, under the SIL Open Font
+//! The engine's bundled monospace font (UI-22): JetBrains Mono Regular, under the SIL Open Font
 //! Licence 1.1, from `engine/content/fonts/` with its licence (`OFL.txt`) beside it.
 //!
 //! The bytes are built in only with the `mono-font` feature, so a game that does not ask for it
