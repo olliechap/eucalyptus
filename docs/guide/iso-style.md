@@ -27,34 +27,43 @@ thread.
 
 ## The knobs
 
+Rows for shadow offset and tint, contact marks, slope bias, gloss and bounce, tinted edges,
+the scene grade, bend and reach, gusts, tufts and `Draw::translated` are round 2: built on `main`
+at `e7c870d`, at `review` (a person has not marked them done yet).
+
 | Look | Use |
 |---|---|
 | Ramp colours from the style's formula (scale, then mix toward a colour) | `Ramp::from_recipe(base, &[RampStep::new(scale, toward, mix), ..])` |
-| Softer dither for the whole scene | `IsoShading { dither_amount: 0.7, ..IsoShading::default() }`, or the `iso.dither_amount` setting (1 is a full step, 0 rounds) |
+| Softer dither for the whole scene | `IsoShading::default().with_dither_amount(0.7)`, or the `iso.dither_amount` setting (1 is a full step, 0 rounds) |
 | Dither per ramp (rounded shapes vs boxes) | `Ramp::with_dither(amount)` |
 | People and creatures that read as solid | `Ramp::solid()` (no dither, never the darkest step); `with_lowest_step(k)` for another floor |
 | A game's own per-texel offset on top | `IsoFrame::shade_with` and `ChunkCache::shade_baked_with` with the same callback |
 | Planks, tiles, bark | `Ramp::with_grain` and `Grain` |
 | Shadows only on the ground; static shadows baked | `shadows_with` with `ShadowPass` and `ShadowReceivers::Ground`; `ChunkCache::with_baked_shadows`, then `ShadowPass::keeping` for movers |
-| A shadow direction apart from the face light | A different `Sun` for `shadows_with` than for `shade`; live shadows only, not baked ones, until ISO-31 |
+| Shadows longer or flatter than the face light | `Sun::with_shadow_offset(per_metre)` (live and baked) |
+| A dark spot under each caster | `IsoFrame::contact_marks` with `ContactMark`s (`IsoGpuLight::set_contact_marks` on the GPU) |
+| Coloured shadows; shadows on flat ground and flat props | `Sun::with_tint(ShadowTint::new(rgb))`; `ShadowTint::with_ramps` to tint ramp texels too |
+| Long shadows from a low sun without stripes on the walls it grazes | `Sun::with_slope_bias(1.0)` |
+| Spheres and capsules that read as round | `Ramp::with_gloss(Gloss::new(level, colour))` for a glint, `Ramp::with_bounce(Bounce::new(floor, grow))` for light bounced on the underside |
 | Outlines and rims | `IsoFrame::edges` with an `EdgeStyle` |
+| Edges that darken or warm an object's own colour, never on the ground | `EdgeStyle::default().tinted()` with `outline_tint`, `behind_tint`, `rim_toward`, `rim_mix`; `skip_ground`, `with_ground_slope(proj)` |
 | Night: ambient colour and pools of light | `IsoLights` with `PointLight`s, `IsoFrame::light` |
+| A night or mood grade over the whole scene, with lamp glass left bright | `IsoLights::with_grade(SceneGrade::new(mul, add).keeping([lamp_ramp_code]))` |
 | Leaves and grass that sway, held still for reduced motion | `Draw::with_sway`, `ChunkCache::set_flutter_time`; `ChunkCache::apply_setting("ui.reduced_motion", ..)` or `set_reduced_motion` |
+| Canopies and stalks that bend from their base, in a rolling gust | `Sway::bend` or `Sway::reach`; `ChunkCache::set_gust(Some(Gust::new(direction, wavelength)))` |
+| Grass tufts on baked ground | `ChunkCache::with_tufts(Tufts { .. })` (or `GpuChunkCache`'s), baked with `update_with_ground` |
 | Figures at another size | `Draw::scaled_about(pivot, k)` |
+| A figure standing on a deck or step | `Draw::translated(Vec3::new(0.0, 0.0, height))` |
+| Empty pixels in a paper colour (a room on paper) | `IsoFrame::set_paper(colour)` ([Places](places.md#diorama-rooms)) |
 | Roofs thinning round the player, silhouettes through walls | `IsoFrame::cut_near`, `IsoFrame::xray` |
 | Textured or moving ground | `IsoFrame::draw_ground` with `GroundPaint`; `repaint_animated` |
 
 Two things that catch games out:
 
-- **A palette change does not reshade baked chunks by itself.** After you change a ramp (a new
-  season, a night palette), call `ChunkCache::unshade_baked` before the next `shade_baked`.
-- **`IsoShading` grows fields.** Write struct literals with `..IsoShading::default()`, so a new
-  field does not break your build.
-
-## Not built yet
-
-Filed from game feedback, mostly P4: ISO-30 shadow tint on flat-painted ground, ISO-31 contact
-shadows, ISO-32 gloss and ground bounce, ISO-33 edges that tint instead of replace, ISO-35 a
-night grade that keeps chosen paints, ISO-36 grass tufts and sway that bends by height, ISO-37
-`IsoFrame::to_png`, and, filed in round 2 (PR #1045), ISO-40 a slope-scaled shadow bias (acne on
-walls under a low sun). Check each one's status at your pin before writing a post pass for it.
+- **Baked chunks follow the palette, not your own offset.** Pass the new `Palette` to
+  `ChunkCache::shade_baked` (a season, a night palette) and it shades every chunk again by itself.
+  A `shade_baked_with` offset cannot be compared, so after changing what it returns, call
+  `ChunkCache::unshade_baked` before the next shade.
+- **`Sun` and `IsoShading` grow fields.** Build them with `Sun::new(dir).with_ambient(..)` and
+  `IsoShading::default().with_*(..)`, or end a literal with `..Default::default()`, so a new
+  field does not break your build ([games.md](../games.md#depend-on-the-engine)).
