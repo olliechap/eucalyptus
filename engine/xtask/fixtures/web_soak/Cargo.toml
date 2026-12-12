@@ -16,6 +16,7 @@ ships = false
 [dependencies]
 euc_client = { workspace = true, features = ["net"] }
 euc_gameplay_net = { workspace = true, features = ["tools"] }
+euc_replication = { workspace = true, features = ["tools"] }
 euc_transport = { workspace = true }
 euc_verify_scenes = { workspace = true }
 serde_json = { workspace = true }
@@ -24,6 +25,11 @@ serde_json = { workspace = true }
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
 web-sys = { workspace = true, features = ["console", "Location", "Window"] }
+
+[features]
+# VER-34's fault run (`xtask soak net --web-fault`): REPL-47's digest fault on this client, at one
+# sampled tick ten seconds into the script, which the soak's same-state row must name.
+test-faults = ["euc_replication/test-faults"]
 
 [[bin]]
 name = "web-soak"

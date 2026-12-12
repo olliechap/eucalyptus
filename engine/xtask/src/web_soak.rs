@@ -37,6 +37,12 @@ pub const USAGE: &str = "cargo run -p xtask -- web-soak-child --site <dir> --gat
 pub const FIXTURE_SOAK: &str = "xtask/fixtures/web_soak/Cargo.toml";
 /// The gateway's path.
 const GATEWAY_PATH: &str = "/play";
+/// The page steps the client from a timer in a headless tab, which Chromium must not slow.
+pub const NO_THROTTLING: &[&str] = &[
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+];
 /// How long the gateway may take to say where it listens.
 const START_LIMIT: Duration = Duration::from_secs(30);
 /// How long the page may take to open its session and build the client.
@@ -205,7 +211,7 @@ pub fn child(args: &ChildArgs) -> Result<(), String> {
             .clone()
             .or_else(crate::cdp::find_chromium)
             .ok_or("no Chromium: set CHROME or install one")?;
-        let browser = crate::cdp::Browser::launch(&exe, (320, 240), &[])?;
+        let browser = crate::cdp::Browser::launch(&exe, (320, 240), NO_THROTTLING)?;
         if let Some(bad) = browser
             .args()
             .iter()

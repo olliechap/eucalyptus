@@ -828,17 +828,17 @@ pub struct ServerPart {
 impl ServerPart {
     /// The server for `clients` clients, with `setup`'s worlds and plugins, on `net`.
     pub fn build(clients: usize, setup: Setup, net: Net<'_>) -> Result<Self, PartError> {
-        Self::build_with_gateways(clients, setup, net, Vec::new())
+        Self::build_with_session(clients, setup, net, None)
     }
 
-    /// As [`Self::build`], with the WebTransport gateways the server trusts
-    /// (`net.trusted_gateways`; loopback only): a mixed session's browser clients reach it
-    /// through one (VER-34).
-    pub fn build_with_gateways(
+    /// As [`Self::build`], with a session's values applied to the server's endpoint
+    /// (`EndpointDesc::apply_session`): `net.trusted_gateways` names the WebTransport gateway a
+    /// mixed session's browser clients reach it through (TRAN-41, VER-34).
+    pub fn build_with_session(
         clients: usize,
         setup: Setup,
         net: Net<'_>,
-        gateways: Vec<std::net::IpAddr>,
+        session: Option<&euc_reflect::settings::SessionValues>,
     ) -> Result<Self, PartError> {
         let key = match net {
             Net::Loopback(_) => server_key(),
@@ -850,7 +850,9 @@ impl ServerPart {
             Net::Udp { key, .. } => Key::derive("euc harness udp cookie", &key.0),
         });
         desc.server_info = 60;
-        desc.trusted_gateways = gateways;
+        if let Some(session) = session {
+            desc.apply_session(session)?;
+        }
         let endpoint = Arc::new(Mutex::new(net.bind(desc, SERVER_PORT)?));
         let events = Arc::new(Mutex::new(TransportEvents::default()));
         let (mut world, course) = game_world(None);

@@ -190,17 +190,24 @@ fn web_clients(args: &[String]) -> Result<usize, String> {
 
 /// Builds the browser client's page (with `identity`, which its first answer names) and the
 /// gateway, and says how to start a browser client's child.
-fn web_child(workspace: &Path, identity: &str) -> Result<serde_json::Value, String> {
+fn web_child(workspace: &Path, identity: &str, fault: bool) -> Result<serde_json::Value, String> {
     if let Some(missing) = crate::web::smoke_missing(workspace) {
         return Err(format!("--web-clients: {missing}"));
     }
     let target = crate::target_guard::target_dir(workspace);
-    let site = target.join("web-soak").join("site");
+    let site = target
+        .join("web-soak")
+        .join(if fault { "site-fault" } else { "site" });
     let args = crate::web::Args {
         manifest_path: workspace.join(crate::web_soak::FIXTURE_SOAK),
         out: site.clone(),
         debug_assertions: true,
         cargo_env: vec![("EUC_BUILD_IDENTITY".into(), identity.into())],
+        features: if fault {
+            vec!["test-faults".into()]
+        } else {
+            Vec::new()
+        },
         ..crate::web::Args::default()
     };
     crate::web::run(workspace, &args)?;
@@ -263,6 +270,15 @@ pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
         None
     };
     let exe = build("euc_verify_bots", "net-soak", identity.as_deref())?;
+    // `--web-fault` is this xtask's: the page is built with REPL-47's digest fault (VER-34's
+    // fault run), and net-soak never sees the flag.
+    let web_fault = args.iter().any(|a| a == "--web-fault");
+    let args: Vec<String> = args
+        .iter()
+        .filter(|a| *a != "--web-fault")
+        .cloned()
+        .collect();
+    let args = &args[..];
     let mut command = Command::new(&exe);
     command.args(args);
     // Browser clients (VER-34): the page from this tree, with this tree's identity, the gateway,
@@ -271,7 +287,10 @@ pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
         let identity = identity
             .as_deref()
             .ok_or("--web-clients needs --transport udp")?;
-        command.env(WEB_CHILD_ENV, web_child(workspace, identity)?.to_string());
+        command.env(
+            WEB_CHILD_ENV,
+            web_child(workspace, identity, web_fault)?.to_string(),
+        );
     }
     // net-soak over UDP refuses to be any build but this one (#465 F2).
     if let Some(identity) = &identity {

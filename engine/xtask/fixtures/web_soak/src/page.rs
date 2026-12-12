@@ -20,6 +20,9 @@ use wasm_bindgen::{JsCast, JsValue};
 const TIMER_MS: i32 = 4;
 /// How long the session may take to open.
 const OPEN_DEADLINE_MS: u32 = 20_000;
+/// The soak's digest sampling period, in ticks: the fault run flips a sampled tick.
+#[cfg(feature = "test-faults")]
+const FAULT_EVERY: u64 = euc_verify_scenes::soak::records::DIGEST_SAMPLER.every_ticks;
 /// The most clients a start line may name.
 const MAX_CLIENTS: u64 = udp::MAX_CLIENTS as u64;
 
@@ -274,6 +277,16 @@ impl Running {
                 Ok((Vec::new(), json!({ "idle": self.idle })))
             }
             "soak_records" => udp_client::soak_records(&mut self.track, args),
+            #[cfg(feature = "test-faults")]
+            "soak_begin" => {
+                // The fault run: one sampled tick's digest is wrong on this client alone.
+                let start = args["script_start"].as_u64().unwrap_or(0);
+                let flip = (start + 600).div_ceil(FAULT_EVERY) * FAULT_EVERY;
+                euc_replication::faults::set_digest_flip_tick(Some(flip));
+                log(&format!("test fault: digest flip at tick {flip}"));
+                udp_client::soak_call(&mut self.track, &self.client, tool, args)
+                    .map(|value| (Vec::new(), value))
+            }
             _ => udp_client::soak_call(&mut self.track, &self.client, tool, args)
                 .map(|value| (Vec::new(), value)),
         }

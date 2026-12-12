@@ -557,6 +557,31 @@ fn own_pawns(part: &mut ServerPart, clients: usize) {
     }
 }
 
+/// The server's session values when its session has browser clients: `net.trusted_gateways`
+/// naming the gateway, checked against the transport's catalogue, as a dedicated server's launch
+/// arguments are (TRAN-41, VER-34).
+fn gateway_session(
+    gateway: Option<std::net::Ipv4Addr>,
+) -> Result<Option<euc_reflect::settings::SessionValues>, String> {
+    use euc_reflect::settings::{Catalogue, ModuleSettings, SessionValues, SettingValue, Values};
+    let Some(gateway) = gateway else {
+        return Ok(None);
+    };
+    let catalogue = Catalogue::new(vec![ModuleSettings::from_ron(
+        euc_transport::TRANSPORT_SETTINGS,
+    )
+    .map_err(|err| format!("the transport's settings: {err}"))?]);
+    let mut values = Values::new();
+    values.set(
+        euc_transport::relay::TRUSTED_GATEWAYS_KEY.to_string(),
+        SettingValue::Text(gateway.to_string()),
+    );
+    let mut session = SessionValues::from_values(&catalogue, &values)
+        .map_err(|problems| format!("net.trusted_gateways: {problems:?}"))?;
+    session.open();
+    Ok(Some(session))
+}
+
 /// Builds the part on the stepping thread (the scene's per-thread state lives where it steps),
 /// sends back what the host needs, then steps it at 60 Hz until the process exits.
 fn step_forever(
@@ -565,15 +590,18 @@ fn step_forever(
     built: mpsc::Sender<Result<(Arc<Shared>, Value), String>>,
 ) {
     let part = match start.role {
-        Role::Server => ServerPart::build_with_gateways(
-            start.clients,
-            start.setup,
-            Net::Udp {
-                server_port: None,
-                key: start.key,
-            },
-            start.gateway.map(std::net::IpAddr::V4).into_iter().collect(),
-        )
+        Role::Server => gateway_session(start.gateway).and_then(|session| {
+            ServerPart::build_with_session(
+                start.clients,
+                start.setup,
+                Net::Udp {
+                    server_port: None,
+                    key: start.key,
+                },
+                session.as_ref(),
+            )
+            .map_err(|err| err.to_string())
+        })
         .map(|part| {
             let port = part.port();
             (
@@ -614,12 +642,13 @@ fn step_forever(
                 },
                 json!({ "role": "client", "client": index, "build": euc_verify_scenes::BUILD_IDENTITY }),
             )
-        }),
+        })
+        .map_err(|err| err.to_string()),
     };
     let (part, answer) = match part {
         Ok(built) => built,
         Err(err) => {
-            let _ = built.send(Err(err.to_string()));
+            let _ = built.send(Err(err));
             return;
         }
     };
