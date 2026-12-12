@@ -3248,7 +3248,13 @@ builds them, with the #1044 review's C5 to C7.
   at tick 960. No browser, gateway, services or child was left after any run. The targeted
   gate (fmt, clippy native and wasm, the session tools', engine tools', transport, client,
   build and xtask tests, and the deps, server, settings, plan, lockfile, feature-test and
-  test-hook checks) passed at the same head. EVIDENCE_C6
+  test-hook checks) passed at the same head. After the #1046 review's conditions, at 3d9b48da1
+  (`p2-*-3d9b48da1`), the same targeted gate, with `euc_gameplay_net`'s tests, passed, and the
+  nightly command passed again: 534 digests compared, 0 mismatches, at least 97.8% coverage,
+  180 round-trip samples for every client, the gateway's drops and sheds 0, and no key in the
+  transcript, the gateway's log, the step log or the report, with the sign-in token printed as
+  `<sign-in token>`. Nothing was left running. The fault and two-browser runs at de4ccbcf6
+  stand, as the review allows.
 
 ### VER-35 Tests never share a scratch folder
 
