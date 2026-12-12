@@ -4025,6 +4025,26 @@ pre-merge.
 
 **Spec.** [web-play.md](../../web-play.md) ("Checking it"); VER-32.
 
+### VER-59 A crashing test binary names the test that was running
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | — | todo |
+
+**Goal.** Filed by the #1033 gate. When a test binary dies on a signal, cargo prints only the
+binary (`process didn't exit successfully: … (signal: 11, SIGSEGV)`), and libtest's output shows
+the tests that finished, not the ones running. Finding which test crashed in RHI-40's stacks took
+a core-dump loop of hundreds of runs.
+
+**Scope.** GPU test binaries (the `euc_test` harness, the RHI CTS) record each test's start and
+end, and a fatal-signal handler (async-signal-safe: a pre-formatted line and `write(2)`) prints
+the tests still running when the process dies. Tests and the gate are otherwise unchanged.
+
+**Done when.** A fixture test that raises SIGSEGV in one test, run under `cargo test`, prints that
+test's name; `cargo run -p xtask -- ci`.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test harness).
+
 ## Module rules for implementers
 
 1. Gate files, goldens, baselines and thresholds are protected; changes to them are separate,
