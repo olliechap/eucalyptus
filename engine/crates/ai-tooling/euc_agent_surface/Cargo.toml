@@ -15,12 +15,14 @@ ships = true
 # The host side: `Registry`, capability tokens and the audit log, with the crypto they need.
 # Only a host (`euc_engine_mcp`, the verify harness's scenarios) turns it on; a module that
 # implements `AgentSurface` needs none of it (EMCP-D1).
-host = ["dep:blake3", "dep:ed25519-dalek"]
+host = ["dep:blake3", "dep:ed25519-dalek", "dep:euc_redact"]
 
 [dependencies]
 blake3 = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true, optional = true }
 euc_agent_surface_macros = { workspace = true }
+# The audit log's URL and DSN credentials, by the rule the capture log uses too (DIAG-16).
+euc_redact = { workspace = true, optional = true }
 euc_reflect = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

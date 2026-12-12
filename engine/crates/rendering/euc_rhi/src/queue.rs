@@ -32,6 +32,19 @@ pub enum QueueKind {
     Copy,
 }
 
+/// The device's readback buffers in use by an in-place read or a staged write. A read claims its
+/// buffer only while no write is between its check and its queued copy, and a write passes its
+/// check only while no read holds the buffer, each in one locked step, so a staged copy never
+/// lands in a buffer a read has mapped (RHI-38).
+#[derive(Default)]
+pub(crate) struct InPlace {
+    /// Buffers mapped in place by a read not yet taken or dropped (RHI-27).
+    pub(crate) reading: std::collections::HashSet<wgpu::Buffer>,
+    /// Buffers a staged write has been checked for and not yet queued into, with how many such
+    /// writes there are (a fill may write the same buffer again; RHI-38).
+    pub(crate) writing: std::collections::HashMap<wgpu::Buffer, u32>,
+}
+
 /// The device's submission counter and what the GPU has finished.
 pub(crate) struct Timeline {
     device: wgpu::Device,
@@ -50,8 +63,9 @@ pub(crate) struct Timeline {
     /// Set once the device is lost; from then on nothing is submitted and `completed` stays
     /// where it was.
     pub(crate) loss: Arc<LossState>,
-    /// Readback buffers mapped in place by a read not yet taken or dropped (RHI-27).
-    pub(crate) in_place: Arc<Mutex<std::collections::HashSet<wgpu::Buffer>>>,
+    /// Readback buffers mapped in place, and those a staged write is being queued into, which
+    /// exclude each other (RHI-27, RHI-38).
+    pub(crate) in_place: Arc<Mutex<InPlace>>,
     /// Where the placed resources sit, for the aliasing check each submit runs (RHI-10b).
     pub(crate) placed: Mutex<crate::AliasTracker>,
     /// Placed resources alive: while 0, encoders note nothing for the check.
@@ -615,7 +629,7 @@ impl Queue {
                 .scratch
                 .mapped_writes
                 .iter()
-                .any(|b| reading.contains(b))
+                .any(|b| reading.reading.contains(b))
             {
                 self.errors.report(
                     ValidationKind::EncoderState,

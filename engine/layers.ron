@@ -14,6 +14,10 @@
         "euc_reflect_macros": 0,
         "euc_kernel": 0,
         "euc_diagnostics": 0,
+        // One userinfo redaction for every log that leaves a process: the capture log, crash
+        // messages and the engine tools' audit (DIAG-16). Depends on no euc_* crate; owned by the
+        // diagnostics spec.
+        "euc_redact": 0,
         "euc_ecs": 0,
         // Block and stream codecs (zstd) for every module: .mpak blocks, snapshots, saves,
         // telemetry. Depends on no euc_* crate; owned by io-streaming (IO-05 decision).
@@ -296,6 +300,9 @@
         // The one home-folder rule, `home_dirs` and `home_to_tilde`, for redaction (PLAT-35);
         // diagnostics already reached platform through the kernel.
         ("euc_diagnostics", "euc_platform"),
+        // The capture log's and crash messages' URL and DSN credentials go by the one rule the
+        // audit uses (DIAG-16; diagnostics spec, Depends on).
+        ("euc_diagnostics", "euc_redact"),
         // The mem_* agent surface, behind diagnostics' `tools` feature (DIAG-D10, MEMORY-D8, EMCP-D1).
         ("euc_diagnostics", "euc_agent_surface"),
         // The kernel_* agent surface, behind the kernel's `tools` feature (KERN-14, EMCP-D1, MCP-15).
@@ -318,6 +325,9 @@
         // (engine-mcp build spec, MCP-01).
         ("euc_agent_surface", "euc_agent_surface_macros"),
         ("euc_agent_surface", "euc_reflect"),
+        // The audit log's URL and DSN credentials, behind the `host` feature (DIAG-16, MCP-25;
+        // engine-mcp spec and diagnostics spec).
+        ("euc_agent_surface", "euc_redact"),
         // The cook writes the cooked collider format it does not own (PHYS-04 decision).
         ("euc_physics_cook", "euc_physics_format"),
         // The cluster builder writes the format the runtime reads (GEOM-06).

@@ -918,6 +918,7 @@ dependencies = [
  "euc_agent_surface",
  "euc_agent_surface_macros",
  "euc_memory",
+ "euc_redact",
  "euc_reflect",
  "getrandom 0.4.3",
  "serde",
@@ -1297,6 +1298,7 @@ dependencies = [
  "euc_math",
  "euc_memory",
  "euc_platform",
+ "euc_redact",
  "euc_reflect",
  "euc_verify_harness",
  "gimli",
@@ -2114,6 +2116,10 @@ dependencies = [
  "euc_math",
  "euc_procgen",
 ]
+
+[[package]]
+name = "euc_redact"
+version = "0.1.0"
 
 [[package]]
 name = "euc_reflect"

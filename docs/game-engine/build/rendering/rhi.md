@@ -2301,7 +2301,7 @@ tests pass with the Khronos layer installed and clean.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | RHI-36 | todo |
+| P4m | S | RHI-36 | review |
 
 **Goal.** Filed by the RHI-36 review (`reviews/p4m-pr976-review.md`, F1 and N1). `write_buffer`
 and `write_buffer_with` refuse a buffer with an in-place read outstanding through
@@ -2320,6 +2320,34 @@ backend error and no lost submit. A panic after the claim leaves the buffer read
 **Review.** `euc_rhi` is protected (architect).
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (readback).
+
+**Built (review).** Exclusion at the check, not a submit-time skip: the staging ring's pending
+copies are one `wgpu::CommandEncoder`, so one copy cannot be taken out of it at submit time. The
+device's in-place set is now `queue::InPlace` (still `Timeline::in_place`, the same leaf lock):
+`reading`, the buffers mapped in place, and `writing`, a count per `MAP_READ` buffer of staged
+writes between their check and their queued copy. `checked_write` tests `reading` and registers
+the write in one locked step and returns a `StagedWrite` guard that `write_buffer` and
+`write_buffer_with` hold across `upload_buffer`, fill included, and that unregisters on return,
+error or unwind. `start_readback` refuses a buffer with a registered write (a `Validation` error,
+"the buffer has a staged write being queued") in the same locked step as its RHI-36 claim. So a
+write's copy is either queued before the read's claim, and the read's `flush_uploads` submits it
+ahead of `map_async`, or the write is refused; no staged copy is queued into a mapped buffer. The
+lock is never held across the enqueue, so a fill that uploads again does not deadlock, and no
+lock edge is added (`in_place` stays a leaf; `Queue::submit` keeps its order). N1: a
+`ClaimGuard` holds the claim from the check until `map_in_place` returns the `Readback`, and an
+unwind in between (in `flush_uploads`) releases it. Tests:
+`a_staged_write_and_an_in_place_read_on_two_threads_exclude_each_other` (CTS `readback`, 1,000
+barrier rounds alternating `write_buffer` and `write_buffer_with`, the #1033 review's C3: refusals are `Validation`, a flush while the read is mapped logs no error, a read
+that started sees the write if the write returned `Ok`, and every `Ok` write lands) and
+`claim_tests::a_panic_after_the_in_place_claim_leaves_the_buffer_readable` (unit, through a
+test-only hook that panics after the claim). Without the read-side check, or without the write's
+registration, the race test fails within its first three rounds (four runs) with wgpu's "Buffer … is still mapped" on the
+submit; so does dropping `write_buffer`'s registration before its enqueue (rounds 0, 10 and
+20 in three runs); without the guard's release the unit test's second read is refused.
+
+**Still open.** A read refused because a write is being queued is a new `Validation` refusal; a
+caller that writes and reads one readback buffer from two threads retries it (no engine caller
+does).
 
 ### RHI-28 Staging failure paths and size arithmetic
 

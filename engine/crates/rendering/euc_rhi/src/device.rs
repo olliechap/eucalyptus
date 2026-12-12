@@ -17,7 +17,7 @@ use crate::handle::{handle_type, Pool, RawHandle};
 use crate::lost::{DeviceLostInfo, LossState};
 use crate::pipeline::PipelineCache;
 use crate::query::{TimestampEntry, TimestampPool};
-use crate::queue::{Fence, Queue, QueueKind, Timeline};
+use crate::queue::{Fence, InPlace, Queue, QueueKind, Timeline};
 use crate::readback::{self, ReadbackRing, ReadbackStats, RingSlice};
 use crate::staging::{self, StagingDesc, StagingRing};
 use crate::types::{
@@ -765,9 +765,9 @@ enum ReadSource {
         buffer: wgpu::Buffer,
         state: Arc<Mutex<Option<Result<(), String>>>>,
         key: u64,
-        /// The device's set of buffers read in place, which this read leaves when taken or
-        /// dropped (RHI-27).
-        reading: Arc<Mutex<std::collections::HashSet<wgpu::Buffer>>>,
+        /// The device's buffers read in place, which this read leaves when taken or dropped
+        /// (RHI-27).
+        reading: Arc<Mutex<InPlace>>,
     },
 }
 
@@ -841,6 +841,7 @@ impl Readback {
                 reading
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .reading
                     .remove(buffer);
             }
         }
@@ -1737,7 +1738,9 @@ impl Device {
         if data.is_empty() {
             return Ok(());
         }
-        let raw = self.checked_write(buffer, offset, data.len() as u64)?;
+        // The write stays registered until its copy is queued, so no in-place read of the
+        // buffer can start in between (RHI-38).
+        let (raw, _writing) = self.checked_write(buffer, offset, data.len() as u64)?;
         self.staging().upload_buffer::<fn(&mut [u8])>(
             &raw,
             buffer.raw(),
@@ -1762,17 +1765,20 @@ impl Device {
         if size == 0 {
             return Ok(());
         }
-        let raw = self.checked_write(buffer, offset, size)?;
+        // Registered through `fill` too, which may write this buffer again (RHI-38).
+        let (raw, _writing) = self.checked_write(buffer, offset, size)?;
         self.staging()
             .upload_buffer(&raw, buffer.raw(), offset, size, None, Some(fill))
     }
 
+    /// Checks a staged write and registers it as being queued into `buffer` until the returned
+    /// guard drops (RHI-38).
     fn checked_write(
         &self,
         buffer: Buffer,
         offset: u64,
         len: u64,
-    ) -> Result<wgpu::Buffer, RhiError> {
+    ) -> Result<(wgpu::Buffer, StagedWrite<'_>), RhiError> {
         let raw = self
             .buffer_raw(buffer)
             .ok_or(RhiError::InvalidHandle(buffer.raw()))?;
@@ -1791,14 +1797,33 @@ impl Device {
                 "write_buffer of {len} bytes at {offset} overruns a {size}-byte buffer"
             )));
         }
-        if self.reading_in_place(&raw) {
-            return Err(validation(
-                "write_buffer into a buffer with an in-place read outstanding; take or drop the \
-                 read first"
-                    .to_string(),
-            ));
+        // Checked and registered in one locked step (RHI-38): a read that claims the buffer
+        // after this sees the write and is refused until its copy is queued, and the read's
+        // flush then submits the copy before it maps the buffer.
+        let set = &self.shared.timeline.in_place;
+        {
+            let mut in_place = set
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if in_place.reading.contains(&raw) {
+                return Err(validation(
+                    "write_buffer into a buffer with an in-place read outstanding; take or drop \
+                     the read first"
+                        .to_string(),
+                ));
+            }
+            if raw.usage().contains(wgpu::BufferUsages::MAP_READ) {
+                *in_place.writing.entry(raw.clone()).or_insert(0) += 1;
+            }
         }
-        Ok(raw)
+        let writing = StagedWrite {
+            set,
+            buffer: raw
+                .usage()
+                .contains(wgpu::BufferUsages::MAP_READ)
+                .then(|| raw.clone()),
+        };
+        Ok((raw, writing))
     }
 
     /// Destroys the buffer once the GPU has finished the work submitted so far.
@@ -2696,24 +2721,45 @@ impl Device {
             // One in-place read of a buffer at a time (RHI-27): a second's map would fail, and
             // dropping it would unmap the buffer under the first. Checked and claimed in one
             // locked step (RHI-36), so two threads reading one buffer cannot both pass; the
-            // claim is the read's until it is taken or dropped.
-            let claimed = self
-                .shared
-                .timeline
-                .in_place
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(raw.clone());
-            if !claimed {
-                return Err(validation(
-                    "the buffer already has an in-place read outstanding; take or drop it first"
-                        .to_string(),
-                ));
+            // claim is the read's until it is taken or dropped. A staged write still being
+            // queued into the buffer refuses the read too (RHI-38): its copy could otherwise be
+            // queued after this read's flush and land in the mapped buffer, and wgpu would
+            // refuse that whole submit.
+            let set = &self.shared.timeline.in_place;
+            {
+                let mut in_place = set
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if in_place.writing.contains_key(raw) {
+                    return Err(validation(
+                        "the buffer has a staged write being queued; read it once the write returns"
+                            .to_string(),
+                    ));
+                }
+                if !in_place.reading.insert(raw.clone()) {
+                    return Err(validation(
+                        "the buffer already has an in-place read outstanding; take or drop it \
+                         first"
+                            .to_string(),
+                    ));
+                }
+            }
+            // Until the read below owns the claim, an unwind releases it, so a panic in the
+            // flush never leaves the buffer claimed for good (RHI-38, the RHI-36 review's N1).
+            let claim = ClaimGuard {
+                set,
+                buffer: Some(raw.clone()),
+            };
+            #[cfg(test)]
+            if tests_hooks::PANIC_AFTER_CLAIM.with(|p| p.replace(false)) {
+                panic!("test: a panic after the in-place claim");
             }
             // A `MemoryLocation::Readback` buffer is mapped in place once the work before it,
             // and any upload into it still waiting in the staging ring, has run.
             let serial = self.flush_uploads().max(self.shared.timeline.submitted());
-            return Ok(self.map_in_place(raw.clone(), offset, size, serial));
+            let read = self.map_in_place(raw.clone(), offset, size, serial);
+            claim.disarm();
+            return Ok(read);
         }
         if !raw.usage().contains(wgpu::BufferUsages::COPY_SRC) {
             return Err(validation("readback needs a COPY_SRC buffer".to_string()));
@@ -2809,6 +2855,7 @@ impl Device {
             .in_place
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reading
             .contains(raw)
     }
 
@@ -3398,6 +3445,104 @@ fn _assert_send_sync() {
     fn check<T: Send + Sync>() {}
     check::<Device>();
     check::<HashMap<u32, Buffer>>();
+}
+
+/// A staged write registered in the device's [`InPlace`] set from its check until its copy is
+/// queued, or until it fails or unwinds (RHI-38). Only a `MAP_READ` buffer, which an in-place
+/// read can map, is registered.
+struct StagedWrite<'a> {
+    set: &'a Mutex<InPlace>,
+    buffer: Option<wgpu::Buffer>,
+}
+
+impl Drop for StagedWrite<'_> {
+    fn drop(&mut self) {
+        let Some(buffer) = self.buffer.take() else {
+            return;
+        };
+        let mut in_place = self
+            .set
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = in_place.writing.get_mut(&buffer) {
+            *count -= 1;
+            if *count == 0 {
+                in_place.writing.remove(&buffer);
+            }
+        }
+    }
+}
+
+/// An in-place read's claim between `start_readback`'s check and the [`Readback`] that owns it:
+/// released if anything in between unwinds, kept once disarmed (RHI-38, the RHI-36 review's N1).
+struct ClaimGuard<'a> {
+    set: &'a Mutex<InPlace>,
+    buffer: Option<wgpu::Buffer>,
+}
+
+impl ClaimGuard<'_> {
+    /// The read owns the claim now; its `finish` releases it.
+    fn disarm(mut self) {
+        self.buffer = None;
+    }
+}
+
+impl Drop for ClaimGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(buffer) = self.buffer.take() {
+            self.set
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .reading
+                .remove(&buffer);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests_hooks {
+    thread_local! {
+        /// Makes this thread's next in-place read panic right after its claim (RHI-38).
+        pub(super) static PANIC_AFTER_CLAIM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+
+    /// RHI-38 (the RHI-36 review's N1): a panic between an in-place read's claim and the read
+    /// that owns it releases the claim, so the buffer can be read and written again.
+    #[test]
+    fn a_panic_after_the_in_place_claim_leaves_the_buffer_readable() {
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        let mut desc = BufferDesc::new("rhi38.claim", 16, BufferUsage::COPY_DST);
+        desc.memory = MemoryLocation::Readback;
+        let buffer = device.create_buffer(&desc).unwrap();
+        device.write_buffer(buffer, 0, &[7; 16]).unwrap();
+        tests_hooks::PANIC_AFTER_CLAIM.with(|p| p.set(true));
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            device.read_buffer_async(buffer, 0, 16)
+        }));
+        assert!(panicked.is_err(), "the hook panics");
+        let mut read = device
+            .read_buffer_async(buffer, 0, 16)
+            .expect("the claim was released by the unwind");
+        let mut bytes = None;
+        for _ in 0..8 {
+            device.poll();
+            if let Some(taken) = read.try_take() {
+                bytes = Some(taken.unwrap());
+                break;
+            }
+            device.wait_idle().unwrap();
+        }
+        assert_eq!(bytes.expect("the read lands"), vec![7; 16]);
+        device.write_buffer(buffer, 0, &[8; 16]).unwrap();
+        assert!(device.take_validation_errors().is_empty());
+    }
 }
 
 #[cfg(test)]

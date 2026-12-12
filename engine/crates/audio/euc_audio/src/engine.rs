@@ -882,6 +882,22 @@ impl AudioEngine {
             self.media_names.insert(name.to_string(), id);
             return Ok(id);
         }
+        // Resident PCM16 and Opus are decoded whole here, so their declared decoded size is
+        // checked against what the budget has left before anything is decoded or allocated, as
+        // the browser's path does (AUD-23); `attach` checks the decoded media again.
+        // Media too long to decode at once is left to the decode's own refusal.
+        if !streamed
+            && format.codec != crate::MediaCodec::ImaAdpcm
+            && let Some(samples) = usize::try_from(format.frames)
+                .ok()
+                .and_then(|f| f.checked_mul(format.channels))
+                .filter(|&n| n <= euc_audio_codec::MAX_WHOLE_DECODE_SAMPLES)
+        {
+            let declared = (samples * std::mem::size_of::<f32>()) as u64;
+            if self.media_bytes + self.stream_bytes() + declared > self.config.memory_budget_bytes {
+                return Err(AudioError::BudgetExceeded);
+            }
+        }
         let media = Media::encoded(bytes, streamed, loop_start)?;
         let id = self.attach(Some(name), media, false)?;
         self.media_names.insert(name.to_string(), id);

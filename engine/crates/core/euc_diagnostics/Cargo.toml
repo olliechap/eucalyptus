@@ -29,6 +29,8 @@ euc_kernel = { workspace = true }
 # links platform.
 euc_platform = { workspace = true }
 euc_memory = { workspace = true }
+# URL and DSN credentials go by the one rule the engine tools' audit uses too (DIAG-16).
+euc_redact = { workspace = true }
 # The `mem.*` and `math.*` cvars, read on memory's and math's behalf (DIAG-03).
 euc_reflect = { workspace = true }
 euc_math = { workspace = true }

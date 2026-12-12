@@ -1233,7 +1233,7 @@ impl ChunkCache {
     ///
     /// A frame with an under layer gets the chunks' under layers too, and one with a ground
     /// layer their ground layers (ISO-19). Swaying texels are added after the rasters, moved
-    /// sideways by [`sway_offset`] at the cache's flutter step.
+    /// sideways by [`sway_offset`](crate::sway_offset) at the cache's flutter step.
     pub fn compose(&mut self, frame: &mut IsoFrame, proj: &IsoProjection) {
         self.touch();
         let at = ComposeAt::new(frame, proj, self.sway_step());

@@ -556,6 +556,72 @@ fn two_threads_racing_for_one_in_place_read_start_exactly_one() {
     no_errors(&device);
 }
 
+/// RHI-38 (the RHI-36 review's F1): a staged write and an in-place read of one buffer on two
+/// threads behind a barrier, 1,000 times, the write alternating between `write_buffer` and
+/// `write_buffer_with` so both entry points are raced (reviews/p4m-pr1033-review.md C3). Each
+/// round the write's copy is queued before the read's flush or the write is refused, and the
+/// read starts or is refused; nothing is submitted into the mapped buffer, so the backend
+/// refuses no submit, and a write that returned `Ok` lands.
+#[test]
+fn a_staged_write_and_an_in_place_read_on_two_threads_exclude_each_other() {
+    let Some(device) = device() else { return };
+    let (_source, readback) = in_place_buffer(&device, 16);
+    let gate = std::sync::Barrier::new(2);
+    let mut landed = [1, 2, 3, 4];
+    for round in 0..1000u32 {
+        let next = [round + 10; 4];
+        let bytes = u32_bytes(&next);
+        let (wrote, read) = std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                gate.wait();
+                if round % 2 == 0 {
+                    device.write_buffer(readback, 0, &bytes)
+                } else {
+                    device.write_buffer_with(readback, 0, 16, |out| out.copy_from_slice(&bytes))
+                }
+            });
+            let reader = scope.spawn(|| {
+                gate.wait();
+                device.read_buffer_async(readback, 0, 16)
+            });
+            (writer.join().unwrap(), reader.join().unwrap())
+        });
+        for refused in [wrote.as_ref().err(), read.as_ref().err()]
+            .into_iter()
+            .flatten()
+        {
+            assert!(
+                matches!(refused, RhiError::Validation(_)),
+                "round {round}: {refused:?}"
+            );
+        }
+        // Any copy still queued is submitted while the read, if it started, holds the buffer
+        // mapped: a copy queued after the read's flush would make the backend refuse this.
+        device.flush_uploads();
+        let errors = device.take_validation_errors();
+        assert!(errors.is_empty(), "round {round}: {errors:?}");
+        if let Ok(mut read) = read {
+            let seen = words(&take(&device, &mut read));
+            let expected = if wrote.is_ok() { next } else { landed };
+            assert_eq!(
+                seen, expected,
+                "round {round}: the read saw the wrong bytes"
+            );
+        }
+        if wrote.is_ok() {
+            landed = next;
+        }
+        let mut check = device.read_buffer_async(readback, 0, 16).unwrap();
+        assert_eq!(
+            words(&take(&device, &mut check)),
+            landed,
+            "round {round}: a write that returned Ok was lost"
+        );
+        let errors = device.take_validation_errors();
+        assert!(errors.is_empty(), "round {round}: {errors:?}");
+    }
+}
+
 // ---------- In-stream reads from command encoders (RHI-26) ----------
 
 #[test]
