@@ -92,6 +92,7 @@ pub const REPOSITORY_FILES: &[&str] = &[
     ".cargo/config.toml",
     ".gitignore",
     ".mcp.json",
+    "CLAUDE.md",
 ];
 
 /// The engine's lint settings a repository takes from the pinned commit when it has them
@@ -101,6 +102,40 @@ pub const LINT_FILES: &[(&str, &str)] = &[
     ("engine/clippy.toml", "clippy.toml"),
     ("engine/rustfmt.toml", "rustfmt.toml"),
 ];
+
+/// The engine's agent files a repository takes from the pinned commit when it has them: the
+/// skill that has agents read the game guide before writing what the engine already has.
+pub const AGENT_FILES: &[(&str, &str)] = &[(
+    ".claude/skills/make-a-game/SKILL.md",
+    ".claude/skills/make-a-game/SKILL.md",
+)];
+
+/// The engine's game guide, relative to the repository root, which `CLAUDE.md` names when the
+/// pinned commit has it.
+pub const GUIDE_FILE: &str = "docs/guide/README.md";
+
+/// The repository's `CLAUDE.md`: where an agent finds the engine's game guide before it writes
+/// a system of its own. It names only what the pinned commit has: the guide at that commit when
+/// `has_guide` (otherwise the guide on the engine's `main`, read against the pin), and the
+/// `make-a-game` skill when `has_skill` (the scaffold copied it).
+pub fn claude_md(engine: &EngineRef, has_guide: bool, has_skill: bool) -> String {
+    let (git, rev) = (&engine.git, &engine.rev);
+    let guide = if has_guide {
+        format!("read the engine's game guide at that commit, `{GUIDE_FILE}`, then `docs/what-to-use.md`")
+    } else {
+        format!(
+            "read the engine's game guide, `{GUIDE_FILE}` on the engine's `main` (that commit is older than the guide, so check each call it names against the engine at `{rev}`), then `docs/what-to-use.md` at that commit"
+        )
+    };
+    let skill = if has_skill {
+        " The `make-a-game` skill (`.claude/skills/make-a-game/`) has the order of work."
+    } else {
+        ""
+    };
+    format!(
+        "# Agents\n\nThis game is built on the Eucalyptus engine ({git}), pinned at `{rev}` in `Cargo.toml`. Before writing any UI, input, camera, movement, places, shading, sound, web build or frame-check code of your own, {guide}: the engine has most of these already.{skill}\n\nNever fork or patch an `euc_*` crate. Record what the engine lacks in `docs/engine-improvements.md`, and keep each workaround in one place.\n"
+    )
+}
 
 /// Where a game's repository installs the engine's MCP server built from its pinned commit,
 /// relative to the repository: one folder a commit, under the ignored `.eucalyptus/`.
@@ -152,6 +187,14 @@ impl Plan {
             (
                 ".mcp.json",
                 "Runs the engine's MCP server built from the pinned commit",
+            ),
+            (
+                "CLAUDE.md",
+                "Points agents at the engine's game guide at the pinned commit",
+            ),
+            (
+                ".claude/skills/make-a-game/SKILL.md",
+                "The engine's game-making skill, when its commit has it",
             ),
             (
                 "clippy.toml",
@@ -291,11 +334,15 @@ impl NewGame {
         let engine_manifest = required(WORKSPACE_MANIFEST)?;
         let mut lock = git_file(&self.root, &engine.rev, LOCK_FILE)?;
         let mut lints = Vec::new();
-        for (from, to) in LINT_FILES {
+        for (from, to) in LINT_FILES.iter().chain(AGENT_FILES) {
             if let Some(text) = git_file(&self.root, &engine.rev, from)? {
                 lints.push((*to, text));
             }
         }
+        let has_skill = AGENT_FILES
+            .iter()
+            .all(|(_, to)| lints.iter().any(|(copied, _)| copied == to));
+        let has_guide = git_file(&self.root, &engine.rev, GUIDE_FILE)?.is_some();
         // A template with a repository: the starter is fetched (or read from the cache) before
         // anything is written, and the engine commit is checked against the one it pins. At
         // that commit, from the engine's own repository, the game gets the starter's lock,
@@ -368,6 +415,7 @@ impl NewGame {
                     (".cargo/config.toml", CARGO_CONFIG.to_string()),
                     (".gitignore", GITIGNORE.to_string()),
                     (".mcp.json", mcp_json(engine)),
+                    ("CLAUDE.md", claude_md(engine, has_guide, has_skill)),
                 ];
                 let extra = extra
                     .into_iter()
@@ -460,6 +508,7 @@ impl NewGame {
         lean: &[String],
         starter: Option<&StarterFiles>,
     ) -> Result<Vec<String>, NewGameError> {
+        let binary = starter.map_or(&[][..], |starter| starter.binary.as_slice());
         let starter = starter.map_or(&[][..], |starter| starter.files.as_slice());
         let under = |relative: &str| {
             if prefix.is_empty() {
@@ -469,19 +518,19 @@ impl NewGame {
             }
         };
         let mut files = Vec::new();
-        let mut write = |relative: String, text: String| -> Result<(), NewGameError> {
+        let mut write = |relative: String, bytes: Vec<u8>| -> Result<(), NewGameError> {
             let path = dir.join(&relative);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|err| NewGameError::io(parent, err))?;
             }
-            fs::write(&path, text).map_err(|err| NewGameError::io(&path, err))?;
+            fs::write(&path, bytes).map_err(|err| NewGameError::io(&path, err))?;
             files.push(under(&relative));
             Ok(())
         };
         if starter.is_empty() {
-            write("Cargo.toml".into(), cargo_toml(plan, lean))?;
-            write("src/lib.rs".into(), lib_rs(plan))?;
-            write("src/main.rs".into(), main_rs(plan))?;
+            write("Cargo.toml".into(), cargo_toml(plan, lean).into())?;
+            write("src/lib.rs".into(), lib_rs(plan).into())?;
+            write("src/main.rs".into(), main_rs(plan).into())?;
         } else {
             let names = GameNames::of(plan);
             for (path, text) in starter {
@@ -492,10 +541,13 @@ impl NewGame {
                 if path == "Cargo.toml" {
                     text = starter_manifest(&text).text;
                 }
-                write(path.clone(), text)?;
+                write(path.clone(), text.into())?;
+            }
+            for (path, bytes) in binary {
+                write(path.clone(), bytes.clone())?;
             }
         }
-        write("README.md".into(), self.readme(plan, manifest))?;
+        write("README.md".into(), self.readme(plan, manifest).into())?;
         let questions = if manifest.engine.is_some() {
             format!("{} in the engine repository", super::DATA_FILE)
         } else {
@@ -509,15 +561,18 @@ impl NewGame {
             .map_err(|err| NewGameError::Data(format!("game.ron does not write: {err}")))?;
         write(
             MANIFEST_FILE.into(),
-            format!("{}{body}\n", comment(&header)),
+            format!("{}{body}\n", comment(&header)).into(),
         )?;
-        write("content/.gitkeep".into(), String::new())?;
+        write("content/.gitkeep".into(), Vec::new())?;
         for (file, title) in &self.data.design_docs {
-            write(format!("docs/{file}"), self.design_doc(plan, file, title))?;
+            write(
+                format!("docs/{file}"),
+                self.design_doc(plan, file, title).into(),
+            )?;
         }
         write(
             "docs/engine-improvements.md".into(),
-            ENGINE_IMPROVEMENTS.to_string(),
+            ENGINE_IMPROVEMENTS.into(),
         )?;
         let config = dir.join("config");
         let mut saved = Vec::new();
@@ -540,7 +595,7 @@ impl NewGame {
             }
         }
         if saved.is_empty() {
-            write("config/.gitkeep".into(), String::new())?;
+            write("config/.gitkeep".into(), Vec::new())?;
         }
         files.extend(saved);
         Ok(files)

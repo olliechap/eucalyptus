@@ -1042,6 +1042,32 @@ Still open:
 - Person check: accept the pass's cost, 4.3% more instructions a glyph (1.98 M to 2.06 M; wall
   time within noise here), on top of `bench_msdf` already over its 150 µs limit.
 
+### UI-21 Clickable widgets on a HUD screen while the game keeps its input
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** A game can put a button on a HUD screen (a toolbar, a build palette, an inventory slot)
+and click it during play, while the game's own actions stay live, and can ask whether the pointer
+is over a widget so a click on the UI is not also a click on the world. Today HUD screens never
+take input or focus (`ScreenLayer::takes_focus`), and the UI's pointer action (`UI_POINT`) is
+bound only in the menu context, which `UiInputBridge::sync` pushes while a menu is open; a
+`Button` on a HUD screen is drawn but cannot be clicked. Found writing the game guide
+(`docs/guide/ui.md`).
+
+**Scope.** Pointer hover, press and activate for enabled widgets on HUD screens, from the pointer
+alone (no focus, no navigation), with the pointer read from the action map whether or not the
+menu context is pushed; `UiTree::pointer_over(x, y) -> bool` (or the widget under it) for the
+game. Menus and modals keep their behaviour and still take everything while open.
+
+**Done when.** A test where a HUD button is clicked with no menu open yields its `UiCommand`,
+the game's own action bound to the same mouse button still fires unless the game checks
+`pointer_over`, and a menu opened over it still traps input; `cargo test -p euc_ui`;
+`docs/guide/ui.md` updated.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (screens, pointer input).
+
 ## Module rules for implementers
 
 1. The CPU `Canvas` stays the reference; GPU output matches it within the stated tolerance.

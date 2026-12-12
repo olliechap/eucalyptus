@@ -260,6 +260,13 @@ pub fn prepare(
         };
         write(&dir.join(path), &text)?;
     }
+    for (path, bytes) in &files.binary {
+        let path = dir.join(path);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
+        }
+        fs::write(&path, bytes).map_err(|err| format!("{}: {err}", path.display()))?;
+    }
     // The engine's own lock, as a bump starts from; Cargo adds what the starter needs.
     let lock = fs::read_to_string(engine.join("Cargo.lock"))
         .map_err(|err| format!("engine/Cargo.lock: {err}"))?;

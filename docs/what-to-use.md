@@ -3,6 +3,7 @@
 A short map from what a game needs to what the engine already has, for game makers (and the
 agents working for them). It covers 2D games first, since that is where most questions have come
 from. Each row names the crate and the type or function; the crate docs and module specs say more.
+The [game developer guide](guide/README.md) walks through each task with an example.
 If what you need is not here, check the crate table in [`engine/README.md`](../engine/README.md)
 before writing it yourself, and record a real gap in your game's `docs/engine-improvements.md`.
 

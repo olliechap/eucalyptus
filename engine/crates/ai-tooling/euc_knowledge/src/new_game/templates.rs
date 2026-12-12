@@ -222,8 +222,12 @@ pub struct Starter {
 /// A starter's files at its commit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StarterFiles {
-    /// What a game gets, by path relative to the starter's root, sorted.
+    /// What a game gets, by path relative to the starter's root, sorted: the text files, whose
+    /// names the scaffold replaces.
     pub files: Vec<(String, String)>,
+    /// What a game gets that is not text (a font, an image, a sound), by path, sorted. Written
+    /// as it is: no names are replaced in it.
+    pub binary: Vec<(String, Vec<u8>)>,
     /// The starter's `Cargo.lock`, which its checks ran with.
     pub lock: Option<String>,
     /// The engine commit every engine line of its manifest pins.
@@ -296,19 +300,24 @@ impl NewGame {
             )));
         }
         let mut files = Vec::new();
+        let mut binary = Vec::new();
         for path in listed.iter().map(String::as_str) {
             let copied = COPIED_FILES.contains(&path)
                 || COPIED_FOLDERS.iter().any(|folder| path.starts_with(folder));
             if !copied {
                 continue;
             }
-            let text = show_file(&cache, rev, path).ok_or_else(|| {
+            let bytes = show_bytes(&cache, rev, path).ok_or_else(|| {
                 NewGameError::Engine(format!(
-                    "{path} in the {} starter at {rev} does not read as text",
+                    "{path} in the {} starter at {rev} does not read",
                     starter.template
                 ))
             })?;
-            files.push((path.to_string(), text));
+            match String::from_utf8(bytes) {
+                Ok(text) => files.push((path.to_string(), text)),
+                // The manifest is read as text below, so a manifest that is not text fails there.
+                Err(err) => binary.push((path.to_string(), err.into_bytes())),
+            }
         }
         let manifest = files
             .iter()
@@ -333,8 +342,10 @@ impl NewGame {
             )));
         }
         files.sort();
+        binary.sort();
         Ok(StarterFiles {
             files,
+            binary,
             lock: show_file(&cache, rev, "Cargo.lock"),
             engine,
         })
@@ -470,15 +481,17 @@ fn safe_component(part: &str) -> bool {
 
 /// `path` at `rev` in the repository at `dir`, when it is there and is text.
 fn show_file(dir: &Path, rev: &str, path: &str) -> Option<String> {
+    String::from_utf8(show_bytes(dir, rev, path)?).ok()
+}
+
+/// `path` at `rev` in the repository at `dir`, as stored, when it is there.
+fn show_bytes(dir: &Path, rev: &str, path: &str) -> Option<Vec<u8>> {
     let output = Command::new("git")
         .args(["show", &format!("{rev}:{path}")])
         .current_dir(dir)
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8(output.stdout).ok()
+    output.status.success().then_some(output.stdout)
 }
 
 /// Fetches `starter`'s commit into the bare repository `cache` when it is not there. Git runs
