@@ -2175,7 +2175,7 @@ commit takes the label off (`KNOWN_RED_UNFIRED` is `None`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-47 | todo |
+| P4m | S | PHYS-47 | review |
 
 **Goal.** Filed by the #986 review of PHYS-47 (`reviews/p4m-pr986-review.md`, C4a). PHYS-47's
 backstop checks the world's `SimJobs` pool against the app's job mode, but netcode steps a
@@ -2190,6 +2190,18 @@ differs yet.
 
 **Tests.** A Deterministic client's held-tick step and re-simulation run on the world's pool (by
 pointer or mode); `cargo test -p euc_netcode`, the allocation tests included.
+
+**Built (review).** `PredictionClient` holds no `JobSystem` of its own for stepping: its
+re-simulated and first-time ticks (`run_tick`) and the client plugin's held tick (`step_held`,
+which replaced the plugin's own `JobSystem::new(0)`) both take `step_pool`, the world's `SimJobs`
+pool, or, for a world without one, one fallback pool made with the client (an `Arc`, so a tick
+allocates nothing). `PredictionClient::held_pool_mode` and `predicted_pool_mode`, and
+`NetcodeClient::physics_pool_modes`, report the mode of the pool each last ran on. Test:
+`tests/plugins.rs` `a_deterministic_clients_prediction_steps_on_the_worlds_pool`. Its scene runs
+every app in `JobMode::Deterministic` with physics installed through `install_in` (a
+`DETERMINISTIC_APPS` flag beside `BOUNCY_WORLD`). It checks that each client's `SimJobs` is its
+app's pool, then that, after holds, predicted steps and rollbacks, both modes are Deterministic.
+With the old pool it reports `(Some(Normal), Some(Normal))`.
 
 **Spec.** [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md); PHYS-47.
 

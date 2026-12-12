@@ -18,10 +18,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use euc_ecs::{ChildOf, Children, ColumnSnapshot, Component, Entity, RollbackSet, With, World};
 use euc_input::InputFrame;
-use euc_kernel::JobSystem;
+use euc_kernel::{JobMode, JobSystem};
 use euc_physics::{
     BodyHandle, BodyKind, Collider, PhysicsSnapshot, PhysicsSnapshotFilter, PhysicsWorld,
-    RigidBody, VisualOffset, WorldTransform,
+    RigidBody, SimJobs, VisualOffset, WorldTransform,
 };
 use euc_replication::{
     ComponentNetId, NetEntity, Owner, RegisteredComponent, Replicated, ReplicationClient,
@@ -357,7 +357,12 @@ pub struct PredictionClient {
     /// The teleport stamps the sink kept with their states (ruling A4).
     stamps: Stamps,
     config: PredictionConfig,
-    jobs: JobSystem,
+    /// The pool a world without [`SimJobs`] steps on; a world with one steps on it (NETC-56).
+    fallback: Arc<JobSystem>,
+    /// The modes of the pools the last held tick's and the last predicted tick's physics steps
+    /// ran on (NETC-56).
+    held_pool: Option<JobMode>,
+    predicted_pool: Option<JobMode>,
     set: Option<RollbackSet>,
     ring: Vec<Slot>,
     /// The newest predicted tick captured.
@@ -458,7 +463,9 @@ impl PredictionClient {
             shared,
             stamps: Stamps::default(),
             config,
-            jobs: JobSystem::new(0),
+            fallback: Arc::new(JobSystem::new(0)),
+            held_pool: None,
+            predicted_pool: None,
             set: None,
             ring,
             newest: None,
@@ -612,6 +619,32 @@ impl PredictionClient {
     /// (NETC-17).
     pub fn interpolated_only_values(&self) -> u64 {
         self.only_values.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The job mode of the pool the last predicted tick's physics step ran on, first time or
+    /// re-simulated: the world's [`SimJobs`] pool when it has one (NETC-56). `None` before the
+    /// first.
+    pub fn predicted_pool_mode(&self) -> Option<JobMode> {
+        self.predicted_pool
+    }
+
+    /// The job mode of the pool the last held tick's physics step ran on, as
+    /// [`Self::predicted_pool_mode`] (NETC-56).
+    pub fn held_pool_mode(&self) -> Option<JobMode> {
+        self.held_pool
+    }
+
+    /// The held tick's physics step (the client plugin's `PredictedStep::Hold`), on the same pool
+    /// as a re-simulated tick's (NETC-56).
+    pub(crate) fn step_held(
+        &mut self,
+        world: &mut World,
+        dt: f64,
+    ) -> Option<Result<(), euc_physics::PhysicsError>> {
+        let pool = step_pool(world, &self.fallback);
+        let physics = world.resource_mut::<PhysicsWorld>()?;
+        self.held_pool = Some(pool.mode());
+        Some(physics.step_subset(&pool, dt, &[]))
     }
 
     pub fn stats(&self) -> &PredictionStats {
@@ -1319,8 +1352,10 @@ impl PredictionClient {
         let fresh = &self.fresh;
         self.bodies.retain(|b| fresh.binary_search(b).is_err());
         let dt = 1.0 / f64::from(self.config.tick_hz.max(1));
+        let pool = step_pool(world, &self.fallback);
         if let Some(mut physics) = world.remove_resource::<PhysicsWorld>() {
-            if let Err(e) = physics.step_subset(&self.jobs, dt, &self.bodies) {
+            self.predicted_pool = Some(pool.mode());
+            if let Err(e) = physics.step_subset(&pool, dt, &self.bodies) {
                 tracing::warn!("netcode: a predicted physics step failed: {e}");
             }
             world.insert_resource(physics);
@@ -2167,6 +2202,14 @@ pub fn take_timing_report(
 ) -> Option<Result<ServerTimingReport, NetcodeError>> {
     let (_, bytes) = client.take_owner_slot()?;
     Some(ServerTimingReport::from_bytes(bytes))
+}
+
+/// The pool a client's predicted physics steps on: the world's [`SimJobs`] pool, the one the app's
+/// job mode was checked against (PHYS-47), or `fallback` for a world without one (NETC-56).
+fn step_pool(world: &World, fallback: &Arc<JobSystem>) -> Arc<JobSystem> {
+    world
+        .resource::<SimJobs>()
+        .map_or_else(|| Arc::clone(fallback), |jobs| Arc::clone(&jobs.0))
 }
 
 #[cfg(test)]

@@ -611,6 +611,19 @@ std::thread_local! {
     /// and give physics the bouncy material.
     static NO_SPAWN_KEY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BOUNCY_WORLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// For the scene a test builds next on this thread: every app runs in
+    /// `JobMode::Deterministic` and physics is installed on the app's pool (NETC-56).
+    static DETERMINISTIC_APPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Installs `physics` in `world`: on `app`'s pool in a [`DETERMINISTIC_APPS`] scene, else on the
+/// process's shared pool.
+fn install_physics(physics: PhysicsPlugin, app: &App, world: &mut World) {
+    if DETERMINISTIC_APPS.get() {
+        physics.install_in(app, world).unwrap();
+    } else {
+        physics.install(world).unwrap();
+    }
 }
 
 fn physics_desc(deterministic: bool) -> PhysicsWorldDesc {
@@ -720,12 +733,18 @@ fn link_of(seed: u64, latency_ms: f32, loss: f32) -> NetConditioner {
 }
 
 fn app() -> App {
-    App::new(AppDesc {
+    let mut desc = AppDesc {
         mode: AppMode::Test,
         tick_rate: HZ,
         ..AppDesc::default()
-    })
-    .unwrap()
+    };
+    if DETERMINISTIC_APPS.get() {
+        desc.job_mode = euc_kernel::JobMode::Deterministic {
+            single_thread: false,
+        };
+        desc.workers = Some(2);
+    }
+    App::new(desc).unwrap()
 }
 
 /// The game's world schedule, at `Tick` order 0.
@@ -797,10 +816,13 @@ impl Scene {
             Endpoint::loopback(desc, &net, addr(SERVER_PORT)).unwrap(),
         ));
         let events = Arc::new(Mutex::new(TransportEvents::default()));
+        let mut server = app();
         let mut world = World::new(WorldDesc::default());
-        PhysicsPlugin::new(physics_desc(deterministic))
-            .install(&mut world)
-            .unwrap();
+        install_physics(
+            PhysicsPlugin::new(physics_desc(deterministic)),
+            &server,
+            &mut world,
+        );
         let reg = registry(&mut world);
         let class = reg.class("pawn").unwrap();
         let mut spawned = Vec::new();
@@ -830,7 +852,6 @@ impl Scene {
             spawned.push(e);
         }
         let server_world = Arc::new(Mutex::new(world));
-        let mut server = app();
         let transport = TransportPlugin::new(
             Arc::clone(&endpoint),
             Arc::clone(&events),
@@ -923,14 +944,15 @@ impl Scene {
             endpoint.connect(START, token_for(id)).unwrap();
             let endpoint = Arc::new(Mutex::new(endpoint));
             let events = Arc::new(Mutex::new(TransportEvents::default()));
+            let mut app = app();
             let mut world = World::new(WorldDesc::default());
-            PhysicsPlugin::new(physics_desc(deterministic))
-                .with_step_mode(StepMode::External)
-                .install(&mut world)
-                .unwrap();
+            install_physics(
+                PhysicsPlugin::new(physics_desc(deterministic)).with_step_mode(StepMode::External),
+                &app,
+                &mut world,
+            );
             let reg = registry(&mut world);
             let world = Arc::new(Mutex::new(world));
-            let mut app = app();
             let transport = TransportPlugin::new(
                 Arc::clone(&endpoint),
                 Arc::clone(&events),
@@ -1217,6 +1239,42 @@ fn proxies_follow_replication_with_nothing_predicted() {
         .into_iter()
         .any(|e| w.get::<PawnState>(e).unwrap().x.abs() > 5.5);
     assert!(moved);
+}
+
+/// NETC-56: in a Deterministic client, whose physics was installed on the app's pool, the held
+/// ticks' physics step and the predicted ticks' (first time and re-simulated) run on the world's
+/// `SimJobs` pool, the one PHYS-47's check passed, not on a Normal pool of netcode's own.
+#[test]
+fn a_deterministic_clients_prediction_steps_on_the_worlds_pool() {
+    let deterministic = euc_kernel::JobMode::Deterministic {
+        single_thread: false,
+    };
+    DETERMINISTIC_APPS.set(true);
+    let mut s = Scene::new(0.0, [None, None], true);
+    DETERMINISTIC_APPS.set(false);
+    for c in &s.clients {
+        let w = c.world.lock().unwrap();
+        let pool = &w.resource::<euc_physics::SimJobs>().unwrap().0;
+        assert!(Arc::ptr_eq(pool, c.app.shared_jobs()));
+        assert_eq!(c.netcode.physics_pool_modes(), (None, None));
+    }
+    s.connect();
+    s.own();
+    s.frames(240);
+    for (i, c) in s.clients.iter().enumerate() {
+        let counts = c.netcode.step_counts();
+        assert!(
+            counts.holds > 0 && counts.steps > 0,
+            "client {i}: {counts:?}"
+        );
+        let rollbacks = c.netcode.inspect(|p, _, _| p.stats().rollbacks).unwrap();
+        assert!(rollbacks > 0, "client {i} re-simulated");
+        assert_eq!(
+            c.netcode.physics_pool_modes(),
+            (Some(deterministic), Some(deterministic)),
+            "client {i}"
+        );
+    }
 }
 
 /// The lead settles, ticks advance through `Hold`, `Resync` and `Step`, the source is asked

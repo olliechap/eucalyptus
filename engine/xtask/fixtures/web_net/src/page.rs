@@ -341,6 +341,7 @@ fn running(
                 tick_rate: HZ,
                 ..AppDesc::default()
             },
+            jobs: None,
             endpoint,
             token,
             clock: NetClock::Wall,

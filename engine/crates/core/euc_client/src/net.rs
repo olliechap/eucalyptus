@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use euc_ecs::World;
 use euc_input::InputSchema;
-use euc_kernel::{App, AppDesc, FramePhase, KernelError};
+use euc_kernel::{App, AppDesc, FramePhase, JobSystem, KernelError};
 use euc_netcode::{
     InputSource, InterpolationClock, NetcodeClient, NetcodeClientPlugin, NetcodeConfig,
     NetcodeError, Prediction,
@@ -39,6 +39,11 @@ pub const CLIENT_SCHEDULE: &str = "client.schedule";
 pub struct NetClientDesc {
     /// The networked app's description; it presents nothing, so any mode runs.
     pub app: AppDesc,
+    /// The job pool the app runs on (KERN-43). `Some` builds the app with [`App::with_jobs`],
+    /// which refuses a pool whose mode or worker count is not `app`'s (KERN-41), so the game
+    /// can give the same pool to the world's physics with `PhysicsPlugin::with_jobs` and run one
+    /// pool, not two. `None` makes the app's own pool with [`App::new`].
+    pub jobs: Option<Arc<JobSystem>>,
     /// A client endpoint, bound and not yet connected, with the game's channel layout.
     pub endpoint: Endpoint,
     /// The connect token from online services.
@@ -106,7 +111,10 @@ impl NetClientLoop {
         desc: NetClientDesc,
         source: impl InputSource + 'static,
     ) -> Result<Self, NetClientError> {
-        let mut app = App::new(desc.app)?;
+        let mut app = match desc.jobs {
+            Some(jobs) => App::with_jobs(desc.app, jobs)?,
+            None => App::new(desc.app)?,
+        };
         let endpoint = Arc::new(Mutex::new(desc.endpoint));
         let events = Arc::new(Mutex::new(TransportEvents::default()));
         let world = Arc::new(Mutex::new(desc.world));

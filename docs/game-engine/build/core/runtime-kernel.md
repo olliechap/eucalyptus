@@ -2422,7 +2422,7 @@ tests in the Miri step (`sigaltstack` is unsupported there). `xtask miri` passes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-47 | todo |
+| P4m | S | PHYS-47 | review |
 
 **Goal.** Filed by the #986 review of PHYS-47 (`reviews/p4m-pr986-review.md`, C4b and the
 ruling's amendment 1). `DedicatedServerHost` (`euc_telemetry/src/server_host.rs`) and
@@ -2440,6 +2440,18 @@ builder. The review prefers the first, as additive and like `Client::app`.
 **Tests.** A Deterministic dedicated server and client loop whose world shares the host's pool
 pass netcode's check and run one pool; `cargo test -p euc_telemetry --test net_host` and
 `cargo test -p euc_client --test net_hosts`.
+
+**Built (review).** The first option, which the review preferred. `DedicatedServerDesc` and
+`NetClientDesc` gain `jobs: Option<Arc<JobSystem>>`. With `Some`, `DedicatedServerHost::new`
+(still forcing `AppMode::Server`) and `NetClientLoop::connect` build the app with `App::with_jobs`,
+so KERN-41 refuses a pool whose mode or worker count is not the desc's. With `None` they build it
+with `App::new` as before. Every existing desc, in tests and in the `web_net` and
+`web_net_server` fixtures, passes `None`. The WP's `euc_telemetry --test net_host` is now
+`euc_client/tests/net_hosts.rs`, which builds both hosts. Its `server_on` and `client_on` take an
+optional pool and install the world's physics with `with_jobs` on it. Test:
+`deterministic_hosts_run_on_the_pool_their_worlds_share`. A Deterministic server and client,
+each given a pool, connect, and each app's pool is the same `Arc` as its world's `SimJobs`. With
+`jobs: None` the test fails, because the host makes a second pool.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); PHYS-44; PHYS-47; KERN-41.
 

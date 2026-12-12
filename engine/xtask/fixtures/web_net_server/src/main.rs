@@ -172,6 +172,7 @@ fn run() -> Result<(), String> {
             tick_rate: HZ,
             ..AppDesc::default()
         },
+        jobs: None,
         endpoint,
         clock: NetClock::Wall,
         world,
