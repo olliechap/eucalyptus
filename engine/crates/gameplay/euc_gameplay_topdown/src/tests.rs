@@ -1560,7 +1560,9 @@ fn a_transition_switches_at_its_midpoint() {
             PlaceChange {
                 from: PlaceId(0),
                 to: hall,
-                arrive: None
+                arrive: None,
+                facing: None,
+                tag: 0,
             }
         )]
     );
@@ -1623,17 +1625,19 @@ fn going_to_the_active_place_does_nothing() {
 fn exit_zones_send_to_their_place() {
     let (mut places, hall, cellar) = three_places();
     let zones = [
-        ExitZone {
-            min: Vec2::new(0.0, 0.0),
-            max: Vec2::new(1.0, 1.0),
-            to: hall,
-            arrive: Vec2::new(5.0, 6.0),
-        },
+        ExitZone::new(
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 1.0),
+            hall,
+            Vec2::new(5.0, 6.0),
+        ),
         ExitZone {
             min: Vec2::new(4.0, 0.0),
             max: Vec2::new(5.0, 2.0),
             to: cellar,
             arrive: Vec2::new(1.0, 1.0),
+            facing: Some(FRAC_PI_2),
+            tag: 7,
         },
     ];
     assert_eq!(ExitZone::find(&zones, Vec2::new(2.0, 0.5)), None);
@@ -1654,6 +1658,8 @@ fn exit_zones_send_to_their_place() {
             from: PlaceId(0),
             to: cellar,
             arrive: Some(Vec2::new(1.0, 1.0)),
+            facing: Some(FRAC_PI_2),
+            tag: 7,
         })
     );
     assert_eq!(places.active(), cellar);
@@ -1663,4 +1669,148 @@ fn exit_zones_send_to_their_place() {
         vec!["outside", "hall", "dark cellar"]
     );
     assert_eq!(places.len(), 3);
+}
+
+/// Runs `ticks` fixed ticks and gathers the changes and the fades.
+fn run(places: &mut Places<&'static str>, ticks: usize) -> (Vec<(usize, PlaceChange)>, Vec<f32>) {
+    let mut changes = Vec::new();
+    let mut fades = Vec::new();
+    for tick in 1..=ticks {
+        if let Some(change) = places.tick(DT) {
+            changes.push((tick, change));
+        }
+        fades.push(places.fade());
+    }
+    (changes, fades)
+}
+
+#[test]
+fn set_active_moves_at_once_and_drops_a_transition() {
+    let (mut places, hall, cellar) = three_places();
+    assert!(places.set_active(cellar));
+    assert_eq!(places.active(), cellar);
+    assert!(!places.is_moving());
+    assert_eq!(places.tick(DT), None);
+    // The active place again is fine; an unknown one changes nothing.
+    assert!(places.set_active(cellar));
+    assert!(!places.set_active(PlaceId(9)));
+    assert_eq!(places.active(), cellar);
+    // A move under way is dropped: no switch, no fade.
+    assert!(places.go(hall, 1.0));
+    run(&mut places, 10);
+    assert!(places.fade() > 0.0);
+    assert!(places.set_active(PlaceId(0)));
+    assert!(!places.is_moving());
+    assert_eq!(places.fade(), 0.0);
+    let (changes, _) = run(&mut places, 60);
+    assert!(changes.is_empty(), "{changes:?}");
+    assert_eq!(places.active(), PlaceId(0));
+    // An unknown id leaves a move running.
+    assert!(places.go(hall, 1.0));
+    assert!(!places.set_active(PlaceId(9)));
+    assert!(places.is_moving());
+}
+
+#[test]
+fn a_hop_stays_in_the_place_and_reports_at_its_midpoint() {
+    let (mut places, hall, _) = three_places();
+    assert!(places.hop(1.0, Vec2::new(3.0, 4.0)));
+    assert!(!places.hop(1.0, Vec2::ZERO), "one transition at a time");
+    let (changes, fades) = run(&mut places, 60);
+    let change = PlaceChange {
+        from: PlaceId(0),
+        to: PlaceId(0),
+        arrive: Some(Vec2::new(3.0, 4.0)),
+        facing: None,
+        tag: 0,
+    };
+    assert_eq!(changes, vec![(30, change)]);
+    assert!(change.is_hop());
+    assert!(fades[29] > 0.99);
+    assert!(!places.is_moving());
+    // go_to carries a facing and a tag, to another place or to this one.
+    let arrival = Arrival::at(Vec2::new(1.0, 2.0)).facing(PI).tag(3);
+    assert!(places.go_to(hall, 0.5, arrival));
+    let (changes, _) = run(&mut places, 30);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].1.to, hall);
+    assert_eq!(changes[0].1.facing, Some(PI));
+    assert_eq!(changes[0].1.tag, 3);
+    assert!(!changes[0].1.is_hop());
+    assert!(!places.go_to(PlaceId(9), 0.5, arrival));
+    // A same-place exit is taken through go_to; take_exit still refuses it.
+    let exit = ExitZone::new(Vec2::ZERO, Vec2::ONE, hall, Vec2::new(8.0, 8.0))
+        .with_facing(FRAC_PI_4)
+        .with_tag(11);
+    assert!(!places.take_exit(&exit, 0.5));
+    assert!(places.go_to(exit.to, 0.5, (&exit).into()));
+    let (changes, _) = run(&mut places, 30);
+    assert_eq!(
+        changes[0].1,
+        PlaceChange {
+            from: hall,
+            to: hall,
+            arrive: Some(Vec2::new(8.0, 8.0)),
+            facing: Some(FRAC_PI_4),
+            tag: 11,
+        }
+    );
+}
+
+#[test]
+fn fade_in_falls_from_one_with_no_change() {
+    let (mut places, hall, _) = three_places();
+    assert!(places.fade_in(0.5));
+    assert_eq!(places.fade(), 1.0);
+    assert!(places.is_moving());
+    // Nothing else starts while it runs.
+    assert!(!places.go(hall, 1.0));
+    assert!(!places.fade_in(0.5));
+    let (changes, fades) = run(&mut places, 30);
+    assert!(changes.is_empty());
+    assert!(fades[..29].windows(2).all(|w| w[1] <= w[0]), "{fades:?}");
+    assert!((fades[14] - 0.5).abs() < 0.01, "{}", fades[14]);
+    assert_eq!(places.fade(), 0.0);
+    assert!(!places.is_moving());
+    assert_eq!(places.active(), PlaceId(0));
+    // A fade-in is past its midpoint: it cannot be cancelled.
+    assert!(places.fade_in(0.5));
+    assert!(!places.cancel());
+    // A zero-length fade-in ends at the next tick.
+    places.set_active(PlaceId(0));
+    assert!(places.fade_in(0.0));
+    assert_eq!(places.tick(DT), None);
+    assert!(!places.is_moving());
+}
+
+#[test]
+fn cancel_before_the_midpoint_fades_back_with_no_change() {
+    let (mut places, hall, _) = three_places();
+    assert!(!places.cancel(), "nothing to cancel");
+    assert!(places.go(hall, 1.0));
+    let (_, rise) = run(&mut places, 12);
+    let top = places.fade();
+    assert!(places.cancel());
+    assert!(!places.cancel(), "already cancelled");
+    assert!(places.is_moving());
+    assert!((places.fade() - top).abs() < 1e-5);
+    let (changes, fall) = run(&mut places, 30);
+    assert!(changes.is_empty(), "{changes:?}");
+    assert_eq!(places.active(), PlaceId(0));
+    assert!(!places.is_moving());
+    assert_eq!(places.fade(), 0.0);
+    // The fade retraces its rise.
+    assert!((fall[0] - rise[10]).abs() < 1e-4, "{fall:?} {rise:?}");
+    assert!(fall.windows(2).all(|w| w[1] <= w[0]));
+
+    // From the midpoint it is too late: the move runs on.
+    assert!(places.go(hall, 1.0));
+    let (changes, _) = run(&mut places, 30);
+    assert_eq!(changes.len(), 1);
+    assert!(!places.cancel());
+    assert!(places.is_moving());
+    let (changes, _) = run(&mut places, 30);
+    assert!(changes.is_empty());
+    assert_eq!(places.active(), hall);
+    assert!(!places.is_moving());
 }

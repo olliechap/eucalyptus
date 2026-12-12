@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--content-etc2 <content.mpak>] [--package <release dir>] [--gateway <https url> [--gateway-cert-hash <sha-256 hex>]...] [--serve [port]] [--smoke [shot.png] | --smoke --no-browser]\n       cargo run -p xtask -- web --smoke [shot.png | --no-browser] [--package]   (the engine's 2D fixture)";
+pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--content-etc2 <content.mpak>] [--package <release dir>] [--gateway <https url> [--gateway-cert-hash <sha-256 hex>]...] [--target-dir <dir>] [--serve [port]] [--smoke [shot.png] | --smoke --no-browser] [--page <game page.html>]\n       cargo run -p xtask -- web --smoke [shot.png | --no-browser] [--package] [--page <page.html>]   (the engine's 2D fixture)";
 
 /// The port `--serve` listens on when none is given.
 pub const DEFAULT_PORT: u16 = 8000;
@@ -58,6 +58,12 @@ pub struct Args {
     /// Cargo features of the game's package to build with (`xtask soak net --web-fault` turns on
     /// the soak page's `test-faults`, VER-34).
     pub features: Vec<String>,
+    /// `--target-dir`: where cargo builds the game's wasm, over `CARGO_TARGET_DIR` and the
+    /// default under the engine's target folder ([`build_target`], VER-57).
+    pub target_dir: Option<PathBuf>,
+    /// `--page`: a game's own HTML page, checked against the build's module and wasm by
+    /// [`crate::web_static::check_page`] (VER-56).
+    pub page: Option<PathBuf>,
 }
 
 impl Args {
@@ -105,6 +111,8 @@ impl Args {
                     };
                     out.package = Some(dir.unwrap_or_default());
                 }
+                "--target-dir" => out.target_dir = Some(PathBuf::from(value(&mut args, &arg)?)),
+                "--page" => out.page = Some(PathBuf::from(value(&mut args, &arg)?)),
                 "--gateway" => out.gateway = Some(value(&mut args, &arg)?),
                 "--gateway-cert-hash" => out.gateway_cert_hashes.push(value(&mut args, &arg)?),
                 other => return Err(format!("unknown argument {other}; usage: {USAGE}")),
@@ -331,7 +339,19 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
     if let Some(problem) = wasm_c_compiler_problem() {
         return Err(format!("web: {problem}"));
     }
+    let engine_target = crate::target_guard::target_dir(engine);
+    let target = build_target(
+        args,
+        &engine_target,
+        engine,
+        &game.workspace,
+        std::env::var_os("CARGO_TARGET_DIR").is_some_and(|dir| !dir.is_empty()),
+    );
     let mut build = cargo();
+    if let Some(dir) = &target {
+        println!("== web: building in {}", dir.display());
+        build.env("CARGO_TARGET_DIR", dir);
+    }
     if args.debug_assertions || !args.gateway_cert_hashes.is_empty() {
         // The client honours the page's certificate hashes only with debug assertions
         // (KERN-45): a development build, still optimised.
@@ -351,8 +371,9 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
             "web: cargo build for {TARGET} failed (libzstd is compiled for {TARGET} by clang, which must be on PATH: see CONTRIBUTING.md)"
         ));
     }
-    let wasm = game
-        .target_dir
+    let wasm = target
+        .as_ref()
+        .unwrap_or(&game.target_dir)
         .join(TARGET)
         .join("release")
         .join(format!("{}.wasm", game.bin));
@@ -451,6 +472,79 @@ pub fn package(engine: &Path, args: &Args, built: &Built, release: &Path) -> Res
         ));
     }
     Ok(())
+}
+
+/// The folder under the engine's target folder that holds each outside game's web build.
+pub const GAME_TARGETS: &str = "web-games";
+
+/// Where cargo builds a game's wasm, as `CARGO_TARGET_DIR` for the build, or `None` to leave it
+/// to cargo (VER-57):
+///
+/// 1. `--target-dir`, made absolute against the current folder;
+/// 2. else `None` when `CARGO_TARGET_DIR` is set, in the process (`env_target`) or in the
+///    build's own variables, or when the game is in the engine's workspace (the fixtures), whose
+///    target cargo already picks;
+/// 3. else `<engine target>/web-games/<workspace folder>-<hash>`: one folder per game
+///    workspace, keyed by its folder's name and a hash of its path. It stays between runs, so a
+///    rebuild is incremental, and no game builds in its own `target/`, which fails on a mount
+///    that may not run programs (build scripts run from the target folder).
+pub fn build_target(
+    args: &Args,
+    engine_target: &Path,
+    engine: &Path,
+    workspace: &Path,
+    env_target: bool,
+) -> Option<PathBuf> {
+    if let Some(dir) = &args.target_dir {
+        return Some(if dir.is_absolute() {
+            dir.clone()
+        } else {
+            std::env::current_dir().unwrap_or_default().join(dir)
+        });
+    }
+    let in_env = env_target
+        || args
+            .cargo_env
+            .iter()
+            .any(|(key, value)| key == "CARGO_TARGET_DIR" && !value.is_empty());
+    let canon = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if in_env || canon(workspace) == canon(engine) {
+        return None;
+    }
+    Some(
+        engine_target
+            .join(GAME_TARGETS)
+            .join(game_key(&canon(workspace))),
+    )
+}
+
+/// `<folder name>-<16 hex digits>`: a game workspace's folder name, cut to letters, digits, `-`
+/// and `_`, and FNV-1a of its full path, so two games of one name in different places build
+/// apart.
+fn game_key(workspace: &Path) -> String {
+    let name: String = workspace
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(40)
+        .collect();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in workspace.to_string_lossy().bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!(
+        "{}-{hash:016x}",
+        if name.is_empty() { "game" } else { &name }
+    )
 }
 
 /// The game crate's name, the binary to build and where Cargo puts it, from `cargo metadata`.
@@ -3514,5 +3608,77 @@ mod tests {
         assert!(parsed.package.is_some());
         let parsed = args("--manifest-path g/Cargo.toml --out web").unwrap();
         assert_eq!(parsed.package, None);
+    }
+
+    #[test]
+    fn a_game_outside_the_engine_builds_under_the_engine_target() {
+        let engine = Path::new("/no/such/engine");
+        let target = engine.join("target");
+        let game = Path::new("/no/such/games/my game");
+        let mut args = Args::default();
+        let dir = build_target(&args, &target, engine, game, false).unwrap();
+        assert!(
+            dir.starts_with(target.join(GAME_TARGETS)),
+            "{}",
+            dir.display()
+        );
+        let key = dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            key.starts_with("my_game-") && key.len() == "my_game-".len() + 16,
+            "{key}"
+        );
+        // The same game gets the same folder; another of the same name another.
+        assert_eq!(
+            build_target(&args, &target, engine, game, false),
+            Some(dir.clone())
+        );
+        let other = build_target(
+            &args,
+            &target,
+            engine,
+            Path::new("/elsewhere/my game"),
+            false,
+        );
+        assert_ne!(other, Some(dir));
+        // The engine's own fixtures, and CARGO_TARGET_DIR in the process or the build's
+        // variables, leave the folder to cargo.
+        assert_eq!(build_target(&args, &target, engine, engine, false), None);
+        assert_eq!(build_target(&args, &target, engine, game, true), None);
+        args.cargo_env = vec![("CARGO_TARGET_DIR".into(), "/t".into())];
+        assert_eq!(build_target(&args, &target, engine, game, false), None);
+        // --target-dir wins over all of them.
+        args.target_dir = Some(PathBuf::from("/mine"));
+        assert_eq!(
+            build_target(&args, &target, engine, engine, true),
+            Some(PathBuf::from("/mine"))
+        );
+    }
+
+    #[test]
+    fn the_page_and_target_dir_flags_are_read() {
+        let parsed = Args::parse(
+            [
+                "--manifest-path",
+                "g/Cargo.toml",
+                "--out",
+                "o",
+                "--smoke",
+                "--no-browser",
+                "--page",
+                "g/web/index.html",
+                "--target-dir",
+                "t",
+            ]
+            .map(String::from)
+            .to_vec(),
+        )
+        .unwrap();
+        assert_eq!(parsed.page, Some(PathBuf::from("g/web/index.html")));
+        assert_eq!(parsed.target_dir, Some(PathBuf::from("t")));
+        let fixture =
+            Args::parse(["--smoke", "--page", "p.html"].map(String::from).to_vec()).unwrap();
+        assert!(fixture.fixture);
+        assert_eq!(fixture.page, Some(PathBuf::from("p.html")));
+        assert!(Args::parse(["--smoke", "--page"].map(String::from).to_vec()).is_err());
     }
 }

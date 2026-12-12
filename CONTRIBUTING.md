@@ -76,7 +76,10 @@ Chromium may give no WebGPU adapter there. Its first line names the browser it s
 the last line says so. Where there is no browser, `cargo run -p xtask -- web --smoke --no-browser`
 (add `--package` for the web release) needs everything above but the Chromium: it builds the page
 and checks, without playing it, that the JS provides every import of the wasm and that every wasm
-export the JS calls exists (VER-55). It is not the gate's step, which still plays the page.
+export the JS calls exists (VER-55). It is not the gate's step, which still plays the page. `--page <file>`
+checks a game's own page against the build the same way (VER-57). `xtask web` builds a game from
+outside the engine under `engine/target/web-games/`, so the game's folder need not allow running
+programs; `--target-dir` or `CARGO_TARGET_DIR` overrides it (VER-58).
 
 `xtask ci`'s wasm tests (`cargo run -p xtask -- wasm-test`, BUILD-33) run the tests that exist
 only in a browser build on wasm32 in node, with the `wasm-bindgen-test-runner` that the same

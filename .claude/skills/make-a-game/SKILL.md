@@ -46,6 +46,10 @@ Test the simulation alone, draw offscreen in tests (`Client::headless`), and use
 `--replay` and `--record` for screenshots (guide page `checking-frames.md`). Show the person a
 screenshot when the change is visual.
 
+For the browser, use `xtask web` (guide page `web.md`): `--smoke`, or `--smoke --no-browser`
+where there is no Chromium. If the game keeps a page of its own, check it with `--page <file>`
+too, not with a script of your own.
+
 ## 5. File engine feedback in rounds
 
 When the person asks for engine feedback, or a round is due, write
