@@ -2446,8 +2446,9 @@ pass netcode's check and run one pool; `cargo test -p euc_telemetry --test net_h
 (still forcing `AppMode::Server`) and `NetClientLoop::connect` build the app with `App::with_jobs`,
 so KERN-41 refuses a pool whose mode or worker count is not the desc's. With `None` they build it
 with `App::new` as before. Every existing desc, in tests and in the `web_net` and
-`web_net_server` fixtures, passes `None`. The WP's `euc_telemetry --test net_host` is now
-`euc_client/tests/net_hosts.rs`, which builds both hosts. Its `server_on` and `client_on` take an
+`web_net_server` fixtures, passes `None`. The WP's paths predate the move to `euc_server`
+(`DedicatedServerHost` is now in `euc_server/src/lib.rs`; `euc_telemetry/tests/net_host.rs` is
+TELE-23's driver test and builds no host). The hosts' test is `euc_client/tests/net_hosts.rs`. Its `server_on` and `client_on` take an
 optional pool and install the world's physics with `with_jobs` on it. Test:
 `deterministic_hosts_run_on_the_pool_their_worlds_share`. A Deterministic server and client,
 each given a pool, connect, and each app's pool is the same `Arc` as its world's `SimJobs`. With
@@ -2771,3 +2772,32 @@ Still open:
 - Person check (carried to VER-23; sweep2-d-ruling row 7): the look beside `TouchUi`, and the controls under real fingers on a phone.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 7: MARK WITH CARRY (VER-23: the look beside `TouchUi` on a real phone); built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; `cargo test -p euc_client --no-default-features --lib touch_canvas` in `ci-logs/dm/sweep2-d-round3-15e8fcc03.log`; the wasm size it saves is measured by VER-60; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
+### KERN-49 A host given a pool puts it in the world, or refuses a world on another pool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | KERN-43, NETC-56 | todo |
+
+**Goal.** Filed by the #1055 review of NETC-56 and KERN-43 (`reviews/p4m-pr1055-review.md`, C2).
+After KERN-43 a game wires one pool through two places: the host desc's `jobs` and
+`PhysicsPlugin::with_jobs` on its world. If it gives the desc pool A and the world pool B in the
+same mode, netcode's PHYS-47 check passes and the host runs two pools, the oversubscription
+PHYS-44 removed, with nothing to say so.
+
+**Scope.**
+- (a) When `DedicatedServerDesc` or `NetClientDesc` has `jobs: Some(pool)`, the host inserts
+  `SimJobs(pool)` into a world that has none, and refuses a world whose `SimJobs` is a different
+  `Arc`. The refusal names the desc's `jobs` and `PhysicsPlugin::with_jobs`. One field is then
+  enough to wire the pool, and two pools that disagree can no longer pass.
+- (b) Netcode's PHYS-47 refusal (`check_physics_jobs` in `euc_netcode/src/plugin.rs`) also tells a
+  host user to pass the same pool as the desc's `jobs`.
+- Consider a pointer-returning test accessor beside `NetcodeClient::physics_pool_modes`, so a test
+  can check pool identity, not only mode (review N3).
+
+**Tests.** In `euc_client/tests/net_hosts.rs`:
+- a host given pool A whose world holds pool B (same mode) is refused, with the message naming
+  both fixes;
+- a host given A whose world has no `SimJobs` runs on A.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); KERN-43; NETC-56; PHYS-47.
