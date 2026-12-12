@@ -193,7 +193,12 @@ fn a_cells_arena_opens_as_it_activates_and_is_released_when_it_unloads() {
         .iter()
         .all(|r| r.committed_bytes >= r.used_bytes && r.used_bytes > 0));
     assert!(rows[0].used_bytes > rows[1].used_bytes);
-    assert_eq!(rows[0].reserved_bytes, 64 << 20);
+    // The reserve the build gives a cell: 64 MiB natively, the web cap in a browser build
+    // (WPART-38: this file also runs under `--cfg euc_web_memory`).
+    assert_eq!(
+        rows[0].reserved_bytes,
+        euc_memory::cell_arena_reserve(&CellArenaConfig::default()) as u64
+    );
 
     rig.streamer.set_wanted(a, false, None);
     rig.run(60);

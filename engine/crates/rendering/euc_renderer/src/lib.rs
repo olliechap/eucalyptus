@@ -166,6 +166,19 @@ pub enum RenderError {
     /// feature has to build first, for which resource, at which point.
     #[error("features cannot be ordered: {0}")]
     FeatureOrder(String),
+    /// The backend refused a resource a pass needed while the frame was recorded, so that
+    /// pass's commands were skipped (REND-54): the frame was submitted but did not draw whole.
+    /// `refused` counts every refusal in the frame; the fields name the first.
+    #[error(
+        "the frame's pass {pass:?} was not recorded whole: the backend refused {label:?}: \
+         {message} ({refused} refused in the frame)"
+    )]
+    Refused {
+        pass: String,
+        label: String,
+        message: String,
+        refused: u32,
+    },
     #[error(transparent)]
     Rhi(#[from] RhiError),
 }

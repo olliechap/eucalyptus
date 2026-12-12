@@ -4280,3 +4280,62 @@ fn bright_and_non_finite_hdr_keeps_its_hue_through_post() {
         assert_close(faulty, reference, &near, tag);
     }
 }
+
+/// POST-31: a field bright enough to saturate the bloom chain (the 3D web fixture's sunlit red
+/// is about 26 000) leaves every bloom level finite and below the largest finite half float,
+/// under the web profile. The chain holds an eighth of the bloom, so its sums stay in range;
+/// before, the up passes' additive blending saturated `post.bloom.0` past 65504, which lavapipe
+/// stores as 65504 and SwiftShader as +Inf. The strict bound is what fails without the change on
+/// lavapipe, which never stores +Inf.
+#[test]
+fn a_bright_field_leaves_every_bloom_level_within_half_range() {
+    let desc = euc_rhi::DeviceDesc {
+        web_profile: true,
+        ..euc_rhi::DeviceDesc::for_test()
+    };
+    let Some(device) = Device::for_test(Device::headless_with(&desc)) else {
+        return;
+    };
+    let names: Vec<String> = (0..euc_post::BLOOM_MAX_LEVELS)
+        .map(|i| format!("post.bloom.{i}"))
+        .collect();
+    let copies: Vec<(String, AuxCopy)> = names
+        .iter()
+        .map(|n| (n.clone(), AuxCopy::default()))
+        .collect();
+    let readback: Vec<Box<dyn RenderFeature>> = vec![Box::new(AuxReadback::of(copies.clone()))];
+    let Some(mut rig) = Rig::build_on(
+        device,
+        true,
+        PostStack::default(),
+        Vec::new(),
+        readback,
+        RendererDesc::default(),
+    ) else {
+        return;
+    };
+    rig.show(|_, _| [60000.0, 26000.0, 20000.0]);
+    rig.render(8, 1.0 / 60.0);
+    let (mut levels, mut peak) = (0, 0.0f32);
+    for (name, copy) in &copies {
+        let Some(texture) = *copy.lock().unwrap() else {
+            continue;
+        };
+        levels += 1;
+        let texels = rig.r.device().read_texture_f32(texture).expect(name);
+        for v in texels.iter().flatten() {
+            assert!(
+                v.is_finite() && v.abs() < 65504.0,
+                "{name} holds {v}: a half float saturated"
+            );
+            peak = peak.max(*v);
+        }
+    }
+    assert!(levels >= 3, "read only {levels} levels");
+    // In the bloom's own units the field is past a half float's range: unscaled, the chain
+    // would have saturated.
+    assert!(
+        peak * 8.0 > 65504.0,
+        "the field is not bright enough: {peak}"
+    );
+}

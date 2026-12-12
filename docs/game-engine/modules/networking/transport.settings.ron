@@ -358,6 +358,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
         (
             key: "net.gateway.origins",
@@ -370,6 +371,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
         (
             key: "net.gateway.max_sessions",
@@ -383,6 +385,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
         (
             key: "net.gateway.sessions_per_address",
@@ -396,6 +399,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
         (
             // PR #1013 review, R1: every session socket, live or in its port quarantine, is an
@@ -412,6 +416,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
         (
             key: "net.gateway.ports_per_address",
@@ -425,6 +430,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
         (
             key: "net.gateway.attempts_per_s",
@@ -438,6 +444,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
         (
             key: "net.gateway.attempt_burst",
@@ -451,6 +458,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
         (
             key: "net.gateway.global_attempts_per_s",
@@ -464,6 +472,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
         (
             key: "net.gateway.datagrams_per_s",
@@ -477,6 +486,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
         (
             key: "net.gateway.handshake_timeout_ms",
@@ -490,6 +500,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
         (
             key: "net.gateway.idle_timeout_ms",
@@ -503,6 +514,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
         (
             key: "net.gateway.datagram_buffer_kb",
@@ -516,6 +528,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
         (
             key: "net.gateway.port_quarantine_s",
@@ -529,6 +542,7 @@
             restart: true,
             phase: 4,
             spec: "WebTransport gateway",
+            live: true,
         ),
     ],
     rules: [

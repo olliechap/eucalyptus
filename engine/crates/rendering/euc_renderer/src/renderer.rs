@@ -136,6 +136,9 @@ pub struct FrameReport {
     /// ([`RenderFeature::rebuilding`]), in build order (the #908 review's H1). They are not held,
     /// but [`Renderer::settled`] waits for them.
     pub rebuilding_features: Vec<&'static str>,
+    /// Validation records the frame's command lists wrote to the device's log, summed from
+    /// their [`euc_rhi::EncoderStats::validation_errors`] (REND-54); 0 for a correct frame.
+    pub validation_records: u32,
 }
 
 impl FrameReport {
@@ -157,6 +160,7 @@ impl FrameReport {
             counters,
             pending_features,
             rebuilding_features,
+            validation_records,
         } = self;
         kept.frame = *frame;
         kept.passes.clone_from(passes);
@@ -171,6 +175,7 @@ impl FrameReport {
         kept.counters.clone_from(counters);
         kept.pending_features.clone_from(pending_features);
         kept.rebuilding_features.clone_from(rebuilding_features);
+        kept.validation_records = *validation_records;
     }
 
     /// The value of the counter row named `name` (`vt.fallback_frames`), when a feature reported it.
@@ -1190,6 +1195,7 @@ impl Renderer {
                 .filter(|slot| slot.enabled && slot.feature.rebuilding())
                 .map(|slot| slot.feature.name())
                 .collect(),
+            validation_records: 0,
         };
         for slot in &self.features {
             if slot.live() && slot.feature.reports_counters() {
@@ -1271,6 +1277,18 @@ impl Renderer {
             }
             None => (lists, None),
         };
+        // What the backend refused while the frame was recorded (REND-54): the frame is still
+        // submitted and ended, so the renderer's state moves on, and then it fails.
+        let mut refused = 0;
+        let mut refusal = None;
+        for list in &lists {
+            let stats = list.stats();
+            report.validation_records += stats.validation_errors;
+            refused += stats.refused;
+            if refusal.is_none() {
+                refusal = list.refusal().cloned();
+            }
+        }
         report.serial = device.queue(QueueKind::Graphics).submit(lists, &[], &[])?;
         if let Some(read) = frame_read {
             if self.frame_timings_pending.len() >= TIMINGS_IN_FLIGHT {
@@ -1327,6 +1345,19 @@ impl Renderer {
         }
         // Into the kept report's lists, so its names reuse last frame's strings (REND-53).
         report.keep_into(&mut self.last_report);
+        if let Some(refusal) = refusal {
+            let euc_rhi::BackendRefusal {
+                pass,
+                label,
+                message,
+            } = refusal;
+            return Err(RenderError::Refused {
+                pass,
+                label,
+                message,
+                refused,
+            });
+        }
         Ok(report)
     }
 

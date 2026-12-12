@@ -5054,7 +5054,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | — | todo |
+| P4w | S | — | review |
 
 **Goal.** Filed by `reviews/terr34-scope-ruling.md` (C9). `CommandEncoder::bind_transient`
 (`euc_rhi/src/command.rs`) gets `Err` from `create_raw_bind_group`, logs it to the device's
@@ -5081,6 +5081,8 @@ It blocks neither TERR-34 nor GEOM-30. `DirectDrawFeature` sizes its args the sa
 cull (by slot); the author may bound it while here.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md); `reviews/terr34-scope-ruling.md`.
+
+**Built (review).** `CommandEncoder::bind_transient` now records a failed transient bind group as a refusal: `EncoderStats::refused` counts it, and the first is kept as a `BackendRefusal` (the pass being recorded, from its breadcrumb, the group's label and the backend's message), read through `CommandEncoder::refusal` and `CommandList::refusal`. It is logged as `Backend` (code 7), or as `InvalidHandle` only when the error is a handle that was never made or was destroyed; the stable codes are unchanged. `Renderer::render` sums every list's `validation_errors` into the new `FrameReport::validation_records`, submits and ends the frame as before (so the renderer's state moves on), and then returns `RenderError::Refused { pass, label, message, refused }` for the first refusal. The device's log and `take_validation_errors` are not drained or changed. Test: `euc_renderer/tests/refused_frame.rs` (a feature binding a storage buffer 256 bytes past `max_storage_buffer_binding_size` gets `Err` naming `view0/test.oversized` and its group; a correct frame before and after reports 0 records; the log holds one `Backend` record). Per the project's CI policy the full `xtask ci` was not run in this PR: `euc_renderer`, `euc_geometry`, `euc_rhi`, `euc_post` and `euc_world` tests ran with `EUC_REQUIRE_GPU=1`, and the next full CI on main is the check that no other production path fails a frame; any that does gets a WP by number. `DirectDrawFeature` was not bounded here.
 
 ### REND-55 Every render feature frees its GPU resources when its renderer drops
 

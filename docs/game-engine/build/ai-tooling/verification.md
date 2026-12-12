@@ -4090,7 +4090,7 @@ porcelain refuses, and the stage order is the one `ci` runs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | VER-47 | todo |
+| P4w | XS | VER-47 | review |
 
 **Goal.** Filed by `reviews/done-sweep/batch-p4w-1020-ruling.md` row 1 (VER-47), from
 `reviews/p4w-pr1020-review.md`'s note. `xtask ci` records a run's options as text, and
@@ -4106,6 +4106,8 @@ options; a resume whose base resolves to another commit is refused, naming both.
 refuses; the same base resumes; `cargo test -p euc_build`; `cargo run -p xtask -- ci` passes.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
+
+**Built (review).** `euc_build::resume::ci_options` writes a run's options; with `--affected` they record the base as given and the commit it resolved to when the run started (`--affected --base origin/main at <sha>; allow missing: deny`). `xtask ci` resolves `--base` with `git rev-parse --verify <base>^{commit}` and refuses a base that does not resolve. `resume_plan` refuses a record whose base is the same ref at another commit, naming both ("took its affected set from origin/main at 1111aaaa, and origin/main is now 2222bbbb"). A run without `--affected` records what it did. Test: `a_resume_whose_affected_base_moved_is_refused`; `cargo test -p euc_build` passes.
 
 ### VER-48 Nightly gates get wall clocks of their own
 

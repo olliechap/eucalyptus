@@ -1055,23 +1055,34 @@ impl CullingFeature {
         }
         // Create first (GEOM-29; REND-48 C1's order): a failed create leaves the view's old
         // buffers live and in place, and only a buffer swapped out is destroyed, once.
-        let params = match self.views.get(&view) {
-            Some((params, _)) => *params,
-            None => device
-                .create_buffer(&BufferDesc::new(
-                    "geometry.cull.params",
-                    48,
-                    BufferUsage::UNIFORM,
-                ))
-                .ok()?,
+        let (params, new_params) = match self.views.get(&view) {
+            Some((params, _)) => (*params, false),
+            None => (
+                device
+                    .create_buffer(&BufferDesc::new(
+                        "geometry.cull.params",
+                        48,
+                        BufferUsage::UNIFORM,
+                    ))
+                    .ok()?,
+                true,
+            ),
         };
-        let stats = device
-            .create_buffer(&BufferDesc::new(
-                "geometry.cull.stats",
-                (CANDIDATE_WORDS + u64::from(capacity)) * 4,
-                BufferUsage::STORAGE | BufferUsage::COPY_SRC,
-            ))
-            .ok()?;
+        let stats = match device.create_buffer(&BufferDesc::new(
+            "geometry.cull.stats",
+            (CANDIDATE_WORDS + u64::from(capacity)) * 4,
+            BufferUsage::STORAGE | BufferUsage::COPY_SRC,
+        )) {
+            Ok(stats) => stats,
+            Err(_) => {
+                // GEOM-31: a params buffer made for a new view in this call is not kept, so a
+                // device that keeps refusing the stats create does not leak one a frame.
+                if new_params {
+                    device.destroy_buffer(params);
+                }
+                return None;
+            }
+        };
         self.views.insert(view, (params, capacity));
         if let Some(old) = stats_map.insert(view, stats) {
             device.destroy_buffer(old);
@@ -2129,5 +2140,30 @@ mod tests {
         );
         assert!(reader.stats_bytes(&device, view).unwrap() > bytes);
         assert!(reader.read(&device, view).is_some());
+    }
+
+    /// GEOM-31: a new view whose stats create keeps failing does not leak the params buffer
+    /// made for it: over several frames the device's live buffer count stays where it was.
+    #[test]
+    fn a_failed_stats_create_for_a_new_view_leaks_no_params_buffer() {
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        let mut feature = CullingFeature::new();
+        let view = ViewId(5);
+        let live = || {
+            device.wait_idle().unwrap();
+            device.collect_garbage();
+            device.memory_report().buffers
+        };
+        let before = live();
+        for _ in 0..4 {
+            assert!(feature.view_buffers(&device, view, u32::MAX).is_none());
+        }
+        assert_eq!(live(), before, "no params buffer is left live");
+        assert!(!feature.views.contains_key(&view));
+        // The view still gets its buffers once the device can make them.
+        assert!(feature.view_buffers(&device, view, 16).is_some());
+        assert_eq!(live(), before + 2);
     }
 }

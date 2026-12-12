@@ -2403,7 +2403,7 @@ leaves Inf in history). The pinned test fails without the fix.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | POST-30 | todo |
+| P4w | S | POST-30 | review |
 
 **Goal.** Filed by `reviews/p4w-pr1037-review.md` (condition C3). Bloom's up passes fill
 `post.bloom.0` and the other Rgba16Float levels by additive blending, so a bright field (a red of
@@ -2428,3 +2428,6 @@ non-blended pass that adds and clamps before the store. The choice and its cost 
 - `bright_and_non_finite_hdr_keeps_its_hue_through_post` still passes on both history formats.
 
 **Spec.** [Post and upscaling](../../modules/rendering/post-upscaling.md), bloom.
+
+**Built (review).** The chain holds the bloom at an eighth of its value (`BLOOM_CHAIN_SCALE` in `COMMON_WGSL`): `fs_down_first` scales its output and clamps it to 8000, and the composite and the lens's flare and dirt multiply back. The levels stay Rgba16Float and the up passes stay additively blended, but since a level sums at most eight levels (a view now builds at most `BLOOM_MAX_LEVELS`, 8), no level can pass 64 000. A power of two, so the scale is exact in floating point; only values under about 5e-4 lose bits as half-float subnormals. Cost: none in memory, passes or bindings. The first choice, a non-blended up pass that adds the level's own downsample and clamps, needed a second texture per level and took post past its 300 MB limit at 4K (`post_gpu_memory_at_4k`, 310 MB), so it was dropped. Test: `a_bright_field_leaves_every_bloom_level_within_half_range` (web profile, a field of 60 000/26 000/20 000, every `post.bloom.<i>` read back finite and below 65504, and past it in the bloom's own units). It runs on lavapipe, which stores an overflowing half as 65504, so the strict bound is what fails without the change (`post.bloom.0 holds 65504`, checked with the scale set to 1). Every `euc_post` test and native golden passes unchanged, `bright_and_non_finite_hdr_keeps_its_hue_through_post` among them on both history formats.
+

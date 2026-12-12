@@ -639,6 +639,11 @@ const TEXTURE_3D: BindingType = BindingType::SampledTexture {
     multisampled: false,
 };
 
+/// The most bloom levels a view builds (POST-31): the chain's scale
+/// (`BLOOM_CHAIN_SCALE` in `COMMON_WGSL`, an eighth) keeps up to this many summed levels within
+/// a half float's range.
+pub const BLOOM_MAX_LEVELS: u32 = 8;
+
 impl PostFeature {
     pub const NAME: &'static str = "post.stack";
 
@@ -1781,7 +1786,7 @@ impl RenderFeature for PostFeature {
         let bloom_on = stack.bloom.enabled && stack.bloom.intensity > 0.0;
         let bloom_levels = if bloom_on || (lens_on && stack.lens.needs_blur()) {
             let fit = (ow.min(oh) / 8).max(1).ilog2();
-            stack.bloom.max_levels.min(fit)
+            stack.bloom.max_levels.min(fit).min(BLOOM_MAX_LEVELS)
         } else {
             0
         };
