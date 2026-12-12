@@ -1959,12 +1959,14 @@ fn web_storage_cmd(args: Vec<String>) {
 /// Whether an `Xtask` ci step plays a page in headless Chromium, so needs the browser smoke's
 /// tools (VER-31, VER-32).
 fn plays_a_page(xtask_args: &[String]) -> bool {
-    matches!(
+    let web = matches!(
         xtask_args.first().map(String::as_str),
         Some("web" | "web-3d" | "web-net")
-    ) && !xtask_args.iter().any(|arg| arg == "--no-browser")
-        || (xtask_args.first().map(String::as_str) == Some("soak")
-            && xtask_args.iter().any(|a| a == "--web-clients"))
+    ) && !xtask_args.iter().any(|arg| arg == "--no-browser");
+    // VER-34: a net soak with browser clients.
+    let web_soak = xtask_args.first().map(String::as_str) == Some("soak")
+        && xtask_args.iter().any(|a| a == "--web-clients");
+    web || web_soak
 }
 
 /// `xtask web-net` (KERN-45): a browser client joins a dedicated server through the WebTransport

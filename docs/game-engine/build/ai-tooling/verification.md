@@ -3193,7 +3193,7 @@ builds them, with the #1044 review's C5 to C7.
   beside a native client's 127, failing `browser_rtt` and stability. Paced from the timer, its
   median was 113 ms beside 116 ms. The frame interval and the step times are reported in every
   run, and the summary warns (never fails) when a timer-paced page's frames come under 20 ms, so
-  the switch is noticed. Finding the cap is VER-55 (P4m), as the review's C5 ruling filed it.
+  the switch is noticed. Finding the cap is VER-56 (P4m), as the review's C5 ruling filed it.
 - **The ONLN-26 sign-in.** Each browser client's child starts `online-accounts --dev-auth` (a
   `tools` build) on loopback with a dev key, session keys and a settings file made for the run
   in a folder of its own, outside the served site, with `online.web_origins` set to the page's

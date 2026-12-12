@@ -347,7 +347,7 @@ impl WebRow {
 }
 
 /// A frame interval under this, in a page paced from its timer, means headless Chromium no
-/// longer caps the page's frames, so the soak can step from them (VER-55).
+/// longer caps the page's frames, so the soak can step from them (VER-56).
 pub const RAF_READY_FRAME_MS: f64 = 20.0;
 
 /// Warnings on the browser clients, never failures: a timer-paced page whose frames came under
@@ -361,7 +361,7 @@ pub fn browser_warnings(report: &UdpSoakReport) -> Vec<String> {
             let frame = w.frame_ms_p50?;
             (w.stats["pace"] == "timer" && frame < RAF_READY_FRAME_MS).then(|| {
                 format!(
-                    "browser client {} was paced from its timer, but its frames came every {frame:.1} ms (under {RAF_READY_FRAME_MS}): step it from requestAnimationFrame (VER-55)",
+                    "browser client {} was paced from its timer, but its frames came every {frame:.1} ms (under {RAF_READY_FRAME_MS}): step it from requestAnimationFrame (VER-56)",
                     r.client
                 )
             })
@@ -2852,7 +2852,7 @@ mod tests {
         let warned = browser_warnings(&report(web("timer", 16.7)));
         assert_eq!(warned.len(), 1);
         assert!(
-            warned[0].contains("client 2") && warned[0].contains("VER-55"),
+            warned[0].contains("client 2") && warned[0].contains("VER-56"),
             "{warned:?}"
         );
         assert!(browser_warnings(&report(web("timer", 66.6))).is_empty());
@@ -2860,7 +2860,7 @@ mod tests {
         let mut r = report(web("timer", 16.7));
         judge(&mut r);
         assert_eq!(r.warnings.len(), 1);
-        assert!(!r.failures.iter().any(|f| f.detail.contains("VER-55")));
+        assert!(!r.failures.iter().any(|f| f.detail.contains("VER-56")));
     }
 
     #[test]
