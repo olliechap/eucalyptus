@@ -6,7 +6,7 @@ use euc_reflect::settings::SettingValue;
 
 use crate::frame::{world_point, Draw, IsoFrame, Prim, Rgba8, Texel};
 use crate::projection::{IsoBasis, IsoProjection};
-use crate::shade::{IsoShading, Sun};
+use crate::shade::{IsoShading, Sun, MAX_SLOPE};
 
 /// `iso.edge_outlines`: darkens silhouettes and lightens rims where depth jumps between
 /// neighbouring pixels.
@@ -132,10 +132,41 @@ pub(crate) fn caster_projection(
     sun_projection(sun, pixels_per_metre, corners.into_iter())
 }
 
+/// `tan θ` for the slope-scaled shadow bias (ISO-40): θ the angle between a surface's
+/// `normal` (any length) and `toward_sun` (unit), capped at [`MAX_SLOPE`]. A surface facing
+/// away from the sun takes the cap; one without a normal (a sprite) takes 0.
+pub(crate) fn slope_tan(normal: Vec3, toward_sun: Vec3) -> f32 {
+    if normal == Vec3::ZERO {
+        return 0.0;
+    }
+    let c = normal.dot(toward_sun);
+    if c.is_nan() || c <= 0.0 {
+        return MAX_SLOPE;
+    }
+    (normal.cross(toward_sun).length() / c).min(MAX_SLOPE)
+}
+
+/// The shadow bias in metres along the sun (ISO-40): two sun texels, plus `slope_bias × tan θ`
+/// texels when the sun has a slope bias, θ between the sun and `normal`, the normal of the
+/// blocker the sun view holds. Where a surface would shadow itself the blocker is that
+/// surface, so the bias grows on grazing walls; where another caster blocks, its sunlit face
+/// has a small θ, so the shadow still meets the caster's foot. `basis` is the sun view's, which
+/// looks along the sunlight the shadows are cast by.
+pub(crate) fn shadow_bias(basis: &IsoBasis, slope_bias: f32, normal: Vec3) -> f32 {
+    let ppm = basis.pixels_per_metre;
+    let mut bias = 2.0 / ppm;
+    if slope_bias > 0.0 {
+        bias += slope_bias * slope_tan(normal, basis.toward_camera()) / ppm;
+    }
+    bias
+}
+
 /// Casters drawn from the sun, framed on their own bounds (ISO-15).
 pub(crate) struct SunView {
     basis: IsoBasis,
     view: IsoFrame,
+    /// [`Sun::slope_bias`] (ISO-40).
+    slope_bias: f32,
 }
 
 impl SunView {
@@ -147,11 +178,12 @@ impl SunView {
         Some(Self {
             basis: proj.basis(),
             view,
+            slope_bias: sun.slope_bias,
         })
     }
 
-    /// Whether a caster is nearer the sun than world point `p`, with two sun texels of slack so
-    /// a surface does not shadow itself.
+    /// Whether a caster is nearer the sun than world point `p`, with [`shadow_bias`] of slack
+    /// so a surface does not shadow itself.
     pub(crate) fn blocks(&self, p: Vec3) -> bool {
         let s = self.basis.world_to_screen(p);
         let (sx, sy) = (s.x.floor(), s.y.floor());
@@ -161,8 +193,9 @@ impl SunView {
         let Some(blocker) = self.view.texel(sx as u32, sy as u32) else {
             return false;
         };
-        let bias = 2.0 / self.basis.pixels_per_metre;
-        !blocker.is_empty() && blocker.depth > self.basis.depth(p) + bias
+        !blocker.is_empty()
+            && blocker.depth
+                > self.basis.depth(p) + shadow_bias(&self.basis, self.slope_bias, blocker.normal())
     }
 }
 
@@ -332,8 +365,6 @@ impl IsoFrame {
         let mut view = IsoFrame::new(sw, sh);
         view.draw(&sun_proj, casters);
         let sun_basis = sun_proj.basis();
-        // Two sun texels of slack, so a surface does not shadow itself.
-        let bias = 2.0 / sun_proj.pixels_per_metre;
         for y in 0..h {
             for x in 0..w {
                 let Some(p) = self.world_at(&basis, x, y) else {
@@ -347,8 +378,11 @@ impl IsoFrame {
                 let Some(blocker) = view.texel(sx as u32, sy as u32) else {
                     continue;
                 };
-                let shadowed = !blocker.is_empty() && blocker.depth > sun_basis.depth(p) + bias;
                 let i = (y * w + x) as usize;
+                // Two sun texels of slack and the slope's (ISO-40), so a surface does not
+                // shadow itself.
+                let bias = shadow_bias(&sun_basis, sun.slope_bias, blocker.normal());
+                let shadowed = !blocker.is_empty() && blocker.depth > sun_basis.depth(p) + bias;
                 self.texels_mut()[i].set_shadowed(shadowed);
             }
         }

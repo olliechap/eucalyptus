@@ -20,7 +20,8 @@ struct Params {
     sun_basis: vec4<f32>,
     // the sun view's pixels a metre, origin x, origin y, and the shadow bias in metres
     sun_view: vec4<f32>,
-    // the sun view's width and height (0 when there is none), 0, 0
+    // the sun view's width and height (0 when there is none), the sun's slope bias as f32 bits
+    // (ISO-40), 0
     sun_size: vec4<u32>,
     // the unit direction toward the sun, the ambient level clamped to 0..1
     light: vec4<f32>,
@@ -64,6 +65,8 @@ const DRAWN: u32 = 1u;
 const GROUND: u32 = 0x200u;
 const FLAG_DITHER: u32 = 1u;
 const RAMP_PAINT: u32 = 2u;
+// shade.rs MAX_SLOPE (ISO-40).
+const MAX_SLOPE: f32 = 8.0;
 
 // One triangle over the whole target.
 @vertex
@@ -136,7 +139,32 @@ fn blocked(q: vec2<i32>, s: vec4<u32>) -> bool {
     }
     let b = textureLoad(sun_surface, vec2<i32>(i32(sx), i32(sy)), 0);
     let sun_depth = v * p.sun_basis.z + w.z * p.sun_basis.w;
-    return b.w != 0u && depth_bits(b) > sun_depth + p.sun_view.w;
+    return b.w != 0u && depth_bits(b) > sun_depth + shadow_bias(normal_of(b));
+}
+
+// passes.rs shadow_bias (ISO-40): two sun texels, plus the slope bias times tan θ (capped at
+// MAX_SLOPE) texels, θ between the blocker's normal and the sun view's direction.
+fn shadow_bias(n: vec3<f32>) -> f32 {
+    let k = bitcast<f32>(p.sun_size.z);
+    var bias = p.sun_view.w;
+    if (k > 0.0) {
+        bias = bias + k * slope_tan(n) / p.sun_view.x;
+    }
+    return bias;
+}
+
+// passes.rs slope_tan, toward the sun as IsoBasis::toward_camera gives it from the sun view.
+fn slope_tan(n: vec3<f32>) -> f32 {
+    if (all(n == vec3<f32>(0.0))) {
+        return 0.0;
+    }
+    let cp = p.sun_basis.z;
+    let d = vec3<f32>(p.sun_basis.y * cp, p.sun_basis.x * cp, p.sun_basis.w);
+    let c = dot(n, d);
+    if (!(c > 0.0)) {
+        return MAX_SLOPE;
+    }
+    return min(length(cross(n, d)) / c, MAX_SLOPE);
 }
 
 // --- Shadows on chosen receivers (IsoFrame::shadows_with, ISO-13 from ISO-15) ---

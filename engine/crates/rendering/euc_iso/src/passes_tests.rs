@@ -16,6 +16,7 @@ fn low_sun() -> Sun {
     Sun {
         direction: Vec3::new(-0.5, -0.5, 0.5),
         ambient: 0.25,
+        ..Sun::default()
     }
 }
 
@@ -102,6 +103,7 @@ fn the_tower_shadows_the_ground_and_the_block() {
         &Sun {
             direction: Vec3::new(1.0, 0.0, 0.0),
             ambient: 0.2,
+            ..Sun::default()
         },
         &draws,
     );

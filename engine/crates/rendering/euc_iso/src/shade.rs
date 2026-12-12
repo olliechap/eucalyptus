@@ -335,24 +335,44 @@ impl Palette {
 }
 
 /// One sun and an ambient floor.
+///
+/// Build one with `..Sun::default()` after the fields you set: later rounds add fields.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sun {
     /// The direction toward the sun; normalised when used.
     pub direction: Vec3,
     /// The light level (0 to 1) a surface facing away from the sun, or in shadow, keeps.
     pub ambient: f32,
+    /// The slope-scaled part of the shadow bias (ISO-40), `k` in `(2 + k × tan θ)` sun texels,
+    /// θ the angle between a receiver's normal and the sun, `tan θ` capped at
+    /// [`MAX_SLOPE`]: a wall lit at a grazing angle takes no false shadow. 0 (the default) is
+    /// the fixed bias of two sun texels; 1 is what a low sun wants.
+    pub slope_bias: f32,
 }
+
+/// The most `tan θ` the slope-scaled shadow bias ([`Sun::slope_bias`]) counts (ISO-40).
+pub const MAX_SLOPE: f32 = 8.0;
 
 impl Default for Sun {
     fn default() -> Self {
         Self {
             direction: Vec3::new(0.1, 0.6, 0.8),
             ambient: 0.25,
+            slope_bias: 0.0,
         }
     }
 }
 
 impl Sun {
+    /// The sun with a slope-scaled shadow bias of `k` (ISO-40), in every shadow pass that
+    /// takes it, live and baked, CPU and GPU. A `k` that is not positive and finite is 0.
+    pub fn with_slope_bias(self, k: f32) -> Self {
+        Self {
+            slope_bias: if k.is_finite() && k > 0.0 { k } else { 0.0 },
+            ..self
+        }
+    }
+
     /// The light level (0 to 1) of a surface facing `normal`, lit or in shadow.
     pub fn light(&self, normal: Vec3, lit: bool) -> f32 {
         let ambient = self.ambient.clamp(0.0, 1.0);

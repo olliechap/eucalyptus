@@ -274,7 +274,7 @@ impl IsoGpuPasses {
                 gpu.destroy_frame(f);
                 return Err(e);
             }
-            sun_params(&mut params, &v);
+            sun_params(&mut params, &v, sun.slope_bias);
             sun_frame = Some(f);
         }
         let sun_surface = sun_frame.as_ref().map_or(frame.surface(), |f| f.surface());
@@ -462,7 +462,7 @@ impl IsoGpuPasses {
                 gpu.destroy_frame(f);
                 return Err(e);
             }
-            sun_params(&mut params, &v);
+            sun_params(&mut params, &v, sun.slope_bias);
             sun_frame = Some(f);
         }
         let mut words: Vec<u32> = codes.iter().map(|c| u32::from(*c)).collect();
@@ -664,14 +664,16 @@ fn pass(
     Ok(Pass { pipeline, layout })
 }
 
-/// The sun view's slots of the pass parameters.
-pub(super) fn sun_params(params: &mut Params, v: &IsoGpuSunView) {
+/// The sun view's slots of the pass parameters, with the sun's slope-scaled bias (ISO-40).
+pub(super) fn sun_params(params: &mut Params, v: &IsoGpuSunView, slope_bias: f32) {
     let sb = v.projection.basis();
     params.vec4f(4, [sb.cos_yaw, sb.sin_yaw, sb.cos_pitch, sb.sin_pitch]);
     // Two sun texels of slack, so a surface does not shadow itself.
     let bias = 2.0 / v.projection.pixels_per_metre;
     params.vec4f(5, [sb.pixels_per_metre, sb.origin.x, sb.origin.y, bias]);
-    params.vec4u(6, [v.width, v.height, 0, 0]);
+    // As shadow_bias: a slope bias that is not above 0 adds nothing.
+    let slope = if slope_bias > 0.0 { slope_bias } else { 0.0 };
+    params.vec4u(6, [v.width, v.height, slope.to_bits(), 0]);
 }
 
 fn check_light(frame: &IsoGpuFrame, light: &IsoGpuLight) -> Result<(), RhiError> {

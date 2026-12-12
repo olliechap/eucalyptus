@@ -75,6 +75,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Night: an ambient colour and pools of light round the player and flares | `euc_iso::IsoLights` with `PointLight`s, `IsoFrame::light` (or `light_parallel`); `light_rgba` for figures drawn without depth |
 | A roof's gable ends or a box's walls in another paint | `Draw::with_side_paint` |
 | Shadows only on the ground, or added to shadows already marked | `IsoFrame::shadows_with` with `ShadowPass` and `ShadowReceivers::Ground`, `ShadowPass::keeping` |
+| Long shadows from a low sun without stripes on the walls it grazes | `Sun::with_slope_bias(1.0)` (live and baked shadows, CPU and GPU) |
 | Shadows of static scenery without drawing every caster each frame | `ChunkCache::with_baked_shadows`, then `shadows_with(.., keeping())` for the moving casters |
 | `compose` over the job pool | `ChunkCache::compose_parallel` |
 | Moving water recoloured over the job pool | `IsoFrame::repaint_animated_parallel` |

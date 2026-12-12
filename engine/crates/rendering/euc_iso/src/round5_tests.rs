@@ -48,6 +48,7 @@ fn steps_on_a_floor(ramp: Ramp, level: f32, shading: IsoShading) -> [usize; 5] {
     let sun = Sun {
         direction: Vec3::new(1.0, 0.0, 0.0),
         ambient: level,
+        ..Sun::default()
     };
     let mut palette = Palette::default();
     let id = palette.add(ramp);

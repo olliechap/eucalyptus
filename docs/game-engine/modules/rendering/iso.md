@@ -143,6 +143,12 @@ figure on a deck). `IsoFrame::set_paper` gives empty pixels a colour in `rgba` a
 the texels staying empty; `IsoCamera::fit_box` frames a diorama room at whole pixels a metre and
 returns the share of the view it covers. Filed: ISO-40 (slope-scaled shadow bias).
 
+**Built (the fifth round's shading, review).** A slope-scaled shadow bias (ISO-40):
+`Sun::with_slope_bias(k)` makes the bias `(2 + k × tan θ)` sun texels, θ between the sun and the
+blocker's normal, capped at `MAX_SLOPE`, in every shadow pass, live and baked, CPU and GPU, so a
+wall a low sun grazes takes no stripes while shadows still meet their casters' feet. The default
+(0) is the old fixed bias.
+
 **Done (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
 when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and
 `IsoGpu::ready` says whether every pipeline on the device has settled, so a page draws its first

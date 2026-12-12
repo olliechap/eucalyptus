@@ -2684,7 +2684,7 @@ the paper already.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-04, ISO-15, ISO-13 | todo |
+| P4 | S | ISO-04, ISO-15, ISO-13 | review |
 
 **Goal.** Walls lit at a grazing angle by a low sun take no false shadow (thin vertical stripes),
 so games can keep `ShadowReceivers::All` with long shadows.
@@ -2692,17 +2692,18 @@ so games can keep `ShadowReceivers::All` with long shadows.
 **Read first.** ISO-04, ISO-15, ISO-16; `passes.rs` (the bias of 2 pixels of the sun view, in
 `shadows_with` and the baked shadows), `gpu/passes.wgsl` (`fs_shadow`).
 
-**Change.** `passes.rs`, `bake.rs`, the GPU shadow pass and mark pass.
+**Change.** `shade.rs`, `passes.rs`, the GPU shadow pass and mark pass.
 
 **API.**
 
 ```rust
-impl ShadowPass { pub fn with_slope_bias(self, k: f32) -> Self; } // default 1
+impl Sun { pub fn with_slope_bias(self, k: f32) -> Self; } // Sun gains `pub slope_bias: f32`, default 0
+pub const MAX_SLOPE: f32 = 8.0;
 ```
 
 **Steps.** The bias becomes `(2 + k × tan θ) / sun pixels a metre`, θ the angle between the
-receiver's normal and the sun, `tan θ` capped at 8. Baked and live shadows use the same formula.
-`k = 0` is today's bias.
+sun and the normal of the blocker the sun's view holds, `tan θ` capped at `MAX_SLOPE`. Baked and
+live shadows use the same formula. `k = 0` is today's bias and the default.
 
 **Tests.** `a_grazing_wall_takes_no_stripes` (a wall facing +y under a low sun: no shadowed texel
 on it that no caster covers, with `k` 1, and stripes with `k` 0); `slope_bias_zero_is_unchanged`
@@ -2713,6 +2714,30 @@ on it that no caster covers, with `k` 1, and stripes with `k` 0); `slope_bias_ze
 **Done when.** `cargo test -p euc_iso`, clippy and fmt.
 
 **Review.** Contact shadows at a wall's foot still show (the bias does not detach them).
+
+**Built (review).** As above, with three changes from the first text. The slope bias is on
+`Sun` (`Sun::with_slope_bias`, field `slope_bias`), not `ShadowPass`: every shadow pass already
+takes the sun, so the live passes (`shadows`, `shadows_with`), the CPU's baked shadows and the
+GPU chunk cache's marks all read it with no new builder on either chunk cache, and a cache's
+baked shadows key on it with the sun. The default is 0, not 1, so existing output and the hash
+goldens do not move; a game with a low sun sets 1. θ is measured at the blocker the sun's view
+holds, not at the receiver: where a surface would shadow itself the blocker is that surface, so
+grazing walls lose their stripes the same, but where another caster blocks, its sunlit face is
+not steep to the sun, so the bias stays small and the shadow still meets the caster's foot. At the
+receiver, ground under a sun 19° up would take nearly three more sun texels and the shadow would
+part from a wall's foot by about half a metre at 10 pixels a metre. A sprite (no normal) takes
+no slope. Tests: `a_grazing_wall_takes_no_stripes`, `the_slope_bias_keeps_contact_shadows`,
+`slope_bias_zero_is_unchanged` and `baked_and_live_shadows_take_the_same_slope_bias`
+(`round5_shading_tests.rs`); `the_slope_bias_matches_the_cpu` (`gpu/round5_tests.rs`, exact on
+lavapipe). A `Sun` built by struct literal adds `..Sun::default()`.
+
+Still open:
+
+- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+  `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with
+  `marks.wgsl` (`iso.gpu.marks.shadow`, `iso.gpu.marks.decal`, `iso.gpu.marks.decal_ground`,
+  `iso.gpu.marks.seed`) are rebuilt from new text (`blocked` adds the slope bias); their bind
+  group layouts are unchanged.
 
 ## Module rules for implementers
 

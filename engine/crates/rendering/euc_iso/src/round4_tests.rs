@@ -33,6 +33,7 @@ fn sun() -> Sun {
     Sun {
         direction: Vec3::new(-0.5, -0.3, 0.8),
         ambient: 0.2,
+        ..Sun::default()
     }
 }
 
@@ -495,6 +496,7 @@ fn shading_follows_the_sun_and_the_palette() {
     let noon = Sun {
         direction: Vec3::new(0.1, 0.2, 1.0),
         ambient: 0.4,
+        ..Sun::default()
     };
     assert_eq!(c.shade_baked(&palette, &noon, &shading), chunks);
     let mut plain = cache(true, true);
