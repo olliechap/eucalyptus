@@ -35,6 +35,8 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | NPC sight cone, hearing and reaction delay | `euc_gameplay_topdown::Perception`, `SoundEvent`, `heard_by` |
 | A camera that follows with a dead zone | `euc_gameplay_topdown::FollowCamera2d` (any units, so projected pixels work too) |
 | Several places (outdoor areas, rooms) kept apart, with a fade between them | `euc_gameplay_topdown::Places<P>` (`go`, `take_exit`, `tick` gives the `PlaceChange` at the midpoint, `fade()` for a canvas grade or dither dissolve) and `ExitZone`; one `CollisionWorld` and `ChunkCache` per place, not one world cleared on each move |
+| Putting the player in a place with no transition (a loaded save, waking up, a test), a teleport within one place, a fade-in alone, or calling a move off | `Places::set_active`, `Places::hop` or `go_to(id, secs, Arrival)` (a `PlaceChange` with `from == to`), `Places::fade_in`, `Places::cancel` (GAME-59), not `go(id, 0.0)` then `tick(0.0)` or a jump of your own |
+| The heading the player arrives with through an exit, and which exit it was | `ExitZone::with_facing` and `with_tag`, read off the `PlaceChange`'s `facing` and `tag` (GAME-59), not a lookup of your own |
 
 ## Big and endless maps
 
@@ -168,3 +170,5 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | A game built into a folder a browser plays, and served on loopback | `cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--serve]` (BUILD-30); add `--package <dir>` for the hashed, precompressed release (PKG-24) |
 | Playing that build in headless Chromium, failing on any console error | `xtask web ... --smoke [shot.png]` (VER-31) |
 | Checking that build where there is no browser: every wasm import provided by the JS, every export the JS calls in the wasm | `xtask web ... --smoke --no-browser` (with `--package` for the release; VER-55), instead of a script of your own |
+| Checking a game's own page against that build: its imports, the names it takes from the module and reads off the wasm's exports, the files it names and the wasm it loads | `xtask web ... --smoke --no-browser --page <page.html>` (or with the browser smoke; VER-57), instead of a script of your own |
+| Building a game whose folder cannot run programs (a mount without exec) | nothing: `xtask web` builds an outside game under the engine's `target/web-games/` (VER-58); `--target-dir <dir>` or `CARGO_TARGET_DIR` picks another |

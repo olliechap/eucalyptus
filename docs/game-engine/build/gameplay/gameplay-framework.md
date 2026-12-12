@@ -2769,6 +2769,74 @@ a `SceneGrade`), the framework spec and `progress.md`. Tests (`tests.rs`):
 `a_transition_switches_at_its_midpoint`, `fade_rises_and_falls`,
 `going_to_the_active_place_does_nothing`, `exit_zones_send_to_their_place`.
 
+### GAME-59 Places: set the place, hop, fade in, cancel, and an exit's facing and tag
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | GAME-58 | review |
+
+**Goal.** A game built on GAME-58's `Places` hit five gaps. It could not put the player in a
+place without a transition (a loaded save, waking up somewhere, a test), so it called `go(id, 0.0)`
+then `tick(0.0)`. `go` refuses the active place, so a teleport that lands in the same area needed
+the game's own jump. There was no fade-in alone for a first frame or the start of a day.
+`ExitZone` carries `arrive` but no facing, so the game looked the heading up again. A move could
+not be cancelled.
+
+**Read first.** GAME-58; `euc_gameplay_topdown/src/places.rs`; `Dir8::from_heading`.
+
+**Change.** `places.rs`, `lib.rs` (export `Arrival`), `tests.rs`; the framework spec,
+`progress.md`, `what-to-use.md`, the guide's places page and the make-a-game skill.
+
+**API.**
+
+```rust
+pub struct Arrival { pub at: Option<Vec2>, pub facing: Option<f32>, pub tag: u32 }
+impl Arrival { pub fn at(pos: Vec2) -> Self; pub fn facing(self, heading: f32) -> Self; pub fn tag(self, tag: u32) -> Self }
+impl From<&ExitZone> for Arrival;
+pub struct ExitZone { pub min: Vec2, pub max: Vec2, pub to: PlaceId, pub arrive: Vec2,
+                      pub facing: Option<f32>, pub tag: u32 }
+impl ExitZone { pub fn new(min: Vec2, max: Vec2, to: PlaceId, arrive: Vec2) -> Self;
+                pub fn with_facing(self, heading: f32) -> Self; pub fn with_tag(self, tag: u32) -> Self }
+pub struct PlaceChange { pub from: PlaceId, pub to: PlaceId, pub arrive: Option<Vec2>,
+                         pub facing: Option<f32>, pub tag: u32 }
+impl PlaceChange { pub fn is_hop(&self) -> bool }
+impl<P> Places<P> {
+    pub fn set_active(&mut self, id: PlaceId) -> bool;
+    pub fn go_to(&mut self, to: PlaceId, secs: f32, arrival: Arrival) -> bool;
+    pub fn hop(&mut self, secs: f32, arrive: Vec2) -> bool;
+    pub fn fade_in(&mut self, secs: f32) -> bool;
+    pub fn cancel(&mut self) -> bool;
+}
+```
+
+**Steps.** `set_active` switches at once with no `PlaceChange` and drops a running transition
+(its switch never comes; `fade()` is 0). `go_to` is `go` with an `Arrival`, and its `to` may be
+the active place: a hop still fades and still reports a `PlaceChange` (from == to) at its
+midpoint. `go` and `take_exit` keep refusing the active place. `fade_in(secs)` is the second half
+of a transition already switched: `fade()` falls from 1 to 0, nothing is reported, and it counts
+as a transition (`is_moving`, no `go` meanwhile). `cancel()` before the midpoint mirrors the time
+run so far into a fade back with no change and returns true; from the midpoint on it returns
+false and the move runs on, since the place has changed and the game has had its `PlaceChange`.
+Facing is a heading in radians from +x toward +y; the tag is a game's own `u32`, carried only.
+
+**Tests.** `set_active_moves_at_once_and_drops_a_transition`,
+`a_hop_stays_in_the_place_and_reports_at_its_midpoint`, `fade_in_falls_from_one_with_no_change`,
+`cancel_before_the_midpoint_fades_back_with_no_change`; GAME-58's tests with the new fields.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_gameplay_topdown`, clippy and fmt.
+
+**Review.** Ticks only, no clock; still no renderer or iso type. Adding `facing` and `tag` breaks a
+struct literal of `ExitZone` or `PlaceChange` in a game: `ExitZone::new` builds one without them.
+
+**Built (review).** As above. The tag is a `u32`, not a type parameter, so `Places<P>`,
+`ExitZone` and `PlaceChange` keep one parameter and stay `Copy`. A same-place exit zone is taken
+with `go_to(exit.to, secs, (&exit).into())`; `take_exit` still refuses it. `set_active` of the
+active place returns true and still drops a transition; an unknown id returns false and changes
+nothing. A cancelled move, a fade-in and a move past its midpoint all return false from
+`cancel`. Tests: the four above (52 in the crate).
+
 ## Module rules for implementers
 
 1. Players, bots and NPCs share one path for movement, weapons and damage.

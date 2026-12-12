@@ -36,7 +36,7 @@ pub use dir8::Dir8;
 pub use euc_gameplay_stamina::{Stamina, StaminaParams};
 pub use follower::{FollowStatus, GridPathFollower};
 pub use perception::{heard_by, Awareness, Perception, PerceptionParams, SoundEvent, TopDownSight};
-pub use places::{ExitZone, PlaceChange, PlaceId, Places};
+pub use places::{Arrival, ExitZone, PlaceChange, PlaceId, Places};
 pub use walker::{Walker, WalkerParams};
 pub use world::{TopDownGrid, TopDownWorld};
 // The types a `TopDownWorld` implementation names, so a game needs no direct dependency on the

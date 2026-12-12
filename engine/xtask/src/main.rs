@@ -1828,6 +1828,30 @@ fn web(args: Vec<String>) {
         }
         None => built.dir.clone(),
     };
+    // A game's own page is checked without a browser in either mode (VER-56); the browser
+    // smoke still plays the page xtask writes.
+    if let Some(page) = &args.page {
+        match web_static::check_page(page) {
+            Ok(check) => {
+                println!("{}", check.line(page));
+                let built_module = fs_canon(&built.dir.join("game.js"));
+                if fs_canon(&check.module) != built_module {
+                    println!(
+                        "  note: the page loads {}, not this build's {}",
+                        check.module.display(),
+                        built.dir.join("game.js").display()
+                    );
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "web page: {} does not hold together:\n{err}",
+                    page.display()
+                );
+                std::process::exit(1);
+            }
+        }
+    }
     if args.smoke.is_some() && args.no_browser {
         match web_static::check_site(&site) {
             Ok(check) => println!("{}", check.line()),
@@ -1870,6 +1894,11 @@ fn web(args: Vec<String>) {
         eprintln!("{err}");
         std::process::exit(1);
     }
+}
+
+/// `path` canonicalised, or as it is when it cannot be.
+fn fs_canon(path: &std::path::Path) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Compares the fixture's smoke screenshot with its golden by FLIP at the verify settings'
