@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [package.metadata.euc]
-side = "client"
+side = "tool"
 ships = false
 
 # A lean client (`net` only, no world features, no GPU context, no TLS) around the soak scene's
@@ -18,7 +18,7 @@ euc_client = { workspace = true, features = ["net"] }
 euc_gameplay_net = { workspace = true, features = ["tools"] }
 euc_replication = { workspace = true, features = ["tools"] }
 euc_transport = { workspace = true }
-euc_verify_scenes = { workspace = true }
+euc_verify_scenes = { workspace = true, features = ["digests"] }
 serde_json = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

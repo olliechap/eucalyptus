@@ -386,6 +386,7 @@ impl ServerTrack {
 
     /// Starts the window.
     pub fn begin(&mut self, part: &ServerPart) {
+        #[cfg(feature = "digests")]
         lock(&part.replication).set_digest_sampler(Some(DIGEST_SAMPLER));
         let conns = conns(part, self.clients);
         let mut world = lock(&part.world);
@@ -407,6 +408,7 @@ impl ServerTrack {
     /// time.
     pub fn tick(&mut self, part: &ServerPart, tick: u64, tick_us: u32) {
         let conns = conns(part, self.clients);
+        #[cfg(feature = "digests")]
         if self.measuring {
             let replication = lock(&part.replication);
             for (i, conn) in conns.iter().enumerate() {
@@ -1121,6 +1123,7 @@ impl ClientTrack {
     /// partners keep one phase across processes, and an on-screen jump over `snap_m` counts as a
     /// visible snap.
     pub fn begin(&mut self, client: &Client, script_start: u64, snap_m: f64) {
+        #[cfg(feature = "digests")]
         lock(&client.replication).set_digest_sampler(Some(DIGEST_SAMPLER));
         *lock(&client.start) = Some(script_start);
         self.snap_m = snap_m;
@@ -1139,6 +1142,7 @@ impl ClientTrack {
     /// After every one of its ticks. The weapon record is drained here: the soak reads the
     /// ticks its prediction ran this tick, re-simulated ones included.
     pub fn tick(&mut self, client: &Client) {
+        #[cfg(feature = "digests")]
         if self.measuring {
             take_digests(
                 lock(&client.replication).snapshot_digests(),
@@ -1479,13 +1483,17 @@ pub const CLIENT_LISTS: [&str; 4] = ["shots", "corrected_m", "seconds", "digests
 /// messages a sample.
 pub const MAX_DIGESTS: usize = 7200;
 
-/// Every side samples REPL-47's snapshot digests once a second in the window (VER-34).
+/// Every side samples REPL-47's snapshot digests once a second in the window (VER-34), in a
+/// build with this crate's `digests` feature: the session children and the browser page, never
+/// `net-soak`, whose tree keeps replication's `tools` off (L4/L8).
+#[cfg(feature = "digests")]
 pub const DIGEST_SAMPLER: euc_replication::DigestSampler =
     euc_replication::DigestSampler { every_ticks: 60 };
 
 /// Moves the digests in `ring` newer than `newest` into `into`, as `[tick, piece, digest,
 /// entities]`, up to [`MAX_DIGESTS`]. A tick's pieces are sampled in one flush, so they arrive
 /// together and none is taken twice.
+#[cfg(feature = "digests")]
 fn take_digests<'a>(
     ring: impl Iterator<Item = &'a euc_replication::SnapshotDigest>,
     into: &mut Vec<[u64; 4]>,

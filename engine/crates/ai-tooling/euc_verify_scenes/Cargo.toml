@@ -27,8 +27,7 @@ euc_kernel = { workspace = true }
 euc_math = { workspace = true }
 euc_netcode = { workspace = true }
 euc_physics = { workspace = true }
-# REPL-47's snapshot digests, which the soak compares across processes (VER-34).
-euc_replication = { workspace = true, features = ["tools"] }
+euc_replication = { workspace = true }
 euc_transport = { workspace = true }
 # The UDP session's stdin and stdout lines (MCP-23, PR 2 layering addendum L1).
 serde_json = { workspace = true }
@@ -44,6 +43,10 @@ web-time = { workspace = true }
 # through dev-dependencies (euc_engine_mcp's `test-hooks`, which only its own dev-dependency turns
 # on), so no normal build resolves it.
 test-hooks = []
+# REPL-47's snapshot digests in the soak's records (VER-34): the sides that sample them (the
+# session children and the browser page) turn it on; `net-soak`, which only compares them, never
+# does, so its tree keeps replication's `tools` off (L4/L8).
+digests = ["euc_replication/tools"]
 
 [lints.rust]
 unsafe_code = "forbid"
