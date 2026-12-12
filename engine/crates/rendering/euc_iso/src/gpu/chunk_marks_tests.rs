@@ -28,6 +28,7 @@ fn sun() -> Sun {
     Sun {
         direction: Vec3::new(0.6, 0.2, 0.5),
         ambient: 0.25,
+        ..Sun::default()
     }
 }
 

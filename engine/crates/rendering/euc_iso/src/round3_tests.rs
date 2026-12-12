@@ -31,6 +31,7 @@ fn low_sun() -> Sun {
         // Behind the scene from the camera (which looks from +x +y), so shadows fall toward it.
         direction: Vec3::new(-0.6, -0.4, 0.6),
         ambient: 0.25,
+        ..Sun::default()
     }
 }
 

@@ -13,6 +13,7 @@
 
 mod wire;
 
+pub mod gateway;
 pub mod link;
 pub mod process;
 pub mod soak;

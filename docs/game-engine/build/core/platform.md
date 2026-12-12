@@ -2268,7 +2268,7 @@ also `wasm_bindgen_test`s: `euc_platform` joins `xtask wasm-test`'s crates and b
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | PLAT-24 | todo |
+| P4w | S | PLAT-24 | review |
 
 **Goal.** On a phone or tablet, in the browser or natively, the first finger moves the cursor
 and presses the primary mouse button, so `Client::cursor_canvas`, `euc_ui`'s pointer and a
@@ -2285,13 +2285,17 @@ controls.
 
 ```rust
 pub enum PointerKind { Mouse, Touch }
+pub enum TouchPhase { Started, Moved, Ended, Cancelled }
+pub enum RawInputKind { /* as now */ Touch { id: u64, phase: TouchPhase, x: f32, y: f32, primary: bool } }
 impl RawInput { pub fn pointer_kind(&self) -> PointerKind; } // the kind that moved the cursor last
 ```
 
-**Steps.** `WindowEvent::Touch` for the first finger down: cursor to its position, then a left
-press; moved: cursor; ended or cancelled: left release. Other fingers are ignored until the
-first lifts. A mouse event switches the kind back. The page's canvas gets `touch-action: none`
-so the browser does not scroll or zoom instead.
+**Steps.** `WindowEvent::Touch` becomes a `RawInputKind::Touch` on `DeviceId::MOUSE`, every
+finger with its id, so INPUT-19 can read several at once. `RawInput::push` makes the first finger
+down the pointer: cursor to its position, then a left press; moved: cursor; ended or cancelled:
+left release. Other fingers are not the pointer until the first lifts. A mouse event switches the
+kind back. The page's canvas gets `touch-action: none` so the browser does not scroll or zoom
+instead.
 
 **Tests.** `a_tap_presses_and_releases_at_its_position`; `a_second_finger_is_ignored`;
 `a_cancelled_touch_releases`; `mouse_after_touch_switches_the_kind`.
@@ -2302,6 +2306,100 @@ so the browser does not scroll or zoom instead.
 `xtask web --smoke`.
 
 **Review.** No gesture recognition (pinch, long press): that is a later WP if a game asks.
+
+**Built (review).** As above, with one change to the API: the emulation lives in `RawInput::push`
+rather than in the window-event conversion, so every finger stays in the ring as a
+`RawInputKind::Touch { id, phase, x, y, primary }` (INPUT-19 reads them) and anything pushed
+by hand or replayed behaves the same. `raw_from_window_event` turns `WindowEvent::Touch` into one
+(physical window pixels, like the cursor). `push` sets `primary` on the first finger down while
+none is, and pushes that finger's position as `MousePosition` and its touch as a left press and
+release: the touch first when it starts or moves, last when it lifts, so a reader can tell which
+mouse events a finger made. A move or lift of a finger never seen down is kept but is never the
+pointer. Losing focus cancels every finger still down (and so releases the press), as UI-17 does
+for keys. `RawInput::pointer_kind` (and `euc_client::Input::pointer_kind`) is `Touch` from the
+primary finger's first event until a mouse's motion, button or wheel. `Client::push_input` fits
+a finger's position to the drawing size as it does the cursor's, so `Client::cursor_canvas` and
+`euc_ui`'s pointer work with a finger. The client sets `touch-action: none` on the canvas it
+takes (`web::take_touch`), and the page `xtask web` writes has it in its style too. Recordings
+carry touches (`.mrec` event kind 11). Tests (`winit_input.rs`):
+`a_tap_presses_and_releases_at_its_position`, `a_second_finger_is_ignored`,
+`a_cancelled_touch_releases` (and focus loss), `mouse_after_touch_switches_the_kind`; the `.mrec`
+round trip and fuzz corpus have a touch.
+
+Still open:
+- `xtask web --smoke` was not run here (no browser in the container); a phone check of a tap on
+  the canvas is a person check.
+- On Windows a touch also arrives as the OS's own promoted mouse events; the press is then seen
+  twice, which a button track takes as one, but a check on a touch screen is still to do.
+
+### PLAT-38 Page hidden, and no context menu over the canvas
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | PLAT-24 | review |
+
+**Goal.** A web game goes quiet and stops its clock when its tab is hidden, and resumes when it
+is shown, with no game code; and right-click over the canvas reaches the game instead of the
+browser's menu. Asked for by a game whose sound kept playing in a hidden tab and which binds a
+right-button hold.
+
+**Read first.** `euc_platform/src/page.rs`, `euc_client/src/web.rs`, the client's frame clock and
+audio pause.
+
+**Change.** `page.rs`, `web.rs`.
+
+**API.**
+
+```rust
+pub enum PageEvent { Hidden, Shown }
+pub struct PagePause; // new(pause_when_hidden), apply(PageEvent) -> Option<PageEvent>, paused(), frame_dt(dt)
+pub struct PageWatch; // wasm32: start(canvas, context_menu, wake) -> Option<Self>, take() -> Vec<PageEvent>
+impl Client { pub fn page_hidden(&self) -> bool; }
+pub struct ClientDesc { /* as now */ pub pause_when_hidden: bool, pub canvas_context_menu: bool }
+impl AudioEngine { pub fn set_output_paused(&mut self, paused: bool) -> Result<(), AudioError>; }
+```
+
+**Steps.** `visibilitychange` and `pagehide` raise `PageEvent`s; with `pause_when_hidden` (on by
+default) the client pauses the audio engine and holds the tick clock while hidden, and the first
+frame after shown does not catch up the hidden time. `contextmenu` on the canvas is cancelled
+unless `canvas_context_menu`.
+
+**Tests.** `hidden_pauses_audio_and_the_clock` (a fake page in node); `shown_does_not_catch_up`;
+`the_context_menu_is_cancelled_over_the_canvas`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_client`, the wasm tests, clippy (wasm32), fmt and `xtask web --smoke`.
+
+**Review.** Native builds unchanged.
+
+**Built (review).** `page.rs` has `PageEvent`, `PagePause` (the bookkeeping: repeats ignored,
+`paused()` only with pausing on, `frame_dt` 0 while paused) and, on wasm32, `PageWatch`: the
+document's `visibilitychange` (by `document.hidden`), the window's `pagehide` and `pageshow` (not
+while still hidden) queue `PageEvent`s and call a `wake` callback; a `contextmenu` listener on the
+canvas, in the capture phase, cancels the menu, or with `canvas_context_menu` stops the event
+reaching winit's own listener (which would cancel it) so the browser shows its menu. Its listeners
+go when it is dropped. The web runner makes a `PageWatch` once the game is made, with an
+`EventLoopProxy` as `wake`, and applies the events in `user_event`, at once, since a hidden page
+runs no animation frames; it no longer takes winit's `Occluded`, which also fires when the canvas
+is merely scrolled out of view. A page opened in a background tab starts hidden. The client's
+rule is `page_actions` (pure, tested natively): hidden mutes at once (as before) and, with
+`pause_when_hidden`, pauses the sound output; shown undoes both and restarts the frame pacer,
+and `begin_frame` takes `PagePause::frame_dt`, so the clock holds while hidden and the first frame
+back is one step. Pausing the output needed `AudioEngine::set_output_paused` in `euc_audio`
+(cpal's `pause`/`play`, which suspends and resumes a browser's audio context; nothing for an
+engine without a device): a small addition outside the WP's named files. Tests:
+`hidden_pauses_audio_and_the_clock` and `shown_does_not_catch_up` (`euc_client`, natively, on the
+client's rule and frame pacer), `page_events_change_the_pause_once` (`euc_platform`), and the
+browser tests `page::web_tests::hidden_and_shown_raise_page_events` and
+`page::web_tests::the_context_menu_is_cancelled_over_the_canvas` on stand-in event targets in
+node, both in `xtask wasm-test`'s `REQUIRED`.
+
+Still open:
+- `xtask web --smoke` was not run here (no browser in the container); switching tabs in a real
+  browser (sound stops and comes back where it was, no jump in the game) and a right-button hold
+  on the canvas are person checks.
+- `set_output_paused` on a real device has no automated test (cpal's stream needs a device).
 
 ## Module rules for implementers
 

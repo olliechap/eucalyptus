@@ -39,6 +39,8 @@ proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote = { workspace = true }
 # `xtask cache` (BUILD-10): snapshot packs through the one zstd wrapper, and their hashes.
 euc_compress = { workspace = true }
+# The browser soak's dev sign-in token (VER-34, ONLN-26): minted here, never in the page.
+euc_online = { workspace = true, features = ["tools"] }
 blake3 = { workspace = true }
 
 [dev-dependencies]

@@ -167,6 +167,7 @@ fn dither_off_shows_hard_bands() {
     let sun = Sun {
         direction: Vec3::new(0.0, 0.0, 1.0),
         ambient: 0.6,
+        ..Sun::default()
     };
     let mut palette = Palette::default();
     let id = palette.add(grey_ramp());
@@ -198,6 +199,7 @@ fn dither_off_shows_hard_bands() {
     let sun = Sun {
         direction: Vec3::new(1.0, 0.0, 0.0),
         ambient: 0.6,
+        ..Sun::default()
     };
     let count = |dither: bool| {
         let mut frame = IsoFrame::new(32, 32);

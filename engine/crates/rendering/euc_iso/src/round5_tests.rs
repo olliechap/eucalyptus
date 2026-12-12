@@ -48,6 +48,7 @@ fn steps_on_a_floor(ramp: Ramp, level: f32, shading: IsoShading) -> [usize; 5] {
     let sun = Sun {
         direction: Vec3::new(1.0, 0.0, 0.0),
         ambient: level,
+        ..Sun::default()
     };
     let mut palette = Palette::default();
     let id = palette.add(ramp);
@@ -355,4 +356,221 @@ fn bad_scales_change_nothing() {
             .collect();
         assert_eq!(scaled, figure(), "{k}");
     }
+}
+
+// ISO-37, ISO-38 and ISO-39, from the second round of the same notes.
+
+#[test]
+fn a_translated_draw_moves_every_point_and_its_anchor() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let up = Vec3::new(0.0, 0.0, 0.4);
+    let moved: Vec<Draw<'_>> = figure().into_iter().map(|d| d.translated(up)).collect();
+    let Prim::Capsule { a, b, radius } = moved[2].prim else {
+        panic!("a capsule")
+    };
+    assert_eq!(
+        (a, b, radius),
+        (Vec3::new(0.3, 0.0, 0.6), Vec3::new(0.3, 0.0, 1.1), 0.08)
+    );
+    // Up only: the anchor, a ground point, stays.
+    assert_eq!(moved[0].anchor, Some(Vec2::new(0.5, 0.5)));
+    assert_eq!(
+        figure()[0].translated(Vec3::new(1.0, -2.0, 0.0)).anchor,
+        Some(Vec2::new(1.5, -1.5))
+    );
+    // Straight up in the world is straight up on the screen: the frame moves by whole rows.
+    let still: Vec<Draw<'_>> = figure()
+        .into_iter()
+        .map(|d| d.translated(Vec3::ZERO))
+        .collect();
+    assert_eq!(hash(&drawn(&still)), hash(&drawn(&figure())));
+    assert_ne!(hash(&drawn(&moved)), hash(&drawn(&figure())));
+}
+
+#[test]
+fn paper_fills_empty_pixels_and_only_them() {
+    let mut frame = drawn(&figure());
+    let drawn_px = frame.texels().iter().filter(|t| !t.is_empty()).count();
+    assert!(drawn_px > 100);
+    assert_eq!(frame.paper(), [0; 4]);
+    let before = frame.rgba().to_vec();
+    frame.set_paper([250, 248, 240, 255]);
+    let after = frame.rgba().to_vec();
+    for (i, t) in frame.texels().iter().enumerate() {
+        let px = &after[i * 4..i * 4 + 4];
+        if t.is_empty() {
+            assert_eq!(px, [250, 248, 240, 255]);
+            assert_eq!(&before[i * 4..i * 4 + 4], [0, 0, 0, 0]);
+        } else {
+            assert_eq!(px, t.color);
+        }
+    }
+    // The texels stay empty for every pass.
+    assert_eq!(
+        frame.texels().iter().filter(|t| !t.is_empty()).count(),
+        drawn_px
+    );
+}
+
+#[test]
+fn a_fitted_room_fills_the_view_and_is_centred() {
+    use crate::IsoCamera;
+    let mut cam = IsoCamera::new(IsoProjection::dimetric_2to1(10.0), Vec2::new(320.0, 180.0));
+    let (lo, hi) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 3.0, 2.5));
+    let cover = cam.fit_box(lo, hi, 0.7);
+    let ppm = cam.projection.pixels_per_metre;
+    assert_eq!(ppm, ppm.floor());
+    assert!(ppm > 10.0, "{ppm}");
+    // Every corner lands inside the view, and the box fills 70% of one axis less a pixel a
+    // metre's rounding.
+    let proj = cam.view_projection();
+    let (mut a, mut b) = (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN));
+    for i in 0..8 {
+        let p = Vec3::new(
+            if i & 1 == 0 { lo.x } else { hi.x },
+            if i & 2 == 0 { lo.y } else { hi.y },
+            if i & 4 == 0 { lo.z } else { hi.z },
+        );
+        let s = proj.world_to_screen(p);
+        a = a.min(s);
+        b = b.max(s);
+    }
+    assert!(
+        a.x >= 0.0 && a.y >= 0.0 && b.x <= 320.0 && b.y <= 180.0,
+        "{a:?} {b:?}"
+    );
+    let size = b - a;
+    let tight = (size.x / 320.0).max(size.y / 180.0);
+    assert!(tight <= 0.7 && tight > 0.7 * (ppm / (ppm + 1.0)), "{tight}");
+    // Centred to a pixel.
+    let mid = (a + b) * 0.5;
+    assert!(
+        (mid.x - 160.0).abs() <= 1.0 && (mid.y - 90.0).abs() <= 1.0,
+        "{mid:?}"
+    );
+    assert!(
+        (cover - size.x * size.y / (320.0 * 180.0)).abs() < 1e-3,
+        "{cover}"
+    );
+    // A flat box (no height on screen) and a bad fill still give a usable camera.
+    let mut flat = IsoCamera::new(IsoProjection::top_down(8.0), Vec2::new(64.0, 64.0));
+    flat.fit_box(Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0), f32::NAN);
+    assert_eq!(flat.projection.pixels_per_metre, 32.0);
+}
+
+#[cfg(feature = "png")]
+#[test]
+fn a_png_round_trips_the_frame_and_scaling_repeats_pixels() {
+    let mut frame = drawn(&figure());
+    frame.set_paper([255, 255, 255, 255]);
+    let rgba = frame.rgba().to_vec();
+    for k in [1u32, 3] {
+        let png = frame.to_png(k);
+        let img = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!((img.width(), img.height()), (128 * k, 128 * k));
+        for (x, y, px) in img.enumerate_pixels() {
+            let i = ((y / k) * 128 + x / k) as usize * 4;
+            assert_eq!(px.0, rgba[i..i + 4], "{k} {x} {y}");
+        }
+    }
+}
+
+// ISO-34: the follow camera clamped to the projected map.
+
+#[test]
+fn a_clamped_view_never_shows_past_the_map() {
+    use crate::IsoCamera;
+    let mut cam = IsoCamera::new(IsoProjection::dimetric_2to1(16.0), Vec2::new(320.0, 180.0));
+    let (lo, hi) = (Vec2::new(0.0, 0.0), Vec2::new(40.0, 30.0));
+    // Walk the target round the map's edge and past it; every corner stays on the map.
+    let mut steps = 0;
+    for i in 0..200 {
+        let t = i as f32 / 200.0 * std::f32::consts::TAU;
+        let target = Vec3::new(20.0 + 30.0 * t.cos(), 15.0 + 25.0 * t.sin(), 0.0);
+        cam.look_at_px(cam.target_px(target));
+        cam.clamp_to_ground(lo, hi, 0.0);
+        let proj = cam.view_projection();
+        for c in [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(320.0, 0.0),
+            Vec2::new(0.0, 180.0),
+            Vec2::new(320.0, 180.0),
+        ] {
+            let g = proj.screen_to_plane(c, 0.0);
+            // A pixel of slack for the whole-pixel origin.
+            let slack = 2.0 / 16.0;
+            assert!(
+                g.x >= lo.x - slack
+                    && g.x <= hi.x + slack
+                    && g.y >= lo.y - slack
+                    && g.y <= hi.y + slack,
+                "{i}: {g:?}"
+            );
+        }
+        steps += 1;
+    }
+    assert_eq!(steps, 200);
+    // Inside the map, away from its edges, the clamp leaves the camera alone.
+    cam.look_at_px(cam.target_px(Vec3::new(20.0, 15.0, 0.0)));
+    let before = cam.center_px;
+    cam.clamp_to_ground(lo, hi, 0.0);
+    assert_eq!(cam.center_px, before);
+}
+
+#[test]
+fn a_view_wider_than_the_map_centres() {
+    use crate::IsoCamera;
+    let mut cam = IsoCamera::new(IsoProjection::dimetric_2to1(16.0), Vec2::new(320.0, 180.0));
+    let (lo, hi) = (Vec2::new(0.0, 0.0), Vec2::new(4.0, 3.0));
+    cam.look_at_px(cam.target_px(Vec3::new(30.0, -8.0, 0.0)));
+    cam.clamp_to_ground(lo, hi, 0.0);
+    let mid = cam
+        .view_projection()
+        .screen_to_plane(Vec2::new(160.0, 90.0), 0.0);
+    assert!((mid - Vec2::new(2.0, 1.5)).length() < 0.2, "{mid:?}");
+    // The diamond's corners are the map's corners on screen.
+    let px = cam.ground_bounds_px(lo, hi, 0.0);
+    assert_eq!(px[0], cam.target_px(Vec3::ZERO));
+    assert_eq!(px[2], cam.target_px(Vec3::new(4.0, 3.0, 0.0)));
+}
+
+#[test]
+fn the_clamp_keeps_whole_pixel_origins() {
+    use crate::IsoCamera;
+    let mut cam = IsoCamera::new(IsoProjection::dimetric_2to1(16.0), Vec2::new(320.0, 180.0));
+    cam.look_at_px(cam.target_px(Vec3::new(-5.0, 3.3, 0.0)));
+    cam.clamp_to_ground(Vec2::ZERO, Vec2::new(40.0, 30.0), 0.0);
+    let o = cam.view_projection().origin;
+    assert_eq!((o.x.fract(), o.y.fract()), (0.0, 0.0));
+}
+
+#[test]
+fn builders_make_the_same_sun_and_shading_as_literals() {
+    use euc_math::Vec3;
+    let dir = Vec3::new(0.2, 0.5, 0.9);
+    let sun = Sun::new(dir).with_ambient(0.4).with_slope_bias(1.0);
+    assert_eq!(
+        sun,
+        Sun {
+            direction: dir,
+            ambient: 0.4,
+            slope_bias: 1.0,
+            ..Sun::default()
+        }
+    );
+    let shading = IsoShading::default()
+        .with_dither(false)
+        .with_edge_outlines(false)
+        .with_dither_amount(0.5);
+    assert_eq!(
+        shading,
+        IsoShading {
+            dither: false,
+            edge_outlines: false,
+            dither_amount: 0.5,
+        }
+    );
+    // A NaN amount keeps the one there, so baked shading still compares equal.
+    assert_eq!(shading.with_dither_amount(f32::NAN), shading);
+    assert_eq!(shading.with_dither_amount(3.0).dither_amount, 1.0);
 }

@@ -12,8 +12,13 @@
 //! so a query tests only the blockers whose bounds share a bucket with the shape, ray or cell it
 //! asks about. Results are the same as testing every blocker in slot order: ties go to the lower
 //! slot, whatever order the buckets are visited in.
+//!
+//! A blocker may belong to a [`BlockerScope`] (TILE-14): a chunk, whose blockers go with
+//! [`CollisionWorld::remove_chunk`], or a group the game numbers. A scope's blockers are removed
+//! with one call, or masked and unmasked: a masked blocker keeps its id and shape but leaves the
+//! index, so no query sees it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use euc_math::Vec2;
 use serde::{Deserialize, Serialize};
@@ -214,6 +219,19 @@ pub struct BlockerId {
     generation: u32,
 }
 
+/// What a scoped blocker belongs to (TILE-14). A chunk's blockers are removed with the chunk's
+/// cells by [`CollisionWorld::remove_chunk`], so a streamed region's props leave with it; a
+/// group is any set the game numbers (a door, a level's props, a dressing pass). Either kind is
+/// removed with [`CollisionWorld::remove_scope`] and masked with
+/// [`CollisionWorld::set_scope_enabled`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BlockerScope {
+    /// Owned by the chunk at this key, whether or not its cells are loaded.
+    Chunk((i32, i32)),
+    /// A group the game numbers.
+    Group(u32),
+}
+
 /// Where [`CollisionWorld::move_circle`] left a circle: `blocked` when something cut the move
 /// short, and the last contact's normal (pointing out of what was touched).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -245,8 +263,10 @@ struct Slot {
     used: bool,
     /// `None` for a blocker that is in use but inert: one with a value that is not finite.
     shape: Option<Piece>,
-    /// Where the index keeps it; `None` while it has no shape.
+    /// Where the index keeps it; `None` while it has no shape or its scope is masked.
     span: Option<Span>,
+    /// The scope it belongs to, if any.
+    scope: Option<BlockerScope>,
 }
 
 /// The buckets a blocker is listed in.
@@ -291,6 +311,10 @@ pub struct CollisionWorld {
     chunks: BTreeMap<(i32, i32), CellGrid>,
     blockers: Vec<Slot>,
     index: BlockerIndex,
+    /// The slots of each scope that has any.
+    scoped: BTreeMap<BlockerScope, BTreeSet<u32>>,
+    /// Scopes whose blockers are left out of the index.
+    masked: BTreeSet<BlockerScope>,
 }
 
 impl CollisionWorld {
@@ -305,6 +329,8 @@ impl CollisionWorld {
             chunks: BTreeMap::new(),
             blockers: Vec::new(),
             index: BlockerIndex::default(),
+            scoped: BTreeMap::new(),
+            masked: BTreeSet::new(),
         }
     }
 
@@ -329,9 +355,92 @@ impl CollisionWorld {
         Ok(())
     }
 
-    /// Drops a chunk; its cells read as `outside` again.
+    /// Drops a chunk; its cells read as `outside` again, and the blockers scoped to it
+    /// ([`BlockerScope::Chunk`]) are removed, whether or not its cells were loaded. Unscoped
+    /// blockers and other scopes stay.
     pub fn remove_chunk(&mut self, key: (i32, i32)) -> Option<CellGrid> {
+        self.remove_scope(BlockerScope::Chunk(key));
         self.chunks.remove(&key)
+    }
+
+    /// [`CollisionWorld::add_blocker`] in a scope, so it is removed or masked with the scope. It
+    /// starts masked when the scope is.
+    pub fn add_blocker_in(&mut self, scope: BlockerScope, blocker: Blocker) -> BlockerId {
+        let id = self.add_blocker(blocker);
+        self.set_scope(id.index, scope);
+        id
+    }
+
+    /// [`CollisionWorld::add_convex`] in a scope.
+    pub fn add_convex_in(&mut self, scope: BlockerScope, blocker: ConvexBlocker) -> BlockerId {
+        let id = self.add_convex(blocker);
+        self.set_scope(id.index, scope);
+        id
+    }
+
+    fn set_scope(&mut self, slot: u32, scope: BlockerScope) {
+        self.blockers[slot as usize].scope = Some(scope);
+        self.scoped.entry(scope).or_default().insert(slot);
+        if self.masked.contains(&scope) {
+            let shape = self.blockers[slot as usize].shape.take();
+            self.place(slot, shape);
+        }
+    }
+
+    /// The scope a live blocker belongs to; `None` when it has none or the id is stale.
+    pub fn blocker_scope(&self, id: BlockerId) -> Option<BlockerScope> {
+        if self.is_live(id) {
+            self.blockers[id.index as usize].scope
+        } else {
+            None
+        }
+    }
+
+    /// How many blockers a scope holds, masked ones included.
+    pub fn scope_len(&self, scope: BlockerScope) -> usize {
+        self.scoped.get(&scope).map_or(0, BTreeSet::len)
+    }
+
+    /// Removes every blocker in a scope, as [`CollisionWorld::remove_blocker`] removes one, and
+    /// returns how many. Whether the scope is masked is kept.
+    pub fn remove_scope(&mut self, scope: BlockerScope) -> usize {
+        let Some(slots) = self.scoped.remove(&scope) else {
+            return 0;
+        };
+        for &slot in &slots {
+            self.free(slot);
+        }
+        slots.len()
+    }
+
+    /// Masks (`enabled` false) or unmasks a scope's blockers: masked, they keep their ids and
+    /// shapes and can still be moved or removed, but no query sees them. The mask is on the
+    /// scope, so blockers added to a masked scope start masked, and it outlasts
+    /// [`CollisionWorld::remove_scope`] and [`CollisionWorld::remove_chunk`]. True when it
+    /// changed.
+    pub fn set_scope_enabled(&mut self, scope: BlockerScope, enabled: bool) -> bool {
+        let changed = if enabled {
+            self.masked.remove(&scope)
+        } else {
+            self.masked.insert(scope)
+        };
+        if changed {
+            let slots: Vec<u32> = self
+                .scoped
+                .get(&scope)
+                .map(|s| s.iter().copied().collect())
+                .unwrap_or_default();
+            for slot in slots {
+                let shape = self.blockers[slot as usize].shape.take();
+                self.place(slot, shape);
+            }
+        }
+        changed
+    }
+
+    /// False while a scope is masked.
+    pub fn scope_enabled(&self, scope: BlockerScope) -> bool {
+        !self.masked.contains(&scope)
     }
 
     /// Adds a solid box. Negative half-extents are taken as their size. A value that is not
@@ -364,6 +473,7 @@ impl CollisionWorld {
                     used: false,
                     shape: None,
                     span: None,
+                    scope: None,
                 });
                 self.blockers.len() - 1
             }
@@ -381,11 +491,25 @@ impl CollisionWorld {
         if !self.is_live(id) {
             return false;
         }
-        self.place(id.index, None);
-        let slot = &mut self.blockers[id.index as usize];
-        slot.used = false;
-        slot.generation = slot.generation.wrapping_add(1);
+        if let Some(scope) = self.blockers[id.index as usize].scope
+            && let Some(set) = self.scoped.get_mut(&scope)
+        {
+            set.remove(&id.index);
+            if set.is_empty() {
+                self.scoped.remove(&scope);
+            }
+        }
+        self.free(id.index);
         true
+    }
+
+    /// Empties a used slot and ages its generation; the caller keeps `scoped` in step.
+    fn free(&mut self, slot: u32) {
+        self.place(slot, None);
+        let entry = &mut self.blockers[slot as usize];
+        entry.used = false;
+        entry.scope = None;
+        entry.generation = entry.generation.wrapping_add(1);
     }
 
     /// Moves, turns or resizes a blocker in place, keeping its id; false when the id is stale.
@@ -449,7 +573,13 @@ impl CollisionWorld {
             }
             None => {}
         }
-        let span = shape.map(|shape| self.span_of(&shape));
+        let masked = self.blockers[slot as usize]
+            .scope
+            .is_some_and(|scope| self.masked.contains(&scope));
+        let span = shape
+            .as_ref()
+            .filter(|_| !masked)
+            .map(|shape| self.span_of(shape));
         match span {
             Some(Span::Wide) => insert_sorted(&mut self.index.wide, slot),
             Some(Span::Buckets(lo, hi)) => {
@@ -636,6 +766,21 @@ impl CollisionWorld {
 
     pub fn classes(&self) -> &CellClasses {
         &self.classes
+    }
+
+    /// The side of a cell, metres.
+    pub fn cell_size(&self) -> f32 {
+        self.cell_size
+    }
+
+    /// Cells on each side of a chunk.
+    pub fn chunk_cells(&self) -> (u32, u32) {
+        self.chunk
+    }
+
+    /// True when the chunk at `key` has cells loaded.
+    pub fn has_chunk(&self, key: (i32, i32)) -> bool {
+        self.chunks.contains_key(&key)
     }
 
     /// The cell holding `pos`.
@@ -1634,7 +1779,8 @@ mod tests {
             let mut world = self.clone();
             world.index = BlockerIndex::default();
             for (slot, entry) in world.blockers.iter_mut().enumerate() {
-                if entry.shape.is_some() {
+                // Masked blockers are out of the index, so out of the scan too.
+                if entry.span.is_some() {
                     entry.span = Some(Span::Wide);
                     world.index.wide.push(slot as u32);
                 }

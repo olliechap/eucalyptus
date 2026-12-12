@@ -696,10 +696,10 @@ mod tests {
     }
 
     #[test]
-    fn the_nightly_pipeline_runs_every_nightly_gate_the_starter_check_and_the_3d_web_smoke() {
+    fn the_nightly_pipeline_runs_every_nightly_gate_the_starter_check_and_the_web_steps() {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let pipeline = CiPipeline::load(&workspace, NIGHTLY).unwrap();
-        assert_eq!(pipeline.steps.len(), 4);
+        assert_eq!(pipeline.steps.len(), 5);
         assert_eq!(
             pipeline.steps[0].step,
             CiStep::Verify(
@@ -730,6 +730,30 @@ mod tests {
             CiStep::Xtask(vec!["web-3d".to_string()])
         );
         assert_eq!(pipeline.steps[3].timeout_min, Some(20));
+        // A browser client beside native clients in the UDP net soak (VER-34).
+        assert_eq!(pipeline.steps[4].name, "net soak web");
+        assert_eq!(
+            pipeline.steps[4].step,
+            CiStep::Xtask(
+                [
+                    "soak",
+                    "net",
+                    "--transport",
+                    "udp",
+                    "--clients",
+                    "3",
+                    "--web-clients",
+                    "1",
+                    "--minutes",
+                    "3",
+                    "--seed",
+                    "1"
+                ]
+                .map(String::from)
+                .to_vec()
+            )
+        );
+        assert_eq!(pipeline.steps[4].timeout_min, Some(30));
     }
 
     #[test]
@@ -753,6 +777,8 @@ mod tests {
                 "clippy telemetry net",
                 "clippy telemetry debuginfo",
                 "clippy ui materials",
+                "clippy ui mono-font",
+                "clippy 2d client mono-font",
                 "clippy gameplay world saves",
                 "build the session child",
                 "test",
@@ -770,6 +796,8 @@ mod tests {
                 "test telemetry net",
                 "test telemetry debuginfo",
                 "test ui materials",
+                "test ui mono-font",
+                "test 2d client panel sample",
                 "test gameplay world saves",
                 "web storage",
                 "determinism",

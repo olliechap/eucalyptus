@@ -38,6 +38,14 @@ at the new commit, when it has one; the next build fetches the engine and trims 
 bare `cargo update` for this: it also updates every other dependency. Read the
 engine's `progress.md` and the build specs of the modules the game uses to see what changed.
 
+A newer engine can add fields to public structs and variants to public enums. Two habits keep a
+game compiling across the move. Build structs through their constructors and builders (`ClientDesc::new` then its fields,
+`Sun::new` and `IsoShading::default()` with their `with_*` builders), or with a literal that
+ends `..Default::default()`: `Sun`, `IsoShading`, `ClientDesc` and `euc_audio::Bus` have grown
+fields this way. And give every `match` on an engine enum the game does not own a
+`_` arm, unless the game wants the compiler to point at each new case (`RawInputKind::Touch`,
+`Control::Touch*` and `ControlKey::Touch*` arrived this way).
+
 ## Toolchain
 
 Copy the engine's `engine/rust-toolchain.toml` into the game's repository root, so both build with
@@ -236,8 +244,9 @@ token from the page's URL. The loop steps from the page's frame or timer, so a p
 longer than the connection timeout disconnects with `Timeout`. `xtask web-net` checks the whole path
 in headless Chromium. To run a mixed session locally, browser and native clients against one
 dedicated server, run `cargo run --release -p xtask -- soak net --transport udp --clients 3
---web-clients 1 --minutes 3 --seed 1` from the engine (VER-34): it builds the page, starts a
-gateway per browser client and judges every client on the same rows.
+--web-clients 1 --minutes 3 --seed 1` from the engine (VER-34): it builds the page, starts one
+gateway for the browser clients and the online services for each, signs the page in, and judges
+every client on the same rows.
 
 Cargo merges every entry for one dependency that applies to the target being built, so a
 wasm32-only entry with `default-features = false` beside a normal entry with defaults still gets

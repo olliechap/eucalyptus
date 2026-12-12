@@ -2593,3 +2593,66 @@ with `-D warnings` on the changed crates natively and for wasm32, euc_transport'
 without `tools`, euc_webtransport_gw's, euc_server's, euc_client's `net_hosts`, xtask's, `xtask
 wasm-test` (33 tests), check-deps, check-server, check-settings, check-plan, check-lockfile and
 check-feature-tests.
+
+### KERN-46 A sample game whose UI goes through `update_ui`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | UI-22, UI-23 | review |
+
+**Goal.** No engine sample used `Client::update_ui`, so a game moving its HTML panels into the
+engine's UI had nothing to copy. Asked for by a game whose 13 px monospace panels stay in HTML for
+now. One small sample game draws a monospace panel and the touch controls through `update_ui`, as
+a 2D game builds the client, and is tested headless.
+
+**Read first.** `euc_client/src/starter.rs` (`EmptyCanvas`, the starter scenes' shot path);
+`client.rs` (`update_ui`, `render_2d`, `capture`); `tests/client_2d.rs`; UI-22 and UI-23.
+
+**Change.** `euc_client`: the `mono-font` feature (`euc_ui/mono-font`), `src/panel_sample.rs`,
+`tests/panel_sample.rs`; `ci/pre-merge.ron` (the lean client with `mono-font`, clippy and test).
+
+**API.**
+
+```rust
+#[cfg(feature = "mono-font")]
+pub struct PanelSample;   // a Game
+impl PanelSample {
+    pub fn input() -> InputDesc;
+    pub fn new(client: &mut Client) -> Result<Self, String>;
+    pub fn with_shot(self, path: Option<PathBuf>) -> Self;
+    pub fn ui(&self) -> &UiTree;
+    pub fn panel(&self) -> UiNodeId;
+    pub fn touch(&self) -> &TouchUi;
+}
+pub const PANEL_SAMPLE_STYLE: &str;
+```
+
+**Tests.** `tests/panel_sample.rs`: `the_sample_draws_a_monospace_panel_through_update_ui`,
+`an_upright_window_shows_the_turn_prompt`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_client --no-default-features --features mono-font --test
+panel_sample`, clippy of the lean client with `mono-font` natively and for wasm32,
+`check-feature-tests`.
+
+**Review.** The default client is unchanged; only a build with `mono-font` carries the font.
+
+**Built (review).** `PanelSample` is `EmptyCanvas` with a UI tree the game owns: the bundled
+monospace font added first-hand (`add_mono_font`), a panel at the top left with the theme's
+`.mono` class at 13 px (`PANEL_SAMPLE_STYLE`) and three rows bound to signals (frame, time, window
+size, labels padded so the values line up), and a `TouchUi` over a `thumb_layout` of one stick and
+three buttons (the first aims) set on the client's input. Each frame it sets the signals, keeps the
+tree's viewport and the touch layout at `Client::size()`, passes `Input::touch_view()` to the
+touch UI and calls `update_ui`, then `render_2d`. Its shot path waits for the panel's glyphs before
+drawing, so the shot shows the text whole. The test opens a headless 2D client at 640 by 360,
+draws a shot, and checks the rows' font is JetBrains Mono at 13 px, the rows' advances are equal,
+the panel's dark box is drawn over the floor with text in it, and no prompt shows; at 360 by 640 a
+frame of play shows the prompt over the whole window. It ran on this container's software Vulkan
+driver.
+
+Still open:
+- The sample is not wired to a binary or `xtask starter-check`; a starter template that uses it
+  lives in its own repository.
+- The row labels are data strings, not string-table keys, as a sample's debug panel; a game's
+  panel uses `TextSource::key`.

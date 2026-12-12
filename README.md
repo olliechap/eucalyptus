@@ -98,5 +98,6 @@ inclusion in this project by you, as defined in the Apache-2.0 licence, shall be
 above, without any additional terms or conditions.
 
 Third-party content keeps its own licence: the Ubuntu font in `engine/content/fonts/` is under the
-Ubuntu Font Licence (`UFL.txt` beside it), and the licence texts `euc_package` ships with packaged
+Ubuntu Font Licence (`UFL.txt` beside it), the JetBrains Mono font there under the SIL Open Font
+Licence 1.1 (`OFL.txt` beside it; `engine/licence_texts/jetbrains-mono.txt` ships it in packages), and the licence texts `euc_package` ships with packaged
 games are in `engine/crates/build-ops/euc_package/licences/`.

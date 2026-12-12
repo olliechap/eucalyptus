@@ -1,0 +1,91 @@
+# UI
+
+There are two kinds of text and panels in a 2D game, and the engine has both. Do not draw UI
+in HTML beside the canvas, and do not upscale pixel text for menus.
+
+| You want | Use |
+|---|---|
+| Menus, dialogs, inventories, price lists, settings: crisp at the window's resolution, over a low-resolution canvas | `euc_ui` through `Client::update_ui` |
+| Small HUD text that is part of the pixel art | `euc_renderer::BitmapFont` (`small` is 4 × 6, `debug` is 8 × 8) on the canvas; `TextStyle::outlined`, `shadowed` or `boxed` with `BitmapFont::styled_quads` over busy ground |
+
+## euc_ui over the canvas
+
+`euc_ui` is in the 2D client's features (`euc_client::FEATURES_2D` is the canvas and the UI). It
+draws after the canvas at output resolution: TTF and distance-field text, panels, buttons,
+toggles, sliders, lists, images (portraits), HUD widgets (`Meter`, `Prompt`, `Toast`, `Subtitle`),
+pointer hover and press, controller navigation, screens (HUD, menu, modal) and string tables.
+The game owns a `UiTree` and a `ReactiveCx`; the client feeds them input and draws them.
+
+```rust
+use euc_ui::{Button, Panel, ReactiveCx, ScreenLayer, Text, TextSource, UiAction, UiRootDesc, UiTree};
+
+// Once, at start. The window's size comes from the client.
+let (w, h) = client.size();
+let mut ui = UiTree::new(UiRootDesc { width: w as f32, height: h as f32, scale: client.scale_factor() });
+ui.text_system().add_font("ui", font_bytes)?;      // the game's own TTF
+ui.add_style_sheet(r#"
+    .hud { padding: 8; gap: 6; align-items: start; }
+    Panel { background: #ffffff; border-color: #1c1b19; border-width: 1; padding: 6; gap: 4; }
+    Text, Button { color: #1c1b19; font-size: 13; }
+"#)?;
+let mut cx = ReactiveCx::new();
+let coins = cx.signal(0u32);
+let (_, hud) = ui.push_screen(ScreenLayer::Hud);
+ui.add_class(hud, "hud");
+let panel = ui.insert(hud, Panel)?;
+let label = ui.insert(panel, Text::new(TextSource::Raw("Coins: 0".into())))?;
+ui.bind(&cx, label, "text", move |cx| {
+    euc_ui::PropValue::Text(TextSource::Raw(format!("Coins: {}", coins.get(cx))))
+})?;
+
+// A menu screen, pushed when the player pauses. Buttons take clicks only on menu and modal screens.
+let (_, menu) = ui.push_screen(ScreenLayer::Menu);
+let reset = ui.insert(menu, Button::new(TextSource::Raw("Reset".into())))?;
+ui.set_id(reset, "reset");
+
+// Each frame, after the canvas is submitted and before render_2d.
+let (w, h) = client.size();
+ui.set_viewport(w as f32, h as f32, client.scale_factor()); // follows window resizes
+let out = client.update_ui(&mut ui, &mut cx, dt); // after client.input.sample(ui.wants_input())
+for command in out.commands {
+    if command.id.as_deref() == Some("reset") && command.action == UiAction::Activated {
+        coins.set(&mut cx, 0);
+    }
+}
+```
+
+Points that are easy to miss:
+
+- **Signals, not rebuilding.** Bind a widget property to a `Signal` with `UiTree::bind`; setting
+  the signal updates only the widgets bound to it. Do not remove and re-insert widgets each frame.
+- **Clicks arrive as commands.** A button activates on release over it, by pointer, Enter or the
+  pad's accept. Give it an `#id` with `set_id` and match `UiCommand::id`.
+- **Menus take the input.** While a `ScreenLayer::Menu` or `Modal` screen is open
+  (`UiTree::wants_input`), pass `true` to `client.input.sample` so the game's own actions go quiet.
+- **Buttons work on menu and modal screens only.** HUD and world screens never take input or
+  focus: a `Button` on a HUD screen is drawn but cannot be clicked. For a clickable panel (a shop,
+  a dialogue choice, a pause menu) push a `ScreenLayer::Menu` or `Modal` screen; the game's own
+  actions are quiet while it is open, and Back (Escape, the pad's East) closes it with a
+  `UiAction::Closed` command.
+- **Fonts.** For a monospace font (panels, stats, logs) (round 2, at `review`), turn on `euc_ui`'s (or `euc_client`'s)
+  `mono-font` feature, call `euc_ui::add_mono_font(ui.text_system())`, and use
+  `font-family: monospace` or the theme's `.mono` class (JetBrains Mono, OFL-1.1). For any other
+  font, ship your own TTF in the game's `content/` and read it through `client.content`, or
+  `include_bytes!` it; the style sheet picks it with `font-family`.
+- **A panel over the game each frame** (round 2, at `review`). Keep your own `UiTree` and signals, then call
+  `Client::update_ui(&mut ui, &mut cx, dt)` before `render` or `render_2d`;
+  `euc_client::PanelSample` is a small working example.
+- **Settings.** `ui.scale`, `ui.reduced_motion` and `ui.locale` are the player's settings; the
+  client applies them. Multiply by `client.scale_factor()` in the root description, as above.
+- **Templates.** Screens can also be data (`UiTemplate`, RON) with bindings, if you prefer
+  that to building the tree in code.
+
+The crate docs (`euc_ui`'s `lib.rs`) list every widget; `euc_ui::sample_menu` and `sample_hud`
+are two small screens to read.
+
+## Not built yet
+
+- A paper theme: style sheets are the game's (a theme is a style sheet, not an engine change).
+- Clickable widgets on a HUD screen while the game keeps its own input (a toolbar you click
+  during play), and a public "is the pointer over the UI" call (UI-21). Today, open a menu screen, or
+  check the pointer against `UiTree::layout_rect` of what you drew and handle the click yourself.

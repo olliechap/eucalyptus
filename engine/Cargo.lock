@@ -1644,6 +1644,7 @@ dependencies = [
  "euc_rhi",
  "euc_tilemap",
  "euc_verify_harness",
+ "image",
 ]
 
 [[package]]
@@ -6869,6 +6870,7 @@ version = "0.1.0"
 dependencies = [
  "euc_client",
  "euc_gameplay_net",
+ "euc_online",
  "euc_replication",
  "euc_transport",
  "euc_verify_scenes",
@@ -7557,6 +7559,7 @@ dependencies = [
  "euc_compress",
  "euc_io",
  "euc_knowledge",
+ "euc_online",
  "euc_verify_harness",
  "image",
  "proc-macro2",

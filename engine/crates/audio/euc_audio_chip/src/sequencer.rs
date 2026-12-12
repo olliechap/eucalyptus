@@ -14,9 +14,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::chip::{ChipChannel, ChipSynth, CHIP_CLOCK_HZ};
+use crate::soft::SoftVoice;
 
-/// The song format this build reads and writes.
-pub const CHIP_SONG_VERSION: u32 = 1;
+/// The song format this build writes; it reads every version from 1 up to it. Version 2 added
+/// soft voices ([`ChipEvent::Voice`], AUD-25).
+pub const CHIP_SONG_VERSION: u32 = 2;
+/// The first version with [`ChipEvent::Voice`].
+const SOFT_VOICE_VERSION: u32 = 2;
 /// Chip clocks in one sequencer frame.
 pub const FRAME_CLOCKS: u32 = 70_224;
 /// The tempo at which one speed unit lasts one frame.
@@ -105,6 +109,11 @@ pub enum ChipEvent {
     Call(u32),
     /// Returns from a call, or ends the track.
     Ret,
+    /// The track's channel plays later notes on a soft voice (AUD-25), or on its chip sound
+    /// again with `None`. With a soft voice every channel takes notes, vibrato, pitch slides
+    /// and `NoteType`'s volume and fade as a pulse channel does (on the wave and noise channels
+    /// too), and its raw notes set the voice's pitch register. Song version 2 and later.
+    Voice(Option<SoftVoice>),
 }
 
 /// Where one channel starts in a song's program.
@@ -150,7 +159,7 @@ fn default_tempo() -> u16 {
 /// What is wrong with a song.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ChipSongError {
-    #[error("chip song is version {0}; this build reads {CHIP_SONG_VERSION}")]
+    #[error("chip song is version {0}; this build reads 1 to {CHIP_SONG_VERSION}")]
     Version(u32),
     #[error("chip song: {0}")]
     Parse(String),
@@ -186,15 +195,29 @@ impl ChipSong {
             .map_err(|e| ChipSongError::Parse(e.to_string()))
     }
 
-    /// Checks the version and that every jump and track start is inside the program.
+    /// Checks the version (any from 1 to [`CHIP_SONG_VERSION`], so older songs load as they
+    /// are), that every jump and track start is inside the program, and that soft voices are
+    /// finite and only in songs of a version that has them.
     pub fn validate(&self) -> Result<(), ChipSongError> {
-        if self.version != CHIP_SONG_VERSION {
+        if !(1..=CHIP_SONG_VERSION).contains(&self.version) {
             return Err(ChipSongError::Version(self.version));
         }
         let invalid = |what: String| ChipSongError::Invalid {
             song: self.name.clone(),
             what,
         };
+        for (i, e) in self.events.iter().enumerate() {
+            if let ChipEvent::Voice(voice) = e {
+                if self.version < SOFT_VOICE_VERSION {
+                    return Err(invalid(format!(
+                        "event {i} is a soft voice, which needs song version {SOFT_VOICE_VERSION}"
+                    )));
+                }
+                if voice.is_some_and(|v| !v.is_finite()) {
+                    return Err(invalid(format!("event {i}'s soft voice is not finite")));
+                }
+            }
+        }
         let len = self.events.len() as u32;
         for t in &self.tracks {
             if t.start >= len {
@@ -285,6 +308,8 @@ struct Track {
     vib_rising: bool,
     freq: u16,
     perfect_pitch: bool,
+    /// The soft voice the track's channel plays, if any (AUD-25).
+    soft: Option<SoftVoice>,
     slide_next: Option<(u8, u16)>,
     slide: Option<Slide>,
     drum: Option<Drum>,
@@ -325,6 +350,7 @@ impl Track {
             vib_rising: false,
             freq: 0,
             perfect_pitch: false,
+            soft: None,
             slide_next: None,
             slide: None,
             drum: None,
@@ -528,14 +554,12 @@ impl ChipPlayer {
                 } => {
                     let t = &mut self.tracks[i];
                     t.speed = speed;
-                    match channel {
-                        ChipChannel::Noise => {}
-                        ChipChannel::Wave => {
-                            t.wave = fade as u8 & 15;
-                            t.wave_level = volume & 3;
-                        }
-                        _ => t.envelope = envelope_byte(volume, fade),
+                    if channel == ChipChannel::Wave {
+                        t.wave = fade as u8 & 15;
+                        t.wave_level = volume & 3;
                     }
+                    // The pulse channels' envelope, and a soft voice's on any channel.
+                    t.envelope = envelope_byte(volume, fade);
                 }
                 ChipEvent::Speed(speed) => self.tracks[i].speed = speed,
                 ChipEvent::Octave(o) => self.tracks[i].octave = o.clamp(1, 8),
@@ -579,6 +603,10 @@ impl ChipPlayer {
                     self.panning = (left & 15) << 4 | (right & 15);
                 }
                 ChipEvent::Volume { left, right } => self.synth.set_master_volume(left, right),
+                ChipEvent::Voice(voice) => {
+                    self.tracks[i].soft = voice;
+                    self.synth.set_soft_voice(channel, voice);
+                }
                 ChipEvent::Sweep { period, shift } => {
                     let neg = if shift < 0 { 8 } else { 0 };
                     self.synth
@@ -586,7 +614,7 @@ impl ChipPlayer {
                 }
                 ChipEvent::Note { pitch, length } => {
                     self.note_delay(i, length);
-                    if channel != ChipChannel::Noise {
+                    if channel != ChipChannel::Noise || self.tracks[i].soft.is_some() {
                         let octave = self.tracks[i].octave;
                         self.play_note(i, note_frequency(pitch, octave));
                     }
@@ -596,7 +624,9 @@ impl ChipPlayer {
                     self.note_delay(i, length);
                     self.tracks[i].slide_next = None;
                     match channel {
-                        ChipChannel::Wave => self.synth.set_output(channel, false, false),
+                        ChipChannel::Wave if self.tracks[i].soft.is_none() => {
+                            self.synth.set_output(channel, false, false)
+                        }
                         ChipChannel::Noise if self.tracks[i].drum.is_some() => {}
                         _ => {
                             self.synth.set_envelope(channel, 0x08);
@@ -657,7 +687,9 @@ impl ChipPlayer {
         self.synth
             .set_noise(poly.wrapping_add(self.song.freq_offset as u8));
         self.route(ChipChannel::Noise);
-        self.synth.trigger(ChipChannel::Noise, 0);
+        // The chip's noise ignores the pitch; a soft voice keeps the one it has.
+        let freq = self.synth.frequency(ChipChannel::Noise);
+        self.synth.trigger(ChipChannel::Noise, freq);
     }
 
     fn route(&mut self, channel: ChipChannel) {
@@ -679,9 +711,10 @@ impl ChipPlayer {
         }
         t.freq = freq;
         let (envelope, duty, wave, level) = (t.envelope, t.duty, t.wave, t.wave_level);
+        let soft = t.soft.is_some();
         self.route(channel);
         let freq = freq.wrapping_add(self.song.freq_offset) & 0x7ff;
-        if channel == ChipChannel::Wave {
+        if channel == ChipChannel::Wave && !soft {
             if let Some(table) = self.song.waves.get(usize::from(wave)) {
                 self.synth.set_wave_table(table);
             }
@@ -727,7 +760,7 @@ impl ChipPlayer {
             self.tracks[i].pattern = Some(p);
             self.synth.set_duty(channel, p >> 6);
         }
-        if channel == ChipChannel::Noise {
+        if channel == ChipChannel::Noise && self.tracks[i].soft.is_none() {
             return;
         }
         if let Some(mut s) = self.tracks[i].slide {
@@ -1283,6 +1316,100 @@ mod tests {
         }
         assert_eq!(hash(&pieces), hash(&whole.samples));
     }
+
+    /// A version 1 song with the pulse effects `tune` lacks: a glide, a sweep, a duty pattern,
+    /// panning, perfect pitch and raw notes.
+    fn effects_song() -> ChipSong {
+        use ChipEvent::*;
+        let mut s = ChipSong::new("effects");
+        s.version = 1;
+        s.events = vec![
+            // 0: pulse 1
+            NoteType {
+                speed: 6,
+                volume: 13,
+                fade: 1,
+            },
+            Octave(4),
+            PitchSlide {
+                length: 3,
+                octave: 5,
+                pitch: 4,
+            },
+            Note {
+                pitch: 0,
+                length: 6,
+            },
+            Sweep {
+                period: 2,
+                shift: -3,
+            },
+            // 5
+            Note {
+                pitch: 9,
+                length: 4,
+            },
+            Sweep {
+                period: 0,
+                shift: 0,
+            },
+            TogglePerfectPitch,
+            Note {
+                pitch: 5,
+                length: 4,
+            },
+            SquareNote {
+                length: 4,
+                volume: 11,
+                fade: 2,
+                frequency: 1800,
+            },
+            // 10
+            Ret,
+            // 11: pulse 2
+            DutyPattern([0, 1, 2, 3]),
+            Panning {
+                left: 0b0010,
+                right: 0b0011,
+            },
+            NoteType {
+                speed: 6,
+                volume: 9,
+                fade: -2,
+            },
+            Octave(3),
+            // 15
+            Note {
+                pitch: 7,
+                length: 12,
+            },
+            Rest { length: 2 },
+            Ret,
+        ];
+        s.tracks = vec![
+            track(ChipChannel::Pulse1, 0),
+            track(ChipChannel::Pulse2, 11),
+        ];
+        s
+    }
+
+    /// Songs written before soft voices (AUD-25), saved as version 1, load and render as they
+    /// did: the hash was recorded on the build before the format's version went up.
+    #[test]
+    fn old_songs_render_the_same() {
+        let mut tune = tune();
+        tune.version = 1;
+        let mut all = Vec::new();
+        for song in [tune, effects_song()] {
+            let text = song.to_ron().unwrap();
+            let loaded = ChipSong::from_ron(&text).unwrap();
+            assert_eq!(loaded.version, 1);
+            all.extend(render_song(&loaded, RATE).unwrap().samples);
+        }
+        assert_eq!(hash(&all), OLD_SONGS_HASH, "{:#x}", hash(&all));
+    }
+
+    const OLD_SONGS_HASH: u64 = 0x9b8e_6055_7317_c13e;
 
     #[test]
     fn songs_round_trip_through_ron_and_bad_jumps_are_refused() {

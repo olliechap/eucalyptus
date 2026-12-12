@@ -52,7 +52,7 @@ socket2 = { workspace = true }
 # The page's crypto.getRandomValues for entropy_seed (PLAT-36).
 getrandom = { workspace = true, features = ["wasm_js"] }
 wasm-bindgen = { workspace = true }
-web-sys = { workspace = true, features = ["console", "Document", "DomException", "DomRect", "DomStringList", "Element", "Event", "EventTarget", "Gamepad", "GamepadButton", "GamepadMappingType", "HtmlCanvasElement", "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "Navigator", "Performance", "Storage", "Window"] }
+web-sys = { workspace = true, features = ["console", "Document", "DomException", "DomRect", "DomStringList", "Element", "Event", "EventInit", "EventTarget", "Gamepad", "GamepadButton", "GamepadMappingType", "HtmlCanvasElement", "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "Navigator", "Performance", "Storage", "Window"] }
 
 # SDL3 gamepads (PLAT-10), Linux and Windows only; macOS is PLAT-13.
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]

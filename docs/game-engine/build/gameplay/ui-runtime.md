@@ -34,6 +34,10 @@
   instructions with the same bytes (UI-19, review).
 - No holes where contours meet: a pass that mends a channel where the field, drawn, reads the
   wrong side deep inside a quad of texels; only `*` changes (UI-20, review).
+- A bundled monospace font, JetBrains Mono Regular (OFL-1.1), behind the `mono-font` feature and
+  picked by `font-family: monospace` (UI-22, review).
+- Drawn touch controls (`TouchOverlay`, `TouchUi` with a "turn your phone" prompt,
+  `thumb_layout`) over INPUT-19's touch view (UI-23, review).
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -1041,6 +1045,174 @@ Still open:
 - Person check: approve the new field bytes of `*` (`STAR_FIELD` in `tests/bench_msdf.rs`).
 - Person check: accept the pass's cost, 4.3% more instructions a glyph (1.98 M to 2.06 M; wall
   time within noise here), on top of `bench_msdf` already over its 150 µs limit.
+
+### UI-21 Clickable widgets on a HUD screen while the game keeps its input
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | — | todo |
+
+**Goal.** A game can put a button on a HUD screen (a toolbar, a build palette, an inventory slot)
+and click it during play, while the game's own actions stay live, and can ask whether the pointer
+is over a widget so a click on the UI is not also a click on the world. Today HUD screens never
+take input or focus (`ScreenLayer::takes_focus`), and the UI's pointer action (`UI_POINT`) is
+bound only in the menu context, which `UiInputBridge::sync` pushes while a menu is open; a
+`Button` on a HUD screen is drawn but cannot be clicked. Found writing the game guide
+(`docs/guide/ui.md`).
+
+**Scope.** Pointer hover, press and activate for enabled widgets on HUD screens, from the pointer
+alone (no focus, no navigation), with the pointer read from the action map whether or not the
+menu context is pushed; `UiTree::pointer_over(x, y) -> bool` (or the widget under it) for the
+game. Menus and modals keep their behaviour and still take everything while open.
+
+**Done when.** A test where a HUD button is clicked with no menu open yields its `UiCommand`,
+the game's own action bound to the same mouse button still fires unless the game checks
+`pointer_over`, and a menu opened over it still traps input; `cargo test -p euc_ui`;
+`docs/guide/ui.md` updated.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (screens, pointer input).
+
+### UI-22 A bundled monospace font
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | — | review |
+
+**Goal.** A game can draw its UI in a monospace font without shipping one of its own. Asked for by
+a game whose style calls for 13 px monospace panels and which keeps them in HTML until the engine
+has one. The engine bundles one OFL-1.1 monospace font, a style picks it with `font-family:
+monospace`, and a game that does not ask for it carries none of its bytes.
+
+**Read first.** Module spec "Text"; `euc_ui_core/src/text.rs` (`add_font`, `find_font`,
+`GENERIC_FAMILIES`); `engine/content/manifest.ron`; `engine/licence_texts/ported.ron` and
+`euc_package/src/notices.rs` (PKG-25); README §7.2 (OFL-1.1 is allowed).
+
+**Change.** `engine/content/fonts/` (`JetBrainsMono-Regular.ttf`, `OFL.txt`); `euc_ui_core`
+(`text.rs`: fixed pitch read from the font, `monospace` picks it; `style.rs`: `.mono` in the
+default theme); `euc_ui` (`src/fonts.rs`, the `mono-font` feature); `euc_package` (the font's
+licence among the notices); `engine/licence_texts/jetbrains-mono.txt`; `ci/pre-merge.ron` (the
+feature's clippy and test steps); README's licence paragraph.
+
+**API.**
+
+```rust
+impl TextSystem { pub fn is_monospace(&self, font: FontId) -> bool; }
+pub const MONO_FAMILY: &str;          // "JetBrains Mono"
+pub const MONO_FONT_FILE: &str;       // "JetBrainsMono-Regular.ttf"
+pub const MONO_FONT_LICENCE_ID: &str; // "OFL-1.1"
+#[cfg(feature = "mono-font")] pub const MONO_FONT: &[u8];
+#[cfg(feature = "mono-font")] pub const MONO_FONT_LICENCE: &str;
+#[cfg(feature = "mono-font")] pub fn add_mono_font(text: &mut TextSystem) -> Result<FontId, UiError>;
+```
+
+**Tests.** `monospace_picks_the_monospaced_font_and_its_advances_are_equal` (euc_ui_core);
+`tests/mono_font.rs`: `the_built_in_font_is_the_content_file_with_its_licence`,
+`monospace_text_in_a_tree_lays_out_with_equal_advances`; euc_package
+`a_package_linking_euc_ui_carries_the_mono_font_licence`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ui_core -p euc_ui`, `cargo test -p euc_ui --features mono-font
+--test mono_font`, `cargo test -p euc_package --lib notices`, clippy native and wasm32,
+`check-deps`, `check-feature-tests`.
+
+**Review.** The font's licence and its place in the notices; no new crate, no layer edge.
+
+**Built (review).** JetBrains Mono 2.304 Regular (266,776 bytes; its name table: OFL-1.1, "Copyright
+2020 The JetBrains Mono Project Authors") is in `engine/content/fonts/` with `OFL.txt` (that
+copyright line and the OFL-1.1 text) beside it, both listed in `content/manifest.ron`. Only the
+Regular weight is bundled. A font's `post` table fixed-pitch flag is read as it is added
+(`TextSystem::is_monospace`); `font-family: monospace` picks the first monospaced vector font in
+the chain (the nearest weight of its family), and with none it is skipped as before, so no
+existing tree changes. Bitmap fonts are never picked by `monospace`. The default theme has `.mono
+{ font-family: monospace; }`, inherited by the text under it. `euc_ui`'s `mono-font` feature (off
+by default) builds the font in (`MONO_FONT`, `MONO_FONT_LICENCE`, `add_mono_font`), from the
+content file, so a game without it carries none of the bytes; `euc_client` passes the feature on.
+The licence reaches packages through PKG-25's list: `licence_texts/ported.ron` names
+`jetbrains-mono.txt` for `euc_ui`. A pack does not see features, so every package that links
+`euc_ui` carries the notice, with or without the font.
+
+Still open:
+- Person check: the notice in every `euc_ui` package (rather than only those with `mono-font`),
+  and the use of PKG-25's "ported" list for a bundled font. A feature-aware notice needs the
+  pack to read resolved features from `cargo metadata`.
+- Bold, italic and other weights are not bundled; a game that wants them ships its own.
+- No GPU golden draws the font; the sample game's test (KERN-46) checks it on an adapter.
+
+### UI-23 Drawn touch controls and the "turn your phone" prompt
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | M | INPUT-19 | review |
+
+**Goal.** INPUT-19 left drawing to each game: a game that plays in a phone's browser drew its own
+stick, buttons, aim and portrait prompt. The UI draws them from the input module's `TouchView`, a
+game lays out a stick and N buttons in one call, and the web page shell keeps every touch for the
+game (no zoom, scroll, pull to refresh or long-press menu).
+
+**Read first.** INPUT-19 (its Built paragraph and Still open); `euc_input/src/touch.rs`
+(`TouchView`, `TouchLayout`, `turn_to_landscape`); `euc_ui/src/widgets.rs` (`StickView`) and
+`mission.rs` (lists through `PropValue::Hud`); `xtask/src/web.rs` (`PAGE`).
+
+**Change.** `euc_ui_core` (`HudData::Touch`; theme rows for `TouchOverlay`, `TurnPhoneIcon` and
+`.touch-turn`); `euc_ui` (`src/touch.rs`); `xtask/src/web.rs` (the page). `euc_ui` already
+depends on `euc_input` (L2), so no layer edge is added.
+
+**API.**
+
+```rust
+pub enum HudData { /* as now */ Touch(euc_input::TouchView) }
+pub struct TouchButtonLook { pub label: TextSource, pub aims: bool }
+pub struct TouchOverlay { pub view: TouchView, pub buttons: Vec<TouchButtonLook> } // property `view`
+pub struct TurnPhoneIcon;
+pub struct TouchUi { pub landscape: bool, /* nodes */ }
+impl TouchUi {
+    pub fn new(ui: &mut UiTree, buttons: Vec<TouchButtonLook>) -> Result<Self, UiError>;
+    pub fn update(&mut self, ui: &mut UiTree, view: &TouchView, width: u32, height: u32);
+    pub fn prompt_shown(&self) -> bool;
+}
+pub struct ThumbLayout { pub buttons: u8, pub stick_radius: f32, pub stick_dead_zone: f32,
+    pub button_radius: f32, pub button_dead_zone: f32, pub margin: f32, pub scale: f32 }
+pub fn thumb_layout(desc: &ThumbLayout, width: u32, height: u32) -> TouchLayout;
+pub const TOUCH_STRINGS: [(&str, &str); 1];
+pub fn add_touch_strings(table: &mut StringTable) -> Result<(), UiError>;
+```
+
+**Tests.** In `touch.rs`: `the_overlay_draws_the_view_only_while_shown`,
+`a_button_that_does_not_aim_draws_no_aim`, `the_prompt_shows_while_upright_and_hides_the_controls`,
+`a_thumb_layout_fits_the_window_and_its_buttons_do_not_touch`; xtask
+`the_page_holds_the_canvas_and_imports_the_module` (the page's rules).
+
+**Settings.** None new: whether the controls show is `input.touch_controls` (INPUT-19), already
+in `TouchView::shown`.
+
+**Done when.** `cargo test -p euc_ui`, clippy native and wasm32, `cargo test -p xtask --bin xtask
+the_page`, `check-layers`.
+
+**Review.** Mouse and pad play draws nothing new; the layout and labels are the game's.
+
+**Built (review).** `TouchOverlay` paints a `TouchView` over the screen while it is `shown`: each
+stick's base ring and its knob (the accent colour while held), each button's disc with its label
+(the accent colour while pressed), and for a button whose look `aims`, while pressed, its reach
+(1.8 times its radius) and a line and dot to where it aims. `TurnPhoneIcon` draws an upright phone
+and a quarter-turn arrow. `TouchUi` pushes its own HUD screen with the overlay and the prompt (a
+`.touch-turn` panel with the icon and `touch.turn_phone`, "Turn your phone sideways"); `update`
+shows the prompt while `landscape` (the default) and `turn_to_landscape(width, height)` hold, and
+hides the controls under it. A tree with no string tables gets an English one; a game with its own
+puts `TOUCH_STRINGS` in with `add_touch_strings`. `thumb_layout` puts the stick's region over the
+left half below the top third, the first button in the bottom right corner and up to three more on
+a quarter arc around it, the rest (up to eight in all) on a second arc, far enough out that no two
+touch, sizes times `scale`. The page `xtask web` writes now also has `maximum-scale=1,
+user-scalable=no`, `touch-action: none`, `overscroll-behavior: none`, `user-select: none` and
+`-webkit-touch-callout: none` on the whole page, cancels `contextmenu` off the canvas (on it the
+client's `ClientDesc::canvas_context_menu` still decides, PLAT-38) and Safari's `gesturestart`.
+
+Still open:
+- The client does not draw the controls by itself: a game makes a `TouchUi` and calls `update`
+  with `Input::touch_view()` each frame (the KERN-46 sample does), so a game that draws its own
+  keeps doing so.
+- Person check: the look on a real phone, and `xtask web --smoke` (not run here).
+- Locking the screen's orientation is still not added (INPUT-19, Still open).
 
 ## Module rules for implementers
 

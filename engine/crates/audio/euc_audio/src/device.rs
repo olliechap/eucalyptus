@@ -193,6 +193,16 @@ fn build_stream(
 }
 
 impl DeviceStream {
+    /// Stops the output pulling samples (a browser's audio context is suspended), or starts it
+    /// again.
+    pub(crate) fn set_paused(&self, paused: bool) -> Result<(), AudioError> {
+        if paused {
+            self._stream.pause().map_err(device_error)
+        } else {
+            self._stream.play().map_err(device_error)
+        }
+    }
+
     /// Resumes a browser's audio context that is not running, as a gesture lets the page do;
     /// nothing elsewhere.
     pub(crate) fn resume(&self) -> Result<(), AudioError> {

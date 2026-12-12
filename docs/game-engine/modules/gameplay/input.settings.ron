@@ -643,6 +643,24 @@
             spec: "Agent surface",
         ),
         (
+            // INPUT-19: automatic shows them on a touch screen and never to a mouse player.
+            key: "input.touch_controls",
+            name: "Touch controls",
+            help: "On-screen stick and buttons for a touch screen. Automatic shows them once you touch the screen and hides them when you use a mouse.",
+            section: "Touch",
+            kind: Choice([
+                (value: "auto", name: "Automatic"),
+                (value: "on", name: "On"),
+                (value: "off", name: "Off"),
+            ]),
+            default: "auto",
+            scope: Game,
+            player: Profile,
+            phase: 4,
+            spec: "Touch controls",
+            live: true,
+        ),
+        (
             key: "input.debug.overlay",
             name: "Input debug overlay",
             help: "Shows action states and stick traces over the viewport.",

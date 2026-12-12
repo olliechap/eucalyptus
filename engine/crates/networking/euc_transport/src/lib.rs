@@ -572,7 +572,7 @@ pub use token::{
 };
 #[cfg(target_arch = "wasm32")]
 pub use web::{
-    web_transport_available, WebSessionState, WebTransportIo, WEB_INBOX_DATAGRAMS,
+    web_transport_available, WebInboxDrops, WebSessionState, WebTransportIo, WEB_INBOX_DATAGRAMS,
     WEB_OPENING_DATAGRAMS,
 };
 

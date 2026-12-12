@@ -56,6 +56,8 @@
 
 **Done (input schema names, INPUT-16, done).** An input schema refuses empty, NUL-holding and duplicate button or axis names.
 
+**Built (touch controls, INPUT-19, review).** `TouchLayout` (floating `TouchStick`s with a region, radius and dead zone; round `TouchButton`s with a radius and an aim dead zone) is set on the `ActionMap` (`set_touch_layout`), in window pixels, and bound as `Control::TouchStick(id)`, `TouchButton(id)` and `TouchAim(id)` (text `TouchStick:0`, `TouchButton:1`, `TouchAim:1`). Every finger from platform's `RawInputKind::Touch` (PLAT-37) belongs to the control it started on until it lifts, so several work at once. A stick centres where its finger lands, reads the push over its radius (`stick_value`), its base follows past the radius, and its view keeps the last facing; a button is digital (hold to charge is the trigger's `held_secs`) and its drag is its aim, kept through the sample it is released in. The pointer's finger on a control does not also move the cursor or click. `input.touch_controls` (`TouchControls`: automatic, on, off; live, read by the client) says whether they take fingers; automatic does once the last pointer was a finger. `touch_view` gives what to draw; `turn_to_landscape(width, height)` says when to ask for the phone to be turned. Recordings carry touches. Drawing them is `euc_ui`'s (`TouchOverlay`, `TouchUi`, `thumb_layout`; UI-23, review).
+
 **Still to do.** The `input_rebind`, `input_replay` and `input_latency_stats` tools, saving a recording as an `.mrec` asset, and drawing the overlay over a viewport. Writing frames into an `Events<InputFrame>` and onto entities from a kernel phase, look feeding the frame's view angles, `HapticAsset` through the asset database, adaptive triggers in a platform backend (PLAT-12; trigger motors run on SDL since PLAT-10), and accessibility options. Late latch for gamepad look and for gyro samples still in the ring, a person check of pad motion on real pads (PLAT-10), and per-event latency stats (`input_latency_stats`, `input.latency_markers`).
 
 ## Purpose and scope
@@ -239,6 +241,19 @@ Gyro samples (typically 200–1000 Hz) are bias-corrected (stationary detection:
 controller tilt, per Jibb Smart's GyroWiki technique), scaled by real-world sensitivity, and fed
 into the same late-latch path as the mouse. Flick stick maps right-stick direction to an absolute
 yaw flick (smoothed over 100 ms) followed by stick rotation.
+
+### Touch controls
+
+A game played on a phone or tablet lays out on-screen controls as a `TouchLayout` (INPUT-19):
+floating sticks, each centred where a finger first touches inside its region, and round buttons.
+They are bound like any control: `TouchStick(id)` (2D, from how far it is pushed over its radius,
+with a dead zone), `TouchButton(id)` (digital, so hold to charge is the trigger's `held_secs`) and
+`TouchAim(id)` (a held button's drag, kept through the sample it is released in). Platform reports
+every finger with its id (PLAT-37); a finger belongs to the control it started on until it lifts,
+and the pointer's finger on a control does not also move the cursor. `input.touch_controls`
+(automatic, on, off) says whether they take fingers; automatic does once the last pointer used
+was a finger. `ActionMap::touch_view` gives what to draw; the game draws it, or hands it to `euc_ui::TouchUi`,
+which draws the sticks, buttons and aim and a "turn your phone" prompt (UI-23).
 
 ### Recording and replay
 

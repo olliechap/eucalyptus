@@ -239,6 +239,7 @@ fn tower_case() -> Case<'static> {
         sun: Sun {
             direction: Vec3::new(-0.5, -0.5, 0.5),
             ambient: 0.25,
+            ..Sun::default()
         },
     }
 }
@@ -275,6 +276,7 @@ fn kinds_case(img: &crate::IsoImage) -> Case<'_> {
         sun: Sun {
             direction: Vec3::new(0.6, -0.4, 0.55),
             ambient: 0.3,
+            ..Sun::default()
         },
     }
 }
@@ -300,6 +302,7 @@ fn crowd_case() -> Case<'static> {
         sun: Sun {
             direction: Vec3::new(-0.3, 0.7, 0.6),
             ambient: 0.2,
+            ..Sun::default()
         },
     }
 }
@@ -443,6 +446,7 @@ fn the_sun_view_lands_on_the_cpu_grid() {
         sun: Sun {
             direction: Vec3::new(1.0, 0.0, 0.0),
             ambient: 0.2,
+            ..Sun::default()
         },
         ..tower_case()
     };
@@ -481,6 +485,7 @@ fn floor_case(proj: IsoProjection, w: u32, h: u32) -> Case<'static> {
         sun: Sun {
             direction: Vec3::new(1.0, 0.0, 0.0),
             ambient: 0.6,
+            ..Sun::default()
         },
     }
 }

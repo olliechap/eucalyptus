@@ -1959,6 +1959,31 @@ subscription, and one granted `catalogue.read` gets both, with audit lines;
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (permissions, resources).
 
+### MCP-43 A new game's repository points agents at the game guide
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | MCP-17, MCP-20 | review |
+
+**Goal.** Games built on the engine kept rebuilding what the engine has (crisp UI, the pointer in
+canvas pixels, walk to a point, the follow camera, the web build), because nothing in a new game's
+repository told an agent where to look. The game guide (`docs/guide/`) and the `make-a-game` skill
+(`.claude/skills/make-a-game/`) now say; a new repository should carry the pointer. A starter's
+example game also needs a font, which the scaffold refused as "does not read as text".
+
+**Scope.** `games_create`, in its own repository, writes `CLAUDE.md` naming the pinned commit, the
+guide and the skill, and takes `.claude/skills/make-a-game/SKILL.md` from the pinned commit when it
+has one (`AGENT_FILES`, as `LINT_FILES`). Starter files in the copied folders that are not text
+(fonts, images, sounds) are copied byte for byte with no names replaced
+(`StarterFiles::binary`); `xtask starter-check` writes them too.
+
+**Done when.** The repository test finds `CLAUDE.md` with the pinned commit and the skill equal to
+the commit's; a starter commit with a non-UTF-8 file under `examples/` makes a game with the same
+bytes, listed in the files written; `cargo test -p euc_knowledge --lib new_game`;
+`cargo test -p xtask starter`.
+
+**Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (games in their own repositories).
+
 ## Module rules for implementers
 
 1. MCP never writes source files; tools write only the outputs their descriptors declare.

@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--content-etc2 <content.mpak>] [--package <release dir>] [--gateway <https url> [--gateway-cert-hash <sha-256 hex>]...] [--serve [port]] [--smoke [shot.png]]\n       cargo run -p xtask -- web --smoke [shot.png] [--package]   (the engine's 2D fixture)";
+pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--content-etc2 <content.mpak>] [--package <release dir>] [--gateway <https url> [--gateway-cert-hash <sha-256 hex>]...] [--serve [port]] [--smoke [shot.png] | --smoke --no-browser]\n       cargo run -p xtask -- web --smoke [shot.png | --no-browser] [--package]   (the engine's 2D fixture)";
 
 /// The port `--serve` listens on when none is given.
 pub const DEFAULT_PORT: u16 = 8000;
@@ -33,6 +33,10 @@ pub struct Args {
     pub serve: Option<u16>,
     /// Where `--smoke` saves its screenshot: the build is played in headless Chromium (VER-31).
     pub smoke: Option<PathBuf>,
+    /// `--smoke --no-browser` (VER-55): the build is checked without playing it, by
+    /// [`crate::web_static::check_site`]: the wasm's imports against what the JS provides, and the
+    /// exports the JS calls against the wasm's.
+    pub no_browser: bool,
     /// The game is the engine's own fixture, whose marker the smoke also checks.
     pub fixture: bool,
     /// Variables every cargo command of the build runs with (starter-check's target folder and
@@ -93,6 +97,7 @@ impl Args {
                     };
                     out.smoke = Some(shot.unwrap_or_default());
                 }
+                "--no-browser" => out.no_browser = true,
                 "--package" => {
                     let dir = match args.peek() {
                         Some(next) if !next.starts_with('-') => args.next().map(PathBuf::from),
@@ -106,6 +111,21 @@ impl Args {
             }
         }
         check_gateway(&out)?;
+        if out.no_browser {
+            match &out.smoke {
+                None => {
+                    return Err(format!(
+                        "--no-browser is a mode of --smoke: `web --smoke --no-browser`; usage: {USAGE}"
+                    ));
+                }
+                Some(shot) if !shot.as_os_str().is_empty() => {
+                    return Err(format!(
+                        "--smoke --no-browser takes no screenshot path: nothing is played; usage: {USAGE}"
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
         if out.smoke.is_some() && manifest.is_none() && dir.is_none() {
             out.fixture = true;
             return Ok(out);
@@ -626,13 +646,13 @@ const PAGE: &str = r#"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 {gateway}
 <title>{title}</title>
 <link rel="icon" href="data:,">
 <style>
-html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
-#euc-canvas { display: block; width: 100%; height: 100%; outline: none; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; touch-action: none; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+#euc-canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
 #euc-status { position: fixed; left: 1em; bottom: 1em; color: #ccc; font: 14px system-ui, sans-serif; }
 </style>
 </head>
@@ -642,7 +662,11 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
 <script type="module">
 import init from "./game.js";
 const status = document.getElementById("euc-status");
-document.getElementById("euc-canvas").focus();
+const canvas = document.getElementById("euc-canvas");
+canvas.focus();
+// Off the canvas, a long press opens no menu and a pinch does not zoom; on it the engine decides.
+document.addEventListener("contextmenu", (e) => { if (e.target !== canvas) e.preventDefault(); });
+document.addEventListener("gesturestart", (e) => e.preventDefault());
 init().catch((err) => {
   status.textContent = "The game could not start: " + err;
   console.error(err);
@@ -935,8 +959,27 @@ const SMOKE_START_MS: u32 = 60_000;
 /// `clang` and the pinned `wasm-bindgen-cli`. `xtask ci` skips the step for this only with
 /// `--allow-missing chromium`.
 pub fn smoke_missing(engine: &Path) -> Option<String> {
+    smoke_missing_for(engine, true)
+}
+
+/// What the browser smoke lacks, as [`smoke_missing`], and when Chromium is the only thing
+/// missing, the line that names `--smoke --no-browser`, which needs no browser (VER-55).
+pub fn smoke_missing_with_hint(engine: &Path) -> Option<String> {
+    let missing = smoke_missing(engine)?;
+    if smoke_missing_for(engine, false).is_none() {
+        return Some(format!("{missing}\n{NO_BROWSER_HINT}"));
+    }
+    Some(missing)
+}
+
+/// Names the no-browser smoke where Chromium is missing.
+pub const NO_BROWSER_HINT: &str = "without a browser, `cargo run -p xtask -- web --smoke --no-browser` (add `--package` for the web release) builds the page and checks its wasm against its JS without playing it";
+
+/// What the smoke needs that this machine lacks, or `None`; a Chromium only when `browser`
+/// (`--smoke --no-browser` needs none, VER-55).
+pub fn smoke_missing_for(engine: &Path, browser: bool) -> Option<String> {
     let mut missing = Vec::new();
-    if crate::cdp::find_chromium().is_none() {
+    if browser && crate::cdp::find_chromium().is_none() {
         missing.push(
             "no Chromium (set CHROME, put chromium or google-chrome on PATH, or install Playwright's)"
                 .to_string(),
@@ -2420,6 +2463,27 @@ mod tests {
         assert!(page.contains(r#"import init from "./game.js";"#), "{page}");
         assert!(page.contains("<title>Walker &lt;2D&gt;</title>"), "{page}");
         assert!(page.contains("Loading Walker &lt;2D&gt;..."), "{page}");
+        // A finger on the canvas reaches the game; the page does not scroll or zoom (PLAT-37).
+        assert!(page.contains("touch-action: none"), "{page}");
+        // UI-23: nor does the rest of the page: no pinch or double-tap zoom, no pull to refresh,
+        // no long-press selection, callout or menu off the canvas.
+        assert!(page.contains("user-scalable=no"), "{page}");
+        assert!(page.contains("maximum-scale=1"), "{page}");
+        assert!(page.contains("html, body {"), "{page}");
+        for rule in [
+            "overscroll-behavior: none",
+            "user-select: none",
+            "-webkit-touch-callout: none",
+        ] {
+            assert!(page.contains(rule), "{rule}: {page}");
+        }
+        assert!(page.matches("touch-action: none").count() >= 2, "{page}");
+        assert!(page.contains(r#"addEventListener("contextmenu""#), "{page}");
+        assert!(page.contains("e.target !== canvas"), "{page}");
+        assert!(
+            page.contains(r#"addEventListener("gesturestart""#),
+            "{page}"
+        );
         // The client takes the loading line down once the game has started (IO-16).
         assert!(!page.contains("remove()"), "{page}");
         // Nothing from outside the folder.
@@ -2545,6 +2609,23 @@ mod tests {
             args("--manifest-path g/Cargo.toml --out web --content a.mpak --content-etc2 b.mpak")
                 .unwrap();
         assert_eq!(parsed.content_etc2, Some(PathBuf::from("b.mpak")));
+    }
+
+    /// VER-55: `--no-browser` is a mode of `--smoke`, for the fixture or a named game, with or
+    /// without `--package`, and takes no screenshot.
+    #[test]
+    fn the_no_browser_smoke_parses() {
+        let args = |s: &str| Args::parse(s.split_whitespace().map(String::from).collect());
+        let parsed = args("--smoke --no-browser --package").unwrap();
+        assert!(parsed.fixture && parsed.no_browser && parsed.package.is_some());
+        let parsed = args("--manifest-path g/Cargo.toml --out web --smoke --no-browser").unwrap();
+        assert!(!parsed.fixture && parsed.no_browser);
+        assert!(args("--manifest-path g/Cargo.toml --out web --no-browser")
+            .unwrap_err()
+            .contains("mode of --smoke"));
+        assert!(args("--smoke shot.png --no-browser")
+            .unwrap_err()
+            .contains("no screenshot"));
     }
 
     /// MCP-34: starter-check's web build runs in its target folder and never prompts.

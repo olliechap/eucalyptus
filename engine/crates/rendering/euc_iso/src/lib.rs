@@ -25,6 +25,7 @@ mod layers;
 mod light;
 mod passes;
 mod projection;
+mod props;
 mod shade;
 
 pub use bake::{
@@ -37,7 +38,8 @@ pub use figure::{
     MAX_LOOPS_PER_TICK,
 };
 pub use frame::{
-    sway_offset, Draw, IsoFrame, IsoImage, Paint, Prim, Rgba8, Sway, Texel, BAND_ROWS,
+    sway_level, sway_offset, Draw, Gust, IsoFrame, IsoImage, Paint, Prim, Rgba8, Sway, SwayShape,
+    Texel, BAND_ROWS,
 };
 pub use gpu::{
     gpu_baked_texel_bytes, gpu_instances, DepthRange, GpuChunkCache, IsoGpu, IsoGpuCanvas,
@@ -50,16 +52,19 @@ pub use gpu::{
     PASSES_SHADER,
 };
 pub use gpu::{IsoGpuLayerPasses, IsoGpuLayers, IsoGpuTexels, LAYERS_SHADER, OBJECT_FORMAT};
-pub use ground::{GroundImage, GroundPaint, GroundSample};
+pub use ground::{GroundImage, GroundPaint, GroundSample, Tufts};
 pub use layers::{reveal_anchors, CutAway, XRay, CUT_AWAY_DENSITY};
-pub use light::{light_rgba, IsoLights, PointLight};
+pub use light::{light_rgba, IsoLights, PointLight, SceneGrade};
 pub use passes::{
-    sun_projection, EdgeStyle, ShadowPass, ShadowReceivers, EDGE_OUTLINES, MAX_SHADOW_SIDE,
+    sun_projection, ContactMark, EdgeMode, EdgeStyle, ShadowPass, ShadowReceivers, EDGE_OUTLINES,
+    MAX_SHADOW_SIDE,
 };
 pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
+pub use props::ChunkProps;
 pub use shade::{
-    bayer_threshold, dither_threshold, lightness, Grain, IsoShading, Palette, Ramp, RampStep,
-    StepOffset, Sun, BAYER4, DITHER, DITHER_AMOUNT, MAX_RAMP_STEPS,
+    bayer_threshold, dither_threshold, lightness, Bounce, Gloss, Grain, IsoShading, Palette, Ramp,
+    RampStep, ShadowTint, StepOffset, Sun, BAYER4, DITHER, DITHER_AMOUNT, MAX_RAMP_STEPS,
+    MAX_SLOPE,
 };
 
 #[cfg(test)]
@@ -77,12 +82,18 @@ mod light_tests;
 #[cfg(test)]
 mod passes_tests;
 #[cfg(test)]
+mod props_tests;
+#[cfg(test)]
 mod round3_tests;
 #[cfg(test)]
 mod round4_tests;
+#[cfg(test)]
+mod round5_shading_tests;
 #[cfg(test)]
 mod round5_tests;
 #[cfg(test)]
 mod shade_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tufts_tests;

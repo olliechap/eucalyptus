@@ -339,6 +339,7 @@ fn low_sun() -> Sun {
     Sun {
         direction: Vec3::new(-0.6, -0.4, 0.6),
         ambient: 0.25,
+        ..Sun::default()
     }
 }
 

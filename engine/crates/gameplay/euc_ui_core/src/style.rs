@@ -1251,6 +1251,11 @@ KillFeed { min-width: 160; gap: 6; color: var(--fg); accent-color: var(--muted);
 Objectives { padding: 6 10; gap: 4; color: var(--fg); accent-color: var(--accent); alert-color: var(--alert); font-size: 16; }
 Minimap { width: 160; height: 160; background: var(--panel); border-width: 1; border-color: var(--muted); color: var(--fg); accent-color: var(--focus); font-size: 16; }
 WorldMarkers { position: absolute; left: 0; top: 0; width: 100%; height: 100%; color: var(--fg); accent-color: var(--focus); alert-color: var(--alert); border-color: #00000080; font-size: 13; }
+.mono { font-family: monospace; }
+TouchOverlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: #1d212980; border-color: #ffffffa0; accent-color: var(--accent); color: var(--fg); font-size: 16; }
+.touch-turn { position: absolute; left: 0; top: 0; width: 100%; height: 100%; padding: 24; gap: 16; corner-radius: 0; background: #0c0e12; align-items: center; justify-content: center; }
+.touch-turn Text { font-size: 22; text-align: center; }
+TurnPhoneIcon { width: 120; height: 120; color: var(--fg); accent-color: var(--accent); }
 "#;
 
 #[cfg(test)]

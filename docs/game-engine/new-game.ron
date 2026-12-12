@@ -318,8 +318,8 @@
             version: "v1",
             source: Some((
                 git: "https://github.com/olliechap/eucalyptus-2d-starter",
-                rev: "67d70b5c1d6fe099bec723f22ad21ffe30b259cf",
-                engine: "580cad17967fb64f0e55b71ed3eeac85a1246846",
+                rev: "4ad2a9ce70ec9eae41be66cd2771504e818b08c8",
+                engine: "eb247933fadeab164f30f8ac844a5f7d7497d54b",
             )),
             // Its crate builds without Opus, so the cook must not write Opus for it (AUD-12). Its
             // sprites and tiles are pixel art, cooked with their exact texels (APIPE-19, APIPE-35).

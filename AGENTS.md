@@ -1,6 +1,6 @@
 # Eucalyptus
 
-The Eucalyptus Engine lives in `engine/`. Its crates use the `euc_` prefix. This repository holds the engine only: the studio (the desktop editor) and the games built on the engine live in their own repositories. A game is a plugin crate that never forks `euc_*` crates; it records the engine changes it needs in its `docs/engine-improvements.md`. No game's content, text or assets go into this repository. `docs/games.md` says how a game's repository depends on the engine.
+The Eucalyptus Engine lives in `engine/`. Its crates use the `euc_` prefix. This repository holds the engine only: the studio (the desktop editor) and the games built on the engine live in their own repositories. A game is a plugin crate that never forks `euc_*` crates; it records the engine changes it needs in its `docs/engine-improvements.md`. No game's content, text or assets go into this repository. `docs/games.md` says how a game's repository depends on the engine. `docs/guide/` is the game developer guide (one "how do I…" page per task), and the `make-a-game` skill (`.claude/skills/make-a-game/`) is its order of work; keep both right when a WP changes what they describe.
 
 ## What to work on
 

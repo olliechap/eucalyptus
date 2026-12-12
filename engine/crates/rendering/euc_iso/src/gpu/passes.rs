@@ -22,7 +22,10 @@ use super::{invalid, IsoGpu, IsoGpuFrame, COLOR_FORMAT};
 use crate::frame::{Draw, Rgba8};
 use crate::gpu::gpu_instances;
 use crate::light::IsoLights;
-use crate::passes::{caster_projection, sun_projection, EdgeStyle, ShadowPass, ShadowReceivers};
+use crate::passes::{
+    caster_projection, sun_projection, ContactMark, EdgeMode, EdgeStyle, ShadowPass,
+    ShadowReceivers,
+};
 use crate::projection::{IsoBasis, IsoProjection, MIN_PITCH};
 use crate::shade::{IsoShading, Palette, Sun, MAX_RAMP_STEPS};
 
@@ -33,19 +36,27 @@ pub const PASSES_SHADER: &str = include_str!("passes.wgsl");
 /// The light target's format: red 1 where the sun is blocked, green the occlusion byte.
 pub const LIGHT_FORMAT: Format = Format::Rg8Unorm;
 
-const PARAM_WORDS: usize = 56;
+const PARAM_WORDS: usize = 88;
 /// Per ramp: the step count, the steps, then its grain (ISO-13): 1 when it has one, the cell's
 /// two sides and the strength as `f32` bits, and the noise key's low and high words; then its
-/// finish (ISO-26): its own dither amount as `f32` bits or [`NO_DITHER`], and its lowest step.
-const RAMP_WORDS: usize = 1 + MAX_RAMP_STEPS + 6 + 2;
+/// finish (ISO-26): its own dither amount as `f32` bits or [`NO_DITHER`], and its lowest step;
+/// then (ISO-32) flags ([`GLOSS`], [`BOUNCE`]), the gloss level as `f32` bits and its colour, and
+/// the bounce's floor and growth as `f32` bits.
+const RAMP_WORDS: usize = 1 + MAX_RAMP_STEPS + 6 + 2 + 5;
+const GLOSS: u32 = 1;
+const BOUNCE: u32 = 2;
 /// A ramp without a dither amount of its own (ISO-26).
 const NO_DITHER: u32 = u32::MAX;
 /// Per point light (ISO-13): the position, the radius, the inner share and the colour.
 const LIGHT_WORDS: usize = 8;
+/// Per contact mark (ISO-31): the base, the half extents and the tint.
+const CONTACT_WORDS: usize = 8;
 pub(super) const RECEIVE_ALL: u32 = 0;
 pub(super) const RECEIVE_GROUND: u32 = 1;
 pub(super) const RECEIVE_PAINTS: u32 = 2;
 const FLAG_DITHER: u32 = 1;
+/// `EdgeStyle::skip_ground` in the edge pass's flags (ISO-33).
+const EDGE_SKIP_GROUND: u32 = 1;
 
 /// A dither amount as `fs_shade` reads it: what [`crate::dither_threshold`] would do with it,
 /// in 0 to 1 (0 rounds, 1 is the full step).
@@ -64,6 +75,8 @@ pub struct IsoGpuLight {
     width: u32,
     height: u32,
     texture: Texture,
+    /// The contact marks shading reads (ISO-31).
+    contacts: Vec<ContactMark>,
 }
 
 impl IsoGpuLight {
@@ -78,6 +91,18 @@ impl IsoGpuLight {
     /// The target ([`LIGHT_FORMAT`]), sampleable.
     pub fn texture(&self) -> Texture {
         self.texture
+    }
+
+    /// Lays contact marks for [`IsoGpuPasses::shade`] to darken, as
+    /// [`IsoFrame::contact_marks`](crate::IsoFrame::contact_marks) does (ISO-31): each call
+    /// replaces the marks. A new light target has none.
+    pub fn set_contact_marks(&mut self, marks: &[ContactMark]) {
+        self.contacts = marks.to_vec();
+    }
+
+    /// The contact marks shading reads.
+    pub fn contact_marks(&self) -> &[ContactMark] {
+        &self.contacts
     }
 }
 
@@ -103,6 +128,8 @@ pub struct IsoGpuPasses {
     ao: Pass,
     shade: Pass,
     edges: Pass,
+    /// Edges that tint the colour they find (ISO-33).
+    edges_tint: Pass,
     /// Darkness and pools of light (ISO-13, from ISO-14).
     lights: Pass,
 }
@@ -154,6 +181,8 @@ impl IsoGpuPasses {
                 (1, B::TEXTURE_2D_UINT),
                 (3, B::TEXTURE_2D_UNFILTERED),
                 (4, B::STORAGE_READ),
+                (7, B::TEXTURE_2D_UNFILTERED),
+                (9, B::STORAGE_READ),
             ],
             ColorTarget::new(COLOR_FORMAT),
         )?;
@@ -162,6 +191,17 @@ impl IsoGpuPasses {
             &library,
             "edges",
             &[(0, B::UniformBuffer), (1, B::TEXTURE_2D_UINT)],
+            ColorTarget::new(COLOR_FORMAT),
+        )?;
+        let edges_tint = pass(
+            device,
+            &library,
+            "edges_tint",
+            &[
+                (0, B::UniformBuffer),
+                (1, B::TEXTURE_2D_UINT),
+                (7, B::TEXTURE_2D_UNFILTERED),
+            ],
             ColorTarget::new(COLOR_FORMAT),
         )?;
         let lights = pass(
@@ -173,6 +213,7 @@ impl IsoGpuPasses {
                 (1, B::TEXTURE_2D_UINT),
                 (6, B::STORAGE_READ),
                 (7, B::TEXTURE_2D_UNFILTERED),
+                (10, B::STORAGE_READ),
             ],
             ColorTarget::new(COLOR_FORMAT),
         )?;
@@ -183,6 +224,7 @@ impl IsoGpuPasses {
             ao,
             shade,
             edges,
+            edges_tint,
             lights,
         })
     }
@@ -209,6 +251,7 @@ impl IsoGpuPasses {
             width: frame.width(),
             height: frame.height(),
             texture,
+            contacts: Vec::new(),
         })
     }
 
@@ -274,7 +317,7 @@ impl IsoGpuPasses {
                 gpu.destroy_frame(f);
                 return Err(e);
             }
-            sun_params(&mut params, &v);
+            sun_params(&mut params, &v, sun.slope_bias);
             sun_frame = Some(f);
         }
         let sun_surface = sun_frame.as_ref().map_or(frame.surface(), |f| f.surface());
@@ -323,8 +366,9 @@ impl IsoGpuPasses {
     /// Colours every ramp-painted pixel of `frame` from its normal, `sun` and `light`, as
     /// [`IsoFrame::shade`](crate::IsoFrame::shade) does: the light level picks a step of its
     /// ramp in `palette`, dithered by the 4×4 Bayer matrix indexed from `proj`'s floored
-    /// origin when `shading.dither` is on. Flat pixels keep their colour; a ramp missing from
-    /// `palette` shows magenta.
+    /// origin when `shading.dither` is on. Flat pixels keep their colour, but in shadow under
+    /// the sun's [`ShadowTint`](crate::ShadowTint) (ISO-30), which multiplies the colour drawn:
+    /// run it once a frame. A ramp missing from `palette` shows magenta.
     pub fn shade(
         &self,
         frame: &mut IsoGpuFrame,
@@ -344,6 +388,22 @@ impl IsoGpuPasses {
         let origin = [proj.origin.x.floor() as i32, proj.origin.y.floor() as i32];
         params.vec4i(8, [1, origin[0], origin[1], 0]);
         params.vec4f(9, [0.0, 0.0, gpu_dither_amount(shading.dither_amount), 0.0]);
+        if let Some(tint) = &sun.tint {
+            params.vec4f(14, tint_slot(Some(tint.flat)));
+            params.vec4f(15, tint_slot(tint.ramps));
+        }
+        let marks = u32::try_from(light.contacts.len()).unwrap_or(u32::MAX);
+        params.vec4u(16, [marks, 0, 0, 0]);
+        let mut contact_words = Vec::with_capacity(light.contacts.len().max(1) * CONTACT_WORDS);
+        for m in &light.contacts {
+            let [r, g, b, _] = tint_slot(Some(m.tint));
+            let (c, h) = (m.base, m.half);
+            contact_words.extend([c.x, c.y, c.z, h.x, h.y, r, g, b].map(f32::to_bits));
+        }
+        if contact_words.is_empty() {
+            contact_words.resize(CONTACT_WORDS, 0);
+        }
+        let contact_bytes: Vec<u8> = contact_words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let mut words = Vec::with_capacity(palette.ramps.len().max(1) * RAMP_WORDS);
         for ramp in &palette.ramps {
             let steps = ramp.steps();
@@ -370,6 +430,16 @@ impl IsoGpuPasses {
                     .map_or(NO_DITHER, |a| gpu_dither_amount(a).to_bits()),
             );
             words.push(ramp.lowest_step() as u32);
+            let gloss = ramp.gloss();
+            let bounce = ramp.bounce();
+            let flags = gloss.map_or(0, |_| GLOSS) | bounce.map_or(0, |_| BOUNCE);
+            words.extend([
+                flags,
+                gloss.map_or(0, |g| g.above.to_bits()),
+                gloss.map_or(0, |g| rgba(g.color)),
+                bounce.map_or(0, |b| b.floor.to_bits()),
+                bounce.map_or(0, |b| b.grow.to_bits()),
+            ]);
         }
         if words.is_empty() {
             words.resize(RAMP_WORDS, 0);
@@ -379,6 +449,34 @@ impl IsoGpuPasses {
             &BufferDesc::new("iso.gpu.ramps", bytes.len() as u64, BufferUsage::STORAGE),
             &bytes,
         )?;
+        let contacts = match self.device.create_buffer_init(
+            &BufferDesc::new(
+                "iso.gpu.contacts",
+                contact_bytes.len() as u64,
+                BufferUsage::STORAGE,
+            ),
+            &contact_bytes,
+        ) {
+            Ok(b) => b,
+            Err(e) => {
+                self.device.destroy_buffer(ramps);
+                return Err(e);
+            }
+        };
+        // A tint or a contact mark reads the colour drawn from a copy (ISO-30, ISO-31);
+        // without either the light target stands in, never read.
+        let source = if sun.tint.is_some() || !light.contacts.is_empty() {
+            match self.copy_color(frame, "iso.gpu.shade") {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    self.device.destroy_buffer(ramps);
+                    self.device.destroy_buffer(contacts);
+                    return Err(e);
+                }
+            }
+        } else {
+            None
+        };
         let result = self.run(
             "iso.gpu.shade",
             &self.shade,
@@ -388,15 +486,41 @@ impl IsoGpuPasses {
                 (1, BindingResource::Texture(frame.surface())),
                 (3, BindingResource::Texture(light.texture)),
                 (4, BindingResource::buffer(ramps)),
+                (7, BindingResource::Texture(source.unwrap_or(light.texture))),
+                (9, BindingResource::buffer(contacts)),
             ],
         );
         self.device.destroy_buffer(ramps);
+        self.device.destroy_buffer(contacts);
+        if let Some(t) = source {
+            self.device.destroy_texture(t);
+        }
         result
+    }
+
+    /// A sampleable copy of `frame`'s colour, for the pass `label` that reads the colour it
+    /// writes.
+    fn copy_color(&self, frame: &IsoGpuFrame, label: &str) -> Result<Texture, RhiError> {
+        let (w, h) = (frame.width(), frame.height());
+        let source = self.device.create_texture(&TextureDesc::d2(
+            format!("{label}.source"),
+            w,
+            h,
+            COLOR_FORMAT,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        let region = TextureRegion::full(w, h);
+        let color = frame.color();
+        self.device.submit_with(&format!("{label}.copy"), |enc| {
+            enc.copy_texture(color, &region, source, &region);
+        });
+        Ok(source)
     }
 
     /// Outlines silhouettes and lights rims of `frame` where depth jumps by more than
     /// `style.threshold`, as [`IsoFrame::edges`](crate::IsoFrame::edges) does, when
-    /// `shading.edge_outlines` is on; nothing otherwise. Run it after [`Self::shade`].
+    /// `shading.edge_outlines` is on; nothing otherwise. Run it after [`Self::shade`]. In
+    /// [`EdgeMode::Tint`] (ISO-33) the pass reads the colour it tints from a copy.
     pub fn edges(
         &self,
         frame: &mut IsoGpuFrame,
@@ -407,15 +531,51 @@ impl IsoGpuPasses {
             return Ok(());
         }
         let mut params = Params::sized(frame.width(), frame.height());
-        params.vec4f(9, [1.0, style.threshold, 0.0, 0.0]);
-        params.vec4u(10, [rgba(style.outline), rgba(style.rim), 0, 0]);
-        self.run(
-            "iso.gpu.edges",
-            &self.edges,
+        let slope = if style.ground_slope.is_finite() {
+            style.ground_slope
+        } else {
+            0.0
+        };
+        params.vec4f(9, [1.0, style.threshold, 0.0, slope]);
+        let flags = if style.skip_ground {
+            EDGE_SKIP_GROUND
+        } else {
+            0
+        };
+        params.vec4u(
+            10,
+            [
+                rgba(style.outline),
+                rgba(style.rim),
+                flags,
+                rgba(style.rim_toward),
+            ],
+        );
+        if style.mode == EdgeMode::Replace {
+            return self.run(
+                "iso.gpu.edges",
+                &self.edges,
+                frame.color(),
+                &params,
+                vec![(1, BindingResource::Texture(frame.surface()))],
+            );
+        }
+        params.vec4f(17, tint_slot(Some(style.outline_tint)));
+        params.vec4f(18, tint_slot(Some(style.behind_tint)));
+        params.vec4f(19, tint_slot(Some(style.rim_mix)));
+        let source = self.copy_color(frame, "iso.gpu.edges_tint")?;
+        let result = self.run(
+            "iso.gpu.edges_tint",
+            &self.edges_tint,
             frame.color(),
             &params,
-            vec![(1, BindingResource::Texture(frame.surface()))],
-        )
+            vec![
+                (1, BindingResource::Texture(frame.surface())),
+                (7, BindingResource::Texture(source)),
+            ],
+        );
+        self.device.destroy_texture(source);
+        result
     }
 
     /// Reads `light` back, row by row: each pixel's shadowed flag and occlusion byte, as
@@ -462,7 +622,7 @@ impl IsoGpuPasses {
                 gpu.destroy_frame(f);
                 return Err(e);
             }
-            sun_params(&mut params, &v);
+            sun_params(&mut params, &v, sun.slope_bias);
             sun_frame = Some(f);
         }
         let mut words: Vec<u32> = codes.iter().map(|c| u32::from(*c)).collect();
@@ -522,7 +682,23 @@ impl IsoGpuPasses {
         let [r, g, b] = lights.ambient;
         params.vec4f(12, [r, g, b, 0.0]);
         let count = u32::try_from(lights.lights.len()).unwrap_or(u32::MAX);
-        params.vec4u(13, [count, u32::from(lights.bands), 0, 0]);
+        // The grade (ISO-35): as SceneGrade::channel, a factor that is not finite counts as 1
+        // for mul and 0 for add.
+        let mut kept: Vec<u32> = Vec::new();
+        if let Some(g) = &lights.grade {
+            let f = |v: f32, or: f32| if v.is_finite() { v } else { or };
+            let [mr, mg, mb] = g.mul.map(|v| f(v, 1.0));
+            let [ar, ag, ab] = g.add.map(|v| f(v, 0.0));
+            params.vec4f(20, [mr, mg, mb, 1.0]);
+            params.vec4f(21, [ar, ag, ab, 0.0]);
+            kept.extend(g.keep.iter().map(|c| u32::from(*c)));
+        }
+        let kept_count = u32::try_from(kept.len()).unwrap_or(u32::MAX);
+        if kept.is_empty() {
+            kept.push(0);
+        }
+        params.vec4u(13, [count, u32::from(lights.bands), kept_count, 0]);
+        let kept_bytes: Vec<u8> = kept.iter().flat_map(|w| w.to_le_bytes()).collect();
         let mut words = Vec::with_capacity(lights.lights.len().max(1) * LIGHT_WORDS);
         for l in &lights.lights {
             let [cr, cg, cb] = l.color;
@@ -534,18 +710,8 @@ impl IsoGpuPasses {
         }
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         // The pass reads the colour it multiplies from a copy.
-        let source = self.device.create_texture(&TextureDesc::d2(
-            "iso.gpu.lights.source",
-            w,
-            h,
-            COLOR_FORMAT,
-            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
-        ))?;
-        let region = TextureRegion::full(w, h);
+        let source = self.copy_color(frame, "iso.gpu.lights")?;
         let color = frame.color();
-        self.device.submit_with("iso.gpu.lights.copy", |enc| {
-            enc.copy_texture(color, &region, source, &region);
-        });
         let result = self
             .device
             .create_buffer_init(
@@ -553,6 +719,20 @@ impl IsoGpuPasses {
                 &bytes,
             )
             .and_then(|buffer| {
+                let kept = match self.device.create_buffer_init(
+                    &BufferDesc::new(
+                        "iso.gpu.lights.kept",
+                        kept_bytes.len() as u64,
+                        BufferUsage::STORAGE,
+                    ),
+                    &kept_bytes,
+                ) {
+                    Ok(k) => k,
+                    Err(e) => {
+                        self.device.destroy_buffer(buffer);
+                        return Err(e);
+                    }
+                };
                 let run = self.run(
                     "iso.gpu.lights",
                     &self.lights,
@@ -562,9 +742,11 @@ impl IsoGpuPasses {
                         (1, BindingResource::Texture(frame.surface())),
                         (6, BindingResource::buffer(buffer)),
                         (7, BindingResource::Texture(source)),
+                        (10, BindingResource::buffer(kept)),
                     ],
                 );
                 self.device.destroy_buffer(buffer);
+                self.device.destroy_buffer(kept);
                 run
             });
         self.device.destroy_texture(source);
@@ -664,14 +846,28 @@ fn pass(
     Ok(Pass { pipeline, layout })
 }
 
-/// The sun view's slots of the pass parameters.
-pub(super) fn sun_params(params: &mut Params, v: &IsoGpuSunView) {
+/// The sun view's slots of the pass parameters, with the sun's slope-scaled bias (ISO-40).
+pub(super) fn sun_params(params: &mut Params, v: &IsoGpuSunView, slope_bias: f32) {
     let sb = v.projection.basis();
     params.vec4f(4, [sb.cos_yaw, sb.sin_yaw, sb.cos_pitch, sb.sin_pitch]);
     // Two sun texels of slack, so a surface does not shadow itself.
     let bias = 2.0 / v.projection.pixels_per_metre;
     params.vec4f(5, [sb.pixels_per_metre, sb.origin.x, sb.origin.y, bias]);
-    params.vec4u(6, [v.width, v.height, 0, 0]);
+    // As shadow_bias: a slope bias that is not above 0 adds nothing.
+    let slope = if slope_bias > 0.0 { slope_bias } else { 0.0 };
+    params.vec4u(6, [v.width, v.height, slope.to_bits(), 0]);
+}
+
+/// A tint's parameter slot (ISO-30): the factors, non-finite ones as 0 as `tinted` reads them,
+/// then 1 when there is a tint.
+fn tint_slot(tint: Option<[f32; 3]>) -> [f32; 4] {
+    match tint {
+        Some(m) => {
+            let k = |v: f32| if v.is_finite() { v } else { 0.0 };
+            [k(m[0]), k(m[1]), k(m[2]), 1.0]
+        }
+        None => [0.0; 4],
+    }
 }
 
 fn check_light(frame: &IsoGpuFrame, light: &IsoGpuLight) -> Result<(), RhiError> {
@@ -706,7 +902,7 @@ pub(super) fn canvas_volume(
     })
 }
 
-/// The shader's uniforms (`Params` in `passes.wgsl`): eleven vec4s.
+/// The shader's uniforms (`Params` in `passes.wgsl`): twenty-two vec4s.
 pub(super) struct Params {
     words: [u32; PARAM_WORDS],
 }

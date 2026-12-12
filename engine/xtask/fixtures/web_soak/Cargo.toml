@@ -16,6 +16,8 @@ ships = false
 [dependencies]
 euc_client = { workspace = true, features = ["net"] }
 euc_gameplay_net = { workspace = true, features = ["tools"] }
+# The ONLN-26 sign-in through `FetchTransport` (VER-34); the page never mints a dev token.
+euc_online = { workspace = true }
 euc_replication = { workspace = true, features = ["tools"] }
 euc_transport = { workspace = true }
 euc_verify_scenes = { workspace = true, features = ["digests"] }

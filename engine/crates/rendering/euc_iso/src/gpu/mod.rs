@@ -557,4 +557,8 @@ mod layers_tests;
 #[cfg(test)]
 mod round3_tests;
 #[cfg(test)]
+mod round5_tests;
+#[cfg(test)]
 mod sprite_tests;
+#[cfg(test)]
+mod tufts_tests;

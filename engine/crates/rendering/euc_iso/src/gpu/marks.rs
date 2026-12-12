@@ -55,6 +55,8 @@ impl LayerKind {
 pub(crate) struct SunCasters {
     view: IsoGpuSunView,
     frame: IsoGpuFrame,
+    /// [`Sun::slope_bias`] (ISO-40).
+    slope_bias: f32,
 }
 
 impl SunCasters {
@@ -81,6 +83,7 @@ impl SunCasters {
                 height,
             },
             frame,
+            slope_bias: sun.slope_bias,
         }))
     }
 
@@ -330,7 +333,7 @@ impl MarkPipes {
         params.vec4u(11, [mode, 0, count, 0]);
         params.vec4u(10, [0, 0, 0, kind.word()]);
         if let Some(s) = sun {
-            sun_params(&mut params, &s.view);
+            sun_params(&mut params, &s.view, s.slope_bias);
         }
         let mut words: Vec<u32> = codes.iter().map(|c| u32::from(*c)).collect();
         if words.is_empty() {
