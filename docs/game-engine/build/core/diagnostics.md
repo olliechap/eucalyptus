@@ -781,7 +781,9 @@ changed for it.
 the rule: a password that is all digits before a raw `/` (`https://u:12/34@db` reads as a port);
 a password holding both a raw `/`, `?` or `#` and a raw `@` past the token's end; a quoted or
 whitespace-split DSN. Over-hidden, on the safe side: an `x:y@` token whose `@` is not a
-credential's (`npm:pkg@1.2.3`), and a broken URL's last `@` in later text of the same token. Log
+credential's (`npm:pkg@1.2.3`), a drive-letter path's `@2x` asset (`D:\game\ui\button@2x.png`),
+a `key=` prefix's name (`key=user:pw@host`), an image digest (`nginx:1.25@sha256:…`), and a broken
+URL's last `@` in later text of the same token; DIAG-18 narrows rule 3 (the #1033 review's N3). Log
 messages are still not shape-redacted (DIAG-13's design, N2).
 
 ### DIAG-17 A plugin library starts no second profiler and can be unmapped
@@ -817,6 +819,34 @@ reloads succeed. After a swap, the new build's code runs. `plugin_reload` keeps 
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (profiler);
 [scripting.md](../../modules/gameplay/scripting.md) (native plugins).
+
+### DIAG-18 The scheme-less userinfo rule keeps paths, key names and digests
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | DIAG-16 | todo |
+
+**Goal.** Filed by the #1033 review's N3 (`reviews/p4m-pr1033-review.md`). DIAG-16's rule 3
+redacts an `x:y@` token up to its last `@`, which hides text crash reports need:
+`open D:\game\ui\button@2x.png failed` becomes `open <redacted>@2x.png failed`,
+`key=user:pw@host` loses its key name, and `nginx:1.25@sha256:…` is hidden.
+
+**Scope.** In `euc_redact`'s rule 3: the userinfo starts after the last `=`, `;`, `,` or `(`
+before the token's first `:`, so the key name stays; a token that starts with a drive letter and
+`:\` or `:/` (`X:\`, `X:/`) is not userinfo. Rules 1 and 2, the markers and linearity are
+unchanged; every shape DIAG-16's tests redact stays redacted (`DSN=app:pw@db;…` keeps `DSN=`).
+Image digests (`name:tag@sha256:`) stay redacted unless the rule can tell them from a password
+without a list of registries; say which in the Built text.
+
+**Done when.** `euc_redact` tests for the three shapes above, for each DIAG-16 probe still
+redacted, and for `u:/pw@db`: a one-letter user whose password starts with `/` or `\` matches the
+drive-letter exception, DIAG-16's raw-`/` class, and the Built text says which way it goes (for
+the security review); `cargo test -p euc_diagnostics` and `-p euc_agent_surface --features host`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Security (credentials leaving the device).
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture log, redaction).
 
 ## Module rules for implementers
 

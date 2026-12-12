@@ -4468,3 +4468,30 @@ no-browser smoke built in the engine's target as before; a copy of the 2D fixtur
 of its own in `/tmp` (path dependencies on the engine) built in
 `target/web-games/euc-outside-game-<hash>` with no `target/` in the game's folder, passed the
 no-browser smoke, and a second run (with `--page` on a page beside it) rebuilt in 0.2 s.
+
+### VER-59 A crashing test binary names the test that was running
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | — | todo |
+
+**Goal.** Filed by the #1033 gate (`reviews/p4m-pr1053-review.md` C2). When a test binary dies on a
+signal, cargo prints only the binary (`process didn't exit successfully: … (signal: 11,
+SIGSEGV)`), and libtest's output shows the tests that finished, not the ones running. Finding
+which test crashed in RHI-40's crashes took a core-dump loop of hundreds of runs. The binaries
+that crashed (the euc_rhi CTS, euc_lighting's `captures`, euc_client's `client_2d`) use plain
+`#[test]`, not `euc_verify_harness`'s `#[euc_test]`.
+
+**Scope.** Record each running test in a fixed static table, written without allocating: for a
+plain `#[test]` GPU test in `Device::headless_for_test` and `Device::for_test`, which every GPU
+test calls (VER-21), keyed by the thread name (libtest names a test's thread after the test);
+for `euc_verify_harness`'s `#[euc_test]` at the test's start and end. A fatal-signal hook
+(async-signal-safe: pre-formatted lines and `write(2)`) prints the tests still running when the
+process dies. It chains to `euc_platform`'s crash handler and alternate stack (PLAT-20, PLAT-21)
+and does not replace them. Tests and the gate are otherwise unchanged.
+
+**Done when.** A SIGSEGV raised in a plain `#[test]` GPU test (after `Device::headless_for_test`)
+and one in an `#[euc_test]` fixture each print that test's name under `cargo test`, and
+`euc_platform`'s crash report still follows; `cargo run -p xtask -- ci`.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test harness).
