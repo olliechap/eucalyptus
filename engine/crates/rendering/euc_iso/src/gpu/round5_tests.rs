@@ -1,5 +1,5 @@
 //! The fifth round's shading on the GPU against the CPU reference (ISO-30 to ISO-33, ISO-35 and
-//! ISO-40): each test runs the same passes in the same order on both paths. GPU tests run on
+//! ISO-40, and from the sixth round ISO-43 and ISO-45): each test runs the same passes in the same order on both paths. GPU tests run on
 //! whatever adapter is present (lavapipe in CI) and return early, saying so, when there is none.
 
 use euc_math::{Vec2, Vec3};
@@ -51,6 +51,8 @@ struct Scene<'a> {
     contacts: Vec<ContactMark>,
     /// The light pass, run last, when set.
     lights: Option<IsoLights>,
+    /// A frame grade without lights (ISO-45), run last, when set.
+    grade: Option<SceneGrade>,
 }
 
 impl Scene<'_> {
@@ -68,6 +70,7 @@ impl Scene<'_> {
             edges: None,
             contacts: Vec::new(),
             lights: None,
+            grade: None,
         }
     }
 }
@@ -90,6 +93,9 @@ fn cpu_run(s: &Scene<'_>) -> Vec<Texel> {
     }
     if let Some(lights) = &s.lights {
         frame.light(&s.proj, lights);
+    }
+    if let Some(grade) = &s.grade {
+        frame.grade(grade);
     }
     frame.texels().to_vec()
 }
@@ -126,6 +132,9 @@ fn gpu_run(g: &Gpu, s: &Scene<'_>) -> Vec<Texel> {
         g.passes
             .light_pass(&mut frame, &s.proj, lights)
             .expect("lights");
+    }
+    if let Some(grade) = &s.grade {
+        g.passes.grade(&mut frame, grade).expect("grade");
     }
     let mut texels = g.draw.read_texels(&frame).expect("readback");
     let marks = g.passes.read_light(&light).expect("light readback");
@@ -467,6 +476,63 @@ fn a_scene_grade_matches_the_cpu() {
     ] {
         let mut s = tint_scene(low_west_sun());
         s.lights = Some(lights);
+        matches(&g, name, &s);
+    }
+}
+
+// ---------------------------------------------------------------- ISO-43
+
+#[test]
+fn ground_shadow_tints_match_the_cpu() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(g) = gpu() else { return };
+    for tint in [
+        ShadowTint::new([0.54, 0.52, 0.72]).with_ground([0.9, 0.85, 1.2]),
+        ShadowTint::new([0.5, 0.5, 0.75])
+            .with_ramps([0.8, 0.7, 1.1])
+            .with_ground([0.9, 0.85, 1.2]),
+    ] {
+        let mut s = tint_scene(low_west_sun().with_tint(tint));
+        // A ramp floor east of the tower, in its shadow: up-facing ramp texels the ground pass
+        // did not draw.
+        let floor = bx(
+            Vec3::new(2.5, 0.0, 0.025),
+            Vec3::new(1.5, 1.5, 0.025),
+            Paint::Ramp(0),
+        );
+        s.draws.push(floor);
+        if let Some((casters, _)) = &mut s.shadows {
+            casters.push(floor);
+        }
+        let (cpu, gpu) = matches(&g, &format!("{tint:?}"), &s);
+        let ground = |ramp: bool| {
+            cpu.iter()
+                .filter(|t| t.shadowed && ShadowTint::is_ground(t) && t.ramp().is_some() == ramp)
+                .count()
+        };
+        assert!(ground(false) > 100, "{}", ground(false));
+        assert!(ground(true) > 20, "{}", ground(true));
+        assert_eq!(cpu.len(), gpu.len());
+    }
+}
+
+// ---------------------------------------------------------------- ISO-45
+
+#[test]
+fn a_frame_grade_matches_the_cpu() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(g) = gpu() else { return };
+    let grade = SceneGrade::new([0.26, 0.30, 0.50], [10.0, 12.0, 30.0]);
+    for (name, grade) in [
+        ("frame grade", grade.clone()),
+        (
+            "frame grade keeping a ramp",
+            grade.clone().keeping([Paint::Ramp(1).code()]),
+        ),
+        ("identity frame grade", SceneGrade::new([1.0; 3], [0.0; 3])),
+    ] {
+        let mut s = tint_scene(low_west_sun());
+        s.grade = Some(grade);
         matches(&g, name, &s);
     }
 }

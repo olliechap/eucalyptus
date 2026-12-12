@@ -13,6 +13,7 @@ const SWING: InputAction = InputAction::button("touch.swing");
 const CAST: InputAction = InputAction::button("touch.cast");
 const AIM: InputAction = InputAction::axis2d("touch.aim");
 const CLICK: InputAction = InputAction::button("touch.click");
+const WALK_TO: InputAction = InputAction::button("touch.walk_to");
 
 /// A 1000 by 500 window: a stick in the left half, two buttons on the right.
 fn layout() -> TouchLayout {
@@ -38,7 +39,7 @@ fn layout() -> TouchLayout {
 }
 
 fn map(mode: TouchControls) -> ActionMap {
-    let mut map = ActionMap::new(&[MOVE, SWING, CAST, AIM, CLICK]);
+    let mut map = ActionMap::new(&[MOVE, SWING, CAST, AIM, CLICK, WALK_TO]);
     map.push_context(
         InputContext::new("play", 10)
             .bind(Binding::new(
@@ -60,6 +61,11 @@ fn map(mode: TouchControls) -> ActionMap {
                 AIM.id,
                 Control::TouchAim(TouchButtonId(1)),
                 Trigger::Down,
+            ))
+            .bind(Binding::new(
+                WALK_TO.id,
+                Control::TouchTap(TouchStickId(0)),
+                Trigger::Pressed,
             ))
             .bind(Binding::new(
                 CLICK.id,
@@ -313,4 +319,88 @@ fn a_second_start_for_a_finger_already_down_moves_it() {
     screen.finger(1, TouchPhase::Ended, 100.0, 100.0);
     screen.sample(1);
     assert!(!screen.map.pressed(P0, CAST.id));
+}
+
+#[test]
+fn a_hidden_button_takes_no_finger_and_lets_its_finger_go() {
+    let mut screen = Screen::new();
+    screen.map.set_touch_button_hidden(TouchButtonId(1), true);
+    assert!(screen.map.touch_button_hidden(TouchButtonId(1)));
+    let view = screen.map.touch_view(P0);
+    assert!(view.buttons[1].hidden && !view.buttons[0].hidden);
+    // A finger on the hidden button is no press: it starts on no control, so it is the
+    // pointer's.
+    screen.finger(1, TouchPhase::Started, 800.0, 300.0);
+    screen.sample(1);
+    assert!(!screen.map.pressed(P0, CAST.id));
+    assert!(screen.map.pressed(P0, CLICK.id), "the pointer's finger");
+    screen.finger(1, TouchPhase::Ended, 800.0, 300.0);
+    screen.sample(1);
+    // Shown again, it takes fingers; hidden under a finger, it is released at the next sample
+    // and the finger does not take it back.
+    screen.map.set_touch_button_hidden(TouchButtonId(1), false);
+    screen.finger(2, TouchPhase::Started, 800.0, 300.0);
+    screen.sample(1);
+    assert!(screen.map.pressed(P0, CAST.id));
+    screen.map.set_touch_button_hidden(TouchButtonId(1), true);
+    screen.sample(1);
+    assert!(!screen.map.pressed(P0, CAST.id), "released when hidden");
+    assert!(!screen.map.touch_view(P0).buttons[1].pressed);
+    screen.finger(2, TouchPhase::Moved, 801.0, 300.0);
+    screen.sample(1);
+    assert!(!screen.map.pressed(P0, CAST.id));
+    screen.finger(2, TouchPhase::Ended, 801.0, 300.0);
+    screen.sample(1);
+    assert!(!screen.map.pressed(P0, CLICK.id));
+    // The other button works throughout.
+    screen.finger(3, TouchPhase::Started, 900.0, 400.0);
+    screen.sample(1);
+    assert!(screen.map.triggered(P0, SWING.id));
+}
+
+#[test]
+fn a_quick_still_touch_on_the_stick_is_a_tap() {
+    let mut screen = Screen::new();
+    assert_eq!(screen.map.touch_tap_secs(), TOUCH_TAP_SECS_DEFAULT);
+    screen.finger(1, TouchPhase::Started, 200.0, 300.0);
+    screen.sample(50);
+    assert!(!screen.map.triggered(P0, WALK_TO.id), "not until it lifts");
+    screen.finger(1, TouchPhase::Ended, 200.0, 300.0);
+    screen.sample(1);
+    assert!(screen.map.triggered(P0, WALK_TO.id), "a tap on lift");
+    assert_eq!(screen.stick(), Vec2::ZERO, "the stick never moved");
+    assert_eq!(
+        screen.map.touch_view(P0).sticks[0].tap,
+        Some(Vec2::new(200.0, 300.0))
+    );
+    screen.sample(16);
+    assert!(!screen.map.triggered(P0, WALK_TO.id), "once");
+    assert_eq!(screen.map.touch_view(P0).sticks[0].tap, None);
+
+    // Held too long: no tap.
+    screen.finger(2, TouchPhase::Started, 200.0, 300.0);
+    screen.sample(300);
+    screen.finger(2, TouchPhase::Ended, 200.0, 300.0);
+    screen.sample(1);
+    assert!(!screen.map.triggered(P0, WALK_TO.id));
+
+    // Pushed out of the dead zone and back: a drive, not a tap.
+    screen.finger(3, TouchPhase::Started, 200.0, 300.0);
+    screen.finger(3, TouchPhase::Moved, 260.0, 300.0);
+    screen.finger(3, TouchPhase::Moved, 200.0, 300.0);
+    screen.finger(3, TouchPhase::Ended, 200.0, 300.0);
+    screen.sample(1);
+    assert!(!screen.map.triggered(P0, WALK_TO.id));
+
+    // A cancel is no tap; a longer tap time takes a slower tap.
+    screen.finger(4, TouchPhase::Started, 200.0, 300.0);
+    screen.finger(4, TouchPhase::Cancelled, 200.0, 300.0);
+    screen.sample(1);
+    assert!(!screen.map.triggered(P0, WALK_TO.id));
+    screen.map.set_touch_tap_secs(0.5);
+    screen.finger(5, TouchPhase::Started, 200.0, 300.0);
+    screen.sample(300);
+    screen.finger(5, TouchPhase::Ended, 200.0, 300.0);
+    screen.sample(1);
+    assert!(screen.map.triggered(P0, WALK_TO.id));
 }

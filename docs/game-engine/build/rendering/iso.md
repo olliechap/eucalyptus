@@ -49,6 +49,9 @@
 - **Built (review):** on the CPU and GPU, grass tufts and sway that bends and reaches by height
   in a rolling gust (ISO-36).
 - **Missing:** a clamped follow camera (ISO-34).
+- **Built (review):** from the sixth round of feedback, a shadow tint of its own for the ground
+  (CPU and GPU), a camera clamp with overscan or on the centre only, a frame grade without
+  lights (CPU and GPU) and a PNG of any RGBA8 buffer (ISO-43 to ISO-46).
 
 ## Work packages
 
@@ -3056,5 +3059,178 @@ no `unshade_baked`, the same palette again shades none, the parallel path too);
 **Done when.** `cargo test -p euc_iso`, clippy and fmt.
 
 **Review.** No allocation while the palette is unchanged.
+
+**Built (review).** As above.
+
+## Sixth round of feedback (ISO-43 to ISO-46)
+
+A game on the public engine sent four notes on the fifth round's features. Each WP is generic
+and proves itself with generated scenes; where both paths draw it, the GPU matches the CPU
+(module rule 1).
+
+### ISO-43 A shadow tint of its own for the ground
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ISO-30 | review |
+
+**Goal.** A shadow tint strong enough to make sunlit warm ground read cool turns walls, trunks
+and room walls the same hue. The ground takes a multiply of its own, and everything else keeps
+`flat` and `ramps`.
+
+**Read first.** ISO-30; `shade.rs` (`ShadeAt::shade`), `gpu/passes.wgsl` (`fs_shade`).
+
+**Change.** `shade.rs`, `gpu/passes.rs`, `gpu/passes.wgsl`.
+
+**API.**
+
+```rust
+impl ShadowTint {
+    pub fn with_ground(self, ground: [f32; 3]) -> Self; // ShadowTint gains `pub ground: Option<[f32; 3]>`
+    pub fn is_ground(t: &Texel) -> bool;
+}
+pub const GROUND_NORMAL_Z: i8 = 115;
+```
+
+**Steps.** At shade time a texel carries its flags and its normal, so a texel is ground when the
+ground pass drew it (`Texel::GROUND`) or its normal's z is at least `GROUND_NORMAL_Z` of 127
+(about 25° from up): painted ground, floor tiles drawn as boxes and box tops, never walls or
+trunks. A shadowed ground texel, flat or ramp, is multiplied by `ground` in place of `flat` or
+`ramps` (the ambient step still applies to a ramp). Without `ground` nothing changes. The GPU's
+`fs_shade` reads the same flag and the normal's z byte, and its uniforms grow one vec4
+(`tint_ground`); the ramp words do not change.
+
+**Tests.** `a_ground_tint_takes_ground_texels_only` (ground from the ground pass and a ramp
+floor of box tops, with and without `ramps`); `without_a_ground_tint_nothing_changes`;
+`is_ground_reads_the_flag_and_the_normal` (`round6_tests.rs`); `ground_shadow_tints_match_the_cpu`
+(`gpu/round5_tests.rs`).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** The default output is unchanged: the ISO-30 tests hold as they were.
+
+**Built (review).** As above. A struct literal of `ShadowTint` needs the new field (or
+`..ShadowTint::new(flat)`); the builders are unchanged. The GPU matches the CPU exactly on
+lavapipe.
+
+Still open:
+
+- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+  `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.edges_tint`, `iso.gpu.lights`) and
+  from `passes.wgsl` with `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text; the
+  shared uniform block grows from 88 to 92 words.
+
+### ISO-44 A camera clamp with overscan, or on the centre only
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ISO-34 | review |
+
+**Goal.** `clamp_to_ground` keeps all four view corners on the map, so a map smaller than the
+view's ground footprint centres the camera and it stops following. A game may want the corners
+to pass the map's edge on purpose, by a margin, or only the view's centre kept on the map.
+
+**Read first.** ISO-34; `projection.rs` (`IsoCamera::clamp_to_ground`).
+
+**Change.** `projection.rs`.
+
+**API.**
+
+```rust
+pub enum ClampMode { Corners { overscan_m: f32 }, Centre }
+impl IsoCamera { pub fn clamp_to_ground_with(&mut self, lo: Vec2, hi: Vec2, height: f32, mode: ClampMode); }
+```
+
+**Steps.** `Corners { overscan_m }` clamps as ISO-34 within the map grown by `overscan_m` metres
+on every side, and centres an axis only where the view is wider than that; an overscan that is
+not positive and finite is 0. `Centre` clamps only the ground point under the view's centre to
+`lo..hi`. `clamp_to_ground` is `Corners { overscan_m: 0.0 }`, unchanged.
+
+**Tests.** `overscan_lets_the_corners_pass_the_edge_by_the_margin`; `no_overscan_is_the_old_clamp`
+(bad overscans too); `a_small_map_is_followed_with_overscan_or_on_the_centre` (`round6_tests.rs`).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** `clamp_to_ground` keeps its signature and its results.
+
+**Built (review).** As above.
+
+### ISO-45 A frame grade without lights
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ISO-35 | review |
+
+**Goal.** A game that lights its frame itself, without `IsoLights`, still grades it with a
+`SceneGrade`, keeping the same paints (lamp glass, paper and other kept ramps).
+
+**Read first.** ISO-35; `light.rs`, `gpu/passes.rs` (`light_pass`).
+
+**Change.** `light.rs`, `gpu/passes.rs`.
+
+**API.**
+
+```rust
+impl IsoFrame { pub fn grade(&mut self, grade: &SceneGrade); }
+impl IsoGpuPasses { pub fn grade(&self, frame: &mut IsoGpuFrame, grade: &SceneGrade) -> Result<(), RhiError>; }
+```
+
+**Steps.** Each channel of every drawn texel whose paint `keep` does not hold becomes
+`c × mul + add`, rounded and clamped: bit for bit `IsoFrame::light` under a white ambient with no
+pools. The GPU runs its light pass with exactly those lights, so no new shader. An identity grade
+runs nothing.
+
+**Tests.** `a_frame_grade_is_the_light_pass_without_lights` (non-finite factors too);
+`a_frame_grade_keeps_its_paints` (`round6_tests.rs`); `a_frame_grade_matches_the_cpu`
+(`gpu/round5_tests.rs`).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso`, clippy and fmt.
+
+**Review.** No new pass or PSO.
+
+**Built (review).** As above; exact on lavapipe.
+
+### ISO-46 A PNG of any RGBA8 buffer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ISO-37 | review |
+
+**Goal.** A game saves what it draws outside an `IsoFrame` (a figure sheet, its own composite)
+as a PNG the same way, with no GPU.
+
+**Read first.** ISO-37; `frame.rs` (`IsoFrame::to_png`).
+
+**Change.** `png.rs` (new, behind the `png` feature), `frame.rs`, `lib.rs`.
+
+**API.**
+
+```rust
+pub mod png {
+    pub enum PngError { Empty, Length { expected: usize, actual: usize }, TooLarge, Encode(String) }
+    pub const MAX_SCALE: u32 = 8;
+    pub fn encode(rgba: &[u8], width: u32, height: u32, scale: u32) -> Result<Vec<u8>, PngError>;
+}
+```
+
+**Steps.** Nearest-neighbour scale by `scale` clamped to 1 to `MAX_SCALE`, RGBA8, through the
+workspace's `image` crate. An empty size, a buffer that is not `width × height × 4` bytes or a
+size that overflows is an error, never a panic. `IsoFrame::to_png` encodes through it, its
+output unchanged (an empty frame is still one pixel of paper).
+
+**Tests.** `encode_round_trips_any_buffer_and_scales`; `encode_refuses_empty_and_mismatched_buffers`;
+`a_frames_png_goes_through_encode` (`round6_tests.rs`, with `--features png`).
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_iso --features png`, clippy and fmt.
+
+**Review.** No new third-party crate.
 
 **Built (review).** As above.

@@ -123,9 +123,9 @@ pub use rebind::{
 pub use record::{InputRecorder, InputRecording, RecordedSample, MREC_VERSION};
 pub use runtime::{InputClock, InputPlugin, InputRuntime, INPUT_PLUGIN, LATE_LATCH_KEY};
 pub use touch::{
-    stick_value, turn_to_landscape, TouchButton, TouchButtonId, TouchButtonView, TouchControls,
-    TouchLayout, TouchRect, TouchStick, TouchStickId, TouchStickView, TouchView,
-    TOUCH_CONTROLS_KEY,
+    stick_value, touch_tap_secs, turn_to_landscape, TouchButton, TouchButtonId, TouchButtonView,
+    TouchControls, TouchLayout, TouchRect, TouchStick, TouchStickId, TouchStickView, TouchView,
+    TOUCH_CONTROLS_KEY, TOUCH_TAP_SECS_DEFAULT, TOUCH_TAP_SECS_KEY,
 };
 pub use trigger::Trigger;
 

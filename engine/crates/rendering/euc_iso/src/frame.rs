@@ -4,8 +4,6 @@
 use euc_kernel::JobSystem;
 use euc_math::{det, Vec2, Vec3};
 use euc_renderer::{Canvas2d, CanvasTexture};
-#[cfg(feature = "png")]
-use image::ImageEncoder;
 
 use crate::projection::{IsoBasis, IsoProjection};
 
@@ -850,43 +848,19 @@ impl IsoFrame {
     }
 
     /// The frame as a PNG (ISO-37): [`IsoFrame::rgba`] scaled up `scale` times (1 to 8) by
-    /// repeating pixels, for checking a frame with no GPU, window or browser. Needs the `png`
+    /// repeating pixels, for checking a frame with no GPU, window or browser. An empty frame is
+    /// one pixel of paper. Encodes through [`crate::png::encode`] (ISO-46). Needs the `png`
     /// feature.
     #[cfg(feature = "png")]
     pub fn to_png(&mut self, scale: u32) -> Vec<u8> {
-        let k = scale.clamp(1, 8) as usize;
-        let (w, h) = (self.width as usize, self.height as usize);
-        if w == 0 || h == 0 {
-            // PNG has no empty image: an empty frame is one pixel of paper.
-            let mut png = Vec::new();
-            image::codecs::png::PngEncoder::new(&mut png)
-                .write_image(&self.paper, 1, 1, image::ExtendedColorType::Rgba8)
-                .expect("encoding one RGBA8 pixel into memory does not fail");
-            return png;
-        }
-        let src = self.rgba();
-        let mut out = Vec::with_capacity(w * h * k * k * 4);
-        for row in src.chunks_exact(w.max(1) * 4).take(h) {
-            let mut line = Vec::with_capacity(w * k * 4);
-            for px in row.as_chunks::<4>().0 {
-                for _ in 0..k {
-                    line.extend_from_slice(px);
-                }
-            }
-            for _ in 0..k {
-                out.extend_from_slice(&line);
-            }
-        }
-        let mut png = Vec::new();
-        image::codecs::png::PngEncoder::new(&mut png)
-            .write_image(
-                &out,
-                (w * k) as u32,
-                (h * k) as u32,
-                image::ExtendedColorType::Rgba8,
-            )
-            .expect("encoding RGBA8 into memory does not fail");
-        png
+        let (w, h) = (self.width, self.height);
+        let result = if w == 0 || h == 0 {
+            // PNG has no empty image.
+            crate::png::encode(&self.paper, 1, 1, 1)
+        } else {
+            crate::png::encode(self.rgba(), w, h, scale)
+        };
+        result.expect("a frame's own RGBA8 buffer always encodes")
     }
 
     /// Writes the pixels into a streaming canvas texture of the frame's size (REND-27).

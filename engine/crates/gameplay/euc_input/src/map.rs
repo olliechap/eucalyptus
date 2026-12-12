@@ -12,7 +12,7 @@ use crate::context::{Binding, ConsumePolicy, ContextStack, InputContext};
 use crate::control::{stick_axes, ControlKey, PlayerControls};
 use crate::modifier::InputTuning;
 use crate::rebind::{Overrides, PendingRebind, RebindOptions, RebindStatus, RebindTicket};
-use crate::touch::{TouchControls, TouchLayout, TouchView};
+use crate::touch::{TouchButtonId, TouchControls, TouchLayout, TouchSetup, TouchView};
 use crate::trigger::{Edges, TriggerState};
 
 /// A local player index. Network identity belongs to gameplay and netcode.
@@ -71,8 +71,7 @@ pub struct ActionMap {
     pub(crate) rebind_results: BTreeMap<RebindTicket, RebindStatus>,
     pub(crate) next_ticket: u64,
     pub(crate) rebind_options: RebindOptions,
-    touch_layout: TouchLayout,
-    touch_controls: TouchControls,
+    touch: TouchSetup,
 }
 
 impl ActionMap {
@@ -91,8 +90,7 @@ impl ActionMap {
             rebind_results: BTreeMap::new(),
             next_ticket: 1,
             rebind_options: RebindOptions::default(),
-            touch_layout: TouchLayout::default(),
-            touch_controls: TouchControls::default(),
+            touch: TouchSetup::default(),
         }
     }
 
@@ -216,33 +214,57 @@ impl ActionMap {
     /// `Control::TouchStick`, `TouchButton` and `TouchAim` to them by index. Set a new one when
     /// the window resizes; a finger on a control keeps it while the control is still there.
     pub fn set_touch_layout(&mut self, layout: TouchLayout) {
-        self.touch_layout = layout;
+        self.touch.layout = layout;
     }
 
     pub fn touch_layout(&self) -> &TouchLayout {
-        &self.touch_layout
+        &self.touch.layout
     }
 
     /// Whether the touch controls take fingers (`input.touch_controls`; `Auto` by default).
     pub fn set_touch_controls(&mut self, mode: TouchControls) {
-        self.touch_controls = mode;
+        self.touch.mode = mode;
     }
 
     pub fn touch_controls(&self) -> TouchControls {
-        self.touch_controls
+        self.touch.mode
+    }
+
+    /// Hides or shows one button of the touch layout (INPUT-20), so a game shows buttons by
+    /// its state without swapping layouts. A hidden button takes no fingers, a finger holding
+    /// it lets go (the button is released at the next sample or touch), and its view says
+    /// `hidden` so it is not drawn. Buttons are shown unless hidden; the choice outlives a new
+    /// layout.
+    pub fn set_touch_button_hidden(&mut self, button: TouchButtonId, hidden: bool) {
+        if hidden {
+            self.touch.hidden.insert(button.0);
+        } else {
+            self.touch.hidden.remove(&button.0);
+        }
+    }
+
+    /// Whether the game hid `button`.
+    pub fn touch_button_hidden(&self, button: TouchButtonId) -> bool {
+        self.touch.hidden.contains(&button.0)
+    }
+
+    /// How quickly a finger lifts from a stick, never having left its dead zone, for it to be
+    /// a tap (`Control::TouchTap`, INPUT-20); `input.touch_tap_secs`, 0.25 s by default.
+    pub fn set_touch_tap_secs(&mut self, secs: f32) {
+        let secs = if secs.is_finite() { secs } else { 0.0 };
+        self.touch.tap_ns = crate::trigger::secs_to_ns(secs);
+    }
+
+    pub fn touch_tap_secs(&self) -> f32 {
+        (self.touch.tap_ns as f64 / 1e9) as f32
     }
 
     /// A player's touch controls as they stand, for the game to draw: whether they show, each
     /// stick's base, knob, value and facing, and each button's press and aim.
     pub fn touch_view(&self, player: PlayerSlot) -> TouchView {
         match self.players.get(&player) {
-            Some(p) => p
-                .controls
-                .touch
-                .view(&self.touch_layout, self.touch_controls),
-            None => {
-                crate::touch::TouchState::default().view(&self.touch_layout, self.touch_controls)
-            }
+            Some(p) => p.controls.touch.view(&self.touch),
+            None => crate::touch::TouchState::default().view(&self.touch),
         }
     }
 
@@ -289,17 +311,19 @@ impl ActionMap {
             .or_default()
             .controls
             .begin_sample();
+        // A button the game hid since the last sample lets its finger go.
+        let first_ns = events.first().map_or(now_ns, |e| e.t_ns);
+        if let Some(runtime) = self.players.get_mut(&player) {
+            runtime.controls.fit_touch(&self.touch, first_ns);
+        }
         for event in events {
             if self.try_capture(player, event) {
                 continue;
             }
             if let Some(runtime) = self.players.get_mut(&player) {
-                runtime.controls.apply_with_touch(
-                    &event.kind,
-                    event.t_ns,
-                    &self.touch_layout,
-                    self.touch_controls,
-                );
+                runtime
+                    .controls
+                    .apply_with_touch(&event.kind, event.t_ns, &self.touch);
             }
         }
         self.expire_rebind(now_ns);

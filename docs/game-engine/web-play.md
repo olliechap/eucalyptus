@@ -125,7 +125,10 @@ Headless Chromium runs in the cloud containers with no GPU (WebGL2 on SwiftShade
 SwiftShader's Vulkan). `xtask web --smoke` builds a fixture, opens it, sends input, saves a
 screenshot and fails on any console error (VER-31), in `xtask ci` when a Chromium is installed.
 Without a browser, `xtask web --smoke --no-browser` builds the same folder and checks statically
-that the wasm's imports and the JS's calls into it match (VER-55); it plays nothing.
+that the wasm's imports and the JS's calls into it match (VER-55); it plays nothing. `--page
+<file>` checks a game's own page the same way: the files it names, the names it takes from the
+module and reads off the wasm's exports, and the wasm it loads (VER-57). A game outside the engine
+workspace is built under the engine's `target/web-games/`, not its own `target/` (VER-58).
 The 3D smoke runs nightly (VER-32). `xtask web-net` plays a lean client page against a dedicated
 server through the WebTransport gateway, all on loopback with the page pinning the gateway's
 development certificate by hash: it must connect, sync its clock, hold and close, with no relay

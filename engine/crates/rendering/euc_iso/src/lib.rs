@@ -24,6 +24,8 @@ mod ground;
 mod layers;
 mod light;
 mod passes;
+#[cfg(feature = "png")]
+pub mod png;
 mod projection;
 mod props;
 mod shade;
@@ -59,12 +61,12 @@ pub use passes::{
     sun_projection, ContactMark, EdgeMode, EdgeStyle, ShadowPass, ShadowReceivers, EDGE_OUTLINES,
     MAX_SHADOW_SIDE,
 };
-pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
+pub use projection::{ClampMode, IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
 pub use props::ChunkProps;
 pub use shade::{
     bayer_threshold, dither_threshold, lightness, Bounce, Gloss, Grain, IsoShading, Palette, Ramp,
-    RampStep, ShadowTint, StepOffset, Sun, BAYER4, DITHER, DITHER_AMOUNT, MAX_RAMP_STEPS,
-    MAX_SLOPE,
+    RampStep, ShadowTint, StepOffset, Sun, BAYER4, DITHER, DITHER_AMOUNT, GROUND_NORMAL_Z,
+    MAX_RAMP_STEPS, MAX_SLOPE,
 };
 
 #[cfg(test)]
@@ -91,6 +93,8 @@ mod round4_tests;
 mod round5_shading_tests;
 #[cfg(test)]
 mod round5_tests;
+#[cfg(test)]
+mod round6_tests;
 #[cfg(test)]
 mod shade_tests;
 #[cfg(test)]

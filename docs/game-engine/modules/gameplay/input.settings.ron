@@ -661,6 +661,21 @@
             live: true,
         ),
         (
+            // INPUT-20: a finger that lifts from a stick this quickly, never having left its
+            // dead zone, is a tap (`Control::TouchTap`), so a game can walk by tapping too.
+            key: "input.touch_tap_secs",
+            name: "Touch tap time",
+            help: "How quickly a touch on the stick must lift, without pushing it, to count as a tap.",
+            section: "Touch",
+            kind: Float(min: 0.05, max: 1.0),
+            default: 0.25,
+            unit: "s",
+            scope: Game,
+            phase: 4,
+            spec: "Touch controls",
+            live: true,
+        ),
+        (
             key: "input.debug.overlay",
             name: "Input debug overlay",
             help: "Shows action states and stick traces over the viewport.",

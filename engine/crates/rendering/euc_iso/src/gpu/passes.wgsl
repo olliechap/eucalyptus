@@ -55,6 +55,8 @@ struct Params {
     grade_mul: vec4<f32>,
     // the scene grade's add in bytes (ISO-35), 0
     grade_add: vec4<f32>,
+    // the shadow tint of ground texels (ISO-43), then 1 when the tint has one
+    tint_ground: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var surface: texture_2d<u32>;
@@ -88,6 +90,8 @@ const NO_DITHER: u32 = 0xffffffffu;
 const DRAWN: u32 = 1u;
 // Texel::GROUND, in the surface's fourth word above bit 8.
 const GROUND: u32 = 0x200u;
+// shade.rs GROUND_NORMAL_Z (ISO-43): the least normal z, in 127ths, that faces up.
+const GROUND_NORMAL_Z: i32 = 115;
 const FLAG_DITHER: u32 = 1u;
 const RAMP_PAINT: u32 = 2u;
 // shade.rs MAX_SLOPE (ISO-40).
@@ -331,6 +335,9 @@ fn fs_shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let contact = contact_at(q, s);
     let in_contact = contact.w != 0.0;
     let lit = !shadowed && !in_contact;
+    // ShadowTint::is_ground (ISO-43): the ground pass drew it or its normal faces up.
+    let ground_tint = p.tint_ground.w != 0.0
+        && ((s.w & GROUND) != 0u || extractBits(i32(s.y), 16u, 8u) >= GROUND_NORMAL_Z);
     if (s.z < RAMP_PAINT) {
         // A flat texel keeps its colour, but in shadow under a tint (ISO-30) or in a contact
         // mark.
@@ -339,6 +346,9 @@ fn fs_shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
         if (!shadowed || p.tint_flat.w == 0.0) {
             discard;
+        }
+        if (ground_tint) {
+            return tinted(textureLoad(color_src, q, 0), p.tint_ground.xyz);
         }
         return tinted(textureLoad(color_src, q, 0), p.tint_flat.xyz);
     }
@@ -398,6 +408,9 @@ fn fs_shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let c = unpack4x8unorm(ramps[base + 1u + step]);
     if (in_contact) {
         return tinted(c, contact.xyz);
+    }
+    if (shadowed && ground_tint) {
+        return tinted(c, p.tint_ground.xyz);
     }
     if (shadowed && p.tint_ramps.w != 0.0) {
         return tinted(c, p.tint_ramps.xyz);

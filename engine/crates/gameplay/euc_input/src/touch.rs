@@ -11,11 +11,18 @@
 //!   a pad's stick), zero inside `dead_zone` and at most 1, so speed follows how far it is
 //!   pushed. Pushed past its radius, the stick's base follows the finger. On release the value
 //!   is zero; [`TouchStickView::facing`] keeps the last direction for a game that keeps facing.
+//! - A finger that lifts from a stick within `input.touch_tap_secs` of touching, never having
+//!   left the dead zone, is a tap (INPUT-20): `Control::TouchTap(id)` is pressed and released
+//!   in that sample and [`TouchStickView::tap`] says where, so a game that also walks by
+//!   tapping needs no timing of its own. The stick read zero throughout.
 //! - A finger that starts within a button's radius presses it, a digital control, so a hold
 //!   is the trigger's `held_secs`. While held, its drag from where it touched, over
 //!   `radius_px`, is the button's aim (`TouchAim`), kept through the sample it is released in
 //!   so a cast that fires on release reads where it was aimed.
 //! - A finger belongs to the control it started on until it lifts, wherever it moves.
+//! - A button the game hides ([`crate::ActionMap::set_touch_button_hidden`], INPUT-20) takes
+//!   no fingers, is released at once if a finger holds it, and its view says `hidden`, so it is
+//!   not drawn. A game shows buttons by its state without swapping layouts.
 //! - A finger that starts on no control is the pointer's, as PLAT-37 makes the first one; the
 //!   pointer's finger that starts on a control does not also move the cursor or click.
 //!
@@ -23,7 +30,7 @@
 //! takes them once the last pointer used was a finger, so a mouse player never sees them.
 //! [`crate::ActionMap::touch_view`] gives what to draw.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use euc_math::Vec2;
 use euc_platform::{MouseButton, RawInputKind, TouchPhase};
@@ -31,6 +38,22 @@ use euc_reflect::settings::SettingValue;
 
 /// `input.touch_controls`: `auto`, `on` or `off`.
 pub const TOUCH_CONTROLS_KEY: &str = "input.touch_controls";
+
+/// `input.touch_tap_secs`: how quickly a finger lifts from a stick, never having left its dead
+/// zone, for it to be a tap (INPUT-20).
+pub const TOUCH_TAP_SECS_KEY: &str = "input.touch_tap_secs";
+
+/// The default of `input.touch_tap_secs`.
+pub const TOUCH_TAP_SECS_DEFAULT: f32 = 0.25;
+
+/// `input.touch_tap_secs` from resolved settings: unset or not a number is the default, and it
+/// is kept within 0.05 to 1 second, the range the setting declares.
+pub fn touch_tap_secs(get: impl Fn(&str) -> Option<SettingValue>) -> f32 {
+    get(TOUCH_TAP_SECS_KEY)
+        .and_then(|v| v.as_f64())
+        .filter(|v| v.is_finite())
+        .map_or(TOUCH_TAP_SECS_DEFAULT, |v| v.clamp(0.05, 1.0) as f32)
+}
 
 /// A stick of the layout: its index in [`TouchLayout::sticks`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -139,7 +162,7 @@ fn reach(offset: Vec2, radius_px: f32, dead_zone: f32) -> Vec2 {
 }
 
 /// What to draw for one stick.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TouchStickView {
     /// The base: where the finger touched (or followed to), or the region's centre at rest.
     pub base: Vec2,
@@ -153,16 +176,21 @@ pub struct TouchStickView {
     /// The last direction it was pushed in (a unit vector, up and right positive), kept on
     /// release; zero before the first push.
     pub facing: Vec2,
+    /// Where a tap on the stick lifted, in window pixels, in the sample it lifted in
+    /// (`Control::TouchTap`, INPUT-20); `None` otherwise.
+    pub tap: Option<Vec2>,
 }
 
 /// What to draw for one button.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TouchButtonView {
     pub center: Vec2,
     pub radius_px: f32,
     pub pressed: bool,
     /// Its aim now (up and right positive, at most 1 long).
     pub aim: Vec2,
+    /// The game hid it (INPUT-20): it takes no fingers and is not drawn.
+    pub hidden: bool,
 }
 
 /// A player's touch controls as they stand, for drawing.
@@ -190,6 +218,12 @@ struct StickState {
     knob: Vec2,
     value: Vec2,
     facing: Vec2,
+    /// When the finger touched.
+    started_ns: u64,
+    /// The finger has left the dead zone since it touched: it is no tap.
+    pushed: bool,
+    /// Where a tap lifted this sample.
+    tap: Option<Vec2>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -207,6 +241,29 @@ pub(crate) struct TouchOutcome {
     pub button: Option<(u8, bool)>,
     /// The button whose aim moved.
     pub aim: Option<u8>,
+    /// The stick tapped.
+    pub tap: Option<u8>,
+}
+
+/// What the touch controls are, shared by every player: the layout, whether they take fingers,
+/// the buttons the game hid and the tap time.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TouchSetup {
+    pub layout: TouchLayout,
+    pub mode: TouchControls,
+    pub hidden: BTreeSet<u8>,
+    pub tap_ns: u64,
+}
+
+impl Default for TouchSetup {
+    fn default() -> Self {
+        Self {
+            layout: TouchLayout::default(),
+            mode: TouchControls::default(),
+            hidden: BTreeSet::new(),
+            tap_ns: crate::trigger::secs_to_ns(TOUCH_TAP_SECS_DEFAULT),
+        }
+    }
 }
 
 /// One player's fingers on the touch controls.
@@ -232,16 +289,25 @@ impl TouchState {
         }
     }
 
-    /// Fits the state to `layout`: a control gone lets its finger go. Returns the buttons
-    /// that were held and are gone, which the caller releases (empty, with no allocation, when
-    /// the layout did not shrink under a finger).
-    pub(crate) fn fit(&mut self, layout: &TouchLayout) -> Vec<u8> {
+    /// Fits the state to `setup`'s layout: a control gone lets its finger go, and a hidden
+    /// button lets its finger go to no control until it lifts. Returns the buttons that were
+    /// held and are gone or hidden, which the caller releases (empty, with no allocation, when
+    /// none was).
+    pub(crate) fn fit(&mut self, setup: &TouchSetup) -> Vec<u8> {
+        let layout = &setup.layout;
         let mut dropped = Vec::new();
-        for (i, b) in self.buttons.iter().enumerate().skip(layout.buttons.len()) {
-            if let Some(f) = b.finger {
+        for (i, b) in self.buttons.iter_mut().enumerate() {
+            let Some(f) = b.finger else { continue };
+            if i >= layout.buttons.len() {
                 self.fingers.remove(&f);
-                dropped.push(i as u8);
+            } else if setup.hidden.contains(&(i as u8)) {
+                self.fingers.insert(f, Owner::Free);
+                b.finger = None;
+                b.aim = Vec2::ZERO;
+            } else {
+                continue;
             }
+            dropped.push(i as u8);
         }
         for s in self.sticks.iter().skip(layout.sticks.len()) {
             if let Some(f) = s.finger {
@@ -255,12 +321,16 @@ impl TouchState {
         dropped
     }
 
-    /// The start of a sample: a button released last sample no longer aims.
+    /// The start of a sample: a button released last sample no longer aims, and a tap is
+    /// over.
     pub fn begin_sample(&mut self) {
         for button in &mut self.buttons {
             if button.finger.is_none() {
                 button.aim = Vec2::ZERO;
             }
+        }
+        for stick in &mut self.sticks {
+            stick.tap = None;
         }
     }
 
@@ -292,17 +362,18 @@ impl TouchState {
         false
     }
 
-    /// Applies a finger's event.
+    /// Applies a finger's event at `t_ns`.
     pub fn apply(
         &mut self,
-        layout: &TouchLayout,
-        mode: TouchControls,
+        setup: &TouchSetup,
         id: u64,
         phase: TouchPhase,
         at: Vec2,
         primary: bool,
+        t_ns: u64,
     ) -> TouchOutcome {
-        self.fit(layout);
+        let (layout, mode) = (&setup.layout, setup.mode);
+        self.fit(setup);
         let mut out = TouchOutcome::default();
         let shown = self.shown(mode);
         self.touch_last = true;
@@ -316,7 +387,7 @@ impl TouchState {
         let owner = match phase {
             TouchPhase::Started => {
                 let owner = if shown {
-                    self.claim(layout, at)
+                    self.claim(setup, at)
                 } else {
                     Owner::Free
                 };
@@ -333,6 +404,9 @@ impl TouchState {
                             knob: at,
                             value: Vec2::ZERO,
                             facing: stick.facing,
+                            started_ns: t_ns,
+                            pushed: false,
+                            tap: None,
                         };
                         out.stick = Some(i);
                     }
@@ -371,6 +445,18 @@ impl TouchState {
                 }
                 out.stick = Some(i);
                 if up {
+                    // A quick lift that never left the dead zone is a tap; a cancel (the
+                    // system took the finger) is not.
+                    let still =
+                        stick_value(stick.base, at, spec.radius_px, spec.dead_zone) == Vec2::ZERO;
+                    if phase == TouchPhase::Ended
+                        && still
+                        && !stick.pushed
+                        && t_ns.saturating_sub(stick.started_ns) <= setup.tap_ns
+                    {
+                        stick.tap = Some(at);
+                        out.tap = Some(i);
+                    }
                     stick.finger = None;
                     stick.value = Vec2::ZERO;
                     stick.knob = stick.base;
@@ -386,6 +472,7 @@ impl TouchState {
                 stick.value = stick_value(stick.base, at, spec.radius_px, spec.dead_zone);
                 if let Some(dir) = stick.value.try_normalize() {
                     stick.facing = dir;
+                    stick.pushed = true;
                 }
             }
             Owner::Button(i) => {
@@ -417,15 +504,17 @@ impl TouchState {
         out
     }
 
-    /// The control a finger touching at `at` starts on: the nearest free button whose circle
-    /// holds it, else the first free stick whose region does.
-    fn claim(&self, layout: &TouchLayout, at: Vec2) -> Owner {
+    /// The control a finger touching at `at` starts on: the nearest free shown button whose
+    /// circle holds it, else the first free stick whose region does.
+    fn claim(&self, setup: &TouchSetup, at: Vec2) -> Owner {
+        let layout = &setup.layout;
         let button = layout
             .buttons
             .iter()
             .enumerate()
             .filter(|(i, b)| {
                 self.buttons.get(*i).is_some_and(|s| s.finger.is_none())
+                    && !setup.hidden.contains(&(*i as u8))
                     && at.distance(b.center) <= b.radius_px
             })
             .min_by(|(_, a), (_, b)| at.distance(a.center).total_cmp(&at.distance(b.center)));
@@ -457,7 +546,8 @@ impl TouchState {
     }
 
     /// What to draw.
-    pub fn view(&self, layout: &TouchLayout, mode: TouchControls) -> TouchView {
+    pub fn view(&self, setup: &TouchSetup) -> TouchView {
+        let (layout, mode) = (&setup.layout, setup.mode);
         let sticks = layout
             .sticks
             .iter()
@@ -472,6 +562,7 @@ impl TouchState {
                         active: true,
                         value: s.value,
                         facing: s.facing,
+                        tap: s.tap,
                     },
                     None => TouchStickView {
                         base: rest,
@@ -480,6 +571,7 @@ impl TouchState {
                         active: false,
                         value: Vec2::ZERO,
                         facing: self.sticks.get(i).map_or(Vec2::ZERO, |s| s.facing),
+                        tap: self.sticks.get(i).and_then(|s| s.tap),
                     },
                 }
             })
@@ -495,6 +587,7 @@ impl TouchState {
                     radius_px: spec.radius_px,
                     pressed: state.is_some_and(|b| b.finger.is_some()),
                     aim: state.map_or(Vec2::ZERO, |b| b.aim),
+                    hidden: setup.hidden.contains(&(i as u8)),
                 }
             })
             .collect();
@@ -542,6 +635,18 @@ mod tests {
         assert!(turn_to_landscape(390, 844));
         assert!(!turn_to_landscape(844, 390));
         assert!(!turn_to_landscape(500, 500));
+    }
+
+    #[test]
+    fn the_tap_time_reads_from_settings() {
+        assert_eq!(touch_tap_secs(|_| None), TOUCH_TAP_SECS_DEFAULT);
+        let read = |v: f64| {
+            touch_tap_secs(move |k| (k == TOUCH_TAP_SECS_KEY).then_some(SettingValue::Float(v)))
+        };
+        assert_eq!(read(0.4), 0.4f64 as f32);
+        assert_eq!(read(9.0), 1.0);
+        assert_eq!(read(0.0), 0.05);
+        assert_eq!(read(f64::NAN), TOUCH_TAP_SECS_DEFAULT);
     }
 
     #[test]

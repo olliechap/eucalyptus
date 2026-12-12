@@ -8,7 +8,7 @@ use euc_math::Vec2;
 use euc_platform::{DeviceKind, KeyCode, MouseButton, PadAxis, PadButton, RawInputKind, Side};
 use serde::{Deserialize, Serialize};
 
-use crate::touch::{TouchButtonId, TouchControls, TouchLayout, TouchState, TouchStickId};
+use crate::touch::{TouchButtonId, TouchSetup, TouchState, TouchStickId};
 use crate::InputError;
 
 /// A device control. Its text form (`Key:W`, `Pad:South`, `PadStick:Left`) is what binding
@@ -37,6 +37,10 @@ pub enum Control {
     /// The drag of an on-screen button while it is held (2D, at most 1 long), kept through the
     /// sample it is released in.
     TouchAim(TouchButtonId),
+    /// A tap on an on-screen stick (digital, INPUT-20): a finger that lifted within
+    /// `input.touch_tap_secs` of touching and never left the dead zone. Pressed and released in
+    /// the sample it lifts in, so bind it with `Trigger::Pressed`; the stick's view has where.
+    TouchTap(TouchStickId),
     /// Four digital or 1D controls as one 2D value (WASD, a D-pad).
     Composite2D {
         up: Box<Control>,
@@ -74,6 +78,7 @@ pub enum ControlKey {
     TouchStick(u8),
     TouchButton(u8),
     TouchAim(u8),
+    TouchTap(u8),
 }
 
 impl Control {
@@ -88,7 +93,8 @@ impl Control {
             | Control::MouseWheel
             | Control::TouchStick(_)
             | Control::TouchButton(_)
-            | Control::TouchAim(_) => DeviceFamily::KeyboardMouse,
+            | Control::TouchAim(_)
+            | Control::TouchTap(_) => DeviceFamily::KeyboardMouse,
             Control::Gamepad(_)
             | Control::PadStick(_)
             | Control::PadAxis(_)
@@ -105,6 +111,7 @@ impl Control {
                 | Control::MouseButton(_)
                 | Control::Gamepad(_)
                 | Control::TouchButton(_)
+                | Control::TouchTap(_)
         )
     }
 
@@ -126,6 +133,7 @@ impl Control {
             Control::TouchStick(id) => out.push(ControlKey::TouchStick(id.0)),
             Control::TouchButton(id) => out.push(ControlKey::TouchButton(id.0)),
             Control::TouchAim(id) => out.push(ControlKey::TouchAim(id.0)),
+            Control::TouchTap(id) => out.push(ControlKey::TouchTap(id.0)),
             Control::Composite2D {
                 up,
                 down,
@@ -200,6 +208,7 @@ impl fmt::Display for Control {
             Control::TouchStick(id) => write!(f, "TouchStick:{}", id.0),
             Control::TouchButton(id) => write!(f, "TouchButton:{}", id.0),
             Control::TouchAim(id) => write!(f, "TouchAim:{}", id.0),
+            Control::TouchTap(id) => write!(f, "TouchTap:{}", id.0),
             Control::Composite2D {
                 up,
                 down,
@@ -272,6 +281,10 @@ impl FromStr for Control {
                 .parse()
                 .map(|id| Control::TouchAim(TouchButtonId(id)))
                 .map_err(|_| bad()),
+            "TouchTap" => name
+                .parse()
+                .map(|id| Control::TouchTap(TouchStickId(id)))
+                .map_err(|_| bad()),
             _ => Err(bad()),
         }
     }
@@ -331,6 +344,8 @@ pub(crate) struct PlayerControls {
     pub touched: BTreeSet<ControlKey>,
     /// The touch layout's buttons, by index (INPUT-19).
     pub touch_buttons: BTreeMap<u8, ButtonTrack>,
+    /// Taps on the touch layout's sticks, by index (INPUT-20).
+    pub touch_taps: BTreeMap<u8, ButtonTrack>,
     /// Fingers on the touch layout's controls.
     pub touch: TouchState,
 }
@@ -347,6 +362,7 @@ impl PlayerControls {
             .chain(self.mouse.values_mut())
             .chain(self.pad.values_mut())
             .chain(self.touch_buttons.values_mut())
+            .chain(self.touch_taps.values_mut())
         {
             track.pressed = false;
             track.released = false;
@@ -362,15 +378,18 @@ impl PlayerControls {
         keys.iter().any(|k| self.touched.contains(k))
     }
 
-    /// Applies an event with the game's touch layout: a finger to the touch controls, and the
+    /// Fits the touch state to `setup` and releases, at `t_ns`, the buttons held under a
+    /// finger that the layout lost or the game hid.
+    pub fn fit_touch(&mut self, setup: &TouchSetup, t_ns: u64) {
+        for i in self.touch.fit(setup) {
+            self.touched.insert(ControlKey::TouchButton(i));
+            self.button(ControlKey::TouchButton(i), false, t_ns);
+        }
+    }
+
+    /// Applies an event with the game's touch controls: a finger to the touch controls, and the
     /// pointer's mouse events, unless a finger on a control made them, to [`Self::apply`].
-    pub fn apply_with_touch(
-        &mut self,
-        kind: &RawInputKind,
-        t_ns: u64,
-        layout: &TouchLayout,
-        mode: TouchControls,
-    ) {
+    pub fn apply_with_touch(&mut self, kind: &RawInputKind, t_ns: u64, setup: &TouchSetup) {
         if let RawInputKind::Touch {
             id,
             phase,
@@ -382,15 +401,12 @@ impl PlayerControls {
             if !(x.is_finite() && y.is_finite()) {
                 return;
             }
-            // A button the layout lost while a finger held it is released now: its finger's
-            // lift would find no button to release.
-            for i in self.touch.fit(layout) {
-                self.touched.insert(ControlKey::TouchButton(i));
-                self.button(ControlKey::TouchButton(i), false, t_ns);
-            }
+            // A button the layout lost, or the game hid, while a finger held it is released
+            // now: its finger's lift would find no button to release.
+            self.fit_touch(setup, t_ns);
             let out = self
                 .touch
-                .apply(layout, mode, id, phase, Vec2::new(x, y), primary);
+                .apply(setup, id, phase, Vec2::new(x, y), primary, t_ns);
             if let Some(i) = out.stick {
                 self.touched.insert(ControlKey::TouchStick(i));
             }
@@ -400,6 +416,12 @@ impl PlayerControls {
             if let Some((i, pressed)) = out.button {
                 self.touched.insert(ControlKey::TouchButton(i));
                 self.button(ControlKey::TouchButton(i), pressed, t_ns);
+            }
+            if let Some(i) = out.tap {
+                // A tap is a press and a release at its lift, as one click.
+                self.touched.insert(ControlKey::TouchTap(i));
+                self.button(ControlKey::TouchTap(i), true, t_ns);
+                self.button(ControlKey::TouchTap(i), false, t_ns);
             }
             return;
         }
@@ -481,6 +503,7 @@ impl PlayerControls {
             ControlKey::Mouse(b) => Some(self.mouse.entry(b).or_default()),
             ControlKey::PadButton(b) => Some(self.pad.entry(b).or_default()),
             ControlKey::TouchButton(b) => Some(self.touch_buttons.entry(b).or_default()),
+            ControlKey::TouchTap(s) => Some(self.touch_taps.entry(s).or_default()),
             _ => None,
         }
     }
@@ -531,6 +554,7 @@ impl PlayerControls {
             ControlKey::Mouse(b) => self.mouse.get(&b).copied().unwrap_or_default(),
             ControlKey::PadButton(b) => self.pad.get(&b).copied().unwrap_or_default(),
             ControlKey::TouchButton(b) => self.touch_buttons.get(&b).copied().unwrap_or_default(),
+            ControlKey::TouchTap(s) => self.touch_taps.get(&s).copied().unwrap_or_default(),
             _ => ButtonTrack::default(),
         }
     }
@@ -576,6 +600,7 @@ impl PlayerControls {
             Control::TouchStick(id) => Self::analog(self.touch.stick(id.0)),
             Control::TouchButton(id) => self.digital(ControlKey::TouchButton(id.0)),
             Control::TouchAim(id) => Self::analog(self.touch.aim(id.0)),
+            Control::TouchTap(id) => self.digital(ControlKey::TouchTap(id.0)),
             Control::Composite2D {
                 up,
                 down,
@@ -609,6 +634,7 @@ mod tests {
             Control::TouchStick(TouchStickId(0)),
             Control::TouchButton(TouchButtonId(3)),
             Control::TouchAim(TouchButtonId(255)),
+            Control::TouchTap(TouchStickId(1)),
             Control::Composite2D {
                 up: Box::new(Control::Key(KeyCode::W)),
                 down: Box::new(Control::Key(KeyCode::S)),
