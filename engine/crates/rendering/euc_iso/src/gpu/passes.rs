@@ -23,7 +23,8 @@ use crate::frame::{Draw, Rgba8};
 use crate::gpu::gpu_instances;
 use crate::light::IsoLights;
 use crate::passes::{
-    caster_projection, sun_projection, ContactMark, EdgeStyle, ShadowPass, ShadowReceivers,
+    caster_projection, sun_projection, ContactMark, EdgeMode, EdgeStyle, ShadowPass,
+    ShadowReceivers,
 };
 use crate::projection::{IsoBasis, IsoProjection, MIN_PITCH};
 use crate::shade::{IsoShading, Palette, Sun, MAX_RAMP_STEPS};
@@ -35,7 +36,7 @@ pub const PASSES_SHADER: &str = include_str!("passes.wgsl");
 /// The light target's format: red 1 where the sun is blocked, green the occlusion byte.
 pub const LIGHT_FORMAT: Format = Format::Rg8Unorm;
 
-const PARAM_WORDS: usize = 68;
+const PARAM_WORDS: usize = 80;
 /// Per ramp: the step count, the steps, then its grain (ISO-13): 1 when it has one, the cell's
 /// two sides and the strength as `f32` bits, and the noise key's low and high words; then its
 /// finish (ISO-26): its own dither amount as `f32` bits or [`NO_DITHER`], and its lowest step;
@@ -54,6 +55,8 @@ pub(super) const RECEIVE_ALL: u32 = 0;
 pub(super) const RECEIVE_GROUND: u32 = 1;
 pub(super) const RECEIVE_PAINTS: u32 = 2;
 const FLAG_DITHER: u32 = 1;
+/// `EdgeStyle::skip_ground` in the edge pass's flags (ISO-33).
+const EDGE_SKIP_GROUND: u32 = 1;
 
 /// A dither amount as `fs_shade` reads it: what [`crate::dither_threshold`] would do with it,
 /// in 0 to 1 (0 rounds, 1 is the full step).
@@ -125,6 +128,8 @@ pub struct IsoGpuPasses {
     ao: Pass,
     shade: Pass,
     edges: Pass,
+    /// Edges that tint the colour they find (ISO-33).
+    edges_tint: Pass,
     /// Darkness and pools of light (ISO-13, from ISO-14).
     lights: Pass,
 }
@@ -188,6 +193,17 @@ impl IsoGpuPasses {
             &[(0, B::UniformBuffer), (1, B::TEXTURE_2D_UINT)],
             ColorTarget::new(COLOR_FORMAT),
         )?;
+        let edges_tint = pass(
+            device,
+            &library,
+            "edges_tint",
+            &[
+                (0, B::UniformBuffer),
+                (1, B::TEXTURE_2D_UINT),
+                (7, B::TEXTURE_2D_UNFILTERED),
+            ],
+            ColorTarget::new(COLOR_FORMAT),
+        )?;
         let lights = pass(
             device,
             &library,
@@ -207,6 +223,7 @@ impl IsoGpuPasses {
             ao,
             shade,
             edges,
+            edges_tint,
             lights,
         })
     }
@@ -501,7 +518,8 @@ impl IsoGpuPasses {
 
     /// Outlines silhouettes and lights rims of `frame` where depth jumps by more than
     /// `style.threshold`, as [`IsoFrame::edges`](crate::IsoFrame::edges) does, when
-    /// `shading.edge_outlines` is on; nothing otherwise. Run it after [`Self::shade`].
+    /// `shading.edge_outlines` is on; nothing otherwise. Run it after [`Self::shade`]. In
+    /// [`EdgeMode::Tint`] (ISO-33) the pass reads the colour it tints from a copy.
     pub fn edges(
         &self,
         frame: &mut IsoGpuFrame,
@@ -512,15 +530,51 @@ impl IsoGpuPasses {
             return Ok(());
         }
         let mut params = Params::sized(frame.width(), frame.height());
-        params.vec4f(9, [1.0, style.threshold, 0.0, 0.0]);
-        params.vec4u(10, [rgba(style.outline), rgba(style.rim), 0, 0]);
-        self.run(
-            "iso.gpu.edges",
-            &self.edges,
+        let slope = if style.ground_slope.is_finite() {
+            style.ground_slope
+        } else {
+            0.0
+        };
+        params.vec4f(9, [1.0, style.threshold, 0.0, slope]);
+        let flags = if style.skip_ground {
+            EDGE_SKIP_GROUND
+        } else {
+            0
+        };
+        params.vec4u(
+            10,
+            [
+                rgba(style.outline),
+                rgba(style.rim),
+                flags,
+                rgba(style.rim_toward),
+            ],
+        );
+        if style.mode == EdgeMode::Replace {
+            return self.run(
+                "iso.gpu.edges",
+                &self.edges,
+                frame.color(),
+                &params,
+                vec![(1, BindingResource::Texture(frame.surface()))],
+            );
+        }
+        params.vec4f(17, tint_slot(Some(style.outline_tint)));
+        params.vec4f(18, tint_slot(Some(style.behind_tint)));
+        params.vec4f(19, tint_slot(Some(style.rim_mix)));
+        let source = self.copy_color(frame, "iso.gpu.edges_tint")?;
+        let result = self.run(
+            "iso.gpu.edges_tint",
+            &self.edges_tint,
             frame.color(),
             &params,
-            vec![(1, BindingResource::Texture(frame.surface()))],
-        )
+            vec![
+                (1, BindingResource::Texture(frame.surface())),
+                (7, BindingResource::Texture(source)),
+            ],
+        );
+        self.device.destroy_texture(source);
+        result
     }
 
     /// Reads `light` back, row by row: each pixel's shadowed flag and occlusion byte, as
@@ -815,7 +869,7 @@ pub(super) fn canvas_volume(
     })
 }
 
-/// The shader's uniforms (`Params` in `passes.wgsl`): seventeen vec4s.
+/// The shader's uniforms (`Params` in `passes.wgsl`): twenty vec4s.
 pub(super) struct Params {
     words: [u32; PARAM_WORDS],
 }

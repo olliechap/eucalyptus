@@ -158,6 +158,10 @@ never twice (`IsoGpuLight::set_contact_marks` on the GPU).
 Gloss and bounce on a ramp (ISO-32): `Ramp::with_gloss(Gloss)` paints lit texels above a light
 level in a fixed colour, and `Ramp::with_bounce(Bounce)` keeps a floor of light on undersides
 that grows as they face further down, so spheres and capsules read as round.
+Edges that tint (ISO-33): `EdgeStyle::tinted()` (`EdgeMode::Tint`) darkens silhouettes and the
+pixels just behind a nearer object by a multiply and warms top and left rims toward a colour,
+keeping each pixel's own colour; `skip_ground` keeps ground texels out of the edges and
+`with_ground_slope(proj)` removes the ground's own slope from the depth jumps, in either mode.
 
 **Done (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
 when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and

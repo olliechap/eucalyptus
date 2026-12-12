@@ -28,9 +28,10 @@ struct Params {
     // the occlusion radius in pixels (at least 1), the Bayer origin x, y, 0
     ints: vec4<i32>,
     // the occlusion range in metres (above 0), the edge threshold in metres, the scene's dither
-    // amount (0 to 1, ISO-26), 0
+    // amount (0 to 1, ISO-26), the ground's slope a row for the edges (ISO-33)
     misc: vec4<f32>,
-    // the outline and rim colours as RGBA8 (red in the low byte), 0, 0
+    // the outline and rim colours as RGBA8 (red in the low byte), the edge flags (1 skips
+    // ground, ISO-33), the rim's target colour as RGBA8 (ISO-33)
     edge: vec4<u32>,
     // the shadow receivers (0 all, 1 ground, 2 paints), 1 to keep marks, the paint count, 0
     receive: vec4<u32>,
@@ -44,6 +45,12 @@ struct Params {
     tint_ramps: vec4<f32>,
     // the contact mark count (ISO-31), 0, 0, 0
     contact: vec4<u32>,
+    // EdgeStyle::outline_tint (ISO-33), 0
+    outline_tint: vec4<f32>,
+    // EdgeStyle::behind_tint (ISO-33), 0
+    behind_tint: vec4<f32>,
+    // EdgeStyle::rim_mix (ISO-33), 0
+    rim_mix: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var surface: texture_2d<u32>;
@@ -540,31 +547,103 @@ fn fs_lights(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
 // --- Edges (IsoFrame::edges) ---
 
-// Whether the neighbour at q is farther than the threshold, an empty or outside one always.
-fn far(d: f32, q: vec2<i32>) -> bool {
+const EDGE_SKIP_GROUND: u32 = 1u;
+const KIND_EMPTY: u32 = 0u;
+const KIND_GROUND: u32 = 1u;
+const KIND_OBJECT: u32 = 2u;
+
+// A neighbour of an edge pixel: the depth jump to it with the ground's slope removed (passes.rs
+// edges), and whether it is empty (or outside), ground or an object.
+struct Neighbour {
+    jump: f32,
+    kind: u32,
+}
+
+// The neighbour at q of a pixel at depth d; `slope` is the ground's own jump to it.
+fn neighbour(d: f32, q: vec2<i32>, slope: f32) -> Neighbour {
     if (!inside(q)) {
-        return true;
+        return Neighbour(0.0, KIND_EMPTY);
     }
     let s = textureLoad(surface, q, 0);
     if (s.w == 0u) {
-        return true;
+        return Neighbour(0.0, KIND_EMPTY);
     }
-    return d - depth_bits(s) > p.misc.y;
+    return Neighbour(d - depth_bits(s) - slope, select(KIND_OBJECT, KIND_GROUND, (s.w & GROUND) != 0u));
+}
+
+// Whether a neighbour is farther than the threshold, an empty one always.
+fn is_far(n: Neighbour) -> bool {
+    return n.kind == KIND_EMPTY || n.jump > p.misc.y;
+}
+
+// The four neighbours up, left, right and down of the drawn pixel q.
+fn neighbours(q: vec2<i32>, s: vec4<u32>) -> array<Neighbour, 4> {
+    let d = depth_bits(s);
+    let g = p.misc.w;
+    return array<Neighbour, 4>(
+        neighbour(d, q + vec2<i32>(0, -1), g),
+        neighbour(d, q + vec2<i32>(-1, 0), 0.0),
+        neighbour(d, q + vec2<i32>(1, 0), 0.0),
+        neighbour(d, q + vec2<i32>(0, 1), -g),
+    );
+}
+
+// Whether the pass leaves pixel q alone: empty, or ground with skip_ground (ISO-33).
+fn edge_skips(s: vec4<u32>) -> bool {
+    return s.w == 0u || ((p.edge.z & EDGE_SKIP_GROUND) != 0u && (s.w & GROUND) != 0u);
 }
 
 @fragment
 fn fs_edges(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let q = pixel(pos);
     let s = textureLoad(surface, q, 0);
-    if (s.w == 0u) {
+    if (edge_skips(s)) {
         discard;
     }
-    let d = depth_bits(s);
-    let rim = far(d, q + vec2<i32>(0, -1));
-    let outline = far(d, q + vec2<i32>(-1, 0)) || far(d, q + vec2<i32>(1, 0))
-        || far(d, q + vec2<i32>(0, 1));
+    let n = neighbours(q, s);
+    let rim = is_far(n[0]);
+    let outline = is_far(n[1]) || is_far(n[2]) || is_far(n[3]);
     if (!rim && !outline) {
         discard;
     }
     return unpack4x8unorm(select(p.edge.x, p.edge.y, rim));
+}
+
+// A colour byte mixed toward `toward` by m, rounded half away from zero and clamped (passes.rs
+// `mixed`).
+fn mixed_byte(v: f32, toward: f32, m: f32) -> f32 {
+    let a = floor(v * 255.0 + 0.5);
+    let b = floor(toward * 255.0 + 0.5);
+    return clamp(floor(a + (b - a) * m + 0.5), 0.0, 255.0) / 255.0;
+}
+
+// EdgeMode::Tint (ISO-33): the pixel's own colour, from a copy, outlined, behind or rimmed.
+@fragment
+fn fs_edges_tint(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let q = pixel(pos);
+    let s = textureLoad(surface, q, 0);
+    if (edge_skips(s)) {
+        discard;
+    }
+    let n = neighbours(q, s);
+    var open = false;
+    var behind = false;
+    for (var k = 0u; k < 4u; k++) {
+        open = open || (is_far(n[k]) && n[k].kind != KIND_OBJECT);
+        behind = behind || (n[k].kind == KIND_OBJECT && -n[k].jump > p.misc.y);
+    }
+    let c = textureLoad(color_src, q, 0);
+    if (open) {
+        return tinted(c, p.outline_tint.xyz);
+    }
+    if (behind) {
+        return tinted(c, p.behind_tint.xyz);
+    }
+    let rim = (n[0].kind == KIND_OBJECT && is_far(n[0])) || (n[1].kind == KIND_OBJECT && is_far(n[1]));
+    if (!rim) {
+        discard;
+    }
+    let t = unpack4x8unorm(p.edge.w);
+    let m = p.rim_mix.xyz;
+    return vec4<f32>(mixed_byte(c.x, t.x, m.x), mixed_byte(c.y, t.y, m.y), mixed_byte(c.z, t.z, m.z), c.w);
 }

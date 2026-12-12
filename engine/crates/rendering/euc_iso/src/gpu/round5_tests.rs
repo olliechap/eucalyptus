@@ -372,3 +372,65 @@ fn gloss_and_bounce_match_the_cpu() {
         assert!(cpu.iter().filter(|t| t.color == glint).count() > 5);
     }
 }
+
+// ---------------------------------------------------------------- ISO-33
+
+#[test]
+fn tinted_edges_match_the_cpu() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(g) = gpu() else { return };
+    let tint = EdgeStyle {
+        outline_tint: [0.68, 0.66, 0.76],
+        behind_tint: [0.74, 0.72, 0.82],
+        rim_toward: [255, 220, 150, 255],
+        rim_mix: [0.3, 0.3, 0.22],
+        threshold: 0.28,
+        ..EdgeStyle::default()
+    };
+    let coarse = IsoProjection {
+        origin: Vec2::new(80.0, 56.0),
+        ..IsoProjection::dimetric_2to1(5.0)
+    };
+    for (name, proj, style) in [
+        ("tint", dimetric(), tint.tinted()),
+        (
+            "tint, skip ground",
+            dimetric(),
+            EdgeStyle {
+                skip_ground: true,
+                ..tint.tinted()
+            },
+        ),
+        (
+            "tint, coarse, level ground",
+            coarse,
+            tint.tinted().with_ground_slope(&coarse),
+        ),
+        (
+            "replace, coarse, level ground, skip ground",
+            coarse,
+            EdgeStyle {
+                skip_ground: true,
+                ..tint.with_ground_slope(&coarse)
+            },
+        ),
+    ] {
+        let mut s = tint_scene(low_west_sun());
+        s.proj = proj;
+        s.draws.push(bx(
+            Vec3::new(-1.0, -1.5, 1.0),
+            Vec3::new(2.0, 0.3, 1.0),
+            Paint::Flat([120, 110, 100, 255]),
+        ));
+        s.shadows = None;
+        s.edges = Some(style);
+        let (cpu, _) = matches(&g, name, &s);
+        let plain = cpu_run(&Scene { edges: None, ..s });
+        let changed = cpu
+            .iter()
+            .zip(&plain)
+            .filter(|(a, b)| a.color != b.color)
+            .count();
+        assert!(changed > 30, "{name}: {changed}");
+    }
+}

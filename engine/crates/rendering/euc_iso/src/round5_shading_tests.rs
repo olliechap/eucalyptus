@@ -7,9 +7,9 @@ use euc_math::{Vec2, Vec3};
 use crate::frame_tests::hash;
 use crate::tests::STRICT;
 use crate::{
-    Bounce, ChunkCache, ChunkKey, ContactMark, Draw, Gloss, GroundPaint, GroundSample, IsoCamera,
-    IsoFrame, IsoProjection, IsoShading, Paint, Palette, Prim, Ramp, ShadowPass, ShadowReceivers,
-    ShadowTint, Sun, Texel,
+    Bounce, ChunkCache, ChunkKey, ContactMark, Draw, EdgeMode, EdgeStyle, Gloss, GroundPaint,
+    GroundSample, IsoCamera, IsoFrame, IsoProjection, IsoShading, Paint, Palette, Prim, Ramp,
+    ShadowPass, ShadowReceivers, ShadowTint, Sun, Texel,
 };
 
 const W: u32 = 160;
@@ -690,4 +690,189 @@ fn ramps_without_them_are_unchanged() {
         .with_gloss(Gloss::new(f32::NAN, GLINT))
         .gloss()
         .is_none());
+}
+
+// ---------------------------------------------------------------- ISO-33
+
+const WALL: [u8; 4] = [120, 110, 100, 255];
+const CRATE: [u8; 4] = [160, 120, 60, 255];
+
+/// A wall at the back and a crate in front of it, flat, drawn with `proj` over `ground` when
+/// given, then edged with `style`.
+fn edged(proj: &IsoProjection, ground: bool, style: &EdgeStyle) -> IsoFrame {
+    let draws = [
+        bx(
+            Vec3::new(-1.0, -1.0, 1.0),
+            Vec3::new(2.0, 0.3, 1.0),
+            Paint::Flat(WALL),
+        ),
+        bx(
+            Vec3::new(-0.5, 0.2, 0.4),
+            Vec3::new(0.4, 0.4, 0.4),
+            Paint::Flat(CRATE),
+        ),
+    ];
+    let mut frame = IsoFrame::new(W, H);
+    if ground {
+        frame.draw_ground(proj, 0.0, sand);
+    }
+    frame.draw(proj, &draws);
+    frame.edges(&IsoShading::default(), style);
+    frame
+}
+
+fn tint_style() -> EdgeStyle {
+    EdgeStyle {
+        outline_tint: [0.68, 0.66, 0.76],
+        behind_tint: [0.74, 0.72, 0.82],
+        rim_toward: [255, 220, 150, 255],
+        rim_mix: [0.3, 0.3, 0.22],
+        ..EdgeStyle::default()
+    }
+    .tinted()
+}
+
+#[test]
+fn replace_is_unchanged() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let style = EdgeStyle::default();
+    assert_eq!(style.mode, EdgeMode::Replace);
+    assert!(!style.skip_ground && style.ground_slope == 0.0);
+    // The tint fields do nothing in Replace mode (the hash goldens hold too).
+    let plain = hash(&edged(&proj(), true, &style));
+    let fields = EdgeStyle {
+        mode: EdgeMode::Replace,
+        ..tint_style()
+    };
+    assert_eq!(hash(&edged(&proj(), true, &fields)), plain);
+}
+
+#[test]
+fn tint_multiplies_outlines() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let style = tint_style();
+    // On empty paper the silhouettes Replace marks are outlined, tinted.
+    let replaced = edged(&proj(), false, &EdgeStyle::default());
+    let tinted = edged(&proj(), false, &style);
+    let plain = edged(
+        &proj(),
+        false,
+        &EdgeStyle {
+            threshold: f32::INFINITY,
+            ..EdgeStyle::default()
+        },
+    );
+    let mut outlined = 0;
+    for ((r, t), p) in replaced
+        .texels()
+        .iter()
+        .zip(tinted.texels())
+        .zip(plain.texels())
+    {
+        let edge = r.color != p.color;
+        let silhouette = edge && t.color == crate::shade::tinted(p.color, style.outline_tint);
+        outlined += usize::from(silhouette);
+        if !edge {
+            // Tint marks no pixel Replace leaves, but those behind a nearer object.
+            assert!(
+                t.color == p.color || t.color == crate::shade::tinted(p.color, style.behind_tint)
+            );
+        }
+    }
+    assert!(outlined > 50, "{outlined}");
+    // No pixel took a Replace colour.
+    let style_r = EdgeStyle::default();
+    assert!(tinted
+        .texels()
+        .iter()
+        .all(|t| t.color != style_r.outline && t.color != style_r.rim));
+}
+
+#[test]
+fn behind_tint_marks_the_farther_object() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let style = tint_style();
+    let frame = edged(&proj(), false, &style);
+    let behind = crate::shade::tinted(WALL, style.behind_tint);
+    let n = frame.texels().iter().filter(|t| t.color == behind).count();
+    assert!(n > 5, "{n}");
+    // Only wall pixels beside the crate take it.
+    let w = W as i32;
+    for (i, t) in frame.texels().iter().enumerate() {
+        if t.color != behind {
+            continue;
+        }
+        let (x, y) = (i as i32 % w, i as i32 / w);
+        let near_crate = [(0, -1), (-1, 0), (1, 0), (0, 1)].iter().any(|(dx, dy)| {
+            frame
+                .texel((x + dx) as u32, (y + dy) as u32)
+                .is_some_and(|n| n.depth - t.depth > style.threshold)
+        });
+        assert!(near_crate, "({x}, {y})");
+    }
+}
+
+#[test]
+fn rims_mix_toward_the_colour() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let style = tint_style();
+    let frame = edged(&proj(), false, &style);
+    let rim = crate::passes::mixed(CRATE, style.rim_toward, style.rim_mix);
+    assert_eq!(rim, [189, 150, 80, 255]);
+    let n = frame.texels().iter().filter(|t| t.color == rim).count();
+    assert!(n > 5, "{n}");
+    // The crate's pixels below or right of the wall are not rims.
+    let w = W as i32;
+    for (i, t) in frame.texels().iter().enumerate() {
+        if t.color == rim {
+            let (x, y) = (i as i32 % w, i as i32 / w);
+            let up = frame.texel(x as u32, (y - 1) as u32).unwrap();
+            let left = frame.texel((x - 1) as u32, y as u32).unwrap();
+            assert!(up.color == WALL || left.color == WALL || up.depth < t.depth - 0.3);
+        }
+    }
+}
+
+#[test]
+fn ground_never_edges() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    // At 4 pixels a metre the ground falls 0.43 m a row, past the threshold.
+    let coarse = IsoProjection {
+        origin: Vec2::new(80.0, 56.0),
+        ..IsoProjection::dimetric_2to1(4.0)
+    };
+    // Ground pixels edged, away from the frame's border (past it counts as empty).
+    let edged_ground = |f: &IsoFrame| {
+        (1..H - 1)
+            .flat_map(|y| (1..W - 1).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let t = f.texel(x, y).unwrap();
+                t.is_ground() && t.color != SAND
+            })
+            .count()
+    };
+    let raw = edged(&coarse, true, &EdgeStyle::default());
+    assert!(edged_ground(&raw) > 300, "{}", edged_ground(&raw));
+    // With the ground's slope removed, flat ground does not edge; the objects still do.
+    let level = EdgeStyle::default().with_ground_slope(&coarse);
+    assert!((level.ground_slope - 3f32.sqrt() / 4.0).abs() < 1e-5);
+    let flat = edged(&coarse, true, &level);
+    assert_eq!(edged_ground(&flat), 0);
+    assert!(flat
+        .texels()
+        .iter()
+        .any(|t| !t.is_ground() && t.color == EdgeStyle::default().rim));
+    // With skip_ground, no ground texel is an edge, in either mode.
+    for style in [EdgeStyle::default(), tint_style()] {
+        let skip = EdgeStyle {
+            skip_ground: true,
+            ..style
+        };
+        let f = edged(&proj(), true, &skip);
+        assert!(f.texels().iter().all(|t| !t.is_ground() || t.color == SAND));
+        assert!(f
+            .texels()
+            .iter()
+            .any(|t| !t.is_ground() && t.color != WALL && t.color != CRATE));
+    }
 }

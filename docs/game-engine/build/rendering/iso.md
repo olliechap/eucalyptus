@@ -2497,7 +2497,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-04, ISO-13 | todo |
+| P4 | S | ISO-04, ISO-13 | review |
 
 **Goal.** Edges can darken or warm the object's own colour instead of replacing it, measure the
 depth jump without the ground's own slope, and leave ground texels alone.
@@ -2509,8 +2509,9 @@ depth jump without the ground's own slope, and leave ground texels alone.
 **API.**
 
 ```rust
-pub enum EdgeMode { Replace, Tint }
-pub struct EdgeStyle { /* as now */ pub mode: EdgeMode, pub outline_tint: [f32; 3], pub behind_tint: [f32; 3], pub rim_toward: Rgba8, pub rim_mix: [f32; 3], pub skip_ground: bool }
+pub enum EdgeMode { Replace, Tint } // Default: Replace
+pub struct EdgeStyle { /* as now */ pub mode: EdgeMode, pub outline_tint: [f32; 3], pub behind_tint: [f32; 3], pub rim_toward: Rgba8, pub rim_mix: [f32; 3], pub skip_ground: bool, pub ground_slope: f32 }
+impl EdgeStyle { pub fn tinted(self) -> Self; pub fn with_ground_slope(self, proj: &IsoProjection) -> Self; }
 ```
 
 **Steps.** In `Tint` mode: an object texel whose neighbour is ground or empty is multiplied by
@@ -2529,6 +2530,29 @@ match.
 **Done when.** `cargo test -p euc_iso`, clippy and fmt.
 
 **Review.** `EdgeStyle::default()` draws today's edges.
+
+**Built (review).** As above, with one field more than the first text: the ground's slope needs
+the projection, which neither `IsoFrame::edges` nor `IsoGpuPasses::edges` takes, so
+`EdgeStyle::ground_slope` holds it (the depth the ground gains a pixel row down, `cot(pitch) /
+pixels a metre`), set by `with_ground_slope(proj)`, and is removed from the jumps up and down.
+It and `skip_ground` apply in both modes and default to off, so `EdgeStyle::default()` draws
+today's edges (the goldens hold). In `Tint`, the first that holds of: a farther neighbour that is
+ground or empty (outline), a neighbour nearer by the threshold that is not ground (behind), a
+farther object above or to the left (rim, so a rim is never laid against ground or open sky).
+Tints and mixes round half away from zero; a factor that is not finite counts as 0. On the GPU,
+`Tint` runs a new pass, `fs_edges_tint` (PSO `iso.gpu.edges_tint`), over a copy of the colour;
+`Replace` keeps `fs_edges`, which reads the new flags and slope. The uniforms grow three vec4s.
+Tests: `replace_is_unchanged`, `tint_multiplies_outlines`, `behind_tint_marks_the_farther_object`,
+`rims_mix_toward_the_colour` and `ground_never_edges` (`round5_shading_tests.rs`);
+`tinted_edges_match_the_cpu` (`gpu/round5_tests.rs`, exact on lavapipe).
+
+Still open:
+
+- Person check: the PSO `iso.gpu.edges_tint` is new (bindings 0, 1 and 7). The PSOs built from
+  `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`, `iso.gpu.ao`, `iso.gpu.shade`,
+  `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with `marks.wgsl`
+  (`iso.gpu.marks.*`) are rebuilt from new text; their bind group layouts are as ISO-31 left
+  them.
 
 ### ISO-34 A follow camera on the projected map
 

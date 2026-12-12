@@ -6,7 +6,7 @@ use euc_reflect::settings::SettingValue;
 
 use crate::frame::{world_point, Draw, IsoFrame, Prim, Rgba8, Texel};
 use crate::projection::{IsoBasis, IsoProjection};
-use crate::shade::{IsoShading, Sun, MAX_SLOPE};
+use crate::shade::{tinted, IsoShading, Sun, MAX_SLOPE};
 
 /// `iso.edge_outlines`: darkens silhouettes and lightens rims where depth jumps between
 /// neighbouring pixels.
@@ -15,7 +15,19 @@ pub const EDGE_OUTLINES: &str = "iso.edge_outlines";
 /// The largest side, in pixels, of the frame the sun's view is drawn into.
 pub const MAX_SHADOW_SIDE: u32 = 2048;
 
+/// How [`IsoFrame::edges`] changes an edge pixel's colour (ISO-33).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EdgeMode {
+    /// Edge pixels take [`EdgeStyle::outline`] or [`EdgeStyle::rim`] in place of their colour.
+    #[default]
+    Replace,
+    /// Edge pixels keep their colour, darkened or warmed: see [`EdgeStyle`]'s tint fields.
+    Tint,
+}
+
 /// How [`IsoFrame::edges`] marks depth jumps.
+///
+/// Build one with `..EdgeStyle::default()` after the fields you set: later rounds add fields.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeStyle {
     /// Silhouettes: a pixel with a farther (or empty) neighbour beside or below it.
@@ -24,6 +36,25 @@ pub struct EdgeStyle {
     pub rim: Rgba8,
     /// The depth jump, in metres, that counts as an edge.
     pub threshold: f32,
+    /// Replace the edge pixel's colour (today's edges, the default) or tint it (ISO-33).
+    pub mode: EdgeMode,
+    /// [`EdgeMode::Tint`]: what a pixel with a farther neighbour that is ground or empty (its
+    /// silhouette) is multiplied by, per channel.
+    pub outline_tint: [f32; 3],
+    /// [`EdgeMode::Tint`]: what a pixel just behind a nearer object (a neighbour nearer by the
+    /// threshold that is not ground) is multiplied by.
+    pub behind_tint: [f32; 3],
+    /// [`EdgeMode::Tint`]: the colour a pixel in front of another object, at its top or left
+    /// edge, is mixed toward, by [`EdgeStyle::rim_mix`] per channel.
+    pub rim_toward: Rgba8,
+    /// [`EdgeMode::Tint`]: how far toward [`EdgeStyle::rim_toward`], per channel (0 to 1).
+    pub rim_mix: [f32; 3],
+    /// Ground texels ([`Texel::GROUND`]) are never edges, in either mode.
+    pub skip_ground: bool,
+    /// The depth, in metres, the ground plane gains from one pixel row to the next one down
+    /// ([`EdgeStyle::with_ground_slope`]): removed from the jump to the neighbours above and
+    /// below, so flat ground never edges at any scale. 0 (the default) measures the raw jump.
+    pub ground_slope: f32,
 }
 
 impl Default for EdgeStyle {
@@ -32,8 +63,63 @@ impl Default for EdgeStyle {
             outline: [24, 20, 32, 255],
             rim: [236, 228, 200, 255],
             threshold: 0.3,
+            mode: EdgeMode::Replace,
+            outline_tint: [0.7, 0.7, 0.7],
+            behind_tint: [0.8, 0.8, 0.8],
+            rim_toward: [255, 255, 255, 255],
+            rim_mix: [0.25, 0.25, 0.25],
+            skip_ground: false,
+            ground_slope: 0.0,
         }
     }
+}
+
+impl EdgeStyle {
+    /// The style in [`EdgeMode::Tint`].
+    pub fn tinted(self) -> Self {
+        Self {
+            mode: EdgeMode::Tint,
+            ..self
+        }
+    }
+
+    /// The style with the ground's slope under `proj` removed from depth jumps
+    /// ([`EdgeStyle::ground_slope`]): `cot(pitch) / pixels a metre` a row.
+    pub fn with_ground_slope(self, proj: &IsoProjection) -> Self {
+        Self {
+            ground_slope: ground_slope(&proj.basis()),
+            ..self
+        }
+    }
+}
+
+/// The depth the ground plane gains from one pixel row to the next one down under `basis`, with
+/// the pitch clamped as [`IsoBasis::screen_to_plane`] clamps it.
+pub(crate) fn ground_slope(basis: &IsoBasis) -> f32 {
+    let sin_pitch = if basis.sin_pitch.abs() < crate::MIN_PITCH {
+        crate::MIN_PITCH.copysign(basis.sin_pitch)
+    } else {
+        basis.sin_pitch
+    };
+    let slope = basis.cos_pitch / (sin_pitch * basis.pixels_per_metre);
+    if slope.is_finite() {
+        slope
+    } else {
+        0.0
+    }
+}
+
+/// A colour mixed toward `toward` by `mix` per channel, each rounded half away from zero and
+/// clamped to a byte; alpha kept. A mix that is not finite counts as 0.
+pub(crate) fn mixed(c: Rgba8, toward: Rgba8, mix: [f32; 3]) -> Rgba8 {
+    let ch = |i: usize| {
+        let m = if mix[i].is_finite() { mix[i] } else { 0.0 };
+        let v = f32::from(c[i]);
+        (v + (f32::from(toward[i]) - v) * m)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    [ch(0), ch(1), ch(2), c[3]]
 }
 
 impl IsoShading {
@@ -466,31 +552,70 @@ impl IsoFrame {
     /// Outlines silhouettes and lights rims where depth jumps by more than `style.threshold`
     /// between neighbouring pixels, when `shading.edge_outlines` is on. Call after
     /// [`IsoFrame::shade`]: it recolours the edge pixels of the nearer surface.
+    ///
+    /// In [`EdgeMode::Tint`] (ISO-33) a pixel keeps its colour, changed by the first that holds
+    /// of: a farther neighbour that is ground or empty multiplies it by `outline_tint`; a
+    /// neighbour nearer by the threshold that is not ground (it stands just behind an object)
+    /// by `behind_tint`; a farther object above or to the left mixes it toward `rim_toward`.
+    /// With `skip_ground`, ground texels are never edges; `ground_slope` removes the ground's
+    /// own slope from the jumps up and down.
     pub fn edges(&mut self, shading: &IsoShading, style: &EdgeStyle) {
         if !shading.edge_outlines {
             return;
         }
         let (w, h) = (self.width() as i32, self.height() as i32);
-        let depth = |f: &IsoFrame, x: i32, y: i32| -> f32 {
+        let texel = |f: &IsoFrame, x: i32, y: i32| -> Option<Texel> {
             if x < 0 || y < 0 || x >= w || y >= h {
-                return f32::NEG_INFINITY;
+                return None;
             }
-            f.texels()[(y * w + x) as usize].depth
+            let t = f.texels()[(y * w + x) as usize];
+            (!t.is_empty()).then_some(t)
         };
+        let g = style.ground_slope;
+        // The neighbours up, left, right and down, and the ground's own jump to each.
+        let around = [(0, -1, g), (-1, 0, 0.0), (1, 0, 0.0), (0, 1, -g)];
         let mut marks = Vec::new();
         for y in 0..h {
             for x in 0..w {
-                let d = depth(self, x, y);
-                if d == f32::NEG_INFINITY {
+                let Some(t) = texel(self, x, y) else {
+                    continue;
+                };
+                if style.skip_ground && t.is_ground() {
                     continue;
                 }
-                let far = |nx: i32, ny: i32| d - depth(self, nx, ny) > style.threshold;
-                let colour = if far(x, y - 1) {
-                    Some(style.rim)
-                } else if far(x - 1, y) || far(x + 1, y) || far(x, y + 1) {
-                    Some(style.outline)
-                } else {
-                    None
+                // The jump to each neighbour, the ground's slope removed: +∞ when empty.
+                let jump = around.map(|(dx, dy, slope)| {
+                    let n = texel(self, x + dx, y + dy);
+                    (n.map_or(f32::INFINITY, |n| t.depth - n.depth - slope), n)
+                });
+                let far = |k: usize| jump[k].0 > style.threshold;
+                let colour = match style.mode {
+                    EdgeMode::Replace => {
+                        if far(0) {
+                            Some(style.rim)
+                        } else if far(1) || far(2) || far(3) {
+                            Some(style.outline)
+                        } else {
+                            None
+                        }
+                    }
+                    EdgeMode::Tint => {
+                        let open = |k: usize| far(k) && jump[k].1.is_none_or(|n| n.is_ground());
+                        let behind = |k: usize| {
+                            -jump[k].0 > style.threshold
+                                && jump[k].1.is_some_and(|n| !n.is_ground())
+                        };
+                        let object = |k: usize| far(k) && !open(k);
+                        if (0..4).any(open) {
+                            Some(tinted(t.color, style.outline_tint))
+                        } else if (0..4).any(behind) {
+                            Some(tinted(t.color, style.behind_tint))
+                        } else if object(0) || object(1) {
+                            Some(mixed(t.color, style.rim_toward, style.rim_mix))
+                        } else {
+                            None
+                        }
+                    }
                 };
                 if let Some(c) = colour {
                     marks.push(((y * w + x) as usize, c));
