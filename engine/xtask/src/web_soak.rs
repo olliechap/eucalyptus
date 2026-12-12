@@ -39,8 +39,7 @@ pub const USAGE: &str = "cargo run -p xtask -- web-soak-child --site <dir> --pag
 
 /// The page fixture's manifest, from the engine folder.
 pub const FIXTURE_SOAK: &str = "xtask/fixtures/web_soak/Cargo.toml";
-/// The page steps the client from its animation frames in a headless tab, which Chromium must
-/// not slow.
+/// The page steps the client from a timer in a headless tab, which Chromium must not slow.
 pub const NO_THROTTLING: &[&str] = &[
     "--disable-background-timer-throttling",
     "--disable-renderer-backgrounding",
@@ -388,8 +387,8 @@ pub fn child(args: &ChildArgs) -> Result<(), String> {
         for domain in ["Runtime.enable", "Log.enable", "Page.enable"] {
             page.call(domain, json!({}))?;
         }
-        // A player's tab is in front and focused: the page steps from its animation frames
-        // (#1044 review C5), which a background tab would get fewer of.
+        // A player's tab is in front and focused, so its animation frames, which the page
+        // reports, are a foreground tab's.
         page.call("Page.bringToFront", json!({}))?;
         page.call(
             "Emulation.setFocusEmulationEnabled",
@@ -641,7 +640,8 @@ mod tests {
         assert_eq!(parsed.gateway_url, "https://127.0.0.1:4433/play");
         assert_eq!(parsed.gateway_hash, "ab");
         let mut no_port = with_memory.clone();
-        no_port[no_port.iter().position(|a| a == "4100").unwrap()] = "0".into();
+        let at = no_port.iter().position(|a| a == "4100").unwrap();
+        no_port[at] = "0".into();
         assert!(parse(&no_port).is_err());
         assert_eq!(parsed.chromium, Some(PathBuf::from("/c")));
         assert!(parse(&["--site".into()]).is_err());

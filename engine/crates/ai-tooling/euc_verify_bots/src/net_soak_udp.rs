@@ -336,6 +336,29 @@ impl WebRow {
     }
 }
 
+/// A frame interval under this, in a page paced from its timer, means headless Chromium no
+/// longer caps the page's frames, so the soak can step from them (VER-55).
+pub const RAF_READY_FRAME_MS: f64 = 20.0;
+
+/// Warnings on the browser clients, never failures: a timer-paced page whose frames came under
+/// [`RAF_READY_FRAME_MS`] (the #1044 review's C5 ruling).
+pub fn browser_warnings(report: &UdpSoakReport) -> Vec<String> {
+    report
+        .clients
+        .iter()
+        .filter_map(|r| {
+            let w = r.web.as_ref()?;
+            let frame = w.frame_ms_p50?;
+            (w.stats["pace"] == "timer" && frame < RAF_READY_FRAME_MS).then(|| {
+                format!(
+                    "browser client {} was paced from its timer, but its frames came every {frame:.1} ms (under {RAF_READY_FRAME_MS}): step it from requestAnimationFrame (VER-55)",
+                    r.client
+                )
+            })
+        })
+        .collect()
+}
+
 /// How `FetchTransport` reports a refused fetch, a CORS refusal among them (ONLN-26).
 pub const CORS_REFUSAL: &str = "fetch failed";
 
@@ -813,6 +836,8 @@ pub struct UdpSoakReport {
     /// The key check on the browser clients' transcripts and this report (VER-34); `None`
     /// without browser clients.
     pub key: Option<KeyRow>,
+    /// What the judge noticed without failing the run (VER-34): printed as `WARN` lines.
+    pub warnings: Vec<String>,
     /// The gateway the browser clients shared (#1044 review C6): its counters as it stopped.
     /// `None` without browser clients.
     pub gateway: Option<GatewayRow>,
@@ -1046,6 +1071,9 @@ impl UdpSoakReport {
         }
         if let Some(why) = &self.stopped {
             out += &format!("  stopped: {why}\n");
+        }
+        for w in &self.warnings {
+            out += &format!("  WARN {w}\n");
         }
         for f in &self.failures {
             match f.known_red {
@@ -2350,6 +2378,7 @@ pub fn judge(report: &mut UdpSoakReport) {
     for (criterion, why) in browser_faults(report) {
         fail(criterion, why, None);
     }
+    report.warnings = browser_warnings(report);
     report.passed = failures.is_empty();
     report.failures = failures;
 }
@@ -2575,6 +2604,37 @@ mod tests {
         );
     }
 
+    /// The C5 ruling: a timer-paced page with fast frames is a warning, never a failure.
+    #[test]
+    fn fast_frames_under_the_timer_warn() {
+        let web = |pace: &str, frame: f64| UdpClientRow {
+            client: 2,
+            browser: true,
+            web: Some(WebRow {
+                frame_ms_p50: Some(frame),
+                stats: json!({ "pace": pace }),
+                ..WebRow::default()
+            }),
+            ..UdpClientRow::default()
+        };
+        let report = |row| UdpSoakReport {
+            clients: vec![row],
+            ..UdpSoakReport::default()
+        };
+        let warned = browser_warnings(&report(web("timer", 16.7)));
+        assert_eq!(warned.len(), 1);
+        assert!(
+            warned[0].contains("client 2") && warned[0].contains("VER-55"),
+            "{warned:?}"
+        );
+        assert!(browser_warnings(&report(web("timer", 66.6))).is_empty());
+        assert!(browser_warnings(&report(web("raf", 16.7))).is_empty());
+        let mut r = report(web("timer", 16.7));
+        judge(&mut r);
+        assert_eq!(r.warnings.len(), 1);
+        assert!(!r.failures.iter().any(|f| f.detail.contains("VER-55")));
+    }
+
     #[test]
     fn descendants_follow_the_parent_chain() {
         let parents = [(10, 1), (11, 10), (12, 11), (13, 2), (14, 10)];
@@ -2684,6 +2744,7 @@ mod tests {
                     },
                     digests: DigestRow {
                         server: 60,
+                        server_ticks: 60,
                         compared: 60,
                         coverage_pct: 100.0,
                         ..DigestRow::default()

@@ -9,6 +9,10 @@
 //! what it prints. Stopping it (SIGINT) makes it print its counters, which the soak reports and
 //! judges.
 
+// The gateway is a process on the wall clock, outside any simulation: its start and stop
+// limits read wall time.
+#![allow(clippy::disallowed_methods)]
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -24,6 +28,10 @@ const START_LIMIT: Duration = Duration::from_secs(30);
 const STOP_LIMIT: Duration = Duration::from_secs(10);
 /// The line the gateway prints its counters on as it stops.
 pub const STATS_PREFIX: &str = "euc-webtransport-gw stats: ";
+
+/// The gateway's counters as it stopped (`None` when it printed none), and everything it
+/// printed.
+pub type Stopped = (Option<BTreeMap<String, u64>>, Vec<String>);
 
 /// A running gateway. Dropping it kills it.
 pub struct Gateway {
@@ -49,13 +57,10 @@ impl Gateway {
             command.args(["--origin", origin]);
         }
         #[cfg(unix)]
-        let command = {
+        {
             use std::os::unix::process::CommandExt;
-            let mut command = command;
             command.process_group(0);
-            command
-        };
-        let mut command = command;
+        }
         let mut process = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

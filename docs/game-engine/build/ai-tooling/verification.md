@@ -3143,24 +3143,49 @@ builds them, with the #1044 review's C5 to C7.
     `requestAnimationFrame`. Part 2 reports the frame interval.
   - The harness's entry point is `ClientPart::endpoint_desc` plus `ClientPart::build_on`, not a
     `Net::Endpoint` variant.
-  - Each browser client has a gateway of its own.
+  - Each browser client had a gateway of its own in part 1; part 2 shares one (below).
 
 **Built, part 2 (round trip and loss, the sign-in, the key check and the nightly step).**
 - **Round trip and loss** (`net_soak_udp::browser_faults`). Each client's record carries its
   transport's smoothed round trip once per measured second, its packets sent and declared lost,
   and its conditioner's drops each way (`records::link_dropped`). `LinkRow` turns them into the
   round trip's median and p95 and the added loss each way. A browser client fails `browser_loss`
-  when its added loss is over the native clients' largest plus 0.5 points, its socket's
-  `inbox_dropped` is not 0, or its gateway's `datagrams_dropped` is not 0. It fails
+  when its added loss is over the native clients' largest plus 0.5 points, or its socket's
+  `inbox_dropped` is not 0; and every browser client fails it when the shared gateway's
+  `datagrams_dropped` is not 0 or it printed no counters. It fails
   `browser_rtt` when its median is over the native clients' largest plus 17 ms, or its p95 over
   theirs plus 34 ms. The server record carries the endpoint's relay counters, and `relay` fails
   on any untrusted, malformed or peer-changed frame.
-- **Reported.** The page's `web_stats` answer gives `maxDatagramSize`, the inbox drops and the
-  frame interval's median and p95, from a `requestAnimationFrame` loop that records while the
-  soak measures. The child adds the gateway's counters, from the line it prints as it stops,
-  and the renderers' CPU over the window, from `/proc`. The summary prints a line per client.
-  The host probe counts every descendant of the session's processes, so Chromium and the
-  gateway are in the session's CPU share.
+- **One gateway** (#1044 review C6). Once the server has its port, the host
+  (`euc_verify_scenes::gateway`) picks a loopback port for each browser client's page and
+  starts one `euc-webtransport-gw` for them all, with an `--origin` per page, in a process
+  group of its own. Each child serves its page on its port and pins the gateway's hash, so the
+  browser clients share the gateway's load and its per-address limits, as players behind one
+  address do. After the window the host stops it, reports its counters and writes its log beside
+  the transcripts for the key check.
+- **Reported.** The page's `web_stats` answer gives `maxDatagramSize`, the inbox drops, the
+  frame interval's median and p95 from a `requestAnimationFrame` loop that records while the
+  soak measures, each step's time on the page's thread, the page's visibility and focus, and
+  its pace. The child adds the renderers' CPU over the window, from `/proc`. The summary prints
+  a line per client, with the loss counts behind the percentages, and the gateway's counters.
+- **Host figures** (#1044 review C7). The host probe's CPU share and the children's peak RSS
+  count every process descended from `net-soak`, so Chromium, the services and the gateway are
+  in both.
+- **A floor on sampling** (#1044 review C7). `same_state` also fails when the server sampled
+  digests for a client on fewer than 90% of the run's sampling ticks (one every
+  `DIGEST_EVERY_TICKS`), so coverage is never measured against a hollow sample.
+- **The pace** (#1044 review C5). The page can step from `requestAnimationFrame`
+  (`#...&pace=raf`), as a game's page does, but the soak paces it from its 4 ms timer, because
+  headless Chromium in the container gives the page 15 frames a second (66.6 ms) while a
+  session runs. The same page with no session gets 60 Hz, in a launch identical to the child's
+  and in Playwright, visible and focused, and `--disable-gpu-vsync`, `--disable-frame-rate-limit`
+  and `--disable-gpu-compositing` change nothing. The page's own work is not the cause: over 40 s
+  paced from frames a step took 2.6 ms at the median, 4.0 ms at p95 and 7.7 ms at most, about 5%
+  of the thread, yet the client ran four ticks a frame and its round trip's median was 169 ms
+  beside a native client's 127, failing `browser_rtt` and stability. Paced from the timer, its
+  median was 113 ms beside 116 ms. The frame interval and the step times are reported in every
+  run, and the summary warns (never fails) when a timer-paced page's frames come under 20 ms, so
+  the switch is noticed. Finding the cap is VER-55 (P4m), as the review's C5 ruling filed it.
 - **The ONLN-26 sign-in.** Each browser client's child starts `online-accounts --dev-auth` (a
   `tools` build) on loopback with a dev key, session keys and a settings file made for the run
   in a folder of its own, outside the served site, with `online.web_origins` set to the page's
@@ -3172,7 +3197,7 @@ builds them, with the #1044 review's C5 to C7.
   profile under the same name, and the call from the second origin was refused.
 - **The key.** Each browser client's child writes a transcript as it goes: the start line, the
   page it served, every URL and script it gave the page, every answer, the page's console, and
-  the gateway's and the services' logs. The host checks each transcript, and the report, for the
+  the services' logs. The host checks each transcript, the shared gateway's log and the report for the
   session key's bytes and its hex in either case (`udp::KeyCheck`). `key` fails on a missing
   transcript or on any match. The transcripts are deleted after the check.
 - **Nightly.** `ci/nightly.ron` has the step "net soak web" (`soak net --transport udp
@@ -3188,9 +3213,7 @@ builds them, with the #1044 review's C5 to C7.
     port the child serves, rather than in a second page beside it.
   - Added loss on one host's loopback comes out at exactly 0: each side's declared losses equal
     its conditioner's drops. The counts are reported beside the percentages.
-  - Headless Chromium paces `requestAnimationFrame` at about 15 Hz (66.6 ms) for this page.
-    The frame interval is reported, not judged, as the WP says, and the client steps from its
-    timer.
+  - The page steps from a timer, not `requestAnimationFrame`, for the reason under "The pace".
 - **Evidence.** EVIDENCE_PART2
 
 ### VER-35 Tests never share a scratch folder
@@ -4271,3 +4294,32 @@ it too, and the step is not replaced by it. Tests: 7 in `web_static::tests`
 present but unused): `web --smoke --no-browser` passed on the fixture (872 imports, 33 exports
 called; Node's `WebAssembly.Module.imports` gave the same counts), and with `--package` on the
 hashed release, whose report said `wasm-opt: not installed`. `xtask ci` was not run whole.
+
+### VER-56 Step the browser soak from animation frames
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | — | todo |
+
+**Goal.** It starts once VER-34 has landed (P4w, a later milestone, so not listed as a
+dependency). VER-34's browser client steps from a 4 ms page timer, because headless Chromium in the
+cloud container gives its page 15 animation frames a second (66.6 ms) while a session runs,
+though the same page with no session gets 60 Hz, visible and focused, and the page's own step
+takes about 2.5 ms. A game's page steps from `requestAnimationFrame`, so the soak should too.
+Filed from the #1044 review's C5 ruling (delegated under Ollie's standing instruction).
+
+**Change.**
+- Find what caps the frames: the page draws nothing (VER-52's drawing fixtures get 16.7 ms
+  frames on SwiftShader), the WebTransport session, the DevTools calls, or a Chromium setting.
+  Record each probe and its numbers.
+- If a launch flag, a drawn frame or a page change lifts the cap without a certificate-bypass
+  or QUIC-forcing switch, make `pace=raf` the soak's default and judge the browser client
+  paced from its frames.
+- Until then, the soak's summary warns when a run paced from the timer saw frames under 20 ms,
+  so the switch is noticed.
+
+**Done when.** A UDP soak with a browser client passes paced from `requestAnimationFrame`, or
+the cause is recorded with the evidence that it cannot be lifted in a headless run.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak);
+[web-play.md](../../web-play.md) ("Checking it").

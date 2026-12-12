@@ -730,9 +730,7 @@ impl UdpSession {
 
     /// Stops the browser clients' gateway: its counters, from the line it prints as it stops,
     /// and everything it printed. `None` without one.
-    pub fn stop_gateway(
-        &mut self,
-    ) -> Option<(Option<std::collections::BTreeMap<String, u64>>, Vec<String>)> {
+    pub fn stop_gateway(&mut self) -> Option<crate::gateway::Stopped> {
         let gateway = self.gateway.as_mut()?;
         let counters = gateway.stop();
         Some((counters, gateway.log()))

@@ -16,9 +16,12 @@ use serde_json::{json, Value};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
-/// The page timer's period when the page is paced by a timer (`#...&pace=timer`): finer than a
-/// tick, so a tick starts within 4 ms of its time. By default the page steps from
-/// `requestAnimationFrame`, as a game does (#1044 review C5).
+/// The page timer's period: finer than a tick, so a tick starts within 4 ms of its time.
+///
+/// `#...&pace=raf` steps the client from `requestAnimationFrame` instead, as a game's page does
+/// (#1044 review C5). Headless Chromium here gives a page 15 frames a second while a session
+/// runs, though the page's own step takes about 2.5 ms, so the soak paces from the timer and
+/// reports the frame interval and the step times.
 const TIMER_MS: i32 = 4;
 /// How long the session may take to open.
 const OPEN_DEADLINE_MS: u32 = 20_000;
@@ -69,7 +72,7 @@ struct Before {
 thread_local! {
     static BEFORE: RefCell<Option<Before>> = const { RefCell::new(None) };
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
-    static FRAMES: RefCell<Frames> = const { RefCell::new(Frames { last: None, measuring: false, intervals: Vec::new() }) };
+    static FRAMES: RefCell<Frames> = const { RefCell::new(Frames { last: None, measuring: false, intervals: Vec::new(), work: Vec::new() }) };
 }
 
 /// The page's `requestAnimationFrame` intervals while the soak measures (VER-34, reported).
@@ -77,6 +80,9 @@ struct Frames {
     last: Option<f64>,
     measuring: bool,
     intervals: Vec<f64>,
+    /// How long each step of the client took on the page's thread, in milliseconds, while
+    /// the soak measures (#1044 review C5: what the frame rate is up against).
+    work: Vec<f64>,
 }
 
 /// The most frame intervals kept: ten minutes at 60 Hz.
@@ -245,7 +251,7 @@ pub fn start() {
     let call = Closure::<dyn FnMut(String) -> String>::new(call);
     global_set("eucSoakCall", call.as_ref());
     call.forget();
-    let timer = fragment("pace").as_deref() == Some("timer");
+    let timer = fragment("pace").as_deref() != Some("raf");
     log(&format!("pace {}", if timer { "timer" } else { "raf" }));
     if timer {
         let tick = Closure::<dyn FnMut()>::new(step);
@@ -261,6 +267,18 @@ pub fn start() {
 }
 
 fn step() {
+    let began = now_ms();
+    step_once();
+    let took = now_ms() - began;
+    FRAMES.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.measuring && f.work.len() < MAX_FRAMES * 4 {
+            f.work.push(took);
+        }
+    });
+}
+
+fn step_once() {
     let opened = BEFORE.with(|b| {
         let mut b = b.borrow_mut();
         let outcome = b.as_mut()?.signin.poll()?;
@@ -368,13 +386,24 @@ impl Running {
             (!frames.is_empty())
                 .then(|| frames[((frames.len() * p).div_ceil(100)).clamp(1, frames.len()) - 1])
         };
+        let mut work = FRAMES.with(|f| f.borrow().work.clone());
+        work.sort_by(f64::total_cmp);
+        let work_at = |p: usize| {
+            (!work.is_empty())
+                .then(|| work[((work.len() * p).div_ceil(100)).clamp(1, work.len()) - 1])
+        };
         json!({
             "max_datagram": self.max_datagram,
             "inbox_dropped": self.inbox_drops.get(),
             "frame_ms_p50": at(50),
             "frame_ms_p95": at(95),
             "frames": frames.len(),
-            "pace": if fragment("pace").as_deref() == Some("timer") { "timer" } else { "raf" },
+            "steps": work.len(),
+            "step_ms_p50": work_at(50),
+            "step_ms_p95": work_at(95),
+            "step_ms_max": work.last(),
+            "step_ms_total": work.iter().sum::<f64>(),
+            "pace": if fragment("pace").as_deref() == Some("raf") { "raf" } else { "timer" },
             "visibility": page_document("visibilityState").and_then(|v| v.as_string()),
             "focused": page_document("hasFocus")
                 .and_then(|f| f.dyn_into::<Function>().ok())
