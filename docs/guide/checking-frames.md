@@ -1,0 +1,52 @@
+# Checking frames
+
+An agent cannot look at a window, so a game should be checkable without one. The engine gives
+four ways, from cheapest to most complete.
+
+| Way | When | How |
+|---|---|---|
+| Test the simulation | Rules, movement, saves | The sim has no client or GPU type; step it in a `#[test]` and assert on its state |
+| Draw offscreen in a test | The canvas, the UI and what the game draws | `Client::headless` with `desc.offscreen = true`, step the view, `render_2d`, then `Client::capture` for `(width, height, rgba)`; assert on pixels or save a PNG |
+| Screenshots of the real program | A frame after playing, for a person or for review | `--shot PATH` (one settled frame), `--shot PATH@N` (frame N of an offscreen run, repeatable), with `--replay FILE.mrec` to reach a state |
+| Check a frame in the browser | The web build, where screenshots of WebGPU are blank | `ClientDesc::frame_checks = true` and `Client::check_frame(label, &[(name, [x, y])])`; the colours are logged as `euc: frame check ...` lines |
+
+## Offscreen in a test
+
+```rust
+let mut desc = ClientDesc::new("Game", "game").two_d();
+desc.width = 640;
+desc.height = 360;
+desc.offscreen = true;
+desc.silent = true;
+desc.input = View::input();
+let mut client = Client::headless(desc)?;
+let mut view = View::new(&mut client)?;
+for _ in 0..120 { view.advance(&mut client, Vec2::new(1.0, 0.0), 1.0 / 60.0); }
+client.features.canvas()?.submit(view.canvas_frame());
+client.render_2d(None)?;
+assert!(client.renderer.device().take_validation_errors().is_empty());
+let (w, h, rgba) = client.capture()?;
+```
+
+`euc_renderer::canvas_to_window` turns a canvas pixel into the window pixel to read. On Linux
+without a GPU, Mesa's lavapipe (`mesa-vulkan-drivers`) is enough. The starter's view tests and
+`examples/tour.rs` are working examples.
+
+## Screenshots after play
+
+`ClientArgs` gives every game `--shot`, `--shot-at`, `--record` and `--replay`
+([games.md](../games.md#screenshots-after-play)):
+
+```bash
+cargo run -p my_game -- --record walk.mrec                 # play to the state you want
+cargo run -p my_game -- --replay walk.mrec --shot start.png@0 --shot later.png@240
+```
+
+Frames step 1/60 s apart, so the same frame shows the same thing every run, as long as the game
+reads `client.time` or the tick and never the wall clock.
+
+## An isometric frame on the CPU
+
+An `IsoFrame` is drawn on the CPU, so a test can draw one with no GPU and read
+`IsoFrame::rgba()`. Writing it to a PNG is ISO-37 (`IsoFrame::to_png`, at review in round 2);
+until it is at your pin, encode `rgba()` with the `image` crate in a test.

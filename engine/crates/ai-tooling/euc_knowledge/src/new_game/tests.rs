@@ -363,6 +363,11 @@ fn temp_project(name: &str) -> PathBuf {
         )
         .unwrap();
     }
+    for (from, _) in super::scaffold::AGENT_FILES {
+        let to = root.join(from);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(real.join(from), to).unwrap();
+    }
     // The engine commits its lock (BUILD-17), but the fixture's own `.gitignore` leaves it out,
     // as an engine commit from before that did: the no-lock case. The lock case adds it with -f.
     let mut ignore = fs::read_to_string(root.join("engine/.gitignore")).unwrap();
@@ -614,6 +619,17 @@ fn a_game_in_its_own_repository_pins_the_engine_by_git() {
     assert!(!mcp.contains('@'), "{mcp}");
     assert!(cargo.contains(&format!("rev = \"{rev}\"")), "{cargo}");
     for (from, to) in euc_knowledge_lint_files() {
+        assert_eq!(
+            fs::read_to_string(repository.join(to)).unwrap(),
+            fs::read_to_string(root.join(from)).unwrap(),
+            "{to}"
+        );
+    }
+    // The engine's game guide at the pinned commit, and its skill from that commit.
+    let claude = fs::read_to_string(repository.join("CLAUDE.md")).unwrap();
+    assert!(claude.contains(&format!("pinned at `{rev}`")), "{claude}");
+    assert!(claude.contains("`docs/guide/README.md`"), "{claude}");
+    for (from, to) in super::scaffold::AGENT_FILES {
         assert_eq!(
             fs::read_to_string(repository.join(to)).unwrap(),
             fs::read_to_string(root.join(from)).unwrap(),
@@ -1716,6 +1732,31 @@ fn a_starter_file_with_a_name_past_ascii_is_copied() {
     let made = game.create(&answers, "test").unwrap();
     let copied = root.join(&made.plan.folder).join("content/café.txt");
     assert_eq!(fs::read_to_string(&copied).unwrap(), "crème\n");
+    let _ = fs::remove_dir_all(&starter);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_starter_file_that_is_not_text_is_copied_as_it_is() {
+    let root = temp_project("starter_binary");
+    let engine_rev = commit_all(&root);
+    let (starter, _) = starter_fixture(&root, &engine_rev);
+    // A font beside an example: bytes that are not UTF-8, holding a placeholder's spelling,
+    // which is left as it is.
+    let mut font = vec![0x00, 0x01, 0xff, 0xfe, 0x80];
+    font.extend_from_slice(b"template_2d_top_down");
+    fs::create_dir_all(starter.join("examples/fonts")).unwrap();
+    fs::write(starter.join("examples/fonts/ui.ttf"), &font).unwrap();
+    git(&starter, &["add", "-A"]);
+    git(&starter, &["commit", "-q", "-m", "font"]);
+    let rev = git(&starter, &["rev-parse", "HEAD"]);
+    let game = with_starter(&root, &starter, &rev, &engine_rev);
+    let answers = answers_for_template(&game.data, STARTER, "Kite Field");
+    let made = game.create(&answers, "test").unwrap();
+    let copied = root.join(&made.plan.folder).join("examples/fonts/ui.ttf");
+    assert_eq!(fs::read(&copied).unwrap(), font);
+    let listed = format!("{}/examples/fonts/ui.ttf", made.plan.folder);
+    assert!(made.files.contains(&listed), "{:?}", made.files);
     let _ = fs::remove_dir_all(&starter);
     let _ = fs::remove_dir_all(&root);
 }

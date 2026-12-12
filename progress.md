@@ -1532,6 +1532,7 @@ Roadmap: P1 **v1** module catalogue, spec search · P2 ↑ editor automation · 
 - The browser smoke's golden is compared on a hardware adapter at its size within limits of its own, `verify.golden.hardware_image_*` (VER-43, review; a person's Windows and macOS runs pending).
 - `xtask web-budget` measures a web build's first frame, frame times, main-thread time, process memory and download in desktop Chrome against web-play.md's Targets from the `verify.web.*` settings, and saves a report; nothing gates on it (VER-52, review; the hardware run is VER-33).
 - `xtask starter-check <id> --web` cooks the starter's content as a game made from it would, builds it with `xtask web --content` and plays it in headless Chromium with the browser smoke (MCP-34, done).
+- A new game's own repository gets a `CLAUDE.md` pointing at the engine's game guide (`docs/guide/`) at its pinned commit and the commit's `make-a-game` skill; a starter's files that are not text (an example's font) are copied byte for byte (MCP-43, review).
 
 **To do**
 - **P1 debt (v1 contents):** `render.capture_frame`, `input.replay` and metrics tools; spec, symbol and decision search tools; token renewal and workspace binding; audit export to the provenance index; a live-world surface on the sync lane; `euc://` resources; calling `new_game::refresh_readme`.

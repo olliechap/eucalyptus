@@ -1,0 +1,56 @@
+---
+name: make-a-game
+description: Use when building or changing a game on the Eucalyptus engine (a game repository that depends on euc_* crates), before writing any UI, input, camera, movement, places, shading, audio, web build or frame-check code, and when writing engine feedback.
+---
+
+# Making a game on Eucalyptus
+
+The engine already has most of what a game needs. Games have lost days rebuilding crisp UI, the
+pointer in canvas pixels, walk-to-point, the follow camera and the web build. This skill is the
+order of work; the API lives in the guide, not here.
+
+## 1. Read the guide first
+
+The guide is `docs/guide/` in the engine repository (`olliechap/eucalyptus`), starting at
+`docs/guide/README.md`. Read the page for the task before writing code. Then, if it is not
+covered, `docs/what-to-use.md`, the crate table in `engine/README.md`, and the crate's docs.
+
+Read them at the game's pinned revision, not at `main`: the game has what its pin has.
+`git show <rev>:docs/guide/<page>.md` in an engine checkout, or the files in cargo's checkout
+of the engine (`~/.cargo/git/checkouts/eucalyptus-*/<short rev>/`), or the GitHub tree at `<rev>`.
+
+## 2. Check before you write
+
+Before writing any system of your own (UI, input handling, a camera, pathing, scene or place
+handling, a shading or post pass, sound, a page or build script, a screenshot tool):
+
+1. Search the guide and `what-to-use.md` for it.
+2. Search the engine's crates at the pin: `grep -rn "pub fn\|pub struct" <checkout>/engine/crates/<area>/`.
+3. Check the build plan for a work package that covers it
+   (`<checkout>/docs/game-engine/build/`, or `cargo run -p xtask -- plan` in `engine/`). If one
+   is being built, say so to the person and keep your own version small, in one place.
+
+Only then write it, and add a row to the game's `docs/engine-improvements.md` saying what the
+engine lacked and where the workaround lives.
+
+## 3. Pin one revision
+
+Every engine line in the game's `Cargo.toml` names the same `rev`. Move it only on purpose:
+change every line together, copy the engine's `engine/Cargo.lock` at the new `rev`, build, and
+run the game's checks. Never run a bare `cargo update`, and never fork or patch an `euc_*`
+crate. `docs/games.md` in the engine has the details.
+
+## 4. Check frames without a person
+
+Test the simulation alone, draw offscreen in tests (`Client::headless`), and use `--shot`,
+`--replay` and `--record` for screenshots (guide page `checking-frames.md`). Show the person a
+screenshot when the change is visual.
+
+## 5. File engine feedback in rounds
+
+When the person asks for engine feedback, or a round is due, write
+`engine-feedback-round<N>.md` in the format of the guide's `engine-feedback.md`: numbered items,
+each with the crate, a priority, what the engine has, what the game did instead and a proposed
+change; a section on moving to the last answer's revision; the filed tickets still open; and
+what was removed. Check each item against the engine at the pin first. No game content, assets
+or secrets in it.

@@ -631,11 +631,12 @@ impl NewGame {
                 template.engine = self.starter_engine(starter);
                 template.cached = self.starter_cached(starter);
                 if template.cached {
-                    self.starter_files(starter)?
-                        .files
-                        .into_iter()
-                        .map(|(path, _)| path)
-                        .collect()
+                    let files = self.starter_files(starter)?;
+                    let mut paths: Vec<String> =
+                        files.files.into_iter().map(|(path, _)| path).collect();
+                    paths.extend(files.binary.into_iter().map(|(path, _)| path));
+                    paths.sort();
+                    paths
                 } else {
                     vec!["Cargo.toml".into(), "src/".into()]
                 }
