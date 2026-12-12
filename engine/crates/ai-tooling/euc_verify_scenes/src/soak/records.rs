@@ -275,6 +275,7 @@ pub struct ServerTrack {
     review: Option<super::review_trace::ReviewTrace>,
     /// Each client's sampled digests in the window, and the newest tick taken.
     digests: Vec<Vec<[u64; 4]>>,
+    #[cfg_attr(not(feature = "digests"), allow(dead_code))]
     digest_newest: Vec<Option<u64>>,
 }
 
@@ -1084,6 +1085,7 @@ pub struct ClientTrack {
     sends: ClientSendRecorder,
     up_lost0: Option<u64>,
     digests: Vec<[u64; 4]>,
+    #[cfg_attr(not(feature = "digests"), allow(dead_code))]
     digest_newest: Option<u64>,
 }
 
