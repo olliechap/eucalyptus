@@ -142,3 +142,11 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | A fixed tick | `euc_kernel::TickClock` |
 | Split work over the job pool | `JobSystem::parallel_for`, `parallel_chunks_mut` (one slice), `parallel_rows` (several per-pixel buffers in step) |
 | Screenshots after playing for a while, replayed input | `--shot PATH@N`, `--replay FILE`, `--record FILE` (KERN-20) |
+
+## Building for the web
+
+| Need | Use |
+|---|---|
+| A game built into a folder a browser plays, and served on loopback | `cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--serve]` (BUILD-30); add `--package <dir>` for the hashed, precompressed release (PKG-24) |
+| Playing that build in headless Chromium, failing on any console error | `xtask web ... --smoke [shot.png]` (VER-31) |
+| Checking that build where there is no browser: every wasm import provided by the JS, every export the JS calls in the wasm | `xtask web ... --smoke --no-browser` (with `--package` for the release; VER-55), instead of a script of your own |

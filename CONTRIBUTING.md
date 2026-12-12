@@ -73,7 +73,10 @@ by `CHROME`, then Chrome or Chromium on `PATH`, then desktop Chrome in its usual
 Windows or macOS, then Playwright's (`npx playwright install --with-deps chromium`). It needs no
 GPU (SwiftShader). For the check on real hardware (VER-40), use desktop Chrome: Playwright's
 Chromium may give no WebGPU adapter there. Its first line names the browser it started. Without them the step fails; `--allow-missing chromium` skips it, and
-the last line says so.
+the last line says so. Where there is no browser, `cargo run -p xtask -- web --smoke --no-browser`
+(add `--package` for the web release) needs everything above but the Chromium: it builds the page
+and checks, without playing it, that the JS provides every import of the wasm and that every wasm
+export the JS calls exists (VER-55). It is not the gate's step, which still plays the page.
 
 `xtask ci`'s wasm tests (`cargo run -p xtask -- wasm-test`, BUILD-33) run the tests that exist
 only in a browser build on wasm32 in node, with the `wasm-bindgen-test-runner` that the same
