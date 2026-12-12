@@ -21,6 +21,9 @@ pub const SOAK_UDP_PROBE_P99_MS: &str = "verify.soak_udp.probe_p99_ms";
 pub const SOAK_UDP_PROBE_MAX_MS: &str = "verify.soak_udp.probe_max_ms";
 pub const SOAK_UDP_STEAL_PCT: &str = "verify.soak_udp.steal_pct";
 pub const SOAK_UDP_SESSION_CPU_SHARE: &str = "verify.soak_udp.session_cpu_share";
+pub const SOAK_UDP_BROWSER_LOSS_SLACK_PCT: &str = "verify.soak_udp.browser_loss_slack_pct";
+pub const SOAK_UDP_BROWSER_RTT_P50_SLACK_MS: &str = "verify.soak_udp.browser_rtt_p50_slack_ms";
+pub const SOAK_UDP_BROWSER_RTT_P95_SLACK_MS: &str = "verify.soak_udp.browser_rtt_p95_slack_ms";
 
 /// When the net soak over UDP is inconclusive because of its host (MCP-23 C8): the thresholds
 /// set by the VER-18 ruling (`reviews/ver18-host-rule-ruling.md`).
@@ -62,6 +65,52 @@ impl HostRule {
     }
 
     /// The project's effective values, as [`BotSettings::load`] reads its own.
+    pub fn load(project_root: &Path) -> Self {
+        resolved(project_root).map_or_else(Self::default, |resolved| {
+            Self::from_lookup(&|key| resolved.get(key).cloned())
+        })
+    }
+}
+
+/// How far a browser client of the net soak over UDP may fall behind the native clients of the
+/// same run (VER-34, the #1046 review's C4): added loss, each way, in percentage points, and the
+/// round trip's median and p95, in milliseconds. Provisional until qa-lead reads five nightly
+/// runs.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct BrowserBounds {
+    pub loss_slack_pct: f64,
+    pub rtt_p50_slack_ms: f64,
+    pub rtt_p95_slack_ms: f64,
+}
+
+impl Default for BrowserBounds {
+    fn default() -> Self {
+        Self {
+            loss_slack_pct: 0.5,
+            rtt_p50_slack_ms: 17.0,
+            rtt_p95_slack_ms: 34.0,
+        }
+    }
+}
+
+impl BrowserBounds {
+    /// The bounds by key; a key `lookup` does not know keeps its default.
+    pub fn from_lookup(lookup: &dyn Fn(&str) -> Option<SettingValue>) -> Self {
+        let d = Self::default();
+        let number = |key: &str, default: f64| {
+            lookup(key)
+                .and_then(|value| value.as_f64())
+                .filter(|value| value.is_finite() && *value >= 0.0)
+                .unwrap_or(default)
+        };
+        Self {
+            loss_slack_pct: number(SOAK_UDP_BROWSER_LOSS_SLACK_PCT, d.loss_slack_pct),
+            rtt_p50_slack_ms: number(SOAK_UDP_BROWSER_RTT_P50_SLACK_MS, d.rtt_p50_slack_ms),
+            rtt_p95_slack_ms: number(SOAK_UDP_BROWSER_RTT_P95_SLACK_MS, d.rtt_p95_slack_ms),
+        }
+    }
+
+    /// The project's effective values, as [`HostRule::load`] reads its own.
     pub fn load(project_root: &Path) -> Self {
         resolved(project_root).map_or_else(Self::default, |resolved| {
             Self::from_lookup(&|key| resolved.get(key).cloned())
@@ -179,6 +228,8 @@ mod tests {
         assert_eq!(from_files, BotSettings::default());
         let rule = HostRule::from_lookup(&|key| resolved.get(key).cloned());
         assert_eq!(rule, HostRule::default());
+        let bounds = BrowserBounds::from_lookup(&|key| resolved.get(key).cloned());
+        assert_eq!(bounds, BrowserBounds::default());
         let quick =
             BotSettings::from_lookup(&|key| (key == STUCK_S).then_some(SettingValue::Int(2)));
         assert_eq!(quick.stuck_s, 2.0);

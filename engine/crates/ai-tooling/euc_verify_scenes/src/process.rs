@@ -30,6 +30,48 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+/// Starts the WebTransport gateway a UDP session's browser clients share (VER-34,
+/// [`crate::gateway`]) in a process group of its own, with `args` its host built, stdout and
+/// stderr piped for the host to read. It is started here so this file stays the one place
+/// these crates build a [`std::process::Command`].
+pub(crate) fn spawn_gateway(exe: &Path, args: &[String]) -> Result<std::process::Child, String> {
+    let mut command = Command::new(exe);
+    command.args(args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not start the gateway {}: {e}", exe.display()))
+}
+
+/// Sends SIGINT to the process `pid` (unix; nothing elsewhere).
+pub(crate) fn interrupt(pid: u32) {
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .args(["-INT", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+/// Sends SIGKILL to the process group `pid` leads (unix; nothing elsewhere).
+pub(crate) fn kill_group(pid: u32) {
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
 /// The exit code of a session child that went over its memory limit.
 pub const EXIT_MEMORY: i32 = 3;
 /// The exit code of a UDP session child whose session's wall time ran out.
@@ -58,6 +100,27 @@ pub struct Launcher {
 pub struct WebLauncher {
     pub exe: PathBuf,
     pub args: Vec<String>,
+    /// Where each browser client's child writes its transcript, `web-client-<index>.log`:
+    /// what it gave the page and what the page and its servers printed, which the host checks
+    /// for the session key (VER-34).
+    pub transcripts: Option<PathBuf>,
+    /// The WebTransport gateway the host starts once for every browser client (#1044 review
+    /// C6); without it each child runs its own.
+    pub gateway: Option<PathBuf>,
+}
+
+/// What a browser client's child is told about the shared gateway: the port to serve its page
+/// on (an origin the gateway allows) and the gateway's address and certificate hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebGatewayArgs {
+    pub page_port: u16,
+    pub url: String,
+    pub hash: String,
+}
+
+/// A browser client's transcript in `dir` (VER-34).
+pub fn transcript_path(dir: &Path, index: usize) -> PathBuf {
+    dir.join(format!("web-client-{index}.log"))
 }
 
 /// How long a browser client's child may take to stop its browser, gateway and services once
@@ -128,11 +191,25 @@ impl Child {
 
     /// Starts a browser client's child (VER-34): `web`'s program with its arguments and the
     /// memory limit, which holds the child's own process, not the browser it drives.
-    pub fn spawn_web(web: &WebLauncher, memory_mb: u64) -> Result<Self, String> {
+    pub fn spawn_web(
+        web: &WebLauncher,
+        index: usize,
+        memory_mb: u64,
+        gateway: Option<WebGatewayArgs>,
+    ) -> Result<Self, String> {
         let mut command = Command::new(&web.exe);
         command
             .args(&web.args)
             .args(["--memory-mb", &memory_mb.to_string()]);
+        if let Some(dir) = &web.transcripts {
+            command.arg("--transcript").arg(transcript_path(dir, index));
+        }
+        if let Some(g) = gateway {
+            command
+                .args(["--page-port", &g.page_port.to_string()])
+                .args(["--gateway-url", &g.url])
+                .args(["--gateway-hash", &g.hash]);
+        }
         Self::start_group(command, &web.exe, WEB_CHILD_GRACE)
     }
 

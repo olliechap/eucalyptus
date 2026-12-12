@@ -188,8 +188,8 @@ fn web_clients(args: &[String]) -> Result<usize, String> {
     }
 }
 
-/// Builds the browser client's page (with `identity`, which its first answer names) and the
-/// gateway, and says how to start a browser client's child.
+/// Builds the browser client's page (with `identity`, which its first answer names), the
+/// gateway and the online services, and says how to start a browser client's child.
 fn web_child(workspace: &Path, identity: &str, fault: bool) -> Result<serde_json::Value, String> {
     if let Some(missing) = crate::web::smoke_missing(workspace) {
         return Err(format!("--web-clients: {missing}"));
@@ -221,11 +221,30 @@ fn web_child(workspace: &Path, identity: &str, fault: bool) -> Result<serde_json
         return Err("building the gateway failed".into());
     }
     let gateway = target.join("release").join("euc-webtransport-gw");
+    // The services for the ONLN-26 sign-in: dev sign-in needs the `tools` build.
+    let status = Command::new(cargo())
+        .args(["build", "-q", "--release", "--manifest-path"])
+        .arg(workspace.join("Cargo.toml"))
+        .args([
+            "-p",
+            "euc_online_svc",
+            "--features",
+            "tools",
+            "--bin",
+            "online-accounts",
+        ])
+        .status()
+        .map_err(|err| format!("could not run cargo: {err}"))?;
+    if !status.success() {
+        return Err("building online-accounts failed".into());
+    }
+    let online = target.join("release").join("online-accounts");
     let chromium = crate::cdp::find_chromium().ok_or("no Chromium: set CHROME or install one")?;
     let exe = std::env::current_exe().map_err(|err| format!("this xtask's path: {err}"))?;
     Ok(serde_json::json!({
         "exe": exe,
-        "args": crate::web_soak::launcher_args(&site, &gateway, &chromium),
+        "args": crate::web_soak::launcher_args(&site, &chromium, &online),
+        "gateway": gateway,
     }))
 }
 
@@ -296,10 +315,77 @@ pub fn soak(workspace: &Path, args: &[String]) -> Result<i32, String> {
     if let Some(identity) = &identity {
         command.env("EUC_EXPECT_BUILD", identity);
     }
+    if web_clients(args)? > 0 {
+        return run_teed(command, &exe);
+    }
     let status = command
         .status()
         .map_err(|err| format!("could not run {}: {err}", exe.display()))?;
     Ok(status.code().unwrap_or(1))
+}
+
+/// The environment variable naming the file this xtask copies net-soak's output into, which its
+/// key check reads (#1046 review C5).
+pub const STEP_LOG_ENV: &str = "EUC_STEP_LOG";
+
+/// Runs net-soak with its stdout and stderr, and so its children's, printed as they come and
+/// copied into a step log it reads for the session key (VER-34, #1046 review C5). The log is
+/// removed after the run.
+fn run_teed(mut command: Command, exe: &Path) -> Result<i32, String> {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    let log_path = std::env::temp_dir().join(format!("euc-step-log-{}.txt", std::process::id()));
+    let log = Arc::new(Mutex::new(
+        std::fs::File::create(&log_path).map_err(|err| format!("{}: {err}", log_path.display()))?,
+    ));
+    command
+        .env(STEP_LOG_ENV, &log_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|err| format!("could not run {}: {err}", exe.display()))?;
+    let copy = |mut from: Box<dyn Read + Send>, to_stderr: bool| {
+        let log = Arc::clone(&log);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = from.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if to_stderr {
+                    let mut err = std::io::stderr().lock();
+                    let _ = err.write_all(&buf[..n]).and_then(|()| err.flush());
+                } else {
+                    let mut out = std::io::stdout().lock();
+                    let _ = out.write_all(&buf[..n]).and_then(|()| out.flush());
+                }
+                if let Ok(mut file) = log.lock() {
+                    let _ = file.write_all(&buf[..n]).and_then(|()| file.flush());
+                }
+            }
+        })
+    };
+    let readers = [
+        child.stdout.take().map(|s| copy(Box::new(s), false)),
+        child.stderr.take().map(|s| copy(Box::new(s), true)),
+    ];
+    let status = child
+        .wait()
+        .map_err(|err| format!("could not run {}: {err}", exe.display()));
+    // A reader still open after this is held by a process net-soak should have stopped; the
+    // run's own check reports that, and this xtask does not wait on it.
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    for reader in readers.into_iter().flatten() {
+        while !reader.is_finished() && std::time::Instant::now() < by {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if reader.is_finished() {
+            let _ = reader.join();
+        }
+    }
+    let _ = std::fs::remove_file(&log_path);
+    Ok(status?.code().unwrap_or(1))
 }
 
 #[cfg(test)]

@@ -131,8 +131,9 @@ server through the WebTransport gateway, all on loopback with the page pinning t
 development certificate by hash: it must connect, sync its clock, hold and close, with no relay
 fault and no datagram dropped (KERN-45, pre-merge "browser net smoke"). `xtask soak net
 --transport udp --clients 3 --web-clients 1` runs the multiplayer soak with a browser client beside
-native ones, each through the gateway, and judges it on every native row and on exact snapshot
-agreement (VER-34, doing). Desktop Chrome on real
+native ones, each through the gateway, after signing in to the online services through `fetch`,
+and judges it on every native row, on exact snapshot agreement and on its round trip and loss
+against the native clients (VER-34, review; nightly "net soak web"). Desktop Chrome on real
 hardware is a person's check (VER-33).
 
 ## Decisions it touches

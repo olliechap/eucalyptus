@@ -19,7 +19,7 @@
 
 use std::net::SocketAddr;
 
-use euc_transport::{Endpoint, EndpointDesc, WebSessionState, WebTransportIo};
+use euc_transport::{Endpoint, EndpointDesc, WebInboxDrops, WebSessionState, WebTransportIo};
 
 /// The page's gateway meta.
 pub const GATEWAY_META: &str = "euc-gateway";
@@ -150,6 +150,7 @@ pub struct WebNetConnect {
     deadline: f64,
     deadline_ms: u32,
     max_datagram: Option<usize>,
+    inbox_drops: WebInboxDrops,
 }
 
 impl std::fmt::Debug for WebNetConnect {
@@ -177,6 +178,7 @@ impl WebNetConnect {
             .map_err(|err| format!("the gateway {}: {err}", gateway.url))?;
         Ok(Self {
             url: gateway.url.clone(),
+            inbox_drops: io.inbox_drops(),
             stage: Stage::Opening(Box::new((io, desc))),
             deadline: js_sys::Date::now() + f64::from(deadline_ms),
             deadline_ms,
@@ -236,6 +238,12 @@ impl WebNetConnect {
     /// session cannot carry (`reviews/ver34-scope-ruling.md` F5).
     pub fn max_datagram(&self) -> Option<usize> {
         self.max_datagram
+    }
+
+    /// Datagrams the session dropped because its inbox was full, read on from here after the
+    /// endpoint is handed over (VER-34's browser soak judges it at 0).
+    pub fn inbox_drops(&self) -> WebInboxDrops {
+        self.inbox_drops.clone()
     }
 }
 

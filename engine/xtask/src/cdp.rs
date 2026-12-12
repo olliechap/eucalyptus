@@ -131,6 +131,11 @@ pub struct Browser {
 }
 
 impl Browser {
+    /// The browser process's id: its renderers are among its descendants.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// The arguments the launch gave Chrome.
     pub fn args(&self) -> &[String] {
         &self.args

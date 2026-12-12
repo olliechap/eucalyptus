@@ -21,7 +21,7 @@ use euc_verify_bots::net_soak::{project_root, run, SoakBudgets, SoakConfig, Spik
 use euc_verify_bots::net_soak_udp::{self, Flood, Stop, UdpSoakConfig};
 use euc_verify_bots::scenes::process::{Launcher, WebLauncher};
 use euc_verify_bots::scenes::udp::WebClients;
-use euc_verify_bots::HostRule;
+use euc_verify_bots::{BrowserBounds, HostRule};
 
 /// The report may not grow past this.
 const REPORT_CAP: usize = 1_000_000;
@@ -179,9 +179,18 @@ fn web_clients(count: usize) -> Result<Option<WebClients>, String> {
         launcher: WebLauncher {
             exe: PathBuf::from(exe),
             args,
+            // The children's transcripts, which the run checks for the session key.
+            gateway: value["gateway"].as_str().map(PathBuf::from),
+            transcripts: Some(
+                std::env::temp_dir().join(format!("euc-web-soak-{}", std::process::id())),
+            ),
         },
     }))
 }
+
+/// The file `xtask soak net` copies this run's output into, which the key check reads (#1046
+/// review C5).
+const STEP_LOG_ENV: &str = "EUC_STEP_LOG";
 
 /// Writes the report, at most [`REPORT_CAP`] bytes.
 fn write_report(out: &PathBuf, report: &impl serde::Serialize) -> Result<(), String> {
@@ -265,6 +274,9 @@ fn udp(args: &Args, budgets: &SoakBudgets) -> ExitCode {
         flood: args.flood,
         loss_pct: args.loss_pct.unwrap_or(gate.loss_pct),
         web_clients: args.web_clients,
+        // The browser clients' bounds, from verification.settings.ron too (#1046 review C4).
+        browser_bounds: BrowserBounds::load(&root),
+        step_log: std::env::var_os(STEP_LOG_ENV).map(PathBuf::from),
         web: match web_clients(args.web_clients) {
             Ok(web) => web,
             Err(err) => {
@@ -293,12 +305,24 @@ fn udp(args: &Args, budgets: &SoakBudgets) -> ExitCode {
         workers: 1,
     };
     let mut report = net_soak_udp::run(&config, budgets, rule, &launcher, &stop);
+    // The browser clients' transcripts were checked for the session key: they go now.
+    if let Some(dir) = config
+        .web
+        .as_ref()
+        .and_then(|w| w.launcher.transcripts.as_ref())
+    {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     report.scratch = args.scratch;
     print!("{}", report.summary());
-    let out = args
-        .out
-        .clone()
-        .unwrap_or_else(|| root.join("engine/target/soak/net_soak_udp.json"));
+    let out = args.out.clone().unwrap_or_else(|| {
+        // A run with browser clients is VER-34's nightly step, reported apart.
+        root.join(if config.web_clients > 0 {
+            "engine/target/soak/net_soak_web.json"
+        } else {
+            "engine/target/soak/net_soak_udp.json"
+        })
+    });
     if let Err(err) = write_report(&out, &report) {
         eprintln!("{err}");
         if report.exit_code() == 0 {
