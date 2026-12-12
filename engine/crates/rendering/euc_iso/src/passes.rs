@@ -62,14 +62,14 @@ impl IsoShading {
 }
 
 /// The orthographic view from the sun, framing `points` (world positions) at `pixels_per_metre`:
-/// its "camera" looks along the sunlight, so what it sees nearest is lit. `None` for a sun at or
-/// below the horizon.
+/// its "camera" looks along the sunlight shadows are cast by ([`Sun::shadow_direction`],
+/// ISO-31), so what it sees nearest is lit. `None` for a sun at or below the horizon.
 pub fn sun_projection(
     sun: &Sun,
     pixels_per_metre: f32,
     points: impl Iterator<Item = euc_math::Vec3>,
 ) -> Option<(IsoProjection, u32, u32)> {
-    let d = sun.direction.normalize_or_zero();
+    let d = sun.shadow_direction().normalize_or_zero();
     if d.z <= 0.02 {
         return None;
     }
@@ -289,6 +289,56 @@ impl ShadowPass {
     }
 }
 
+/// A small dark ellipse on the ground under a caster's base, apart from its cast shadow
+/// (ISO-31): [`IsoFrame::contact_marks`] lays it, and shading multiplies the ground inside it by
+/// `tint` in place of the shadow's tint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactMark {
+    /// The ellipse's centre, on the ground the caster stands on.
+    pub base: Vec3,
+    /// The ellipse's half extents along world x and y, in metres.
+    pub half: Vec2,
+    /// What the ground inside is multiplied by, per channel.
+    pub tint: [f32; 3],
+}
+
+impl ContactMark {
+    pub fn new(base: Vec3, half: Vec2, tint: [f32; 3]) -> Self {
+        Self { base, half, tint }
+    }
+
+    /// Whether ground at world point `p`, facing `normal`, lies inside the mark: within a
+    /// pixel (at `pixels_per_metre`) of the mark's height, facing up, and inside the ellipse.
+    pub(crate) fn covers(&self, p: Vec3, normal: Vec3, pixels_per_metre: f32) -> bool {
+        if !(self.half.x > 0.0 && self.half.y > 0.0) || normal.z < 0.7 * normal.length() {
+            return false;
+        }
+        if (p.z - self.base.z).abs() > 1.0 / pixels_per_metre {
+            return false;
+        }
+        let u = (p.x - self.base.x) / self.half.x;
+        let v = (p.y - self.base.y) / self.half.y;
+        u * u + v * v <= 1.0
+    }
+}
+
+/// The tint of the first of `marks` covering texel `t` at pixel (`x`, `y`) of `basis`'s canvas
+/// (ISO-31).
+pub(crate) fn contact_tint(
+    marks: &[ContactMark],
+    basis: &IsoBasis,
+    t: &Texel,
+    x: u32,
+    y: u32,
+) -> Option<[f32; 3]> {
+    let p = world_point(basis, x, y, t.depth);
+    let n = t.normal();
+    marks
+        .iter()
+        .find(|m| m.covers(p, n, basis.pixels_per_metre))
+        .map(|m| m.tint)
+}
+
 /// A sphere holding everything `prim` draws, in world metres, at `pixels_per_metre` (sprites
 /// are sized in pixels). `None` for a primitive that draws nothing.
 fn world_bounds(prim: &Prim<'_>, pixels_per_metre: f32) -> Option<(Vec3, f32)> {
@@ -386,6 +436,31 @@ impl IsoFrame {
                 self.texels_mut()[i].set_shadowed(shadowed);
             }
         }
+    }
+
+    /// Lays contact marks on the ground (ISO-31): each texel of every layer that faces up within
+    /// a pixel of a mark's height and inside its ellipse is flagged [`Texel::CONTACT`], and
+    /// [`IsoFrame::shade`] then multiplies it by the first such mark's tint once, in place of
+    /// the shadow's: a ramp texel takes the ambient level as in shadow, then the tint; a flat
+    /// texel takes the tint whatever the sun's [`crate::ShadowTint`]. Marks never stack on each
+    /// other or on a cast shadow. Call after the shadow passes and before the shade; each call
+    /// replaces the frame's marks.
+    pub fn contact_marks(&mut self, proj: &IsoProjection, marks: &[ContactMark]) {
+        let basis = proj.basis();
+        let w = self.width();
+        let (top, under, ground) = self.all_layers_mut();
+        for layer in [Some(top), under, ground].into_iter().flatten() {
+            for (i, t) in layer.iter_mut().enumerate() {
+                let inside = !t.is_empty()
+                    && contact_tint(marks, &basis, t, i as u32 % w, i as u32 / w).is_some();
+                let was = t.flags & Texel::CONTACT != 0;
+                if inside != was {
+                    t.flags ^= Texel::CONTACT;
+                    t.flags &= !Texel::SHADED;
+                }
+            }
+        }
+        self.contacts = marks.to_vec();
     }
 
     /// Outlines silhouettes and lights rims where depth jumps by more than `style.threshold`

@@ -2373,7 +2373,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-30 | todo |
+| P4 | S | ISO-30 | review |
 
 **Goal.** Faces keep the light of the sun while shadows fall longer and flatter in their own
 direction, and a small darker ellipse sits under a caster's base apart from its cast shadow.
@@ -2386,9 +2386,12 @@ direction, and a small darker ellipse sits under a caster's base apart from its 
 **API.**
 
 ```rust
-impl Sun { pub fn with_shadow_offset(self, per_metre: Vec2) -> Self; } // Sun gains `pub shadow: Option<Vec2>`
+impl Sun { pub fn with_shadow_offset(self, per_metre: Vec2) -> Self; pub fn shadow_direction(&self) -> Vec3; } // Sun gains `pub shadow: Option<Vec2>`
 pub struct ContactMark { pub base: Vec3, pub half: Vec2, pub tint: [f32; 3] }
+impl ContactMark { pub fn new(base: Vec3, half: Vec2, tint: [f32; 3]) -> Self; }
 impl IsoFrame { pub fn contact_marks(&mut self, proj: &IsoProjection, marks: &[ContactMark]); }
+impl IsoGpuLight { pub fn set_contact_marks(&mut self, marks: &[ContactMark]); pub fn contact_marks(&self) -> &[ContactMark]; }
+impl Texel { pub const CONTACT: u8 = 8; }
 ```
 
 **Steps.** With `shadow` set, the shadow passes (live and baked) cast along the ground offset
@@ -2408,6 +2411,31 @@ base's height) by its tint once, on top of a cast shadow but never twice.
 A note from use: a second `Sun` passed to `shadows_with` already casts in another direction while
 `shade` keeps the first sun's face light. Until this WP lands, the module spec's shadows section
 should say so; this WP makes it one `Sun` and bakes it.
+
+**Built (review).** As above. `Sun::shadow_direction` is `(−x, −y, 1)` of the offset, or the
+sun's direction without one; `sun_projection` (so every live, baked and GPU shadow pass) and
+`ChunkCache::shadow_reach` cast along it, and the slope bias (ISO-40) measures θ along it, while
+`Sun::light` keeps `direction`. A cache's baked shadows key on the whole `Sun`, offset included.
+Contact marks: `contact_marks` flags the texels of every layer that face up, lie within a pixel
+of the mark's height and inside its ellipse `Texel::CONTACT` (a change clears `SHADED`) and keeps
+the marks on the frame (each call replaces them; a frame field, so `frame.rs` changes too); the
+shade then multiplies such a texel by the first covering mark's tint once, in place of the
+shadow's tint, so a mark never stacks on a cast shadow or another mark (a ramp texel there takes
+the ambient level, as in shadow, then the tint; a flat one takes the tint with or without a
+`ShadowTint`). That is the reading of "on top of a cast shadow but never twice" that matches the
+game's own post pass (contact or cast, never both). On the GPU the marks ride on the light target
+(`IsoGpuLight::set_contact_marks`) and `fs_shade` makes the same test per pixel from a storage
+buffer (binding 9) and a seventeenth uniform vec4. Tests:
+`a_shadow_offset_moves_the_shadow_and_not_the_faces`, `baked_and_live_shadows_agree_with_an_offset`
+and `contact_marks_do_not_stack` (`round5_shading_tests.rs`);
+`shadow_offsets_and_contact_marks_match_the_cpu` (`gpu/round5_tests.rs`, exact on lavapipe).
+
+Still open:
+
+- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+  `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with
+  `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text; `iso.gpu.shade`'s bind group
+  layout gains binding 9 (the contact marks).
 
 ### ISO-32 Gloss and ground bounce on spheres
 

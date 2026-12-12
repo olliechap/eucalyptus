@@ -422,13 +422,13 @@ impl ChunkCache {
     }
 
     /// How many chunks away a caster's baked shadow may fall: a shadow of the tallest scenery
-    /// reaches `max_height × horizontal / vertical` of the sun's direction. 0 without baked
-    /// shadows.
+    /// reaches `max_height × horizontal / vertical` of the sun's shadow direction
+    /// ([`Sun::shadow_direction`], ISO-31). 0 without baked shadows.
     pub fn shadow_reach(&self) -> u32 {
         let Some((sun, _)) = &self.shadows else {
             return 0;
         };
-        let d = sun.direction.normalize_or_zero();
+        let d = sun.shadow_direction().normalize_or_zero();
         if d.z <= 0.02 {
             return 0;
         }

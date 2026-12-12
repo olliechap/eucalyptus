@@ -6,6 +6,7 @@ use euc_math::{Noise, Vec2, Vec3};
 use euc_kernel::JobSystem;
 
 use crate::frame::{world_point, IsoFrame, Rgba8, Texel, BAND_ROWS};
+use crate::passes::{contact_tint, ContactMark};
 use crate::projection::{IsoBasis, IsoProjection};
 
 /// `iso.dither`: blends neighbouring ramp steps with a 4×4 Bayer dither. Off shows hard bands.
@@ -351,6 +352,10 @@ pub struct Sun {
     /// What shadowed texels are multiplied by (ISO-30); `None` keeps today's shading, where a
     /// shadow only drops a ramp texel to the ambient level.
     pub tint: Option<ShadowTint>,
+    /// The ground offset of a shadow per metre of height (ISO-31), when shadows fall in a
+    /// direction of their own: longer and flatter than the face light's, say. `None` casts
+    /// along [`Sun::direction`].
+    pub shadow: Option<Vec2>,
 }
 
 /// A shadow's colour as a multiply (ISO-30), so a style can give shadows a hue rather than only
@@ -391,6 +396,7 @@ impl Default for Sun {
             ambient: 0.25,
             slope_bias: 0.0,
             tint: None,
+            shadow: None,
         }
     }
 }
@@ -410,6 +416,26 @@ impl Sun {
         Self {
             tint: Some(tint),
             ..self
+        }
+    }
+
+    /// The sun with shadows cast along their own ground offset (ISO-31): a point `h` metres up
+    /// shadows the ground `per_metre × h` away from it, while faces keep the light of
+    /// [`Sun::direction`]. Live and baked shadows both take it. An offset that is not finite
+    /// is ignored.
+    pub fn with_shadow_offset(self, per_metre: Vec2) -> Self {
+        Self {
+            shadow: (per_metre.x.is_finite() && per_metre.y.is_finite()).then_some(per_metre),
+            ..self
+        }
+    }
+
+    /// The direction toward the sun that shadows are cast along: from
+    /// [`Sun::shadow`] when set, else [`Sun::direction`]. Not normalised.
+    pub fn shadow_direction(&self) -> Vec3 {
+        match self.shadow {
+            Some(o) if o.x.is_finite() && o.y.is_finite() => Vec3::new(-o.x, -o.y, 1.0),
+            _ => self.direction,
         }
     }
 
@@ -546,8 +572,10 @@ impl IsoFrame {
         offset: Option<StepOffset<'_>>,
     ) {
         let width = self.width() as usize;
-        let at = ShadeAt::new(proj, palette, sun, shading, offset);
+        let contacts = std::mem::take(&mut self.contacts);
+        let at = ShadeAt::new(proj, palette, sun, shading, offset).with_contacts(&contacts);
         shade_rows(self.texels_mut(), 0, width, &at, false);
+        self.contacts = contacts;
     }
 
     fn shade_parallel_inner(
@@ -563,10 +591,12 @@ impl IsoFrame {
         if width == 0 {
             return;
         }
-        let at = &ShadeAt::new(proj, palette, sun, shading, offset);
+        let contacts = std::mem::take(&mut self.contacts);
+        let at = &ShadeAt::new(proj, palette, sun, shading, offset).with_contacts(&contacts);
         jobs.parallel_rows(width, BAND_ROWS, self.texels_mut(), |y0, band| {
             shade_rows(band, y0, width, at, false);
         });
+        self.contacts = contacts;
     }
 }
 
@@ -580,6 +610,8 @@ pub(crate) struct ShadeAt<'a> {
     dither: bool,
     dither_amount: f32,
     offset: Option<StepOffset<'a>>,
+    /// The frame's contact marks (ISO-31), for texels flagged [`Texel::CONTACT`].
+    contacts: &'a [ContactMark],
 }
 
 impl<'a> ShadeAt<'a> {
@@ -598,7 +630,13 @@ impl<'a> ShadeAt<'a> {
             dither: shading.dither,
             dither_amount: shading.dither_amount,
             offset,
+            contacts: &[],
         }
+    }
+
+    /// Reads `contacts` for the texels flagged [`Texel::CONTACT`] (ISO-31).
+    pub(crate) fn with_contacts(self, contacts: &'a [ContactMark]) -> Self {
+        Self { contacts, ..self }
     }
 
     /// Shades texel `t` at pixel (`x`, `y`). With `mark`, a shaded texel is flagged
@@ -606,17 +644,22 @@ impl<'a> ShadeAt<'a> {
     ///
     /// A flat texel takes the sun's [`ShadowTint::flat`] only on a frame (without `mark`): the
     /// chunk caches compose their flat texels fresh each frame, so the frame's shadow mark,
-    /// which a live pass may change, decides.
+    /// which a live pass may change, decides. A texel in a contact mark (ISO-31) takes the
+    /// mark's tint in place of the shadow's, and a ramp texel there the ambient level.
     #[inline]
     pub(crate) fn shade(&self, t: &mut Texel, x: u32, y: u32, mark: bool) {
+        let contact = if t.flags & Texel::CONTACT != 0 {
+            contact_tint(self.contacts, &self.basis, t, x, y)
+        } else {
+            None
+        };
         let Some(id) = t.ramp() else {
-            if let Some(tint) = &self.sun.tint
-                && !mark
-                && t.shadowed
-                && !t.is_empty()
-                && !t.is_shaded()
-            {
-                t.color = tinted(t.color, tint.flat);
+            if mark || t.is_empty() || t.is_shaded() {
+                return;
+            }
+            let shadow = t.shadowed.then(|| self.sun.tint.map(|tint| tint.flat));
+            if let Some(m) = contact.or(shadow.flatten()) {
+                t.color = tinted(t.color, m);
                 t.flags |= Texel::SHADED;
             }
             return;
@@ -627,8 +670,8 @@ impl<'a> ShadeAt<'a> {
             }
             return;
         };
-        let mut light =
-            self.sun.light(t.normal(), !t.shadowed) * (1.0 - t.occlusion as f32 / 255.0);
+        let lit = !t.shadowed && contact.is_none();
+        let mut light = self.sun.light(t.normal(), lit) * (1.0 - t.occlusion as f32 / 255.0);
         if ramp.grain.is_some() || self.offset.is_some() {
             let p = world_point(&self.basis, x, y, t.depth);
             let n = t.normal();
@@ -648,9 +691,10 @@ impl<'a> ShadeAt<'a> {
             None
         };
         t.color = ramp.pick(light, threshold);
-        if t.shadowed
-            && let Some(m) = self.sun.tint.and_then(|tint| tint.ramps)
-        {
+        let shadow = t
+            .shadowed
+            .then(|| self.sun.tint.and_then(|tint| tint.ramps));
+        if let Some(m) = contact.or(shadow.flatten()) {
             t.color = tinted(t.color, m);
         }
         if mark {

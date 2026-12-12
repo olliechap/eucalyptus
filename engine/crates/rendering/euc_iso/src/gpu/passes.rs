@@ -22,7 +22,9 @@ use super::{invalid, IsoGpu, IsoGpuFrame, COLOR_FORMAT};
 use crate::frame::{Draw, Rgba8};
 use crate::gpu::gpu_instances;
 use crate::light::IsoLights;
-use crate::passes::{caster_projection, sun_projection, EdgeStyle, ShadowPass, ShadowReceivers};
+use crate::passes::{
+    caster_projection, sun_projection, ContactMark, EdgeStyle, ShadowPass, ShadowReceivers,
+};
 use crate::projection::{IsoBasis, IsoProjection, MIN_PITCH};
 use crate::shade::{IsoShading, Palette, Sun, MAX_RAMP_STEPS};
 
@@ -33,7 +35,7 @@ pub const PASSES_SHADER: &str = include_str!("passes.wgsl");
 /// The light target's format: red 1 where the sun is blocked, green the occlusion byte.
 pub const LIGHT_FORMAT: Format = Format::Rg8Unorm;
 
-const PARAM_WORDS: usize = 64;
+const PARAM_WORDS: usize = 68;
 /// Per ramp: the step count, the steps, then its grain (ISO-13): 1 when it has one, the cell's
 /// two sides and the strength as `f32` bits, and the noise key's low and high words; then its
 /// finish (ISO-26): its own dither amount as `f32` bits or [`NO_DITHER`], and its lowest step.
@@ -42,6 +44,8 @@ const RAMP_WORDS: usize = 1 + MAX_RAMP_STEPS + 6 + 2;
 const NO_DITHER: u32 = u32::MAX;
 /// Per point light (ISO-13): the position, the radius, the inner share and the colour.
 const LIGHT_WORDS: usize = 8;
+/// Per contact mark (ISO-31): the base, the half extents and the tint.
+const CONTACT_WORDS: usize = 8;
 pub(super) const RECEIVE_ALL: u32 = 0;
 pub(super) const RECEIVE_GROUND: u32 = 1;
 pub(super) const RECEIVE_PAINTS: u32 = 2;
@@ -64,6 +68,8 @@ pub struct IsoGpuLight {
     width: u32,
     height: u32,
     texture: Texture,
+    /// The contact marks shading reads (ISO-31).
+    contacts: Vec<ContactMark>,
 }
 
 impl IsoGpuLight {
@@ -78,6 +84,18 @@ impl IsoGpuLight {
     /// The target ([`LIGHT_FORMAT`]), sampleable.
     pub fn texture(&self) -> Texture {
         self.texture
+    }
+
+    /// Lays contact marks for [`IsoGpuPasses::shade`] to darken, as
+    /// [`IsoFrame::contact_marks`](crate::IsoFrame::contact_marks) does (ISO-31): each call
+    /// replaces the marks. A new light target has none.
+    pub fn set_contact_marks(&mut self, marks: &[ContactMark]) {
+        self.contacts = marks.to_vec();
+    }
+
+    /// The contact marks shading reads.
+    pub fn contact_marks(&self) -> &[ContactMark] {
+        &self.contacts
     }
 }
 
@@ -155,6 +173,7 @@ impl IsoGpuPasses {
                 (3, B::TEXTURE_2D_UNFILTERED),
                 (4, B::STORAGE_READ),
                 (7, B::TEXTURE_2D_UNFILTERED),
+                (9, B::STORAGE_READ),
             ],
             ColorTarget::new(COLOR_FORMAT),
         )?;
@@ -210,6 +229,7 @@ impl IsoGpuPasses {
             width: frame.width(),
             height: frame.height(),
             texture,
+            contacts: Vec::new(),
         })
     }
 
@@ -350,6 +370,18 @@ impl IsoGpuPasses {
             params.vec4f(14, tint_slot(Some(tint.flat)));
             params.vec4f(15, tint_slot(tint.ramps));
         }
+        let marks = u32::try_from(light.contacts.len()).unwrap_or(u32::MAX);
+        params.vec4u(16, [marks, 0, 0, 0]);
+        let mut contact_words = Vec::with_capacity(light.contacts.len().max(1) * CONTACT_WORDS);
+        for m in &light.contacts {
+            let [r, g, b, _] = tint_slot(Some(m.tint));
+            let (c, h) = (m.base, m.half);
+            contact_words.extend([c.x, c.y, c.z, h.x, h.y, r, g, b].map(f32::to_bits));
+        }
+        if contact_words.is_empty() {
+            contact_words.resize(CONTACT_WORDS, 0);
+        }
+        let contact_bytes: Vec<u8> = contact_words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let mut words = Vec::with_capacity(palette.ramps.len().max(1) * RAMP_WORDS);
         for ramp in &palette.ramps {
             let steps = ramp.steps();
@@ -385,17 +417,33 @@ impl IsoGpuPasses {
             &BufferDesc::new("iso.gpu.ramps", bytes.len() as u64, BufferUsage::STORAGE),
             &bytes,
         )?;
-        // A tint reads the colour drawn from a copy (ISO-30); without one the light target
-        // stands in, never read.
-        let source = match sun.tint {
-            Some(_) => match self.copy_color(frame, "iso.gpu.shade") {
+        let contacts = match self.device.create_buffer_init(
+            &BufferDesc::new(
+                "iso.gpu.contacts",
+                contact_bytes.len() as u64,
+                BufferUsage::STORAGE,
+            ),
+            &contact_bytes,
+        ) {
+            Ok(b) => b,
+            Err(e) => {
+                self.device.destroy_buffer(ramps);
+                return Err(e);
+            }
+        };
+        // A tint or a contact mark reads the colour drawn from a copy (ISO-30, ISO-31);
+        // without either the light target stands in, never read.
+        let source = if sun.tint.is_some() || !light.contacts.is_empty() {
+            match self.copy_color(frame, "iso.gpu.shade") {
                 Ok(t) => Some(t),
                 Err(e) => {
                     self.device.destroy_buffer(ramps);
+                    self.device.destroy_buffer(contacts);
                     return Err(e);
                 }
-            },
-            None => None,
+            }
+        } else {
+            None
         };
         let result = self.run(
             "iso.gpu.shade",
@@ -407,9 +455,11 @@ impl IsoGpuPasses {
                 (3, BindingResource::Texture(light.texture)),
                 (4, BindingResource::buffer(ramps)),
                 (7, BindingResource::Texture(source.unwrap_or(light.texture))),
+                (9, BindingResource::buffer(contacts)),
             ],
         );
         self.device.destroy_buffer(ramps);
+        self.device.destroy_buffer(contacts);
         if let Some(t) = source {
             self.device.destroy_texture(t);
         }
@@ -751,7 +801,7 @@ pub(super) fn canvas_volume(
     })
 }
 
-/// The shader's uniforms (`Params` in `passes.wgsl`): sixteen vec4s.
+/// The shader's uniforms (`Params` in `passes.wgsl`): seventeen vec4s.
 pub(super) struct Params {
     words: [u32; PARAM_WORDS],
 }

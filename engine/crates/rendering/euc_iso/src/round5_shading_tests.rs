@@ -7,8 +7,9 @@ use euc_math::{Vec2, Vec3};
 use crate::frame_tests::hash;
 use crate::tests::STRICT;
 use crate::{
-    ChunkCache, ChunkKey, Draw, GroundPaint, GroundSample, IsoCamera, IsoFrame, IsoProjection,
-    IsoShading, Paint, Palette, Prim, Ramp, ShadowPass, ShadowReceivers, ShadowTint, Sun, Texel,
+    ChunkCache, ChunkKey, ContactMark, Draw, GroundPaint, GroundSample, IsoCamera, IsoFrame,
+    IsoProjection, IsoShading, Paint, Palette, Prim, Ramp, ShadowPass, ShadowReceivers, ShadowTint,
+    Sun, Texel,
 };
 
 const W: u32 = 160;
@@ -387,4 +388,196 @@ fn repainted_ground_is_tinted_again() {
     frame.repaint_animated(&proj(), |_| Some(Paint::Flat(SAND)));
     frame.shade(&proj(), &grey_palette(), &sun, &IsoShading::default());
     assert_eq!(hash(&frame), first);
+}
+
+// ---------------------------------------------------------------- ISO-31
+
+const CONTACT: [f32; 3] = [0.36, 0.34, 0.56];
+
+/// The tower and crate of [`tinted_scene`] on sand, shadowed with `sun`, with `marks` laid, then
+/// shaded.
+fn marked_scene(sun: &Sun, marks: &[ContactMark]) -> IsoFrame {
+    let draws = vec![
+        bx(
+            Vec3::new(1.0, 1.0, 1.0),
+            Vec3::new(0.5, 0.5, 1.0),
+            Paint::Ramp(0),
+        ),
+        bx(
+            Vec3::new(2.4, 1.6, 0.3),
+            Vec3::new(0.3, 0.3, 0.3),
+            Paint::Flat([90, 60, 40, 255]),
+        ),
+    ];
+    let mut frame = IsoFrame::new(W, H);
+    frame.draw_ground(&proj(), 0.0, sand);
+    frame.draw(&proj(), &draws);
+    frame.shadows_with(&proj(), sun, &draws, &ShadowPass::new(ShadowReceivers::All));
+    frame.contact_marks(&proj(), marks);
+    frame.shade(&proj(), &grey_palette(), sun, &IsoShading::default());
+    frame
+}
+
+fn shadowed_at(frame: &IsoFrame, p: Vec3) -> bool {
+    let s = proj().world_to_screen(p);
+    frame.texel(s.x as u32, s.y as u32).unwrap().shadowed
+}
+
+#[test]
+fn a_shadow_offset_moves_the_shadow_and_not_the_faces() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let offset = Vec2::new(0.3, 1.2);
+    let along = tinted_scene(&low_west_sun());
+    let own = tinted_scene(&low_west_sun().with_shadow_offset(offset));
+    // The tower (2 m) shadows the ground along the offset, as far as 2 m of it.
+    let foot = Vec3::new(1.0, 1.0, 0.0);
+    let at = |k: f32| foot + Vec3::new(offset.x, offset.y, 0.0) * k;
+    assert!(shadowed_at(&own, at(1.6)));
+    assert!(!shadowed_at(&own, at(2.4)));
+    assert!(!shadowed_at(&along, at(1.6)));
+    // Faces keep the face light: every texel lit in both frames has the same colour.
+    let mut lit = 0;
+    for (a, b) in along.texels().iter().zip(own.texels()) {
+        if !a.shadowed && !b.shadowed {
+            lit += 1;
+            assert_eq!(a.color, b.color);
+        }
+    }
+    assert!(lit > 1000, "{lit}");
+    assert_eq!(Sun::default().shadow, None);
+    assert_eq!(
+        low_west_sun().with_shadow_offset(Vec2::new(f32::NAN, 0.0)),
+        low_west_sun()
+    );
+    assert_eq!(
+        low_west_sun().with_shadow_offset(offset).shadow_direction(),
+        Vec3::new(-0.3, -1.2, 1.0)
+    );
+}
+
+#[test]
+fn baked_and_live_shadows_agree_with_an_offset() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    const CHUNK: f32 = 4.0;
+    // A post near each chunk's +y edge; the offset throws its shadow into the next chunk.
+    let posts = |key: ChunkKey, out: &mut Vec<Draw<'static>>| {
+        let base = Vec2::new(key.x as f32 * CHUNK, key.y as f32 * CHUNK);
+        out.push(Draw::new(
+            Prim::Cylinder {
+                base: Vec3::new(base.x + 2.0, base.y + CHUNK - 0.6, 0.0),
+                radius: 0.35,
+                height: 2.0,
+            },
+            Paint::Flat([200, 40, 40, 255]),
+        ));
+    };
+    let sun = low_west_sun().with_shadow_offset(Vec2::new(0.4, 1.5));
+    let iso = IsoProjection::dimetric_2to1(12.0);
+    let mut cache = ChunkCache::new(iso, CHUNK, 2.0, usize::MAX)
+        .with_baked_shadows(sun, ShadowReceivers::Ground);
+    // 2 m high, 1.55 m a metre: 3.1 m, one chunk; along the sun's own direction, two.
+    assert_eq!(cache.shadow_reach(), 1);
+    let along = ChunkCache::new(iso, CHUNK, 2.0, usize::MAX)
+        .with_baked_shadows(low_west_sun(), ShadowReceivers::Ground);
+    assert_eq!(along.shadow_reach(), 2);
+    let mut cam = IsoCamera::new(iso, Vec2::new(W as f32, H as f32));
+    cam.look_at_px(iso.world_to_screen(Vec3::new(2.0, 4.0, 0.0)));
+    let proj = cam.view_projection();
+    cache.update_with_ground(&proj, [W, H], 1, posts, sand);
+    let mut baked = IsoFrame::new(W, H);
+    cache.compose(&mut baked, &proj);
+    let keys: Vec<ChunkKey> = cache.keys().collect();
+    let mut live = IsoFrame::new(W, H);
+    live.draw_ground(&proj, 0.0, |g| {
+        cache
+            .is_baked(cache.chunk_of(g.world))
+            .then(|| sand(g))
+            .flatten()
+    });
+    let mut drawn = Vec::new();
+    for key in &keys {
+        posts(*key, &mut drawn);
+    }
+    live.draw(&proj, &drawn);
+    let mut casters = Vec::new();
+    for key in &keys {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                posts(
+                    ChunkKey {
+                        x: key.x + dx,
+                        y: key.y + dy,
+                    },
+                    &mut casters,
+                );
+            }
+        }
+    }
+    live.shadows_with(
+        &proj,
+        &sun,
+        &casters,
+        &ShadowPass::new(ShadowReceivers::Ground),
+    );
+    let marked = live.texels().iter().filter(|t| t.shadowed).count();
+    let differ = baked
+        .texels()
+        .iter()
+        .zip(live.texels())
+        .filter(|(a, b)| a.shadowed != b.shadowed)
+        .count();
+    assert!(marked > 200, "{marked}");
+    assert!(differ * 20 < marked, "{differ} of {marked}");
+}
+
+#[test]
+fn contact_marks_do_not_stack() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let sun = tint_sun();
+    let marks = [
+        ContactMark::new(Vec3::new(1.0, 1.0, 0.0), Vec2::new(1.4, 1.1), CONTACT),
+        // Overlapping the first, darker: the first mark wins where both cover.
+        ContactMark::new(Vec3::new(1.6, 2.1, 0.0), Vec2::new(0.6, 0.6), [0.1; 3]),
+    ];
+    let frame = marked_scene(&sun, &marks);
+    let basis = proj().basis();
+    let (mut in_shadow, mut in_light, mut second) = (0, 0, 0);
+    for y in 0..H {
+        for x in 0..W {
+            let t = frame.texel(x, y).unwrap();
+            if !t.is_ground() {
+                continue;
+            }
+            let p = frame.world_at(&basis, x, y).unwrap();
+            let inside = |m: &ContactMark| {
+                let u = (p.x - m.base.x) / m.half.x;
+                let v = (p.y - m.base.y) / m.half.y;
+                u * u + v * v <= 1.0
+            };
+            let want = if inside(&marks[0]) {
+                in_shadow += usize::from(t.shadowed);
+                in_light += usize::from(!t.shadowed);
+                crate::shade::tinted(SAND, CONTACT)
+            } else if inside(&marks[1]) {
+                second += 1;
+                crate::shade::tinted(SAND, [0.1; 3])
+            } else if t.shadowed {
+                crate::shade::tinted(SAND, CAST)
+            } else {
+                SAND
+            };
+            assert_eq!(t.color, want, "({x}, {y}) {p:?}");
+        }
+    }
+    assert!(
+        in_shadow > 10 && in_light > 10 && second > 5,
+        "{in_shadow} {in_light} {second}"
+    );
+    // Laid and shaded again, nothing darkens twice.
+    let mut again = marked_scene(&sun, &marks);
+    again.contact_marks(&proj(), &marks);
+    again.shade(&proj(), &grey_palette(), &sun, &IsoShading::default());
+    assert_eq!(hash(&again), hash(&frame));
+    // Without marks the frame is the tinted scene.
+    assert_eq!(hash(&marked_scene(&sun, &[])), hash(&tinted_scene(&sun)));
 }

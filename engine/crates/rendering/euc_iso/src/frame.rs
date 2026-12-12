@@ -382,6 +382,9 @@ impl Texel {
     /// [`IsoFrame::shade`] leaves the texel as it is. A pass that changes what the shade reads
     /// (the shadow mark, the occlusion) clears it, so the texel is shaded again.
     pub const SHADED: u8 = 4;
+    /// A [`Texel::flags`] bit: ground inside a contact mark ([`IsoFrame::contact_marks`],
+    /// ISO-31), which shading darkens by the mark's tint in place of the shadow's.
+    pub const CONTACT: u8 = 8;
 
     /// Whether the colour is already shaded ([`Texel::SHADED`]).
     pub fn is_shaded(&self) -> bool {
@@ -483,6 +486,9 @@ pub struct IsoFrame {
     rgba: Vec<u8>,
     /// The colour [`IsoFrame::rgba`] gives pixels where nothing was drawn (ISO-39).
     paper: Rgba8,
+    /// The contact marks of the last [`IsoFrame::contact_marks`] (ISO-31), which shading
+    /// reads for the texels flagged [`Texel::CONTACT`].
+    pub(crate) contacts: Vec<crate::ContactMark>,
 }
 
 impl IsoFrame {
@@ -497,6 +503,7 @@ impl IsoFrame {
             scratch: Vec::new(),
             rgba: vec![0; n * 4],
             paper: [0; 4],
+            contacts: Vec::new(),
         }
     }
 

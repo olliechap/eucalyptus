@@ -7,9 +7,9 @@ use euc_rhi::Device;
 
 use crate::tests::STRICT;
 use crate::{
-    Draw, EdgeStyle, GroundPaint, GroundPaints, GroundSample, IsoFrame, IsoGpu, IsoGpuPasses,
-    IsoProjection, IsoShading, Paint, Palette, Prim, Ramp, ShadowPass, ShadowReceivers, ShadowTint,
-    Sun, Texel,
+    ContactMark, Draw, EdgeStyle, GroundPaint, GroundPaints, GroundSample, IsoFrame, IsoGpu,
+    IsoGpuPasses, IsoProjection, IsoShading, Paint, Palette, Prim, Ramp, ShadowPass,
+    ShadowReceivers, ShadowTint, Sun, Texel,
 };
 
 // ISO-07d's tolerance, as a share of the canvas: on lavapipe no pixel differs in any test below
@@ -47,6 +47,8 @@ struct Scene<'a> {
     shading: IsoShading,
     /// The edge style, when the edge pass runs.
     edges: Option<EdgeStyle>,
+    /// Contact marks laid after the shadows (ISO-31).
+    contacts: Vec<ContactMark>,
 }
 
 impl Scene<'_> {
@@ -62,6 +64,7 @@ impl Scene<'_> {
             sun,
             shading: IsoShading::default(),
             edges: None,
+            contacts: Vec::new(),
         }
     }
 }
@@ -74,6 +77,9 @@ fn cpu_run(s: &Scene<'_>) -> Vec<Texel> {
     frame.draw(&s.proj, &s.draws);
     if let Some((casters, pass)) = &s.shadows {
         frame.shadows_with(&s.proj, &s.sun, casters, pass);
+    }
+    if !s.contacts.is_empty() {
+        frame.contact_marks(&s.proj, &s.contacts);
     }
     frame.shade(&s.proj, &s.palette, &s.sun, &s.shading);
     if let Some(style) = &s.edges {
@@ -101,6 +107,7 @@ fn gpu_run(g: &Gpu, s: &Scene<'_>) -> Vec<Texel> {
             .shadows_with(&g.draw, &frame, &mut light, &s.proj, &s.sun, casters, pass)
             .expect("shadows");
     }
+    light.set_contact_marks(&s.contacts);
     g.passes
         .shade(&mut frame, &light, &s.proj, &s.palette, &s.sun, &s.shading)
         .expect("shade");
@@ -281,5 +288,44 @@ fn shadow_tints_match_the_cpu() {
             .count();
         assert!(flat_shadowed > 100, "{flat_shadowed}");
         assert!(changed >= flat_shadowed, "{changed} of {flat_shadowed}");
+    }
+}
+
+// ---------------------------------------------------------------- ISO-31
+
+#[test]
+fn shadow_offsets_and_contact_marks_match_the_cpu() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(g) = gpu() else { return };
+    let contact = [0.36, 0.34, 0.56];
+    let sun = low_west_sun().with_shadow_offset(Vec2::new(0.5, 1.4));
+    for tint in [
+        None,
+        Some(ShadowTint::new([0.54, 0.52, 0.72]).with_ramps([0.8, 0.8, 0.9])),
+    ] {
+        let mut s = tint_scene(match tint {
+            Some(t) => sun.with_tint(t),
+            None => sun,
+        });
+        // A ramp rug under the ball, so marks cover ramp texels as well as flat ground.
+        let rug = bx(
+            Vec3::new(-1.5, 2.0, 0.025),
+            Vec3::new(1.0, 1.0, 0.025),
+            Paint::Ramp(0),
+        );
+        s.draws.push(rug);
+        s.contacts = vec![
+            ContactMark::new(Vec3::new(1.0, 1.0, 0.0), Vec2::new(1.2, 1.0), contact),
+            ContactMark::new(Vec3::new(-1.5, 2.0, 0.05), Vec2::new(0.7, 0.7), contact),
+        ];
+        let (cpu, gpu) = matches(&g, &format!("offset and contacts, {tint:?}"), &s);
+        let marked = cpu.iter().filter(|t| t.flags & Texel::CONTACT != 0).count();
+        assert!(marked > 100, "{marked}");
+        let ramps = cpu
+            .iter()
+            .filter(|t| t.flags & Texel::CONTACT != 0 && t.ramp().is_some())
+            .count();
+        assert!(ramps > 20, "{ramps}");
+        assert_eq!(cpu.len(), gpu.len());
     }
 }

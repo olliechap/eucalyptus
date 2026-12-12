@@ -54,7 +54,8 @@ pub use ground::{GroundImage, GroundPaint, GroundSample};
 pub use layers::{reveal_anchors, CutAway, XRay, CUT_AWAY_DENSITY};
 pub use light::{light_rgba, IsoLights, PointLight};
 pub use passes::{
-    sun_projection, EdgeStyle, ShadowPass, ShadowReceivers, EDGE_OUTLINES, MAX_SHADOW_SIDE,
+    sun_projection, ContactMark, EdgeStyle, ShadowPass, ShadowReceivers, EDGE_OUTLINES,
+    MAX_SHADOW_SIDE,
 };
 pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
 pub use shade::{

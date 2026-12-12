@@ -150,6 +150,11 @@ wall a low sun grazes takes no stripes while shadows still meet their casters' f
 (0) is the old fixed bias. A shadow tint (ISO-30): `Sun::with_tint(ShadowTint)` multiplies
 shadowed flat texels (flat paint, painted ground, sprites) by a colour once, and with
 `ShadowTint::with_ramps` the picked step of shadowed ramp texels too, so shadows can take a hue.
+A shadow direction of its own (ISO-31): `Sun::with_shadow_offset(per_metre)` casts every shadow,
+live and baked, along a ground offset per metre of height while faces keep the sun's light (a
+second `Sun` passed to `shadows_with` still works too); `IsoFrame::contact_marks` lays small
+ellipses under casters' bases that shading darkens by their own tint in place of the shadow's,
+never twice (`IsoGpuLight::set_contact_marks` on the GPU).
 
 **Done (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
 when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and

@@ -77,6 +77,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Shadows only on the ground, or added to shadows already marked | `IsoFrame::shadows_with` with `ShadowPass` and `ShadowReceivers::Ground`, `ShadowPass::keeping` |
 | Long shadows from a low sun without stripes on the walls it grazes | `Sun::with_slope_bias(1.0)` (live and baked shadows, CPU and GPU) |
 | Coloured shadows, shadows on flat ground and flat props | `Sun::with_tint(ShadowTint::new(rgb))`, `ShadowTint::with_ramps` for ramp texels too |
+| Shadows longer or flatter than the face light, and a dark spot under each caster | `Sun::with_shadow_offset(per_metre)`; `IsoFrame::contact_marks` with `ContactMark`s (`IsoGpuLight::set_contact_marks` on the GPU) |
 | Shadows of static scenery without drawing every caster each frame | `ChunkCache::with_baked_shadows`, then `shadows_with(.., keeping())` for the moving casters |
 | `compose` over the job pool | `ChunkCache::compose_parallel` |
 | Moving water recoloured over the job pool | `IsoFrame::repaint_animated_parallel` |

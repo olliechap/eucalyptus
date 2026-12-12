@@ -42,6 +42,8 @@ struct Params {
     tint_flat: vec4<f32>,
     // the shadow tint of ramp texels (ISO-30), then 1 when the tint has one
     tint_ramps: vec4<f32>,
+    // the contact mark count (ISO-31), 0, 0, 0
+    contact: vec4<u32>,
 }
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var surface: texture_2d<u32>;
@@ -58,6 +60,8 @@ struct Params {
 @group(0) @binding(6) var<storage, read> point_lights: array<f32>;
 // The colour the light pass multiplies, or the shade pass tints (ISO-30), copied aside.
 @group(0) @binding(7) var color_src: texture_2d<f32>;
+// Per contact mark (ISO-31) 8 f32s: the base, the half extents and the tint.
+@group(0) @binding(9) var<storage, read> contacts: array<f32>;
 
 const RAMP_WORDS: u32 = 25u;
 const GRAIN: u32 = 17u;
@@ -268,6 +272,35 @@ fn tinted(c: vec4<f32>, m: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(scaled(c.x, m.x), scaled(c.y, m.y), scaled(c.z, m.z), c.w);
 }
 
+// passes.rs contact_tint (ISO-31): the tint of the first contact mark covering the drawn
+// pixel q, in xyz, w 1 when one does.
+fn contact_at(q: vec2<i32>, s: vec4<u32>) -> vec4<f32> {
+    if (p.contact.x == 0u) {
+        return vec4<f32>(0.0);
+    }
+    let n = normal_of(s);
+    if (n.z < 0.7 * length(n)) {
+        return vec4<f32>(0.0);
+    }
+    let w = world_at(q, s);
+    for (var i = 0u; i < p.contact.x; i++) {
+        let b = i * 8u;
+        let half = vec2<f32>(contacts[b + 3u], contacts[b + 4u]);
+        if (!(half.x > 0.0 && half.y > 0.0)) {
+            continue;
+        }
+        if (abs(w.z - contacts[b + 2u]) > 1.0 / p.view.x) {
+            continue;
+        }
+        let u = (w.x - contacts[b]) / half.x;
+        let v = (w.y - contacts[b + 1u]) / half.y;
+        if (u * u + v * v <= 1.0) {
+            return vec4<f32>(contacts[b + 5u], contacts[b + 6u], contacts[b + 7u], 1.0);
+        }
+    }
+    return vec4<f32>(0.0);
+}
+
 @fragment
 fn fs_shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let q = pixel(pos);
@@ -276,10 +309,18 @@ fn fs_shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         discard;
     }
     let lt = textureLoad(light_tex, q, 0);
-    let lit = lt.x < 0.5;
+    let shadowed = lt.x >= 0.5;
+    // A contact mark's tint wins over the shadow's, and never stacks with it (ISO-31).
+    let contact = contact_at(q, s);
+    let in_contact = contact.w != 0.0;
+    let lit = !shadowed && !in_contact;
     if (s.z < RAMP_PAINT) {
-        // A flat texel keeps its colour, but in shadow under a tint (ISO-30).
-        if (lit || p.tint_flat.w == 0.0) {
+        // A flat texel keeps its colour, but in shadow under a tint (ISO-30) or in a contact
+        // mark.
+        if (in_contact) {
+            return tinted(textureLoad(color_src, q, 0), contact.xyz);
+        }
+        if (!shadowed || p.tint_flat.w == 0.0) {
             discard;
         }
         return tinted(textureLoad(color_src, q, 0), p.tint_flat.xyz);
@@ -327,7 +368,10 @@ fn fs_shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     step = clamp(step, ramps[base + LOWEST], n - 1u);
     let c = unpack4x8unorm(ramps[base + 1u + step]);
-    if (!lit && p.tint_ramps.w != 0.0) {
+    if (in_contact) {
+        return tinted(c, contact.xyz);
+    }
+    if (shadowed && p.tint_ramps.w != 0.0) {
         return tinted(c, p.tint_ramps.xyz);
     }
     return c;
