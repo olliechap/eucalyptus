@@ -63,6 +63,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Leaves and grass that sway in baked chunks; stains added after the bake | `Draw::with_sway` and `ChunkCache::set_flutter_time`; `ChunkCache::add_decal` with a `Decal` |
 | Swaying scenery that holds still for players who turn on reduced motion | `ChunkCache::apply_setting` with `ui.reduced_motion` (or `set_reduced_motion`) |
 | Softer dither, and figures that read as solid | `IsoShading::dither_amount` (`iso.dither_amount`), `Ramp::with_dither`, `Ramp::solid` |
+| Spheres and capsules that read as round: a glint and light bounced on the underside | `Ramp::with_gloss(Gloss::new(level, colour))`, `Ramp::with_bounce(Bounce::new(floor, grow))` |
 | A game's own step offset on baked scenery too | `ChunkCache::shade_baked_with` (as `IsoFrame::shade_with` on the frame) |
 | Ramps from a style's formula (scale, then mix toward a colour) | `Ramp::from_recipe` with `RampStep`s |
 | A figure or creature drawn at another size | `Draw::scaled_about(pivot, k)` |

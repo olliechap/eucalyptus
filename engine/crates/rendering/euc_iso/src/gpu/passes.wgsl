@@ -52,7 +52,8 @@ struct Params {
 // Per ramp 25 words: the step count, up to 16 steps as RGBA8, then the grain: 1 when the ramp
 // has one, the cell's sides and the strength as f32 bits, and the noise key's low and high words;
 // then the finish (ISO-26): the ramp's own dither amount as f32 bits (NO_DITHER for none) and its
-// lowest step.
+// lowest step; then (ISO-32) flags (GLOSS, BOUNCE), the gloss level as f32 bits and its colour,
+// and the bounce's floor and growth as f32 bits. 30 words in all.
 @group(0) @binding(4) var<storage, read> ramps: array<u32>;
 // The paint codes a shadow pass marks (ShadowReceivers::Paints).
 @group(0) @binding(5) var<storage, read> receivers: array<u32>;
@@ -63,10 +64,13 @@ struct Params {
 // Per contact mark (ISO-31) 8 f32s: the base, the half extents and the tint.
 @group(0) @binding(9) var<storage, read> contacts: array<f32>;
 
-const RAMP_WORDS: u32 = 25u;
+const RAMP_WORDS: u32 = 30u;
 const GRAIN: u32 = 17u;
 const OWN_DITHER: u32 = 23u;
 const LOWEST: u32 = 24u;
+const FINISH: u32 = 25u;
+const GLOSS: u32 = 1u;
+const BOUNCE: u32 = 2u;
 const NO_DITHER: u32 = 0xffffffffu;
 const DRAWN: u32 = 1u;
 // Texel::GROUND, in the surface's fourth word above bit 8.
@@ -346,6 +350,17 @@ fn fs_shade(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         if (steps - steps == 0.0) {
             level = level + steps / span;
         }
+    }
+    // Bounce and gloss (ISO-32).
+    let finish = ramps[base + FINISH];
+    let nz = normal_of(s).z;
+    if ((finish & BOUNCE) != 0u && nz < 0.0) {
+        let floor_level = bitcast<f32>(ramps[base + FINISH + 3u])
+            + bitcast<f32>(ramps[base + FINISH + 4u]) * -nz;
+        level = max(level, floor_level);
+    }
+    if ((finish & GLOSS) != 0u && lit && level > bitcast<f32>(ramps[base + FINISH + 1u])) {
+        return unpack4x8unorm(ramps[base + FINISH + 2u]);
     }
     let f = clamp(level, 0.0, 1.0) * f32(n - 1u);
     let lo = floor(f);

@@ -7,9 +7,9 @@ use euc_math::{Vec2, Vec3};
 use crate::frame_tests::hash;
 use crate::tests::STRICT;
 use crate::{
-    ChunkCache, ChunkKey, ContactMark, Draw, GroundPaint, GroundSample, IsoCamera, IsoFrame,
-    IsoProjection, IsoShading, Paint, Palette, Prim, Ramp, ShadowPass, ShadowReceivers, ShadowTint,
-    Sun, Texel,
+    Bounce, ChunkCache, ChunkKey, ContactMark, Draw, Gloss, GroundPaint, GroundSample, IsoCamera,
+    IsoFrame, IsoProjection, IsoShading, Paint, Palette, Prim, Ramp, ShadowPass, ShadowReceivers,
+    ShadowTint, Sun, Texel,
 };
 
 const W: u32 = 160;
@@ -580,4 +580,114 @@ fn contact_marks_do_not_stack() {
     assert_eq!(hash(&again), hash(&frame));
     // Without marks the frame is the tinted scene.
     assert_eq!(hash(&marked_scene(&sun, &[])), hash(&tinted_scene(&sun)));
+}
+
+// ---------------------------------------------------------------- ISO-32
+
+const GLINT: [u8; 4] = [255, 250, 230, 255];
+
+/// A ball and a capsule on a ramp floor under the default sun, painted with `ramp`, shaded with
+/// dither off.
+fn round_things(ramp: Ramp) -> IsoFrame {
+    let mut palette = Palette::default();
+    palette.add(ramp);
+    let draws = vec![
+        bx(
+            Vec3::new(0.0, 0.0, -0.25),
+            Vec3::new(6.0, 6.0, 0.25),
+            Paint::Ramp(0),
+        ),
+        Draw::new(
+            Prim::Sphere {
+                center: Vec3::new(0.0, 0.0, 1.5),
+                radius: 1.2,
+            },
+            Paint::Ramp(0),
+        ),
+        Draw::new(
+            Prim::Capsule {
+                a: Vec3::new(2.0, -1.0, 0.6),
+                b: Vec3::new(2.0, 1.0, 0.6),
+                radius: 0.5,
+            },
+            Paint::Ramp(0),
+        ),
+    ];
+    let mut frame = IsoFrame::new(W, H);
+    frame.draw(&proj(), &draws);
+    let shading = IsoShading {
+        dither: false,
+        ..IsoShading::default()
+    };
+    frame.shade(&proj(), &palette, &Sun::default(), &shading);
+    frame
+}
+
+fn plain_ramp() -> Ramp {
+    Ramp::generate([90, 140, 200, 255], 6, 0.4)
+}
+
+#[test]
+fn gloss_paints_the_brightest_texels() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let above = 0.95;
+    let frame = round_things(plain_ramp().with_gloss(Gloss::new(above, GLINT)));
+    let plain = round_things(plain_ramp());
+    let sun = Sun::default();
+    let mut glints = 0;
+    for (a, b) in plain.texels().iter().zip(frame.texels()) {
+        let level = sun.light(a.normal(), true);
+        if level > above {
+            glints += 1;
+            assert_eq!(b.color, GLINT);
+        } else {
+            assert_eq!(a.color, b.color);
+        }
+    }
+    assert!(glints > 5, "{glints}");
+    // The flat floor faces up, short of the level: no glint on it.
+    assert!(sun.light(Vec3::new(0.0, 0.0, 1.0), true) < above);
+}
+
+#[test]
+fn bounce_lifts_the_underside() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let bounce = Bounce::new(0.45, 0.4);
+    let ramp = plain_ramp().with_bounce(bounce);
+    let frame = round_things(ramp.clone());
+    let plain = round_things(plain_ramp());
+    let sun = Sun::default();
+    let mut lifted = 0;
+    for (a, b) in plain.texels().iter().zip(frame.texels()) {
+        let n = a.normal();
+        if a.ramp().is_none() || n.z >= 0.0 {
+            assert_eq!(a.color, b.color);
+            continue;
+        }
+        let level = sun.light(n, true).max(0.45 + 0.4 * -n.z);
+        assert_eq!(b.color, ramp.pick(level, None));
+        lifted += usize::from(a.color != b.color);
+    }
+    assert!(lifted > 30, "{lifted}");
+    assert_eq!(bounce.level(Vec3::new(0.0, 0.0, 1.0)), None);
+}
+
+#[test]
+fn ramps_without_them_are_unchanged() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let plain = hash(&round_things(plain_ramp()));
+    // A gloss no level reaches and a bounce of nothing change nothing; bad values are ignored.
+    for ramp in [
+        plain_ramp().with_gloss(Gloss::new(2.0, GLINT)),
+        plain_ramp().with_bounce(Bounce::new(0.0, 0.0)),
+        plain_ramp().with_gloss(Gloss::new(f32::NAN, GLINT)),
+        plain_ramp().with_bounce(Bounce::new(f32::INFINITY, 1.0)),
+    ] {
+        assert_eq!(hash(&round_things(ramp)), plain);
+    }
+    assert!(plain_ramp().gloss().is_none() && plain_ramp().bounce().is_none());
+    assert!(plain_ramp()
+        .with_gloss(Gloss::new(f32::NAN, GLINT))
+        .gloss()
+        .is_none());
 }

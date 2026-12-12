@@ -155,6 +155,9 @@ live and baked, along a ground offset per metre of height while faces keep the s
 second `Sun` passed to `shadows_with` still works too); `IsoFrame::contact_marks` lays small
 ellipses under casters' bases that shading darkens by their own tint in place of the shadow's,
 never twice (`IsoGpuLight::set_contact_marks` on the GPU).
+Gloss and bounce on a ramp (ISO-32): `Ramp::with_gloss(Gloss)` paints lit texels above a light
+level in a fixed colour, and `Ramp::with_bounce(Bounce)` keeps a floor of light on undersides
+that grows as they face further down, so spheres and capsules read as round.
 
 **Done (pipelines that settle on a page, REND-47).** The GPU path's pipelines may be `Pending`
 when made, as on a WebGPU page until a later poll (RHI-34). Only a `Failed` one is an error, and

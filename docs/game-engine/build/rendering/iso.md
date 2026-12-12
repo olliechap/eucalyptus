@@ -2441,7 +2441,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ISO-26 | todo |
+| P4 | S | ISO-26 | review |
 
 **Goal.** A ramp can carry a highlight (light above a level becomes a fixed colour) and a
 ground bounce (the lower half of a rounded surface keeps a floor of light that grows downward),
@@ -2456,7 +2456,12 @@ so spheres and capsules read as round.
 ```rust
 pub struct Gloss { pub above: f32, pub color: Rgba8 }
 pub struct Bounce { pub floor: f32, pub grow: f32 }
-impl Ramp { pub fn with_gloss(self, gloss: Gloss) -> Self; pub fn with_bounce(self, bounce: Bounce) -> Self; }
+impl Gloss { pub fn new(above: f32, color: Rgba8) -> Self; }
+impl Bounce { pub fn new(floor: f32, grow: f32) -> Self; pub fn level(&self, normal: Vec3) -> Option<f32>; }
+impl Ramp {
+    pub fn with_gloss(self, gloss: Gloss) -> Self; pub fn with_bounce(self, bounce: Bounce) -> Self;
+    pub fn gloss(&self) -> Option<&Gloss>; pub fn bounce(&self) -> Option<&Bounce>;
+}
 ```
 
 **Steps.** Gloss: a lit level above `above` takes `color` (no dither). Bounce: a texel whose
@@ -2471,6 +2476,22 @@ ambient and occlusion and before the pick.
 **Done when.** `cargo test -p euc_iso`, clippy and fmt.
 
 **Review.** Per ramp, so boxes are untouched.
+
+**Built (review).** As above, plus the constructors and getters. The order in `shade`: the sun's
+level, the occlusion, the grain and the game's offset, then the bounce's floor, then the gloss,
+which shows only on a lit texel (not in shadow or a contact mark, ISO-31) and so never takes a
+shadow tint. A gloss level or bounce that is not finite is ignored. The GPU's `fs_shade` reads
+five more words a ramp (`RAMP_WORDS` 25 to 30: flags, the gloss level and colour, the bounce).
+Tests: `gloss_paints_the_brightest_texels`, `bounce_lifts_the_underside` and
+`ramps_without_them_are_unchanged` (`round5_shading_tests.rs`); `gloss_and_bounce_match_the_cpu`
+(`gpu/round5_tests.rs`, exact on lavapipe with dither on and off).
+
+Still open:
+
+- Person check: the PSOs built from `passes.wgsl` (`iso.gpu.shadow`, `iso.gpu.shadow_with`,
+  `iso.gpu.ao`, `iso.gpu.shade`, `iso.gpu.edges`, `iso.gpu.lights`) and from `passes.wgsl` with
+  `marks.wgsl` (`iso.gpu.marks.*`) are rebuilt from new text; their bind group layouts are as
+  ISO-31 left them.
 
 ### ISO-33 Edges that tint
 

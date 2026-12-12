@@ -38,8 +38,12 @@ pub const LIGHT_FORMAT: Format = Format::Rg8Unorm;
 const PARAM_WORDS: usize = 68;
 /// Per ramp: the step count, the steps, then its grain (ISO-13): 1 when it has one, the cell's
 /// two sides and the strength as `f32` bits, and the noise key's low and high words; then its
-/// finish (ISO-26): its own dither amount as `f32` bits or [`NO_DITHER`], and its lowest step.
-const RAMP_WORDS: usize = 1 + MAX_RAMP_STEPS + 6 + 2;
+/// finish (ISO-26): its own dither amount as `f32` bits or [`NO_DITHER`], and its lowest step;
+/// then (ISO-32) flags ([`GLOSS`], [`BOUNCE`]), the gloss level as `f32` bits and its colour, and
+/// the bounce's floor and growth as `f32` bits.
+const RAMP_WORDS: usize = 1 + MAX_RAMP_STEPS + 6 + 2 + 5;
+const GLOSS: u32 = 1;
+const BOUNCE: u32 = 2;
 /// A ramp without a dither amount of its own (ISO-26).
 const NO_DITHER: u32 = u32::MAX;
 /// Per point light (ISO-13): the position, the radius, the inner share and the colour.
@@ -408,6 +412,16 @@ impl IsoGpuPasses {
                     .map_or(NO_DITHER, |a| gpu_dither_amount(a).to_bits()),
             );
             words.push(ramp.lowest_step() as u32);
+            let gloss = ramp.gloss();
+            let bounce = ramp.bounce();
+            let flags = gloss.map_or(0, |_| GLOSS) | bounce.map_or(0, |_| BOUNCE);
+            words.extend([
+                flags,
+                gloss.map_or(0, |g| g.above.to_bits()),
+                gloss.map_or(0, |g| rgba(g.color)),
+                bounce.map_or(0, |b| b.floor.to_bits()),
+                bounce.map_or(0, |b| b.grow.to_bits()),
+            ]);
         }
         if words.is_empty() {
             words.resize(RAMP_WORDS, 0);

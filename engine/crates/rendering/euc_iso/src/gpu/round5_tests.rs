@@ -7,8 +7,8 @@ use euc_rhi::Device;
 
 use crate::tests::STRICT;
 use crate::{
-    ContactMark, Draw, EdgeStyle, GroundPaint, GroundPaints, GroundSample, IsoFrame, IsoGpu,
-    IsoGpuPasses, IsoProjection, IsoShading, Paint, Palette, Prim, Ramp, ShadowPass,
+    Bounce, ContactMark, Draw, EdgeStyle, Gloss, GroundPaint, GroundPaints, GroundSample, IsoFrame,
+    IsoGpu, IsoGpuPasses, IsoProjection, IsoShading, Paint, Palette, Prim, Ramp, ShadowPass,
     ShadowReceivers, ShadowTint, Sun, Texel,
 };
 
@@ -327,5 +327,48 @@ fn shadow_offsets_and_contact_marks_match_the_cpu() {
             .count();
         assert!(ramps > 20, "{ramps}");
         assert_eq!(cpu.len(), gpu.len());
+    }
+}
+
+// ---------------------------------------------------------------- ISO-32
+
+#[test]
+fn gloss_and_bounce_match_the_cpu() {
+    let _guard = STRICT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(g) = gpu() else { return };
+    let glint = [255, 250, 230, 255];
+    let draws = vec![
+        bx(
+            Vec3::new(0.0, 0.0, -0.25),
+            Vec3::new(6.0, 6.0, 0.25),
+            Paint::Ramp(0),
+        ),
+        Draw::new(
+            Prim::Sphere {
+                center: Vec3::new(0.0, 0.0, 1.5),
+                radius: 1.2,
+            },
+            Paint::Ramp(1),
+        ),
+        Draw::new(
+            Prim::Capsule {
+                a: Vec3::new(2.0, -1.0, 0.6),
+                b: Vec3::new(2.0, 1.0, 0.6),
+                radius: 0.5,
+            },
+            Paint::Ramp(1),
+        ),
+    ];
+    for dither in [false, true] {
+        let mut s = Scene::new(dimetric(), 160, 112, draws.clone(), Sun::default());
+        s.shadows = Some((draws.clone(), ShadowPass::new(ShadowReceivers::All)));
+        s.palette = grey_palette();
+        s.palette.ramps[1] = s.palette.ramps[1]
+            .clone()
+            .with_gloss(Gloss::new(0.95, glint))
+            .with_bounce(Bounce::new(0.45, 0.4));
+        s.shading.dither = dither;
+        let (cpu, _) = matches(&g, &format!("gloss and bounce, dither {dither}"), &s);
+        assert!(cpu.iter().filter(|t| t.color == glint).count() > 5);
     }
 }

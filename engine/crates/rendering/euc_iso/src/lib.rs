@@ -59,8 +59,9 @@ pub use passes::{
 };
 pub use projection::{IsoBasis, IsoCamera, IsoProjection, MIN_PITCH};
 pub use shade::{
-    bayer_threshold, dither_threshold, lightness, Grain, IsoShading, Palette, Ramp, RampStep,
-    ShadowTint, StepOffset, Sun, BAYER4, DITHER, DITHER_AMOUNT, MAX_RAMP_STEPS, MAX_SLOPE,
+    bayer_threshold, dither_threshold, lightness, Bounce, Gloss, Grain, IsoShading, Palette, Ramp,
+    RampStep, ShadowTint, StepOffset, Sun, BAYER4, DITHER, DITHER_AMOUNT, MAX_RAMP_STEPS,
+    MAX_SLOPE,
 };
 
 #[cfg(test)]

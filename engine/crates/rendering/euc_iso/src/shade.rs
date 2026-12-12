@@ -118,6 +118,42 @@ impl RampStep {
     }
 }
 
+/// A highlight on a ramp (ISO-32): a lit texel whose light level is above `above` takes
+/// `color`, undithered, so a sphere or capsule shows a glint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gloss {
+    /// The light level (0 to 1, after the ambient, occlusion and grain) above which the
+    /// highlight shows.
+    pub above: f32,
+    pub color: Rgba8,
+}
+
+impl Gloss {
+    pub fn new(above: f32, color: Rgba8) -> Self {
+        Self { above, color }
+    }
+}
+
+/// Light bounced up from the ground onto a ramp's undersides (ISO-32): a texel whose normal
+/// points down keeps at least `floor + grow × (−n.z)` of light, so the lower half of a rounded
+/// surface reads as round rather than flat dark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bounce {
+    pub floor: f32,
+    pub grow: f32,
+}
+
+impl Bounce {
+    pub fn new(floor: f32, grow: f32) -> Self {
+        Self { floor, grow }
+    }
+
+    /// The least light a texel facing `normal` keeps: `None` for one that does not face down.
+    pub fn level(&self, normal: Vec3) -> Option<f32> {
+        (normal.z < 0.0).then(|| self.floor + self.grow * -normal.z)
+    }
+}
+
 /// A material's colours from darkest to lightest: a few steps, built by hand or generated.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ramp {
@@ -127,6 +163,10 @@ pub struct Ramp {
     dither: Option<f32>,
     /// The lowest step the ramp picks (ISO-26).
     lowest: usize,
+    /// A highlight (ISO-32).
+    gloss: Option<Gloss>,
+    /// Light bounced onto the undersides (ISO-32).
+    bounce: Option<Bounce>,
 }
 
 impl Ramp {
@@ -137,6 +177,8 @@ impl Ramp {
             grain: None,
             dither: None,
             lowest: 0,
+            gloss: None,
+            bounce: None,
         })
     }
 
@@ -193,6 +235,32 @@ impl Ramp {
         self.lowest
     }
 
+    /// The ramp with a highlight (ISO-32). A gloss whose level is not finite is ignored.
+    pub fn with_gloss(self, gloss: Gloss) -> Self {
+        Self {
+            gloss: gloss.above.is_finite().then_some(gloss),
+            ..self
+        }
+    }
+
+    /// The ramp with light bounced onto its undersides (ISO-32). A bounce that is not finite is
+    /// ignored.
+    pub fn with_bounce(self, bounce: Bounce) -> Self {
+        let ok = bounce.floor.is_finite() && bounce.grow.is_finite();
+        Self {
+            bounce: ok.then_some(bounce),
+            ..self
+        }
+    }
+
+    pub fn gloss(&self) -> Option<&Gloss> {
+        self.gloss.as_ref()
+    }
+
+    pub fn bounce(&self) -> Option<&Bounce> {
+        self.bounce.as_ref()
+    }
+
     /// `steps` colours (2 to [`MAX_RAMP_STEPS`]) around `base`, from a dark shadow to a light
     /// highlight with even steps of perceived lightness (OKLab), the hue turned by up to
     /// `hue_shift` radians toward cool blue in the shadows and toward warm yellow in the
@@ -240,6 +308,8 @@ impl Ramp {
             grain: None,
             dither: None,
             lowest: 0,
+            gloss: None,
+            bounce: None,
         }
     }
 
@@ -683,6 +753,19 @@ impl<'a> ShadeAt<'a> {
             if steps.is_finite() {
                 light += steps / span;
             }
+        }
+        if let Some(floor) = ramp.bounce.and_then(|b| b.level(t.normal())) {
+            light = light.max(floor);
+        }
+        if let Some(g) = ramp.gloss
+            && lit
+            && light > g.above
+        {
+            t.color = g.color;
+            if mark {
+                t.flags |= Texel::SHADED;
+            }
+            return;
         }
         let threshold = if self.dither {
             let amount = ramp.dither.unwrap_or(self.dither_amount);
