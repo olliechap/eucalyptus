@@ -745,6 +745,7 @@ mod tests {
                 "clippy",
                 "clippy 2d client",
                 "clippy 2d client wasm32",
+                "clippy browser net client wasm32",
                 "clippy 3d net client wasm32",
                 "clippy client gameplay-vfx",
                 "clippy no opus",
@@ -788,6 +789,7 @@ mod tests {
                 "fuzz clippy",
                 "budgets check",
                 "browser smoke",
+                "browser net smoke",
                 "clippy browser crates wasm32",
                 "wasm tests",
                 "cargo deny"
