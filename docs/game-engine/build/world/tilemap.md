@@ -1028,7 +1028,7 @@ Tests (`stream_tests.rs`): `chunks_leave_and_come_back_without_losing_reveals`,
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TILE-07 | review |
+| P4 | S | TILE-07 | done |
 
 **Goal.** A streamed world drops a region's props with the region, and a game removes or hides a
 set of blockers (a door, a dressing pass) in one call. Blockers are global in `CollisionWorld`
@@ -1073,16 +1073,18 @@ deterministic.
 **Review.** No query allocates or changes order; a masked blocker is invisible to every query
 (moves, rays, sight, path costs).
 
-**Built (review).** As above. `CollisionWorld` also gains `cell_size()`, `chunk_cells()` and
+**Built.** As above. `CollisionWorld` also gains `cell_size()`, `chunk_cells()` and
 `has_chunk(key)`. The mask is held on the scope, not the blockers: blockers added to a masked
 scope start masked, and the mask outlasts `remove_scope` and `remove_chunk` until unmasked.
 Tests in `scope_tests.rs`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 12: MARK; built in #1045 (`e7c870d2f`); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### TILE-15 Streamed regions over a collision world's chunks
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TILE-12, TILE-14 | review |
+| P4 | S | TILE-12, TILE-14 | done |
 
 **Goal.** A game lays out a block when the player nears it and drops it when far in a few lines:
 the engine drives `StreamedGrid`, puts each near region's cells and scoped blockers into the
@@ -1132,7 +1134,9 @@ a region holds stays the game's.
 
 **Review.** A dropped region leaves no chunk and no scoped blocker behind.
 
-**Built (review).** As above. Tests in `scope_tests.rs`.
+**Built.** As above. Tests in `scope_tests.rs`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 13: MARK; built in #1045 (`e7c870d2f`); its code-pin rows signed off (qa-lead, delegated); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ## Module rules for implementers
 

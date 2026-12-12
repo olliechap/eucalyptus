@@ -2301,7 +2301,7 @@ tests pass with the Khronos layer installed and clean.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | RHI-36 | review |
+| P4m | S | RHI-36 | done |
 
 **Goal.** Filed by the RHI-36 review (`reviews/p4m-pr976-review.md`, F1 and N1). `write_buffer`
 and `write_buffer_with` refuse a buffer with an in-place read outstanding through
@@ -2321,7 +2321,7 @@ backend error and no lost submit. A panic after the claim leaves the buffer read
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (readback).
 
-**Built (review).** Exclusion at the check, not a submit-time skip: the staging ring's pending
+**Built.** Exclusion at the check, not a submit-time skip: the staging ring's pending
 copies are one `wgpu::CommandEncoder`, so one copy cannot be taken out of it at submit time. The
 device's in-place set is now `queue::InPlace` (still `Timeline::in_place`, the same leaf lock):
 `reading`, the buffers mapped in place, and `writing`, a count per `MAP_READ` buffer of staged
@@ -2333,7 +2333,8 @@ error or unwind. `start_readback` refuses a buffer with a registered write (a `V
 write's copy is either queued before the read's claim, and the read's `flush_uploads` submits it
 ahead of `map_async`, or the write is refused; no staged copy is queued into a mapped buffer. The
 lock is never held across the enqueue, so a fill that uploads again does not deadlock, and no
-lock edge is added (`in_place` stays a leaf; `Queue::submit` keeps its order). N1: a
+lock edge is added (no new nesting; the existing `in_place → submitted` order in
+`Queue::submit` is unchanged, the #1033 review's N1). The RHI-36 review's N1: a
 `ClaimGuard` holds the claim from the check until `map_in_place` returns the `Readback`, and an
 unwind in between (in `flush_uploads`) releases it. Tests:
 `a_staged_write_and_an_in_place_read_on_two_threads_exclude_each_other` (CTS `readback`, 1,000
@@ -2348,6 +2349,8 @@ submit; so does dropping `write_buffer`'s registration before its enqueue (round
 **Still open.** A read refused because a write is being queued is a new `Validation` refusal; a
 caller that writes and reads one readback buffer from two threads retries it (no engine caller
 does).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-e-1033-ruling.md` row 2: MARK; built in #1033 (`fd4d204c1`), reviewed in `reviews/p4m-pr1033-review.md` (its conditions met: C3 in the race test and its mutation, C4 the base below); the `euc_rhi` change approved there (architect, protected); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### RHI-28 Staging failure paths and size arithmetic
 
@@ -2990,6 +2993,44 @@ ruling is `reviews/kern33-threads-ruling.md` (Q1).
 (render graph).
 
 **Human review required.** The `unsafe impl Send` and `unsafe impl Sync`, and the thread check.
+
+### RHI-40 Validation-layer crashes on llvmpipe in the gate's GPU tests
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | — | todo |
+
+**Goal.** Filed by the #1033 gate (`reviews/p4m-pr1033-review.md`, `reviews/p4m-pr1053-review.md`).
+GPU test binaries crash with SIGSEGV on llvmpipe (Mesa 25.2.8, LLVM 20.1.2), on main and on
+branches alike, so a full `xtask ci` fails about one run in three on a crash no change caused.
+On file in `ci-logs/p4m/` are two stacks, both from `client_2d` cores and both inside
+`libVkLayer_khronos_validation`, and two crashes not yet attributed (the CTS and `captures`
+logs):
+- euc_rhi's CTS binary (`b57-2223c702-full-ci-segv.log`; main d8f65f61 crashed 1 run in 15,
+  `cts-d8f65f61-loop.log`);
+- euc_client's `client_2d`: `get_semaphore_counter_value` ← wgpu poll ← `LossState::poll` ←
+  `Readback::wait` ← `Renderer::capture` in `canvas_handle_survives_recovery`
+  (`client2d-9af80b42-segv-bt.txt`), and `set_debug_utils_object_name` ←
+  `create_render_pipeline` ← `PipelineCache` ← `Canvas2dFeature::register` in
+  `streaming_texture_survives_device_loss_as_transparent` on main f9f5d4d5
+  (`client2d-f9f5d4d5-main-segv-bt.txt`, `client2d-core-main.log`);
+- euc_lighting's `captures` binary (`b19-ca4d8b79-ci-segv.log`; 10 clean runs after,
+  `captures-ca4d8b79-loop.log`).
+Both stacks are on device-loss or recovery tests, with several devices alive in one
+process.
+
+**Scope.** Find the cause: a core of each binary under the layer (the CTS and `captures` loops
+first, up to about 300 runs each), and the same loops with the layer off, to tell a layer bug
+from an engine use-after-free or a race between devices in one process. Then fix it in the
+RHI (object lifetimes across a lost device, naming objects of a device being torn down), or, if
+it is the layer's or Mesa's, pin or work around it where `gpu.rs` sets the layer up, with the
+upstream issue cited. No test is skipped or loosened.
+
+**Done when.** 300 runs each of the CTS, `client_2d` and `captures` binaries with the layer on
+end without a SIGSEGV, with the loop logs on file; `cargo run -p xtask -- ci` passes three times
+running.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (device loss, validation).
 
 ## Module rules for implementers
 

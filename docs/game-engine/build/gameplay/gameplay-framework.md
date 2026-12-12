@@ -2665,7 +2665,7 @@ Decided for a person (delegated review, Decision Maker, 2026-11-28; `reviews/don
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | review |
+| P4 | XS | — | done |
 
 **Goal.** Tap-to-walk is a few lines: `GridPathFollower` already plans, steers and re-plans when
 pinned; it also says when the body has arrived and when it has given up, so a game stops the
@@ -2699,18 +2699,20 @@ plan. A new `plan` resets it. `what-to-use.md` gets a row: tap to walk is `curso
 
 **Review.** Deterministic: counts in ticks, no clock.
 
-**Built (review).** As above, with one change: the give-up count is of `steer` calls in a row
+**Built.** As above, with one change: the give-up count is of `steer` calls in a row
 that leave the body pinned (re-plans toward the same goal keep the count; a plan toward a new
 goal, or a free step, resets it), since the early re-plan already fires on the first pinned
 steer. `Partial` plans keep walking (the cadence re-plans); `Arrived` needs a `Found` plan.
 Tests: `a_walk_arrives`, `a_walled_in_goal_is_stuck_and_a_pinned_body_gives_up`,
 `a_new_plan_resets_the_status` (`tests.rs`).
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 8: MARK; built in #1045 (`e7c870d2f`); its module-spec and progress.md lines added in the marking change; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
 ### GAME-58 Places and moving between them
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | GAME-57, ISO-06 | review |
+| P4 | M | GAME-57, ISO-06 | done |
 
 **Goal.** A game with several places (outdoor areas and rooms) keeps each one apart: its own
 collision, its own chunk cache and ground, and a transition between them, instead of laying them
@@ -2755,7 +2757,7 @@ no clock.
 
 **Review.** Generic over the place type: no renderer or iso dependency in a sim crate.
 
-**Built (review).** As above, with these additions. `Places::new(first)` takes the first place,
+**Built.** As above, with these additions. `Places::new(first)` takes the first place,
 so there is always an active one (`PlaceId(0)`); `add` panics past 65,536 places. `go` returns
 `bool` (false, and nothing starts, for the active place, an unknown id, or while a transition
 runs, so an exit zone tested every tick starts one transition). `take_exit(&ExitZone, secs)` is
@@ -2769,11 +2771,13 @@ a `SceneGrade`), the framework spec and `progress.md`. Tests (`tests.rs`):
 `a_transition_switches_at_its_midpoint`, `fade_rises_and_falls`,
 `going_to_the_active_place_does_nothing`, `exit_zones_send_to_their_place`.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 9: MARK; built in #1045 (`e7c870d2f`); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
 ### GAME-59 Places: set the place, hop, fade in, cancel, and an exit's facing and tag
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | GAME-58 | review |
+| P4 | S | GAME-58 | done |
 
 **Goal.** A game built on GAME-58's `Places` hit five gaps. It could not put the player in a
 place without a transition (a loaded save, waking up somewhere, a test), so it called `go(id, 0.0)`
@@ -2830,12 +2834,14 @@ Facing is a heading in radians from +x toward +y; the tag is a game's own `u32`,
 **Review.** Ticks only, no clock; still no renderer or iso type. Adding `facing` and `tag` breaks a
 struct literal of `ExitZone` or `PlaceChange` in a game: `ExitZone::new` builds one without them.
 
-**Built (review).** As above. The tag is a `u32`, not a type parameter, so `Places<P>`,
+**Built.** As above. The tag is a `u32`, not a type parameter, so `Places<P>`,
 `ExitZone` and `PlaceChange` keep one parameter and stay `Copy`. A same-place exit zone is taken
 with `go_to(exit.to, secs, (&exit).into())`; `take_exit` still refuses it. `set_active` of the
 active place returns true and still drops a transition; an unknown id returns false and changes
 nothing. A cancelled move, a fade-in and a move past its midpoint all return false from
 `cancel`. Tests: the four above (52 in the crate).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 1: MARK; built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ## Module rules for implementers
 

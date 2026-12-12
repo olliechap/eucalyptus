@@ -2007,35 +2007,81 @@ required to have the layer; filed as BUILD-44 (sweep-all-a1-ruling row 7, as BUI
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | — | todo |
+| P4m | L | BUILD-46 | todo |
 
-**Goal.** Filed from `reviews/stale-gate-rule-ruling.md` (scaling path (i), and (d) v2's last
-paragraph), through `reviews/done-sweep/batch55-ruling.md`. Rule (d) lets a PR whose stamped
+**Goal.** Filed from `reviews/stale-gate-rule-ruling.md` (scaling path (i), (d) v2's last
+paragraph and (d) v3), through `reviews/done-sweep/batch55-ruling.md`. Rule (d) lets a PR whose stamped
 gate ran on main M0 merge at M1 after a fast check and the tests of I, the crates both changes
 reach; today I and the clause-2 tests are computed by hand.
 
 **Scope.** `cargo run -p xtask -- ci --restamp <M0>` at the merged head H′:
 - clause 1: the merge of M1 is clean and no file in the PR's diff changed in M0..M1, except
   docs and progress.md hunks under rule (c);
-- clause 2 as (d) v2 states it, mechanically: the runner files, the root `Cargo.toml`,
-  `layers.ron`, `deny.toml`, the toolchain and `.cargo/` refuse ("full targeted re-gate");
-  `Cargo.lock` compared with every workspace member's entry removed, and each changed member's
-  own manifest changed; `ci/pre-merge.ron`'s step diff, running each added or changed step;
-  `ci/code-pins/`, `ci/det-math/`, `ci/web-storage-*.ron` and `ci/profiles.ron` mapped to their
-  checks and crates; `engine/xtask/` outside the runner counted as xtask, with each subcommand
-  whose module changed or that uses one (`crate::<module>`) re-run;
+- clause 2 as (d) v3 states it, mechanically. A path belongs to the deepest member whose folder
+  holds it at H′ (so `xtask/fixtures/*` are their own crates). Refused ("full targeted
+  re-gate"): the runner, which is `fn ci` and every `main.rs` item it reaches by name (computed
+  from the source at M0 and M1), `affected.rs`, `target_guard.rs`, and euc_build's `ci.rs` and
+  `resume.rs`, except hunks wholly inside a `#[cfg(test)]` item, which count as that crate's
+  tests; `deny.toml`, the toolchain, `.cargo/` and every unlisted path outside a crate.
+  Allowed with their tests:
+  - the root `Cargo.toml` as parsed TOML: members only added, each a new crate (no
+    `Cargo.toml` at M0); `[workspace.dependencies]` only gaining keys, each a path entry
+    (`path`/`default-features`/`features`, path among the new members, key = package name)
+    or an external key under an unchanged third-party lock; everything else equal once those
+    are removed;
+  - `Cargo.lock` compared with every member entry removed, with each changed member's own
+    manifest changed (a new member's manifest is new);
+  - `layers.ron`: any change that parses (check-deps at H′; xtask reached);
+  - `ci/pre-merge.ron`'s step diff, with each added or changed step run in full (not narrowed
+    to I) under the gate's `--allow-missing` set;
+  - `ci/code-pins/`, `ci/det-math/`, `ci/web-storage-*.ron`, `ci/profiles.ron` and
+    `ci/nightly.ron` mapped to their checks and crates;
+  - `engine/xtask/` outside the runner counted as xtask. Each subcommand whose module changed
+    or uses one (`crate::<module>`) is re-run. For `main.rs`, it is each subcommand whose
+    dispatch arm or handler, or a non-runner function the handler reaches, changed.
+  A reader audit greps H′ for each mapped file's path and loader. A reader outside the table
+  refuses.
+- clause 1's overlaps: the lock (both sides member-only; rebuild from main's lock), the root
+  `Cargo.toml` (both sides pass the rule above; H′ = M0 plus both sides' additions),
+  `layers.ron` (a clean merge), and `ci/pre-merge.ron` (step entries only, disjoint step
+  names, H′'s list = M1's with the PR's step changes applied by name);
+- reach on H′'s member graph for both deltas, plus feature reach. When a delta changes any
+  manifest, `cargo metadata --locked --offline --filter-platform` runs for the host and wasm32
+  at both ends. A member whose resolved features or dependencies differ is reached. So is every
+  member that depends on a third-party package whose features or dependencies differ. A
+  `--locked` failure refuses;
+- the fast check adds `check-server`, `check-test-hooks` and `check-feature-tests`. When a member
+  is added or a manifest changed, it adds `cargo deny check bans licenses sources`
+  (`--allow-missing deny` as in ci);
 - I from the two changes' crate sets with dependents, plus a docs-to-reader map (the crates that
   `include_str!` a `*.settings.ron`, `euc_verify`'s `doc_freshness`, and the crates that read
   specs and build specs), so a `docs/` path reaches its readers;
 - step 3's fast check and step 4's tests for I; a stamp naming M0, M1, I, the clause-2
-  sub-clause each non-crate path used, the test counts, and H′'s tree.
+  sub-clause each non-crate path used, the test counts, H′'s tree, the new members, each
+  overlap and the rule that allowed it, the crates added by feature reach, and for a refusal,
+  the clause that refused it.
 It adds a mode; the plain `ci` and `ci --affected` are unchanged. It is the gate runner, so the
 qa-lead reviews it, and its own PR merges on a full targeted gate, not a restamp.
 
-**Done when.** Unit tests over fixture repositories for each clause (a refused global path, a
-lock with only member entries changed and one with a third-party entry changed, a pipeline step
-added, an xtask helper module changed, a docs path reaching a settings reader); a restamp of a
-real recent merge pair reproduces its hand-computed I; `cargo run -p xtask -- ci`.
+**Done when.** Unit tests over fixture repositories, one for each of these cases:
+- a refused global path;
+- a lock with only member entries changed, and one with a third-party entry changed;
+- a pipeline step added, and two sides adding different steps;
+- an xtask helper module changed;
+- a docs path reaching a settings reader;
+- a new member with its path entry and layer row, run three ways: in I when it depends on a
+  PR crate, outside I when it does not, and refused when it adds a third-party lock entry;
+- a new external key for a crate that is already locked;
+- a `[profile]` or existing-key change, refused;
+- a peer edge added to `layers.ron`;
+- a hunk inside `ci.rs`'s `#[cfg(test)]` module (allowed), and one in `run_pipeline` or a function
+  `fn ci` calls (refused);
+- a feature turned on by a new member, which reaches the crate it turns on;
+- a reader of `layers.ron` added outside xtask, refused.
+
+A replay of the last 60 merges on main reproduces the v3 table in
+`reviews/stale-gate-rule-ruling.md` (8 refusals under v2, 6 under v3). A restamp of a real
+recent merge pair reproduces its hand-computed I. `cargo run -p xtask -- ci` passes.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate);
 `reviews/stale-gate-rule-ruling.md`.
@@ -2137,6 +2183,58 @@ caller or by ci) and a Vulkan driver is installed, with the same refusal and the
 **Done when.** `gpu.rs` unit tests for the caller-set case (refused, allowed with the flag);
 `cargo run -p xtask -- ci` with `EUC_REQUIRE_GPU=1` set by the caller on a host with the package
 prints the CTS line ending "validation layer on" and ends `ci ok`.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
+
+### BUILD-45 Browser tools as step data, not runner code
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | — | todo |
+
+**Goal.** Filed by `reviews/stale-gate-rule-ruling.md` (d) v3. `fn ci` decides which steps need
+Chromium, the wasm32 target, clang and wasm-bindgen-cli through `plays_a_page`, so each new
+browser step edits the runner (#1036, #1041) and refuses every open PR's restamp.
+
+**Scope.** A step's `requires` takes a tool list, and `chromium` is a tool, as `deny` is:
+`(name: "browser net smoke", step: Xtask(["web-net"]), requires: Some("chromium"))` or a list
+form. `fn ci` reads the need from the step, and `plays_a_page` is deleted. The browser steps in
+`pre-merge.ron` and `nightly.ron` declare it. The missing-tool message, `--allow-missing chromium`,
+and the skipped line in the last line of output stay as they are. It is the gate runner, so the
+qa-lead reviews it, and it merges on a full targeted gate.
+
+**Done when.** A test that every `Xtask` step whose subcommand plays a page declares
+`requires: chromium`; a test that a step requiring a missing chromium is failed, or skipped under
+`--allow-missing chromium`; `cargo run -p xtask -- ci`.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
+
+### BUILD-46 A table of each ci file's reader crates
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | — | todo |
+
+**Goal.** Filed by `reviews/stale-gate-rule-ruling.md` ("Finding: main fails euc_build's pinned-pipeline
+test", L138 to L141) and `reviews/p4m-pr1053-review.md` C3. `ci --affected` already tests every
+crate for a change to a ci `.ron` file, since `affected_crates` returns `None` for any path
+outside a member. The gap is in hand-scoped targeted gates and restamps, which pick crates by
+hand: #1041's (`p4w/pr1041-gate-804ab620c.log`) and #1045's did not run euc_build's tests, and
+each made main red (fixed by #1043 and #1046). The readers are not only euc_build: `euc_verify_bots`
+reads `ci/nightly.ron` (`net_soak_udp.rs`), and euc_build's `profile.rs` reads `ci/profiles.ron`.
+
+**Scope.** A reader table in euc_build, beside `PRE_MERGE`, `NIGHTLY` and `PROFILES`: each ci file
+glob to the crates that read it (euc_build for `pre-merge.ron` and `profiles.ron`; euc_build and
+`euc_verify_bots` for `nightly.ron`; the code-pins, det-math and web-storage files to their
+checks' crates). `ci --affected` prints a changed ci file's readers, for a hand-scoped gate to
+test; BUILD-41's restamp and its reader audit use the same table, so BUILD-41 depends on this WP.
+`affected_crates` keeps returning `None` for ci paths: `--affected` is not narrowed, and
+`affected.rs` (runner code under v3) is not changed.
+
+**Done when.** Tests: a change to `ci/pre-merge.ron` alone still selects every crate under
+`--affected`; the table names euc_build for `pre-merge.ron`, and euc_build and `euc_verify_bots`
+for `nightly.ron`; a grep test fails on a workspace reader of a `ci/` path, or of its constant,
+that the table does not list. `cargo run -p xtask -- ci`.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
 

@@ -26,11 +26,11 @@ let moved = walker.step(&params, wish, dt, &world);   // slides along walls; `mo
 | Stamina for sprint or dodge | `Stamina` |
 | A drifting car | `ArcadeCar` |
 | Props as solid boxes (fences, benches, placed things) | `CollisionWorld::add_blocker` and `remove_blocker` / `move_blocker` for one thing; do not rebuild the chunks |
-| Blockers that come and go together (a region's props, a door) | `CollisionWorld::add_blocker_in` with a `BlockerScope` (`Chunk(key)` goes with `remove_chunk`, or `Group(n)`), then `remove_scope`, or `set_scope_enabled` to mask them (round 2, at `review`) |
+| Blockers that come and go together (a region's props, a door) | `CollisionWorld::add_blocker_in` with a `BlockerScope` (`Chunk(key)` goes with `remove_chunk`, or `Group(n)`), then `remove_scope`, or `set_scope_enabled` to mask them |
 | Raycasts, sight, "who is in this arc" | `CollisionWorld::raycast`, `line_of_sight`, `overlap_arc_visible`, `raycast_bodies` |
 | A world of your own (not the tilemap) | Implement `TopDownWorld` (and `TopDownGrid` for paths) for it |
-| Big or endless maps | `euc_tilemap::StreamedRegions::update` with a `load` callback (`RegionLoad::set_cells`, `add_blocker`, `contains` to skip props past the region's edge) and an `unload` callback, so collision and props come and go together ([Places](places.md)) (round 2, at `review`) |
-| Standing on a deck or step | Draw the figure with `Draw::translated(Vec3::new(0.0, 0.0, height))`; the height you collide at stays the game's (round 2, at `review`) |
+| Big or endless maps | `euc_tilemap::StreamedRegions::update` with a `load` callback (`RegionLoad::set_cells`, `add_blocker`, `contains` to skip props past the region's edge) and an `unload` callback, so collision and props come and go together ([Places](places.md)) |
+| Standing on a deck or step | Draw the figure with `Draw::translated(Vec3::new(0.0, 0.0, height))`; the height you collide at stays the game's |
 
 ## Walk to a point
 
@@ -46,7 +46,7 @@ let wish = follower.steer(walker.pos, 0.2, last_moved.as_ref());
 last_moved = Some(walker.step(&params, wish, dt, &world));
 ```
 
-Ask the follower whether the walk is over instead of checking for a zero wish (round 2, at `review`):
+Ask the follower whether the walk is over instead of checking for a zero wish:
 
 ```rust
 let mut follower = GridPathFollower::new(30).with_give_up(90); // give up after 90 pinned steers

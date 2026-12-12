@@ -2449,7 +2449,7 @@ or pin rustls below 0.23.48 for now; then this WP makes the change in `euc_tls` 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | TRAN-35 | review |
+| P4w | S | TRAN-35 | done |
 
 **Goal.** Filed by the PR #1013 review (TRAN-35); scope amended by `reviews/ver34-scope-ruling.md`
 (F1). `Endpoint::bind_udp` already gives `EndpointDesc::trusted_gateways` to
@@ -2482,6 +2482,8 @@ so a gateway beside a server is trusted only by code that sets the field by hand
 Implementation status and the transport row of `progress.md`.
 
 **Built.** As scoped. `apply_session` reads the list into `trusted_gateways` and refuses a bad one by name; a non-loopback entry is refused there already, since `parse_trusted_gateways` checks loopback, and `Endpoint::new` still checks again. `euc_server::bind_server_endpoint` applies the session and binds; `euc_server` takes `euc_reflect` for `SessionValues`. Tests: `a_server_session_sets_its_trusted_gateways_and_refuses_a_bad_list` (euc_transport) and `euc_server/tests/gateways.rs` (2). `xtask ci` was not run whole, per the project's CI policy; the PR's gate log lists the targeted steps.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-a-ruling.md` row 1: MARK; built in #1041 (`957b5c311`), reviewed in `reviews/tran41-pr1041-review.md` (its conditions met); its gate `ci-logs/p4w/pr1041-gate-804ab620c.log` at the PR's head; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### TRAN-42 The WebTransport gateway reads the game's saved `net.gateway.*` values
 

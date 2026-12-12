@@ -2757,6 +2757,9 @@ impl Device {
             // A `MemoryLocation::Readback` buffer is mapped in place once the work before it,
             // and any upload into it still waiting in the staging ring, has run.
             let serial = self.flush_uploads().max(self.shared.timeline.submitted());
+            // The claim is the read's once `map_in_place` issues `map_async`: only the
+            // `Readback`'s construction follows it there, and the guard is disarmed as soon as
+            // that returns (the #1033 review's N2).
             let read = self.map_in_place(raw.clone(), offset, size, serial);
             claim.disarm();
             return Ok(read);

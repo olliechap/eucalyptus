@@ -35,9 +35,9 @@
 - No holes where contours meet: a pass that mends a channel where the field, drawn, reads the
   wrong side deep inside a quad of texels; only `*` changes (UI-20, review).
 - A bundled monospace font, JetBrains Mono Regular (OFL-1.1), behind the `mono-font` feature and
-  picked by `font-family: monospace` (UI-22, review).
+  picked by `font-family: monospace` (UI-22, done).
 - Drawn touch controls (`TouchOverlay`, `TouchUi` with a "turn your phone" prompt,
-  `thumb_layout`) over INPUT-19's touch view (UI-23, review).
+  `thumb_layout`) over INPUT-19's touch view (UI-23, done).
 - **Missing:** style inheritance, box shadows, `em`
   units, field generation within its budget, BiDi and complex scripts, a multi-line text field, ECS bindings, templates,
   transitions, world-space UI, HDR paper white, per-layer draw lists, partial atlas uploads, goldens
@@ -1076,7 +1076,7 @@ the game's own action bound to the same mouse button still fires unless the game
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | — | review |
+| P4w | S | — | done |
 
 **Goal.** A game can draw its UI in a monospace font without shipping one of its own. Asked for by
 a game whose style calls for 13 px monospace panels and which keeps them in HTML until the engine
@@ -1118,7 +1118,7 @@ pub const MONO_FONT_LICENCE_ID: &str; // "OFL-1.1"
 
 **Review.** The font's licence and its place in the notices; no new crate, no layer edge.
 
-**Built (review).** JetBrains Mono 2.304 Regular (266,776 bytes; its name table: OFL-1.1, "Copyright
+**Built.** JetBrains Mono 2.304 Regular (266,776 bytes; its name table: OFL-1.1, "Copyright
 2020 The JetBrains Mono Project Authors") is in `engine/content/fonts/` with `OFL.txt` (that
 copyright line and the OFL-1.1 text) beside it, both listed in `content/manifest.ron`. Only the
 Regular weight is bundled. A font's `post` table fixed-pitch flag is read as it is added
@@ -1133,17 +1133,20 @@ The licence reaches packages through PKG-25's list: `licence_texts/ported.ron` n
 `euc_ui` carries the notice, with or without the font.
 
 Still open:
-- Person check: the notice in every `euc_ui` package (rather than only those with `mono-font`),
-  and the use of PKG-25's "ported" list for a bundled font. A feature-aware notice needs the
-  pack to read resolved features from `cargo metadata`.
+- Person check, met: the notice in every `euc_ui` package (rather than only those with `mono-font`),
+  through PKG-25's "ported" list, was approved (delegated) in
+  `reviews/done-sweep/sweep2-b-ruling.md` row 5, with the OFL-1.1 font. A feature-aware notice
+  would need the pack to read resolved features from `cargo metadata`.
 - Bold, italic and other weights are not bundled; a game that wants them ships its own.
 - No GPU golden draws the font; the sample game's test (KERN-46) checks it on an adapter.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 5: MARK; built in #1045 (`e7c870d2f`); the OFL-1.1 font approved (licence, delegated), its person check (the notice in every `euc_ui` package through PKG-25's list) approved, and the four `ci/pre-merge.ron` steps signed off (qa-lead, delegated) in the ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### UI-23 Drawn touch controls and the "turn your phone" prompt
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | INPUT-19 | review |
+| P4w | M | INPUT-19 | done |
 
 **Goal.** INPUT-19 left drawing to each game: a game that plays in a phone's browser drew its own
 stick, buttons, aim and portrait prompt. The UI draws them from the input module's `TouchView`, a
@@ -1191,7 +1194,7 @@ the_page`, `check-layers`.
 
 **Review.** Mouse and pad play draws nothing new; the layout and labels are the game's.
 
-**Built (review).** `TouchOverlay` paints a `TouchView` over the screen while it is `shown`: each
+**Built.** `TouchOverlay` paints a `TouchView` over the screen while it is `shown`: each
 stick's base ring and its knob (the accent colour while held), each button's disc with its label
 (the accent colour while pressed), and for a button whose look `aims`, while pressed, its reach
 (1.8 times its radius) and a line and dot to where it aims. `TurnPhoneIcon` draws an upright phone
@@ -1211,14 +1214,16 @@ Still open:
 - The client does not draw the controls by itself: a game makes a `TouchUi` and calls `update`
   with `Input::touch_view()` each frame (the KERN-46 sample does), so a game that draws its own
   keeps doing so.
-- Person check: the look on a real phone, and `xtask web --smoke` (not run here).
-- Locking the screen's orientation is still not added (INPUT-19, Still open).
+- `xtask web --smoke` passed in the done sweep's base. Person check (carried to VER-23; sweep2-b-ruling row 6): the look on a real phone, on the touch page VER-60 files.
+- Locking the screen's orientation is still not added (INPUT-19, Still open). Filed as PLAT-39 (sweep2-b-ruling row 4).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 6: MARK WITH CARRY (VER-23: the look on a real phone) AND FILING (VER-60, as VER-57 in the ruling: the touch check page); built in #1045 (`e7c870d2f`); no PR review: retro read in the ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### UI-24 Relabel touch buttons in place, and skip hidden ones
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | UI-23, INPUT-20 | review |
+| P4w | S | UI-23, INPUT-20 | done |
 
 **Goal.** A `TouchButtonLook` was fixed when the overlay was made and the tree has no
 `widget_mut`, so a game that relabels its buttons for a mode removed and remade its `TouchUi`
@@ -1245,15 +1250,17 @@ impl TouchUi { pub fn set_buttons(&mut self, ui: &mut UiTree, buttons: Vec<Touch
 
 **Review.** The screen and overlay node stay the same across a relabel.
 
-**Built (review).** As the API: `set_buttons` sets the overlay's `buttons` property; the overlay
+**Built.** As the API: `set_buttons` sets the overlay's `buttons` property; the overlay
 skips a button whose view is `hidden`. A match over `HudData` that names every variant needs the
 new one.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 3: MARK; built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### UI-25 Ask to turn the phone only while touch is in use
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | UI-23 | review |
+| P4w | S | UI-23 | done |
 
 **Goal.** The "turn your phone" prompt showed for any tall window, a narrow desktop window too.
 It shows only while the touch controls are in use (the view is `shown`), unless the game forces it.
@@ -1278,14 +1285,16 @@ pub struct TouchUi { pub landscape: bool, pub force_prompt: bool, /* nodes */ }
 **Review.** With `input.touch_controls` automatic, a phone held upright asks once the first touch
 lands; a game that can never be played upright sets `force_prompt`.
 
-**Built (review).** As the API; the prompt shows while `landscape`, the window is upright, and the
+**Built.** As the API; the prompt shows while `landscape`, the window is upright, and the
 view is `shown` or `force_prompt` is set.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 4: MARK WITH CARRY (VER-23: the prompt on a real phone and in a narrow desktop window); built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ### UI-26 Touch ring width from the style sheet
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | UI-23 | review |
+| P4w | S | UI-23 | done |
 
 **Goal.** The rings' width was fixed at 2 times the scale. A game sets it in its style sheet.
 
@@ -1304,9 +1313,11 @@ as `RingMeter` does; unset or 0 is 2, times the scale.
 
 **Review.** The default look is unchanged.
 
-**Built (review).** As the API. `stroke-width` rather than `border-width`: on the overlay a
+**Built.** As the API. `stroke-width` rather than `border-width`: on the overlay a
 border width would also inset its layout box, and `stroke-width` is the property drawn strokes
 already read.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 5: MARK; built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
 ## Module rules for implementers
 

@@ -7743,6 +7743,8 @@ Performance budgets), LGT-30.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/batch55-ruling.md` row 18: MARK WITH CARRY (VER-20, its line already in place; VER-23's pins line names it); record `reviews/done-sweep/LGT-49.md`; built in #984 (27d55963); on the full ci at 3efb8c25 (`ci-logs/p4m/main-3efb8c25-full-ci.log`, "lockfile" through "provenance check") and rustdoc through cargo deny at c274cdcb (`ci-logs/p4m/main-c274cdcb-tail-ci.log`, "ci ok"). Every dependency is `done`.
 
+**Later fix.** `tests/fuzz_regressions.rs`'s `a_full_grid_of_tiny_frames_reserves_only_the_index` (from #984) could run beside `a_probe_count_the_bytes_cannot_hold_reserves_nothing` and push the global largest-allocation counter past its 64 KiB bound, failing 7 runs in 300. #1033 (fd4d204c) serialises the file's tests on one lock; 300 of 300 pass (`ci-logs/p4m/fuzzreg-race-loop.log`).
+
 ### LGT-50 Cooked GI meshes name their renderer mesh and materials
 
 | Milestone | Size | Depends on | Status |

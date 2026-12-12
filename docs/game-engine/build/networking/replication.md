@@ -3777,7 +3777,7 @@ loss stalls); `reviews/p4m-repl42-burst-ruling.md`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | — | review |
+| P4w | S | — | done |
 
 **Goal.** Filed by `reviews/ver34-scope-ruling.md`. VER-34 must show that a browser client holds the
 same server state as native clients over real sockets. The UDP soak compares only positions after a
@@ -3836,3 +3836,5 @@ scope left open:
 
 Checked: `cargo test -p euc_replication --features tools,test-faults` (every test), clippy with
 `-D warnings` for default, `tools`, `tools,test-faults` and no default features, fmt.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-a-ruling.md` row 2: MARK; built in #1041 (`957b5c311`), reviewed in `reviews/tran41-pr1041-review.md` (its conditions met); its comparison rule (C4) in the replication spec's REPL-47 status, which VER-34's `same_state` row applies; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). It has no dependency.

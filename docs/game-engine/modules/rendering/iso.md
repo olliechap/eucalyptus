@@ -123,7 +123,7 @@ paints the baked rasters in every layer and keeps the decal for chunks baked lat
 animated ground leaving the repaint; `invalidate` drops the chunks a shadow reaches. Readback
 fills `Texel::shadowed` from the mark.
 
-**Built (the fifth round, ISO-26 to ISO-29, review).** From a cozy isometric game's feedback and
+**Done (the fifth round, ISO-26 to ISO-29).** From a cozy isometric game's feedback and
 its style guide. A dither amount (`IsoShading::dither_amount`, `iso.dither_amount`, live): the
 Bayer threshold becomes `0.5 + (t − 0.5) × amount` (`dither_threshold`), so 1 is the full-step
 dither, 0.7 spans ±0.35 of a step and 0 picks what dither off picks. A ramp may carry its own
@@ -137,13 +137,13 @@ for styles whose ramps are a formula. `ChunkCache::apply_setting` (and `GpuChunk
 `Prim::scaled_about` and `Draw::scaled_about` scale a primitive or a list of draws about a pivot;
 sprites move but keep their size. Filed for the rest of the notes: ISO-30 to ISO-37.
 
-**Built (ISO-37 to ISO-39, review).** `IsoFrame::to_png(scale)` behind the `png` feature, for
+**Done (ISO-37 to ISO-39).** `IsoFrame::to_png(scale)` behind the `png` feature, for
 checking frames with no GPU. `Prim::translated` and `Draw::translated` move a list of draws (a
 figure on a deck). `IsoFrame::set_paper` gives empty pixels a colour in `rgba` and `upload`,
 the texels staying empty; `IsoCamera::fit_box` frames a diorama room at whole pixels a metre and
 returns the share of the view it covers. Filed: ISO-40 (slope-scaled shadow bias).
 
-**Built (the fifth round's shading, review).** A slope-scaled shadow bias (ISO-40):
+**Done (the fifth round's shading, ISO-30 to ISO-33, ISO-35, ISO-40).** A slope-scaled shadow bias (ISO-40):
 `Sun::with_slope_bias(k)` makes the bias `(2 + k × tan θ)` sun texels, θ between the sun and the
 blocker's normal, capped at `MAX_SLOPE`, in every shadow pass, live and baked, CPU and GPU, so a
 wall a low sun grazes takes no stripes while shadows still meet their casters' feet. The default
@@ -166,7 +166,7 @@ A scene grade (ISO-35): `IsoLights::with_grade(SceneGrade)` maps each channel `c
 after the ambient, for night or any mood, leaving the paints it keeps (lamp glass, paper)
 ungraded; pools of light fade the grade out toward their centres in their dithered bands.
 
-**Built (ISO-36, review).** Sway that bends by height, a gust and grass tufts, on the CPU and GPU
+**Done (ISO-36).** Sway that bends by height, a gust and grass tufts, on the CPU and GPU
 chunk caches. `Sway` has a `shape` (`SwayShape`): `Shift` (the default, as before), `Bend` (each
 screen row of a primitive moves by the offset times its level, `sway_level` of its height above
 the primitive's base row over the rows up to its top, so the base never moves and a canopy stays
@@ -182,26 +182,26 @@ default grass. On the GPU a bent draw's raster is drawn once and composed a run 
 time under a scissor, and tufts are grown on the CPU and written into rasters of their own; the
 composed frames match the CPU's per pixel on lavapipe.
 
-**Built (ISO-41, review).** `ChunkProps<T>` (`props.rs`) keeps a game's props by the chunk
+**Done (ISO-41).** `ChunkProps<T>` (`props.rs`) keeps a game's props by the chunk
 their ground point is in, each owned by a region key: `add(region, at, prop)`,
 `remove_region(region)`, `in_chunk(key)` for the scenery closure, and the chunks a region's
 props touch marked changed for `invalidate_changed(&mut ChunkCache)` (or `take_changed` for the
 GPU cache), so a scenery source that grows as streamed regions are laid out bakes again where it
 changed. Tests in `props_tests.rs`.
 
-**Built (ISO-34, review).** `IsoCamera::clamp_to_ground(lo, hi, height)` keeps a follow camera's
+**Done (ISO-34).** `IsoCamera::clamp_to_ground(lo, hi, height)` keeps a follow camera's
 view inside the map's projected diamond, not a screen box: the ground point under the view's
 centre is clamped per ground axis so every corner stays on the map, and an axis wider than the
 map is centred. `ground_bounds_px` gives the diamond. The loop is `FollowCamera2d`, then
 `look_at_px`, then `clamp_to_ground`, then `chunks_near` and `update`.
 
-**Built (ISO-42, review).** `ChunkCache::shade_baked` (and its `_with` and `_parallel` forms)
+**Done (ISO-42).** `ChunkCache::shade_baked` (and its `_with` and `_parallel` forms)
 notices a changed palette and shades every baked chunk again, so a season's palette shows
 without clearing the cache. `Sun::new`, `Sun::with_ambient` and `IsoShading`'s `with_dither`,
 `with_edge_outlines` and `with_dither_amount` build both types without struct literals, which
 break when a round adds a field; a literal needs `..Default::default()`.
 
-**Built (the sixth round, ISO-43 to ISO-46, review).** `ShadowTint::with_ground(rgb)` tints
+**Done (the sixth round, ISO-43 to ISO-46).** `ShadowTint::with_ground(rgb)` tints
 shadowed ground texels (the ground pass's, or any whose normal faces up: `ShadowTint::is_ground`,
 `GROUND_NORMAL_Z`) by a multiply of their own, flat or ramp, while walls and trunks keep `flat`
 and `ramps`; on the CPU and GPU. `IsoCamera::clamp_to_ground_with(lo, hi, height, ClampMode)`
@@ -219,7 +219,8 @@ iso frame once it is true.
 
 **Still to do.** Recording the iso draw itself inside the canvas pass (today it is submitted just
 before the frame and only the copy is in the pass). On the GPU, `shade_with`'s per-call offset
-and `light_rgba` stay CPU only.
+and `light_rgba` stay CPU only. euc_iso's `png` feature is not yet compiled or tested by the
+pre-merge gate (ISO-47).
 
 ## Purpose and scope
 
