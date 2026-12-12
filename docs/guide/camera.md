@@ -41,9 +41,18 @@ let proj = cam.view_projection();          // draw and pick with this; its origi
 The origin snaps to whole pixels so dither stays fixed to the world while it scrolls. Pick the
 ground under the pointer with `proj.screen_to_plane(pixel, height)`.
 
-## Not built yet
+Clamp to the map after the follow, so the view never shows past the edge of the projected
+map (a diamond on screen, not a box):
 
-- ISO-34: clamping an isometric follow camera to the projected map (a diamond, not a box).
-  `bounds` clamps a box only; until ISO-34, clamp to the projected map's corners yourself.
-- `IsoCamera::fit_box` for a fixed diorama camera that frames a room at whole pixels a
-  metre (ISO-39, filed in round 2, PR #1045).
+```rust
+cam.look_at_px(follow.center);
+cam.clamp_to_ground(map_lo, map_hi, 0.0);   // ground-plane corners in metres, and the height
+follow.center = cam.center_px;              // keep the follow where the clamp put it
+```
+
+## A fixed room camera
+
+`IsoCamera::fit_box(lo, hi, fill)` picks the whole pixels a metre at which a box (a room
+with its walls) fills at most `fill` of the canvas on each axis (0.6 leaves a margin), centres the
+view on it, and returns the share of the canvas it covers. Use it for rooms that do not
+scroll; pair it with `IsoFrame::set_paper` ([Places](places.md#diorama-rooms)).

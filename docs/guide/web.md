@@ -29,7 +29,9 @@ cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <game>/web --s
 ```
 
 `--smoke` plays the build in headless Chromium, waits for the first frame and reports console
-errors, saving a screenshot. A game can also read its own frame back in the page with
+errors, saving a screenshot. Where there is no Chromium, `--smoke --no-browser` checks that every wasm
+import is provided by the page's script and every export it calls is in the wasm (add `--package`
+to check the release); run the browser smoke where Chromium is installed before a release. A game can also read its own frame back in the page with
 `ClientDesc::frame_checks` and `Client::check_frame`, because a screenshot of a WebGPU canvas is
 blank ([Checking frames](checking-frames.md)).
 
@@ -45,10 +47,10 @@ content hashing, compression and the size budget (`package.web_max_wasm_mb`), an
 names from the shipped wasm. `--serve` and `--smoke` then play the release folder. Upload the
 release folder as it is to any static host.
 
-## Not built yet
+## What the page does for you
 
-- A `--no-browser` smoke for machines without Chromium (checking that the page's loader and the
-  wasm agree on imports and exports). Asked for in round 2 feedback; until then, run the smoke
-  where Chromium is installed.
-- PLAT-38 (filed in round 2, PR #1045): the canvas without the browser's context and long-press
-  menus, and a "page hidden" hook.
+- No context menu, long-press menu, zoom, scroll or pull to refresh over the game.
+- While the tab is hidden the client pauses its sound and holds its clock, and the first frame
+  back is one step (`ClientDesc::pause_when_hidden`, on by default; `Client::page_hidden()` says
+  whether it is hidden). Do not listen for `visibilitychange` yourself.
+- Touch works as the mouse ([Input](input.md#touch)).

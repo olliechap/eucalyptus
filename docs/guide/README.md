@@ -39,6 +39,9 @@ made from the 2D top-down template gets a copy in its own `examples/`.
    `rev`, and the game copies the engine's `Cargo.lock` at that revision ([Games in their own
    repositories](../games.md)). Read the docs and source at that revision, not at `main`: a page
    here says what `main` has, and the game has what its pin has.
+   The second round of game feedback (touch, places, streamed regions, the shading and grass
+   knobs, the bus echo and soft chip voices, the mono font, `--no-browser`) is on `main` from
+   `e7c870d`; a pin before it has none of them, so move the pin first if you need them.
 2. **Never fork an `euc_*` crate.** A game is a plugin crate in its own repository. What it
    needs from the engine goes in its `docs/engine-improvements.md` and to the engine team.
 3. **Prefer the engine's way, even when your own is shorter today.** The engine's version gets
