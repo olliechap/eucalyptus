@@ -88,19 +88,19 @@ pub fn parse(args: &[String], target: &Path) -> Result<(PathBuf, bool), String> 
 }
 
 /// A child process killed when dropped, with its stdout lines arriving on a channel.
-struct Proc {
+pub(crate) struct Proc {
     name: &'static str,
     child: Child,
     lines: Receiver<String>,
     /// Every line read so far, the token line redacted.
-    log: Vec<String>,
+    pub(crate) log: Vec<String>,
     /// The same lines unredacted, kept in memory only.
     raw: Vec<String>,
 }
 
 impl Proc {
     /// Starts `command`; its stdin is a pipe this holds, closed by [`Self::close_stdin`].
-    fn start(name: &'static str, mut command: Command) -> Result<Self, String> {
+    pub(crate) fn start(name: &'static str, mut command: Command) -> Result<Self, String> {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -135,7 +135,7 @@ impl Proc {
     }
 
     /// Takes the lines that have arrived.
-    fn drain(&mut self) {
+    pub(crate) fn drain(&mut self) {
         while let Ok(line) = self.lines.try_recv() {
             self.log.push(redact(&line));
             self.raw.push(line);
@@ -143,7 +143,7 @@ impl Proc {
     }
 
     /// Waits for the first line starting with `prefix` and returns the rest of it.
-    fn wait_for(&mut self, prefix: &str, limit: Duration) -> Result<String, String> {
+    pub(crate) fn wait_for(&mut self, prefix: &str, limit: Duration) -> Result<String, String> {
         let started = Instant::now();
         loop {
             self.drain();
@@ -172,7 +172,7 @@ impl Proc {
 
     /// SIGINT on unix (the gateway prints its counters then), a kill elsewhere; then waits up
     /// to `limit` for it to exit and reads its last lines.
-    fn stop(&mut self, limit: Duration) {
+    pub(crate) fn stop(&mut self, limit: Duration) {
         if self.child.try_wait().ok().flatten().is_none() {
             #[cfg(unix)]
             let _ = Command::new("kill")
@@ -185,12 +185,12 @@ impl Proc {
     }
 
     /// Closes the child's stdin: the fixture server stops on it.
-    fn close_stdin(&mut self) {
+    pub(crate) fn close_stdin(&mut self) {
         drop(self.child.stdin.take());
     }
 
     /// Waits up to `limit` for the child to exit; with `kill`, kills it after.
-    fn wait_exit(&mut self, limit: Duration, kill: bool) {
+    pub(crate) fn wait_exit(&mut self, limit: Duration, kill: bool) {
         let started = Instant::now();
         while self.child.try_wait().ok().flatten().is_none() && started.elapsed() < limit {
             std::thread::sleep(Duration::from_millis(50));

@@ -50,12 +50,31 @@ pub struct Launcher {
     pub workers: usize,
 }
 
+/// How a browser client's child starts in a mixed UDP session (VER-34): a program that speaks
+/// the same lines as an `eucalyptus-session` child and drives a browser page through the
+/// WebTransport gateway. `xtask soak net --web-clients` builds it from its own tree, never from
+/// tool input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebLauncher {
+    pub exe: PathBuf,
+    pub args: Vec<String>,
+}
+
+/// How long a browser client's child may take to stop its browser, gateway and services once
+/// its stdin closes (each is given 10 s).
+pub const WEB_CHILD_GRACE: Duration = Duration::from_secs(30);
+
 /// One `eucalyptus-session` child. Dropping it kills and reaps it (#446 review F3). A caller
 /// can only start it, ask it calls and kill it: what it is sent is this crate's to write, so no
 /// caller can write a networked session's first line itself (F2).
 pub struct Child {
     process: std::process::Child,
-    stdin: ChildStdin,
+    /// `None` once closed, as a browser client's child is before it is killed.
+    stdin: Option<ChildStdin>,
+    /// A browser client's child (VER-34) runs in a process group of its own with the browser,
+    /// the gateway and the services it starts. To stop it, its stdin is closed and it is given
+    /// this long to stop them and print their last lines; then the whole group is killed.
+    group_grace: Option<Duration>,
     /// The child's stdout, a line at a time, until a line over [`MAX_LINE_BYTES`] or more
     /// unread than [`MAX_UNREAD_LINES`] or [`MAX_UNREAD_BYTES`], after which nothing more is
     /// read; disconnected when the child exits.
@@ -104,6 +123,34 @@ impl Child {
         if let Some(plugin) = plugin {
             command.arg("--plugin").arg(plugin);
         }
+        Self::start(command, &launcher.exe)
+    }
+
+    /// Starts a browser client's child (VER-34): `web`'s program with its arguments and the
+    /// memory limit, which holds the child's own process, not the browser it drives.
+    pub fn spawn_web(web: &WebLauncher, memory_mb: u64) -> Result<Self, String> {
+        let mut command = Command::new(&web.exe);
+        command
+            .args(&web.args)
+            .args(["--memory-mb", &memory_mb.to_string()]);
+        Self::start_group(command, &web.exe, WEB_CHILD_GRACE)
+    }
+
+    /// Starts `command` in a process group of its own, stopped as [`Self::kill`] says.
+    fn start_group(command: Command, exe: &Path, grace: Duration) -> Result<Self, String> {
+        #[cfg(unix)]
+        let command = {
+            use std::os::unix::process::CommandExt;
+            let mut command = command;
+            command.process_group(0);
+            command
+        };
+        let mut child = Self::start(command, exe)?;
+        child.group_grace = Some(grace);
+        Ok(child)
+    }
+
+    fn start(mut command: Command, exe: &Path) -> Result<Self, String> {
         let mut process = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -112,7 +159,7 @@ impl Child {
             .map_err(|err| {
                 format!(
                     "could not start {} for a process session: {err}",
-                    launcher.exe.display()
+                    exe.display()
                 )
             })?;
         let stdin = process.stdin.take().expect("stdin is piped");
@@ -157,7 +204,8 @@ impl Child {
         });
         Ok(Self {
             process,
-            stdin,
+            stdin: Some(stdin),
+            group_grace: None,
             lines,
             unread,
         })
@@ -197,10 +245,11 @@ impl Child {
 
     /// Writes one line to the child. `Err` when the child is gone; it is then reaped.
     pub(crate) fn send(&mut self, line: &Value) -> Result<(), String> {
-        if writeln!(self.stdin, "{line}")
-            .and_then(|()| self.stdin.flush())
-            .is_err()
-        {
+        let written = match &mut self.stdin {
+            Some(stdin) => writeln!(stdin, "{line}").and_then(|()| stdin.flush()),
+            None => Err(std::io::ErrorKind::BrokenPipe.into()),
+        };
+        if written.is_err() {
             return Err(self.past_a_bound().unwrap_or_else(|| self.ended()));
         }
         Ok(())
@@ -314,8 +363,26 @@ impl Child {
         }
     }
 
-    /// Kills the child and reaps it.
+    /// Kills the child and reaps it. A browser client's child first has its stdin closed and
+    /// its grace to exit by itself, stopping what it started; then its whole process group is
+    /// killed, so no browser, gateway or service outlives it (#1044 review C1).
     pub fn kill(&mut self) {
+        if let Some(grace) = self.group_grace {
+            // Closing stdin tells the child to stop.
+            self.stdin = None;
+            let by = Instant::now() + grace;
+            while Instant::now() < by && matches!(self.process.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            #[cfg(unix)]
+            {
+                // The group's id is the child's pid; the group lives on after the child exits.
+                let _ = Command::new("kill")
+                    .args(["-KILL", "--", &format!("-{}", self.process.id())])
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
@@ -433,6 +500,80 @@ mod tests {
         assert!(limits.take(10).is_ok());
         assert!(limits.take(1).is_ok());
         assert!(limits.take(1).is_err());
+    }
+
+    /// A grandchild's pid, from the file the shell wrote, and when it started.
+    #[cfg(target_os = "linux")]
+    fn grandchild(file: &Path) -> (u32, u64) {
+        let by = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(pid) = std::fs::read_to_string(file)
+                .ok()
+                .and_then(|t| t.trim().parse::<u32>().ok())
+                && let Some(started) = start_time(pid)
+            {
+                return (pid, started);
+            }
+            assert!(Instant::now() < by, "the shell wrote no pid");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// #1044 review C1: a browser client's child is given its stdin's close to stop what it
+    /// started, and whatever it leaves running in its group is killed with it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_web_child_stops_on_stdin_and_its_group_dies_with_it() {
+        let dir = std::env::temp_dir().join(format!("euc-group-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let start = |script: &str, grace: Duration| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            Child::start_group(command, Path::new("sh"), grace).unwrap()
+        };
+
+        // A child that stops its own grandchild when stdin closes: it exits within the grace.
+        let tidy = dir.join("tidy");
+        let mut child = start(
+            &format!(
+                "sleep 300 & echo $! > {}; cat > /dev/null; kill $!; echo bye > {}.done",
+                tidy.display(),
+                tidy.display()
+            ),
+            Duration::from_secs(20),
+        );
+        let (pid, started) = grandchild(&tidy);
+        let at = Instant::now();
+        child.kill();
+        assert!(at.elapsed() < Duration::from_secs(10), "{:?}", at.elapsed());
+        assert!(
+            dir.join("tidy.done").exists(),
+            "the child ran its own shutdown"
+        );
+        assert!(!still_running(pid, started));
+
+        // A child that ignores stdin: its grace runs out and the group is killed, grandchild
+        // and all.
+        let stuck = dir.join("stuck");
+        let mut child = start(
+            &format!(
+                "sleep 300 & echo $! > {}; while :; do sleep 1; done",
+                stuck.display()
+            ),
+            Duration::from_millis(300),
+        );
+        let (pid, started) = grandchild(&stuck);
+        child.kill();
+        let by = Instant::now() + Duration::from_secs(5);
+        while still_running(pid, started) && Instant::now() < by {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !still_running(pid, started),
+            "the grandchild outlived the group kill"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(target_os = "linux")]

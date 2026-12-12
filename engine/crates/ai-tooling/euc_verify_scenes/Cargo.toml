@@ -32,12 +32,21 @@ euc_transport = { workspace = true }
 # The UDP session's stdin and stdout lines (MCP-23, PR 2 layering addendum L1).
 serde_json = { workspace = true }
 
+# The page's clock in a browser build of the soak's client role (VER-34): std's `Instant::now`
+# panics on wasm32.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time = { workspace = true }
+
 [features]
 # Tests only (MCP-23, #440 review F3): records each UDP session key the OS gives, so a test can
 # look for it where it must never be. It changes nothing on the path the key takes. Enabled only
 # through dev-dependencies (euc_engine_mcp's `test-hooks`, which only its own dev-dependency turns
 # on), so no normal build resolves it.
 test-hooks = []
+# REPL-47's snapshot digests in the soak's records (VER-34): the sides that sample them (the
+# session children and the browser page) turn it on; `net-soak`, which only compares them, never
+# does, so its tree keeps replication's `tools` off (L4/L8).
+digests = ["euc_replication/tools"]
 
 [lints.rust]
 unsafe_code = "forbid"

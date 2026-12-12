@@ -13,9 +13,11 @@
 
 mod wire;
 
+pub mod link;
 pub mod process;
 pub mod soak;
 pub mod udp;
+pub mod udp_client;
 
 pub use wire::Wire;
 

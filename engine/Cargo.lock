@@ -2660,6 +2660,7 @@ dependencies = [
  "euc_replication",
  "euc_transport",
  "serde_json",
+ "web-time",
 ]
 
 [[package]]
@@ -6854,6 +6855,21 @@ dependencies = [
  "euc_math",
  "euc_platform",
  "euc_renderer",
+]
+
+[[package]]
+name = "web_soak"
+version = "0.1.0"
+dependencies = [
+ "euc_client",
+ "euc_gameplay_net",
+ "euc_replication",
+ "euc_transport",
+ "euc_verify_scenes",
+ "js-sys",
+ "serde_json",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

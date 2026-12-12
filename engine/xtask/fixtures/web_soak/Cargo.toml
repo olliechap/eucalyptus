@@ -1,0 +1,39 @@
+[package]
+name = "web_soak"
+description = "The browser client of the mixed net soak (VER-34): the soak scene's client half in a page, reaching a real dedicated server through the WebTransport gateway, answering the soak host's calls."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "tool"
+ships = false
+
+# A lean client (`net` only, no world features, no GPU context, no TLS) around the soak scene's
+# client part, which `euc_verify_scenes` builds for the native children too.
+[dependencies]
+euc_client = { workspace = true, features = ["net"] }
+euc_gameplay_net = { workspace = true, features = ["tools"] }
+euc_replication = { workspace = true, features = ["tools"] }
+euc_transport = { workspace = true }
+euc_verify_scenes = { workspace = true, features = ["digests"] }
+serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }
+web-sys = { workspace = true, features = ["console", "Location", "Window"] }
+
+[features]
+# VER-34's fault run (`xtask soak net --web-fault`): REPL-47's digest fault on this client, at one
+# sampled tick ten seconds into the script, which the soak's same-state row must name.
+test-faults = ["euc_replication/test-faults"]
+
+[[bin]]
+name = "web-soak"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

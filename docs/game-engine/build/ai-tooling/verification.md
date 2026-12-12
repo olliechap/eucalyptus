@@ -2927,7 +2927,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | KERN-45, REPL-47, TRAN-41, ONLN-26 | todo |
+| P4w | L | KERN-45, REPL-47, TRAN-41, ONLN-26 | doing |
 
 **Goal.** P4w's exit: a browser client joins a dedicated-server session beside native clients. The
 UDP net soak (MCP-23, `gate.net_soak_udp`) already runs a server and native bot clients as separate
@@ -3076,6 +3076,78 @@ not deterministic, like MCP-23's soak.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak);
 [web-play.md](../../web-play.md) ("Online").
+
+**Built, part 1 (the browser client in the soak and the same-state rows).** `cargo run --release
+-p xtask -- soak net --transport udp --clients 3 --web-clients 1 --minutes 3 --seed 1` runs the
+UDP soak with its last `--web-clients` clients in headless Chromium. Part 2 is still to do: the
+round-trip and loss rows, the gateway's and the browser socket's counters, the ONLN-26 sign-in,
+the nightly step with its timing test, and the key test on a whole run's outputs. From the
+#1044 review, part 2 also: steps the page from `requestAnimationFrame`, or measures why it
+cannot (C5); runs every browser client through one gateway, so shared load and the gateway's
+per-address limits are exercised (C6); counts Chromium in the host's CPU and memory figures,
+and sets a floor on how many digests the server sampled (C7). The status stays `doing` until
+it lands.
+- **Start lines** (`euc_verify_scenes::udp`). For a browser client, the host mints a connect token
+  with `harness::udp_token` and writes it, as hex, in place of the key. A native child refuses a
+  line without a key, the browser child refuses a line with one, and a token on a server's line
+  is refused. A unit test checks that the key is absent from a browser client's line. When
+  browser clients exist, the server's line names the gateway, `GATEWAY_SOURCE` (127.0.0.13). The
+  server child turns it into `net.trusted_gateways` in a `SessionValues` checked against the
+  transport's catalogue. `ServerPart::build_with_session` then applies it with
+  `EndpointDesc::apply_session`.
+- **The browser child** (`xtask web-soak-child`, `xtask/src/web_soak.rs`). The host starts one
+  per browser client through `process::WebLauncher`, which `xtask soak net` passes in
+  `EUC_WEB_CHILD`. Each child:
+  - runs its own gateway with a development certificate, `--relay-source 127.0.0.13` and the
+    page's origin;
+  - copies the page into a folder of its own and writes the gateway metas;
+  - opens Chromium with KERN-45's launch plus `--disable-background-timer-throttling`,
+    `--disable-renderer-backgrounding` and `--disable-backgrounding-occluded-windows`, and
+    refuses a bypass switch;
+  - navigates with the start line in the URL fragment;
+  - answers with `globalThis.eucSoakFirst`, then relays each call line to
+    `globalThis.eucSoakCall` through `Runtime.evaluate`.
+- **The page** (`xtask/fixtures/web_soak`). A release wasm32 build with debug assertions, as
+  KERN-45's page, so the certificate hash is honoured, and with this tree's
+  `EUC_BUILD_IDENTITY`. It opens `WebNetConnect` on `ClientPart::endpoint_desc` with the client's
+  conditioner, and builds the client with `ClientPart::build_on` on `NetClock::Wall`. It answers
+  `status`, `soak_begin`, `soak_end`, `soak_idle`, `soak_feet` and `soak_records`.
+- **One client half.** The 60 Hz pace and catch-up, the settle, the status fields, the trimming
+  of per-tick records and the client's soak calls moved from `euc_engine_mcp`'s `net_udp` to
+  `euc_verify_scenes::udp_client`, which both kinds of client run. The link model (`LinkArgs`,
+  `link_seed`) moved to `euc_verify_scenes::link`, so the browser's conditioner is built by the
+  same code as a native client's.
+- **Same state.** Each side's soak record carries its REPL-47 digests, sampled every 60 ticks
+  and drained every tick while measuring, keyed by (tick, piece), so a piece decoded a frame
+  after its tick's first is still taken (#1044 review C3). `compare_digests` applies REPL-47's
+  comparison rule, and the `same_state` row fails on any mismatch or on coverage under 90%. The
+  row names the client, the tick and both entity counts. A browser client's row is marked
+  `browser`, and every native row judges it. The row applies to every UDP soak run, so the
+  nightly `gate.net_soak_udp` (16 native clients) is judged on it too (#1044 review C2).
+- **Stopping a browser client** (#1044 review C1). Its child runs in a process group of its own.
+  To stop it, the host closes its stdin and gives it `WEB_CHILD_GRACE` (30 s) to stop its
+  browser and gateway and print their last lines, then kills the whole group, so nothing it
+  started outlives the run.
+- **The fault run.** `--web-fault` builds the page with `test-faults`. At `soak_begin`, it flips
+  the digest of the first sampled tick at least 600 ticks after the script starts.
+- **Evidence.** The logs and reports are in the project's `ci-logs/p4w/ver34/`, not the
+  repository (#1041 review C1). Two runs of the command above at e5631ea03 passed. They
+  compared 534 and 538 digests with 0 mismatches, 0 incomplete and at least 98.3% coverage.
+  The browser client's round trip was 122 and 117 ms beside the native clients' 116 to 127
+  ms, and every client's shots were all judged. The fault run (2 clients, 1 in the browser,
+  60 s) failed on `same_state` alone, naming client 1 at tick 900. After the #1044 review's
+  fixes, at 99ee2a1b3, the command above passed again (533 digests compared, 0 mismatches) and
+  left no browser, gateway or child running, and the gateway printed its counters as it stopped;
+  `gate.net_soak_udp`'s own profile (16 native clients, 10 minutes) passed with 9,487 digests
+  compared, 0 mismatches and at least 96.3% coverage.
+- **Deviations.**
+  - Answers come back as `Runtime.evaluate`'s return value, not as chunked console lines. The
+    host reads them from the child's stdout under the same `RecordLimits`.
+  - The page steps from a 4 ms page timer with the native catch-up, not from
+    `requestAnimationFrame`. Part 2 reports the frame interval.
+  - The harness's entry point is `ClientPart::endpoint_desc` plus `ClientPart::build_on`, not a
+    `Net::Endpoint` variant.
+  - Each browser client has a gateway of its own.
 
 ### VER-35 Tests never share a scratch folder
 

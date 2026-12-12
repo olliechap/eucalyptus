@@ -34,7 +34,7 @@ use euc_math::{DVec3, WorldPos};
 use euc_verify_scenes::process::{resident_mb, Launcher};
 use euc_verify_scenes::soak::records::{self, ClientRecord, ObsRow, ServerRecord};
 use euc_verify_scenes::soak::{self, YARD_X, YARD_Z};
-use euc_verify_scenes::udp::{Side, UdpConfig, UdpError, UdpScene, UdpSession};
+use euc_verify_scenes::udp::{Side, UdpConfig, UdpError, UdpScene, UdpSession, WebClients};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -141,6 +141,12 @@ pub struct UdpSoakConfig {
     pub jitter_ms: f32,
     pub loss_pct: f32,
     pub flood: Option<Flood>,
+    /// Of `clients`, how many run in a browser page through the WebTransport gateway (VER-34):
+    /// the last ones.
+    pub web_clients: usize,
+    /// How each browser client's child starts, from `xtask soak net --web-clients`.
+    #[serde(skip)]
+    pub web: Option<WebClients>,
 }
 
 impl UdpSoakConfig {
@@ -154,6 +160,8 @@ impl UdpSoakConfig {
             jitter_ms: 2.0,
             loss_pct: 1.0,
             flood: None,
+            web_clients: 0,
+            web: None,
         }
     }
 
@@ -223,6 +231,66 @@ pub struct UdpClientRow {
     /// Its prediction from its first predicted tick (NETC-28; judged as `prediction`).
     #[serde(serialize_with = "wire_json")]
     pub prediction: records::PredictionRow,
+    /// Its snapshot digests against the server's for the same (tick, piece) (VER-34).
+    pub digests: DigestRow,
+    /// It ran in a browser page and reached the server through the WebTransport gateway
+    /// (VER-34); it is judged on every row a native client is.
+    pub browser: bool,
+}
+
+/// One client's REPL-47 digests against the server's (VER-34, "same state", exact), by REPL-47's
+/// comparison rule (the replication spec's REPL-47 status): every (tick, piece) both hold
+/// complete must agree, and the client must hold at least [`DIGEST_COVERAGE_PCT`] of those the
+/// server sampled for it. A client digest with fewer entities than the server's is incomplete
+/// (its delta baseline was gone): neither a match nor a mismatch, and it counts against
+/// coverage. Empty pieces are left out.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct DigestRow {
+    /// Digests the server sampled for this client in the window, empty pieces left out.
+    pub server: u64,
+    /// Of those, the ones the client also holds complete, compared.
+    pub compared: u64,
+    /// Of those, the ones the client holds with fewer entities (a missing baseline).
+    pub incomplete: u64,
+    pub coverage_pct: f64,
+    pub mismatches: u64,
+    /// The first mismatches: (tick, server's entities, client's entities).
+    pub first_mismatches: Vec<(u64, u64, u64)>,
+}
+
+/// The least share of the server's sampled digests a client must hold (VER-34).
+pub const DIGEST_COVERAGE_PCT: f64 = 90.0;
+/// Mismatches a row lists.
+const DIGEST_MISMATCHES_LISTED: usize = 8;
+
+/// Pairs a client's digests with the server's by (tick, piece): `[tick, piece, digest,
+/// entities]` each.
+pub fn compare_digests(server: &[[u64; 4]], client: &[[u64; 4]]) -> DigestRow {
+    let held: BTreeMap<(u64, u64), [u64; 4]> = client.iter().map(|d| ((d[0], d[1]), *d)).collect();
+    let mut row = DigestRow::default();
+    for s in server.iter().filter(|s| !(s[1] == u64::MAX && s[3] == 0)) {
+        row.server += 1;
+        let Some(c) = held.get(&(s[0], s[1])) else {
+            continue;
+        };
+        if c[3] < s[3] {
+            row.incomplete += 1;
+            continue;
+        }
+        row.compared += 1;
+        if c[2] != s[2] {
+            row.mismatches += 1;
+            if row.first_mismatches.len() < DIGEST_MISMATCHES_LISTED {
+                row.first_mismatches.push((s[0], s[3], c[3]));
+            }
+        }
+    }
+    row.coverage_pct = if row.server > 0 {
+        row.compared as f64 * 100.0 / row.server as f64
+    } else {
+        0.0
+    };
+    row
 }
 
 /// A record that crosses as JSON, serialized the same way.
@@ -543,6 +611,18 @@ impl UdpSoakReport {
         out += &format!(
             "  convergence: within {:.3} m after {} settle ticks (tolerance {:.2} m)\n",
             self.convergence.max_distance_m, self.convergence.settle_ticks, END_STATE_M
+        );
+        let browsers: Vec<usize> = c.iter().filter(|r| r.browser).map(|r| r.client).collect();
+        out += &format!(
+            "  same state (REPL-47 digests): compared {}, mismatches {}, incomplete {}, least coverage {:.1}% (bar {DIGEST_COVERAGE_PCT}%); browser clients {:?}\n",
+            sum(&|r| r.digests.compared),
+            sum(&|r| r.digests.mismatches),
+            sum(&|r| r.digests.incomplete),
+            c.iter()
+                .map(|r| r.digests.coverage_pct)
+                .fold(f64::INFINITY, f64::min)
+                .min(100.0),
+            browsers,
         );
         let k = &self.kernel_drops;
         out += &format!(
@@ -1041,6 +1121,7 @@ pub fn run(
             "loss_pct": config.loss_pct,
         }),
         seed: config.seed,
+        web: config.web.clone(),
     };
     if config.seconds > MAX_UDP_SECONDS {
         report.not_started = Some(format!(
@@ -1341,6 +1422,7 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
             .flatten()
             .unwrap_or_default();
         let own_seconds = c.ticks as f64 / f64::from(soak_hz());
+        let digests = compare_digests(&s.digests, &c.digests);
         let mut row = UdpClientRow {
             client: i,
             ticks: c.ticks,
@@ -1380,6 +1462,11 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
             turn_rad: s.turn_rad,
             pushed: s.pushed,
             prediction: c.prediction.clone(),
+            digests,
+            browser: report
+                .config
+                .as_ref()
+                .is_some_and(|config| i + config.web_clients >= n),
             ..UdpClientRow::default()
         };
         if let Some(status) = collected.status.get(i + 1) {
@@ -1447,6 +1534,38 @@ fn assemble(report: &mut UdpSoakReport, collected: Collected, n: usize) {
     report.convergence.max_distance_m = collected.distances.iter().copied().fold(0.0, f64::max);
 }
 
+/// Why client `c`'s digests fail "same state" (VER-34): a mismatch, or coverage under
+/// [`DIGEST_COVERAGE_PCT`], or no digest sampled at all.
+pub fn digest_fault(c: usize, row: &DigestRow) -> Option<String> {
+    if row.mismatches > 0 {
+        let listed: Vec<String> = row
+            .first_mismatches
+            .iter()
+            .map(|(tick, server, client)| {
+                format!("tick {tick} ({server} entities on the server, {client} on the client)")
+            })
+            .collect();
+        return Some(format!(
+            "client {c}'s snapshot digests differ from the server's on {} of {} compared: {}",
+            row.mismatches,
+            row.compared,
+            listed.join(", ")
+        ));
+    }
+    if row.server == 0 {
+        return Some(format!(
+            "the server sampled no snapshot digest for client {c}"
+        ));
+    }
+    if row.coverage_pct < DIGEST_COVERAGE_PCT {
+        return Some(format!(
+            "client {c} holds {} of the {} digests the server sampled for it ({:.1}%, under {DIGEST_COVERAGE_PCT}%; {} incomplete, from missing baselines)",
+            row.compared, row.server, row.coverage_pct, row.incomplete
+        ));
+    }
+    None
+}
+
 /// Counts one client's paired shots into its row: a shot the server judged (and of those, one
 /// with no confirm), and one it never fired, apart.
 pub fn tally_shots(row: &mut UdpClientRow, shots: &[records::ShotRow]) {
@@ -1504,6 +1623,9 @@ pub fn judge(report: &mut UdpSoakReport) {
         }
         if let Some(why) = r.prediction.fault(c) {
             fail("prediction", why, None);
+        }
+        if let Some(why) = digest_fault(c, &r.digests) {
+            fail("same_state", why, None);
         }
         if f64::from(r.rtt_ms) < rtt - 5.0 || f64::from(r.rtt_ms) > rtt + 50.0 {
             fail(
@@ -1760,6 +1882,65 @@ pub fn judge(report: &mut UdpSoakReport) {
 mod tests {
     use super::*;
 
+    /// VER-34's exact row: a mismatch fails naming the client, the tick and the entity counts;
+    /// coverage under 90% fails; none sampled fails; a clean pairing passes.
+    #[test]
+    fn digests_fail_on_a_mismatch_and_on_thin_coverage() {
+        let server: Vec<[u64; 4]> = (0..20).map(|t| [t * 60, 7, 1000 + t, 3]).collect();
+        let row = compare_digests(&server, &server);
+        assert_eq!((row.compared, row.mismatches), (20, 0));
+        assert_eq!(digest_fault(2, &row), None);
+
+        let mut client = server.clone();
+        client[4][2] ^= 1;
+        let row = compare_digests(&server, &client);
+        let why = digest_fault(2, &row).unwrap();
+        assert!(
+            why.contains("client 2") && why.contains("tick 240"),
+            "{why}"
+        );
+        assert!(
+            why.contains("3 entities on the server, 3 on the client"),
+            "{why}"
+        );
+
+        // Fewer entities is a missing baseline: incomplete, never a mismatch, and it counts
+        // against coverage (#1041 review C4).
+        let mut client = server.clone();
+        client[5][2] ^= 1;
+        client[5][3] = 2;
+        let row = compare_digests(&server, &client);
+        assert_eq!((row.compared, row.incomplete, row.mismatches), (19, 1, 0));
+        assert_eq!(digest_fault(2, &row), None);
+        let mut thin = server.clone();
+        for d in &mut thin[..3] {
+            d[3] = 0;
+        }
+        let why = digest_fault(2, &compare_digests(&server, &thin)).unwrap();
+        assert!(why.contains("3 incomplete"), "{why}");
+
+        // Empty pieces are left out of coverage.
+        let mut with_empty = server.clone();
+        with_empty.extend((0..20).map(|t| [t * 60, u64::MAX, 77, 0]));
+        let row = compare_digests(&with_empty, &server);
+        assert_eq!((row.server, row.compared), (20, 20));
+
+        let row = compare_digests(&server, &server[..17]);
+        assert_eq!(row.compared, 17);
+        let why = digest_fault(1, &row).unwrap();
+        assert!(
+            why.contains("17 of the 20") && why.contains("85.0%"),
+            "{why}"
+        );
+        assert!(digest_fault(1, &compare_digests(&server, &server[..18])).is_none());
+
+        // A piece of the same tick is its own key.
+        let other_piece = [[0, 8, 5, 1]];
+        assert_eq!(compare_digests(&server[..1], &other_piece).compared, 0);
+        let why = digest_fault(0, &compare_digests(&[], &[])).unwrap();
+        assert!(why.contains("no snapshot digest"), "{why}");
+    }
+
     fn green() -> UdpSoakReport {
         let config = UdpSoakConfig::gate(2, 60, 1);
         UdpSoakReport {
@@ -1801,6 +1982,12 @@ mod tests {
                         start_before_history: 8,
                         before_history: 8,
                         ..records::PredictionRow::default()
+                    },
+                    digests: DigestRow {
+                        server: 60,
+                        compared: 60,
+                        coverage_pct: 100.0,
+                        ..DigestRow::default()
                     },
                     ..UdpClientRow::default()
                 })
@@ -1947,7 +2134,7 @@ mod tests {
     fn every_judged_udp_row_can_fail() {
         assert_eq!(failed(&mut green()), Vec::<&str>::new());
         type Fault = fn(&mut UdpSoakReport);
-        let cases: [(&str, Fault); 26] = [
+        let cases: [(&str, Fault); 28] = [
             ("stability", |r| r.clients[0].unstable_ticks = 1),
             ("stability", |r| r.stopped = Some("SIGTERM".into())),
             // #465 F4: the floors.
@@ -1974,6 +2161,8 @@ mod tests {
             // its history, one comparing under one state for two ticks after the warm-up, one
             // that never got past the warm-up, and a skip a whole ring after the history began.
             ("prediction", |r| r.clients[1].prediction.late_too_old = 1),
+            ("same_state", |r| r.clients[1].digests.mismatches = 1),
+            ("same_state", |r| r.clients[0].digests.coverage_pct = 80.0),
             ("prediction", |r| r.clients[0].prediction.in_history = 0),
             ("prediction", |r| {
                 r.clients[0].prediction.late_in_history = 1789

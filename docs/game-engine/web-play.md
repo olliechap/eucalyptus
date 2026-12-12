@@ -127,7 +127,10 @@ screenshot and fails on any console error (VER-31), in `xtask ci` when a Chromiu
 The 3D smoke runs nightly (VER-32). `xtask web-net` plays a lean client page against a dedicated
 server through the WebTransport gateway, all on loopback with the page pinning the gateway's
 development certificate by hash: it must connect, sync its clock, hold and close, with no relay
-fault and no datagram dropped (KERN-45, pre-merge "browser net smoke"). Desktop Chrome on real
+fault and no datagram dropped (KERN-45, pre-merge "browser net smoke"). `xtask soak net
+--transport udp --clients 3 --web-clients 1` runs the multiplayer soak with a browser client beside
+native ones, each through the gateway, and judges it on every native row and on exact snapshot
+agreement (VER-34, doing). Desktop Chrome on real
 hardware is a person's check (VER-33).
 
 ## Decisions it touches

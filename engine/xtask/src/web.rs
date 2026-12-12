@@ -51,6 +51,9 @@ pub struct Args {
     /// Builds with `debug_assertions` on (still optimised), as certificate hashes need:
     /// `xtask web-net` writes its gateway metas after the build (KERN-45).
     pub debug_assertions: bool,
+    /// Cargo features of the game's package to build with (`xtask soak net --web-fault` turns on
+    /// the soak page's `test-faults`, VER-34).
+    pub features: Vec<String>,
 }
 
 impl Args {
@@ -314,8 +317,11 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
         // (KERN-45): a development build, still optimised.
         build.env("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true");
     }
+    build.args(["build", "--release", "--target", TARGET, "--bin", &game.bin]);
+    if !args.features.is_empty() {
+        build.args(["--features", &args.features.join(",")]);
+    }
     let status = build
-        .args(["build", "--release", "--target", TARGET, "--bin", &game.bin])
         .arg("--manifest-path")
         .arg(&args.manifest_path)
         .status()
