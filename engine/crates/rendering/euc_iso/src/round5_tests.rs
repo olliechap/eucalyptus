@@ -474,3 +474,67 @@ fn a_png_round_trips_the_frame_and_scaling_repeats_pixels() {
         }
     }
 }
+
+// ISO-34: the follow camera clamped to the projected map.
+
+#[test]
+fn a_clamped_view_never_shows_past_the_map() {
+    use crate::IsoCamera;
+    let mut cam = IsoCamera::new(IsoProjection::dimetric_2to1(16.0), Vec2::new(320.0, 180.0));
+    let (lo, hi) = (Vec2::new(0.0, 0.0), Vec2::new(40.0, 30.0));
+    // Walk the target round the map's edge and past it; every corner stays on the map.
+    let mut steps = 0;
+    for i in 0..200 {
+        let t = i as f32 / 200.0 * std::f32::consts::TAU;
+        let target = Vec3::new(20.0 + 30.0 * t.cos(), 15.0 + 25.0 * t.sin(), 0.0);
+        cam.look_at_px(cam.target_px(target));
+        cam.clamp_to_ground(lo, hi, 0.0);
+        let proj = cam.view_projection();
+        for c in [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(320.0, 0.0),
+            Vec2::new(0.0, 180.0),
+            Vec2::new(320.0, 180.0),
+        ] {
+            let g = proj.screen_to_plane(c, 0.0);
+            // A pixel of slack for the whole-pixel origin.
+            let slack = 2.0 / 16.0;
+            assert!(
+                g.x >= lo.x - slack && g.x <= hi.x + slack && g.y >= lo.y - slack && g.y <= hi.y + slack,
+                "{i}: {g:?}"
+            );
+        }
+        steps += 1;
+    }
+    assert_eq!(steps, 200);
+    // Inside the map, away from its edges, the clamp leaves the camera alone.
+    cam.look_at_px(cam.target_px(Vec3::new(20.0, 15.0, 0.0)));
+    let before = cam.center_px;
+    cam.clamp_to_ground(lo, hi, 0.0);
+    assert_eq!(cam.center_px, before);
+}
+
+#[test]
+fn a_view_wider_than_the_map_centres() {
+    use crate::IsoCamera;
+    let mut cam = IsoCamera::new(IsoProjection::dimetric_2to1(16.0), Vec2::new(320.0, 180.0));
+    let (lo, hi) = (Vec2::new(0.0, 0.0), Vec2::new(4.0, 3.0));
+    cam.look_at_px(cam.target_px(Vec3::new(30.0, -8.0, 0.0)));
+    cam.clamp_to_ground(lo, hi, 0.0);
+    let mid = cam.view_projection().screen_to_plane(Vec2::new(160.0, 90.0), 0.0);
+    assert!((mid - Vec2::new(2.0, 1.5)).length() < 0.2, "{mid:?}");
+    // The diamond's corners are the map's corners on screen.
+    let px = cam.ground_bounds_px(lo, hi, 0.0);
+    assert_eq!(px[0], cam.target_px(Vec3::ZERO));
+    assert_eq!(px[2], cam.target_px(Vec3::new(4.0, 3.0, 0.0)));
+}
+
+#[test]
+fn the_clamp_keeps_whole_pixel_origins() {
+    use crate::IsoCamera;
+    let mut cam = IsoCamera::new(IsoProjection::dimetric_2to1(16.0), Vec2::new(320.0, 180.0));
+    cam.look_at_px(cam.target_px(Vec3::new(-5.0, 3.3, 0.0)));
+    cam.clamp_to_ground(Vec2::ZERO, Vec2::new(40.0, 30.0), 0.0);
+    let o = cam.view_projection().origin;
+    assert_eq!((o.x.fract(), o.y.fract()), (0.0, 0.0));
+}
