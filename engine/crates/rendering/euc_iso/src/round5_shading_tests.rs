@@ -13,17 +13,17 @@ use crate::{
     Texel,
 };
 
-const W: u32 = 160;
-const H: u32 = 112;
+pub(crate) const W: u32 = 160;
+pub(crate) const H: u32 = 112;
 
-fn proj() -> IsoProjection {
+pub(crate) fn proj() -> IsoProjection {
     IsoProjection {
         origin: Vec2::new(80.0, 56.0),
         ..IsoProjection::dimetric_2to1(10.0)
     }
 }
 
-fn bx(center: Vec3, half: Vec3, paint: Paint) -> Draw<'static> {
+pub(crate) fn bx(center: Vec3, half: Vec3, paint: Paint) -> Draw<'static> {
     Draw::new(
         Prim::Box {
             center,
@@ -164,7 +164,7 @@ fn baked_and_live_shadows_take_the_same_slope_bias() {
 }
 
 /// A sun low in the west, behind the scene from the camera (which looks from +x +y).
-fn low_west_sun() -> Sun {
+pub(crate) fn low_west_sun() -> Sun {
     Sun {
         direction: Vec3::new(-1.0, -0.3, 0.35),
         ambient: 0.25,
@@ -192,10 +192,10 @@ fn contact_gap(sun: &Sun) -> Option<f32> {
 
 // ---------------------------------------------------------------- ISO-30
 
-const SAND: [u8; 4] = [200, 180, 140, 255];
-const CAST: [f32; 3] = [0.5, 0.5, 0.75];
+pub(crate) const SAND: [u8; 4] = [200, 180, 140, 255];
+pub(crate) const CAST: [f32; 3] = [0.5, 0.5, 0.75];
 
-fn grey_palette() -> Palette {
+pub(crate) fn grey_palette() -> Palette {
     let mut p = Palette::default();
     p.add(
         Ramp::new(vec![
@@ -210,13 +210,13 @@ fn grey_palette() -> Palette {
     p
 }
 
-fn sand(_: GroundSample) -> Option<GroundPaint> {
+pub(crate) fn sand(_: GroundSample) -> Option<GroundPaint> {
     Some(GroundPaint::still(Paint::Flat(SAND)))
 }
 
 /// Flat ground from the ground pass, a ramp tower and a flat crate, shadowed by the tower under
 /// a low sun from the west, then shaded with `sun`.
-fn tinted_scene(sun: &Sun) -> IsoFrame {
+pub(crate) fn tinted_scene(sun: &Sun) -> IsoFrame {
     let draws = vec![
         bx(
             Vec3::new(1.0, 1.0, 1.0),
@@ -880,12 +880,12 @@ fn ground_never_edges() {
 
 // ---------------------------------------------------------------- ISO-35
 
-const NIGHT_MUL: [f32; 3] = [0.26, 0.30, 0.50];
-const NIGHT_ADD: [f32; 3] = [10.0, 12.0, 30.0];
+pub(crate) const NIGHT_MUL: [f32; 3] = [0.26, 0.30, 0.50];
+pub(crate) const NIGHT_ADD: [f32; 3] = [10.0, 12.0, 30.0];
 
 /// Sand under a ramp tower and a ramp crate, shaded under the default sun: a finished picture
 /// for the light pass.
-fn finished() -> IsoFrame {
+pub(crate) fn finished() -> IsoFrame {
     let mut palette = grey_palette();
     palette.add(Ramp::generate([220, 200, 90, 255], 4, 0.2));
     let draws = vec![
@@ -907,7 +907,7 @@ fn finished() -> IsoFrame {
     frame
 }
 
-fn graded(c: [u8; 4]) -> [u8; 4] {
+pub(crate) fn graded(c: [u8; 4]) -> [u8; 4] {
     let ch = |i: usize| (f32::from(c[i]) * NIGHT_MUL[i] + NIGHT_ADD[i]).round() as u8;
     [ch(0), ch(1), ch(2), c[3]]
 }

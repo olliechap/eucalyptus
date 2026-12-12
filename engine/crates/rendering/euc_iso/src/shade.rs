@@ -432,6 +432,9 @@ pub struct Sun {
 /// A shadow's colour as a multiply (ISO-30), so a style can give shadows a hue rather than only
 /// the ambient step of a ramp. Shadows do not stack: a texel is in shadow or not, and is
 /// tinted once.
+///
+/// Build one with [`ShadowTint::new`] and the `with_*` builders, or with
+/// `..ShadowTint::new(flat)` after the fields you set: later rounds add fields.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowTint {
     /// What a shadowed flat texel's colour (flat paint, ground painted per pixel, sprites) is
@@ -440,12 +443,20 @@ pub struct ShadowTint {
     /// What a shadowed ramp texel's picked step is multiplied by, when set; the ambient step
     /// still applies under it.
     pub ramps: Option<[f32; 3]>,
+    /// What a shadowed ground texel ([`ShadowTint::is_ground`]), flat or ramp, is multiplied
+    /// by in place of `flat` or `ramps`, when set (ISO-43): a tint strong enough to cool sunlit
+    /// ground need not turn walls and trunks with it. `None` tints ground as any other texel.
+    pub ground: Option<[f32; 3]>,
 }
 
 impl ShadowTint {
     /// A tint of flat texels only.
     pub fn new(flat: [f32; 3]) -> Self {
-        Self { flat, ramps: None }
+        Self {
+            flat,
+            ramps: None,
+            ground: None,
+        }
     }
 
     /// The tint with ramp texels multiplied by `ramps` too.
@@ -455,7 +466,43 @@ impl ShadowTint {
             ..self
         }
     }
+
+    /// The tint with shadowed ground texels, flat or ramp, multiplied by `ground` in place of
+    /// the others (ISO-43).
+    pub fn with_ground(self, ground: [f32; 3]) -> Self {
+        Self {
+            ground: Some(ground),
+            ..self
+        }
+    }
+
+    /// Whether `t` takes [`ShadowTint::ground`]: the ground pass drew it ([`Texel::GROUND`]),
+    /// or its normal faces up, z at least [`GROUND_NORMAL_Z`] of 127 (a floor tile, a box's
+    /// top, a gentle slope). Walls, trunks and figures' sides do not.
+    pub fn is_ground(t: &Texel) -> bool {
+        t.is_ground() || t.normal[2] >= GROUND_NORMAL_Z
+    }
+
+    /// The multiply of a shadowed flat texel; `ground` from [`ShadowTint::is_ground`].
+    fn flat_for(&self, ground: bool) -> [f32; 3] {
+        match self.ground {
+            Some(g) if ground => g,
+            _ => self.flat,
+        }
+    }
+
+    /// The multiply of a shadowed ramp texel, if any; `ground` from [`ShadowTint::is_ground`].
+    fn ramps_for(&self, ground: bool) -> Option<[f32; 3]> {
+        match self.ground {
+            Some(g) if ground => Some(g),
+            _ => self.ramps,
+        }
+    }
 }
+
+/// The least z of a texel's normal (in 127ths, as [`Texel::normal`] stores it) that counts as
+/// facing up for [`ShadowTint::ground`] (ISO-43): about 25° from straight up.
+pub const GROUND_NORMAL_Z: i8 = 115;
 
 /// The most `tan θ` the slope-scaled shadow bias ([`Sun::slope_bias`]) counts (ISO-40).
 pub const MAX_SLOPE: f32 = 8.0;
@@ -773,7 +820,11 @@ impl<'a> ShadeAt<'a> {
             if mark || t.is_empty() || t.is_shaded() {
                 return;
             }
-            let shadow = t.shadowed.then(|| self.sun.tint.map(|tint| tint.flat));
+            let shadow = t.shadowed.then(|| {
+                self.sun
+                    .tint
+                    .map(|tint| tint.flat_for(ShadowTint::is_ground(t)))
+            });
             if let Some(m) = contact.or(shadow.flatten()) {
                 t.color = tinted(t.color, m);
                 t.flags |= Texel::SHADED;
@@ -820,9 +871,11 @@ impl<'a> ShadeAt<'a> {
             None
         };
         t.color = ramp.pick(light, threshold);
-        let shadow = t
-            .shadowed
-            .then(|| self.sun.tint.and_then(|tint| tint.ramps));
+        let shadow = t.shadowed.then(|| {
+            self.sun
+                .tint
+                .and_then(|tint| tint.ramps_for(ShadowTint::is_ground(t)))
+        });
         if let Some(m) = contact.or(shadow.flatten()) {
             t.color = tinted(t.color, m);
         }
