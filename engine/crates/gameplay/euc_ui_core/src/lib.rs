@@ -28,7 +28,7 @@ pub use euc_reflect::LocKey;
 pub use geom::{Color, Dir, Edges, Rect, Size};
 pub use hud_data::{
     DamageArc, HudData, KillEntry, MapMarker, MapView, MarkerShape, Objective, ObjectiveState,
-    ScreenMarker, WorldMarkerKind,
+    ScreenMarker, TouchButtonLook, WorldMarkerKind,
 };
 pub use loc::{LocArg, PseudoLoc, StringTable, Strings, LOCALE_KEY};
 pub use raster::Canvas;

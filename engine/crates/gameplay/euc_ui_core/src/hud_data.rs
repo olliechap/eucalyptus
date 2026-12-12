@@ -17,6 +17,34 @@ pub enum HudData {
     Markers(Vec<ScreenMarker>),
     /// The touch controls as they stand (`euc_ui`'s `TouchOverlay`, UI-23).
     Touch(euc_input::TouchView),
+    /// How the touch layout's buttons look, in its order (`TouchOverlay`'s `buttons`, UI-24).
+    TouchButtons(Vec<TouchButtonLook>),
+}
+
+/// How a button of the touch layout looks: its label, and whether the game aims with it
+/// (`Control::TouchAim`), so its drag is drawn (`euc_ui`'s `TouchOverlay`, UI-23).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TouchButtonLook {
+    pub label: TextSource,
+    pub aims: bool,
+}
+
+impl TouchButtonLook {
+    /// A button that only presses.
+    pub fn new(label: impl Into<TextSource>) -> Self {
+        Self {
+            label: label.into(),
+            aims: false,
+        }
+    }
+
+    /// A button whose drag aims.
+    pub fn aiming(label: impl Into<TextSource>) -> Self {
+        Self {
+            label: label.into(),
+            aims: true,
+        }
+    }
 }
 
 /// One damage indicator: where the damage came from, in degrees clockwise from straight ahead,

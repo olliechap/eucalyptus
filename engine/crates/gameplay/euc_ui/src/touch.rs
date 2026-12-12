@@ -5,20 +5,27 @@
 //!   `euc_client`'s `Input::touch_view`): each stick's base ring and knob, each button's disc
 //!   with its label, pressed in the accent colour, and, for a button the game aims with, the
 //!   aim's reach and where it points. It draws nothing while the view is not `shown`, so a mouse
-//!   player never sees it (`input.touch_controls`).
+//!   player never sees it (`input.touch_controls`), and no button the game hid (INPUT-20). Its
+//!   `buttons` property relabels the buttons in place (UI-24).
 //! - [`TurnPhoneIcon`] draws an upright phone and the quarter turn that lays it down.
 //! - [`TouchUi`] puts both on a HUD screen of their own and updates them each frame: the
-//!   controls from the view, and the prompt while the game wants landscape and
-//!   `euc_input::turn_to_landscape` says the window is upright.
+//!   controls from the view, and the prompt while the game wants landscape,
+//!   `euc_input::turn_to_landscape` says the window is upright and touch is in use (the view is
+//!   `shown`), or the game forces it ([`TouchUi::force_prompt`], UI-25).
+//!   [`TouchUi::set_buttons`] relabels the buttons, for a mode that changes what they do.
 //! - [`thumb_layout`] lays out a [`TouchLayout`] for two thumbs from a [`ThumbLayout`]: a
 //!   stick over the left half and buttons in an arc in the bottom right corner.
 //!
 //! Positions are the view's, in window pixels; the tree's viewport is the window's size in
 //! pixels, as `euc_client` keeps it. Sizes in a [`ThumbLayout`] are multiplied by its `scale`.
 //!
-//! Style (the default theme): `TouchOverlay` uses `border-color` for rings, `background` for
-//! a button at rest, `accent-color` for a held knob or button and its aim, `color` and
-//! `font-size` for labels; the prompt is the `.touch-turn` panel.
+//! Style (the default theme): `TouchOverlay` uses `border-color` for rings and `stroke-width`
+//! for their width (UI-26; unset or 0 is 2, times the scale), `background` for a button at
+//! rest, `accent-color` for a held knob or button and its aim, `color` and `font-size` for
+//! labels; the prompt is the `.touch-turn` panel.
+//!
+//! A game that draws nothing else with the UI can paint the same controls straight into its 2D
+//! canvas instead, with no UI linked: `euc_client`'s `TouchCanvas` (KERN-48).
 
 use std::any::Any;
 
@@ -54,38 +61,18 @@ pub fn add_touch_strings(table: &mut StringTable) -> Result<(), UiError> {
     Ok(())
 }
 
-/// How a button of the layout looks: its label, and whether the game aims with it
-/// (`Control::TouchAim`), so its drag is drawn.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TouchButtonLook {
-    pub label: TextSource,
-    pub aims: bool,
-}
-
-impl TouchButtonLook {
-    /// A button that only presses.
-    pub fn new(label: impl Into<TextSource>) -> Self {
-        Self {
-            label: label.into(),
-            aims: false,
-        }
-    }
-
-    /// A button whose drag aims.
-    pub fn aiming(label: impl Into<TextSource>) -> Self {
-        Self {
-            label: label.into(),
-            aims: true,
-        }
-    }
-}
+pub use crate::hud_data::TouchButtonLook;
 
 /// The share of a stick's radius its knob covers.
 const KNOB: f32 = 0.42;
 /// How far past its radius an aiming button's reach ring is drawn.
 const AIM_REACH: f32 = 1.8;
 
-/// Paints a [`TouchView`] over the whole screen. Property: `view` ([`HudData::Touch`]).
+/// The ring width, before the scale, when the style sets no `stroke-width`.
+const RING: f32 = 2.0;
+
+/// Paints a [`TouchView`] over the whole screen. Properties: `view` ([`HudData::Touch`]) and
+/// `buttons` ([`HudData::TouchButtons`], UI-24).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TouchOverlay {
     pub view: TouchView,
@@ -123,7 +110,12 @@ impl Widget for TouchOverlay {
             fade(s.accent),
             fade(s.color),
         );
-        let line = (2.0 * cx.scale).max(1.0);
+        let width = if s.stroke_width > 0.0 {
+            s.stroke_width
+        } else {
+            RING
+        };
+        let line = (width * cx.scale).max(1.0);
         for stick in &self.view.sticks {
             let r = stick.radius_px.max(1.0);
             cx.list.push(DrawCmd::Circle {
@@ -141,6 +133,9 @@ impl Widget for TouchOverlay {
         }
         let size = s.font_size * cx.scale;
         for (i, button) in self.view.buttons.iter().enumerate() {
+            if button.hidden {
+                continue;
+            }
             let r = button.radius_px.max(1.0);
             let center = (button.center.x, button.center.y);
             let look = self.buttons.get(i);
@@ -190,8 +185,10 @@ impl Widget for TouchOverlay {
         }
     }
     fn set_prop(&mut self, name: &str, value: PropValue) -> bool {
-        if let ("view", PropValue::Hud(HudData::Touch(view))) = (name, value) {
-            self.view = view;
+        match (name, value) {
+            ("view", PropValue::Hud(HudData::Touch(view))) => self.view = view,
+            ("buttons", PropValue::Hud(HudData::TouchButtons(buttons))) => self.buttons = buttons,
+            _ => {}
         }
         false
     }
@@ -266,8 +263,13 @@ pub struct TouchUi {
     screen: ScreenId,
     overlay: UiNodeId,
     prompt: UiNodeId,
-    /// The game plays in landscape: the prompt shows while the window is upright.
+    /// The game plays in landscape: the prompt shows while the window is upright and touch is
+    /// in use.
     pub landscape: bool,
+    /// Asks to turn while the window is upright even when touch is not in use (the view is not
+    /// `shown`), for a game that cannot be played upright at all. Off by default, so a narrow
+    /// desktop window is never asked to turn (UI-25).
+    pub force_prompt: bool,
     prompt_shown: Option<bool>,
 }
 
@@ -292,6 +294,7 @@ impl TouchUi {
             overlay,
             prompt,
             landscape: true,
+            force_prompt: false,
             prompt_shown: None,
         };
         touch.show_prompt(ui, false);
@@ -313,15 +316,28 @@ impl TouchUi {
         self.prompt
     }
 
-    /// Whether the prompt shows: the game wants landscape and the window is upright.
+    /// Whether the prompt shows: the game wants landscape, the window is upright, and touch
+    /// is in use or the game forces the prompt.
     pub fn prompt_shown(&self) -> bool {
         self.prompt_shown == Some(true)
+    }
+
+    /// Relabels the buttons in place (UI-24), for a mode that changes what they do: one look
+    /// a button of the layout, in its order. The screen stays; hide a button with
+    /// `ActionMap::set_touch_button_hidden` (`Input::set_touch_button_hidden` in a client).
+    pub fn set_buttons(&mut self, ui: &mut UiTree, buttons: Vec<TouchButtonLook>) {
+        ui.set_prop(
+            self.overlay,
+            "buttons",
+            PropValue::Hud(HudData::TouchButtons(buttons)),
+        );
     }
 
     /// One frame: the controls as `view` has them, and the prompt for a `width` by `height`
     /// window. While the prompt shows the controls are not drawn.
     pub fn update(&mut self, ui: &mut UiTree, view: &TouchView, width: u32, height: u32) {
-        let upright = self.landscape && turn_to_landscape(width, height);
+        let upright =
+            self.landscape && (view.shown || self.force_prompt) && turn_to_landscape(width, height);
         self.show_prompt(ui, upright);
         let mut view = view.clone();
         view.shown &= !upright;
@@ -467,12 +483,14 @@ mod tests {
                 active: true,
                 value: Vec2::new(0.8, 0.0),
                 facing: Vec2::new(1.0, 0.0),
+                tap: None,
             }],
             buttons: vec![TouchButtonView {
                 center: Vec2::new(520.0, 280.0),
                 radius_px: 30.0,
                 pressed,
                 aim,
+                hidden: false,
             }],
         }
     }
@@ -578,6 +596,72 @@ mod tests {
         touch.landscape = false;
         touch.update(&mut ui, &view(true, false, Vec2::ZERO), 360, 640);
         assert!(!touch.prompt_shown());
+    }
+
+    #[test]
+    fn the_prompt_asks_only_while_touch_is_in_use_unless_forced() {
+        let mut ui = tree(360.0, 640.0);
+        let mut touch = TouchUi::new(&mut ui, Vec::new()).unwrap();
+        // A narrow desktop window: no fingers, no prompt.
+        touch.update(&mut ui, &view(false, false, Vec2::ZERO), 360, 640);
+        assert!(!touch.prompt_shown());
+        touch.force_prompt = true;
+        touch.update(&mut ui, &view(false, false, Vec2::ZERO), 360, 640);
+        assert!(touch.prompt_shown(), "forced");
+        touch.force_prompt = false;
+        touch.update(&mut ui, &view(true, false, Vec2::ZERO), 360, 640);
+        assert!(touch.prompt_shown(), "touch in use");
+    }
+
+    fn looks(ui: &UiTree, touch: &TouchUi) -> Vec<TouchButtonLook> {
+        ui.widget(touch.overlay())
+            .and_then(|w| w.as_any().downcast_ref::<TouchOverlay>())
+            .map(|o| o.buttons.clone())
+            .unwrap()
+    }
+
+    #[test]
+    fn buttons_relabel_in_place_and_hidden_ones_are_not_drawn() {
+        let mut ui = tree(640.0, 360.0);
+        let mut cx = ReactiveCx::new();
+        let mut touch = TouchUi::new(
+            &mut ui,
+            vec![TouchButtonLook::new(TextSource::Raw("A".into()))],
+        )
+        .unwrap();
+        let screen = touch.screen();
+        touch.update(&mut ui, &view(true, false, Vec2::ZERO), 640, 360);
+        ui.update(&mut cx, &UiFrameInput::default());
+        // A build mode: the same screen and overlay, a new label.
+        let overlay = touch.overlay();
+        let build = vec![TouchButtonLook::aiming(TextSource::Raw("Place".into()))];
+        touch.set_buttons(&mut ui, build.clone());
+        ui.update(&mut cx, &UiFrameInput::default());
+        assert_eq!((touch.screen(), touch.overlay()), (screen, overlay));
+        assert_eq!(looks(&ui, &touch), build, "relabelled in place");
+
+        // Hidden: no disc or ring at the button.
+        let mut hidden = view(true, false, Vec2::ZERO);
+        hidden.buttons[0].hidden = true;
+        touch.update(&mut ui, &hidden, 640, 360);
+        ui.update(&mut cx, &UiFrameInput::default());
+        assert!(!circles(&ui).iter().any(|c| c.0 == (520.0, 280.0)));
+        assert!(
+            circles(&ui).iter().any(|c| c.0 == (100.0, 250.0)),
+            "the stick"
+        );
+    }
+
+    #[test]
+    fn the_ring_width_comes_from_the_style() {
+        let mut ui = tree(640.0, 360.0);
+        let mut cx = ReactiveCx::new();
+        ui.add_style_sheet("TouchOverlay { stroke-width: 5; }")
+            .unwrap();
+        let mut touch = TouchUi::new(&mut ui, Vec::new()).unwrap();
+        touch.update(&mut ui, &view(true, false, Vec2::ZERO), 640, 360);
+        ui.update(&mut cx, &UiFrameInput::default());
+        assert!(circles(&ui).contains(&((100.0, 250.0), 50.0, 5.0)));
     }
 
     #[test]

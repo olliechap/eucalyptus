@@ -1214,6 +1214,100 @@ Still open:
 - Person check: the look on a real phone, and `xtask web --smoke` (not run here).
 - Locking the screen's orientation is still not added (INPUT-19, Still open).
 
+### UI-24 Relabel touch buttons in place, and skip hidden ones
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | UI-23, INPUT-20 | review |
+
+**Goal.** A `TouchButtonLook` was fixed when the overlay was made and the tree has no
+`widget_mut`, so a game that relabels its buttons for a mode removed and remade its `TouchUi`
+screen. The overlay takes new looks as a property, and draws no button the game hid.
+
+**Read first.** UI-23; INPUT-20; `euc_ui/src/touch.rs`; `euc_ui_core/src/hud_data.rs`.
+
+**Change.** `euc_ui_core` (`HudData::TouchButtons`; `TouchButtonLook` moves here, re-exported
+from `euc_ui` at the same path); `euc_ui` (`src/touch.rs`).
+
+**API.**
+
+```rust
+pub enum HudData { /* as now */ TouchButtons(Vec<TouchButtonLook>) }
+impl TouchUi { pub fn set_buttons(&mut self, ui: &mut UiTree, buttons: Vec<TouchButtonLook>); }
+// TouchOverlay property `buttons`
+```
+
+**Tests.** `buttons_relabel_in_place_and_hidden_ones_are_not_drawn`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ui -p euc_ui_core`, clippy native and wasm32.
+
+**Review.** The screen and overlay node stay the same across a relabel.
+
+**Built (review).** As the API: `set_buttons` sets the overlay's `buttons` property; the overlay
+skips a button whose view is `hidden`. A match over `HudData` that names every variant needs the
+new one.
+
+### UI-25 Ask to turn the phone only while touch is in use
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | UI-23 | review |
+
+**Goal.** The "turn your phone" prompt showed for any tall window, a narrow desktop window too.
+It shows only while the touch controls are in use (the view is `shown`), unless the game forces it.
+
+**Read first.** UI-23; `euc_ui/src/touch.rs`.
+
+**Change.** `euc_ui` (`TouchUi`); `euc_client/tests/panel_sample.rs`.
+
+**API.**
+
+```rust
+pub struct TouchUi { pub landscape: bool, pub force_prompt: bool, /* nodes */ }
+```
+
+**Tests.** `the_prompt_asks_only_while_touch_is_in_use_unless_forced`; `euc_client`'s
+`an_upright_window_shows_the_turn_prompt` now checks no prompt with touch not in use.
+
+**Settings.** None: in use is `input.touch_controls` through `TouchView::shown`.
+
+**Done when.** `cargo test -p euc_ui`, the panel sample's test.
+
+**Review.** With `input.touch_controls` automatic, a phone held upright asks once the first touch
+lands; a game that can never be played upright sets `force_prompt`.
+
+**Built (review).** As the API; the prompt shows while `landscape`, the window is upright, and the
+view is `shown` or `force_prompt` is set.
+
+### UI-26 Touch ring width from the style sheet
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | UI-23 | review |
+
+**Goal.** The rings' width was fixed at 2 times the scale. A game sets it in its style sheet.
+
+**Read first.** UI-23; `euc_ui_core/src/style.rs` (`stroke-width`).
+
+**Change.** `euc_ui` (`TouchOverlay`).
+
+**API.** None new: `TouchOverlay` reads `stroke-width` (`TouchOverlay { stroke-width: 3; }`),
+as `RingMeter` does; unset or 0 is 2, times the scale.
+
+**Tests.** `the_ring_width_comes_from_the_style`.
+
+**Settings.** None.
+
+**Done when.** `cargo test -p euc_ui`.
+
+**Review.** The default look is unchanged.
+
+**Built (review).** As the API. `stroke-width` rather than `border-width`: on the overlay a
+border width would also inset its layout box, and `stroke-width` is the property drawn strokes
+already read.
+
 ## Module rules for implementers
 
 1. The CPU `Canvas` stays the reference; GPU output matches it within the stated tolerance.
