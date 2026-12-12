@@ -137,12 +137,14 @@ impl Child {
     }
 
     /// Starts `command` in a process group of its own, stopped as [`Self::kill`] says.
-    fn start_group(mut command: Command, exe: &Path, grace: Duration) -> Result<Self, String> {
+    fn start_group(command: Command, exe: &Path, grace: Duration) -> Result<Self, String> {
         #[cfg(unix)]
-        {
+        let command = {
             use std::os::unix::process::CommandExt;
+            let mut command = command;
             command.process_group(0);
-        }
+            command
+        };
         let mut child = Self::start(command, exe)?;
         child.group_grace = Some(grace);
         Ok(child)
@@ -366,7 +368,8 @@ impl Child {
     /// killed, so no browser, gateway or service outlives it (#1044 review C1).
     pub fn kill(&mut self) {
         if let Some(grace) = self.group_grace {
-            drop(self.stdin.take());
+            // Closing stdin tells the child to stop.
+            self.stdin = None;
             let by = Instant::now() + grace;
             while Instant::now() < by && matches!(self.process.try_wait(), Ok(None)) {
                 std::thread::sleep(Duration::from_millis(20));
