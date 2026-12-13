@@ -96,7 +96,7 @@ pub enum SaveError {
     #[error("save cells: {0}")]
     Cells(String),
     /// A saved cell's delta was written by a newer build (its layout version is past
-    /// [`euc_world::CELL_DELTA_VERSION`]): the save is from a newer version, not corrupt
+    /// `euc_world::CELL_DELTA_VERSION`): the save is from a newer version, not corrupt
     /// (WPART-37).
     #[error("saved cell {cell:#x} is from a newer version: delta version {found}, this build reads up to {supported}")]
     TooNew {
