@@ -20,8 +20,7 @@ use euc_audio::EventInstance;
 use euc_audio_chip::{load_song, ChipChannel, ChipEvent, ChipSong, ChipTrack};
 use euc_client::{console_line, Client, Game, InputDesc, TouchCanvas, TouchCanvasLook, PLAYER};
 use euc_input::{
-    Binding, Control, InputAction, InputContext, TouchButtonId, TouchLayout, TouchStickId,
-    TouchView, Trigger,
+    Binding, Control, InputAction, InputContext, TouchButtonId, TouchStickId, TouchView, Trigger,
 };
 use euc_math::Vec2;
 use euc_platform::{KeyCode, MouseButton, PointerKind};
@@ -184,9 +183,8 @@ pub struct TouchPage {
     held: [f32; 3],
     /// The last frame's view, for the log lines.
     last: Option<TouchView>,
-    /// The window size and UI scale the touch layout was last set for, and the panel's
-    /// bottom edge it kept the stick below.
-    layout_for: ((u32, u32), f32, u32),
+    /// The window size and UI scale the touch layout was last set for.
+    layout_for: ((u32, u32), f32),
     tune: Option<EventInstance>,
     rows: [String; ROWS],
 }
@@ -223,7 +221,7 @@ impl TouchPage {
             marker: None,
             held: [0.0; 3],
             last: None,
-            layout_for: ((0, 0), 0.0, 0),
+            layout_for: ((0, 0), 0.0),
             tune: None,
             rows: Default::default(),
         };
@@ -279,25 +277,24 @@ impl TouchPage {
         }
     }
 
-    /// The touch layout for the window, with the stick's region kept below the panel so the
-    /// panel's rows take taps.
+    /// The touch layout for the window: `thumb_layout` as it is. The rows that take taps are in
+    /// a panel of their own in the top third's left, two columns wide, clear of the stick's
+    /// region (the left half below the top third) and of the buttons (the bottom right corner);
+    /// the value rows, which take no taps, are down the top right.
     fn lay_out(&mut self, client: &mut Client) {
         let size = client.size();
         let scale = client.ui_scale();
-        let panel_bottom = self.panel_bottom(client);
-        if self.layout_for == (size, scale, panel_bottom) {
+        if self.layout_for == (size, scale) {
             return;
         }
-        self.layout_for = (size, scale, panel_bottom);
+        self.layout_for = (size, scale);
         let thumbs = ThumbLayout {
             scale,
             ..ThumbLayout::default()
         };
-        let mut layout: TouchLayout = thumb_layout(&thumbs, size.0, size.1);
-        for stick in &mut layout.sticks {
-            stick.region.min.y = stick.region.min.y.max(panel_bottom as f32);
-        }
-        client.input.set_touch_layout(layout);
+        client
+            .input
+            .set_touch_layout(thumb_layout(&thumbs, size.0, size.1));
         #[cfg(feature = "ui")]
         self.ui.set_viewport(size, scale);
     }
@@ -307,35 +304,56 @@ impl TouchPage {
         client.ui_scale().round().clamp(1.0, 16.0) as u32
     }
 
-    /// The panel's bottom edge, in window pixels.
-    fn panel_bottom(&self, client: &Client) -> u32 {
+    /// Each row's box in window pixels (`[x, y, w, h]`): the value rows down the top right, the
+    /// rows that cycle in two columns at the top left.
+    pub fn row_rects(&self, client: &Client) -> Vec<[f32; 4]> {
         match self.path {
             #[cfg(feature = "ui")]
-            Path::Ui => self.ui.panel_bottom(),
+            Path::Ui => self.ui.row_rects(),
             Path::Canvas => {
                 let k = Self::font_scale(client);
-                (PAD * 2 + (GLYPH + 2) * ROWS as u32 + PAD * 2) * k
+                let (w, _) = client.size();
+                let line = ((GLYPH + 2) * k) as f32;
+                let width = |rows: &[String]| {
+                    rows.iter()
+                        .map(|r| r.chars().count() as u32)
+                        .max()
+                        .unwrap_or(0)
+                        * GLYPH
+                        * k
+                };
+                let (values, cycles) = self.rows.split_at(VALUE_ROWS.len());
+                let margin = (PAD * 2 * k) as f32;
+                let value_w = width(values) as f32;
+                let cycle_w = width(cycles) as f32;
+                let value_x = w as f32 - margin - value_w;
+                let gap = (GLYPH * k) as f32;
+                (0..ROWS)
+                    .map(|i| {
+                        if i < VALUE_ROWS.len() {
+                            [value_x, margin + line * i as f32, value_w, line]
+                        } else {
+                            // Two columns, row by row, in the top third's left.
+                            let j = i - VALUE_ROWS.len();
+                            let (col, row) = ((j % 2) as f32, (j / 2) as f32);
+                            [
+                                margin + col * (cycle_w + gap),
+                                margin + line * row,
+                                cycle_w,
+                                line,
+                            ]
+                        }
+                    })
+                    .collect()
             }
         }
     }
 
     /// The row under `at` (window pixels), if any.
     fn row_at(&self, client: &Client, at: Vec2) -> Option<usize> {
-        match self.path {
-            #[cfg(feature = "ui")]
-            Path::Ui => self.ui.row_at(at),
-            Path::Canvas => {
-                let k = Self::font_scale(client) as f32;
-                let (x0, y0) = ((PAD * 2) as f32 * k, (PAD * 2) as f32 * k);
-                let line = (GLYPH + 2) as f32 * k;
-                let width = (LABEL_WIDTH + 12) as f32 * GLYPH as f32 * k;
-                if at.x < x0 || at.x > x0 + width || at.y < y0 {
-                    return None;
-                }
-                let row = ((at.y - y0) / line) as usize;
-                (row < ROWS).then_some(row)
-            }
-        }
+        self.row_rects(client)
+            .iter()
+            .position(|[x, y, w, h]| at.x >= *x && at.x <= x + w && at.y >= *y && at.y <= y + h)
     }
 
     /// Cycles the row `row`, when it is one that cycles.
@@ -370,7 +388,7 @@ impl TouchPage {
             Cycle::Ring => self.ring = (self.ring + 1) % RINGS.len(),
             Cycle::Path => {
                 self.path = self.path.next();
-                self.layout_for = ((0, 0), 0.0, 0);
+                self.layout_for = ((0, 0), 0.0);
             }
         }
         console_line(&format!(
@@ -523,7 +541,8 @@ impl TouchPage {
             self.square(&mut frame, marker, 6 * k, [0.95, 0.55, 0.1, 1.0]);
         }
         if self.path == Path::Canvas {
-            self.canvas_panel(&mut frame, k);
+            let rects = self.row_rects(client);
+            self.canvas_panel(&mut frame, &rects, k);
             self.canvas_touch.style.ring_px = RINGS[self.ring];
             self.canvas_touch.force_prompt = self.force_prompt;
             self.canvas_touch
@@ -545,28 +564,26 @@ impl TouchPage {
         }
     }
 
-    /// The panel in the built-in font, `k` window pixels a font pixel.
-    fn canvas_panel(&self, frame: &mut CanvasFrame, k: u32) {
-        let line = (GLYPH + 2) * k;
-        let x0 = (PAD * 2 * k) as i32;
-        let y0 = (PAD * 2 * k) as i32;
-        let width = self
-            .rows
-            .iter()
-            .map(|r| r.chars().count() as u32)
-            .max()
-            .unwrap_or(0)
-            * GLYPH
-            * k;
-        if let Some(solid) = self.font.solid {
-            let mut q = CanvasQuad::new(
-                self.font.texture,
-                solid,
-                [x0 - (PAD * k) as i32, y0 - (PAD * k) as i32],
-            );
-            q.size = [width + 2 * PAD * k, line * ROWS as u32 + 2 * PAD * k];
-            q.tint = [0.02, 0.025, 0.03, 0.95];
-            frame.push(q);
+    /// The two panels in the built-in font, `k` window pixels a font pixel, at
+    /// [`TouchPage::row_rects`].
+    fn canvas_panel(&self, frame: &mut CanvasFrame, rects: &[[f32; 4]], k: u32) {
+        let pad = (PAD * k) as f32;
+        for range in [0..VALUE_ROWS.len(), VALUE_ROWS.len()..ROWS] {
+            let boxes = &rects[range];
+            let x0 = boxes.iter().map(|r| r[0]).fold(f32::MAX, f32::min);
+            let y0 = boxes.iter().map(|r| r[1]).fold(f32::MAX, f32::min);
+            let x1 = boxes.iter().map(|r| r[0] + r[2]).fold(0.0, f32::max);
+            let y1 = boxes.iter().map(|r| r[1] + r[3]).fold(0.0, f32::max);
+            if let Some(solid) = self.font.solid {
+                let mut q = CanvasQuad::new(
+                    self.font.texture,
+                    solid,
+                    [(x0 - pad) as i32, (y0 - pad) as i32],
+                );
+                q.size = [(x1 - x0 + 2.0 * pad) as u32, (y1 - y0 + 2.0 * pad) as u32];
+                q.tint = [0.02, 0.025, 0.03, 0.95];
+                frame.push(q);
+            }
         }
         for (i, row) in self.rows.iter().enumerate() {
             let tint = if i >= VALUE_ROWS.len() {
@@ -574,9 +591,12 @@ impl TouchPage {
             } else {
                 [0.9, 0.92, 0.95, 1.0]
             };
-            let y = y0 + (line * i as u32) as i32;
+            let [x, y, _, _] = rects[i];
             for mut q in self.font.quads(row, 0, 0, tint) {
-                q.dst = [x0 + q.dst[0] * k as i32, y + q.dst[1] * k as i32];
+                q.dst = [
+                    x as i32 + q.dst[0] * k as i32,
+                    y as i32 + q.dst[1] * k as i32,
+                ];
                 q.size = [q.size[0] * k, q.size[1] * k];
                 frame.push(q);
             }
@@ -661,7 +681,7 @@ impl TouchPage {
     /// Switches the drawing path.
     pub fn set_path(&mut self, path: Path) {
         self.path = path;
-        self.layout_for = ((0, 0), 0.0, 0);
+        self.layout_for = ((0, 0), 0.0);
     }
 }
 
@@ -738,18 +758,21 @@ pub fn tune() -> ChipSong {
 /// The UI path: `TouchUi` and a monospace panel through `Client::update_ui`.
 #[cfg(feature = "ui")]
 mod ui {
-    use euc_client::{Client, PANEL_SAMPLE_STYLE};
+    use euc_client::Client;
     use euc_input::TouchView;
-    use euc_math::Vec2;
     use euc_ui::{
         add_mono_font, Panel, PropValue, ReactiveCx, ScreenLayer, Signal, Text, TextSource,
         TouchButtonLook, TouchUi, UiNodeId, UiRootDesc, UiTree,
     };
 
-    use super::ROWS;
+    use super::{ROWS, VALUE_ROWS};
 
-    /// The rings' classes, one a width.
-    const RING_STYLE: &str = ".ring-5 { stroke-width: 5; } .off { display: none; }";
+    /// The rings' classes, one a width, and the two panels. `.off` comes last so that it wins
+    /// over the cycle panel's `display: grid`.
+    const RING_STYLE: &str = ".ring-5 { stroke-width: 5; }
+.value-panel { position: absolute; right: 12; top: 12; padding: 8 10; gap: 2; corner-radius: 4; font-size: 13; }
+.cycle-panel { position: absolute; left: 12; top: 12; padding: 6 8; gap: 3; corner-radius: 4; font-size: 13; display: grid; grid-template-columns: auto auto; }
+.off { display: none; }";
 
     pub(super) struct PanelUi {
         tree: UiTree,
@@ -757,6 +780,7 @@ mod ui {
         rows: Vec<Signal<String>>,
         row_nodes: Vec<UiNodeId>,
         panel: UiNodeId,
+        cycle_panel: UiNodeId,
         pub(super) touch: TouchUi,
         thick: bool,
         shown: bool,
@@ -779,21 +803,28 @@ mod ui {
                 scale: client.ui_scale(),
             });
             add_mono_font(tree.text_system()).map_err(|e| e.to_string())?;
-            tree.add_style_sheet(PANEL_SAMPLE_STYLE)
-                .map_err(|e| e.to_string())?;
             tree.add_style_sheet(RING_STYLE)
                 .map_err(|e| e.to_string())?;
             let mut cx = ReactiveCx::new();
             let (_, root) = tree.push_screen(ScreenLayer::Hud);
             let panel = tree.insert(root, Panel).map_err(|e| e.to_string())?;
             tree.add_class(panel, "mono");
-            tree.add_class(panel, "sample-panel");
+            tree.add_class(panel, "value-panel");
+            // The rows that take taps, two columns at the top left, clear of the controls.
+            let cycle_panel = tree.insert(root, Panel).map_err(|e| e.to_string())?;
+            tree.add_class(cycle_panel, "mono");
+            tree.add_class(cycle_panel, "cycle-panel");
             let mut rows = Vec::new();
             let mut row_nodes = Vec::new();
-            for _ in 0..ROWS {
+            for i in 0..ROWS {
                 let value = cx.signal(String::new());
+                let parent = if i < VALUE_ROWS.len() {
+                    panel
+                } else {
+                    cycle_panel
+                };
                 let node = tree
-                    .insert(panel, Text::new(TextSource::Raw(String::new())))
+                    .insert(parent, Text::new(TextSource::Raw(String::new())))
                     .map_err(|e| e.to_string())?;
                 let shown = value;
                 tree.bind(&cx, node, "text", move |cx| {
@@ -810,6 +841,7 @@ mod ui {
                 rows,
                 row_nodes,
                 panel,
+                cycle_panel,
                 touch,
                 thick: false,
                 shown: true,
@@ -824,18 +856,15 @@ mod ui {
             self.touch.set_buttons(&mut self.tree, looks(labels));
         }
 
-        pub(super) fn panel_bottom(&self) -> u32 {
-            self.tree
-                .layout_rect(self.panel)
-                .map_or(0, |r| (r.y + r.h).ceil().max(0.0) as u32)
-        }
-
-        pub(super) fn row_at(&self, at: Vec2) -> Option<usize> {
-            self.row_nodes.iter().position(|node| {
-                self.tree.layout_rect(*node).is_some_and(|r| {
-                    at.x >= r.x && at.x <= r.x + r.w && at.y >= r.y && at.y <= r.y + r.h
+        pub(super) fn row_rects(&self) -> Vec<[f32; 4]> {
+            self.row_nodes
+                .iter()
+                .map(|node| {
+                    self.tree
+                        .layout_rect(*node)
+                        .map_or([0.0; 4], |r| [r.x, r.y, r.w, r.h])
                 })
-            })
+                .collect()
         }
 
         /// Lets the glyphs land, for a test's frame.
@@ -871,7 +900,10 @@ mod ui {
             if shown != self.shown {
                 self.shown = shown;
                 let touch_root = self.tree.screen_root(self.touch.screen());
-                for node in [Some(self.panel), touch_root].into_iter().flatten() {
+                for node in [Some(self.panel), Some(self.cycle_panel), touch_root]
+                    .into_iter()
+                    .flatten()
+                {
                     if shown {
                         self.tree.remove_class(node, "off");
                     } else {

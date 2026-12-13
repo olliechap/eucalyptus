@@ -3,6 +3,7 @@
 
 use euc_client::{start_game, Client, ClientDesc};
 use euc_input::TouchControls;
+use euc_reflect::settings::SettingValue;
 use web_touch::{input, Path, TouchPage};
 
 fn client(width: u32, height: u32) -> Client {
@@ -66,7 +67,7 @@ fn a_landscape_window_shows_the_controls_and_no_prompt() {
             !floor.contains(&px(button.x, button.y)),
             "{path:?}: the button is drawn at {button:?}"
         );
-        // The panel's dark box at the top left.
+        // The rows' dark box at the top left.
         let inside = px(14.0, 14.0);
         assert!(inside.iter().all(|c| *c < 60), "{path:?}: panel {inside:?}");
     }
@@ -96,5 +97,54 @@ fn an_upright_window_shows_the_prompt_once_touch_is_in_use() {
             px(w - 18, h - 2),
             "{path:?}: one flat prompt"
         );
+    }
+}
+
+/// The rows a tap cycles stay clear of the stick's region and the buttons, at both `ui.scale`
+/// values the scale row gives, so a finger on a row is never a finger on a control; the layout is
+/// `thumb_layout`'s own.
+#[test]
+fn the_rows_that_take_taps_are_clear_of_the_controls() {
+    for path in paths() {
+        for scale in [1.0, 1.5] {
+            let (mut client, mut page) = page(640, 360, path);
+            client
+                .settings
+                .apply("ui.scale", SettingValue::Float(scale))
+                .unwrap();
+            client.apply_settings();
+            page.draw_once(&mut client).unwrap();
+            let layout = client.input.runtime.map.touch_layout().clone();
+            let stick = layout.sticks[0].region;
+            assert_eq!(
+                stick.min.y, 120.0,
+                "{path:?}: thumb_layout's region, unchanged"
+            );
+            let rects = page.row_rects(&client);
+            let cycles = &rects[rects.len() - 5..];
+            for (i, [x, y, w, h]) in cycles.iter().enumerate() {
+                assert!(*w > 0.0 && *h > 0.0, "{path:?} {scale}: row {i} has no box");
+                let overlaps_stick = *x < stick.max.x && x + w > stick.min.x && y + h > stick.min.y;
+                assert!(
+                    !overlaps_stick,
+                    "{path:?} {scale}: row {i} {:?} meets the stick's region",
+                    [x, y, w, h]
+                );
+                for (b, button) in layout.buttons.iter().enumerate() {
+                    let cx = button.center.x.clamp(*x, x + w);
+                    let cy = button.center.y.clamp(*y, y + h);
+                    let d =
+                        ((cx - button.center.x).powi(2) + (cy - button.center.y).powi(2)).sqrt();
+                    assert!(
+                        d > button.radius_px,
+                        "{path:?} {scale}: row {i} meets button {b}"
+                    );
+                }
+                assert!(
+                    x + w <= 640.0 && *x >= 0.0,
+                    "{path:?} {scale}: row {i} off the window"
+                );
+            }
+        }
     }
 }

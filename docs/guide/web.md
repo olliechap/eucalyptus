@@ -21,7 +21,9 @@ the page, which the client fetches and reads from memory.
 `--features <list>` and `--no-default-features` pick the game's features for the build. To
 play it on a phone, an Android phone on USB reaches the loopback port after `adb reverse
 tcp:8000 tcp:8000`; `--listen 0.0.0.0` serves it to the whole network instead (anyone on it can
-then load the page), and the default stays loopback.
+then load the page), and the default stays loopback. A LAN address is not a secure context, so
+the page has no WebGPU there and runs on WebGL2; for WebGPU on a phone use `adb reverse`
+(localhost) or an HTTPS host.
 
 The wasm is built under the engine's target folder (`engine/target/web-games/<game folder>-<hash>`,
 one per game, kept between runs), not in the game's own `target/`, so a game on a mount that

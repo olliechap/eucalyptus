@@ -810,19 +810,46 @@ pub fn serve(dir: &Path, port: u16, on: Option<IpAddr>) -> Result<(), String> {
     let address = on.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
     let listener = TcpListener::bind(SocketAddr::new(address, port))
         .map_err(|err| format!("could not listen on {address}:{port}: {err}"))?;
-    if !address.is_loopback() {
+    if address.is_loopback() {
         println!(
-            "web: listening on {address}:{port}, beyond this machine: anyone on the network can load the page"
+            "web: serving {} on http://{}/ (Ctrl+C stops)",
+            dir.display(),
+            SocketAddr::new(address, port)
         );
+        listen(&listener, dir, true);
+        return Ok(());
     }
     println!(
-        "web: serving {} on http://{}/ (Ctrl+C stops)",
-        dir.display(),
-        SocketAddr::new(address, port)
+        "web: listening on {address}:{port}, beyond this machine: anyone on the network can load the page"
     );
-    listen(&listener, dir, true);
+    let url = if address.is_unspecified() {
+        format!("http://<this machine's LAN address>:{port}/")
+    } else {
+        format!("http://{}/", SocketAddr::new(address, port))
+    };
+    println!(
+        "web: serving {} on {url} (Ctrl+C stops; at most {WIDE_CONNECTIONS} connections at once)",
+        dir.display()
+    );
+    println!(
+        "web: a LAN address is not a secure context, so the page has no WebGPU there and runs on WebGL2; for WebGPU on a phone use `adb reverse` (localhost) or an HTTPS host"
+    );
+    listen_limited(
+        &listener,
+        dir,
+        true,
+        Caching::NoStore,
+        Some(WIDE_CONNECTIONS),
+    );
     Ok(())
 }
+
+/// The most connections `serve` answers at once when it listens beyond loopback (`--listen`);
+/// one past it is closed unanswered.
+pub(crate) const WIDE_CONNECTIONS: usize = 64;
+
+/// The most bytes a request's line and headers may take; a longer head is answered 431.
+pub(crate) const HEAD_CAP: u64 = 16 * 1024;
 
 /// Answers every connection `listener` takes, each on its own thread: a browser opens
 /// connections it may never send a request on (preconnects), and one of those must not hold up
@@ -864,16 +891,43 @@ fn content_hashed(name: &str) -> bool {
 
 /// [`listen`] with a choice of caching.
 pub(crate) fn listen_with(listener: &TcpListener, dir: &Path, report: bool, caching: Caching) {
+    listen_limited(listener, dir, report, caching, None);
+}
+
+/// [`listen_with`], answering at most `limit` connections at once when it is given: one past it
+/// is closed unanswered.
+fn listen_limited(
+    listener: &TcpListener,
+    dir: &Path,
+    report: bool,
+    caching: Caching,
+    limit: Option<usize>,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     const IDLE: std::time::Duration = std::time::Duration::from_secs(10);
+    let open = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
+                if let Some(limit) = limit
+                    && open.load(Ordering::Acquire) >= limit
+                {
+                    if report {
+                        eprintln!("web: {limit} connections open; closed one more");
+                    }
+                    drop(stream);
+                    continue;
+                }
+                open.fetch_add(1, Ordering::AcqRel);
+                let open = Arc::clone(&open);
                 let dir = dir.to_path_buf();
                 std::thread::spawn(move || {
                     let answered = stream
                         .set_read_timeout(Some(IDLE))
                         .map_err(|err| err.to_string())
                         .and_then(|()| answer(stream, &dir, caching));
+                    open.fetch_sub(1, Ordering::AcqRel);
                     if let (Err(err), true) = (answered, report) {
                         eprintln!("web: {err}");
                     }
@@ -898,33 +952,64 @@ pub(crate) fn read_range<R: Read + Seek>(
 }
 
 /// Answers one request on `stream` with the file it names under `dir`.
-fn answer(mut stream: TcpStream, dir: &Path, caching: Caching) -> Result<(), String> {
-    let mut reader = BufReader::new(&stream);
-    let mut request = String::new();
-    reader
-        .read_line(&mut request)
+/// A request's line and the headers the server reads.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Head {
+    request: String,
+    accepts: String,
+    range: Option<String>,
+}
+
+/// Reads a request's line and headers to the blank line from `source`, reading no more than
+/// [`HEAD_CAP`] bytes: `Ok(None)` when the head passes it.
+fn read_head(source: impl Read) -> Result<Option<Head>, String> {
+    let mut reader = BufReader::new(source.take(HEAD_CAP));
+    let mut head = Head::default();
+    let mut used = reader
+        .read_line(&mut head.request)
         .map_err(|err| err.to_string())?;
     // Read the headers to the blank line, so the client sees its request taken.
     let mut header = String::new();
-    let mut accepts = String::new();
-    let mut range = None;
-    while reader
-        .read_line(&mut header)
-        .map_err(|err| err.to_string())?
-        > 2
-    {
-        if let Some((name, value)) = header.split_once(':')
-            && name.trim().eq_ignore_ascii_case("accept-encoding")
-        {
-            accepts = value.trim().to_string();
+    loop {
+        let n = reader
+            .read_line(&mut header)
+            .map_err(|err| err.to_string())?;
+        used += n;
+        // The cap reached before a whole line: the head is too long.
+        if used as u64 >= HEAD_CAP && !header.ends_with('\n') {
+            return Ok(None);
         }
-        if let Some((name, value)) = header.split_once(':')
-            && name.trim().eq_ignore_ascii_case("range")
-        {
-            range = Some(value.trim().to_string());
+        if n <= 2 {
+            return Ok(Some(head));
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("accept-encoding") {
+                head.accepts = value.trim().to_string();
+            }
+            if name.trim().eq_ignore_ascii_case("range") {
+                head.range = Some(value.trim().to_string());
+            }
         }
         header.clear();
     }
+}
+
+fn answer(mut stream: TcpStream, dir: &Path, caching: Caching) -> Result<(), String> {
+    let Some(Head {
+        request,
+        accepts,
+        range,
+    }) = read_head(&stream)?
+    else {
+        stream
+            .write_all(
+                b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .map_err(|err| err.to_string())?;
+        return Err(format!(
+            "a request head over {HEAD_CAP} bytes: answered 431"
+        ));
+    };
     let mut parts = request.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let mut encoding = None;
@@ -2639,6 +2724,31 @@ mod tests {
         let page = page_with("g", Some(("https://gw.test", &[])));
         assert!(page.contains("euc-gateway"), "{page}");
         assert!(!page.contains("cert-hashes"), "{page}");
+    }
+
+    #[test]
+    fn a_request_head_past_the_cap_is_refused() {
+        let ok = b"GET /index.html HTTP/1.1\r\nHost: x\r\nAccept-Encoding: br, gzip\r\nRange: bytes=0-9\r\n\r\n";
+        let head = read_head(&ok[..]).unwrap().unwrap();
+        assert_eq!(head.request.trim(), "GET /index.html HTTP/1.1");
+        assert_eq!(head.accepts, "br, gzip");
+        assert_eq!(head.range.as_deref(), Some("bytes=0-9"));
+        // One long header, then many short ones: each passes the cap before the blank line.
+        let mut long = b"GET / HTTP/1.1\r\nX: ".to_vec();
+        long.extend(std::iter::repeat_n(b'a', HEAD_CAP as usize));
+        long.extend(b"\r\n\r\n");
+        assert_eq!(read_head(&long[..]).unwrap(), None);
+        let mut many = b"GET / HTTP/1.1\r\n".to_vec();
+        while many.len() as u64 <= HEAD_CAP {
+            many.extend(b"X-Pad: 0123456789\r\n");
+        }
+        many.extend(b"\r\n");
+        assert_eq!(read_head(&many[..]).unwrap(), None);
+        // A head just under the cap is read.
+        let mut under = b"GET / HTTP/1.1\r\nX: ".to_vec();
+        under.extend(std::iter::repeat_n(b'a', HEAD_CAP as usize - 64));
+        under.extend(b"\r\n\r\n");
+        assert!(read_head(&under[..]).unwrap().is_some());
     }
 
     #[test]

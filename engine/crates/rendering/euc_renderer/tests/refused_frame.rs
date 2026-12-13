@@ -85,7 +85,7 @@ fn a_frame_the_backend_refused_fails_naming_its_pass_and_group() {
         // Nothing to refuse on such a device; where a GPU is required (lavapipe in the gate)
         // the skip would pass the test vacuously, so it fails instead.
         assert!(
-            std::env::var_os("EUC_REQUIRE_GPU").is_none(),
+            !euc_rhi::gpu_required(),
             "this device's binding limit ({} B) is its largest buffer: nothing to refuse",
             caps.max_storage_buffer_binding_size
         );

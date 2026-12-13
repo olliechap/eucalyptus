@@ -2555,18 +2555,28 @@ DER `QuicServerTls` parses are wiped (a test-only hook, as ONLN-27's).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | TRAN-42 | todo |
+| P4w | M | TRAN-42 | todo |
 
 **Goal.** Filed by `reviews/p4w-pr1057-review.md` (F1). TRAN-42 starts each WebTransport
 session at the floor plus the gateway's 64 bytes and refuses a session that cannot carry the
-floor. Three things it left: the gateway's relayed UDP connection to the server should take the
-MTU the session carries, not transport's default; the gateway should refuse to start when
-`net.mtu_floor` plus `DATAGRAM_OVERHEAD` passes 1452 (the largest datagram a 1500-byte path holds
-over IPv6), since every session would then be refused; and `--mtu-floor` should be checked
-against the setting's range as the saved value is.
+floor. F1's main point: pass the gateway session's datagram limit to the server in the relay
+framing, and hold the relayed connection at min(floor, the session's limit), but never below
+`MIN_WEB_DATAGRAM`, instead of refusing it. Then a player on a 1280-byte path plays rather than
+being refused (`reviews/done-sweep/sweep4-ruling.md` row 6 relies on this case). Also left: the
+gateway should refuse to start when `net.mtu_floor` plus `DATAGRAM_OVERHEAD` passes 1452 (the
+largest datagram a 1500-byte path holds over IPv6), since every session would then be refused;
+`--mtu-floor` should be checked against the setting's range as the saved value is; and the
+defaults test should hold `GatewayConfig::default().mtu_floor` against its declaration in
+`transport.settings.ron`. Sized M because the relay framing changes on both sides.
 
-**Tests.** The relayed connection's MTU follows the session's; a floor past the limit stops the
-gateway at start with a message naming both numbers; `--mtu-floor` out of range is refused.
+**Tests.** A session whose datagram limit is below the floor but at least `MIN_WEB_DATAGRAM`
+opens, the server sends at that limit, and nothing is refused; the relayed connection's MTU
+follows the session's; a session below `MIN_WEB_DATAGRAM` is still refused; a floor past the
+limit stops the gateway at start with a message naming both numbers; `--mtu-floor` out of range
+is refused; `GatewayConfig::default().mtu_floor` equals the setting's declared default.
+
+**Done when.** The named tests pass, and so do `cargo run -p xtask -- web-net` and the full
+`cargo run -p xtask -- ci`.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway").
 
@@ -2581,6 +2591,8 @@ signer from a wiped key buffer and checks that the key matches the certificate. 
 a good pair and the wipe. Add the refusals: an empty key file, and a key the ring provider
 refuses (a key of an unsupported kind), each refused with an error that names no key bytes and
 still wiping the buffer it parsed.
+
+**Done when.** The two tests pass, and so does `cargo test -p euc_tls --features quic`.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway"); TLS
 (`euc_tls`).

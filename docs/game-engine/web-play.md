@@ -143,7 +143,10 @@ quiet tune, through `TouchUi` or `TouchCanvas` (`--no-default-features` builds t
 alone). Serve it with `xtask web --manifest-path engine/xtask/fixtures/web_touch/Cargo.toml --out
 <dir> --serve 8080`; an Android phone on USB reaches it after `adb reverse tcp:8080 tcp:8080` at
 `http://localhost:8080`, and a phone on the same network after adding `--listen 0.0.0.0` (the
-default stays loopback; anyone on that network can then load the page).
+default stays loopback; anyone on that network can then load the page, and the server answers
+at most 64 connections at once and refuses a request head over 16 KiB). A LAN address is not a
+secure context, so the page has no WebGPU there and runs on WebGL2 only: a WebGPU run on a phone
+needs Android with `adb reverse` (localhost) or an HTTPS host.
 
 ## Decisions it touches
 
