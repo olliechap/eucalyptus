@@ -1538,6 +1538,30 @@ pub fn check_changed(
         .collect()
 }
 
+/// Condition 7: the problem an unlabelled pipeline in a run makes.
+pub fn unlabelled(found: &BTreeMap<Pair, Counts>) -> Option<String> {
+    let count = found
+        .keys()
+        .filter(|(label, _)| label == UNLABELLED)
+        .count();
+    (count > 0).then(|| {
+        format!("{count} unlabelled pipelines; an unlabelled pipeline cannot be tracked, give it a label")
+    })
+}
+
+/// Condition 5's ratchet: each `profile_absent` label the full run saw under the profile.
+pub fn absent_but_seen(absent: &BTreeSet<String>, seen: &BTreeSet<String>) -> Vec<String> {
+    absent
+        .iter()
+        .filter(|label| seen.contains(*label))
+        .map(|label| {
+            format!(
+                "{label} is created under the profile; remove it from profile_absent in {TARGETS}"
+            )
+        })
+        .collect()
+}
+
 /// The targets entry for a test, as `--update` writes it.
 fn entry(test: &TestId) -> String {
     format!(
@@ -1771,8 +1795,7 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
     let mut problems = Vec::new();
 
     // Condition 7: an unlabelled pipeline cannot be tracked.
-    if found.keys().any(|(label, _)| label == UNLABELLED) {
-        let message = "an unlabelled pipeline cannot be tracked; give it a label".to_string();
+    if let Some(message) = unlabelled(&found) {
         if UNLABELLED_FAILS {
             problems.push(message);
         } else {
@@ -1908,11 +1931,7 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
 
     if args.full {
         // Condition 5: the profile_absent list can only be kept true.
-        for label in absent.iter().filter(|l| seen.contains(*l)) {
-            problems.push(format!(
-                "{label} is created under the profile; remove it from profile_absent in {TARGETS}"
-            ));
-        }
+        problems.extend(absent_but_seen(&absent, &seen));
         // Condition 4e, informational.
         let (unaccounted, uncreated) = audit_labels(&sources, &helpers, &seen, &absent);
         println!(
@@ -2100,14 +2119,39 @@ mod tests {
         }
     }
 
-    /// Condition 7: an empty label is read as `<unlabelled>`.
+    /// Condition 7: an empty label is read as `<unlabelled>` and reported.
     #[test]
-    fn an_unlabelled_pipeline_is_logged() {
+    fn an_unlabelled_pipeline_is_logged_and_reported() {
         let line = format!("{COUNT_LINE}  sig=ab vertex=0 fragment=0 compute=1 test=t");
         let logged = parse_line(&line).unwrap();
         assert_eq!(logged.label, UNLABELLED);
         assert_eq!(logged.counts, [0, 0, 1]);
         assert!(parse_line(&format!("{COUNT_LINE} sig=ab vertex=0")).is_none());
+        let found = pairs(&[logged]);
+        assert!(unlabelled(&found).unwrap().contains("give it a label"));
+        let labelled = pairs(&[parse_line(&line.replace("  sig", " post.a sig")).unwrap()]);
+        assert_eq!(unlabelled(&labelled), None);
+    }
+
+    /// Condition 5: a `profile_absent` label the profile creates fails `--full`.
+    #[test]
+    fn the_profile_absent_list_is_kept_true() {
+        let absent = BTreeSet::from([
+            "renderer.wireframe.static".to_string(),
+            "post.seen".to_string(),
+        ]);
+        let seen = BTreeSet::from(["post.seen".to_string(), "post.other".to_string()]);
+        let problems = absent_but_seen(&absent, &seen);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].starts_with("post.seen is created under the profile"));
+        let targets = Targets::parse(
+            "(profile_absent: [(label: \"renderer.wireframe.static\", reason: \"no polygon mode\")], tests: [])",
+        )
+        .unwrap();
+        assert_eq!(
+            targets.absent_labels(),
+            BTreeSet::from(["renderer.wireframe.static".to_string()])
+        );
     }
 
     /// Condition 6: `test.*` pairs never enter the cover or the uncovered set.
