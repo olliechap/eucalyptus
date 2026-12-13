@@ -3209,6 +3209,220 @@ fn a_png_key_is_pinned_and_sheets_key_on_their_own_input() {
     );
 }
 
+/// An Aseprite export with trimmed frames, a merged duplicate, two directions, a ping-pong
+/// with `repeat` and an event, at `chars/hero.sheet.json`, and its PNG with every texel
+/// distinct. Returns the export's sheet.
+#[cfg(import)]
+fn write_rich_sheet(project: &Project) -> crate::SpriteSheetIr {
+    use crate::sprite_sheet::tests::{aseprite, frame};
+    let rgba: Vec<u8> = (0..8 * 4u32)
+        .flat_map(|i| [(i % 8 * 30) as u8, (i / 8 * 60) as u8, 9, 255])
+        .collect();
+    let png = encode_png(8, 4, &rgba).unwrap();
+    project.write("chars/hero.png", &png);
+    let mut hop = serde_json::json!({ "name": "hop/0", "from": 0, "to": 1, "direction": "pingpong",
+        "repeat": "2", "data": "event: land@1" });
+    let doc = aseprite(
+        vec![
+            frame([0, 0, 4, 4], [0, 0], [4, 4], 100),
+            frame([4, 0, 2, 3], [1, 1], [4, 4], 120),
+            frame([0, 0, 4, 4], [0, 0], [4, 4], 100),
+            frame([6, 0, 2, 2], [2, 2], [4, 4], 120),
+        ],
+        serde_json::json!({ "frameTags": [hop.take(), {
+            "name": "hop/1", "from": 2, "to": 3, "direction": "pingpong", "repeat": "2"
+        }] }),
+    );
+    let json = serde_json::to_vec_pretty(&doc).unwrap();
+    project.write("chars/hero.sheet.json", &json);
+    crate::import_sprite_sheet("chars/hero.sheet.json", &json, None, &mut |_| {
+        Ok(png.clone())
+    })
+    .unwrap()
+    .0
+}
+
+/// A manifest at `chars/hero.msheet` describing what [`write_sheet`] writes.
+#[cfg(import)]
+fn write_msheet(project: &Project, grey_scale: u32) {
+    write_sheet(project, grey_scale);
+    std::fs::remove_file(project.content().join("chars/hero.sheet.json")).unwrap();
+    project.write(
+        "chars/hero.msheet",
+        br#"(
+    format: 1,
+    image: "hero.png",
+    layout: Grid(
+        frame: (2, 2),
+    ),
+    clips: [
+        (
+            name: "idle",
+            durations_ms: [100, 150],
+            mode: PingPong,
+            events: [(name: "blink", frame: 1)],
+        ),
+    ],
+)
+"#,
+    );
+}
+
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
+#[test]
+fn msheet_and_aseprite_cook_the_same_record() {
+    let project = Project::new("msheet-same");
+    let ir = write_rich_sheet(&project);
+    assert_eq!(ir.directions, 2);
+    let crate::SheetLayout::Table { frames, .. } = &ir.layout else {
+        panic!("a table");
+    };
+    // The duplicate frame was merged.
+    assert_eq!(frames.len(), 3);
+    let manifest = crate::SheetManifest::from_ir(&ir, "hero.png");
+    project.write("chars/hero.msheet", manifest.to_ron().as_bytes());
+    let report = dev_cook(&project, &project.cooker());
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let aseprite = artifact(&report, "chars/hero.sheet.json").bytes.clone();
+    let msheet = artifact(&report, "chars/hero.msheet").bytes.clone();
+    assert_eq!(msheet, aseprite);
+    assert_eq!(crate::SpriteSheetIr::decode(&msheet).unwrap(), ir);
+}
+
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
+#[test]
+fn msheet_cook_twice_identical() {
+    let cook = |name: &str| {
+        let project = Project::new(name);
+        write_msheet(&project, 60);
+        let report = dev_cook(&project, &project.cooker());
+        assert!(report.errors().is_empty(), "{:?}", report.errors());
+        artifact(&report, "chars/hero.msheet").bytes.clone()
+    };
+    let first = cook("msheet-twice-a");
+    assert_eq!(first, cook("msheet-twice-b"));
+    let sheet = crate::SpriteSheetIr::decode(&first).unwrap();
+    assert_eq!(sheet.texture_size, [4, 2]);
+    assert_eq!(sheet.clips[0].events[0].name, "blink");
+}
+
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
+#[test]
+fn msheet_png_is_a_build_reference() {
+    use crate::hot_reload::HotReload;
+    use euc_io::Vfs;
+    use std::time::Instant;
+    let project = Project::new("msheet-edges");
+    write_msheet(&project, 60);
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let target = CookTarget::editor();
+    let report = cooker
+        .cook(&mut db, &target, CookMode::Development, None)
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let sheet = db.by_path("chars/hero.msheet").unwrap();
+    let png = db.by_path("chars/hero.png").unwrap();
+    assert_eq!(db.get(sheet).unwrap().type_id, types::SPRITE_SHEET);
+    assert_eq!(
+        db.get(sheet).unwrap().importer.as_ref().unwrap().name,
+        "msheet"
+    );
+    assert_eq!(
+        db.graph().edges(sheet),
+        [(png, euc_asset_db::EdgeKind::Build)]
+    );
+    let vfs = Vfs::new();
+    let mut hot = HotReload::new(&cooker, target);
+    assert!(hot
+        .poll(&cooker, &mut db, Some(&vfs), Instant::now())
+        .unwrap()
+        .is_empty());
+    let before = db.get(sheet).unwrap().cooked[0].hash;
+    write_sheet(&project, 70);
+    let changes = hot
+        .poll(&cooker, &mut db, Some(&vfs), Instant::now())
+        .unwrap();
+    let change = changes.iter().find(|c| c.path == "chars/hero.png").unwrap();
+    assert!(change.recooked.contains(&sheet), "{changes:?}");
+    assert_ne!(db.get(sheet).unwrap().cooked[0].hash, before);
+}
+
+/// An `.msheet` keys on its own `msheet` input as well as the sheets' `sprite-sheet` one; an
+/// Aseprite sheet's key is the one it had before APIPE-18.
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
+#[test]
+fn msheet_keys_on_its_own_input() {
+    let project = Project::new("msheet-key");
+    write_sheet(&project, 60);
+    project.write(
+        "chars/hero.msheet",
+        &std::fs::read(project.content().join("chars/hero.sheet.json")).unwrap(),
+    );
+    let cooker = project.cooker();
+    // The `.msheet` holds JSON, so it fails to cook; its key does not need it to cook.
+    let _ = dev_cook(&project, &cooker);
+    for (path, id) in [
+        (
+            "chars/hero.sheet.json",
+            0x0190_0000_0000_7000_8000_0000_0000_0002u128,
+        ),
+        (
+            "chars/hero.msheet",
+            0x0190_0000_0000_7000_8000_0000_0000_0003,
+        ),
+    ] {
+        let meta_path = project.content().join(format!("{path}.meta"));
+        let text = std::fs::read_to_string(&meta_path).unwrap();
+        let mut meta = euc_asset_db::MetaFile::parse(&text, path).unwrap();
+        meta.id = AssetId(id);
+        meta.write(&meta_path).unwrap();
+    }
+    let db = project.db();
+    let target = CookTarget::editor();
+    let json = cooker.source_key_hex(&db, &target, "chars/hero.sheet.json");
+    let msheet = cooker.source_key_hex(&db, &target, "chars/hero.msheet");
+    // The key this test gives on `main` before APIPE-18 (at `178b609e`).
+    assert_eq!(
+        json,
+        "e76e688f73698a5e54c64e1693c9439385fd8834022147dba338aff0869eab46"
+    );
+    assert_ne!(msheet, json);
+}
+
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
+#[test]
+fn content_msheet_folder_matches_package() {
+    use crate::content::{Content, ContentSource};
+    let project = Project::new("msheet-content");
+    write_msheet(&project, 60);
+    let out = project.0.join("out");
+    let report = project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    let package = Content::open(ContentSource::at(out.join("editor"))).unwrap();
+    let loose = folder.sprite_sheet("chars/hero.msheet").unwrap();
+    assert_eq!(package.sprite_sheet("chars/hero.msheet").unwrap(), loose);
+    assert_eq!(loose.clips[0].mode, crate::ClipMode::PingPong);
+    for content in [&folder, &package] {
+        let err = content.read("chars/hero.msheet").unwrap_err().to_string();
+        assert!(err.contains("Content::sprite_sheet"), "{err}");
+    }
+}
+
 /// A cooker for `project` with the shared cache at `share` (APIPE-09).
 #[cfg(mesh)]
 fn shared_cooker(project: &Project, share: &str, write: bool) -> Result<Cooker, crate::AssetError> {
