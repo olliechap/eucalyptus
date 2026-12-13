@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, TryLockError};
 
 use euc_ecs::{EntityGuid, World};
-use euc_world::{CellDeltas, CellId, WorldPartition};
+use euc_world::{CellDeltas, CellId, WorldError, WorldPartition};
 
 use crate::save::{CellDelta, CellStore, SaveError, SavedCells};
 
@@ -75,7 +75,8 @@ pub fn save_partition_cells<B: AsRef<[u8]>>(
 /// ([`WorldPartition::load_deltas`]): each cell's delta for when it next activates, and the
 /// tombstones as the ones no cell has taken yet, which the cell that authors each takes into its
 /// own delta. Turns persistence on. A delta that does not decode, or a cell listed twice, is
-/// [`SaveError::Corrupt`]; live cells are [`SaveError::Cells`]. Nothing changes on a refusal.
+/// [`SaveError::Corrupt`]; a delta from a newer build is [`SaveError::TooNew`]; live cells are
+/// [`SaveError::Cells`]. Nothing changes on a refusal.
 pub fn load_partition_cells<B: AsRef<[u8]>>(
     partition: &mut WorldPartition<B>,
     cells: &[CellDelta],
@@ -90,8 +91,14 @@ pub fn load_partition_cells<B: AsRef<[u8]>>(
                 saved.cell
             )));
         }
-        let delta = euc_world::CellDelta::decode(&saved.data)
-            .map_err(|e| SaveError::Corrupt(format!("cell {:#x}: {e}", saved.cell)))?;
+        let delta = euc_world::CellDelta::decode(&saved.data).map_err(|e| match e {
+            WorldError::DeltaTooNew { found, supported } => SaveError::TooNew {
+                cell: saved.cell,
+                found,
+                supported,
+            },
+            e => SaveError::Corrupt(format!("cell {:#x}: {e}", saved.cell)),
+        })?;
         deltas.set(CellId::from_bits(saved.cell), delta);
     }
     deltas.unplaced = tombstones.iter().copied().collect();

@@ -336,6 +336,39 @@ impl World {
         sets
     }
 
+    /// Which systems, by global index, are members of `set` in `label`: put in it or in a set
+    /// nested in it at any depth (ECS-12b). A nesting cycle ends the walk, never loops.
+    pub(crate) fn set_members(&self, label: ScheduleLabel, set: SystemSet) -> Vec<bool> {
+        let entries: Vec<&SetEntry> = self
+            .set_entries
+            .iter()
+            .filter(|entry| entry.label == label)
+            .collect();
+        let mut inside = vec![set];
+        loop {
+            let before = inside.len();
+            for entry in &entries {
+                if !inside.contains(&entry.set)
+                    && entry.parents.iter().any(|parent| inside.contains(parent))
+                {
+                    inside.push(entry.set);
+                }
+            }
+            if inside.len() == before {
+                break;
+            }
+        }
+        (0..self.systems.len())
+            .map(|index| {
+                self.systems[index].label == label
+                    && self
+                        .sets_of(index)
+                        .iter()
+                        .any(|direct| inside.contains(direct))
+            })
+            .collect()
+    }
+
     /// `label`'s graph: nodes, edges, the order Kahn's algorithm reaches and what it leaves.
     pub(crate) fn schedule_graph(&self, label: ScheduleLabel) -> Graph {
         let systems: Vec<usize> = self

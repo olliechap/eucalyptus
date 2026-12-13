@@ -1436,7 +1436,7 @@ region are refused with no key written, through a test-only counter) and
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ONLN-28 | todo |
+| P4m | S | ONLN-28 | review |
 
 **Goal.** Filed by `reviews/p4m-pr1028-review.md` (condition 3b). ONLN-28 wipes the `Bearer`
 header, the request bytes and the transport's queued token copy, but the client's long-lived copy,
@@ -1448,6 +1448,21 @@ reply's decode buffers that held it.
 
 **Tests.** With the ONLN-20 wipe hook: a sign-out and a client drop wipe the stored token; a Login
 call's request body is wiped once encoded.
+
+**Built.** `euc_online::wiped::Wiped` (crate-private): bytes wiped through `zeroize` on drop,
+`Debug` printing only the length, named for the ONLN-20 wipe hook. `SessionState::auth` is
+`Option<Wiped>`, so the token is wiped wherever the session lets it go: `clear_if` (an
+`Unauthenticated` reply, a deletion), a new login's replacement, and the client's drop. `login`
+wipes the `LoginRequest`'s platform token once `start` has encoded it, whether or not the call
+started. `poll_at` wipes a Login reply's bytes once decoded, and the decode moves the reply's
+token into a `Wiped` before checking the reply, so a refused reply (no token, no profile) leaves
+no copy. `GrpcWebTransport`'s `CallState::Queued::request` is a `Wiped`, dropped right after
+`encode_request` (and so wiped when a queued call is cancelled, failed or forgotten). Not wiped:
+prost's decode internals, `FakeOnline`'s copies and the page's JS strings. Tests:
+`a_client_drop_wipes_the_stored_token`, `a_sign_out_wipes_the_stored_token` and
+`a_refused_login_reply_leaves_no_token` (`client.rs`, with the Login request and reply checked on
+the way in each), and `a_login_request_body_is_wiped_once_encoded` (`grpc_web_transport.rs`, with a
+cancel while queued).
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
 

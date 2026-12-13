@@ -49,6 +49,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use crate::grpc_web::{self, MAX_AUTH_BYTES, MAX_MESSAGE_BYTES};
+use crate::wiped::Wiped;
 use crate::{CallId, CallPoll, Method, OnlineError, OnlineTransport, REPLY_LINGER};
 
 /// The most open connections, one call each.
@@ -79,7 +80,9 @@ enum CallState {
     Queued {
         /// The caller's account token, copied for this call and wiped when dropped (ONLN-28).
         auth: Option<zeroize::Zeroizing<Vec<u8>>>,
-        request: Vec<u8>,
+        /// The encoded request; a Login's holds the platform token. Wiped once encoded, or
+        /// when the call is cancelled, failed or forgotten while queued (ONLN-30).
+        request: Wiped,
     },
     /// On a connection the driver holds.
     InFlight,
@@ -214,7 +217,7 @@ impl OnlineTransport for GrpcWebTransport {
                 deadline,
                 state: CallState::Queued {
                     auth: auth.map(|token| zeroize::Zeroizing::new(token.to_vec())),
-                    request,
+                    request: Wiped::new("queued request", request),
                 },
             },
         );
@@ -429,7 +432,7 @@ mod native {
         Method,
         Instant,
         Option<zeroize::Zeroizing<Vec<u8>>>,
-        Vec<u8>,
+        Wiped,
     );
 
     struct Connection {
@@ -671,9 +674,11 @@ mod native {
                     left,
                     &request,
                 );
-                // The token's copy is wiped here; the request bytes, when the write is done
-                // and the phase moves on, or when the connection drops (ONLN-28).
+                // The token's copy and the encoded request are wiped here (ONLN-30); the request
+                // bytes, when the write is done and the phase moves on, or when the connection
+                // drops (ONLN-28).
                 drop(auth);
+                drop(request);
                 self.conns[i].phase = Phase::Writing { call, bytes, at: 0 };
             }
 
@@ -1246,6 +1251,37 @@ mod native {
             // Taken and flushed: the request buffer is wiped as the connection moves on to the reply.
             assert_eq!(crate::join::wipe_hook::held(), ["request"]);
             assert!(matches!(front.poll(call), CallPoll::Pending));
+        }
+
+        #[test]
+        fn a_login_request_body_is_wiped_once_encoded() {
+            let (mut front, mut driver, _script, t0) = scripted(Script {
+                take: 7,
+                ..Script::default()
+            });
+            // An obviously fake platform token inside the encoded Login message (ONLN-30).
+            let body = b"login:fake-platform-5c1d".to_vec();
+            crate::join::wipe_hook::watch(b"fake-platform-5c1d");
+            let call = front
+                .start(Method::Login, None, body, t0 + Duration::from_secs(10))
+                .unwrap();
+            assert!(crate::join::wipe_hook::held().is_empty(), "still queued");
+            driver.drive(t0);
+            // Encoded into the request bytes: the framed copy (ONLN-28) and the queued body
+            // are wiped at once.
+            assert_eq!(crate::join::wipe_hook::held(), ["frame", "queued request"]);
+            assert!(matches!(front.poll(call), CallPoll::Pending));
+            // A call cancelled while still queued wipes its body too.
+            let queued = front
+                .start(
+                    Method::Login,
+                    None,
+                    b"login:fake-platform-5c1d".to_vec(),
+                    t0 + Duration::from_secs(10),
+                )
+                .unwrap();
+            front.cancel(queued);
+            assert_eq!(crate::join::wipe_hook::held(), ["queued request"]);
         }
 
         #[test]

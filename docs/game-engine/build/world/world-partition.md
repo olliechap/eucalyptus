@@ -4090,7 +4090,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-36 | todo |
+| P4 | S | WPART-36 | review |
 
 **Goal.** Filed by `reviews/p4-batch957-965-architect.md` (F4, WPART-36's review). A cell
 delta from a newer build (a version past `CELL_DELTA_VERSION`) surfaces as
@@ -4101,6 +4101,15 @@ It matters most after a live rollback, now that the format has started to move.
 
 **Tests.** A save holding a delta at `CELL_DELTA_VERSION + 1` loads as `TooNew` naming both
 versions, and a damaged save is still `Corrupt`.
+
+**Built.** `WorldError::DeltaTooNew { found, supported }`: `CellDelta::decode` maps reflection's
+`FutureVersion` to it instead of `BadDelta`. `load_partition_cells` carries it as
+`SaveError::TooNew { cell, found, supported }` ("saved cell … is from a newer version"); every
+other decode failure is still `SaveError::Corrupt`. Tests: `a_delta_from_a_newer_build_is_refused`
+(now `DeltaTooNew` naming both versions) and the fuzz in `a_damaged_delta_never_panics_the_reader`,
+which accepts `DeltaTooNew` where a changed byte lands on the version (`euc_world`), and
+`a_cell_delta_from_a_newer_build_is_too_new_not_corrupt` beside `a_damaged_cell_delta_is_refused`,
+still `Corrupt` (`euc_gameplay`).
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (persistence).
 
