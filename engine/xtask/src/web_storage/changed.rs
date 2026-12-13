@@ -812,15 +812,34 @@ impl Diff {
             .trim()
             .to_string();
         let top = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?.trim());
+        let top = top.canonicalize().unwrap_or(top);
+        // Paths come back spelled as `root` spells them (xtask's root is `xtask/..`), so they
+        // match the scanned sources'.
+        let canonical = root
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", root.display()))?;
+        let respell = |path: PathBuf| -> PathBuf {
+            match path.strip_prefix(&canonical) {
+                Ok(rest) => root.join(rest),
+                Err(_) => path,
+            }
+        };
         let rel: Vec<String> = paths
             .iter()
             .filter_map(|p| {
-                root.join(p)
+                canonical
+                    .join(p)
                     .strip_prefix(&top)
                     .ok()
-                    .map(|r| r.to_string_lossy().into_owned())
+                    .map(|r| format!(":(top){}", r.to_string_lossy()))
             })
             .collect();
+        if rel.len() != paths.len() {
+            return Err(format!(
+                "web-storage: the crates are not under the repository at {}",
+                top.display()
+            ));
+        }
         let mut args = vec![
             "diff",
             "-U0",
@@ -831,11 +850,20 @@ impl Diff {
         ];
         args.extend(rel.iter().map(String::as_str));
         let unified = git(&args)?;
-        let mut diff = Diff::parse(&merge_base, &top, &unified);
-        let mut args = vec!["ls-files", "--others", "--exclude-standard", "--"];
+        let parsed = Diff::parse(&merge_base, &top, &unified);
+        let mut diff = Diff {
+            base: parsed.base,
+            added_lines: parsed
+                .added_lines
+                .into_iter()
+                .map(|(path, lines)| (respell(path), lines))
+                .collect(),
+            added_files: parsed.added_files.into_iter().map(respell).collect(),
+        };
+        let mut args = vec!["ls-files", "--others", "--exclude-standard", "--full-name", "--"];
         args.extend(rel.iter().map(String::as_str));
         for file in git(&args)?.lines().filter(|f| f.ends_with(".rs")) {
-            let path = top.join(file);
+            let path = respell(top.join(file));
             let count = std::fs::read_to_string(&path)
                 .map(|t| t.lines().count())
                 .unwrap_or(0);
@@ -1163,6 +1191,22 @@ fn build(device: &Device) {
             diff.added_lines[Path::new("/r/x/new.rs")],
             BTreeSet::from([1, 2, 3])
         );
+    }
+
+    /// The diff of this repository reads, and its paths are spelled as the root given.
+    #[test]
+    fn the_diff_reads_and_spells_paths_as_its_root() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let dir = root.join("xtask/src/web_storage");
+        let probe = dir.join("ver51_untracked_probe.rs");
+        std::fs::write(&probe, "fn a() {}\nfn b() {}\n").unwrap();
+        let diff = Diff::read(&root, "HEAD", &[PathBuf::from("xtask/src/web_storage")]);
+        let _ = std::fs::remove_file(&probe);
+        let diff = diff.unwrap();
+        assert_eq!(diff.base.len(), 40);
+        assert!(diff.added_files.contains(&probe), "{:?}", diff.added_files);
+        assert_eq!(diff.added_lines[&probe], BTreeSet::from([1, 2]));
+        assert!(Diff::read(&root, "no-such-ref-ver51", &[]).is_err());
     }
 
     fn source(path: &str, text: &str) -> Source {
