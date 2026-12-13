@@ -2804,6 +2804,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wtransport",
+ "zeroize",
 ]
 
 [[package]]

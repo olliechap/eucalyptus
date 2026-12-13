@@ -28,6 +28,8 @@ euc_tls = { workspace = true, default-features = false, features = ["quic"] }
 wtransport = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 thiserror = { workspace = true }
+# The deployment key's PEM wiped once parsed (TRAN-44).
+zeroize = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, default-features = false, features = ["fmt", "std", "registry"] }
 

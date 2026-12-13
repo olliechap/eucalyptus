@@ -2528,7 +2528,7 @@ joins through it; the pod's open-file limit passes the gateway's start check.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | TRAN-35, ONLN-27 | todo |
+| P4w | XS | TRAN-35, ONLN-27 | review |
 
 **Goal.** Filed by `reviews/p4m-pr1028-review.md` (condition 3a). The gateway reads its
 deployment key PEM with `std::fs::read` (`euc_webtransport_gw/src/main.rs`, `run`) and never wipes
@@ -2540,6 +2540,21 @@ certificate or the provider.
 
 **Tests.** An oversized key file is refused after a bounded read; the key file's buffer and the
 DER `QuicServerTls` parses are wiped (a test-only hook, as ONLN-27's).
+
+**Built.** `euc_webtransport_gw::KeyFile` (`src/key_file.rs`): `KeyFile::read` opens the file,
+refuses one that is not regular or is over `MAX_KEY_FILE_BYTES` (64 KiB, ONLN-20's cap), reads
+at most one byte past the cap into a buffer with that capacity (so it never moves; a file that
+grew after the size check is refused too) and wipes it on drop, in place first. `main.rs`'s `run`
+reads `--key` through it (the certificate is public and still `std::fs::read`). In `euc_tls`,
+`KeyDer` and its test hook are `pub(crate)` in `stream.rs`, and `QuicServerTls::from_pem` builds
+ring's signer from `KeyDer::borrow` as `TlsServer::from_pem` does, keeps `with_single_cert`'s
+key-match rule (a mismatch refused, an unknown consistency not) and serves the key through
+`SingleCertAndKey`; versions, provider, ALPN and 0-RTT are as before. `euc_webtransport_gw`
+gains `zeroize` (workspace, already allowed). Tests: `the_key_file_buffer_is_wiped_on_drop`,
+`an_oversized_key_file_is_refused_after_a_bounded_read` and `a_folder_is_not_a_key_file`
+(gateway, with a test-only hook as ONLN-27's), and
+`the_quic_server_wipes_the_key_buffer_it_parsed` and
+`a_quic_key_for_another_certificate_is_refused_and_wiped` (`euc_tls`, `quic.rs`).
 
 **Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway").
 

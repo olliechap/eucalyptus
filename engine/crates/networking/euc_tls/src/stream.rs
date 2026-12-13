@@ -180,7 +180,7 @@ impl TlsServer {
 /// `PrivateKeyDer::from_pem_slice` reads it), in a buffer this crate owns so it can wipe it
 /// (ONLN-27). Wiped on drop, through `zeroize`, so the write is not optimised away.
 #[cfg(feature = "server")]
-struct KeyDer {
+pub(crate) struct KeyDer {
     kind: rustls::pki_types::pem::SectionKind,
     der: Vec<u8>,
 }
@@ -203,7 +203,7 @@ impl rustls::pki_types::pem::PemObject for KeyDer {
 #[cfg(feature = "server")]
 impl KeyDer {
     /// The key, borrowed for ring to build its signer from.
-    fn borrow(&self) -> rustls::pki_types::PrivateKeyDer<'_> {
+    pub(crate) fn borrow(&self) -> rustls::pki_types::PrivateKeyDer<'_> {
         use rustls::pki_types::pem::SectionKind;
         use rustls::pki_types::{PrivateKeyDer, PrivatePkcs1KeyDer, PrivateSec1KeyDer};
         let der = self.der.as_slice();
@@ -229,7 +229,7 @@ impl Drop for KeyDer {
 /// The test-only hook (ONLN-27): the address and bytes of each key buffer on this thread, when
 /// parsed and when wiped, so a test can check the buffer wiped is the buffer parsed.
 #[cfg(all(test, feature = "server"))]
-mod key_wipe_hook {
+pub(crate) mod key_wipe_hook {
     use std::cell::RefCell;
 
     /// (address, length, every byte zero)
@@ -257,7 +257,7 @@ mod key_wipe_hook {
     }
 
     /// What was parsed and what was wiped since the last call.
-    pub(super) fn take() -> (Vec<Seen>, Vec<Seen>) {
+    pub(crate) fn take() -> (Vec<Seen>, Vec<Seen>) {
         (
             PARSED.with(|p| std::mem::take(&mut *p.borrow_mut())),
             WIPED.with(|w| std::mem::take(&mut *w.borrow_mut())),

@@ -37,6 +37,9 @@ use wtransport::endpoint::IncomingSession;
 use wtransport::quinn::VarInt as QuicVarInt;
 use wtransport::{Endpoint, ServerConfig, VarInt};
 
+mod key_file;
+pub use key_file::{KeyFile, MAX_KEY_FILE_BYTES};
+
 /// The largest datagram the gateway relays either way: the transport's own ceiling.
 pub const MAX_DATAGRAM: usize = euc_transport::wire::MAX_DATAGRAM;
 /// The largest browser datagram the gateway relays: room for the largest frame, so the server's

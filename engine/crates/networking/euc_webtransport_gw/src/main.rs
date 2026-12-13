@@ -17,7 +17,7 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
-use euc_webtransport_gw::{Gateway, GatewayConfig, GatewayError};
+use euc_webtransport_gw::{Gateway, GatewayConfig, GatewayError, KeyFile};
 
 const USAGE: &str = "usage: euc-webtransport-gw --server ADDR --origin ORIGIN... \
                      (--cert PEM --key PEM | --dev-cert NAME...) [options]; see the crate docs";
@@ -91,8 +91,9 @@ async fn run(config: GatewayConfig, tls: Tls) -> Result<(), GatewayError> {
     let tls = match tls {
         Tls::Pem { cert, key } => {
             let cert = std::fs::read(&cert)?;
-            let key = std::fs::read(&key)?;
-            euc_tls::QuicServerTls::from_pem(&cert, &key, &[b"h3"])?
+            // The production key: a bounded read into a buffer wiped on drop (TRAN-44).
+            let key = KeyFile::read(std::path::Path::new(&key))?;
+            euc_tls::QuicServerTls::from_pem(&cert, key.bytes(), &[b"h3"])?
         }
         Tls::Dev(names) => {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
