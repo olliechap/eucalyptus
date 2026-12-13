@@ -1215,7 +1215,7 @@ Still open:
   with `Input::touch_view()` each frame (the KERN-46 sample does), so a game that draws its own
   keeps doing so.
 - `xtask web --smoke` passed in the done sweep's base. Person check (carried to VER-23; sweep2-b-ruling row 6): the look on a real phone, on the touch page VER-60 files.
-- Locking the screen's orientation is still not added (INPUT-19, Still open). Filed as PLAT-39 (sweep2-b-ruling row 4).
+- Locking the screen's orientation is still not added (INPUT-19, Still open). Filed as PLAT-39 (sweep2-b-ruling row 4), done.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 6: MARK WITH CARRY (VER-23: the look on a real phone) AND FILING (VER-60, as VER-57 in the ruling: the touch check page); built in #1045 (`e7c870d2f`); no PR review: retro read in the ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 

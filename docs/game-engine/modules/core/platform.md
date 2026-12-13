@@ -83,7 +83,7 @@
 
 **Built (page hidden and the context menu, PLAT-38, done).** `page::PageEvent` (`Hidden`, `Shown`) and `PagePause`, the bookkeeping that says when a web game is paused (repeats ignored; the clock's `frame_dt` is 0 while paused). On wasm32 `PageWatch` turns `visibilitychange`, `pagehide` and `pageshow` into `PageEvent`s, queued and with a wake callback since a hidden page runs no frames, and cancels `contextmenu` over the canvas unless asked to let the browser's menu open. The client pauses its sound output and holds its frame clock while hidden (`ClientDesc::pause_when_hidden`, on by default) and restarts the clock when shown, so the hidden time is never caught up; `Client::page_hidden()` says whether the page is hidden.
 
-**Review (landscape held in fullscreen, PLAT-39).** `ClientDesc::lock_landscape`: on wasm32 the page's `screen.orientation.lock("landscape")` as it enters fullscreen and `unlock()` as it leaves (`page::LandscapeLock`, `page::PageOrientation`); a refusal, a throw or a browser without the API (Safari on iPhone) is caught and logged once, and the game's turn-the-phone prompt stays the fallback. Native builds are unchanged.
+**Done (landscape held in fullscreen, PLAT-39, done).** `ClientDesc::lock_landscape`: on wasm32 the page's `screen.orientation.lock("landscape")` as it enters fullscreen and `unlock()` as it leaves (`page::LandscapeLock`, `page::PageOrientation`); a refusal, a throw or a browser without the API (Safari on iPhone) is caught and logged once, and the game's turn-the-phone prompt stays the fallback. Native builds are unchanged.
 
 ## Purpose and scope
 

@@ -1025,7 +1025,7 @@ for whole-world systems is the declared names, and the docs say so.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ECS-12a | review |
+| P4 | S | ECS-12a | done |
 
 **Goal.** A caller runs only the members of one set (with its nested sets) of a schedule, in the
 order and with the sync rules a full run gives them, so netcode can move its `PredictionSystems`
@@ -1080,6 +1080,8 @@ modes agree), and `run_set_allocates_nothing_warm` in `tests/wave_alloc.rs` (eve
 both executors).
 
 **Review.** No second ordering code path: the restricted order is the full order filtered.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep5-ruling.md` row 5: MARK; built in #1066 (`178b609e0`); no review on record: retro read in the ruling (one ordering path, the full order filtered; a left-out system packs as a set's virtual node); `run_set_runs_only_members_in_full_order`, `run_set_matches_full_run_on_members`, `run_set_allocates_nothing_warm` and `a_cached_plan_equals_a_fresh_replan` pass, and the determinism double run passed; on main `178b609e0`'s full ci (`ci-logs/dm/main-178b609e-full-ci.log`: `xtask ci` with `EUC_REQUIRE_GPU=1` on llvmpipe and the Khronos validation layer on, killed by the container's 2-hour limit during the determinism step and resumed once by `xtask ci --resume` at the same HEAD and tree with clean porcelain; every one of the 58 steps passed, the browser steps in Chrome, Miri skipped as not installed, which `xtask miri` allows when no `MIRI_PATHS` file changed; "ci ok", exit 0); main has since moved only by #1062 and #1068, which the ruling's base section covers, and the marking's gate ran the docs readers. Every dependency is `done`.
 
 ### ECS-12c A finished system gives its claim back to the run's pool
 

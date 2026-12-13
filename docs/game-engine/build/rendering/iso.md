@@ -3311,7 +3311,7 @@ took ISO-43. Two loose ends of the iso work:
 - Replace the sentence in `shade_baked`'s doc with one that matches ISO-42: a changed `palette`
   reshades every baked chunk by itself; `unshade_baked` is for a changed `shade_baked_with`
   offset.
-- Refresh `ci/web-storage-targets.ron`'s comments, which still list the old iso hashes
+- Done by VER-51's landing `web-storage --full --update` (`reviews/p4w-pr1064-review.md`, the targets-file sign-off): the comments now list `iso.gpu.shade#92102f`, `iso.gpu.lights#6aef2d` and `iso.gpu.edges_tint#66c05c`, so nothing is left of this bullet. It read: refresh `ci/web-storage-targets.ron`'s comments, which still list the old iso hashes
   (`iso.gpu.shade#c976ba`, `iso.gpu.lights#1345c5`) and lack `iso.gpu.edges_tint#66c05c`, from a
   strict `web-storage --full` (`ci-logs/p4w/web-storage-full-15e8fcc03.log` passed at
   `15e8fcc03`; `reviews/done-sweep/sweep2-brief.md`, third note). A protected file: qa-lead.
