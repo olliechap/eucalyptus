@@ -63,6 +63,16 @@ impl CombatPlugin {
                 mark_hit_zones,
             );
         }
+        // After the step and before the tick's checkpoints and respawns, in every world
+        // (ECS-12e; the order is `crate::plugin`'s).
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[euc_physics::SYNC_OUT, EFFECTS],
+        );
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[INTERACTION, crate::CHECKPOINTS],
+        );
     }
 }
 
