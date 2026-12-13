@@ -137,7 +137,13 @@ fault and no datagram dropped (KERN-45, pre-merge "browser net smoke"). `xtask s
 native ones, each through the gateway, after signing in to the online services through `fetch`,
 and judges it on every native row, on exact snapshot agreement and on its round trip and loss
 against the native clients (VER-34, done; nightly "net soak web"). Desktop Chrome on real
-hardware is a person's check (VER-33).
+hardware is a person's check (VER-33). The phone checks (VER-23) load the touch page
+(`engine/xtask/fixtures/web_touch`, VER-60): the touch controls, a panel of what they read and a
+quiet tune, through `TouchUi` or `TouchCanvas` (`--no-default-features` builds the canvas path
+alone). Serve it with `xtask web --manifest-path engine/xtask/fixtures/web_touch/Cargo.toml --out
+<dir> --serve 8080`; an Android phone on USB reaches it after `adb reverse tcp:8080 tcp:8080` at
+`http://localhost:8080`, and a phone on the same network after adding `--listen 0.0.0.0` (the
+default stays loopback; anyone on that network can then load the page).
 
 ## Decisions it touches
 

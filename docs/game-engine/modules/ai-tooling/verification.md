@@ -113,6 +113,8 @@
 
 **Done (a resumed ci stamps its affected base by commit, VER-53, done).** `xtask ci --affected` records `--base` with the commit it resolved to when the run started, and a resume whose base now resolves to another commit is refused naming both.
 
+**Review (a touch page for the phone checks, VER-60).** `engine/xtask/fixtures/web_touch` runs as a page and natively: the touch controls over `thumb_layout`, a monospace panel of what they read, a tap marker, a quiet chip tune and `euc: touch ...` log lines, through `TouchUi` and `update_ui` or `TouchCanvas`; without its `ui` feature only the canvas path is linked, which takes 21.6% off the release wasm. `xtask web` gains `--features`, `--no-default-features` and `--serve`'s opt-in `--listen <address>` for a phone on the same network.
+
 ## Purpose and scope
 
 Verification is the quality bar for everything agents produce. "Gates, not trust" (README §4.2)

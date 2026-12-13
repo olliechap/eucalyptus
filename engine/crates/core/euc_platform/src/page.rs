@@ -12,6 +12,11 @@
 //! `pagehide` and `pageshow` into [`PageEvent`]s, and cancels the browser's context menu over
 //! the canvas so a right-button hold reaches the game. [`PagePause`] is the bookkeeping that
 //! says when a game is paused, tested natively.
+//!
+//! A game that wants landscape can hold the screen there while the page is fullscreen, the only
+//! time browsers allow `screen.orientation.lock` (PLAT-39): [`LandscapeLock`] says when to lock
+//! and unlock, tested natively, and on wasm32 `PageOrientation` asks the page, catching a
+//! refusal and a browser without the API (Safari on iPhone), each logged once.
 
 /// What to ask the browser for during a gesture.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,6 +74,54 @@ impl PageRequests {
             pointer_lock: self.pointer_lock && !locked_now,
             fullscreen: self.fullscreen && !fullscreen_now,
         }
+    }
+}
+
+/// What to ask of the screen's orientation (PLAT-39).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrientationAsk {
+    /// Hold landscape.
+    Lock,
+    /// Let the screen turn again.
+    Unlock,
+}
+
+/// When a game that wants landscape locks the screen's orientation: as the page enters
+/// fullscreen, and unlocks it as the page leaves (PLAT-39). Each is asked once per change, so a
+/// refused lock is not asked again every frame, only the next time the page enters fullscreen.
+#[derive(Clone, Debug, Default)]
+pub struct LandscapeLock {
+    wanted: bool,
+    fullscreen: bool,
+}
+
+impl LandscapeLock {
+    /// Off (`wanted` false), it never asks.
+    pub fn new(wanted: bool) -> Self {
+        Self {
+            wanted,
+            fullscreen: false,
+        }
+    }
+
+    pub fn wanted(&self) -> bool {
+        self.wanted
+    }
+
+    /// The page's fullscreen now, each frame: what to ask of the screen, if anything.
+    pub fn observe(&mut self, fullscreen_now: bool) -> Option<OrientationAsk> {
+        if fullscreen_now == self.fullscreen {
+            return None;
+        }
+        self.fullscreen = fullscreen_now;
+        if !self.wanted {
+            return None;
+        }
+        Some(if fullscreen_now {
+            OrientationAsk::Lock
+        } else {
+            OrientationAsk::Unlock
+        })
     }
 }
 
@@ -205,6 +258,29 @@ mod tests {
         page.set_fullscreen(true);
         page.observe_fullscreen(false);
         assert!(page.fullscreen());
+    }
+
+    #[test]
+    fn landscape_is_locked_in_fullscreen_and_unlocked_after() {
+        let mut lock = LandscapeLock::new(true);
+        assert_eq!(lock.observe(false), None);
+        assert_eq!(lock.observe(true), Some(OrientationAsk::Lock));
+        // Held: nothing more is asked while the page stays fullscreen, refused or not.
+        for _ in 0..3 {
+            assert_eq!(lock.observe(true), None);
+        }
+        assert_eq!(lock.observe(false), Some(OrientationAsk::Unlock));
+        assert_eq!(lock.observe(false), None);
+        assert_eq!(lock.observe(true), Some(OrientationAsk::Lock));
+    }
+
+    #[test]
+    fn a_game_that_wants_no_landscape_asks_nothing() {
+        let mut lock = LandscapeLock::new(false);
+        assert!(!lock.wanted());
+        for now in [true, true, false, true, false] {
+            assert_eq!(lock.observe(now), None);
+        }
     }
 
     #[test]
@@ -473,6 +549,122 @@ mod watch {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub use orientation::PageOrientation;
+
+/// The screen's orientation lock, on wasm32 (PLAT-39).
+#[cfg(target_arch = "wasm32")]
+mod orientation {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::{JsCast, JsValue};
+    use web_sys::js_sys::{Function, Promise, Reflect};
+
+    use super::{LandscapeLock, OrientationAsk};
+
+    /// Holds landscape while the page is fullscreen, for a game that wants it: asks the page's
+    /// `screen.orientation` as [`LandscapeLock`] says. A refused lock, a lock that throws and a
+    /// browser without the API are caught and logged once; the game's turn-the-phone prompt
+    /// stays the fallback.
+    pub struct PageOrientation {
+        lock: LandscapeLock,
+        /// `screen.orientation`, or a stand-in; none when the page has no `screen`.
+        target: Option<JsValue>,
+        warned: Rc<Cell<u32>>,
+        on_refusal: Closure<dyn FnMut(JsValue)>,
+    }
+
+    impl PageOrientation {
+        /// The page's `screen.orientation`.
+        pub fn page(wanted: bool) -> Self {
+            let target = web_sys::window()
+                .and_then(|window| Reflect::get(&window, &"screen".into()).ok())
+                .filter(|screen| screen.is_object())
+                .and_then(|screen| Reflect::get(&screen, &"orientation".into()).ok());
+            Self::on(target, wanted)
+        }
+
+        /// An orientation object of the page's shape (`lock(kind)` returning a promise,
+        /// `unlock()`), or none.
+        pub fn on(target: Option<JsValue>, wanted: bool) -> Self {
+            let warned = Rc::new(Cell::new(0));
+            let seen = Rc::clone(&warned);
+            let on_refusal = Closure::new(move |err: JsValue| {
+                warn_once(&seen, &format!("the page refused it: {}", describe(&err)));
+            });
+            Self {
+                lock: LandscapeLock::new(wanted),
+                target: target.filter(JsValue::is_object),
+                warned,
+                on_refusal,
+            }
+        }
+
+        /// The page's fullscreen now, each frame.
+        pub fn observe(&mut self, fullscreen_now: bool) {
+            match self.lock.observe(fullscreen_now) {
+                Some(OrientationAsk::Lock) => self.lock_landscape(),
+                Some(OrientationAsk::Unlock) => self.unlock(),
+                None => {}
+            }
+        }
+
+        /// How many warnings were logged: at most one.
+        pub fn warnings(&self) -> u32 {
+            self.warned.get()
+        }
+
+        fn method(&self, name: &str) -> Option<(&JsValue, Function)> {
+            let target = self.target.as_ref()?;
+            let method = Reflect::get(target, &name.into()).ok()?;
+            Some((target, method.dyn_into::<Function>().ok()?))
+        }
+
+        fn lock_landscape(&self) {
+            let Some((target, lock)) = self.method("lock") else {
+                warn_once(&self.warned, "this browser has no screen.orientation.lock");
+                return;
+            };
+            match lock.call1(target, &"landscape".into()) {
+                Ok(promise) => {
+                    if let Some(promise) = promise.dyn_ref::<Promise>() {
+                        let _ = promise.catch(&self.on_refusal);
+                    }
+                }
+                Err(err) => warn_once(&self.warned, &format!("it threw: {}", describe(&err))),
+            }
+        }
+
+        fn unlock(&self) {
+            if let Some((target, unlock)) = self.method("unlock") {
+                // Unlocking what was never locked is harmless; a throw is ignored.
+                let _ = unlock.call0(target);
+            }
+        }
+    }
+
+    fn warn_once(warned: &Cell<u32>, why: &str) {
+        if warned.get() == 0 {
+            warned.set(1);
+            web_sys::console::warn_1(
+                &format!(
+                    "landscape lock: {why}; the screen turns with the phone, and the game's prompt to turn it stays"
+                )
+                .into(),
+            );
+        }
+    }
+
+    fn describe(err: &JsValue) -> String {
+        err.dyn_ref::<web_sys::js_sys::Error>()
+            .map(|e| String::from(e.message()))
+            .or_else(|| err.as_string())
+            .unwrap_or_else(|| format!("{err:?}"))
+    }
+}
+
 /// Browser tests, on stand-ins for the page in node (`xtask wasm-test`).
 #[cfg(all(test, target_arch = "wasm32"))]
 mod web_tests {
@@ -481,11 +673,12 @@ mod web_tests {
 
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
     use wasm_bindgen_test::wasm_bindgen_test;
-    use web_sys::js_sys::Reflect;
+    use web_sys::js_sys::{Array, Function, Object, Promise, Reflect};
     use web_sys::{Event, EventInit, EventTarget};
 
-    use super::{PageEvent, PageWatch};
+    use super::{PageEvent, PageOrientation, PageWatch};
 
     struct Page {
         document: EventTarget,
@@ -572,5 +765,102 @@ mod web_tests {
         assert!(!fire(&page.canvas, "contextmenu").default_prevented());
         drop(watch);
         assert!(fire(&page.canvas, "contextmenu").default_prevented());
+    }
+
+    /// A stand-in `screen.orientation` whose `lock` records its kind and returns `reply`
+    /// (JavaScript), and whose `unlock` counts.
+    fn orientation(reply: &str) -> Object {
+        let target = Object::new();
+        Reflect::set(&target, &"locks".into(), &Array::new()).unwrap();
+        Reflect::set(&target, &"unlocks".into(), &JsValue::from(0)).unwrap();
+        let lock = Function::new_with_args("kind", &format!("this.locks.push(kind); {reply}"));
+        let unlock = Function::new_no_args("this.unlocks += 1;");
+        Reflect::set(&target, &"lock".into(), &lock).unwrap();
+        Reflect::set(&target, &"unlock".into(), &unlock).unwrap();
+        target
+    }
+
+    fn locks(target: &Object) -> Vec<String> {
+        let locks: Array = Reflect::get(target, &"locks".into()).unwrap().into();
+        locks.iter().filter_map(|kind| kind.as_string()).collect()
+    }
+
+    fn unlocks(target: &Object) -> f64 {
+        Reflect::get(target, &"unlocks".into())
+            .unwrap()
+            .as_f64()
+            .unwrap()
+    }
+
+    /// Lets the page's pending promise handlers run.
+    async fn settle() {
+        for _ in 0..4 {
+            JsFuture::from(Promise::resolve(&JsValue::UNDEFINED))
+                .await
+                .unwrap();
+        }
+    }
+
+    #[wasm_bindgen_test]
+    async fn fullscreen_locks_landscape_and_leaving_unlocks() {
+        let target = orientation("return Promise.resolve();");
+        let mut screen = PageOrientation::on(Some(target.clone().into()), true);
+        screen.observe(false);
+        assert!(locks(&target).is_empty());
+        screen.observe(true);
+        screen.observe(true);
+        assert_eq!(locks(&target), ["landscape"]);
+        screen.observe(false);
+        assert_eq!(unlocks(&target), 1.0);
+        settle().await;
+        assert_eq!(screen.warnings(), 0);
+        // A game that does not want landscape never touches the screen.
+        let target = orientation("return Promise.resolve();");
+        let mut screen = PageOrientation::on(Some(target.clone().into()), false);
+        for now in [true, false, true] {
+            screen.observe(now);
+        }
+        assert!(locks(&target).is_empty());
+        assert_eq!(unlocks(&target), 0.0);
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_refused_lock_is_caught_and_not_asked_every_frame() {
+        let target = orientation("return Promise.reject(new Error('not now'));");
+        let mut screen = PageOrientation::on(Some(target.clone().into()), true);
+        for _ in 0..5 {
+            screen.observe(true);
+        }
+        settle().await;
+        assert_eq!(locks(&target), ["landscape"], "asked once, not every frame");
+        assert_eq!(screen.warnings(), 1);
+        // Entering fullscreen again asks again; the warning is not logged again.
+        screen.observe(false);
+        screen.observe(true);
+        settle().await;
+        assert_eq!(locks(&target), ["landscape", "landscape"]);
+        assert_eq!(screen.warnings(), 1);
+        // A lock that throws instead of rejecting is caught too.
+        let target = orientation("throw new Error('no');");
+        let mut screen = PageOrientation::on(Some(target.clone().into()), true);
+        screen.observe(true);
+        assert_eq!(locks(&target), ["landscape"]);
+        assert_eq!(screen.warnings(), 1);
+    }
+
+    #[wasm_bindgen_test]
+    fn a_page_without_the_api_is_skipped() {
+        for target in [None, Some(Object::new().into()), Some(JsValue::UNDEFINED)] {
+            let mut screen = PageOrientation::on(target, true);
+            for now in [true, true, false, true] {
+                screen.observe(now);
+            }
+            assert_eq!(screen.warnings(), 1, "logged once");
+        }
+        // Node has no `screen`: the page's own is none, and skipped the same way.
+        let mut screen = PageOrientation::page(true);
+        screen.observe(true);
+        screen.observe(false);
+        assert_eq!(screen.warnings(), 1);
     }
 }

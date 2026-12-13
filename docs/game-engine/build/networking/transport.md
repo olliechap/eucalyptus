@@ -2551,6 +2551,40 @@ DER `QuicServerTls` parses are wiped (a test-only hook, as ONLN-27's).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep4-ruling.md` row 7: MARK; built in #1057 (`58b090058`), reviewed in `reviews/p4w-pr1057-review.md` (APPROVE WITH CONDITIONS; its conditions met: C1 by the segmented gate below, C2 by the browser net smoke there and `ci-logs/p4w/batchA-web-net-gateway-adeab88.log`, `refused_datagram_size=0`); `the_key_file_is_read_bounded_and_wiped` and `the_quic_server_wipes_the_key_buffer_it_parsed` pass in the base, and the browser net smoke's Chrome handshake ran through `QuicServerTls::from_pem` and its `KeyDer`; transport rule 3's review of the key parsing is the #1057 review's; the review's F4 (more QUIC-path negative tests) does not hold it; on the green base ci at #1057's head `adeab886b`, segmented (`reviews/done-sweep/sweep4-ruling.md`, "The base"): `ci-logs/p4w/batchA-affected-adeab88.log` (`xtask ci --affected --base origin/main` with `EUC_REQUIRE_GPU=1`; a change outside the crates, so every crate tested; every step from lockfile through the build plan check passed, the test step with the Khronos validation layer on; Miri skipped as not installed, which `xtask miri` allows when the change touches none of its paths; it stopped at the provenance check, which needs the full history, in a shallow clone), then `ci-logs/p4w/batchA-tail-adeab88.log` (provenance check through wasm tests at the same HEAD, each step's own ok line; browser smoke and browser net smoke in Chrome, 37 wasm tests) and `ci-logs/p4w/batchA-deny-adeab88.log` (cargo deny: advisories, bans, licences and sources ok); main `58b090058`'s tree differs from `adeab886b`'s only by #1058's docs, whose readers the marking's gate ran. Every dependency is `done`.
 
+### TRAN-45 The gateway's relayed MTU and its floor checks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | TRAN-42 | todo |
+
+**Goal.** Filed by `reviews/p4w-pr1057-review.md` (F1). TRAN-42 starts each WebTransport
+session at the floor plus the gateway's 64 bytes and refuses a session that cannot carry the
+floor. Three things it left: the gateway's relayed UDP connection to the server should take the
+MTU the session carries, not transport's default; the gateway should refuse to start when
+`net.mtu_floor` plus `DATAGRAM_OVERHEAD` passes 1452 (the largest datagram a 1500-byte path holds
+over IPv6), since every session would then be refused; and `--mtu-floor` should be checked
+against the setting's range as the saved value is.
+
+**Tests.** The relayed connection's MTU follows the session's; a floor past the limit stops the
+gateway at start with a message naming both numbers; `--mtu-floor` out of range is refused.
+
+**Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway").
+
+### TRAN-46 Negative tests for the QUIC server's key
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | TRAN-44 | todo |
+
+**Goal.** Filed by `reviews/p4w-pr1057-review.md` (F4). TRAN-44 builds `QuicServerTls::from_pem`'s
+signer from a wiped key buffer and checks that the key matches the certificate. Its tests cover
+a good pair and the wipe. Add the refusals: an empty key file, and a key the ring provider
+refuses (a key of an unsupported kind), each refused with an error that names no key bytes and
+still wiping the buffer it parsed.
+
+**Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway"); TLS
+(`euc_tls`).
+
 ## Module rules for implementers
 
 1. The core stays sans-IO with an injected clock; tests are deterministic.

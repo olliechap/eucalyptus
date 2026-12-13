@@ -7,11 +7,11 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--content-etc2 <content.mpak>] [--package <release dir>] [--gateway <https url> [--gateway-cert-hash <sha-256 hex>]...] [--target-dir <dir>] [--serve [port]] [--smoke [shot.png] | --smoke --no-browser] [--page <game page.html>]\n       cargo run -p xtask -- web --smoke [shot.png | --no-browser] [--package] [--page <page.html>]   (the engine's 2D fixture)";
+pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--content-etc2 <content.mpak>] [--package <release dir>] [--gateway <https url> [--gateway-cert-hash <sha-256 hex>]...] [--target-dir <dir>] [--no-default-features] [--features <list>] [--serve [port] [--listen <address>]] [--smoke [shot.png] | --smoke --no-browser] [--page <game page.html>]\n       cargo run -p xtask -- web --smoke [shot.png | --no-browser] [--package] [--page <page.html>]   (the engine's 2D fixture)";
 
 /// The port `--serve` listens on when none is given.
 pub const DEFAULT_PORT: u16 = 8000;
@@ -31,6 +31,9 @@ pub struct Args {
     pub content_etc2: Option<PathBuf>,
     /// The loopback port to serve the folder on once it is built.
     pub serve: Option<u16>,
+    /// `--listen`: the address `--serve` listens on, beyond loopback, for a phone on the same
+    /// network (VER-60). Unset, it listens on loopback only.
+    pub listen: Option<IpAddr>,
     /// Where `--smoke` saves its screenshot: the build is played in headless Chromium (VER-31).
     pub smoke: Option<PathBuf>,
     /// `--smoke --no-browser` (VER-55): the build is checked without playing it, by
@@ -58,6 +61,9 @@ pub struct Args {
     /// Cargo features of the game's package to build with (`xtask soak net --web-fault` turns on
     /// the soak page's `test-faults`, VER-34).
     pub features: Vec<String>,
+    /// `--no-default-features`: the game's package built without its default features (the touch
+    /// page's canvas-only build, VER-60).
+    pub no_default_features: bool,
     /// `--target-dir`: where cargo builds the game's wasm, over `CARGO_TARGET_DIR` and the
     /// default under the engine's target folder ([`build_target`], VER-58).
     pub target_dir: Option<PathBuf>,
@@ -113,12 +119,28 @@ impl Args {
                 }
                 "--target-dir" => out.target_dir = Some(PathBuf::from(value(&mut args, &arg)?)),
                 "--page" => out.page = Some(PathBuf::from(value(&mut args, &arg)?)),
+                "--no-default-features" => out.no_default_features = true,
+                "--features" => out.features.extend(
+                    value(&mut args, &arg)?
+                        .split([',', ' '])
+                        .filter(|f| !f.is_empty())
+                        .map(str::to_string),
+                ),
+                "--listen" => {
+                    let text = value(&mut args, &arg)?;
+                    out.listen = Some(text.parse().map_err(|_| {
+                        format!("--listen takes an IP address (such as 0.0.0.0), not {text}")
+                    })?);
+                }
                 "--gateway" => out.gateway = Some(value(&mut args, &arg)?),
                 "--gateway-cert-hash" => out.gateway_cert_hashes.push(value(&mut args, &arg)?),
                 other => return Err(format!("unknown argument {other}; usage: {USAGE}")),
             }
         }
         check_gateway(&out)?;
+        if out.listen.is_some() && out.serve.is_none() {
+            return Err(format!("--listen is a mode of --serve; usage: {USAGE}"));
+        }
         if out.no_browser {
             match &out.smoke {
                 None => {
@@ -358,6 +380,9 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
         build.env("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true");
     }
     build.args(["build", "--release", "--target", TARGET, "--bin", &game.bin]);
+    if args.no_default_features {
+        build.arg("--no-default-features");
+    }
     if !args.features.is_empty() {
         build.args(["--features", &args.features.join(",")]);
     }
@@ -778,13 +803,22 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Serves `dir` on `127.0.0.1:port` until the process stops. It never binds a public address.
-pub fn serve(dir: &Path, port: u16) -> Result<(), String> {
-    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
-        .map_err(|err| format!("could not listen on 127.0.0.1:{port}: {err}"))?;
+/// Serves `dir` on `127.0.0.1:port` until the process stops, or on `listen` when the person
+/// asked for it (`--listen`, VER-60: a phone on the same network). Without it, it never binds a
+/// public address.
+pub fn serve(dir: &Path, port: u16, on: Option<IpAddr>) -> Result<(), String> {
+    let address = on.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let listener = TcpListener::bind(SocketAddr::new(address, port))
+        .map_err(|err| format!("could not listen on {address}:{port}: {err}"))?;
+    if !address.is_loopback() {
+        println!(
+            "web: listening on {address}:{port}, beyond this machine: anyone on the network can load the page"
+        );
+    }
     println!(
-        "web: serving {} on http://127.0.0.1:{port}/ (Ctrl+C stops)",
-        dir.display()
+        "web: serving {} on http://{}/ (Ctrl+C stops)",
+        dir.display(),
+        SocketAddr::new(address, port)
     );
     listen(&listener, dir, true);
     Ok(())
@@ -2605,6 +2639,42 @@ mod tests {
         let page = page_with("g", Some(("https://gw.test", &[])));
         assert!(page.contains("euc-gateway"), "{page}");
         assert!(!page.contains("cert-hashes"), "{page}");
+    }
+
+    #[test]
+    fn the_listen_and_features_flags_are_read() {
+        let parse = |extra: &[&str]| {
+            let mut all: Vec<String> = ["--manifest-path", "g/Cargo.toml", "--out", "o"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            all.extend(extra.iter().map(|s| s.to_string()));
+            Args::parse(all)
+        };
+        let plain = parse(&["--serve"]).unwrap();
+        assert_eq!(plain.listen, None, "loopback unless asked");
+        let wide = parse(&[
+            "--serve",
+            "8080",
+            "--listen",
+            "0.0.0.0",
+            "--features",
+            "a,b",
+        ])
+        .unwrap();
+        assert!(!wide.no_default_features);
+        assert!(
+            parse(&["--no-default-features"])
+                .unwrap()
+                .no_default_features
+        );
+        assert_eq!(wide.serve, Some(8080));
+        assert_eq!(wide.listen, Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        assert_eq!(wide.features, ["a", "b"]);
+        let err = parse(&["--serve", "--listen", "phone"]).unwrap_err();
+        assert!(err.contains("IP address"), "{err}");
+        let err = parse(&["--listen", "0.0.0.0"]).unwrap_err();
+        assert!(err.contains("mode of --serve"), "{err}");
     }
 
     #[test]
