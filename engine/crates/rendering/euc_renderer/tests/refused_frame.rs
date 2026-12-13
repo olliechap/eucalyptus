@@ -82,6 +82,13 @@ fn a_frame_the_backend_refused_fails_naming_its_pass_and_group() {
     let caps = device.caps();
     let size = caps.max_storage_buffer_binding_size + 256;
     if size > caps.max_buffer_size {
+        // Nothing to refuse on such a device; where a GPU is required (lavapipe in the gate)
+        // the skip would pass the test vacuously, so it fails instead.
+        assert!(
+            !euc_rhi::gpu_required(),
+            "this device's binding limit ({} B) is its largest buffer: nothing to refuse",
+            caps.max_storage_buffer_binding_size
+        );
         eprintln!(
             "skipped: this device's binding limit ({} B) is its largest buffer",
             caps.max_storage_buffer_binding_size

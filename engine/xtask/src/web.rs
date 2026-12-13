@@ -7,11 +7,11 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--content-etc2 <content.mpak>] [--package <release dir>] [--gateway <https url> [--gateway-cert-hash <sha-256 hex>]...] [--target-dir <dir>] [--serve [port]] [--smoke [shot.png] | --smoke --no-browser] [--page <game page.html>]\n       cargo run -p xtask -- web --smoke [shot.png | --no-browser] [--package] [--page <page.html>]   (the engine's 2D fixture)";
+pub const USAGE: &str = "cargo run -p xtask -- web --manifest-path <game>/Cargo.toml --out <dir> [--bin <name>] [--content <content.mpak>] [--content-etc2 <content.mpak>] [--package <release dir>] [--gateway <https url> [--gateway-cert-hash <sha-256 hex>]...] [--target-dir <dir>] [--no-default-features] [--features <list>] [--serve [port] [--listen <address>]] [--smoke [shot.png] | --smoke --no-browser] [--page <game page.html>]\n       cargo run -p xtask -- web --smoke [shot.png | --no-browser] [--package] [--page <page.html>]   (the engine's 2D fixture)";
 
 /// The port `--serve` listens on when none is given.
 pub const DEFAULT_PORT: u16 = 8000;
@@ -31,6 +31,9 @@ pub struct Args {
     pub content_etc2: Option<PathBuf>,
     /// The loopback port to serve the folder on once it is built.
     pub serve: Option<u16>,
+    /// `--listen`: the address `--serve` listens on, beyond loopback, for a phone on the same
+    /// network (VER-60). Unset, it listens on loopback only.
+    pub listen: Option<IpAddr>,
     /// Where `--smoke` saves its screenshot: the build is played in headless Chromium (VER-31).
     pub smoke: Option<PathBuf>,
     /// `--smoke --no-browser` (VER-55): the build is checked without playing it, by
@@ -58,6 +61,9 @@ pub struct Args {
     /// Cargo features of the game's package to build with (`xtask soak net --web-fault` turns on
     /// the soak page's `test-faults`, VER-34).
     pub features: Vec<String>,
+    /// `--no-default-features`: the game's package built without its default features (the touch
+    /// page's canvas-only build, VER-60).
+    pub no_default_features: bool,
     /// `--target-dir`: where cargo builds the game's wasm, over `CARGO_TARGET_DIR` and the
     /// default under the engine's target folder ([`build_target`], VER-58).
     pub target_dir: Option<PathBuf>,
@@ -113,12 +119,28 @@ impl Args {
                 }
                 "--target-dir" => out.target_dir = Some(PathBuf::from(value(&mut args, &arg)?)),
                 "--page" => out.page = Some(PathBuf::from(value(&mut args, &arg)?)),
+                "--no-default-features" => out.no_default_features = true,
+                "--features" => out.features.extend(
+                    value(&mut args, &arg)?
+                        .split([',', ' '])
+                        .filter(|f| !f.is_empty())
+                        .map(str::to_string),
+                ),
+                "--listen" => {
+                    let text = value(&mut args, &arg)?;
+                    out.listen = Some(text.parse().map_err(|_| {
+                        format!("--listen takes an IP address (such as 0.0.0.0), not {text}")
+                    })?);
+                }
                 "--gateway" => out.gateway = Some(value(&mut args, &arg)?),
                 "--gateway-cert-hash" => out.gateway_cert_hashes.push(value(&mut args, &arg)?),
                 other => return Err(format!("unknown argument {other}; usage: {USAGE}")),
             }
         }
         check_gateway(&out)?;
+        if out.listen.is_some() && out.serve.is_none() {
+            return Err(format!("--listen is a mode of --serve; usage: {USAGE}"));
+        }
         if out.no_browser {
             match &out.smoke {
                 None => {
@@ -358,6 +380,9 @@ pub fn run(engine: &Path, args: &Args) -> Result<Built, String> {
         build.env("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true");
     }
     build.args(["build", "--release", "--target", TARGET, "--bin", &game.bin]);
+    if args.no_default_features {
+        build.arg("--no-default-features");
+    }
     if !args.features.is_empty() {
         build.args(["--features", &args.features.join(",")]);
     }
@@ -778,17 +803,53 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Serves `dir` on `127.0.0.1:port` until the process stops. It never binds a public address.
-pub fn serve(dir: &Path, port: u16) -> Result<(), String> {
-    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
-        .map_err(|err| format!("could not listen on 127.0.0.1:{port}: {err}"))?;
+/// Serves `dir` on `127.0.0.1:port` until the process stops, or on `listen` when the person
+/// asked for it (`--listen`, VER-60: a phone on the same network). Without it, it never binds a
+/// public address.
+pub fn serve(dir: &Path, port: u16, on: Option<IpAddr>) -> Result<(), String> {
+    let address = on.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let listener = TcpListener::bind(SocketAddr::new(address, port))
+        .map_err(|err| format!("could not listen on {address}:{port}: {err}"))?;
+    if address.is_loopback() {
+        println!(
+            "web: serving {} on http://{}/ (Ctrl+C stops)",
+            dir.display(),
+            SocketAddr::new(address, port)
+        );
+        listen(&listener, dir, true);
+        return Ok(());
+    }
     println!(
-        "web: serving {} on http://127.0.0.1:{port}/ (Ctrl+C stops)",
+        "web: listening on {address}:{port}, beyond this machine: anyone on the network can load the page"
+    );
+    let url = if address.is_unspecified() {
+        format!("http://<this machine's LAN address>:{port}/")
+    } else {
+        format!("http://{}/", SocketAddr::new(address, port))
+    };
+    println!(
+        "web: serving {} on {url} (Ctrl+C stops; at most {WIDE_CONNECTIONS} connections at once)",
         dir.display()
     );
-    listen(&listener, dir, true);
+    println!(
+        "web: a LAN address is not a secure context, so the page has no WebGPU there and runs on WebGL2; for WebGPU on a phone use `adb reverse` (localhost) or an HTTPS host"
+    );
+    listen_limited(
+        &listener,
+        dir,
+        true,
+        Caching::NoStore,
+        Some(WIDE_CONNECTIONS),
+    );
     Ok(())
 }
+
+/// The most connections `serve` answers at once when it listens beyond loopback (`--listen`);
+/// one past it is closed unanswered.
+pub(crate) const WIDE_CONNECTIONS: usize = 64;
+
+/// The most bytes a request's line and headers may take; a longer head is answered 431.
+pub(crate) const HEAD_CAP: u64 = 16 * 1024;
 
 /// Answers every connection `listener` takes, each on its own thread: a browser opens
 /// connections it may never send a request on (preconnects), and one of those must not hold up
@@ -830,16 +891,43 @@ fn content_hashed(name: &str) -> bool {
 
 /// [`listen`] with a choice of caching.
 pub(crate) fn listen_with(listener: &TcpListener, dir: &Path, report: bool, caching: Caching) {
+    listen_limited(listener, dir, report, caching, None);
+}
+
+/// [`listen_with`], answering at most `limit` connections at once when it is given: one past it
+/// is closed unanswered.
+fn listen_limited(
+    listener: &TcpListener,
+    dir: &Path,
+    report: bool,
+    caching: Caching,
+    limit: Option<usize>,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     const IDLE: std::time::Duration = std::time::Duration::from_secs(10);
+    let open = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
+                if let Some(limit) = limit
+                    && open.load(Ordering::Acquire) >= limit
+                {
+                    if report {
+                        eprintln!("web: {limit} connections open; closed one more");
+                    }
+                    drop(stream);
+                    continue;
+                }
+                open.fetch_add(1, Ordering::AcqRel);
+                let open = Arc::clone(&open);
                 let dir = dir.to_path_buf();
                 std::thread::spawn(move || {
                     let answered = stream
                         .set_read_timeout(Some(IDLE))
                         .map_err(|err| err.to_string())
                         .and_then(|()| answer(stream, &dir, caching));
+                    open.fetch_sub(1, Ordering::AcqRel);
                     if let (Err(err), true) = (answered, report) {
                         eprintln!("web: {err}");
                     }
@@ -864,33 +952,64 @@ pub(crate) fn read_range<R: Read + Seek>(
 }
 
 /// Answers one request on `stream` with the file it names under `dir`.
-fn answer(mut stream: TcpStream, dir: &Path, caching: Caching) -> Result<(), String> {
-    let mut reader = BufReader::new(&stream);
-    let mut request = String::new();
-    reader
-        .read_line(&mut request)
+/// A request's line and the headers the server reads.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Head {
+    request: String,
+    accepts: String,
+    range: Option<String>,
+}
+
+/// Reads a request's line and headers to the blank line from `source`, reading no more than
+/// [`HEAD_CAP`] bytes: `Ok(None)` when the head passes it.
+fn read_head(source: impl Read) -> Result<Option<Head>, String> {
+    let mut reader = BufReader::new(source.take(HEAD_CAP));
+    let mut head = Head::default();
+    let mut used = reader
+        .read_line(&mut head.request)
         .map_err(|err| err.to_string())?;
     // Read the headers to the blank line, so the client sees its request taken.
     let mut header = String::new();
-    let mut accepts = String::new();
-    let mut range = None;
-    while reader
-        .read_line(&mut header)
-        .map_err(|err| err.to_string())?
-        > 2
-    {
-        if let Some((name, value)) = header.split_once(':')
-            && name.trim().eq_ignore_ascii_case("accept-encoding")
-        {
-            accepts = value.trim().to_string();
+    loop {
+        let n = reader
+            .read_line(&mut header)
+            .map_err(|err| err.to_string())?;
+        used += n;
+        // The cap reached before a whole line: the head is too long.
+        if used as u64 >= HEAD_CAP && !header.ends_with('\n') {
+            return Ok(None);
         }
-        if let Some((name, value)) = header.split_once(':')
-            && name.trim().eq_ignore_ascii_case("range")
-        {
-            range = Some(value.trim().to_string());
+        if n <= 2 {
+            return Ok(Some(head));
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("accept-encoding") {
+                head.accepts = value.trim().to_string();
+            }
+            if name.trim().eq_ignore_ascii_case("range") {
+                head.range = Some(value.trim().to_string());
+            }
         }
         header.clear();
     }
+}
+
+fn answer(mut stream: TcpStream, dir: &Path, caching: Caching) -> Result<(), String> {
+    let Some(Head {
+        request,
+        accepts,
+        range,
+    }) = read_head(&stream)?
+    else {
+        stream
+            .write_all(
+                b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .map_err(|err| err.to_string())?;
+        return Err(format!(
+            "a request head over {HEAD_CAP} bytes: answered 431"
+        ));
+    };
     let mut parts = request.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let mut encoding = None;
@@ -2605,6 +2724,67 @@ mod tests {
         let page = page_with("g", Some(("https://gw.test", &[])));
         assert!(page.contains("euc-gateway"), "{page}");
         assert!(!page.contains("cert-hashes"), "{page}");
+    }
+
+    #[test]
+    fn a_request_head_past_the_cap_is_refused() {
+        let ok = b"GET /index.html HTTP/1.1\r\nHost: x\r\nAccept-Encoding: br, gzip\r\nRange: bytes=0-9\r\n\r\n";
+        let head = read_head(&ok[..]).unwrap().unwrap();
+        assert_eq!(head.request.trim(), "GET /index.html HTTP/1.1");
+        assert_eq!(head.accepts, "br, gzip");
+        assert_eq!(head.range.as_deref(), Some("bytes=0-9"));
+        // One long header, then many short ones: each passes the cap before the blank line.
+        let mut long = b"GET / HTTP/1.1\r\nX: ".to_vec();
+        long.extend(std::iter::repeat_n(b'a', HEAD_CAP as usize));
+        long.extend(b"\r\n\r\n");
+        assert_eq!(read_head(&long[..]).unwrap(), None);
+        let mut many = b"GET / HTTP/1.1\r\n".to_vec();
+        while many.len() as u64 <= HEAD_CAP {
+            many.extend(b"X-Pad: 0123456789\r\n");
+        }
+        many.extend(b"\r\n");
+        assert_eq!(read_head(&many[..]).unwrap(), None);
+        // A head just under the cap is read.
+        let mut under = b"GET / HTTP/1.1\r\nX: ".to_vec();
+        under.extend(std::iter::repeat_n(b'a', HEAD_CAP as usize - 64));
+        under.extend(b"\r\n\r\n");
+        assert!(read_head(&under[..]).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_listen_and_features_flags_are_read() {
+        let parse = |extra: &[&str]| {
+            let mut all: Vec<String> = ["--manifest-path", "g/Cargo.toml", "--out", "o"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            all.extend(extra.iter().map(|s| s.to_string()));
+            Args::parse(all)
+        };
+        let plain = parse(&["--serve"]).unwrap();
+        assert_eq!(plain.listen, None, "loopback unless asked");
+        let wide = parse(&[
+            "--serve",
+            "8080",
+            "--listen",
+            "0.0.0.0",
+            "--features",
+            "a,b",
+        ])
+        .unwrap();
+        assert!(!wide.no_default_features);
+        assert!(
+            parse(&["--no-default-features"])
+                .unwrap()
+                .no_default_features
+        );
+        assert_eq!(wide.serve, Some(8080));
+        assert_eq!(wide.listen, Some(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        assert_eq!(wide.features, ["a", "b"]);
+        let err = parse(&["--serve", "--listen", "phone"]).unwrap_err();
+        assert!(err.contains("IP address"), "{err}");
+        let err = parse(&["--listen", "0.0.0.0"]).unwrap_err();
+        assert!(err.contains("mode of --serve"), "{err}");
     }
 
     #[test]

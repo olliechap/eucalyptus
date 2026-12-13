@@ -112,11 +112,6 @@ pub enum ResumeFrom {
     Stage(String),
 }
 
-/// The steps a resumed run does not run again, one entry a step in the pipeline's order:
-/// `Some` with the step's earlier pass, or `None` for a step this run runs. Refused when the
-/// record is for another pipeline, stamp or options, or a step before the start has not passed.
-/// A record whose `--affected` base resolved to another commit than this run's is refused
-/// naming both commits (VER-53).
 /// A run's options text (VER-47): with `--affected`, its base as given and the commit it resolved
 /// to when the run started (VER-53), so a resume after the ref moved is refused; then the tools
 /// the run may go without, sorted.
@@ -142,6 +137,11 @@ fn affected_base(options: &str) -> Option<(&str, &str)> {
     Some((base, commit))
 }
 
+/// The steps a resumed run does not run again, one entry a step in the pipeline's order:
+/// `Some` with the step's earlier pass, or `None` for a step this run runs. Refused when the
+/// record is for another pipeline, stamp or options, or a step before the start has not passed.
+/// A record whose `--affected` base resolved to another commit than this run's is refused
+/// naming both commits (VER-53).
 pub fn resume_plan(
     pipeline: &CiPipeline,
     record: &StageRecord,
