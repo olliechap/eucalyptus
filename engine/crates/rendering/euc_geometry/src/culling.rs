@@ -1071,6 +1071,18 @@ impl CullingFeature {
         self.meshlets.as_ref().map(MeshletPath::reader)
     }
 
+    /// Drops `view`'s entry from [`FrozenLists`], or every entry, with the snapshots.
+    fn forget_frozen_lists(&self, view: Option<ViewId>) {
+        if let Ok(mut lists) = self.frozen_lists.0.lock() {
+            match view {
+                Some(view) => {
+                    lists.remove(&view);
+                }
+                None => lists.clear(),
+            }
+        }
+    }
+
     /// The handle to read frozen views' draw lists through ([`FrozenLists`]). For tests.
     #[doc(hidden)]
     pub fn frozen_lists(&self) -> FrozenLists {
@@ -1265,6 +1277,7 @@ impl RenderFeature for CullingFeature {
         if let Some(snapshot) = self.frozen.remove(&view) {
             snapshot.destroy(device);
         }
+        self.forget_frozen_lists(Some(view));
         self.vis_reader.forget(device, view);
         if let Some(meshlets) = &mut self.meshlets {
             meshlets.forget_view(device, view);
@@ -1605,6 +1618,7 @@ impl RenderFeature for CullingFeature {
                 _ => {
                     if let Some(old) = self.frozen.remove(&view.id) {
                         old.destroy(ctx.device);
+                        self.forget_frozen_lists(Some(view.id));
                     }
                     if let Some(snapshot) = Snapshot::new(ctx.device, sizes, key, vis_size) {
                         capture = Some(snapshot.buffers());
@@ -2013,6 +2027,7 @@ impl RenderFeature for CullingFeature {
             for (_, snapshot) in self.frozen.drain() {
                 snapshot.destroy(ctx.device);
             }
+            self.forget_frozen_lists(None);
         }
         if let Some(meshlets) = &mut self.meshlets {
             meshlets.prepare(ctx)?;

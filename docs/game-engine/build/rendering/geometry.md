@@ -1100,7 +1100,7 @@ unchanged; `cargo test -p euc_geometry` passes with `EUC_REQUIRE_GPU=1`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | TERR-34, GEOM-28 | review |
+| P4w | L | TERR-34, GEOM-28 | review |
 
 **Goal.** Filed by `reviews/terr34-scope-ruling.md` (C8): admitted means drawable. For every
 capacity `GpuScene` admits on a device (REND-48's `data_limit`), every buffer the cull, the late
@@ -1181,6 +1181,30 @@ CullStats { tested: 2138724, frustum_culled: 1702341, visible: 1818, distance_cu
 draws: 9, impostors: 2491, .. }` with an empty validation log. It prints the same under
 `EUC_RHI_WEB_PROFILE=1` (WebGPU's default limits). Logs: `ci-logs/p4w/geom30-gate.log`,
 `ci-logs/p4w/geom30-gate-web.log`.
+
+### GEOM-32 The instance cull's and batcher's dispatches past 65,535 workgroups
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | GEOM-30 | todo |
+
+**Goal.** Filed by `reviews/p4w-pr1067-review.md` F2 (a defect older than GEOM-30). Natively,
+`device_limits` takes the adapter's better values. On a GPU whose storage binding is over 128 MiB,
+the scene can therefore admit more than 4,194,240 instances (`r.max_instances` defaults to 16M). The
+instance cull, the late cull and the batcher's entry passes then dispatch
+`instance_count.div_ceil(64)` workgroups in one dimension. That is past 65,535, WebGPU's default
+`maxComputeWorkgroupsPerDimension` and the usual native value, so a scene that is admitted would not
+be drawable on that hardware.
+
+**Scope.** Dispatch these passes in two dimensions, as `meshlet_dispatch` does, and fold the
+workgroup id back into a slot in the shaders. Add a test hook that lowers the per-dimension limit,
+as `CullingFeature::with_meshlet_limits` does for meshlets.
+
+**Done when.** A test with the limit lowered draws the same lists as with the default (the
+GEOM-30 twin), with an empty validation log. `cargo test -p euc_geometry` passes with
+`EUC_REQUIRE_GPU=1`.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md); GEOM-17, GEOM-30.
 
 ## Module rules for implementers
 
