@@ -79,7 +79,7 @@
 
 **Gone views (REND-46, done).** The post feature's `forget_view` frees a gone view's buffers, LUTs, material blocks, stage captures and `view_stack` once the renderer has not drawn it for `VIEW_KEEP_FRAMES` (8) frames, and calls the new `Upscaler::forget_view`, through which FSR frees its parameters buffer. A camera's own overrides are kept, since the game set them. Test: `tests/gpu.rs`, two views then one with FSR on, three times, back to the one-view counts.
 
-**Built (bloom within half-float range, POST-31, review).** The bloom chain holds an eighth of the bloom (`BLOOM_CHAIN_SCALE`), its first level clamped to 8000, and a view builds at most 8 levels (`BLOOM_MAX_LEVELS`), so the additive up passes cannot pass 64 000 and no level holds a value past the largest finite half float on any device. The composite and the lens multiply back; native goldens did not move.
+**Done (bloom within half-float range, POST-31, done).** The bloom chain holds an eighth of the bloom (`BLOOM_CHAIN_SCALE`), its first level clamped to 8000, and a view builds at most 8 levels (`BLOOM_MAX_LEVELS`), so the additive up passes cannot pass 64 000 and no level holds a value past the largest finite half float on any device. The composite and the lens multiply back; native goldens did not move.
 
 ## Purpose and scope
 
