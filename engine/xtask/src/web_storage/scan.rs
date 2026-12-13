@@ -6,6 +6,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+/// VER-51 condition 4a: the pipeline helpers of [`super::CRATES`] and `euc_rhi` that other files
+/// call, as (file, function, the index of the argument that becomes a pipeline's label), so
+/// check 2 reads the label at their calls. A helper a file only calls itself, function or
+/// closure, is found in that file. `the_listed_helpers_are_the_trees` keeps this list equal to
+/// what `changed::helpers` finds.
+pub const LABEL_HELPERS: &[(&str, &str, usize)] = &[
+    (
+        "crates/rendering/euc_lighting/src/gpu.rs",
+        "fullscreen_pipeline",
+        2,
+    ),
+    (
+        "crates/rendering/euc_lighting/src/gpu.rs",
+        "fullscreen_pipeline_targets",
+        2,
+    ),
+];
+
 /// Test-only features: code behind them is test code (`euc_renderer`'s `test-scene`, the
 /// engine's `test-support`).
 const TEST_FEATURES: &[&str] = &["test-scene", "test-support"];

@@ -3718,7 +3718,12 @@ subset (`reviews/p4w-pr914-review.md` C3): G1, every workspace crate with a norm
 `euc_renderer` whose test code makes a device is in the step's crates or exempted with a reason in
 `exempt_crates` of the targets file ("add it to CRATES and run `--full`"); G2, the targets file lists
 every `impl RenderFeature for` type in the crates' non-test source, and the step fails on one it
-does not list ("a new render feature: run `--full` and re-derive"). The count is taken in the Caps
+does not list ("a new render feature: run `--full` and re-derive"). Since VER-51 the step also
+runs, one process a test, the tests a change touches or reaches through a changed helper, and
+fails on a pair they create that the targets do not (check 1), and reads the labels on the
+change's added non-test lines for one no test in the run creates (check 2); `--update` and
+`--full --update` rewrite the targets file, and `test.*` pipelines are outside the cover
+(`reviews/ver51-design-ruling.md`). The count is taken in the Caps
 world a page sees (C1): the lifted limit is for the wgpu device alone, so over-budget pipelines
 still compile and are counted, while `DeviceCaps` keeps the profile's 8 and the engine makes a
 page's choices. Its `pre-merge.ron`
@@ -4167,7 +4172,7 @@ recorded.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | VER-42 | todo |
+| P4w | L | VER-42 | review |
 
 **Goal.** Filed by `reviews/ver32-protected-signoff.md`. Twice a PR created a pipeline the
 committed `ci/web-storage-targets.ron` does not cover (SET-14 #933, `euc_rhi.timed_pass`; REND-44
@@ -4176,27 +4181,87 @@ blocking a done-sweep or VER-32. Afterwards, a change that creates a (label, lay
 pair the targets do not create fails pre-merge. The failure names the pair, the test that creates
 it, and the smallest edit to the targets. A regenerated cover changes only what it must.
 
-**Scope.**
-- A pre-merge check, within the web storage step's 10-minute budget, that finds pairs a change
-  adds in the 19 crates of `web_storage::CRATES` (and `euc_rhi`) and fails when the targets miss
-  one. Options to weigh, not chosen here:
-  - run `--full` over only the test binaries of the crates `--affected` reaches;
-  - log pairs during the existing `test` step and compare them with the pairs the targets file
-    records;
-  - a source scan for pipeline labels, as G2 scans `RenderFeature`s (dynamic labels limit it).
-  The design is reviewed before it is built.
-- `web-storage --full --update`: keep every current entry that still creates a needed pair, add
-  the cheapest tests for missing pairs, and drop only entries that no longer contribute. The diff
-  is then the change, not timing noise. The plain `--full` cover stays available.
-- The tool writes the header line naming the run's commit and log, instead of a person adding it.
-- Settle whether test-only pipelines (labels a test creates for itself, such as `test.paint`)
-  belong in the cover, and if not, how they are excluded without hiding an engine pipeline.
-- `ci/web-storage-targets.ron` and the step stay qa-lead paths. Changing the step in
-  `ci/pre-merge.ron` needs the qa-lead's sign-off.
+**Scope.** Design ruled in `reviews/ver51-design-ruling.md` (its conditions 1 to 12 are the
+spec).
+- Inside the `web storage` step, no change to its `pre-merge.ron` command: `--base` (default
+  `origin/main`, failing when it does not resolve). Check 1 runs, under the profile, one process
+  a test, every test in the 19 crates whose body the diff touches or whose file it adds, and the
+  tests that name a changed test helper (at most 40, else listed and skipped). It fails on a pair
+  the run's targets do not create, naming the pair, the test and the entry `--update` adds.
+  Check 2 scans added non-test code of the 19 crates and `euc_rhi` for pipeline labels (desc
+  literals, the listed helpers, same-file consts, `format!` static prefixes) that no seen pair
+  carries. A `profile_absent` list, ratcheted by `--full`, holds labels the profile never makes.
+- Pipelines labelled `test.*` are outside the cover and the allow-list; no non-test code of a
+  crate depending on `euc_rhi` may hold a `"test.` literal (a scan check beside K2 and N1).
+- An unlabelled pipeline is logged as `<unlabelled>` and fails the step (a warning until any the
+  landing `--full` finds are labelled, under a filed WP).
+- `web-storage --update`: add-only, from the targets and the changed tests. `--full --update`:
+  keeps current entries, adds the cheapest for missing pairs, drops only what no longer
+  contributes. Both write every comment and the header (run, commit, log). Plain `--full` stays.
+- `--full` prints the labels the scan cannot account for and the scanned labels no test creates.
+- `ci/web-storage-targets.ron` and the step stay qa-lead paths.
 
-**Done when.** With a test pipeline planted in one renderer crate, the pre-merge step fails naming
-it and its test, and `--update` adds exactly that test; with the plant removed, it passes. The
-step stays under its budget. `cargo run -p xtask -- ci` passes.
+**Done when.** Plants in `euc_post`, each then removed, with the step passing again:
+(a) a test creating a pipeline labelled `post.ver51_plant` with one storage buffer fails the
+step, naming `post.ver51_plant#<sig>` and the test; `--update` adds exactly that entry;
+(b) the same pipeline labelled `test.ver51_plant` passes and `--update` adds nothing;
+(c) an engine pipeline with a literal label and no test fails check 2, and one built with
+`format!("post.ver51_{}", ..)` fails it too; (d) `"test.ver51"` in non-test code fails the
+prefix check; (e) a helper change reaches its test through condition 3. Unit tests: the
+`profile_absent` ratchet, an empty-label line parsed as `<unlabelled>` and reported, `--full --update` idempotent
+and keeping entries over a cheaper re-pick. One `--full --update` at the landing head is
+logged, and its diff only drops `test.*`-only entries and refreshes comments. The step's time
+with plant (a) is logged under 10 minutes. `cargo run -p xtask -- ci` passes.
+
+**Built (review).** As the ruling's conditions 1 to 12 and the review's C1 to C7
+(`reviews/p4w-pr1064-review.md`), in `xtask/src/web_storage.rs` and a new
+`xtask/src/web_storage/changed.rs` (the diff, the functions, closures and named items of a file,
+label sites, the tests a change reaches); `pre-merge.ron` and `main.rs` are unchanged. Logs are in
+`ci-logs/p4w/ver51/`, on lavapipe. The first runs were at WIP commits kept on the evidence ref
+`claude/p4w-ver51-evidence` (`0393ab26f` to `04d997fdf`; the PR's first commit has the same
+`engine/xtask` tree as `04d997fdf`); the runs named `final-*` are at `1c398fc06`, the last
+commit that changes code (later ones change docs only), stamped with its commit and
+`git status`, and the targeted gate is `ci-logs/p4w/ver51-targeted-1c398fc06.log`.
+- The clean step: `r0-clean.log`, and `final-clean.log` at the head.
+- (a) A test in `euc_post/tests/gpu.rs` creating `post.ver51_plant` with one storage buffer
+  fails check 1, naming `post.ver51_plant#67b051`, its test and the entry `--update` adds;
+  `--update` adds exactly that entry (`86 entries, 1 added`): `ra-plant.log`, `ra-update.log`,
+  and at the head `final-a-plant.log` (the step's tests run in 129 s, 475 s with the build) and
+  `final-a-update.log` (`75 entries, 1 added`).
+- (b) Labelled `test.ver51_plant`, the step passes and `--update` adds nothing: `rb-plant.log`,
+  `rb-update.log`, `final-b-plant.log`, `final-b-update.log` (`74 entries, 0 added`).
+- (c) An uncalled engine helper in `euc_post/src/feature.rs` building `post.ver51_engine_plant`
+  and `format!("post.ver51_{}", 2)` through the file's own `compute` helper fails check 2 on both
+  lines: `rce-plant.log`, `final-ce-plant.log`.
+- (d) `const VER51_PLANT: &str = "test.ver51";` in `euc_post`'s non-test code fails the
+  condition 6 scan before anything builds, naming `crates/rendering/euc_post/src/feature.rs`
+  relative to the engine: `rd-plant.log`, `final-d-plant.log`. The scan covers `euc_rhi`, the crates
+  with a normal dependency on it, and the step's 19 crates (so `euc_vfx_canvas` too).
+- (e) A changed line in a test helper reaches the tests that name it or a helper that does, and
+  the log names each one: `rce-plant.log`, and at the head `final-e-plant.log`, where changes in
+  `gpu_map` and `unpack_10` reach 2 targets (run in the targets' run) and
+  `hdr10_output_is_rec2020_with_the_pq_curve` through `unpack_10`, which runs alone.
+- The landing `--full --update`, `full-update.log`: 2,569 tests one a process in 4,113 s, 581
+  pairs (566 other than `test.*`), none over 8, no unlabelled pipeline, so `UNLABELLED_FAILS`
+  stays on and no WP is filed. It dropped 11 entries whose only unique pairs were `test.*`,
+  added none and rewrote every comment: 74 entries (287 s alone) against a fresh greedy cover of
+  74 (286 s). Its audit lists 310 labels the scan cannot account for (VER-65) and 3 scanned
+  literals no test creates, `geometry.cull.vis`, `geometry.cull_late.vis` and
+  `geometry.vis_late_begin`. They are built only above 8 storage buffers a stage, so the qa-lead
+  put them on `profile_absent` (review C4).
+
+Choices made here, confirmed in review:
+- The desc types are `GraphicsPipelineDesc` and `ComputePipelineDesc` (the ruling says
+  `RenderPipelineDesc`, which the tree does not have).
+- A file's own helpers, functions and closures, are found in that file at each run; only the
+  helpers other files call are listed in `scan::LABEL_HELPERS` (two, in `euc_lighting`'s
+  `gpu.rs`), and the step itself fails when that list and the tree differ. A crate's `&str`
+  consts are read across its files, and a changed const's line reaches the labels that name it.
+- Check 1 skips a reached test that is already a target (its pairs are in the targets' run), and
+  such a test does not count toward `INDIRECT_MAX`.
+- A blank or comment-only added line outside a function reaches no test. A changed `const`,
+  `static`, `struct`, `enum`, `type` or `use` in test code reaches the tests that name what it
+  brings in; only a line in no named item (a macro call, a glob `use`) reaches its whole file.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the web storage step), VER-42, VER-46.
 
@@ -4605,3 +4670,51 @@ help text and here; `cargo run -p xtask -- check-settings` and `cargo run -p xta
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak);
 [web-play.md](../../web-play.md) ("Checking it").
+
+### VER-64 `web-storage --full` in the nightly pipeline
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | VER-51 | todo |
+
+**Goal.** Filed by `reviews/ver51-design-ruling.md` (F1). VER-51's pre-merge checks leave three
+narrow misses that only `--full` sees: an unchanged test reaching a new engine pipeline whose
+label has no static prefix, an existing label gaining a signature only where no target reaches
+it, and a helper change over `INDIRECT_MAX`. Today `--full` runs at each rendering done-sweep and
+before VER-32. Run nightly, it bounds those misses to a day once done-sweeps space out. (VER-62
+and VER-63 are taken by PR 1062.)
+
+**Scope.**
+- A `ci/nightly.ron` step `Xtask(["web-storage", "--full"])` with a 90-minute limit, with the
+  qa-lead's sign-off.
+- Precondition: one `--full` on the nightly machine whose pairs equal a lavapipe `--full` at the
+  same commit. The targets were derived on lavapipe, and a backstop that differs by adapter
+  would cry wolf.
+- Under rule (d) v3, `nightly.ron` counts as euc_build, so it forces no full re-gate.
+
+**Done when.** The nightly step runs `--full` and its log is recorded; the adapter comparison is
+logged; `cargo run -p xtask -- check-plan` passes.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the web storage step), VER-42, VER-51.
+
+### VER-65 Check 2 reads the labels it misses
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | VER-51 | todo |
+
+**Goal.** Filed by `reviews/p4w-pr1064-review.md` (C7, F2). VER-51's check 2 reads a pipeline
+label only in the forms its scan knows, and the landing `--full` listed 310 of 478 non-test
+labels it cannot account for. Some are dynamic by design (`materials.<name>.<pass>`); others are
+literals behind forms it does not read yet, so check 2 sees about a third of the engine's labels.
+
+**Scope.**
+- Read method-call helpers (`self.copy_color(frame, "iso.gpu.shade")`), literal tuple and array
+  tables in desc-building code, `<desc>.label = ...` assignments, and consts reached through
+  helpers.
+- Each rendering done-sweep records the unaccounted count (310 at VER-51's landing).
+
+**Done when.** The `--full` audit's unaccounted list holds only labels that are dynamic by
+construction, each recognised as a `Dynamic` note; `cargo run -p xtask -- check-plan` passes.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the web storage step), VER-51.
