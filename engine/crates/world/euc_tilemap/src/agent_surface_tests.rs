@@ -456,7 +456,10 @@ fn a_link_at_the_temp_name_fails_the_paint_and_spares_its_target() {
     let root = project("temp-link");
     let outside = root.join("outside.txt");
     fs::write(&outside, b"keep me").unwrap();
-    let temp = root.join(format!("content/maps/.town.tilemap.ron.{}.tmp", std::process::id()));
+    let temp = root.join(format!(
+        "content/maps/.town.tilemap.ron.{}.tmp",
+        std::process::id()
+    ));
     std::os::unix::fs::symlink(&outside, &temp).unwrap();
     let before = fs::read(root.join(MAP)).unwrap();
     let mut registry = registry(&root, Grants::all());
@@ -470,6 +473,9 @@ fn a_link_at_the_temp_name_fails_the_paint_and_spares_its_target() {
     assert_eq!(fs::read(&outside).unwrap(), b"keep me");
     assert_eq!(fs::read(root.join(MAP)).unwrap(), before);
     // The planted link is not removed either: it was never this paint's file.
-    assert!(fs::symlink_metadata(&temp).unwrap().file_type().is_symlink());
+    assert!(fs::symlink_metadata(&temp)
+        .unwrap()
+        .file_type()
+        .is_symlink());
     fs::remove_dir_all(&root).unwrap();
 }

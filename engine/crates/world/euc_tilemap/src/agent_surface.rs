@@ -439,8 +439,7 @@ fn read_map(path: &Path) -> Result<TileMapAsset, String> {
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     let not_regular = || "the map is not a regular file".to_string();
-    let too_large =
-        || format!("the file is more than the {MAX_MAP_BYTES} bytes these tools read");
+    let too_large = || format!("the file is more than the {MAX_MAP_BYTES} bytes these tools read");
     let file = match options.open(path) {
         Ok(file) => file,
         // A link where the canonical path had none: it was swapped after the path resolved.
@@ -491,12 +490,10 @@ fn write_map(path: &Path, map: &TileMapAsset) -> Result<(), String> {
         .write_all(map.to_ron().as_bytes())
         .and_then(|()| file.sync_all());
     drop(file);
-    written
-        .and_then(|()| fs::rename(&temp, path))
-        .map_err(|e| {
-            let _ = fs::remove_file(&temp);
-            e.to_string()
-        })
+    written.and_then(|()| fs::rename(&temp, path)).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        e.to_string()
+    })
 }
 
 fn tile_json(tile: TileId) -> Value {

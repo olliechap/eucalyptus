@@ -1275,7 +1275,7 @@ The ruling is `reviews/kern33-threads-ruling.md` (Q2, Q3).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PKG-06 | todo |
+| P4 | XS | PKG-06 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 12 (PKG-06), as PKG-31 there;
 renumbered at marking, since `reviews/kern33-threads-ruling.md` took PKG-31. `apply` writes
@@ -1294,6 +1294,8 @@ does not report `Finished`, and the next `apply` swaps without downloading again
 hard-link mode test; `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (patching).
+
+**Built (review).** `recover` (`euc_package/src/apply.rs`) reports `Finished` for a present install only when its manifest reads with the journal's `to` hash or `old/` holds the previous build. Otherwise the first rename never moved the install: the journal goes back to `Staging`, the staging and downloads stay, and it reports `Nothing`; the next apply resumes from the staging. A resumed apply skips the `chmod` of a staged file that is the same file (device and inode, unix) as the install's, so a link keeps the old file's mode. Tests: `a_swap_whose_first_rename_failed_is_not_finished` (a test-only `StopAt::FirstRenameFails`; the install stays old, `recover` says `Nothing`, every planned chunk is still in the cache, and the next apply resumes the staged files, rebuilds none and installs the new build) and `a_resumed_apply_leaves_a_linked_files_mode` (unix: a linked file set to `0o600` keeps it). Both fail with the old code.
 
 ## Module rules for implementers
 

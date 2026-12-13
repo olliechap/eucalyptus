@@ -2166,7 +2166,7 @@ toolchain lines (add the browser-threads line from the ruling when this lands).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | BUILD-40 | todo |
+| P4 | XS | BUILD-40 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 7 (BUILD-40), as BUILD-43 there;
 renumbered at marking, since `reviews/kern33-threads-ruling.md` took BUILD-43. BUILD-40 requires
@@ -2185,6 +2185,8 @@ caller or by ci) and a Vulkan driver is installed, with the same refusal and the
 prints the CTS line ending "validation layer on" and ends `ci ok`.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
+
+**Built (review).** `gpu::validation` (`engine/xtask/src/gpu.rs`) needs the layer wherever GPU tests are required and a Vulkan driver is installed: `EUC_REQUIRE_GPU` unset (ci sets it from the driver) or set to `1` by the caller, with the same refusal and the same `--allow-missing vk-validation`. A caller's `0` and a host with no driver need no layer. `a_driver_needs_the_validation_layer_unless_allowed` covers the caller-set case (refused, allowed with the flag, on with the layer) and `0`. Not done here: the run on a host with the validation package and a Vulkan driver, with the CTS line ending "validation layer on"; this container has neither, so that check is open.
 
 ### BUILD-45 Browser tools as step data, not runner code
 

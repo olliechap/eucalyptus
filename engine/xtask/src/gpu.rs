@@ -1,6 +1,7 @@
 //! Whether this machine has a Vulkan driver, so `xtask ci` makes GPU tests fail instead of
 //! skipping when they find no adapter (VER-21): it sets `EUC_REQUIRE_GPU=1` for its steps.
-//! When a driver is why, it also needs the Khronos validation layer (BUILD-40): the Vulkan
+//! Wherever GPU tests are required on a machine with a driver, whoever set the variable, it also
+//! needs the Khronos validation layer (BUILD-40, BUILD-44): the Vulkan
 //! backend's tests and its `unsafe` rest on the layer being on, and Miri cannot run foreign
 //! calls, so the layer is the only automatic check of Vulkan valid usage.
 
@@ -142,16 +143,18 @@ impl Validation {
     }
 }
 
-/// Whether ci needs the validation layer: only where it set `EUC_REQUIRE_GPU=1` itself because
-/// a Vulkan driver is installed (`set` is the caller's value of the variable, `driver` the
-/// manifest [`vulkan_driver`] found), and then the layer must be listed unless `allow_missing`.
+/// Whether ci needs the validation layer: wherever GPU tests are required (`EUC_REQUIRE_GPU=1`,
+/// set by the caller or by ci itself; `set` is the caller's value of the variable) and a Vulkan
+/// driver is installed (`driver`, the manifest [`vulkan_driver`] found), and then the layer must
+/// be listed unless `allow_missing` (BUILD-40; a caller's own `1` counts since BUILD-44).
 pub fn validation(
     set: Option<&str>,
     driver: Option<&Path>,
     layer: Option<&Path>,
     allow_missing: bool,
 ) -> Validation {
-    if set.is_some() || driver.is_none() {
+    let required = set.is_none_or(|value| value == "1");
+    if !required || driver.is_none() {
         return Validation::NotRequired;
     }
     match (layer, allow_missing) {
@@ -239,8 +242,8 @@ mod tests {
         assert!(require_gpu(Some("1"), None).0);
     }
 
-    /// BUILD-40: a driver makes ci need the layer; the flag lets it run without, and a caller's
-    /// own `EUC_REQUIRE_GPU` or no driver needs none.
+    /// BUILD-40, BUILD-44: required GPU tests on a driver need the layer, whoever set
+    /// `EUC_REQUIRE_GPU=1`; the flag lets ci run without it, and `0` or no driver needs none.
     #[test]
     fn a_driver_needs_the_validation_layer_unless_allowed() {
         let driver = Some(Path::new("/usr/share/vulkan/icd.d/lvp_icd.json"));
@@ -252,8 +255,26 @@ mod tests {
         assert_eq!(validation(None, driver, None, false), Validation::Refused);
         assert_eq!(validation(None, driver, None, true), Validation::Allowed);
         assert_eq!(validation(None, None, None, false), Validation::NotRequired);
+        // BUILD-44: a caller's own `EUC_REQUIRE_GPU=1` needs the layer as ci's does.
         assert_eq!(
             validation(Some("1"), driver, None, false),
+            Validation::Refused
+        );
+        assert_eq!(
+            validation(Some("1"), driver, None, true),
+            Validation::Allowed
+        );
+        assert_eq!(
+            validation(Some("1"), driver, Some(layer), false),
+            Validation::On(layer.to_path_buf())
+        );
+        // Not required by the caller, or no driver to validate: no layer needed.
+        assert_eq!(
+            validation(Some("0"), driver, None, false),
+            Validation::NotRequired
+        );
+        assert_eq!(
+            validation(Some("1"), None, None, false),
             Validation::NotRequired
         );
         let refused = Validation::Refused.line().unwrap();

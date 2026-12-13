@@ -1008,8 +1008,9 @@ fn ci(args: Vec<String>) {
     let caller_set = std::env::var(gpu::REQUIRE_GPU_VAR).ok();
     let (require_gpu, why) = gpu::require_gpu(caller_set.as_deref(), driver.as_deref());
     println!("ci: {why}");
-    // BUILD-40: where a driver is why GPU tests must run, the Khronos validation layer must be
-    // on for them, unless `--allow-missing vk-validation`, which the last line names.
+    // BUILD-40, BUILD-44: wherever GPU tests must run on a driver, the caller's
+    // `EUC_REQUIRE_GPU=1` included, the Khronos validation layer must be on for them, unless
+    // `--allow-missing vk-validation`, which the last line names.
     let validation = gpu::validation(
         caller_set.as_deref(),
         driver.as_deref(),
