@@ -4219,25 +4219,28 @@ with plant (a) is logged under 10 minutes. `cargo run -p xtask -- ci` passes.
 label sites, the tests a change reaches); `pre-merge.ron` and `main.rs` are unchanged. Logs are in
 `ci-logs/p4w/ver51/`, on lavapipe. The first runs were at WIP commits kept on the evidence ref
 `claude/p4w-ver51-evidence` (`0393ab26f` to `04d997fdf`; the PR's first commit has the same
-`engine/xtask` tree as `04d997fdf`); the runs named `final-*` are at this PR's head, stamped with
-its commit and `git status`.
+`engine/xtask` tree as `04d997fdf`); the runs named `final-*` are at `1c398fc06`, the last
+commit that changes code (later ones change docs only), stamped with its commit and
+`git status`, and the targeted gate is `ci-logs/p4w/ver51-targeted-1c398fc06.log`.
 - The clean step: `r0-clean.log`, and `final-clean.log` at the head.
 - (a) A test in `euc_post/tests/gpu.rs` creating `post.ver51_plant` with one storage buffer
   fails check 1, naming `post.ver51_plant#67b051`, its test and the entry `--update` adds;
   `--update` adds exactly that entry (`86 entries, 1 added`): `ra-plant.log`, `ra-update.log`,
-  and at the head `final-a-plant.log` and `final-a-update.log`, whose "tests run in" line is the
-  step's own time (under 10 minutes).
+  and at the head `final-a-plant.log` (the step's tests run in 129 s, 475 s with the build) and
+  `final-a-update.log` (`75 entries, 1 added`).
 - (b) Labelled `test.ver51_plant`, the step passes and `--update` adds nothing: `rb-plant.log`,
-  `rb-update.log`.
+  `rb-update.log`, `final-b-plant.log`, `final-b-update.log` (`74 entries, 0 added`).
 - (c) An uncalled engine helper in `euc_post/src/feature.rs` building `post.ver51_engine_plant`
   and `format!("post.ver51_{}", 2)` through the file's own `compute` helper fails check 2 on both
-  lines: `rce-plant.log`.
+  lines: `rce-plant.log`, `final-ce-plant.log`.
 - (d) `const VER51_PLANT: &str = "test.ver51";` in `euc_post`'s non-test code fails the
-  condition 6 scan before anything builds: `rd-plant.log`. The scan covers `euc_rhi`, the crates
+  condition 6 scan before anything builds, naming `crates/rendering/euc_post/src/feature.rs`
+  relative to the engine: `rd-plant.log`, `final-d-plant.log`. The scan covers `euc_rhi`, the crates
   with a normal dependency on it, and the step's 19 crates (so `euc_vfx_canvas` too).
 - (e) A changed line in a test helper reaches the tests that name it or a helper that does, and
-  the log names each one; a reached test that is not a target runs alone: `rce-plant.log`, and
-  `final-e-plant.log` at the head.
+  the log names each one: `rce-plant.log`, and at the head `final-e-plant.log`, where changes in
+  `gpu_map` and `unpack_10` reach 2 targets (run in the targets' run) and
+  `hdr10_output_is_rec2020_with_the_pq_curve` through `unpack_10`, which runs alone.
 - The landing `--full --update`, `full-update.log`: 2,569 tests one a process in 4,113 s, 581
   pairs (566 other than `test.*`), none over 8, no unlabelled pipeline, so `UNLABELLED_FAILS`
   stays on and no WP is filed. It dropped 11 entries whose only unique pairs were `test.*`,
