@@ -2809,11 +2809,12 @@ client:
 Mutations, each failing the test: the check removed from either `install`; both checks moved
 after `add_plugin`; refusing only in a Deterministic app.
 
-**Still open.** Netcode's own prediction steps run on Normal pools it makes, not the world's
-(NETC-56). The headless hosts build their app after the world, so a Deterministic host needs a
-second pool to pass the check (KERN-43). Both are built and in review: since #1055, prediction steps on the
-world's pool, and the hosts take the game's pool through the desc's `jobs`. KERN-49 makes the
-host refuse a world on a different pool. Mark these closed when NETC-56 and KERN-43 are done.
+**Still open (closed by NETC-56 and KERN-43, both done).** Netcode's own prediction steps ran on
+Normal pools it made, not the world's (NETC-56). The headless hosts built their app after the
+world, so a Deterministic host needed a second pool to pass the check (KERN-43). Since #1055,
+prediction steps on the world's pool, and the hosts take the game's pool through the desc's
+`jobs`; both were marked done in `reviews/done-sweep/sweep3-ruling.md`. KERN-49 (todo) makes a
+host refuse a world on a different pool.
 
 **Decision for a person: should `PhysicsPlugin::install` require an app at the next API
 break?** Not decided here.
