@@ -4108,7 +4108,7 @@ versions, and a damaged save is still `Corrupt`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | WPART-34 | todo |
+| P4w | XS | WPART-34 | review |
 
 **Goal.** Filed by `reviews/batch56-ruling.md` B3 (WPART-34). Only `euc_memory`'s whole-block
 tests run under `--cfg euc_web_memory` in a gate (`xtask miri`), and MEM-19's web cell test in
@@ -4128,6 +4128,8 @@ hard-coded reserve fails it; `cargo test -p euc_world` passes.
 
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (cell arenas);
 [memory.md](../../modules/core/memory.md) (browser ranges).
+
+**Built (review).** `a_cells_arena_opens_as_it_activates_and_is_released_when_it_unloads` asserts `euc_memory::cell_arena_reserve(&CellArenaConfig::default())` instead of `64 << 20`, so the file passes natively and under `--cfg euc_web_memory`. `cargo run -p xtask -- web-memory-test` runs `cargo test -p euc_world --test cell_arenas` with `RUSTFLAGS="--cfg euc_web_memory"` in `<target>/web-memory`, so the flag does not rebuild the workspace's target, and the pre-merge pipeline runs it as "test cell arenas web memory", in a commit of its own (`ci/pre-merge.ron` is a qa-lead path: the review records the sign-off). Checked: it passes (6 tests); with the hard-coded reserve restored it fails; `cargo test -p euc_world` passes.
 
 ## Module rules for implementers
 

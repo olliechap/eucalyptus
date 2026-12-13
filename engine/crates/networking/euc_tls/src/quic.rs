@@ -49,14 +49,27 @@ impl QuicServerTls {
                 "the PEM chain holds no certificate".into(),
             ));
         }
-        let key =
-            rustls::pki_types::PrivateKeyDer::from_pem_slice(key_pem).map_err(config_error)?;
+        // Parsed through this crate's `KeyDer`, as `TlsServer` is (TRAN-44, ONLN-27): ring's
+        // signer is built from a borrow of a DER buffer this crate owns, wiped when it drops at
+        // the end of this statement, so the wipe is ours and tested rather than a rustls
+        // internal. The config is the one `with_single_cert` built: the same key check, the
+        // same single certificate, the same provider.
+        let signing = rustls::crypto::ring::sign::any_supported_type(
+            &crate::stream::KeyDer::from_pem_slice(key_pem)
+                .map_err(config_error)?
+                .borrow(),
+        )
+        .map_err(config_error)?;
+        let certified = rustls::sign::CertifiedKey::new(chain, signing);
+        match certified.keys_match() {
+            Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {}
+            Err(err) => return Err(config_error(err)),
+        }
         let mut config = rustls::ServerConfig::builder_with_provider(provider())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(config_error)?
             .with_no_client_auth()
-            .with_single_cert(chain, key)
-            .map_err(config_error)?;
+            .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
         config.alpn_protocols = alpn_list(alpn)?;
         // No 0-RTT: replayable early data has no place in front of a game server.
         config.max_early_data_size = 0;
@@ -211,6 +224,33 @@ mod tests {
         let mut rd = &hello[..];
         s.read_tls(&mut rd).unwrap();
         assert!(s.process_new_packets().is_err());
+    }
+
+    /// TRAN-44: the QUIC server's key is parsed through this crate's `KeyDer`, and the DER
+    /// buffer it parsed is the one wiped, in full; a key for another certificate is refused as
+    /// `with_single_cert` refused it, and its DER is wiped too.
+    #[test]
+    fn the_quic_server_wipes_the_key_buffer_it_parsed() {
+        use crate::stream::key_wipe_hook;
+        let dev = webtransport_dev_certificate(&["localhost"]).unwrap();
+        key_wipe_hook::take();
+        QuicServerTls::from_pem(dev.cert_pem.as_bytes(), dev.key_pem.as_bytes(), &[b"h3"]).unwrap();
+        let (parsed, wiped) = key_wipe_hook::take();
+        assert_eq!(parsed.len(), 1, "one key section parsed");
+        let (addr, len, zero) = parsed[0];
+        assert!(len > 0 && !zero, "the parsed key held its bytes");
+        assert_eq!(wiped, [(addr, len, true)], "the same buffer, wiped in full");
+        let other = webtransport_dev_certificate(&["localhost"]).unwrap();
+        let err =
+            QuicServerTls::from_pem(dev.cert_pem.as_bytes(), other.key_pem.as_bytes(), &[b"h3"])
+                .unwrap_err();
+        let mismatch = config_error(rustls::Error::InconsistentKeys(
+            rustls::InconsistentKeys::KeyMismatch,
+        ))
+        .to_string();
+        assert_eq!(err.to_string(), mismatch);
+        let (_, wiped) = key_wipe_hook::take();
+        assert!(!wiped.is_empty() && wiped.iter().all(|(_, _, zero)| *zero));
     }
 
     #[test]

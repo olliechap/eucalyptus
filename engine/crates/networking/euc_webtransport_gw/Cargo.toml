@@ -23,11 +23,15 @@ path = "src/main.rs"
 [dependencies]
 # Relay framing only (TRAN-35, C1).
 euc_transport = { workspace = true }
+# The game's saved `net.gateway.*` values, checked against their declarations (TRAN-42).
+euc_reflect = { workspace = true }
 # TLS only from euc_tls (C3): the QUIC server config and the development certificate.
 euc_tls = { workspace = true, default-features = false, features = ["quic"] }
 wtransport = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 thiserror = { workspace = true }
+# The key file's buffer is wiped on drop (TRAN-44).
+zeroize = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, default-features = false, features = ["fmt", "std", "registry"] }
 

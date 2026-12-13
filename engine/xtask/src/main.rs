@@ -61,6 +61,7 @@ fn main() {
         Some("check-settings") => check_settings(args.next()),
         Some("ci") => ci(args.collect()),
         Some("debug-test") => debug_test(),
+        Some("web-memory-test") => web_memory_test(),
         Some("determinism") => check_determinism(),
         Some("determinism-net") => check_determinism_net(),
         Some("fuzz") => run_fuzz(args.collect()),
@@ -99,6 +100,7 @@ fn main() {
             eprintln!("       {}", cache::USAGE);
             eprintln!("       cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- debug-test");
+            eprintln!("       cargo run -p xtask -- web-memory-test");
             eprintln!(
                 "       cargo run -p xtask -- test-no-default [--build-only <crate>[,<crate>...]]"
             );
@@ -380,6 +382,41 @@ fn debug_test() {
             std::process::exit(1);
         }
     }
+}
+
+/// The tests that check the browser build's memory ranges natively, under
+/// `--cfg euc_web_memory` (WPART-38): `euc_world`'s cell arenas, where a cell's reserve is the
+/// web cap. In a target directory of its own (`<target>/web-memory`), so the flag does not
+/// rebuild the workspace's.
+const WEB_MEMORY_TESTS: &[&[&str]] = &[&["-p", "euc_world", "--test", "cell_arenas"]];
+
+fn web_memory_test() {
+    let root = workspace_root();
+    let target = target_guard::target_dir(&root).join("web-memory");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    for args in WEB_MEMORY_TESTS {
+        println!(
+            "web-memory-test: cargo test {} under --cfg euc_web_memory, in {}",
+            args.join(" "),
+            target.display()
+        );
+        let ok = std::process::Command::new(&cargo)
+            .current_dir(&root)
+            .arg("test")
+            .args(*args)
+            .env("RUSTFLAGS", "--cfg euc_web_memory")
+            .env("CARGO_TARGET_DIR", &target)
+            .status()
+            .is_ok_and(|status| status.success());
+        if !ok {
+            eprintln!(
+                "web-memory-test: cargo test {} failed under --cfg euc_web_memory",
+                args.join(" ")
+            );
+            std::process::exit(1);
+        }
+    }
+    println!("web-memory-test ok");
 }
 
 /// Builds and runs every workspace crate's tests without its default features, one crate at a
@@ -808,8 +845,8 @@ fn loom(args: Vec<String>) {
 /// names the logs of the steps it did not run again.
 fn ci(args: Vec<String>) {
     use euc_build::resume::{
-        log_name, resume_plan, resumed_note, CiStamp, ResumeFrom, StageRecord, LOGS_DIR,
-        STAGES_PATH,
+        ci_options, log_name, resume_plan, resumed_note, CiStamp, ResumeFrom, StageRecord,
+        LOGS_DIR, STAGES_PATH,
     };
     use euc_build::{
         run_pipeline, CiPipeline, CiSettings, CiStep, StepOutcome, StepStatus, PRE_MERGE,
@@ -868,18 +905,6 @@ fn ci(args: Vec<String>) {
         }
     };
     let settings = CiSettings::load(&root.join(".."));
-    // VER-47: what this run checks, and the steps an earlier run passed at the same stamp.
-    let mut allowed = allow_missing.clone();
-    allowed.sort();
-    allowed.dedup();
-    let options = if affected_flag {
-        format!(
-            "--affected --base {base}; allow missing: {}",
-            allowed.join(",")
-        )
-    } else {
-        format!("allow missing: {}", allowed.join(","))
-    };
     let git_out = |args: &[&str]| -> String {
         std::process::Command::new("git")
             .args(args)
@@ -889,6 +914,18 @@ fn ci(args: Vec<String>) {
             .filter(|out| out.status.success())
             .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
             .unwrap_or_default()
+    };
+    // VER-47: what this run checks, and the steps an earlier run passed at the same stamp. The
+    // affected base is recorded by the commit it resolves to now (VER-53).
+    let options = if affected_flag {
+        let commit = git_out(&["rev-parse", "--verify", &format!("{base}^{{commit}}")]);
+        if commit.trim().is_empty() {
+            eprintln!("ci: --base {base} does not resolve to a commit");
+            std::process::exit(1);
+        }
+        ci_options(Some((&base, &commit)), &allow_missing)
+    } else {
+        ci_options(None, &allow_missing)
     };
     let stamp = CiStamp::new(
         &git_out(&["rev-parse", "HEAD"]),

@@ -115,6 +115,33 @@ pub enum ResumeFrom {
 /// The steps a resumed run does not run again, one entry a step in the pipeline's order:
 /// `Some` with the step's earlier pass, or `None` for a step this run runs. Refused when the
 /// record is for another pipeline, stamp or options, or a step before the start has not passed.
+/// A record whose `--affected` base resolved to another commit than this run's is refused
+/// naming both commits (VER-53).
+/// A run's options text (VER-47): with `--affected`, its base as given and the commit it resolved
+/// to when the run started (VER-53), so a resume after the ref moved is refused; then the tools
+/// the run may go without, sorted.
+pub fn ci_options(affected_base: Option<(&str, &str)>, allow_missing: &[String]) -> String {
+    let mut allowed = allow_missing.to_vec();
+    allowed.sort();
+    allowed.dedup();
+    match affected_base {
+        Some((base, commit)) => format!(
+            "--affected --base {base} at {}; allow missing: {}",
+            commit.trim(),
+            allowed.join(",")
+        ),
+        None => format!("allow missing: {}", allowed.join(",")),
+    }
+}
+
+/// The `--affected` base an options text records, and the commit it resolved to.
+fn affected_base(options: &str) -> Option<(&str, &str)> {
+    let rest = options.strip_prefix("--affected --base ")?;
+    let (base, rest) = rest.split_once(" at ")?;
+    let (commit, _) = rest.split_once(';')?;
+    Some((base, commit))
+}
+
 pub fn resume_plan(
     pipeline: &CiPipeline,
     record: &StageRecord,
@@ -139,6 +166,16 @@ pub fn resume_plan(
         return Err(format!(
             "the record is for tree {}, and the tree is {}",
             record.stamp.tree, stamp.tree
+        ));
+    }
+    if let (Some((was_ref, was)), Some((now_ref, now))) =
+        (affected_base(&record.options), affected_base(options))
+        && was_ref == now_ref
+        && was != now
+    {
+        return Err(format!(
+            "the record's run took its affected set from {was_ref} at {was}, and {now_ref} is \
+             now {now}; run without --resume"
         ));
     }
     if record.options != options {
@@ -354,6 +391,57 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("options"), "{error}");
+    }
+
+    /// VER-53: `--affected --base origin/main` is recorded with the commit it resolved to, so a
+    /// resume after origin/main moved, whose affected set would differ, is refused naming both
+    /// commits; the same base resumes; a run without `--affected` is as before.
+    #[test]
+    fn a_resume_whose_affected_base_moved_is_refused() {
+        let at = |commit| ci_options(Some(("origin/main", commit)), &["deny".to_string()]);
+        let mut record = recorded(&["lockfile", "format"]);
+        record.options = at("1111aaaa\n");
+        assert_eq!(
+            record.options,
+            "--affected --base origin/main at 1111aaaa; allow missing: deny"
+        );
+        let error = resume_plan(
+            &pipeline(),
+            &record,
+            &stamp(),
+            &at("2222bbbb"),
+            &ResumeFrom::FirstNotPassed,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("origin/main at 1111aaaa") && error.contains("now 2222bbbb"),
+            "{error}"
+        );
+        let plan = resume_plan(
+            &pipeline(),
+            &record,
+            &stamp(),
+            &at("1111aaaa"),
+            &ResumeFrom::FirstNotPassed,
+        )
+        .unwrap();
+        assert_eq!(runs(&plan), [false, false, true, true, true]);
+        // Another base is other options, as before.
+        let other = ci_options(Some(("HEAD~1", "1111aaaa")), &["deny".to_string()]);
+        let error = resume_plan(
+            &pipeline(),
+            &record,
+            &stamp(),
+            &other,
+            &ResumeFrom::FirstNotPassed,
+        )
+        .unwrap_err();
+        assert!(error.contains("options"), "{error}");
+        // Without --affected nothing is resolved.
+        assert_eq!(
+            ci_options(None, &["deny".into(), "deny".into()]),
+            "allow missing: deny"
+        );
     }
 
     #[test]

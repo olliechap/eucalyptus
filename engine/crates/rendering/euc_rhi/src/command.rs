@@ -344,6 +344,21 @@ pub struct EncoderStats {
     pub skipped: u32,
     pub barriers: u32,
     pub validation_errors: u32,
+    /// Commands skipped because the backend refused a resource they needed, such as a
+    /// transient bind group it would not create (REND-54); the first is
+    /// [`CommandList::refusal`].
+    pub refused: u32,
+}
+
+/// The first resource the backend refused while a list was recorded, so the commands that
+/// needed it were skipped (REND-54): the pass it was refused in, the resource's label and the
+/// backend's message.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BackendRefusal {
+    /// The pass being recorded, or empty outside a pass.
+    pub pass: String,
+    pub label: String,
+    pub message: String,
 }
 
 /// The pipelines a [`PassMark`] keeps: the most recently bound ones, the oldest dropped and
@@ -476,6 +491,8 @@ pub struct CommandEncoder {
     /// The device had placed resources, and `rhi.validate` was on, when recording began: uses
     /// are noted for the aliasing check (RHI-10b).
     alias_tracking: bool,
+    /// The first resource the backend refused (REND-54).
+    refusal: Option<Box<BackendRefusal>>,
 }
 
 /// A closed list of commands, ready for [`crate::Queue::submit`].
@@ -487,9 +504,16 @@ pub struct CommandList {
     pub(crate) staging_frame: Option<u64>,
     /// Its breadcrumbs and readback writes, returned to the device's pool on submit.
     pub(crate) scratch: EncoderScratch,
+    refusal: Option<Box<BackendRefusal>>,
 }
 
 impl CommandList {
+    /// The first resource the backend refused while this list was recorded, whose commands
+    /// were skipped; `None` when [`EncoderStats::refused`] is 0 (REND-54).
+    pub fn refusal(&self) -> Option<&BackendRefusal> {
+        self.refusal.as_deref()
+    }
+
     /// The `wgpu` command buffer, for [`crate::Device::submit_wgpu`] beside a `wgpu` painter's
     /// own buffers. Submit it next: a pipeline it binds that is released meanwhile is kept
     /// only until the device's next submit completes (RHI-25), and its in-stream reads
@@ -537,7 +561,37 @@ impl CommandEncoder {
             stats: EncoderStats::default(),
             staging_frame: None,
             scratch,
+            refusal: None,
         }
+    }
+
+    /// The first resource the backend refused so far (REND-54).
+    pub fn refusal(&self) -> Option<&BackendRefusal> {
+        self.refusal.as_deref()
+    }
+
+    /// Notes that the backend refused `label`, so the commands that need it are skipped: counted
+    /// in [`EncoderStats::refused`], the first kept with the pass it was refused in, and logged
+    /// as `kind` (REND-54).
+    fn refuse(&mut self, kind: ValidationKind, label: &str, message: String) {
+        self.stats.refused += 1;
+        if self.refusal.is_none() {
+            let pass = if self.in_pass() {
+                self.scratch
+                    .marks()
+                    .last()
+                    .map(|mark| mark.name.clone())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            self.refusal = Some(Box::new(BackendRefusal {
+                pass,
+                label: label.to_string(),
+                message: message.clone(),
+            }));
+        }
+        self.report(kind, format!("transient bind group {label}: {message}"));
     }
 
     /// Whether a command may write `raw` (RHI-27): not while an in-place read of it is
@@ -1178,10 +1232,13 @@ impl CommandEncoder {
             Ok(raw) => self.set_raw_bind_group(index, &raw),
             Err(err) => {
                 self.bound = Bound::Skip;
-                self.report(
-                    ValidationKind::InvalidHandle,
-                    format!("transient bind group {}: {err}", desc.label),
-                );
+                // A handle that was never made or was destroyed stays `InvalidHandle`; anything
+                // else is the backend refusing the group (REND-54).
+                let kind = match err {
+                    crate::RhiError::InvalidHandle(_) => ValidationKind::InvalidHandle,
+                    _ => ValidationKind::Backend,
+                };
+                self.refuse(kind, &desc.label, err.to_string());
             }
         }
     }
@@ -2117,6 +2174,7 @@ impl CommandEncoder {
             queue,
             staging_frame,
             scratch,
+            refusal,
             ..
         } = self;
         CommandList {
@@ -2125,6 +2183,7 @@ impl CommandEncoder {
             stats,
             staging_frame,
             scratch,
+            refusal,
         }
     }
 

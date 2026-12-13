@@ -96,6 +96,10 @@ pub struct GatewayConfig {
     /// How long a closed session's port stays held (`net.gateway.port_quarantine_s`): at least
     /// the largest connection timeout the game's tokens carry, plus 5 s.
     pub port_quarantine: Duration,
+    /// The server's `net.mtu_floor` (TRAN-42): a relayed connection is held at it (KERN-45), so
+    /// a session whose largest datagram toward the browser is smaller would lose every
+    /// full-size packet. Such a session is refused at open and counted.
+    pub mtu_floor: usize,
 }
 
 impl Default for GatewayConfig {
@@ -118,7 +122,211 @@ impl Default for GatewayConfig {
             datagram_buffer_bytes: 256 * 1024,
             datagrams_per_s: 2000.0,
             port_quarantine: Duration::from_secs(125),
+            mtu_floor: 1200,
         }
+    }
+}
+
+/// The most a TLS key or certificate file may hold (TRAN-44), as the online services' (ONLN-20).
+pub const MAX_PEM_FILE_BYTES: u64 = 64 * 1024;
+
+/// A PEM file's bytes, read into a buffer sized for the most it reads so it never moves and
+/// leaves no copy in an allocation that grew, and wiped on drop (TRAN-44, as ONLN-20's). The
+/// gateway reads its deployment key through it.
+pub struct PemFile {
+    bytes: Vec<u8>,
+}
+
+impl PemFile {
+    /// Reads at most [`MAX_PEM_FILE_BYTES`] from `path`; a larger file is refused after a
+    /// bounded read, and what was read is wiped.
+    pub fn read(path: &std::path::Path) -> Result<Self, GatewayError> {
+        let file = std::fs::File::open(path)?;
+        let read = PemFile {
+            bytes: Vec::with_capacity(MAX_PEM_FILE_BYTES as usize + 1),
+        }
+        .fill(file)?;
+        if read.bytes.len() as u64 > MAX_PEM_FILE_BYTES {
+            // `read` drops here, so what was read is wiped.
+            return Err(GatewayError::Config(format!(
+                "{} is larger than 64 KiB",
+                path.display()
+            )));
+        }
+        Ok(read)
+    }
+
+    fn fill(mut self, file: std::fs::File) -> Result<Self, GatewayError> {
+        use std::io::Read as _;
+        file.take(MAX_PEM_FILE_BYTES + 1)
+            .read_to_end(&mut self.bytes)?;
+        #[cfg(test)]
+        pem_wipe_hook::read(&self.bytes);
+        Ok(self)
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Drop for PemFile {
+    fn drop(&mut self) {
+        // In place, at full length first, so the test hook sees the buffer read, wiped.
+        zeroize::Zeroize::zeroize(self.bytes.as_mut_slice());
+        #[cfg(test)]
+        pem_wipe_hook::wiped(&self.bytes);
+        zeroize::Zeroize::zeroize(&mut self.bytes);
+    }
+}
+
+/// The test-only hook (TRAN-44): the address, length and capacity of each PEM buffer on this
+/// thread when read and when wiped, and whether it was all zero.
+#[cfg(test)]
+mod pem_wipe_hook {
+    use std::cell::RefCell;
+
+    /// (address, length, capacity, every byte zero)
+    pub(super) type Seen = (usize, usize, usize, bool);
+
+    thread_local! {
+        static READ: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+        static WIPED: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn seen(bytes: &Vec<u8>) -> Seen {
+        (
+            bytes.as_ptr() as usize,
+            bytes.len(),
+            bytes.capacity(),
+            bytes.iter().all(|b| *b == 0),
+        )
+    }
+
+    pub(super) fn read(bytes: &Vec<u8>) {
+        READ.with(|r| r.borrow_mut().push(seen(bytes)));
+    }
+
+    pub(super) fn wiped(bytes: &Vec<u8>) {
+        WIPED.with(|w| w.borrow_mut().push(seen(bytes)));
+    }
+
+    pub(super) fn take() -> (Vec<Seen>, Vec<Seen>) {
+        (
+            READ.with(|r| std::mem::take(&mut *r.borrow_mut())),
+            WIPED.with(|w| std::mem::take(&mut *w.borrow_mut())),
+        )
+    }
+}
+
+/// QUIC and WebTransport bytes around a datagram's payload: a short header with the longest
+/// connection id and packet number, the AEAD tag, the DATAGRAM frame's type and length, and
+/// the session id's quarter stream id. The gateway starts its path MTU at the floor plus this,
+/// so a session can carry floor-sized datagrams from its first packet (TRAN-42).
+pub const DATAGRAM_OVERHEAD: usize = 64;
+
+/// The keys the gateway reads from the game's saved transport values (TRAN-42).
+pub const GATEWAY_KEYS: &[&str] = &[
+    "net.gateway.path",
+    "net.gateway.origins",
+    "net.gateway.max_sessions",
+    "net.gateway.sessions_per_address",
+    "net.gateway.max_ports",
+    "net.gateway.ports_per_address",
+    "net.gateway.attempts_per_s",
+    "net.gateway.attempt_burst",
+    "net.gateway.global_attempts_per_s",
+    "net.gateway.datagrams_per_s",
+    "net.gateway.handshake_timeout_ms",
+    "net.gateway.idle_timeout_ms",
+    "net.gateway.datagram_buffer_kb",
+    "net.gateway.port_quarantine_s",
+    "net.mtu_floor",
+];
+
+impl GatewayConfig {
+    /// The built-in config with the game's saved transport values applied (TRAN-42): `text`
+    /// is the game's `config/transport.ron`. Each of [`GATEWAY_KEYS`] it saves is checked
+    /// against its declaration in `transport.settings.ron`, and a value the declaration does
+    /// not accept is refused by key; the file's other keys are the server's and are left alone.
+    pub fn from_saved(text: &str) -> Result<Self, String> {
+        use euc_reflect::settings::{ModuleSettings, SettingValue, Values};
+        let values = Values::from_ron(text)?;
+        let module = ModuleSettings::from_ron(euc_transport::TRANSPORT_SETTINGS)?;
+        let mut config = Self::default();
+        for key in GATEWAY_KEYS {
+            let Some(value) = values.get(key) else {
+                continue;
+            };
+            let setting = module
+                .settings
+                .iter()
+                .find(|s| s.key == *key)
+                .ok_or_else(|| format!("{key} is not declared in transport.settings.ron"))?;
+            let value = setting
+                .kind
+                .accept(value)
+                .map_err(|e| format!("{key}: {e}"))?;
+            let int = || match value {
+                SettingValue::Int(v) => v.max(0) as u64,
+                _ => 0,
+            };
+            match *key {
+                "net.gateway.path" => config.path = value.as_str().unwrap_or_default().into(),
+                "net.gateway.origins" => {
+                    config.origins = value
+                        .as_str()
+                        .unwrap_or_default()
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|o| !o.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                }
+                "net.gateway.max_sessions" => config.max_sessions = int() as usize,
+                "net.gateway.sessions_per_address" => config.sessions_per_address = int() as usize,
+                "net.gateway.max_ports" => config.max_ports = int() as usize,
+                "net.gateway.ports_per_address" => config.ports_per_address = int() as usize,
+                "net.gateway.attempts_per_s" => {
+                    config.attempts_per_s = value.as_f64().unwrap_or(config.attempts_per_s)
+                }
+                "net.gateway.attempt_burst" => config.attempt_burst = int() as f64,
+                "net.gateway.global_attempts_per_s" => config.global_attempts_per_s = int() as f64,
+                "net.gateway.datagrams_per_s" => config.datagrams_per_s = int() as f64,
+                "net.gateway.handshake_timeout_ms" => {
+                    config.handshake_timeout = Duration::from_millis(int())
+                }
+                "net.gateway.idle_timeout_ms" => config.idle_timeout = Duration::from_millis(int()),
+                "net.gateway.datagram_buffer_kb" => {
+                    config.datagram_buffer_bytes = int() as usize * 1024
+                }
+                "net.gateway.port_quarantine_s" => {
+                    config.port_quarantine = Duration::from_secs(int())
+                }
+                _ => config.mtu_floor = int() as usize,
+            }
+        }
+        Ok(config)
+    }
+
+    /// The QUIC path MTU the gateway starts at: room for an [`Self::mtu_floor`] datagram.
+    pub fn initial_mtu(&self) -> u16 {
+        (self.mtu_floor + DATAGRAM_OVERHEAD).clamp(1200, u16::MAX as usize) as u16
+    }
+}
+
+/// Whether a session whose largest datagram toward the browser is `max` may open under a
+/// server floor of `floor` (TRAN-42): `None` (no datagrams at all) and anything below the floor
+/// are refused, naming both sizes.
+pub fn check_datagram_size(max: Option<usize>, floor: usize) -> Result<(), String> {
+    match max {
+        Some(max) if max >= floor => Ok(()),
+        Some(max) => Err(format!(
+            "the session's largest datagram is {max} bytes, below the server's net.mtu_floor of {floor}"
+        )),
+        None => Err(format!(
+            "the session carries no datagrams, and the server's net.mtu_floor is {floor}"
+        )),
     }
 }
 
@@ -150,6 +358,9 @@ pub struct GatewayStats {
     pub not_found: AtomicU64,
     /// Requests from an origin not on the list, or with none.
     pub forbidden_origin: AtomicU64,
+    /// Sessions refused at open because their largest datagram is below the server's
+    /// `net.mtu_floor` (TRAN-42).
+    pub refused_datagram_size: AtomicU64,
     /// Sessions accepted and relaying.
     pub sessions_opened: AtomicU64,
     pub sessions_closed: AtomicU64,
@@ -176,6 +387,7 @@ pub struct StatsSnapshot {
     pub handshake_failures: u64,
     pub not_found: u64,
     pub forbidden_origin: u64,
+    pub refused_datagram_size: u64,
     pub sessions_opened: u64,
     pub sessions_closed: u64,
     pub datagrams_up: u64,
@@ -197,6 +409,7 @@ impl GatewayStats {
             handshake_failures: r(&self.handshake_failures),
             not_found: r(&self.not_found),
             forbidden_origin: r(&self.forbidden_origin),
+            refused_datagram_size: r(&self.refused_datagram_size),
             sessions_opened: r(&self.sessions_opened),
             sessions_closed: r(&self.sessions_closed),
             datagrams_up: r(&self.datagrams_up),
@@ -217,7 +430,7 @@ impl StatsSnapshot {
             "euc-webtransport-gw stats: sessions_opened={} sessions_closed={} datagrams_up={} \
              datagrams_down={} datagrams_dropped={} datagrams_shed={} retried={} refused_rate={} \
              refused_full={} handshake_timeouts={} handshake_failures={} not_found={} \
-             forbidden_origin={} ports_quarantined={} ports_held={}",
+             forbidden_origin={} refused_datagram_size={} ports_quarantined={} ports_held={}",
             self.sessions_opened,
             self.sessions_closed,
             self.datagrams_up,
@@ -231,6 +444,7 @@ impl StatsSnapshot {
             self.handshake_failures,
             self.not_found,
             self.forbidden_origin,
+            self.refused_datagram_size,
             self.ports_quarantined,
             self.ports_held,
         )
@@ -476,6 +690,10 @@ fn transport_config(config: &GatewayConfig) -> Result<QuicTransportConfig, Gatew
     t.datagram_receive_buffer_size(Some(config.datagram_buffer_bytes));
     t.datagram_send_buffer_size(config.datagram_buffer_bytes);
     t.keep_alive_interval(None);
+    // Room for a floor-sized datagram from the first packet (TRAN-42); a path that cannot
+    // carry it falls back through quinn's black-hole detection, and its sessions then drop
+    // the server's full-size datagrams, counted.
+    t.initial_mtu(config.initial_mtu());
     Ok(t)
 }
 
@@ -696,6 +914,14 @@ async fn session(incoming: IncomingSession, from: SocketAddr, relay: &Relay) -> 
         Ok(Ok(None)) => return None,
         Ok(Ok(Some(connection))) => connection,
     };
+    // A session that cannot carry the server's floor-sized datagrams would lose every
+    // full-size packet with no error: refused at open, counted and logged (TRAN-42).
+    if let Err(why) = check_datagram_size(request.max_datagram_size(), config.mtu_floor) {
+        bump(&stats.refused_datagram_size);
+        tracing::warn!(target: "euc.webtransport_gw", "refused a session from {from}: {why}");
+        request.close(VarInt::from_u32(0), b"datagrams too small");
+        return None;
+    }
     // The session's own port on the gateway's trusted loopback address, never the wildcard,
     // connected to the server's game address only (ruling C6).
     let local = SocketAddr::new(config.relay_source, 0);
@@ -1033,6 +1259,124 @@ mod tests {
                 .unwrap()
         });
         assert!(c.port_quarantine.as_secs() >= max_timeout.unwrap() + 5);
+    }
+
+    /// TRAN-44: the key file is read into one buffer that never grows, and that buffer is wiped
+    /// in full when it drops; a file past the cap is refused after a bounded read, and what was
+    /// read is wiped too.
+    #[test]
+    fn the_key_file_is_read_bounded_and_wiped() {
+        let dir = std::env::temp_dir().join(format!("euc-gw-pem-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("key.pem");
+        let dev = euc_tls::webtransport_dev_certificate(&["localhost"]).unwrap();
+        std::fs::write(&key, dev.key_pem.as_bytes()).unwrap();
+        pem_wipe_hook::take();
+        let file = PemFile::read(&key).unwrap();
+        assert_eq!(file.bytes(), dev.key_pem.as_bytes());
+        drop(file);
+        let (read, wiped) = pem_wipe_hook::take();
+        assert_eq!(read.len(), 1);
+        let (addr, len, cap, zero) = read[0];
+        assert!(len > 0 && !zero);
+        assert_eq!(
+            cap,
+            MAX_PEM_FILE_BYTES as usize + 1,
+            "sized once, never grown"
+        );
+        assert_eq!(
+            wiped,
+            [(addr, len, cap, true)],
+            "the same buffer, wiped in full"
+        );
+
+        let big = dir.join("big.pem");
+        std::fs::write(&big, vec![b'A'; MAX_PEM_FILE_BYTES as usize * 4]).unwrap();
+        let err = PemFile::read(&big).err().expect("refused");
+        assert!(err.to_string().contains("larger than 64 KiB"), "{err}");
+        let (read, wiped) = pem_wipe_hook::take();
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].1, MAX_PEM_FILE_BYTES as usize + 1, "a bounded read");
+        assert_eq!(wiped.len(), 1);
+        assert!(wiped[0].3 && wiped[0].0 == read[0].0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// TRAN-42: the game's saved transport values set the gateway's limits and floor; a key it
+    /// does not save keeps its default, a value its declaration refuses is refused by key, and
+    /// the server's own keys are left alone.
+    #[test]
+    fn the_gateway_starts_from_the_games_saved_values() {
+        let saved = r#"{
+            "net.gateway.path": "/game",
+            "net.gateway.origins": "https://a.example, https://b.example",
+            "net.gateway.max_sessions": 32,
+            "net.gateway.sessions_per_address": 2,
+            "net.gateway.max_ports": 128,
+            "net.gateway.ports_per_address": 8,
+            "net.gateway.attempts_per_s": 1.5,
+            "net.gateway.attempt_burst": 4,
+            "net.gateway.global_attempts_per_s": 50,
+            "net.gateway.datagrams_per_s": 600,
+            "net.gateway.handshake_timeout_ms": 3000,
+            "net.gateway.idle_timeout_ms": 9000,
+            "net.gateway.datagram_buffer_kb": 64,
+            "net.gateway.port_quarantine_s": 90,
+            "net.mtu_floor": 1300,
+            "net.timeout_s": 20,
+        }"#;
+        let c = GatewayConfig::from_saved(saved).unwrap();
+        assert_eq!(c.path, "/game");
+        assert_eq!(c.origins, ["https://a.example", "https://b.example"]);
+        assert_eq!(
+            (
+                c.max_sessions,
+                c.sessions_per_address,
+                c.max_ports,
+                c.ports_per_address
+            ),
+            (32, 2, 128, 8)
+        );
+        assert_eq!(
+            (
+                c.attempts_per_s,
+                c.attempt_burst,
+                c.global_attempts_per_s,
+                c.datagrams_per_s
+            ),
+            (1.5, 4.0, 50.0, 600.0)
+        );
+        assert_eq!(c.handshake_timeout, Duration::from_millis(3000));
+        assert_eq!(c.idle_timeout, Duration::from_millis(9000));
+        assert_eq!(c.datagram_buffer_bytes, 64 * 1024);
+        assert_eq!(c.port_quarantine, Duration::from_secs(90));
+        assert_eq!(c.mtu_floor, 1300);
+        assert_eq!(c.initial_mtu(), 1300 + DATAGRAM_OVERHEAD as u16);
+        // The QUIC limits follow them.
+        let t = format!("{:?}", transport_config(&c).unwrap());
+        assert!(
+            t.contains(&format!("initial_mtu: {}", c.initial_mtu())),
+            "{t}"
+        );
+        // Nothing saved: the defaults.
+        let d = GatewayConfig::from_saved("{}").unwrap();
+        assert_eq!((d.max_sessions, d.mtu_floor), (256, 1200));
+        // A value the declaration refuses, by key.
+        let err = GatewayConfig::from_saved(r#"{"net.gateway.max_sessions": 0}"#).unwrap_err();
+        assert!(err.contains("net.gateway.max_sessions"), "{err}");
+        let err = GatewayConfig::from_saved(r#"{"net.mtu_floor": "big"}"#).unwrap_err();
+        assert!(err.contains("net.mtu_floor"), "{err}");
+    }
+
+    /// TRAN-42: a session whose largest datagram is below the server's floor, or that carries
+    /// none, is refused naming both sizes.
+    #[test]
+    fn a_session_below_the_floor_is_refused() {
+        assert!(check_datagram_size(Some(1200), 1200).is_ok());
+        assert!(check_datagram_size(Some(1452), 1200).is_ok());
+        let err = check_datagram_size(Some(1150), 1200).unwrap_err();
+        assert!(err.contains("1150") && err.contains("1200"), "{err}");
+        assert!(check_datagram_size(None, 1200).is_err());
     }
 
     #[test]

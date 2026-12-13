@@ -2797,6 +2797,7 @@ dependencies = [
 name = "euc_webtransport_gw"
 version = "0.1.0"
 dependencies = [
+ "euc_reflect",
  "euc_tls",
  "euc_transport",
  "thiserror 2.0.21",
@@ -2804,6 +2805,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wtransport",
+ "zeroize",
 ]
 
 [[package]]

@@ -111,6 +111,8 @@
 
 **Still to do.** No golden is approved yet, and no game has screenshot gates. A golden holds for one GPU class, so a CI runner of another class needs its own. The HUD in the bot observation, the RL, goal-driven, exploit-hunter and load bot kinds, the economy, memory and crash detectors, the net soak at 150 clients, a hidden-variant store, its gate hosts and the remote client (VER-38 built the mechanism and the owner signed the policy), the CI step, a command to lift a quarantine, output schemas for the surface contract gate to check and fixtures that let most tool examples run in a fresh session, DocFreshness beyond agent-surface tables (API sketch, cvars, links, Depends on), and goldens for the phase game once one exists.
 
+**Built (a resumed ci stamps its affected base by commit, VER-53, review).** `xtask ci --affected` records `--base` with the commit it resolved to when the run started, and a resume whose base now resolves to another commit is refused naming both.
+
 ## Purpose and scope
 
 Verification is the quality bar for everything agents produce. "Gates, not trust" (README §4.2)

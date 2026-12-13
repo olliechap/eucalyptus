@@ -2489,7 +2489,7 @@ Implementation status and the transport row of `progress.md`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | TRAN-35 | todo |
+| P4w | S | TRAN-35 | review |
 
 **Goal.** Filed by the PR #1013 review (TRAN-35). `euc-webtransport-gw` takes its limits as flags
 whose defaults equal the settings' defaults. It reads the game's saved `net.gateway.*` values
@@ -2506,6 +2506,8 @@ opens a session whose `maxDatagramSize` is below the floor and the gateway refus
 `cargo run -p xtask -- ci`.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway").
+
+**Built (review).** `GatewayConfig::from_saved` reads the game's saved transport values (its `config/transport.ron`) and applies every `net.gateway.*` key and the server's `net.mtu_floor` (`GATEWAY_KEYS`), each checked against its declaration in `transport.settings.ron`; a value the declaration refuses fails by key, and the file's other keys are the server's and are left alone. `euc-webtransport-gw --settings <file>` reads it first, whatever the flags' order, and flags override (`--origin` given at all replaces the saved list; `--mtu-floor` is new). The net.gateway settings are `live: true`. The floor: `GatewayConfig::mtu_floor`. After a session is accepted, `check_datagram_size` refuses it when its largest datagram toward the browser (`Connection::max_datagram_size`) is below the floor, or when it carries none; the refusal is counted in `refused_datagram_size` (also on the stats line) and logged naming both sizes, and the session is closed. So that a session can carry floor-sized datagrams from its first packet, the gateway's QUIC starts its path MTU at the floor plus `DATAGRAM_OVERHEAD` (64 bytes; 1264 at the default floor). A path that cannot carry that falls back through quinn's black-hole detection, and its sessions then drop the server's full-size datagrams, counted. Tests: `the_gateway_starts_from_the_games_saved_values` (every key, the QUIC config's initial MTU, defaults with nothing saved, refusals by key) and `a_session_below_the_floor_is_refused`; the loopback test (`a_browser_session_reaches_the_server_with_its_real_address`) passes with the new initial MTU. Not tested end to end: a session refused at open over QUIC, since a test client cannot make its own datagram size smaller than the gateway's view of it; `xtask web-net` (headless Chrome through the gateway) is the check that a browser session still opens at the default floor, and it runs in the next full CI.
 
 ### TRAN-43 The WebTransport gateway's image and cluster sidecar
 
@@ -2528,7 +2530,7 @@ joins through it; the pod's open-file limit passes the gateway's start check.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | TRAN-35, ONLN-27 | todo |
+| P4w | XS | TRAN-35, ONLN-27 | review |
 
 **Goal.** Filed by `reviews/p4m-pr1028-review.md` (condition 3a). The gateway reads its
 deployment key PEM with `std::fs::read` (`euc_webtransport_gw/src/main.rs`, `run`) and never wipes
@@ -2542,6 +2544,8 @@ certificate or the provider.
 DER `QuicServerTls` parses are wiped (a test-only hook, as ONLN-27's).
 
 **Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway").
+
+**Built (review).** `euc_webtransport_gw::PemFile` reads the key and certificate files: one buffer sized for the most it reads (`MAX_PEM_FILE_BYTES`, 64 KiB, plus one), so it never moves, a larger file refused after a bounded read, and the buffer wiped on drop through `zeroize`, as `euc_online_svc::tls` does (ONLN-20). `QuicServerTls::from_pem` parses the key through `euc_tls`'s `KeyDer` (ONLN-27; now `pub(crate)` in `stream.rs`, under `server`, which `quic` turns on): ring's signer is built from a borrow of that buffer and it is wiped when it drops, and the config is the one `with_single_cert` built (the same key check, a single certificate through `SingleCertAndKey`, the same provider, TLS 1.3 only, no early data). Tests: `the_key_file_is_read_bounded_and_wiped` (the buffer read is the buffer wiped, in full, at its one capacity; a 256 KiB file is refused after reading 64 KiB and one byte, wiped) and `the_quic_server_wipes_the_key_buffer_it_parsed` (the DER parsed is the DER wiped; a key for another certificate is refused as before and wiped).
 
 ## Module rules for implementers
 

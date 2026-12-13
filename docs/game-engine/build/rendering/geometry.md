@@ -1073,7 +1073,7 @@ buffers and 5 of its own:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | GEOM-29 | todo |
+| P4w | XS | GEOM-29 | review |
 
 **Goal.** Filed by `reviews/batch56-ruling.md` B4 (the #991 review's nit; the ruling's GEOM-30,
 renumbered because `reviews/terr34-scope-ruling.md`'s GEOM-30 was filed first). For a view with no
@@ -1091,6 +1091,8 @@ several frames, leaves the device's live buffer count unchanged; GEOM-29's test 
 unchanged; `cargo test -p euc_geometry` passes with `EUC_REQUIRE_GPU=1`.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md); GEOM-29.
+
+**Built (review).** `CullingFeature::view_buffers` notes whether it made the params buffer in this call; when the stats create then fails for that new view, it destroys that params buffer and returns `None`, so a device that keeps refusing leaks nothing frame after frame. A view that had buffers keeps them, as GEOM-29 does. `batch_params_buffer` makes one buffer and has no such fault. Test: `a_failed_stats_create_for_a_new_view_leaks_no_params_buffer` (four refused frames leave the device's live buffer count unchanged; fails without the change with 4 left); GEOM-29's `a_failed_stats_create_keeps_the_views_old_buffer` passes unchanged; both with `EUC_REQUIRE_GPU=1` on lavapipe.
 
 ### GEOM-30 The cull's per-view draw lists within the storage binding
 

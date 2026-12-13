@@ -84,10 +84,10 @@ pub use caps::{
     GpuVendor, LatencyBackend,
 };
 pub use command::{
-    AccessScope, Barrier, BufferTextureLayout, ColorAttachment, CommandEncoder, CommandList,
-    ComputePassDesc, DepthAttachment, EncoderStats, PassMark, PassTimestamps, QueueTransfer,
-    RenderPassDesc, SplitPhase, SubresourceRange, TextureRegion, TextureState, ViewRef,
-    MAX_MARK_PIPELINES, MAX_PUSH_CONSTANT_BYTES,
+    AccessScope, BackendRefusal, Barrier, BufferTextureLayout, ColorAttachment, CommandEncoder,
+    CommandList, ComputePassDesc, DepthAttachment, EncoderStats, PassMark, PassTimestamps,
+    QueueTransfer, RenderPassDesc, SplitPhase, SubresourceRange, TextureRegion, TextureState,
+    ViewRef, MAX_MARK_PIPELINES, MAX_PUSH_CONSTANT_BYTES,
 };
 pub use device::{
     gpu_required, web_profile_requested, web_storage_count_requested, BackendPreference, Buffer,

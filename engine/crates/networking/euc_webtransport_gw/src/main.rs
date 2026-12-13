@@ -1,16 +1,20 @@
 //! `euc-webtransport-gw`: the WebTransport gateway beside one dedicated server (TRAN-35).
 //!
 //! ```text
-//! euc-webtransport-gw --server 127.0.0.1:7777 --origin https://play.example \
+//! euc-webtransport-gw --server 127.0.0.1:7777 [--settings config/transport.ron] \
+//!     [--origin https://play.example]... \
 //!     (--cert cert.pem --key key.pem | --dev-cert localhost) [--bind [::]:4433]
 //!     [--relay-source 127.0.0.13] [--path /play] [--max-sessions N] [--sessions-per-address N]
 //!     [--max-ports N] [--ports-per-address N]
 //!     [--attempts-per-s X] [--attempt-burst N] [--global-attempts-per-s N]
 //!     [--datagrams-per-s N] [--handshake-timeout-ms N] [--idle-timeout-ms N]
-//!     [--datagram-buffer-kb N] [--port-quarantine-s N]
+//!     [--datagram-buffer-kb N] [--port-quarantine-s N] [--mtu-floor N]
 //! ```
 //!
-//! The limits default to the transport settings' `net.gateway.*` defaults. `--dev-cert` makes a
+//! The limits are the game's saved `net.gateway.*` values and the server's `net.mtu_floor`, read
+//! from the game's `config/transport.ron` at `--settings` and checked against their
+//! declarations; without it, the settings' defaults. A flag overrides the saved value, and
+//! `--origin` given at all replaces the saved list (TRAN-42). `--dev-cert` makes a
 //! development certificate a browser pins, and prints its SHA-256 for the page's
 //! `serverCertificateHashes`; a deployment passes its own PEM pair.
 
@@ -28,7 +32,19 @@ enum Tls {
 }
 
 fn parse(args: &[String]) -> Result<(GatewayConfig, Tls), String> {
-    let mut config = GatewayConfig::default();
+    // The game's saved values first, whatever the flags' order; the flags then override them.
+    let mut config = match args.iter().position(|a| a == "--settings") {
+        Some(at) => {
+            let path = args
+                .get(at + 1)
+                .ok_or_else(|| "--settings needs a value".to_string())?;
+            let text =
+                std::fs::read_to_string(path).map_err(|e| format!("--settings {path}: {e}"))?;
+            GatewayConfig::from_saved(&text).map_err(|e| format!("--settings {path}: {e}"))?
+        }
+        None => GatewayConfig::default(),
+    };
+    let mut origins: Vec<String> = Vec::new();
     let (mut cert, mut key, mut dev) = (None, None, Vec::new());
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -50,7 +66,11 @@ fn parse(args: &[String]) -> Result<(GatewayConfig, Tls), String> {
                     .map_err(|e| format!("--relay-source: {e}"))?
             }
             "--path" => config.path = value()?,
-            "--origin" => config.origins.push(value()?),
+            "--settings" => {
+                value()?;
+            }
+            "--origin" => origins.push(value()?),
+            "--mtu-floor" => config.mtu_floor = num(value()?)? as usize,
             "--cert" => cert = Some(value()?),
             "--key" => key = Some(value()?),
             "--dev-cert" => dev.push(value()?),
@@ -75,6 +95,9 @@ fn parse(args: &[String]) -> Result<(GatewayConfig, Tls), String> {
             other => return Err(format!("unknown argument {other}")),
         }
     }
+    if !origins.is_empty() {
+        config.origins = origins;
+    }
     let tls = match (cert, key, dev.is_empty()) {
         (Some(cert), Some(key), true) => Tls::Pem { cert, key },
         (None, None, false) => Tls::Dev(dev),
@@ -90,9 +113,10 @@ fn hex(bytes: &[u8]) -> String {
 async fn run(config: GatewayConfig, tls: Tls) -> Result<(), GatewayError> {
     let tls = match tls {
         Tls::Pem { cert, key } => {
-            let cert = std::fs::read(&cert)?;
-            let key = std::fs::read(&key)?;
-            euc_tls::QuicServerTls::from_pem(&cert, &key, &[b"h3"])?
+            // Both bounded, the key's buffer wiped when it drops (TRAN-44).
+            let cert = euc_webtransport_gw::PemFile::read(std::path::Path::new(&cert))?;
+            let key = euc_webtransport_gw::PemFile::read(std::path::Path::new(&key))?;
+            euc_tls::QuicServerTls::from_pem(cert.bytes(), key.bytes(), &[b"h3"])?
         }
         Tls::Dev(names) => {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();

@@ -3,6 +3,12 @@
 
 /// Uniforms shared by every post pass (group 1, last binding), and the exposure state.
 pub const COMMON_WGSL: &str = r#"
+// POST-31: the bloom chain holds the bloom at an eighth of its value, the first level clamped to
+// BLOOM_CHAIN_LARGEST, so the additive up passes that sum up to eight levels (BLOOM_MAX_LEVELS)
+// stay within a half float's range on every device; its readers multiply back. A power of two,
+// so the scale is exact in floating point.
+const BLOOM_CHAIN_SCALE: f32 = 0.125;
+const BLOOM_CHAIN_LARGEST: f32 = 8000.0;
 struct PostParams {
     // EV100 at the first histogram bin, 1 / EV range, metering mode, 0.
     hist: vec4<f32>,
@@ -815,7 +821,9 @@ fn fs_down_first(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         let contribution = max(soft * soft / (4.0 * knee), l - threshold) / max(l, 1e-6);
         c = c * max(contribution, 0.0);
     }
-    return vec4<f32>(c, 1.0);
+    // Into the chain's scale (POST-31).
+    let chain = clamp(c * BLOOM_CHAIN_SCALE, vec3<f32>(-BLOOM_CHAIN_LARGEST), vec3<f32>(BLOOM_CHAIN_LARGEST));
+    return vec4<f32>(chain, 1.0);
 }
 
 @fragment
@@ -865,7 +873,8 @@ fn fs_composite(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         + src_at(uv + vec2<f32>(0.0, -t.y)) + src_at(uv + vec2<f32>(0.0, t.y))) * 2.0;
     b = b + src_at(uv - t) + src_at(uv + t) + src_at(uv + vec2<f32>(-t.x, t.y))
         + src_at(uv + vec2<f32>(t.x, -t.y));
-    let bloom = b / (16.0 * max(f32(view_flags.flags.w), 1.0));
+    // Out of the chain's scale (POST-31).
+    let bloom = b / (16.0 * BLOOM_CHAIN_SCALE * max(f32(view_flags.flags.w), 1.0));
     let intensity = params.bloom.z;
     var c = scene.rgb + bloom * intensity;
     if (params.bloom.x <= 0.0) {
@@ -1318,7 +1327,8 @@ pub const LENS_WGSL: &str = r#"
 fn bright_at(uv: vec2<f32>) -> vec3<f32> {
     // The chain's second level holds the sum of the levels below it.
     let levels = max(f32(view_flags.flags.w) - 1.0, 1.0);
-    let s = hdr_finite(textureSampleLevel(bright_tex, lin, uv, 0.0).rgb) / levels;
+    // Out of the chain's scale (POST-31).
+    let s = hdr_finite(textureSampleLevel(bright_tex, lin, uv, 0.0).rgb) / (levels * BLOOM_CHAIN_SCALE);
     let l = dot(s, LUMA) * max(state.exposure, 1e-12);
     return s * (max(l - params.lens1.y, 0.0) / max(l, 1e-6));
 }
