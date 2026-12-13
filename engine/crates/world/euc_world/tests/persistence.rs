@@ -536,7 +536,13 @@ fn a_delta_from_a_newer_build_is_refused() {
         + path.len();
     bytes[at..at + 2].copy_from_slice(&(CELL_DELTA_VERSION + 1).to_le_bytes());
     let err = CellDelta::decode(&bytes).unwrap_err();
-    assert!(matches!(err, WorldError::BadDelta(_)), "{err}");
+    assert_eq!(
+        err,
+        WorldError::DeltaTooNew {
+            found: CELL_DELTA_VERSION + 1,
+            supported: CELL_DELTA_VERSION,
+        }
+    );
     assert!(err.to_string().contains("version"), "{err}");
 }
 
@@ -577,7 +583,13 @@ fn a_damaged_delta_never_panics_the_reader() {
                 }
             }
             Err(err) => {
-                assert!(matches!(err, WorldError::BadDelta(_)));
+                // A changed version byte reads as a newer build's delta (WPART-37).
+                assert!(
+                    matches!(err, WorldError::BadDelta(_))
+                        || matches!(err, WorldError::DeltaTooNew { found, supported }
+                            if found > supported && supported == CELL_DELTA_VERSION),
+                    "{err}"
+                );
                 refused += 1;
             }
         }

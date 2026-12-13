@@ -390,9 +390,9 @@ impl CellDelta {
             .map_err(|err| WorldError::BadDelta(err.to_string()))
     }
 
-    /// Reads [`Self::encode`]'s bytes with [`cell_delta_migrations`]. Damaged bytes, bytes
-    /// from a newer build and bytes that are not the one encoding of their content are
-    /// errors; no input panics.
+    /// Reads [`Self::encode`]'s bytes with [`cell_delta_migrations`]. Damaged bytes and bytes
+    /// that are not the one encoding of their content are [`WorldError::BadDelta`]; bytes from
+    /// a newer build are [`WorldError::DeltaTooNew`]. No input panics.
     pub fn decode(bytes: &[u8]) -> Result<Self, WorldError> {
         Self::decode_with(bytes, &cell_delta_migrations())
     }
@@ -402,7 +402,13 @@ impl CellDelta {
         let fail = |err: &dyn std::fmt::Display| WorldError::BadDelta(err.to_string());
         let registry = delta_registry();
         let value =
-            decode_versioned(bytes, delta_info(), &registry, migrations).map_err(|e| fail(&e))?;
+            decode_versioned(bytes, delta_info(), &registry, migrations).map_err(|e| match e {
+                ReflectError::FutureVersion { found, current, .. } => WorldError::DeltaTooNew {
+                    found,
+                    supported: current,
+                },
+                e => fail(&e),
+            })?;
         let delta = Self::from_value(&value).map_err(|e| fail(&e))?;
         if let Some(problem) = delta.problem() {
             return Err(WorldError::BadDelta(problem));
