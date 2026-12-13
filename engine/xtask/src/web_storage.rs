@@ -17,8 +17,21 @@
 //!   tests that together create every (label, signature) pair, and checks that
 //!   `ci/web-storage-targets.ron` still covers them: if it does not, it fails and prints the
 //!   new cover. About 45 minutes; required at each rendering done-sweep and before VER-32.
-//! - `xtask web-storage`, the pre-merge step, runs only the tests in
-//!   `ci/web-storage-targets.ron`, about 10 minutes.
+//! - `xtask web-storage`, the pre-merge step, runs the tests in `ci/web-storage-targets.ron`
+//!   and, one process a test, the tests a change reaches (VER-51,
+//!   `reviews/ver51-design-ruling.md`): every test of the 19 crates whose body the diff against
+//!   `merge-base(--base, HEAD)` touches or whose file it adds, and up to [`INDIRECT_MAX`] tests
+//!   that name a changed test helper. Check 1 fails on a pair one of them creates that the
+//!   targets do not, naming the pair, the test and the entry `--update` adds. Check 2 reads the
+//!   pipeline labels on the diff's added non-test lines of the 19 crates and `euc_rhi` (desc
+//!   literals, [`scan::LABEL_HELPERS`] and each file's own helpers, the crate's `&str` consts,
+//!   `format!` prefixes) and fails on one no pair of the run carries.
+//! - `--update` adds, for each pair check 1 would report, the cheapest changed test;
+//!   `--full --update` keeps the entries, drops only those that no longer contribute and adds
+//!   the cheapest for missing pairs. Both write the file and its header.
+//! - Pipelines labelled `test.*` are a test's own: outside the cover, check 1 and the
+//!   allow-list, and no non-test code of a crate that can make a pipeline may hold a `"test.`
+//!   literal. An unlabelled pipeline is logged as `<unlabelled>` and fails.
 //! - `--native` runs either without the profile, for the profile-only comparison.
 //!
 //! Both read the test binaries `cargo test --workspace` builds, so after ci's test step nothing
@@ -43,6 +56,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+mod changed;
 mod scan;
 
 /// The crates whose tests make a renderer: the RHI-35 audit's 16, and the three G1 found
@@ -97,6 +111,20 @@ const PROFILE_NOTE: &str = "with WebGPU's features";
 pub const BUDGET: Duration = Duration::from_secs(10 * 60);
 /// A test slower than this is left out of the cover unless it alone creates a pipeline.
 pub const SLOW: Duration = Duration::from_secs(60);
+/// VER-51 condition 3: tests reached only through a changed helper run up to this many; above
+/// it none of them run and they are listed (`--full` covers them). Directly changed tests are
+/// never capped.
+pub const INDIRECT_MAX: usize = 40;
+/// VER-51 condition 6: pipelines a test makes for itself. They are outside the cover, the
+/// allow-list and check 1, and no non-test code may hold a literal starting with it.
+pub const TEST_PREFIX: &str = "test.";
+/// VER-51 condition 7: how a pipeline with an empty label is logged.
+pub const UNLABELLED: &str = "<unlabelled>";
+/// Whether an unlabelled pipeline fails the step (condition 7) or is a warning, under the WP the
+/// landing `--full` filed for the ones it found.
+const UNLABELLED_FAILS: bool = true;
+/// The base `--base` defaults to.
+pub const DEFAULT_BASE: &str = "origin/main";
 /// Test processes run at once.
 /// Half the cores, from 1 to 4: llvmpipe runs threads of its own (N2). 2 on the 4-core ci
 /// container.
@@ -122,6 +150,11 @@ const RECOUNT: &[(&str, [u32; 3])] = &[
 pub type Counts = [u32; 3];
 /// A pipeline as the count tells pipelines apart: its label and its layouts' signature.
 pub type Pair = (String, String);
+
+/// A test fixture's pipeline (condition 6).
+pub fn is_test_label(label: &str) -> bool {
+    label.starts_with(TEST_PREFIX)
+}
 
 // ---------- The allow-list ----------
 
@@ -164,14 +197,19 @@ pub struct Logged {
 pub fn parse_line(line: &str) -> Option<Logged> {
     let rest = &line[line.find(COUNT_LINE)? + COUNT_LINE.len()..];
     let words: Vec<&str> = rest.split_whitespace().collect();
-    if words.len() < 6 {
+    if words.len() < 5 {
         return None;
     }
     let (label, fields) = words.split_at(words.len() - 5);
     let field = |at: usize, key: &str| fields[at].strip_prefix(key).map(str::to_string);
     let count = |at: usize, key: &str| field(at, key)?.parse::<u32>().ok();
     Some(Logged {
-        label: label.join(" "),
+        // Condition 7: an empty label is logged, never dropped.
+        label: if label.is_empty() {
+            UNLABELLED.to_string()
+        } else {
+            label.join(" ")
+        },
         signature: field(0, "sig=")?,
         counts: [
             count(1, "vertex=")?,
@@ -340,7 +378,7 @@ pub struct SlowOnly {
 /// `runs`, less `exempt` labels, is created. Tests over [`SLOW`] are left out unless one alone
 /// creates a pair, and such pairs are reported. Picked tests are returned in a stable order.
 pub fn cover(runs: &[TestRun], exempt: &BTreeSet<String>) -> (Vec<TestRun>, Vec<SlowOnly>) {
-    let wanted = |pair: &Pair| !exempt.contains(&pair.0);
+    let wanted = |pair: &Pair| !exempt.contains(&pair.0) && !is_test_label(&pair.0);
     let mut missing: BTreeSet<Pair> = runs
         .iter()
         .flat_map(|run| run.pairs.iter())
@@ -457,6 +495,10 @@ pub struct Targets {
     /// G2: the render features of [`CRATES`] when the file was derived, as `crate::Type`.
     #[serde(default)]
     pub features: Vec<String>,
+    /// VER-51 condition 5: labels the profile never creates (a feature WebGPU lacks, a desc the
+    /// pipeline cache dedups), which check 2 accepts. `--full` fails on one it sees.
+    #[serde(default)]
+    pub profile_absent: Vec<Exempt>,
     pub tests: Vec<TestId>,
 }
 
@@ -469,6 +511,13 @@ impl Targets {
         self.exempt.iter().map(|e| e.label.clone()).collect()
     }
 
+    pub fn absent_labels(&self) -> BTreeSet<String> {
+        self.profile_absent
+            .iter()
+            .map(|e| e.label.clone())
+            .collect()
+    }
+
     pub fn exempt_crates(&self) -> BTreeMap<String, String> {
         self.exempt_crates
             .iter()
@@ -477,24 +526,53 @@ impl Targets {
     }
 }
 
-/// The targets file for a cover: each test with the pairs it is there for as a comment.
+/// What wrote a targets file (VER-51 condition 10).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Header {
+    /// `--full`, `--update` or `--full --update`.
+    pub run: String,
+    /// HEAD's commit.
+    pub commit: String,
+    /// When the tree under `engine/` held changes other than the targets file.
+    pub dirty: bool,
+    pub log: Option<String>,
+    /// Tests run, and the pairs (less `test.*`) they created.
+    pub tests_run: usize,
+    pub pair_count: usize,
+}
+
+/// The targets file for `entries`, each test with a comment of what it took and the pairs
+/// (less `test.*`) it created in `runs`.
 pub fn write_targets(
-    cover: &[TestRun],
+    entries: &[TestId],
+    runs: &[TestRun],
     kept: &Targets,
     features: &BTreeSet<String>,
-    full_runs: usize,
-    pair_count: usize,
-    source: &str,
+    header: &Header,
 ) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "// VER-42: the tests the pre-merge `web storage` step runs under the WebGPU profile. Derived\n\
-         // by `cargo run -p xtask -- web-storage --full` ({source}): {} tests of {full_runs} that\n\
-         // together create all {pair_count} (label, layout signature) pipelines the full run creates.\n\
-         // Change it only by pasting a --full run's output, naming its log in the commit. A qa-lead\n\
-         // path (reviews/p4w-ver42-budget-ruling.md).",
-        cover.len()
+        "// VER-42: the tests the pre-merge `web storage` step runs under the WebGPU profile, {} of\n\
+         // them. Written by `cargo run -p xtask -- web-storage {}` at {}{}\n\
+         // {}: {} tests run alone, {} (label, layout signature) pipelines other than `test.*`.\n\
+         // Change it only with `web-storage --update` or `--full --update`. A qa-lead path\n\
+         // (reviews/p4w-ver42-budget-ruling.md, reviews/ver51-design-ruling.md).",
+        entries.len(),
+        header.run,
+        &header.commit[..header.commit.len().min(9)],
+        if header.dirty {
+            " with uncommitted changes"
+        } else {
+            ""
+        },
+        header
+            .log
+            .as_ref()
+            .map(|log| format!("(log {log})"))
+            .unwrap_or_else(|| "(no log named)".to_string()),
+        header.tests_run,
+        header.pair_count,
     );
     out.push_str("(\n    exempt: [\n");
     for e in &kept.exempt {
@@ -514,16 +592,32 @@ pub fn write_targets(
     for feature in features {
         let _ = writeln!(out, "        {feature:?},");
     }
-    out.push_str("    ],\n    tests: [\n");
-    for run in cover {
+    out.push_str(
+        "    ],\n    // VER-51 condition 5: labels the WebGPU profile never creates.\n    profile_absent: [\n",
+    );
+    for e in &kept.profile_absent {
         let _ = writeln!(
             out,
-            "        // {}: {:.1}s, {} pipelines: {}",
-            run.test.invocation(),
-            run.time.as_secs_f64(),
-            run.pairs.len(),
-            run.pairs
-                .iter()
+            "        (label: {:?}, reason: {:?}),",
+            e.label, e.reason
+        );
+    }
+    out.push_str("    ],\n    tests: [\n");
+    for test in entries {
+        let run = runs.iter().find(|run| &run.test == test);
+        let made: Vec<&Pair> = run
+            .map(|run| run.pairs.iter().filter(|p| !is_test_label(&p.0)).collect())
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "        // {}: {}, {} pipelines: {}",
+            test.invocation(),
+            run.map_or("not run".to_string(), |run| format!(
+                "{:.1}s",
+                run.time.as_secs_f64()
+            )),
+            made.len(),
+            made.iter()
                 .map(|(label, sig)| format!("{label}#{}", &sig[..sig.len().min(6)]))
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -531,11 +625,142 @@ pub fn write_targets(
         let _ = writeln!(
             out,
             "        (package: {:?}, target: {:?}, name: {:?}),",
-            run.test.package, run.test.target, run.test.name
+            test.package, test.target, test.name
         );
     }
     out.push_str("    ],\n)\n");
     out
+}
+
+/// The cheapest of `runs` (by time, then name) that creates `pair`.
+fn cheapest<'a>(runs: impl Iterator<Item = &'a TestRun>, pair: &Pair) -> Option<&'a TestRun> {
+    runs.filter(|run| run.pairs.contains(pair))
+        .min_by(|a, b| a.time.cmp(&b.time).then_with(|| a.test.cmp(&b.test)))
+}
+
+/// What an update did to the entries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Updated {
+    pub entries: Vec<TestId>,
+    pub added: Vec<(TestId, Vec<Pair>)>,
+    pub dropped: Vec<TestId>,
+    pub gone: Vec<TestId>,
+}
+
+/// VER-51 condition 8, `--update`: the current entries, plus, for each pair (less `test.*` and
+/// exempt labels) a changed test creates and no entry does, the cheapest changed test that
+/// creates it. Never drops an entry. `runs` holds the entries' and the changed tests' per-test
+/// runs.
+pub fn update_add_only(targets: &Targets, runs: &[TestRun], changed: &BTreeSet<TestId>) -> Updated {
+    let exempt = targets.exempt_labels();
+    let mut entries = targets.tests.clone();
+    let mut made: BTreeSet<&Pair> = runs
+        .iter()
+        .filter(|run| entries.contains(&run.test))
+        .flat_map(|run| run.pairs.iter())
+        .collect();
+    let mut added: Vec<(TestId, Vec<Pair>)> = Vec::new();
+    let wanted: BTreeSet<&Pair> = runs
+        .iter()
+        .filter(|run| changed.contains(&run.test))
+        .flat_map(|run| run.pairs.iter())
+        .filter(|p| !is_test_label(&p.0) && !exempt.contains(&p.0))
+        .collect();
+    for pair in wanted {
+        if made.contains(pair) {
+            continue;
+        }
+        let Some(run) = cheapest(runs.iter().filter(|r| changed.contains(&r.test)), pair) else {
+            continue;
+        };
+        let new: Vec<Pair> = run
+            .pairs
+            .iter()
+            .filter(|p| !made.contains(p) && !is_test_label(&p.0) && !exempt.contains(&p.0))
+            .cloned()
+            .collect();
+        made.extend(run.pairs.iter());
+        entries.push(run.test.clone());
+        added.push((run.test.clone(), new));
+    }
+    Updated {
+        entries,
+        added,
+        ..Updated::default()
+    }
+}
+
+/// VER-51 condition 9, `--full --update`: keep the current entries in file order, less any whose
+/// test no longer exists; drop, going from the last entry to the first, an entry when every
+/// needed pair it creates is created by the other kept entries; then add, pair by pair in
+/// order, the cheapest test for each pair still missing. `runs` is a full run. Running it again
+/// on its own output and the same runs changes nothing.
+pub fn update_full(targets: &Targets, runs: &[TestRun]) -> Updated {
+    let exempt = targets.exempt_labels();
+    let needed = |pair: &Pair| !is_test_label(&pair.0) && !exempt.contains(&pair.0);
+    let by_test: BTreeMap<&TestId, &TestRun> = runs.iter().map(|run| (&run.test, run)).collect();
+    let mut updated = Updated::default();
+    let mut kept: Vec<TestId> = Vec::new();
+    for test in &targets.tests {
+        if by_test.contains_key(test) {
+            if !kept.contains(test) {
+                kept.push(test.clone());
+            }
+        } else {
+            updated.gone.push(test.clone());
+        }
+    }
+    let pairs_of = |test: &TestId| -> BTreeSet<&Pair> {
+        by_test
+            .get(test)
+            .map(|run| run.pairs.iter().filter(|p| needed(p)).collect())
+            .unwrap_or_default()
+    };
+    let mut keep = vec![true; kept.len()];
+    for index in (0..kept.len()).rev() {
+        let others: BTreeSet<&Pair> = kept
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index && keep[*other])
+            .flat_map(|(_, test)| pairs_of(test))
+            .collect();
+        if pairs_of(&kept[index])
+            .iter()
+            .all(|pair| others.contains(pair))
+        {
+            keep[index] = false;
+            updated.dropped.push(kept[index].clone());
+        }
+    }
+    let mut entries: Vec<TestId> = kept
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(test, keep)| keep.then_some(test))
+        .collect();
+    let mut made: BTreeSet<&Pair> = entries.iter().flat_map(&pairs_of).collect();
+    let all: BTreeSet<&Pair> = runs
+        .iter()
+        .flat_map(|run| run.pairs.iter())
+        .filter(|p| needed(p))
+        .collect();
+    for pair in all {
+        if made.contains(pair) {
+            continue;
+        }
+        let Some(run) = cheapest(runs.iter(), pair) else {
+            continue;
+        };
+        let new: Vec<Pair> = pairs_of(&run.test)
+            .into_iter()
+            .filter(|p| !made.contains(p))
+            .cloned()
+            .collect();
+        made.extend(pairs_of(&run.test));
+        entries.push(run.test.clone());
+        updated.added.push((run.test.clone(), new));
+    }
+    updated.entries = entries;
+    updated
 }
 
 /// The pairs of `runs` that the tests `targets` names do not create, less exempt labels.
@@ -549,7 +774,8 @@ pub fn uncovered(runs: &[TestRun], targets: &Targets) -> BTreeSet<Pair> {
         .collect();
     runs.iter()
         .flat_map(|run| run.pairs.iter())
-        .filter(|pair| !exempt.contains(&pair.0) && !covered.contains(pair))
+        .filter(|pair| !exempt.contains(&pair.0) && !is_test_label(&pair.0))
+        .filter(|pair| !covered.contains(pair))
         .cloned()
         .collect()
 }
@@ -655,11 +881,7 @@ pub fn render_features(root: &Path) -> BTreeSet<String> {
 
 /// G1: the crates with a normal dependency on `euc_renderer` whose tests make a device and that
 /// are neither in [`CRATES`] nor exempt in the targets file.
-fn unknown_renderer_crates(
-    cargo: &OsStr,
-    root: &Path,
-    targets: &Targets,
-) -> Result<Vec<String>, String> {
+fn metadata(cargo: &OsStr, root: &Path) -> Result<Vec<scan::Package>, String> {
     let output = Command::new(cargo)
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(root)
@@ -671,12 +893,32 @@ fn unknown_renderer_crates(
     }
     let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|err| format!("web-storage: cargo metadata: {err}"))?;
-    Ok(scan::unknown_renderer_crates(
-        &scan::packages(&metadata),
-        CRATES,
-        &targets.exempt_crates(),
-        scan::read_crate,
-    ))
+    Ok(scan::packages(&metadata))
+}
+
+/// VER-51 condition 6: a string literal starting `test.` in the non-test code (outside test code
+/// and the test-only features, as N1 reads it) of `euc_rhi` or a workspace crate with a normal
+/// dependency on it. Such code could name an engine pipeline `test.*`, which the cover ignores.
+pub fn check_test_literals(root: &Path, packages: &[scan::Package]) -> Vec<String> {
+    // Package directories come from cargo, canonical.
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = canonical.as_path();
+    let mut found = Vec::new();
+    for package in packages
+        .iter()
+        .filter(|p| p.name == "euc_rhi" || p.normal_deps.contains("euc_rhi"))
+    {
+        for source in scan::read_crate(&package.dir) {
+            let test = |line: usize| source.test.get(line - 1).copied().unwrap_or(false);
+            for (line, literal) in changed::test_prefix_literals(&source.text, |l| !test(l)) {
+                found.push(format!(
+                    "{}:{line}: \"{literal}\"",
+                    shown(root, &source.path)
+                ));
+            }
+        }
+    }
+    found
 }
 
 /// The source checks, before anything runs. Returns what failed.
@@ -698,7 +940,22 @@ fn source_checks(cargo: &OsStr, root: &Path, targets: &Targets, full: bool) -> V
             outside.join("\n  ")
         ));
     }
-    match unknown_renderer_crates(cargo, root, targets) {
+    let packages = metadata(cargo, root);
+    let unknown = packages.as_ref().map(|packages| {
+        scan::unknown_renderer_crates(packages, CRATES, &targets.exempt_crates(), scan::read_crate)
+    });
+    if let Ok(packages) = &packages {
+        let literals = check_test_literals(root, packages);
+        if !literals.is_empty() {
+            problems.push(format!(
+                "non-test code of a crate that can make a pipeline holds a literal starting \
+                 `{TEST_PREFIX}`, the prefix of test-only pipelines the step ignores; rename it \
+                 (VER-51 condition 6):\n  {}",
+                literals.join("\n  ")
+            ));
+        }
+    }
+    match unknown {
         Ok(unknown) if !unknown.is_empty() => problems.push(format!(
             "{} depend on euc_renderer and their tests make a device, but the step does not run \
              them: add them to CRATES (xtask/src/web_storage.rs) and run --full, or exempt them \
@@ -706,7 +963,7 @@ fn source_checks(cargo: &OsStr, root: &Path, targets: &Targets, full: bool) -> V
             unknown.join(", ")
         )),
         Ok(_) => {}
-        Err(err) => problems.push(err),
+        Err(err) => problems.push(err.clone()),
     }
     if !full {
         let known: BTreeSet<&String> = targets.features.iter().collect();
@@ -735,6 +992,13 @@ pub struct Args {
     pub native: bool,
     /// Writes every pair found, one a line, to this file.
     pub out: Option<PathBuf>,
+    /// The ref the change is diffed against (its merge-base with HEAD); [`DEFAULT_BASE`] when
+    /// not given.
+    pub base: Option<String>,
+    /// Rewrite the targets file: add-only, or with `--full` keep, drop and add (conditions 8, 9).
+    pub update: bool,
+    /// The run's log, named in the targets file's header; `--full --update` needs it.
+    pub log: Option<String>,
 }
 
 impl Args {
@@ -748,8 +1012,17 @@ impl Args {
                 "--out" => {
                     parsed.out = Some(PathBuf::from(args.next().ok_or("--out needs a file")?))
                 }
+                "--base" => parsed.base = Some(args.next().ok_or("--base needs a ref")?),
+                "--update" => parsed.update = true,
+                "--log" => parsed.log = Some(args.next().ok_or("--log needs a file")?),
                 other => return Err(format!("web-storage: unknown argument {other}")),
             }
+        }
+        if parsed.full && parsed.update && parsed.log.is_none() {
+            return Err("web-storage: --full --update needs --log <the run's log>".into());
+        }
+        if parsed.update && parsed.native {
+            return Err("web-storage: --update runs under the profile; drop --native".into());
         }
         Ok(parsed)
     }
@@ -937,6 +1210,398 @@ fn write_pairs(path: &Path, found: &BTreeMap<Pair, Counts>) -> Result<(), String
     std::fs::write(path, text).map_err(|err| format!("{}: {err}", path.display()))
 }
 
+// ---------- VER-51: what a change touches ----------
+
+/// The crates check 2 scans: [`CRATES`] and `euc_rhi`.
+fn scanned_crates() -> impl Iterator<Item = &'static str> {
+    CRATES.iter().copied().chain(["euc_rhi"])
+}
+
+/// The helpers of [`scan::LABEL_HELPERS`], with their files under `root`.
+fn listed_helpers(root: &Path) -> Vec<changed::Helper> {
+    scan::LABEL_HELPERS
+        .iter()
+        .map(|(file, name, index)| changed::Helper {
+            file: root.join(file),
+            name: name.to_string(),
+            index: *index,
+        })
+        .collect()
+}
+
+/// The tests a change reaches, as the step runs them.
+#[derive(Clone, Debug, Default)]
+struct Change {
+    diff: changed::Diff,
+    /// Condition 2's tests and the condition 3 tests under the cap.
+    run: BTreeSet<TestId>,
+    direct: usize,
+    indirect: usize,
+    /// Over [`INDIRECT_MAX`]: how many and through which helpers, none of them run.
+    capped: Option<(usize, BTreeSet<String>)>,
+}
+
+/// The module path a file's items sit under in its test binary: `a::b::` for `src/a/b.rs` or
+/// `tests/t/a/b.rs`, empty for a crate or test root.
+fn module_prefix(rel: &[String]) -> String {
+    let mut parts: Vec<String> = rel.to_vec();
+    if let Some(last) = parts.last_mut() {
+        *last = last.trim_end_matches(".rs").to_string();
+    }
+    if matches!(
+        parts.last().map(String::as_str),
+        Some("mod" | "lib" | "main")
+    ) {
+        parts.pop();
+    }
+    parts.iter().map(|p| format!("{p}::")).collect()
+}
+
+/// The binary test names a test function is listed as.
+fn test_ids(
+    root: &Path,
+    krate: &str,
+    dir: &Path,
+    test: &changed::TestFn,
+    binaries: &[Binary],
+    listed: &mut BTreeMap<(String, String), Vec<String>>,
+) -> Result<Vec<TestId>, String> {
+    let rel: Vec<String> = test
+        .file
+        .strip_prefix(dir)
+        .unwrap_or(&test.file)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let (target, prefix) = match rel.first().map(String::as_str) {
+        Some("tests") if rel.len() == 2 => (
+            format!("test:{}", rel[1].trim_end_matches(".rs")),
+            String::new(),
+        ),
+        Some("tests") if rel.len() > 2 => (format!("test:{}", rel[1]), module_prefix(&rel[2..])),
+        Some("src") if rel.get(1).map(String::as_str) != Some("bin") => {
+            ("lib".to_string(), module_prefix(&rel[1..]))
+        }
+        _ => return Ok(Vec::new()),
+    };
+    let Some(binary) = binaries
+        .iter()
+        .find(|b| b.package == krate && b.target == target)
+    else {
+        let _ = root;
+        return Ok(Vec::new());
+    };
+    let key = (binary.package.clone(), binary.target.clone());
+    if !listed.contains_key(&key) {
+        listed.insert(key.clone(), list(binary)?);
+    }
+    let names = &listed[&key];
+    let tail = format!("::{}", test.name);
+    let matching: Vec<&String> = names
+        .iter()
+        .filter(|n| **n == test.name || n.ends_with(&tail))
+        .collect();
+    let under: Vec<&String> = matching
+        .iter()
+        .copied()
+        .filter(|n| n.starts_with(&prefix))
+        .collect();
+    let chosen = if under.is_empty() { matching } else { under };
+    Ok(chosen
+        .into_iter()
+        .map(|name| TestId {
+            package: binary.package.clone(),
+            target: binary.target.clone(),
+            name: name.clone(),
+        })
+        .collect())
+}
+
+/// Conditions 1 to 3: the diff against `base` and the tests it reaches.
+fn change(root: &Path, base: &str, binaries: &[Binary]) -> Result<Change, String> {
+    let dirs = crate_dirs(root);
+    let paths: Vec<PathBuf> = scanned_crates()
+        .filter_map(|name| dirs.get(name))
+        .map(|dir| dir.strip_prefix(root).unwrap_or(dir).to_path_buf())
+        .collect();
+    let diff = changed::Diff::read(root, base, &paths)?;
+    let sources: BTreeMap<&str, Vec<scan::Source>> = CRATES
+        .iter()
+        .filter_map(|name| Some((*name, scan::read_crate(dirs.get(*name)?))))
+        .collect();
+    let mut listed = BTreeMap::new();
+    let mut direct = BTreeSet::new();
+    let mut indirect: BTreeMap<TestId, String> = BTreeMap::new();
+    for (krate, own) in &sources {
+        if !own.iter().any(|s| diff.added_lines.contains_key(&s.path)) {
+            continue;
+        }
+        let others: Vec<scan::Source> = sources
+            .iter()
+            .filter(|(other, _)| other != &krate)
+            .flat_map(|(_, s)| s.iter().cloned())
+            .collect();
+        let reached = changed::reached(own, &others, &diff);
+        let dir = &dirs[*krate];
+        for test in &reached.direct {
+            direct.extend(test_ids(root, krate, dir, test, binaries, &mut listed)?);
+        }
+        for (test, helper) in &reached.indirect {
+            let krate_of = sources
+                .iter()
+                .find(|(_, s)| s.iter().any(|s| s.path == test.file))
+                .map_or(*krate, |(k, _)| *k);
+            for id in test_ids(root, krate_of, &dirs[krate_of], test, binaries, &mut listed)? {
+                indirect.entry(id).or_insert_with(|| helper.clone());
+            }
+        }
+    }
+    indirect.retain(|id, _| !direct.contains(id));
+    let mut run = direct.clone();
+    let capped = if indirect.len() > INDIRECT_MAX {
+        Some((indirect.len(), indirect.values().cloned().collect()))
+    } else {
+        run.extend(indirect.keys().cloned());
+        None
+    };
+    Ok(Change {
+        diff,
+        direct: direct.len(),
+        indirect: indirect.len(),
+        run,
+        capped,
+    })
+}
+
+/// Check 2's findings.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Scanned {
+    pub failures: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+/// VER-51 condition 4: the label sites on the added lines of the non-test code of `sources`
+/// (by crate), against the labels `seen` in this run and the `absent` ones.
+pub fn check_labels(
+    root: &Path,
+    sources: &BTreeMap<String, Vec<scan::Source>>,
+    helpers: &[changed::Helper],
+    diff: &changed::Diff,
+    seen: &BTreeSet<String>,
+    absent: &BTreeSet<String>,
+) -> Scanned {
+    let mut out = Scanned::default();
+    let known = |label: &str| seen.contains(label) || absent.contains(label);
+    for crate_sources in sources.values() {
+        let mut consts = BTreeMap::new();
+        let mut changed_consts = BTreeSet::new();
+        for source in crate_sources {
+            let defs = changed::str_consts(&source.text);
+            if let Some(lines) = diff.lines(&source.path) {
+                for (index, line) in source.text.lines().enumerate() {
+                    if !lines.contains(&(index + 1)) {
+                        continue;
+                    }
+                    for name in defs.keys() {
+                        if line.contains(&format!("const {name}:"))
+                            || line.contains(&format!("static {name}:"))
+                        {
+                            changed_consts.insert(name.clone());
+                        }
+                    }
+                }
+            }
+            consts.extend(defs);
+        }
+        for source in crate_sources {
+            let lines = diff.lines(&source.path);
+            let sites =
+                changed::label_sites(&source.text, &changed::applicable(source, helpers), &consts);
+            for site in sites {
+                if source.test.get(site.line - 1).copied().unwrap_or(false) {
+                    continue;
+                }
+                let added = lines.is_some_and(|l| l.contains(&site.line))
+                    || changed_consts.contains(site.raw.rsplit("::").next().unwrap_or(""));
+                if !added {
+                    continue;
+                }
+                let at = format!("{}:{}", shown(root, &source.path), site.line);
+                match &site.expr {
+                    changed::LabelExpr::Literal(label) if is_test_label(label) => {}
+                    changed::LabelExpr::Literal(label) if !known(label) => {
+                        out.failures.push(format!(
+                            "{at}: no test this step ran creates the pipeline {label:?}; add a \
+                             test that creates it, or run `web-storage --full --update`"
+                        ))
+                    }
+                    changed::LabelExpr::Prefix(prefix)
+                        if !seen
+                            .iter()
+                            .chain(absent)
+                            .any(|l| l.starts_with(prefix.as_str())) =>
+                    {
+                        out.failures.push(format!(
+                            "{at}: no test this step ran creates a pipeline whose label starts \
+                             {prefix:?}; add a test that creates it, or run `web-storage --full \
+                             --update`"
+                        ))
+                    }
+                    changed::LabelExpr::Dynamic(expr) => out.notes.push(format!(
+                        "{at}: a pipeline label the scan cannot read ({}); `--full` sees it",
+                        expr.split_whitespace().collect::<Vec<_>>().join(" ")
+                    )),
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Condition 4e: over the whole tree, the labels (less `test.*`) `found` that no literal or
+/// prefix site accounts for, and the literal labels no test creates.
+pub fn audit_labels(
+    sources: &BTreeMap<String, Vec<scan::Source>>,
+    helpers: &[changed::Helper],
+    found: &BTreeSet<String>,
+    absent: &BTreeSet<String>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut literals = BTreeSet::new();
+    let mut prefixes = BTreeSet::new();
+    for crate_sources in sources.values() {
+        let mut consts = BTreeMap::new();
+        for source in crate_sources {
+            consts.extend(changed::str_consts(&source.text));
+        }
+        for source in crate_sources {
+            for site in
+                changed::label_sites(&source.text, &changed::applicable(source, helpers), &consts)
+            {
+                if source.test.get(site.line - 1).copied().unwrap_or(false) {
+                    continue;
+                }
+                match site.expr {
+                    changed::LabelExpr::Literal(l) => {
+                        literals.insert(l);
+                    }
+                    changed::LabelExpr::Prefix(p) => {
+                        prefixes.insert(p);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let unaccounted = found
+        .iter()
+        .filter(|l| !is_test_label(l))
+        .filter(|l| !literals.contains(*l) && !prefixes.iter().any(|p| l.starts_with(p.as_str())))
+        .cloned()
+        .collect();
+    let uncreated = literals
+        .into_iter()
+        .filter(|l| !found.contains(l) && !absent.contains(l) && !is_test_label(l))
+        .collect();
+    (unaccounted, uncreated)
+}
+
+/// The sources check 2 reads, by crate.
+fn scanned_sources(root: &Path) -> BTreeMap<String, Vec<scan::Source>> {
+    let dirs = crate_dirs(root);
+    scanned_crates()
+        .filter_map(|name| Some((name.to_string(), scan::read_crate(dirs.get(name)?))))
+        .collect()
+}
+
+/// Check 1: the pairs (less `test.*` and exempt labels) the changed tests create that the
+/// targets do not, each with the cheapest changed test that creates it.
+pub fn check_changed(
+    changed_runs: &[TestRun],
+    target_pairs: &BTreeSet<Pair>,
+    exempt: &BTreeSet<String>,
+) -> Vec<(Pair, TestId)> {
+    let mut missing: BTreeSet<&Pair> = BTreeSet::new();
+    for run in changed_runs {
+        for pair in &run.pairs {
+            if !is_test_label(&pair.0) && !exempt.contains(&pair.0) && !target_pairs.contains(pair)
+            {
+                missing.insert(pair);
+            }
+        }
+    }
+    missing
+        .into_iter()
+        .filter_map(|pair| {
+            Some((
+                pair.clone(),
+                cheapest(changed_runs.iter(), pair)?.test.clone(),
+            ))
+        })
+        .collect()
+}
+
+/// Condition 7: the problem an unlabelled pipeline in a run makes.
+pub fn unlabelled(found: &BTreeMap<Pair, Counts>) -> Option<String> {
+    let count = found
+        .keys()
+        .filter(|(label, _)| label == UNLABELLED)
+        .count();
+    (count > 0).then(|| {
+        format!("{count} unlabelled pipelines; an unlabelled pipeline cannot be tracked, give it a label")
+    })
+}
+
+/// Condition 5's ratchet: each `profile_absent` label the full run saw under the profile.
+pub fn absent_but_seen(absent: &BTreeSet<String>, seen: &BTreeSet<String>) -> Vec<String> {
+    absent
+        .iter()
+        .filter(|label| seen.contains(*label))
+        .map(|label| {
+            format!(
+                "{label} is created under the profile; remove it from profile_absent in {TARGETS}"
+            )
+        })
+        .collect()
+}
+
+/// The targets entry for a test, as `--update` writes it.
+fn entry(test: &TestId) -> String {
+    format!(
+        "(package: {:?}, target: {:?}, name: {:?})",
+        test.package, test.target, test.name
+    )
+}
+
+/// HEAD's commit, and whether the tree under the engine holds changes other than the targets
+/// file.
+fn head_state(root: &Path) -> (String, bool) {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    };
+    let head = git(&["rev-parse", "HEAD"]).trim().to_string();
+    let dirty = git(&["status", "--porcelain", "--", "."])
+        .lines()
+        .any(|line| !line.ends_with(TARGETS));
+    (head, dirty)
+}
+
+/// What a job is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Job {
+    /// The targets of one binary in one process, as the pre-merge step runs them.
+    Grouped,
+    /// One test alone: a target (in `--update`), a changed test, or any test (in `--full`).
+    Alone(TestId),
+}
+
 /// Runs the step. Returns the summary line, or what failed.
 pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
     let allowed = parse_allow_list(
@@ -959,6 +1624,10 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
     } else {
         "WebGPU profile"
     };
+    let base = args
+        .base
+        .clone()
+        .unwrap_or_else(|| DEFAULT_BASE.to_string());
     let started = Instant::now();
     let binaries = build(cargo, root)?;
     let built = started.elapsed();
@@ -968,15 +1637,36 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         CRATES.len(),
         built.as_secs()
     );
+    let change = change(root, &base, &binaries)?;
+    println!(
+        "web-storage: base {} (merge-base of {base} and HEAD); the change reaches {} tests \
+         directly and {} through helpers",
+        &change.diff.base[..change.diff.base.len().min(9)],
+        change.direct,
+        change.indirect,
+    );
+    if let Some((count, helpers)) = &change.capped {
+        println!(
+            "web-storage: {count} tests are reached only through changed helpers ({}), over \
+             {INDIRECT_MAX}; none of them run here and `--full` covers them",
+            helpers.iter().cloned().collect::<Vec<_>>().join(", ")
+        );
+    }
     let started = Instant::now();
     let native = args.native;
 
-    // The jobs: one process a test in --full, one a binary otherwise.
-    let mut jobs: Vec<(Binary, Vec<String>)> = Vec::new();
+    // The jobs: one process a test in --full, one a binary for the targets otherwise, then the
+    // targets one a process (in --update) and the changed tests one a process.
+    let mut jobs: Vec<(Binary, Vec<String>, Job)> = Vec::new();
     if args.full {
         for binary in &binaries {
             for name in list(binary)? {
-                jobs.push((binary.clone(), vec![name]));
+                let id = TestId {
+                    package: binary.package.clone(),
+                    target: binary.target.clone(),
+                    name: name.clone(),
+                };
+                jobs.push((binary.clone(), vec![name], Job::Alone(id)));
             }
         }
     } else {
@@ -986,6 +1676,12 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
                 .entry((test.package.clone(), test.target.clone()))
                 .or_default()
                 .push(test.name.clone());
+        }
+        let mut alone: BTreeSet<TestId> = change.run.clone();
+        if args.update {
+            alone.extend(targets.tests.iter().cloned());
+        } else {
+            alone.retain(|test| !targets.tests.contains(test));
         }
         for ((package, target), names) in by_binary {
             let binary = binaries
@@ -999,20 +1695,29 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
                 if !known.contains(name) {
                     return Err(format!(
                         "web-storage: {TARGETS} names {package} {target} {name}, which is not a \
-                         test there; run --full for a new cover"
+                         test there; run --full --update"
                     ));
                 }
             }
-            jobs.push((binary.clone(), names));
+            jobs.push((binary.clone(), names, Job::Grouped));
+        }
+        for test in alone {
+            let Some(binary) = binaries
+                .iter()
+                .find(|b| b.package == test.package && b.target == test.target)
+            else {
+                continue;
+            };
+            jobs.push((binary.clone(), vec![test.name.clone()], Job::Alone(test)));
         }
     }
-    let test_count: usize = jobs.iter().map(|(_, names)| names.len()).sum();
+    let test_count: usize = jobs.iter().map(|(_, names, _)| names.len()).sum();
     println!(
         "web-storage: running {test_count} tests in {} processes ({mode}, {} at a time)",
         jobs.len(),
         self::jobs()
     );
-    let results = parallel(jobs.clone(), move |(binary, names)| {
+    let results = parallel(jobs.clone(), move |(binary, names, _)| {
         let ran = run_tests(&binary, &names, native);
         if let Ok(ran) = &ran {
             println!(
@@ -1032,32 +1737,39 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         ran
     });
 
+    // Per-test runs (--full, the changed tests, and the targets in --update) and the pairs the
+    // targets made as the pre-merge step runs them.
     let mut runs = Vec::new();
     let mut failures = Vec::new();
     let mut logged = Vec::new();
+    let mut grouped_pairs: BTreeSet<Pair> = BTreeSet::new();
     let (mut counted, mut profiled) = (false, false);
-    for ((binary, names), result) in jobs.iter().zip(results) {
+    for ((binary, names, job), result) in jobs.iter().zip(results) {
         let ran = result?;
         counted |= ran.counted;
         profiled |= ran.profiled;
         if let Some(tail) = &ran.failed {
+            let changed = matches!(job, Job::Alone(test) if change.run.contains(test));
             failures.push(format!(
-                "{} {} {}:\n{tail}",
+                "{} {} {}{}:\n{tail}",
                 binary.package,
                 binary.target,
-                names.join(" ")
+                names.join(" "),
+                if changed && !native {
+                    " (a changed test, failed under the WebGPU profile)"
+                } else {
+                    ""
+                }
             ));
         }
-        if args.full {
-            runs.push(TestRun {
-                test: TestId {
-                    package: binary.package.clone(),
-                    target: binary.target.clone(),
-                    name: names[0].clone(),
-                },
+        let made = pairs(&ran.logged);
+        match job {
+            Job::Grouped => grouped_pairs.extend(made.into_keys()),
+            Job::Alone(test) => runs.push(TestRun {
+                test: test.clone(),
                 time: ran.time,
-                pairs: pairs(&ran.logged).into_keys().collect(),
-            });
+                pairs: made.into_keys().collect(),
+            }),
         }
         logged.extend(ran.logged);
     }
@@ -1083,8 +1795,32 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
     if let Some(path) = &args.out {
         write_pairs(path, &found)?;
     }
-    let over = over_limit(&found);
     let mut problems = Vec::new();
+
+    // Condition 7: an unlabelled pipeline cannot be tracked.
+    if let Some(message) = unlabelled(&found) {
+        if UNLABELLED_FAILS {
+            problems.push(message);
+        } else {
+            println!("web-storage: warning: {message}");
+        }
+    }
+
+    // The over-8 comparison, `test.*` pipelines printed only (condition 6).
+    let engine_found: BTreeMap<Pair, Counts> = found
+        .iter()
+        .filter(|((label, _), _)| !is_test_label(label))
+        .map(|(pair, counts)| (pair.clone(), *counts))
+        .collect();
+    let over = over_limit(&engine_found);
+    for (label, counts) in over_limit(&found) {
+        if is_test_label(&label) {
+            println!(
+                "web-storage: a test's own pipeline is over 8 ({label}, {}); not checked",
+                show(counts)
+            );
+        }
+    }
     if native {
         for (label, counts) in &over {
             println!("web-storage: natively over 8: {label} ({})", show(*counts));
@@ -1103,7 +1839,114 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         }
     }
 
+    // Check 2 over the diff (condition 4), against every label this run saw.
+    let sources = scanned_sources(root);
+    let helpers = listed_helpers(root);
+    let seen: BTreeSet<String> = found.keys().map(|(label, _)| label.clone()).collect();
+    let absent = targets.absent_labels();
+    let scanned = check_labels(root, &sources, &helpers, &change.diff, &seen, &absent);
+    for note in &scanned.notes {
+        println!("web-storage: note: {note}");
+    }
+    if !native && !scanned.failures.is_empty() {
+        for failure in &scanned.failures {
+            println!("web-storage: {failure}");
+        }
+        problems.push(format!(
+            "{} new pipeline labels no test this step ran creates (check 2)",
+            scanned.failures.len()
+        ));
+    }
+
+    let exempt = targets.exempt_labels();
+    let (head, dirty) = head_state(root);
+    let features = render_features(root);
+    if !args.full && !native {
+        // Check 1 (condition 2) against the pairs the targets made as the step runs them.
+        let changed_runs: Vec<TestRun> = runs
+            .iter()
+            .filter(|run| change.run.contains(&run.test))
+            .cloned()
+            .collect();
+        let missing = check_changed(&changed_runs, &grouped_pairs, &exempt);
+        if args.update {
+            // Condition 8: the grouped and per-test runs must agree on what the targets make.
+            let per_test: BTreeSet<&Pair> = runs
+                .iter()
+                .filter(|run| targets.tests.contains(&run.test))
+                .flat_map(|run| run.pairs.iter())
+                .collect();
+            let disagree: Vec<String> = missing
+                .iter()
+                .filter(|(pair, _)| per_test.contains(pair))
+                .map(|((label, sig), _)| format!("{label}#{sig}"))
+                .collect();
+            if !disagree.is_empty() {
+                return Err(format!(
+                    "web-storage: the pre-merge run and the per-test run disagree on {}",
+                    disagree.join(", ")
+                ));
+            }
+            let updated = update_add_only(&targets, &runs, &change.run);
+            for (test, new) in &updated.added {
+                println!(
+                    "web-storage: --update adds {} for {}",
+                    entry(test),
+                    new.iter()
+                        .map(|(l, s)| format!("{l}#{s}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            let header = Header {
+                run: "--update".into(),
+                commit: head.clone(),
+                dirty,
+                log: args.log.clone(),
+                tests_run: runs.len(),
+                pair_count: engine_found.len(),
+            };
+            let text = write_targets(&updated.entries, &runs, &targets, &features, &header);
+            std::fs::write(root.join(TARGETS), text)
+                .map_err(|err| format!("web-storage: {TARGETS}: {err}"))?;
+            println!(
+                "web-storage: wrote {TARGETS}: {} entries, {} added",
+                updated.entries.len(),
+                updated.added.len()
+            );
+        } else if !missing.is_empty() {
+            for ((label, sig), test) in &missing {
+                println!(
+                    "web-storage: {label}#{} ({sig}) from {} is not created by {TARGETS}'s \
+                     tests; `web-storage --update` adds {}",
+                    &sig[..sig.len().min(6)],
+                    test.invocation(),
+                    entry(test)
+                );
+            }
+            problems.push(format!(
+                "the changed tests create {} pipelines {TARGETS}'s tests do not (check 1); run \
+                 `web-storage --update`",
+                missing.len()
+            ));
+        }
+    }
+
     if args.full {
+        // Condition 5: the profile_absent list can only be kept true.
+        problems.extend(absent_but_seen(&absent, &seen));
+        // Condition 4e, informational.
+        let (unaccounted, uncreated) = audit_labels(&sources, &helpers, &seen, &absent);
+        println!(
+            "web-storage: labels the scan cannot account for ({}): {}",
+            unaccounted.len(),
+            unaccounted.iter().cloned().collect::<Vec<_>>().join(", ")
+        );
+        println!(
+            "web-storage: scanned literal labels no test creates ({}): {}",
+            uncreated.len(),
+            uncreated.iter().cloned().collect::<Vec<_>>().join(", ")
+        );
         let exempt = targets.exempt_labels();
         let (new_cover, slow_only) = cover(&runs, &exempt);
         for slow in &slow_only {
@@ -1118,58 +1961,101 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
                 slow.time.as_secs_f64()
             );
         }
-        let features = render_features(root);
-        let text = write_targets(
-            &new_cover,
-            &targets,
-            &features,
-            runs.len(),
-            found.len(),
-            &format!("{mode}, {} tests", runs.len()),
-        );
-        let dir = crate::target_guard::target_dir(root).join("web-storage");
-        let _ = std::fs::create_dir_all(&dir);
-        let candidate = dir.join(if native {
-            "targets-native.ron"
-        } else {
-            "targets.ron"
-        });
-        std::fs::write(&candidate, &text)
-            .map_err(|err| format!("{}: {err}", candidate.display()))?;
         let cover_time: f64 = new_cover.iter().map(|r| r.time.as_secs_f64()).sum();
-        println!(
-            "web-storage: the cover is {} tests of {} ({:.0}s of {:.0}s), written to {}",
-            new_cover.len(),
-            runs.len(),
-            cover_time,
-            runs.iter().map(|r| r.time.as_secs_f64()).sum::<f64>(),
-            candidate.display()
-        );
-        let unlisted: Vec<&String> = features
-            .iter()
-            .filter(|feature| !targets.features.contains(feature))
-            .collect();
-        if !unlisted.is_empty() {
-            problems.push(format!(
-                "{TARGETS} does not list the render features {}; replace it with {}",
-                unlisted
-                    .iter()
-                    .map(|f| f.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                candidate.display()
-            ));
-        }
-        let missing = uncovered(&runs, &targets);
-        if !missing.is_empty() {
-            for (label, sig) in &missing {
-                println!("web-storage: {TARGETS} does not create {label} ({sig})");
+        let header = |run: &str| Header {
+            run: run.into(),
+            commit: head.clone(),
+            dirty,
+            log: args.log.clone(),
+            tests_run: runs.len(),
+            pair_count: engine_found.len(),
+        };
+        if args.update && !native {
+            let updated = update_full(&targets, &runs);
+            for test in &updated.gone {
+                println!("web-storage: dropped {}, no longer a test", entry(test));
             }
-            problems.push(format!(
-                "{TARGETS} misses {} pipelines the full run creates; replace it with {}",
-                missing.len(),
+            for test in &updated.dropped {
+                println!(
+                    "web-storage: dropped {}, the other entries make its pipelines",
+                    entry(test)
+                );
+            }
+            for (test, new) in &updated.added {
+                println!(
+                    "web-storage: added {} for {}",
+                    entry(test),
+                    new.iter()
+                        .map(|(l, s)| format!("{l}#{s}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            let kept_time: f64 = runs
+                .iter()
+                .filter(|r| updated.entries.contains(&r.test))
+                .map(|r| r.time.as_secs_f64())
+                .sum();
+            println!(
+                "web-storage: the kept cover is {} tests ({kept_time:.0}s); a fresh cover would \
+                 be {} tests ({cover_time:.0}s)",
+                updated.entries.len(),
+                new_cover.len()
+            );
+            let text = write_targets(
+                &updated.entries,
+                &runs,
+                &targets,
+                &features,
+                &header("--full --update"),
+            );
+            std::fs::write(root.join(TARGETS), text)
+                .map_err(|err| format!("web-storage: {TARGETS}: {err}"))?;
+            println!("web-storage: wrote {TARGETS}");
+        } else {
+            let entries: Vec<TestId> = new_cover.iter().map(|r| r.test.clone()).collect();
+            let text = write_targets(&entries, &runs, &targets, &features, &header("--full"));
+            let dir = crate::target_guard::target_dir(root).join("web-storage");
+            let _ = std::fs::create_dir_all(&dir);
+            let candidate = dir.join(if native {
+                "targets-native.ron"
+            } else {
+                "targets.ron"
+            });
+            std::fs::write(&candidate, &text)
+                .map_err(|err| format!("{}: {err}", candidate.display()))?;
+            println!(
+                "web-storage: the cover is {} tests of {} ({:.0}s of {:.0}s), written to {}",
+                new_cover.len(),
+                runs.len(),
+                cover_time,
+                runs.iter().map(|r| r.time.as_secs_f64()).sum::<f64>(),
                 candidate.display()
-            ));
+            );
+            let unlisted: Vec<&String> = features
+                .iter()
+                .filter(|feature| !targets.features.contains(feature))
+                .collect();
+            if !unlisted.is_empty() {
+                problems.push(format!(
+                    "{TARGETS} does not list the render features {}; run --full --update",
+                    unlisted
+                        .iter()
+                        .map(|f| f.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            let missing = uncovered(&runs, &targets);
+            if !missing.is_empty() {
+                for (label, sig) in &missing {
+                    println!("web-storage: {TARGETS} does not create {label} ({sig})");
+                }
+                problems.push(format!(
+                    "{TARGETS} misses {} pipelines the full run creates; run --full --update",
+                    missing.len()
+                ));
+            }
         }
     }
     if !args.full && elapsed > BUDGET {
@@ -1179,11 +2065,16 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
             BUDGET.as_secs()
         );
     }
+    let base_note = format!(
+        ", base {}",
+        &change.diff.base[..change.diff.base.len().min(9)]
+    );
     if problems.is_empty() {
         Ok(format!(
-            "web-storage ok ({mode}{}): {} pipelines in {test_count} tests, {} over 8 storage \
-             buffers in a stage{}, in {}s",
+            "web-storage ok ({mode}{}{}): {} pipelines in {test_count} tests, {} over 8 storage \
+             buffers in a stage{}, in {}s{base_note}",
             if args.full { ", full" } else { "" },
+            if args.update { ", update" } else { "" },
             found.len(),
             over.len(),
             if native {
@@ -1194,13 +2085,271 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
             elapsed.as_secs()
         ))
     } else {
-        Err(format!("web-storage: {}", problems.join("; ")))
+        Err(format!(
+            "web-storage: {}{base_note}, tests run in {}s",
+            problems.join("; "),
+            elapsed.as_secs()
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// VER-51 condition 4a: the listed helpers are the ones other files call.
+    #[test]
+    fn the_listed_helpers_are_the_trees() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let sources: Vec<scan::Source> = scanned_sources(&root).into_values().flatten().collect();
+        let found = changed::helpers(&sources);
+        let mut listed = listed_helpers(&root);
+        listed.sort();
+        assert_eq!(
+            found, listed,
+            "set scan::LABEL_HELPERS to what the tree has"
+        );
+    }
+
+    fn run_of(package: &str, name: &str, secs: u64, made: &[(&str, &str)]) -> TestRun {
+        TestRun {
+            test: TestId {
+                package: package.into(),
+                target: "lib".into(),
+                name: name.into(),
+            },
+            time: Duration::from_secs(secs),
+            pairs: made
+                .iter()
+                .map(|(l, s)| (l.to_string(), s.to_string()))
+                .collect(),
+        }
+    }
+
+    /// Condition 7: an empty label is read as `<unlabelled>` and reported.
+    #[test]
+    fn an_unlabelled_pipeline_is_logged_and_reported() {
+        let line = format!("{COUNT_LINE}  sig=ab vertex=0 fragment=0 compute=1 test=t");
+        let logged = parse_line(&line).unwrap();
+        assert_eq!(logged.label, UNLABELLED);
+        assert_eq!(logged.counts, [0, 0, 1]);
+        assert!(parse_line(&format!("{COUNT_LINE} sig=ab vertex=0")).is_none());
+        let found = pairs(&[logged]);
+        assert!(unlabelled(&found).unwrap().contains("give it a label"));
+        let labelled = pairs(&[parse_line(&line.replace("  sig", " post.a sig")).unwrap()]);
+        assert_eq!(unlabelled(&labelled), None);
+    }
+
+    /// Condition 5: a `profile_absent` label the profile creates fails `--full`.
+    #[test]
+    fn the_profile_absent_list_is_kept_true() {
+        let absent = BTreeSet::from([
+            "renderer.wireframe.static".to_string(),
+            "post.seen".to_string(),
+        ]);
+        let seen = BTreeSet::from(["post.seen".to_string(), "post.other".to_string()]);
+        let problems = absent_but_seen(&absent, &seen);
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].starts_with("post.seen is created under the profile"));
+        let targets = Targets::parse(
+            "(profile_absent: [(label: \"renderer.wireframe.static\", reason: \"no polygon mode\")], tests: [])",
+        )
+        .unwrap();
+        assert_eq!(
+            targets.absent_labels(),
+            BTreeSet::from(["renderer.wireframe.static".to_string()])
+        );
+    }
+
+    /// Condition 6: `test.*` pairs never enter the cover or the uncovered set.
+    #[test]
+    fn test_pipelines_are_outside_the_cover() {
+        let runs = [
+            run_of("p", "fixture_only", 1, &[("test.paint", "a")]),
+            run_of("p", "engine", 2, &[("post.tonemap", "b"), ("test.x", "c")]),
+        ];
+        let (picked, _) = cover(&runs, &BTreeSet::new());
+        assert_eq!(names(&picked), ["engine"]);
+        let targets = Targets {
+            tests: vec![runs[1].test.clone()],
+            ..Targets::default()
+        };
+        assert!(uncovered(&runs, &targets).is_empty());
+    }
+
+    /// Check 1 names the pair and the cheapest changed test; `test.*` and exempt labels pass.
+    #[test]
+    fn check_one_names_the_pair_and_its_cheapest_test() {
+        let targets: BTreeSet<Pair> = [("post.a".to_string(), "s".to_string())].into();
+        let changed = [
+            run_of(
+                "euc_post",
+                "slow",
+                9,
+                &[("post.plant", "p1"), ("post.a", "s")],
+            ),
+            run_of(
+                "euc_post",
+                "quick",
+                2,
+                &[("post.plant", "p1"), ("test.plant", "t")],
+            ),
+            run_of("euc_post", "fixture", 1, &[("fixture.x", "f")]),
+        ];
+        let exempt = BTreeSet::from(["fixture.x".to_string()]);
+        let missing = check_changed(&changed, &targets, &exempt);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].0, ("post.plant".to_string(), "p1".to_string()));
+        assert_eq!(missing[0].1.name, "quick");
+    }
+
+    /// Condition 8: `--update` adds the cheapest changed test for each missing pair, and nothing
+    /// for `test.*` pairs or pairs an entry already makes.
+    #[test]
+    fn update_adds_only_what_is_missing() {
+        let old = run_of("euc_post", "old", 5, &[("post.a", "s")]);
+        let targets = Targets {
+            tests: vec![old.test.clone()],
+            ..Targets::default()
+        };
+        let a = run_of("euc_post", "a", 4, &[("post.plant", "p"), ("post.a", "s")]);
+        let b = run_of("euc_post", "b", 3, &[("post.plant", "p")]);
+        let t = run_of("euc_post", "t", 1, &[("test.plant", "p")]);
+        let runs = [old.clone(), a.clone(), b.clone(), t.clone()];
+        let changed: BTreeSet<TestId> = [a.test, b.test.clone(), t.test].into();
+        let updated = update_add_only(&targets, &runs, &changed);
+        assert_eq!(updated.entries, [old.test.clone(), b.test.clone()]);
+        assert_eq!(updated.added.len(), 1);
+        // A test.* pair alone adds nothing.
+        let only_test: BTreeSet<TestId> = [runs[3].test.clone()].into();
+        let updated = update_add_only(&targets, &runs, &only_test);
+        assert_eq!(updated.entries, [old.test]);
+        assert!(updated.added.is_empty());
+    }
+
+    /// Condition 9: `--full --update` keeps entries over a cheaper re-pick, drops gone tests and
+    /// non-contributors from the last entry back, and is idempotent.
+    #[test]
+    fn full_update_keeps_entries_and_is_idempotent() {
+        let dear = run_of("p", "dear", 20, &[("a", "1"), ("b", "1")]);
+        let cheap = run_of("p", "cheap", 1, &[("a", "1"), ("b", "1")]);
+        let extra = run_of("p", "extra", 2, &[("b", "1")]);
+        let fixture = run_of("p", "fixture", 1, &[("test.x", "1")]);
+        let new = run_of("p", "new", 3, &[("c", "1"), ("test.y", "1")]);
+        let gone = TestId {
+            package: "p".into(),
+            target: "lib".into(),
+            name: "gone".into(),
+        };
+        let runs = [
+            dear.clone(),
+            cheap,
+            extra.clone(),
+            fixture.clone(),
+            new.clone(),
+        ];
+        let targets = Targets {
+            tests: vec![
+                dear.test.clone(),
+                extra.test.clone(),
+                fixture.test.clone(),
+                gone.clone(),
+            ],
+            ..Targets::default()
+        };
+        let updated = update_full(&targets, &runs);
+        // `dear` stays though `cheap` would replace it; `fixture` (test.* only) and `extra` (its
+        // pair made by `dear`) go, last first; `gone` is no longer a test; `new` is added.
+        assert_eq!(updated.entries, [dear.test.clone(), new.test.clone()]);
+        assert_eq!(updated.dropped, [fixture.test.clone(), extra.test.clone()]);
+        assert_eq!(updated.gone, [gone]);
+        assert_eq!(updated.added.len(), 1);
+        let again = Targets {
+            tests: updated.entries.clone(),
+            ..Targets::default()
+        };
+        let twice = update_full(&again, &runs);
+        assert_eq!(twice.entries, updated.entries);
+        assert!(twice.added.is_empty() && twice.dropped.is_empty() && twice.gone.is_empty());
+    }
+
+    /// Check 2 on the diff: a literal or `format!` prefix no seen pair carries fails, a
+    /// `profile_absent` label passes, a dynamic label is a note, a test line is skipped, and a
+    /// changed const reaches the label that names it.
+    #[test]
+    fn check_two_reads_labels_on_added_lines() {
+        let text = "const PASS: &str = \"post.const_plant\";\n\
+                    fn register(device: &Device) {\n\
+                    let a = GraphicsPipelineDesc::new(\"post.plant\", vs);\n\
+                    let b = GraphicsPipelineDesc::new(format!(\"post.ver51_{}\", 1), vs);\n\
+                    let c = GraphicsPipelineDesc::new(\"post.seen\", vs);\n\
+                    let d = GraphicsPipelineDesc::new(\"renderer.wireframe\", vs);\n\
+                    let e = GraphicsPipelineDesc::new(names[i].clone(), vs);\n\
+                    let f = GraphicsPipelineDesc::new(PASS, vs);\n\
+                    }\n";
+        let path = PathBuf::from("/r/crates/rendering/euc_post/src/feature.rs");
+        let source = scan::Source {
+            path: path.clone(),
+            text: text.into(),
+            test: vec![false; text.lines().count()],
+        };
+        let sources = BTreeMap::from([("euc_post".to_string(), vec![source])]);
+        let seen = BTreeSet::from(["post.seen".to_string()]);
+        let absent = BTreeSet::from(["renderer.wireframe".to_string()]);
+        let diff = |lines: &[usize]| changed::Diff {
+            base: "m".into(),
+            added_lines: BTreeMap::from([(path.clone(), lines.iter().copied().collect())]),
+            added_files: BTreeSet::new(),
+        };
+        let scanned = check_labels(
+            Path::new("/r"),
+            &sources,
+            &[],
+            &diff(&[3, 4, 5, 6, 7]),
+            &seen,
+            &absent,
+        );
+        assert_eq!(scanned.failures.len(), 2, "{scanned:?}");
+        assert!(scanned.failures[0].contains("\"post.plant\""));
+        assert!(scanned.failures[1].contains("\"post.ver51_\""));
+        assert_eq!(scanned.notes.len(), 1);
+        // Only the const's line changed: the label that names it is read.
+        let scanned = check_labels(Path::new("/r"), &sources, &[], &diff(&[1]), &seen, &absent);
+        assert_eq!(scanned.failures.len(), 1, "{scanned:?}");
+        assert!(scanned.failures[0].contains("post.const_plant"));
+        // Unchanged lines are not read.
+        let scanned = check_labels(Path::new("/r"), &sources, &[], &diff(&[2]), &seen, &absent);
+        assert_eq!(scanned, Scanned::default());
+    }
+
+    /// Condition 4e: the audit lists labels no site accounts for and literals no test makes.
+    #[test]
+    fn the_audit_lists_what_the_scan_and_the_run_miss() {
+        let text = "fn f() { let a = GraphicsPipelineDesc::new(\"post.made\", vs);\n\
+                    let b = GraphicsPipelineDesc::new(\"post.never\", vs);\n\
+                    let c = GraphicsPipelineDesc::new(format!(\"post.fx_{}\", 1), vs); }\n";
+        let source = scan::Source {
+            path: PathBuf::from("/r/a.rs"),
+            text: text.into(),
+            test: vec![false; 3],
+        };
+        let sources = BTreeMap::from([("euc_post".to_string(), vec![source])]);
+        let found: BTreeSet<String> = ["post.made", "post.fx_2", "post.hidden", "test.x"]
+            .map(String::from)
+            .into();
+        let (unaccounted, uncreated) = audit_labels(&sources, &[], &found, &BTreeSet::new());
+        assert_eq!(unaccounted, BTreeSet::from(["post.hidden".to_string()]));
+        assert_eq!(uncreated, BTreeSet::from(["post.never".to_string()]));
+    }
+
+    #[test]
+    fn module_paths_follow_files() {
+        let parts = |p: &str| p.split('/').map(String::from).collect::<Vec<_>>();
+        assert_eq!(module_prefix(&parts("lib.rs")), "");
+        assert_eq!(module_prefix(&parts("a/b.rs")), "a::b::");
+        assert_eq!(module_prefix(&parts("a/mod.rs")), "a::");
+        assert_eq!(module_prefix(&parts("main.rs")), "");
+    }
 
     fn list(entries: &[(&str, Counts)]) -> BTreeMap<String, Counts> {
         entries
@@ -1413,7 +2562,19 @@ mod tests {
             ..Targets::default()
         };
         let features = BTreeSet::from(["euc_x::XFeature".to_string()]);
-        let text = write_targets(&runs, &kept, &features, 10, 2, "a log");
+        let header = Header {
+            run: "--full --update".into(),
+            commit: "0123456789abcdef".into(),
+            dirty: true,
+            log: Some("a.log".into()),
+            tests_run: 10,
+            pair_count: 2,
+        };
+        let entries: Vec<TestId> = runs.iter().map(|r| r.test.clone()).collect();
+        let text = write_targets(&entries, &runs, &kept, &features, &header);
+        assert!(text.contains(
+            "web-storage --full --update` at 012345678 with uncommitted changes\n// (log a.log): 10 tests run alone"
+        ));
         let parsed = Targets::parse(&text).unwrap();
         assert_eq!(parsed.tests, vec![runs[0].test.clone()]);
         assert_eq!(parsed.exempt[0].label, "test.pane");
@@ -1453,6 +2614,19 @@ mod tests {
         assert!(args.full && args.native);
         assert_eq!(args.out, Some(PathBuf::from("x.txt")));
         assert!(Args::parse(vec!["--fast".into()]).is_err());
+        let args =
+            Args::parse(["--update", "--base", "HEAD~1"].map(String::from).to_vec()).unwrap();
+        assert!(args.update && !args.full);
+        assert_eq!(args.base.as_deref(), Some("HEAD~1"));
+        // `--full --update` names its log.
+        assert!(Args::parse(["--full", "--update"].map(String::from).to_vec()).is_err());
+        let args = Args::parse(
+            ["--full", "--update", "--log", "a.log"]
+                .map(String::from)
+                .to_vec(),
+        )
+        .unwrap();
+        assert_eq!(args.log.as_deref(), Some("a.log"));
     }
 
     /// A crate in memory: `(path under the crate, text)`.
@@ -1652,10 +2826,18 @@ mod tests {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let targets =
             Targets::parse(&std::fs::read_to_string(root.join(TARGETS)).unwrap()).unwrap();
+        let packages = metadata(&cargo, &root).unwrap();
         assert_eq!(
-            unknown_renderer_crates(&cargo, &root, &targets).unwrap(),
+            scan::unknown_renderer_crates(
+                &packages,
+                CRATES,
+                &targets.exempt_crates(),
+                scan::read_crate
+            ),
             Vec::<String>::new()
         );
+        // VER-51 condition 6: no non-test code that can make a pipeline names one `test.*`.
+        assert_eq!(check_test_literals(&root, &packages), Vec::<String>::new());
     }
 
     /// G2: render features are read from non-test code, and the checked-in targets file lists
