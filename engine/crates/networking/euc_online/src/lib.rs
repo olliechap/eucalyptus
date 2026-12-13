@@ -55,6 +55,7 @@ mod region;
 pub mod session;
 pub mod social;
 mod types;
+mod wiped;
 
 #[doc(hidden)]
 pub mod wire;
