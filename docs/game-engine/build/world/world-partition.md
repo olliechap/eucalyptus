@@ -4077,7 +4077,7 @@ components and re-encodes it at version 2;
 header to 1 and the step refuses it; euc_gameplay's
 `a_version_1_save_loads_and_the_next_save_writes_version_2` loads the REFL-14 golden save,
 whose deltas are version 1, through `load_partition_cells` and saves version 2 with the same
-deltas. A delta from a newer build is still `SaveError::Corrupt` to a game: WPART-37.
+deltas. A delta from a newer build was still `SaveError::Corrupt` to a game until WPART-37 (done) made it `SaveError::TooNew`.
 
 Still open:
 - Person check, met: the delta layout change (version 2, `removed_components`, the 1-to-2 step).
@@ -4090,7 +4090,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | WPART-36 | todo |
+| P4 | S | WPART-36 | done |
 
 **Goal.** Filed by `reviews/p4-batch957-965-architect.md` (F4, WPART-36's review). A cell
 delta from a newer build (a version past `CELL_DELTA_VERSION`) surfaces as
@@ -4102,7 +4102,18 @@ It matters most after a live rollback, now that the format has started to move.
 **Tests.** A save holding a delta at `CELL_DELTA_VERSION + 1` loads as `TooNew` naming both
 versions, and a damaged save is still `Corrupt`.
 
+**Built.** `WorldError::DeltaTooNew { found, supported }`: `CellDelta::decode` maps reflection's
+`FutureVersion` to it instead of `BadDelta`. `load_partition_cells` carries it as
+`SaveError::TooNew { cell, found, supported }` ("saved cell … is from a newer version"); every
+other decode failure is still `SaveError::Corrupt`. Tests: `a_delta_from_a_newer_build_is_refused`
+(now `DeltaTooNew` naming both versions) and the fuzz in `a_damaged_delta_never_panics_the_reader`,
+which accepts `DeltaTooNew` where a changed byte lands on the version (`euc_world`), and
+`a_cell_delta_from_a_newer_build_is_too_new_not_corrupt` beside `a_damaged_cell_delta_is_refused`,
+still `Corrupt` (`euc_gameplay`).
+
 **Spec.** [world-partition.md](../../modules/world/world-partition.md) (persistence).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep5-ruling.md` row 6: MARK; built in #1066 (`178b609e0`); no review on record: retro read in the ruling; `a_delta_from_a_newer_build_is_refused`, `a_damaged_delta_never_panics_the_reader`, `a_cell_delta_from_a_newer_build_is_too_new_not_corrupt` and `a_damaged_cell_delta_is_refused` pass; on main `178b609e0`'s full ci (`ci-logs/dm/main-178b609e-full-ci.log`: `xtask ci` with `EUC_REQUIRE_GPU=1` on llvmpipe and the Khronos validation layer on, killed by the container's 2-hour limit during the determinism step and resumed once by `xtask ci --resume` at the same HEAD and tree with clean porcelain; every one of the 58 steps passed, the browser steps in Chrome, Miri skipped as not installed, which `xtask miri` allows when no `MIRI_PATHS` file changed; "ci ok", exit 0); main has since moved only by #1062 and #1068, which the ruling's base section covers, and the marking's gate ran the docs readers. Every dependency is `done`.
 
 ### WPART-38 Cell arenas tested under the web backend in a gate
 

@@ -1436,7 +1436,7 @@ region are refused with no key written, through a test-only counter) and
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ONLN-28 | todo |
+| P4m | S | ONLN-28 | done |
 
 **Goal.** Filed by `reviews/p4m-pr1028-review.md` (condition 3b). ONLN-28 wipes the `Bearer`
 header, the request bytes and the transport's queued token copy, but the client's long-lived copy,
@@ -1449,7 +1449,24 @@ reply's decode buffers that held it.
 **Tests.** With the ONLN-20 wipe hook: a sign-out and a client drop wipe the stored token; a Login
 call's request body is wiped once encoded.
 
+**Built.** `euc_online::wiped::Wiped` (crate-private): bytes wiped through `zeroize` on drop,
+`Debug` printing only the length, named for the ONLN-20 wipe hook. `SessionState::auth` is
+`Option<Wiped>`, so the token is wiped wherever the session lets it go: `clear_if` (an
+`Unauthenticated` reply, a deletion), a new login's replacement, and the client's drop. `login`
+wipes the `LoginRequest`'s platform token once `start` has encoded it, whether or not the call
+started. `poll_at` wipes a Login reply's bytes once decoded, and the decode moves the reply's
+token into a `Wiped` before checking the reply, so a refused reply (no token, no profile) leaves
+no copy. `GrpcWebTransport`'s `CallState::Queued::request` is a `Wiped`, dropped right after
+`encode_request` (and so wiped when a queued call is cancelled, failed or forgotten). Not wiped:
+prost's decode internals, `FakeOnline`'s copies and the page's JS strings. Tests:
+`a_client_drop_wipes_the_stored_token`, `a_sign_out_wipes_the_stored_token` and
+`a_refused_login_reply_leaves_no_token` (`client.rs`, with the Login request and reply checked on
+the way in each), and `a_login_request_body_is_wiped_once_encoded` (`grpc_web_transport.rs`, with a
+cancel while queued).
+
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep5-ruling.md` row 7: MARK WITH FILING (ONLN-32: the native gRPC-Web transport's reply buffers); built in #1066 (`178b609e0`, #1059 without its duplicate TRAN-44 commit); no review on record: retro read and the networking rule's review (netcode rule 3, "Networking code gets a person's review") given in the ruling (the account token moves into the wiped buffer before the login reply is checked, a queued call's body is wiped when cancelled, and the stored token is wiped on every path that lets it go); its four tests pass in the base; the reply's copies in the transport's HTTP and frame readers are ONLN-32's; on main `178b609e0`'s full ci (`ci-logs/dm/main-178b609e-full-ci.log`: `xtask ci` with `EUC_REQUIRE_GPU=1` on llvmpipe and the Khronos validation layer on, killed by the container's 2-hour limit during the determinism step and resumed once by `xtask ci --resume` at the same HEAD and tree with clean porcelain; every one of the 58 steps passed, the browser steps in Chrome, Miri skipped as not installed, which `xtask miri` allows when no `MIRI_PATHS` file changed; "ci ok", exit 0); main has since moved only by #1062 and #1068, which the ruling's base section covers, and the marking's gate ran the docs readers. Every dependency is `done`.
 
 ## Module rules for implementers
 
@@ -1461,7 +1478,7 @@ call's request body is wiped once encoded.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | ONLN-26 | review |
+| P4w | S | ONLN-26 | done |
 
 **Goal.** Filed by `reviews/ver34-scope-ruling.md` (F4). `ServerAllocation` carries
 `endpoint: SocketAddr` and a connect token. A browser cannot send UDP: it reaches a server only through
@@ -1482,8 +1499,38 @@ WebTransport request gets one, and a region without one refuses.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
 
-**Built (review).** Ahead of TRAN-43, by the flip in `reviews/p4w-pr1063-review.md`, so that TRAN-43's cluster leg can read it; its fleet record is the port name `reviews/tran43-design-ruling.md` C2 rules. Protos (regenerated with `xtask proto`): `enum PlayTransport { PLAY_TRANSPORT_UDP, PLAY_TRANSPORT_WEB_TRANSPORT }`, `MatchRequest.transport` (5), `JoinSessionRequest.transport` (2; the real service serves joins, not the matchmaker, so the choice rides on both requests) and `optional string web_gateway = 6` on `ServerAllocation`. The SDK has `PlayTransport` (default `Udp`), `MatchRequest::transport`, `ServerAllocation::web_gateway` and `OnlineClient::join_session_over(session, transport)` (`join_session` is its UDP form). An unknown transport from the wire is refused, never read as UDP (`InvalidArgument` "unknown transport" at the service), and a `web_gateway` that is not `https://` with a host, printable ASCII and at most `WEB_GATEWAY_URL_MAX` (512) bytes is refused as a bad reply (`valid_web_gateway`). The services: `FleetServer::web_gateway`. `AgonesFleet` reads the allocation's ports by name: the port named `game` (`GAME_PORT`), or the only port when there is one, never the first of several, and the port named `gateway` (`WEB_GATEWAY_PORT`), which gives `https://<address>:<port><path>`, the path being the game's `net.gateway.path` from `online-accounts --settings` (`AgonesFleet::with_gateway_path`; `WEB_GATEWAY_PATH`, `/play`, is its default and a test holds it equal to the declared one); a `gateway` port without a valid port number is `Malformed`, and so is a reply whose only port is named `gateway`. `StaticFleet::with_web_gateways` names the static server's gateway per region (`online-accounts --session-gateway region=url`, repeated; refused with a `--fleet`). A WebTransport join whose server has no gateway is `FailedPrecondition` `NO_WEB_GATEWAY` ("no WebTransport gateway in this region") before anything is minted; on the Agones fleet path the session's server is allocated first, so the refusal comes after that allocation (the static fleet refuses at once). An unknown transport is `InvalidArgument` `UNKNOWN_TRANSPORT` ("unknown transport", one const in `euc_online::session`) in the fake's `Queue` and `JoinSession` and in the service, before anything is allocated. A UDP join gets no gateway. `FakeOnline` has `FakeConfig::web_gateways` per region and applies the same rule to `Accept` (the ticket stays `Proposed` when refused) and `JoinSession`. The allocation never carries a certificate hash. Tests: the contract's `a_web_client_is_told_its_gateway_and_refused_where_there_is_none` on the fake and on the real service (with room for two tokens on the server, the refused join mints none and adds no player, and the next UDP join takes the second token) (`login_integration`, a static fleet with a gateway in the first region only); `a_web_match_is_told_its_gateway` and `a_bad_gateway_or_transport_from_the_wire_is_refused` (fake and wire); `every_type_survives_the_wire` carries a WebTransport request and a gateway; `agones::every_reply_case_is_read` reads the gateway port in either order, over IPv6, without one, and refuses a bad one, a lone `gateway` port and two ports with none named `game`; `the_gateway_path_is_a_setting_with_the_same_default`; `tests/fleet.rs` `an_unknown_transport_is_refused_before_anything_is_allocated`.
+**Built.** Ahead of TRAN-43, by the flip in `reviews/p4w-pr1063-review.md`, so that TRAN-43's cluster leg can read it; its fleet record is the port name `reviews/tran43-design-ruling.md` C2 rules. Protos (regenerated with `xtask proto`): `enum PlayTransport { PLAY_TRANSPORT_UDP, PLAY_TRANSPORT_WEB_TRANSPORT }`, `MatchRequest.transport` (5), `JoinSessionRequest.transport` (2; the real service serves joins, not the matchmaker, so the choice rides on both requests) and `optional string web_gateway = 6` on `ServerAllocation`. The SDK has `PlayTransport` (default `Udp`), `MatchRequest::transport`, `ServerAllocation::web_gateway` and `OnlineClient::join_session_over(session, transport)` (`join_session` is its UDP form). An unknown transport from the wire is refused, never read as UDP (`InvalidArgument` "unknown transport" at the service), and a `web_gateway` that is not `https://` with a host, printable ASCII and at most `WEB_GATEWAY_URL_MAX` (512) bytes is refused as a bad reply (`valid_web_gateway`). The services: `FleetServer::web_gateway`. `AgonesFleet` reads the allocation's ports by name: the port named `game` (`GAME_PORT`), or the only port when there is one, never the first of several, and the port named `gateway` (`WEB_GATEWAY_PORT`), which gives `https://<address>:<port><path>`, the path being the game's `net.gateway.path` from `online-accounts --settings` (`AgonesFleet::with_gateway_path`; `WEB_GATEWAY_PATH`, `/play`, is its default and a test holds it equal to the declared one); a `gateway` port without a valid port number is `Malformed`, and so is a reply whose only port is named `gateway`. `StaticFleet::with_web_gateways` names the static server's gateway per region (`online-accounts --session-gateway region=url`, repeated; refused with a `--fleet`). A WebTransport join whose server has no gateway is `FailedPrecondition` `NO_WEB_GATEWAY` ("no WebTransport gateway in this region") before anything is minted; on the Agones fleet path the session's server is allocated first, so the refusal comes after that allocation (the static fleet refuses at once). An unknown transport is `InvalidArgument` `UNKNOWN_TRANSPORT` ("unknown transport", one const in `euc_online::session`) in the fake's `Queue` and `JoinSession` and in the service, before anything is allocated. A UDP join gets no gateway. `FakeOnline` has `FakeConfig::web_gateways` per region and applies the same rule to `Accept` (the ticket stays `Proposed` when refused) and `JoinSession`. The allocation never carries a certificate hash. Tests: the contract's `a_web_client_is_told_its_gateway_and_refused_where_there_is_none` on the fake and on the real service (with room for two tokens on the server, the refused join mints none and adds no player, and the next UDP join takes the second token) (`login_integration`, a static fleet with a gateway in the first region only); `a_web_match_is_told_its_gateway` and `a_bad_gateway_or_transport_from_the_wire_is_refused` (fake and wire); `every_type_survives_the_wire` carries a WebTransport request and a gateway; `agones::every_reply_case_is_read` reads the gateway port in either order, over IPv6, without one, and refuses a bad one, a lone `gateway` port and two ports with none named `game`; `the_gateway_path_is_a_setting_with_the_same_default`; `tests/fleet.rs` `an_unknown_transport_is_refused_before_anything_is_allocated`.
 
 Still open:
 - A deployed gateway's URL needs a host name its web-PKI certificate covers; a node's IP address is not one. How a deployment names per-node gateways is a person's decision, recorded as an open question in the module spec (`reviews/tran43-design-ruling.md`, "Carried to ONLN-31").
 - Whether a server waits for its gateway before `Ready` (the ruling's "Noted, not required").
+- Refusing a WebTransport join before the Agones fleet allocates needs the services to know which regions have gateways; it comes with the deployment naming decision above (`reviews/p4w-pr1063-review.md` R2, F2). The review's F3 (refuse a `--session-gateway` region the services do not serve, at start) is recommended, not required.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep5-ruling.md` row 4: MARK; built in #1063 (`95c2b0803`, the merge of PR head `2a526901f`), reviewed in `reviews/p4w-pr1063-review.md` (APPROVE WITH CONDITIONS; C1 to C6 met on main, C7, the full gate, met after merge by the base below); `the_fake_keeps_the_contract` and `the_contract_holds_against_the_service` run `a_web_client_is_told_its_gateway_and_refused_where_there_is_none` (room for two tokens: the refusal mints none), and `agones::every_reply_case_is_read`, `the_gateway_path_is_a_setting_with_the_same_default` and `an_unknown_transport_is_refused_before_anything_is_allocated` pass; how a deployment names its gateways stays an Open question for a person; on main `178b609e0`'s full ci (`ci-logs/dm/main-178b609e-full-ci.log`: `xtask ci` with `EUC_REQUIRE_GPU=1` on llvmpipe and the Khronos validation layer on, killed by the container's 2-hour limit during the determinism step and resumed once by `xtask ci --resume` at the same HEAD and tree with clean porcelain; every one of the 58 steps passed, the browser steps in Chrome, Miri skipped as not installed, which `xtask miri` allows when no `MIRI_PATHS` file changed; "ci ok", exit 0); main has since moved only by #1062 and #1068, which the ruling's base section covers, and the marking's gate ran the docs readers. Every dependency is `done`.
+
+### ONLN-32 The native gRPC-Web transport wipes a login reply's buffers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | ONLN-30 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep5-ruling.md` row 7 (ONLN-30's networking review).
+ONLN-30 wipes the client's copies of the account token: the stored token, the Login request and
+the reply bytes the client decodes. On the native transport the login reply's token also passes
+through `grpc_web::ResponseReader`, whose `http1::ResponseReader` is built with `new`, not
+`wiping` (ONLN-20's mode, which wipes the buffer as it grows and on drop), and through its
+`Frames` buffer, which drains the payload out and is dropped unwiped. So freed heap still holds the
+account token after every login, which the reply side of ONLN-28's request wipes should not leave.
+
+**Scope.** `grpc_web.rs`: build the reply's HTTP reader with `http1::ResponseReader::wiping`, and
+wipe `Frames`' buffer (its whole capacity) on drop, for every reply or for `Method::Login` only,
+whichever the code makes simpler; note any copy left (the TLS stream's plaintext buffers, the
+driver's stack read buffer) in the online-services spec's "Still unwiped" sentence.
+
+**Tests.** With the ONLN-20 wipe hook: a scripted login reply read through the native transport,
+its token watched, wipes the HTTP reader's buffer and the frame buffer, and a reply cut short
+mid-frame wipes them too.
+
+**Done when.** The tests pass; `cargo test -p euc_online --all-features` passes.
+
+**Spec.** [online-services.md](../../modules/networking/online-services.md).

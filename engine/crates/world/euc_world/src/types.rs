@@ -156,6 +156,11 @@ pub enum WorldError {
     /// time (WPART-13).
     #[error("bad cell delta: {0}")]
     BadDelta(String),
+    /// A cell delta written by a newer build: its layout version is past
+    /// [`crate::CELL_DELTA_VERSION`] (WPART-37). Not damage: a game can say the save is from a
+    /// newer version rather than offer to delete it.
+    #[error("cell delta version {found} is newer than {supported}")]
+    DeltaTooNew { found: u16, supported: u16 },
     #[error("level instance nesting exceeds depth {0}")]
     InstanceDepth(u8),
     #[error("streaming budget exceeded: {0}")]

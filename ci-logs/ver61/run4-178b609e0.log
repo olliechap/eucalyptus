@@ -1,0 +1,52 @@
+# VER-61 run 4: net soak web (engine/ci/nightly.ron)
+# HEAD 178b609e02666fb8cedc7af184d2b5f31b86a7c2 tree eed383fe20071281374fe419840967c23931a982 status: 0 changed
+# host: 4 cores, Linux 6.18.44-fc-v1607, load 0.37 0.97 1.37, start 2026-12-13T21:25:11Z
+    Finished `dev` profile [unoptimized] target(s) in 0.40s
+     Running `target/debug/xtask soak net --transport udp --clients 3 --web-clients 1 --minutes 3 --seed 1`
+building eucalyptus-session, then net-soak, from 178b609e0266
+== web: web_soak (web-soak) for wasm32-unknown-unknown in release
+    Finished `release` profile [optimized] target(s) in 0.29s
+== web: wasm-bindgen 0.2.130 --target web
+web client 2: euc-soak: pace timer
+web client 2: euc-soak: sign-in {"error":"transport: fetch failed","ok":false}
+web client 2: log: Access to fetch at 'http://127.0.0.1:42591/euc.online.v1.Accounts/Login' from origin 'http://127.0.0.1:36055' has been blocked by CORS policy: Response to preflight request doesn't pass access control check: No 'Access-Control-Allow-Origin' header is present on the requested resource. http://127.0.0.1:36055/#signin=42591.<sign-in token>
+web client 2: log: Failed to load resource: net::ERR_FAILED http://127.0.0.1:42591/euc.online.v1.Accounts/Login
+web client 2: euc-soak: opening client 2 through https://127.0.0.1:51272/play
+web client 2: log: Access to fetch at 'http://127.0.0.1:42591/euc.online.v1.Accounts/Login' from origin 'http://127.0.0.1:36055' has been blocked by CORS policy: Response to preflight request doesn't pass access control check: No 'Access-Control-Allow-Origin' header is present on the requested resource. http://127.0.0.1:36055/#signin=42591.<sign-in token>
+web client 2: log: Failed to load resource: net::ERR_FAILED http://127.0.0.1:42591/euc.online.v1.Accounts/Login
+web client 2: log: Failed to load resource: net::ERR_FAILED http://127.0.0.1:42591/euc.online.v1.Accounts/Login
+gateway: 2026-12-13T21:25:17.313370Z  INFO euc.webtransport_gw: development certificate for ["localhost", "127.0.0.1"]; pin sha-256 797f284be3fb0152a8e0d3a152fa814772dea5159bd8a27362580ff97c958406
+gateway: 2026-12-13T21:25:17.315098Z  INFO euc.webtransport_gw: listening on 127.0.0.1:51272 for /play, relaying to 127.0.0.1:46799 from 127.0.0.13
+gateway: euc-webtransport-gw stats: sessions_opened=1 sessions_closed=0 datagrams_up=11128 datagrams_down=11261 datagrams_dropped=0 datagrams_shed=0 retried=1 refused_rate=0 refused_full=0 handshake_timeouts=0 handshake_failures=0 not_found=0 forbidden_origin=0 refused_datagram_size=0 ports_quarantined=0 ports_held=1
+web client 2 online-accounts: stderr: online-accounts: listening on 127.0.0.1:42591, health on 127.0.0.1:40679
+web client 2 online-accounts: stderr: 2026-12-13T21:25:17.806454Z  WARN euc_online_svc::serve: dev sign-in is on: a tools build is listening local=127.0.0.1:42591
+net soak over UDP PASSED: 3 clients, 180 wall s, seed 1, 100 ms round trip, 1% loss (harness:soak, real sockets on one host's loopback, not deterministic; build 178b609e0266)
+  down per client (payload): worst average 8948 B/s, worst 60-tick window 9997 B, worst wall second 10225 B (reported)
+  corrections 2127, visible snaps 0, largest 0.798 m, p99 0.457 m
+  prediction (from connect): compared 53294, inside the history 53264, skipped from before the history 2 (2 at start), snaps after the 120-tick warm-up 0; start-up snaps by client ["1: 14", "2: 16"] (reported)
+  prediction skips of states older than the ring (NETC-45): 0 in 0 windows, 0 recovered, longest 0 ticks, past a window's deadline 0 (judged); by client [] (reported)
+  shots 1511, judged by the server 1509, no verdict by the give-up 2 (0 unexplained); hit confirms (NETC-32) 1509, fire to confirm p50 10 p99 12 max 13 ticks (reported on UDP), judged and unconfirmed 0
+  shot paths (NETC-25, reported): 1511 shots, 1509 heard in time; never fired 0, fired late 0, fired on a synthesised frame 0, fired on a real frame with no claim 0, mismatched claim 0, verdict late 0, phantom 2, first fired in re-simulation 0, unexplained 0; claims in time 1509, late only 0, too deep in their message for claims 0, never received 2, mismatched 0; server phantoms 2 (1 confirmed by a sent release); fire tick less predicted [(-2, 2), (0, 1509)]
+  input causes (NETC-25): synthesised ticks: one interval late 12, two or more intervals late 0, unaccounted gap 0, client late 10, margin drift 0, in host before take 0, during take frame 0, flood cap 0, unknown 0; late frames (late-bump steps): one interval late 12, two or more intervals late 0, unaccounted gap 0, client late 10, margin drift 0, in host before take 0, during take frame 0, flood cap 0, unknown 0; beside unheard shots within 1 tick: one interval late 0, two or more intervals late 0, unaccounted gap 0, client late 0, margin drift 0, in host before take 0, during take frame 0, flood cap 0, unknown 0; further: one interval late 1, two or more intervals late 0, unaccounted gap 0, client late 1, margin drift 0, in host before take 0, during take frame 0, flood cap 0, unknown 0; distances [("client_late", 2, 1), ("one_interval_late", 2, 1)]; synthesised ticks by (run length, place) [(1, 1, 12)]; lost messages 322 in runs [(1, 317), (2, 1), (3, 1)] (conditioner's upstream drops Some(323), its drop log 322 dropped and 0 maybe); burst E 0.14 from the conditioner's drop log, bound 2
+  input timing, client 0: target 1.536 (p50 1.735, p99 2.342, p99 after the first 60 s 2.075; at the 3-tick clamp 0 takes, longest 0 ticks), J 0.202, late bump 0.032, margin p5 1.016 p50 2.018 (ticks), recovered 267, ahead of the window 0
+  input timing, client 1: target 1.956 (p50 1.832, p99 3.000, p99 after the first 60 s 2.522; at the 3-tick clamp 330 takes, longest 330 ticks), J 0.414, late bump 0.344, margin p5 1.153 p50 2.155 (ticks), recovered 308, ahead of the window 0
+  input timing, client 2: target 1.501 (p50 1.662, p99 3.000, p99 after the first 60 s 1.983; at the 3-tick clamp 401 takes, longest 401 ticks), J 0.356, late bump 0.041, margin p5 1.125 p50 1.410 (ticks), recovered 163, ahead of the window 0
+  late claims (NETC-25 PR 2, L14): unheard with the claim at the server within h = 16 ticks 0 (bar 0); remainder: claim never received 0, too deep for claims 0, expired by delay 0; late verdicts 0 (by delay [], max 0 ticks)
+  claims around corrections (NETC-44): first fired in re-simulation 0 (0 after no correction within h, bar 0; 0 on loopback at 0% loss); claims re-sent for a shot the server fired earlier 0 (bar 0); first-time claims held back as replays 0
+  late-claim classes at the server (reported): matched 0 (agreed 0, fire rate 0), expired 0, unmatched 0 (also in ACHT-01's unmatched), duplicate 0, let go by a full queue 0
+  stale aim (P2-13, reported): shots fired on a synthesised frame or late: both hit 0, the server's trace hit and the client's missed 0, the client's hit and the server's missed 0, both missed 0, no trace found 0; phantoms the server's trace hit 2, missed 0
+  after its take, client 1 tick 3425: client_late, received 3001 us after the take's poll, -3416 us after its frame's end
+  ticks: server 10801, fewest of any client 10714, fewest shots of any client 501
+  convergence: within 0.001 m after 240 settle ticks (tolerance 0.05 m)
+  same state (REPL-47 digests): compared 535, mismatches 0, incomplete 0, least coverage 98.3% (bar 90%); browser clients [2]
+  client 0: round trip p50 128.3 ms, p95 132.2 ms over 179 s; added loss up 0.00%, down 0.00% (sent, declared lost, conditioner drops: up [10738, 105, 105], down [10801, 116, 116])
+  client 1: round trip p50 125.4 ms, p95 129.2 ms over 178 s; added loss up 0.00%, down 0.00% (sent, declared lost, conditioner drops: up [10684, 113, 113], down [10801, 101, 101])
+  client 2 (browser): round trip p50 120.7 ms, p95 123.1 ms over 180 s; added loss up 0.00%, down 0.00% (sent, declared lost, conditioner drops: up [10786, 105, 105], down [10801, 114, 114]); largest datagram Some(1211) B, inbox dropped Some(0), frame p50 Some(66.69999999998254) ms, p95 Some(66.70000000001164) ms
+  gateway (shared by the browser clients): Some({"datagrams_down": 11261, "datagrams_dropped": 0, "datagrams_shed": 0, "datagrams_up": 11128, "forbidden_origin": 0, "handshake_failures": 0, "handshake_timeouts": 0, "not_found": 0, "ports_held": 1, "ports_quarantined": 0, "refused_datagram_size": 0, "refused_full": 0, "refused_rate": 0, "retried": 1, "sessions_closed": 0, "sessions_opened": 1})
+  relay: 10865 frames, 0 untrusted, 0 malformed, 0 peer changed
+  server kernel drops: Some(0) over 3 IO threads (judged); 31884 datagrams received, 0 malformed, 0 foreign; IO refused 0 (inbox full), 0 (source budget), 0 (unconfirmed budget), 0 (unconfirmed share) (reported)
+  anti-cheat: 6 validators, info 45, review 0, restrict 0, cases 0; Review and above by kind []; detector rows dropped on 0 ticks
+  host probe: overshoot p99 0.48 ms, max 8.56 ms over 168958 samples; steal Some(0.5177970090886048)%; session CPU share Some(0.2953374129461322); children peak RSS 1422 MB
+  server tick p99 6970 us, late ticks 4, skipped 0 (reported); run took 191.1 s
+report: /home/user/eucalyptus/engine/crates/ai-tooling/euc_verify_bots/../../../../engine/target/soak/net_soak_web.json
+# exit 0, end 2026-12-13T21:28:27Z

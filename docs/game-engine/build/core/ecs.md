@@ -1025,7 +1025,7 @@ for whole-world systems is the declared names, and the docs say so.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ECS-12a | todo |
+| P4 | S | ECS-12a | done |
 
 **Goal.** A caller runs only the members of one set (with its nested sets) of a schedule, in the
 order and with the sync rules a full run gives them, so netcode can move its `PredictionSystems`
@@ -1061,7 +1061,27 @@ touch nothing); `run_set_allocates_nothing_warm` (in `tests/wave_alloc.rs`); bot
 
 **Settings.** None. **Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
 
+**Built.** `World::run_set` as the API says. `Plan` carries `set: Option<SystemSet>` and the cache
+(`cached_plan`, `take_plan`, `keep_plan`) keys on it, as `last_run` does, so `last_plan` shows a
+restricted run's waves. `plan` filters `graph.order()` to `World::set_members` (`schedule.rs`:
+the systems whose direct sets are the set or nest in it through `configure_set(..).in_set`,
+walked to a fixed point so a nesting cycle ends) and packs it through `pack_members`, which is
+`pack` with a left-out system placed as a set's virtual node: it takes no wave and passes its
+predecessors' floor on. No second ordering path. `run_set` looks the set up among the label's
+set entries and plans under the world's interned copy of the name; a set the label never named
+runs an empty plan (sync and event flip only). Events flip after a restricted run, as the API
+says: each re-simulated step is a tick for event readers. If re-simulation should not flip them,
+that is a parameter on `run_set` in NETC's move, not a guess here. The change tick is never
+advanced. Tests: `run_set_runs_only_members_in_full_order` (exclusive systems; members, a nested
+set's member and non-members interleaved; repeated runs; the nested set alone; an unnamed set;
+no tick advance; both modes), `run_set_matches_full_run_on_members` (function systems whose
+order changes the result, a member that spawns through `Commands`, a non-member untouched; both
+modes agree), and `run_set_allocates_nothing_warm` in `tests/wave_alloc.rs` (every pool mode and
+both executors).
+
 **Review.** No second ordering code path: the restricted order is the full order filtered.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep5-ruling.md` row 5: MARK; built in #1066 (`178b609e0`); no review on record: retro read in the ruling (one ordering path, the full order filtered; a left-out system packs as a set's virtual node); `run_set_runs_only_members_in_full_order`, `run_set_matches_full_run_on_members`, `run_set_allocates_nothing_warm` and `a_cached_plan_equals_a_fresh_replan` pass, and the determinism double run passed; on main `178b609e0`'s full ci (`ci-logs/dm/main-178b609e-full-ci.log`: `xtask ci` with `EUC_REQUIRE_GPU=1` on llvmpipe and the Khronos validation layer on, killed by the container's 2-hour limit during the determinism step and resumed once by `xtask ci --resume` at the same HEAD and tree with clean porcelain; every one of the 58 steps passed, the browser steps in Chrome, Miri skipped as not installed, which `xtask miri` allows when no `MIRI_PATHS` file changed; "ci ok", exit 0); main has since moved only by #1062 and #1068, which the ruling's base section covers, and the marking's gate ran the docs readers. Every dependency is `done`.
 
 ### ECS-12c A finished system gives its claim back to the run's pool
 

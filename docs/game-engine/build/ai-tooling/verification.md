@@ -2472,7 +2472,8 @@ Still open:
 - Person check: PLAT-38: in desktop Chrome, Firefox and Safari with sound out, the touch page (V1's build): start its sound with a click; another tab for 10 s and back: the sound stopped while hidden and resumes where it was, and the game time is one step later, not 10 s; a page opened in a background tab starts paused; a right-button hold over the canvas shows no browser menu and the game sees the press and release. This is also the first real output `AudioEngine::set_output_paused` drives. (sweep2-b-ruling row 3)
 - Person check: INPUT-20, UI-25, KERN-47, KERN-48: on the touch page (VER-60) on an Android phone in Chrome and an iPhone in Safari, as PLAT-37's line above. A quick still touch on the stick (under a quarter second) logs one `euc: touch tap` and moves the marker there, and a slow press or a push and return does not (INPUT-20). "Mode" relabels the buttons in place and hides "Act"; with "Act" held by one finger, "Mode" from another releases it at once, and the held finger neither moves the cursor nor clicks until it lifts (INPUT-20, UI-24). Loaded upright, no prompt until the first touch, then the prompt (UI-25). At a device pixel ratio near 3 (the panel's `ui scale` row), the panel's text and the thumb controls are their desktop size, not a third of it, and the `ui.scale` row at 1.5 grows them at once (KERN-47). On the `TouchCanvas` path the controls look like `TouchUi`'s (rings, discs, held accent, labels, aim) and land under the fingers; save a screenshot of each path (KERN-48). On a desktop, a window narrowed to upright with the mouse shows no prompt unless `force_prompt` (UI-25); and the native page (`cargo run -p web_touch --release`) dragged between displays at 100% and 200% keeps its text and controls the same physical size (KERN-47). (reviews/done-sweep/sweep2-d-ruling.md rows 2, 4, 6, 7)
 - Person check: ISO-26, ISO-30, ISO-31, ISO-32, ISO-33, ISO-35, ISO-36, ISO-40, ISO-43, ISO-45: on real GPU hardware (at least one of Vulkan or DX12 on Windows or Linux, and Metal on an Apple GPU), from `engine/`, run `EUC_REQUIRE_GPU=1 cargo test -p euc_iso --lib gpu::`; the log's "GPU tests run on adapter" line must name the hardware GPU, not llvmpipe, and every test must pass (the round 2 parity tests ran on llvmpipe only; `gpu::tufts_tests` and `dither_amounts_and_ramp_finishes_match_the_cpu_exactly` assert exact equality). A failure goes to a WP. Then, in a game that draws through `IsoGpuPasses` and `GpuChunkCache`, look at a lit scene with a shadow tint, contact marks, gloss and bounce, tinted edges, the night grade with pools of light, a cool ground shadow tint (`ShadowTint::with_ground`) beside warm walls and trunks, the same night grade with no lights (`IsoFrame::grade` or `IsoGpuPasses::grade`), and tufts and bending canopies in a gust, natively and in its web build in desktop Chrome on WebGPU; no golden judges the look. (reviews/done-sweep/sweep2-c-ruling.md C3; reviews/done-sweep/sweep2-d-ruling.md rows 10 and 12)
-- Person check: TRAN-42: in desktop Chrome on a real network path (not loopback), join a dedicated server's session through `euc-webtransport-gw` at the default `net.mtu_floor` (1,200): the page logs `euc: net open max_datagram=` at 1,200 or more, the session connects and syncs, and the gateway's stats line shows `refused_datagram_size=0`. Then, if a VPN or an IPv6 path limited to 1,280 bytes is at hand, the same join over it: record whether the session opens, or is refused at open with the gateway's log line naming both sizes and counted in `refused_datagram_size`. Record the Chrome version, the OS and each path. A refusal on an ordinary path files a TRAN WP; the 1,280 case is the #1057 review's F1. Fold it into the P4w web soak when one runs. (`reviews/p4w-pr1057-review.md`, "Needs hardware or a person"; `reviews/done-sweep/sweep4-ruling.md` row 6)
+- Person check: TRAN-42: in desktop Chrome on a real network path (not loopback), join a dedicated server's session through `euc-webtransport-gw` at the default `net.mtu_floor` (1,200): the page logs `euc: net open max_datagram=` at 1,200 or more, the session connects and syncs, and the gateway's stats line shows `refused_datagram_size=0`. Then, if a VPN or an IPv6 path limited to 1,280 bytes is at hand, the same join over it: record whether the session opens, or is refused at open with the gateway's log line naming both sizes and counted in `refused_datagram_size`. Record the Chrome version, the OS and each path. A refusal on an ordinary path files a TRAN WP; the 1,280 case is the #1057 review's F1, which TRAN-45 builds. Fold it into the P4w web soak when one runs. (`reviews/p4w-pr1057-review.md`, "Needs hardware or a person"; `reviews/done-sweep/sweep4-ruling.md` row 6)
+- Person check: VER-49: on a machine with a display and a real GPU, open the 3D web fixture's page (`cargo run -p xtask -- web --manifest-path engine/xtask/fixtures/web_3d/Cargo.toml --out target/web-3d --serve 8080`) in desktop Chrome: the sunlit surfaces and the shadows look right at the preset the page picks; record the adapter, the preset (the page's `euc: first frame quality` line) and the Chrome version. (`reviews/p4w-pr1062-review.md`, "Hardware and person checks")
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
@@ -4152,7 +4153,7 @@ named gates out, and the check fails on a step whose limit is below its gates' s
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-32, POST-30, VER-36 | todo |
+| P4w | S | VER-32, POST-30, VER-36 | done |
 
 **Goal.** Filed by `reviews/ver32-webgpu-bug-ruling.md`. Take the 3D fixture's WebGPU golden on
 the gate host (SwiftShader on Linux, at the fixture's size). The frame is a fixed index after the
@@ -4169,11 +4170,19 @@ recorded.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-32, VER-36, POST-30.
 
+**Built.** The golden is `goldens/web/web_3d.png` (640 by 360, the fixture's `SIZE`), the screenshot of the settled frame of run 1 on the gate host: headless Google Chrome for Testing 158.0.8127.88, WebGPU on SwiftShader (`google swiftshader`), Linux. The qa-lead approved it in `reviews/p4w-pr1062-review.md`, and `engine/asset-allowlist.ron` lists it. It is the Low preset at render scale 0.67 (the page logs `euc: first frame quality Low, render scale 0.66`): a page with no saved settings takes SET-14's first-launch ranking, which gives a software adapter Low, and `r.post.scale` defaults to 0.67; the fixture does not state either yet (VER-62). `xtask web-3d` compares the screenshot with it after the page's checks (`web_3d::GOLDEN_3D`, `web_3d::golden_check`, `flip_passes` in main.rs, which the 2D smoke shares): a missing golden fails naming its path, a blank screenshot fails, a screenshot of another size fails naming both sizes, and SwiftShader on the CPU (`swiftshader` and `(cpu` in the adapter line) is held to `verify.golden.image_*` (mean 0.01, p99 0.1). Any other adapter follows the 2D smoke's rule (`web::golden_verdict`, the #907 review's E2): on Linux with the default switches an unnamed or other adapter fails, naming it; anywhere else, or with `EUC_SMOKE_CHROME_ARGS` set, the compare is skipped with a line naming the adapter. A GPU draws another preset, so there is no 3D hardware compare until VER-62 pins the preset and a person amends the Goldens section. The last line is `web smoke 3d: the screenshot matches goldens/web/web_3d.png (VER-49)` (it named the golden as skipped before). The screenshot stays held to the page's readback within 2 at the points judged right (VER-40's check), as before. The threshold is the default one, from five runs, all against run 1 by FLIP: run 2 on the gate host mean 0.0014, p99 0.0130, max 0.0367; run 3 on the gate host (through the new compare) mean 0.0015, p99 0.0135, max 0.0373; run 4 on another Chromium build, Playwright's `chrome-headless-shell` (the same version 158.0.8127.88) mean 0.0024, p99 0.0204, max 0.0721; the review's run on Chrome for Testing 153.0.8010.12 on another host mean 0.0070, p99 0.0349, max 0.1711. Every point stayed right in every run. The threshold is never widened to absorb a Chrome version's drift: when the gate host's Chrome moves and the step fails, the golden is retaken on the new version and a person or the qa-lead approves it, with the old and new FLIP against each other recorded. Tests: `web_3d::tests::a_missing_golden_fails_naming_its_path`, `the_golden_is_compared_only_with_a_drawn_swiftshader_shot_of_its_size`, `an_unnamed_or_gpu_adapter_fails_on_linux_and_is_skipped_elsewhere`, `the_golden_is_the_fixtures_size_and_in_the_protected_folder` and `the_last_line_names_ver_49_and_each_known_bad_point`. The Tests line's compare against the native lavapipe image moved to VER-62: the native `--shot` draws High at full scale, so today's gap (mean 0.0497, p99 0.2353) is the preset, not the backend, and it sets no threshold and files no shadow WP (`reviews/p4w-pr1062-review.md`, section 2). Logs: `ci-logs/p4w/ver49/` on the project files (`ver49-runs.log`, `ver49-golden-runs.log`, each run's shot and console, `native3d.png`, and `cmp3d.png` with the web frame above the native one).
+
+Still open:
+- VER-62: the fixture pins its preset and render scale, and native is compared at the same ones.
+- VER-63: the web smokes name the browser's version.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep5-ruling.md` row 8: MARK WITH CARRY (VER-23: the 3D page's look on a real GPU); built in #1062 (`57b651785`), the golden approved by the qa-lead in `reviews/p4w-pr1062-review.md` (APPROVE WITH CONDITIONS; C1 to C3 met on main: an unnamed or GPU adapter fails on Linux with the default switches and is skipped elsewhere, the Built paragraph names the preset, and VER-62 and VER-63 are filed); `xtask web-3d` matched the golden at main `57b651785` in Chrome for Testing 153 on SwiftShader (mean 0.0070, p99 0.0350; `ci-logs/dm/main-57b65178-restamp.log`), and the browser smoke, whose handler #1062 also changed, passed there (`ci-logs/dm/sweep5-websmoke-57b651785.log`); #1062 does not touch the gate runner (rule (d) v3: no item `fn ci` reaches by name changed); the rest of the base is main `178b609e0`'s full ci (`ci-logs/dm/main-178b609e-full-ci.log`, "ci ok"), restamped to `57b651785` under rule (d) v3 by fmt, xtask's clippy and tests, check-provenance, check-plan, check-settings, check-deps and the docs readers. Every dependency is `done`.
+
 ### VER-51 A new pipeline cannot land outside the web-storage cover
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | VER-42 | review |
+| P4w | L | VER-42 | done |
 
 **Goal.** Filed by `reviews/ver32-protected-signoff.md`. Twice a PR created a pipeline the
 committed `ci/web-storage-targets.ron` does not cover (SET-14 #933, `euc_rhi.timed_pass`; REND-44
@@ -4214,7 +4223,7 @@ and keeping entries over a cheaper re-pick. One `--full --update` at the landing
 logged, and its diff only drops `test.*`-only entries and refreshes comments. The step's time
 with plant (a) is logged under 10 minutes. `cargo run -p xtask -- ci` passes.
 
-**Built (review).** As the ruling's conditions 1 to 12 and the review's C1 to C7
+**Built.** As the ruling's conditions 1 to 12 and the review's C1 to C7
 (`reviews/p4w-pr1064-review.md`), in `xtask/src/web_storage.rs` and a new
 `xtask/src/web_storage/changed.rs` (the diff, the functions, closures and named items of a file,
 label sites, the tests a change reaches); `pre-merge.ron` and `main.rs` are unchanged. Logs are in
@@ -4265,6 +4274,8 @@ Choices made here, confirmed in review:
   brings in; only a line in no named item (a macro call, a glob `use`) reaches its whole file.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the web storage step), VER-42, VER-46.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep5-ruling.md` row 1: MARK; built in #1064 (`53e8fa2f8`; PR head `df62429d9`), design `reviews/ver51-design-ruling.md`, reviewed in `reviews/p4w-pr1064-review.md` (APPROVE WITH CONDITIONS; C1 to C7 met on main: the evidence ref `claude/p4w-ver51-evidence` holds `04d997fdf`, the `final-*` runs and `ci-logs/p4w/ver51-targeted-1c398fc06.log` are stamped at `1c398fc06`, whose later commits change docs only, `profile_absent` holds the three vis-cull labels, the step checks `scan::LABEL_HELPERS` itself, and VER-65 is filed); plant (a) logged at 475 s with the build, under 10 minutes; the qa-lead's sign-off of the targets file is the review's; on main `178b609e0`'s full ci (`ci-logs/dm/main-178b609e-full-ci.log`: `xtask ci` with `EUC_REQUIRE_GPU=1` on llvmpipe and the Khronos validation layer on, killed by the container's 2-hour limit during the determinism step and resumed once by `xtask ci --resume` at the same HEAD and tree with clean porcelain; every one of the 58 steps passed, the browser steps in Chrome, Miri skipped as not installed, which `xtask miri` allows when no `MIRI_PATHS` file changed; "ci ok", exit 0); main has since moved only by #1062 and #1068, which the ruling's base section covers, and the marking's gate ran the docs readers. Every dependency is `done`.
 
 ### VER-52 `xtask web-budget`: a web build's load, frame, memory and download figures in Chrome
 
@@ -4440,6 +4451,10 @@ Filed from the #1044 review's C5 ruling (delegated under Ollie's standing instru
   paced from its frames.
 - Until then, the soak's summary warns when a run paced from the timer saw frames under 20 ms,
   so the switch is noticed.
+- If `pace=raf` becomes the default, run the step five times at the new pace and read the three
+  `verify.soak_udp.browser_*` bounds against them as VER-61 did, before the switch merges
+  (`reviews/ver61-bounds-ruling.md`). 17 and 34 ms are one and two 60 Hz frames, so a page still
+  capped at 15 Hz is expected to fail them; that is a reason not to switch, not to loosen them.
 
 **Done when.** A UDP soak with a browser client passes paced from `requestAnimationFrame`, or
 the cause is recorded with the evidence that it cannot be lifted in a headless run.
@@ -4587,7 +4602,7 @@ and one in an `#[euc_test]` fixture each print that test's name under `cargo tes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | INPUT-19, INPUT-20, UI-23, UI-24, UI-25, UI-26, KERN-46, KERN-47, KERN-48 | review |
+| P4w | M | INPUT-19, INPUT-20, UI-23, UI-24, UI-25, UI-26, KERN-46, KERN-47, KERN-48 | done |
 
 **Goal.** Filed by `reviews/done-sweep/sweep2-b-ruling.md` row 6 (UI-23), as VER-57 there,
 widened by `reviews/done-sweep/sweep2-d-ruling.md`; renumbered at marking, since #1052 took
@@ -4633,16 +4648,18 @@ PLAT-37, PLAT-38, INPUT-19, UI-23, INPUT-20, UI-25, KERN-47 and KERN-48 name its
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (hardware runs);
 [web-play.md](../../web-play.md) ("Checking it").
 
-**Built (review).** As scoped. The fixture crate `engine/xtask/fixtures/web_touch` (`web_touch`, a workspace member, `side = "client"`, ships false) is a library (`TouchPage`, `input()`, `Path`, `tune()`) and the `web-touch` binary, which sets `ClientDesc::lock_landscape` (PLAT-39). One stick and three buttons ("Aim" aiming, "Mode", "Act") over `thumb_layout` at `Client::ui_scale`, as it is (the #1060 review's C3); the five rows that take taps sit in a panel of their own, two columns at the top left, in the stick region's free top third and clear of every button, and the value rows, which take no taps, are down the top right; a monospace panel with rows for the pointer's kind, `page_hidden`, the UI scale and window, the game time, the stick, each button's state and held time, the aim and the stick's last tap; a cursor marker at `cursor_canvas` and a larger one at the last `Control::TouchTap(TouchStickId(0))` (`Trigger::Pressed`); "Mode" relabels the buttons in place (`TouchUi::set_buttons` and `TouchCanvas::set_buttons`) and hides "Act" (`set_touch_button_hidden`); five rows cycle on a click or a tap: `input.touch_controls` (auto, on, off), `ui.scale` (1, 1.5), the prompt's `force_prompt`, the rings' width (2, 5: `stroke-width` on the overlay, `ring_px` on the canvas) and the path. The tune is a chip song the fixture writes (`euc_audio_chip`, a pulse arpeggio over a wave bass, looping, at 0.15), loaded at start and heard from the first gesture. Log lines: `euc: touch finger down|up stick 0 at x,y`, `euc: touch tap stick 0 at x,y`, `euc: touch button <label> pressed|released`, `euc: touch mode ...` and `euc: touch row <row> -> <value>`. The `ui` feature (default, with `euc_client/mono-font`) adds the `TouchUi` path; without it the page draws only through `TouchCanvas`, with the panel in the canvas's built-in font. Release wasm before wasm-opt (`xtask web`, which never runs it): **12,423,501 B with the UI path (3,560,241 gzipped) and 9,746,087 B canvas-only (2,722,983 gzipped)** at `a923ef84a`, after the #1060 review's layout change (first measured at 12,419,007 and 9,741,783 B), so leaving the UI out saves 2,677,414 B (21.6%, 837,258 B gzipped). `xtask web` gains `--features <list>`, `--no-default-features` and, for `--serve`, `--listen <address>` (loopback stays the default; a wider address prints that anyone on the network can load the page); web-play.md's "Checking it" documents it and `adb reverse` (test `web::tests::the_listen_and_features_flags_are_read`). Tests (`tests/frames.rs`, headless, both paths, `EUC_TOUCH_DUMP=dir` saves the frames): `a_landscape_window_shows_the_controls_and_no_prompt` (640 by 360, touch on: the view shown with three buttons, no prompt, the corner button drawn over the floor, the panel's box), `an_upright_window_shows_the_prompt_once_touch_is_in_use` (360 by 640) and `the_rows_that_take_taps_are_clear_of_the_controls` (640 by 360 at `ui.scale` 1 and 1.5: the layout is `thumb_layout`'s own, its stick region starting at the top third, and each of the five rows is clear of the stick region and of every button's disc); the canvas-only build runs the same tests on its one path. Run: `web --smoke` on both builds passed in headless Chrome on WebGPU and WebGL2 with no console error, and `--smoke --no-browser --page` passed on a copy of the written page (`ci-logs/p4w/ver60-web.log` on the project files). The workspace clippy step builds the fixture with its defaults; it is not a pre-merge step and `xtask web --smoke`'s fixture is unchanged. VER-23's lines already name the page's command; the iPhone line now names `--listen`.
+**Built.** As scoped. The fixture crate `engine/xtask/fixtures/web_touch` (`web_touch`, a workspace member, `side = "client"`, ships false) is a library (`TouchPage`, `input()`, `Path`, `tune()`) and the `web-touch` binary, which sets `ClientDesc::lock_landscape` (PLAT-39). One stick and three buttons ("Aim" aiming, "Mode", "Act") over `thumb_layout` at `Client::ui_scale`, as it is (the #1060 review's C3); the five rows that take taps sit in a panel of their own, two columns at the top left, in the stick region's free top third and clear of every button, and the value rows, which take no taps, are down the top right; a monospace panel with rows for the pointer's kind, `page_hidden`, the UI scale and window, the game time, the stick, each button's state and held time, the aim and the stick's last tap; a cursor marker at `cursor_canvas` and a larger one at the last `Control::TouchTap(TouchStickId(0))` (`Trigger::Pressed`); "Mode" relabels the buttons in place (`TouchUi::set_buttons` and `TouchCanvas::set_buttons`) and hides "Act" (`set_touch_button_hidden`); five rows cycle on a click or a tap: `input.touch_controls` (auto, on, off), `ui.scale` (1, 1.5), the prompt's `force_prompt`, the rings' width (2, 5: `stroke-width` on the overlay, `ring_px` on the canvas) and the path. The tune is a chip song the fixture writes (`euc_audio_chip`, a pulse arpeggio over a wave bass, looping, at 0.15), loaded at start and heard from the first gesture. Log lines: `euc: touch finger down|up stick 0 at x,y`, `euc: touch tap stick 0 at x,y`, `euc: touch button <label> pressed|released`, `euc: touch mode ...` and `euc: touch row <row> -> <value>`. The `ui` feature (default, with `euc_client/mono-font`) adds the `TouchUi` path; without it the page draws only through `TouchCanvas`, with the panel in the canvas's built-in font. Release wasm before wasm-opt (`xtask web`, which never runs it): **12,423,501 B with the UI path (3,560,241 gzipped) and 9,746,087 B canvas-only (2,722,983 gzipped)** at `a923ef84a`, after the #1060 review's layout change (first measured at 12,419,007 and 9,741,783 B), so leaving the UI out saves 2,677,414 B (21.6%, 837,258 B gzipped). `xtask web` gains `--features <list>`, `--no-default-features` and, for `--serve`, `--listen <address>` (loopback stays the default; a wider address prints that anyone on the network can load the page); web-play.md's "Checking it" documents it and `adb reverse` (test `web::tests::the_listen_and_features_flags_are_read`). Tests (`tests/frames.rs`, headless, both paths, `EUC_TOUCH_DUMP=dir` saves the frames): `a_landscape_window_shows_the_controls_and_no_prompt` (640 by 360, touch on: the view shown with three buttons, no prompt, the corner button drawn over the floor, the panel's box), `an_upright_window_shows_the_prompt_once_touch_is_in_use` (360 by 640) and `the_rows_that_take_taps_are_clear_of_the_controls` (640 by 360 at `ui.scale` 1 and 1.5: the layout is `thumb_layout`'s own, its stick region starting at the top third, and each of the five rows is clear of the stick region and of every button's disc); the canvas-only build runs the same tests on its one path. Run: `web --smoke` on both builds passed in headless Chrome on WebGPU and WebGL2 with no console error, and `--smoke --no-browser --page` passed on a copy of the written page (`ci-logs/p4w/ver60-web.log` on the project files). The workspace clippy step builds the fixture with its defaults; it is not a pre-merge step and `xtask web --smoke`'s fixture is unchanged. VER-23's lines already name the page's command; the iPhone line now names `--listen`.
 
 Still open:
-- One `xtask web --package` run of both builds with binaryen 110 or newer, recording the wasm after `-Oz` and the brotli bytes; the figures above are before wasm-opt (this container's binaryen is 108, which `WASM_OPT_MIN_VERSION` refuses). Any machine with binaryen can run it, for example with the P4w web soak; if VER-60 is marked done before it runs, carry it to an XS WP (reviews/p4w-pr1060-review.md decision 3).
+- One `xtask web --package` run of both builds with binaryen 110 or newer, recording the wasm after `-Oz` and the brotli bytes; the figures above are before wasm-opt (this container's binaryen is 108, which `WASM_OPT_MIN_VERSION` refuses). Any machine with binaryen can run it, for example with the P4w web soak; VER-60 was marked done first, so it is carried to VER-67 (reviews/p4w-pr1060-review.md decision 3; reviews/done-sweep/sweep5-ruling.md row 3).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep5-ruling.md` row 3: MARK WITH CARRY (VER-23: the phone and touch-screen lines on the touch page) AND FILING (VER-67, the packaged sizes with binaryen 110 or newer); built in #1060 (`23d3de38e`), reviewed in `reviews/p4w-pr1060-review.md` (APPROVE WITH CONDITIONS, then APPROVE at `90c344ce7`: C1 to C7 met, the gate `ci-logs/p4w/batchC-targeted-a923ef84a.log`); the three frame tests pass on both paths in the base, `web --smoke` and `--page` ran on the touch page at `a923ef84a`, both sizes are recorded before wasm-opt, and the VER-23 lines name its command; on main `178b609e0`'s full ci (`ci-logs/dm/main-178b609e-full-ci.log`: `xtask ci` with `EUC_REQUIRE_GPU=1` on llvmpipe and the Khronos validation layer on, killed by the container's 2-hour limit during the determinism step and resumed once by `xtask ci --resume` at the same HEAD and tree with clean porcelain; every one of the 58 steps passed, the browser steps in Chrome, Miri skipped as not installed, which `xtask miri` allows when no `MIRI_PATHS` file changed; "ci ok", exit 0); main has since moved only by #1062 and #1068, which the ruling's base section covers, and the marking's gate ran the docs readers. Every dependency is `done`.
 
 ### VER-61 The browser soak's round-trip and loss bounds after five nightly runs
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | VER-34 | todo |
+| P4w | XS | VER-34 | done |
 
 **Goal.** Filed by `reviews/done-sweep/sweep2-a-ruling.md` (VER-34, row 4), as VER-57 there;
 renumbered at marking, since #1052 took VER-57 and VER-58 (`reviews/done-sweep/sweep2-brief.md`,
@@ -4667,7 +4684,7 @@ recorded in `ci-logs/`, qa-lead confirms or moves them. They are the settings
   changes only the setting's default; each help text names the runs and who approved it.
 
 Still open:
-- Person check: VER-61: qa-lead confirms or moves `verify.soak_udp.browser_loss_slack_pct` (0.5),
+- Person check, met (qa-lead, delegated, `reviews/ver61-bounds-ruling.md`): VER-61: qa-lead confirms or moves `verify.soak_udp.browser_loss_slack_pct` (0.5),
   `browser_rtt_p50_slack_ms` (17) and `browser_rtt_p95_slack_ms` (34) from five recorded nightly
   "net soak web" runs (reviews/ver34-scope-ruling.md; reviews/ver34-pr1046-review.md C4).
 
@@ -4676,6 +4693,79 @@ help text and here; `cargo run -p xtask -- check-settings` and `cargo run -p xta
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak);
 [web-play.md](../../web-play.md) ("Checking it").
+
+**Evidence.** Five runs of the step's own command at main `178b609e0` (tree `eed383fe2`), on one
+4-core cloud container on 2026-12-13 from 21:03 (run 1's cold build) to 21:33 UTC, one after another: no scheduled
+nightly runs `ci/nightly.ron` yet, so these are agent runs of the step. Logs, reports and a table per
+run are in `ci-logs/ver61/` (`README.md`). Every run exited 0 and passed, none was inconclusive and
+the page's pace was `timer` in all five, so all five count. Worst counted run on each bound, as the
+browser's value over the native clients' largest:
+
+| Bound | Slack | Worst run | Least margin |
+|---|---|---|---|
+| Round-trip median | 17 ms | +2.8 ms (run 2) | 14.2 ms |
+| Round-trip p95 | 34 ms | -0.9 ms (run 3) | 34.9 ms |
+| Added loss, each way | 0.5 points | +0.000 points up and down | 0.5 points |
+
+**Decision.** qa-lead (delegated, Decision Maker, 2026-12-13), `reviews/ver61-bounds-ruling.md`:
+`browser_rtt_p50_slack_ms` is confirmed at 17 ms (one 60 Hz frame) and `browser_rtt_p95_slack_ms`
+at 34 ms (two frames); `browser_loss_slack_pct` moves from 0.5 to 0.1 points, about 11 datagrams
+each way, since the browser path on loopback should add no loss and drops inside Chromium have no
+other counter. All five runs pass at 0.1 (least margin 0.1 points up, 0.109 down). The bounds are
+read again on a scheduled nightly host (VER-66) and before VER-56 switches the pace.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep5-ruling.md` row 9: MARK; built in #1068 (`c06cf84cb`), ruled and reviewed by the qa-lead (delegated) in `reviews/ver61-bounds-ruling.md` (APPROVE WITH CONDITIONS; R1 to R5 met on main: the decision is recorded above, the loss row's default is 0.1 in `verification.settings.ron` and `BrowserBounds`, the test has a case that fails at 0.1 and passed at 0.5, the module spec says 0.1, VER-66 is filed and VER-56 amended); five counted runs at `178b609e0` are in `ci-logs/ver61/`; R5's gate `ci-logs/ver61/gate-45d53e929.log` (fmt, check-settings, check-plan, `euc_verify_bots` clippy and tests) ran at the PR's head on main `57b651785`, which the squash equals but for that log; the marking's gate ran check-settings, check-plan and the other readers of `verification.settings.ron` (`euc_settings`, `euc_verify`, `euc_knowledge`). VER-66 names VER-61 in its Goal, not in Depends on, because a P4m WP may not depend on a P4w one. VER-34 is `done`.
+
+### VER-62 The 3D fixture pins its preset and render scale
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | VER-49 | todo |
+
+**Goal.** Filed by `reviews/p4w-pr1062-review.md` (F1). The 3D web golden is the Low preset at
+render scale 0.67, which SET-14's first-launch ranking picks for a software adapter a few frames
+after the window opens; the native `--shot` keeps the defaults (High, full scale). So the web
+frame and the native one cannot be compared, and the ranking's late landing sits inside the
+40-frame settle count.
+
+**Scope.**
+- The fixture sets the preset and `r.post.scale` itself at `Fixture::new`, on the page and
+  natively. A preset the game sets outranks SET-14's late recommendation (SET-15). The native
+  `--shot` draws the same preset and scale.
+- Choose the preset by measurement: High at 1.0 matches the native reference and covers contact
+  shadows, SDF GI and four cascades on WebGPU; Low at 0.67 is today's frame, about 2.2 s a frame on
+  SwiftShader. Either is fine if both sides use it; prefer High if its SwiftShader time fits the
+  420 s settle limit and the 20-minute step.
+- Regenerate `NATIVE_COLOURS` through `tests/scene.rs` if the native side moves. If the page's
+  frame moves, a person or the qa-lead approves a retaken golden.
+- Record the like-for-like FLIP of the web frame against lavapipe's (today mean 0.022, p99 0.056
+  at the same preset). A cross-backend threshold may then be proposed from it for a person to
+  approve. Only if a shadow-shape gap remains at the same preset, file the renderer WP then.
+
+**Tests.** The page and the native shot log the same preset and scale; `xtask web-3d` passes.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Goldens), VER-49, SET-14,
+SET-15.
+
+### VER-63 The web smokes name the browser
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | VER-49 | todo |
+
+**Goal.** Filed by `reviews/p4w-pr1062-review.md` (F2). A web golden is tied to one Chrome version
+(VER-49's is Chrome for Testing 158.0.8127.88), and a version's drift moves FLIP (0.0015 mean at
+the same version, 0.0070 five majors back). A drift failure must not read as a renderer
+regression.
+
+**Scope.** `xtask web --smoke` and `xtask web-3d` print the browser's product and version (CDP
+`Browser.getVersion`). On a golden mismatch they name the version the golden was taken on (a
+constant beside `GOLDEN_3D` and `FIXTURE_GOLDEN`).
+
+**Tests.** The version line is parsed from a recorded `Browser.getVersion` reply; a mismatch's
+message names both versions.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (Goldens), VER-49, VER-36.
 
 ### VER-64 `web-storage --full` in the nightly pipeline
 
@@ -4697,6 +4787,7 @@ and VER-63 are taken by PR 1062.)
   same commit. The targets were derived on lavapipe, and a backstop that differs by adapter
   would cry wolf.
 - Under rule (d) v3, `nightly.ron` counts as euc_build, so it forces no full re-gate.
+- The nightly host needs a `--base` that resolves (a fetched `origin/main`, or `--base` given), because `--full` runs the diff too (condition 4d; `reviews/p4w-pr1064-review.md`, choice 6).
 
 **Done when.** The nightly step runs `--full` and its log is recorded; the adapter comparison is
 logged; `cargo run -p xtask -- check-plan` passes.
@@ -4724,3 +4815,53 @@ literals behind forms it does not read yet, so check 2 sees about a third of the
 construction, each recognised as a `Dynamic` note; `cargo run -p xtask -- check-plan` passes.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the web storage step), VER-51.
+
+### VER-66 The browser soak's bounds on the nightly host
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | — | todo |
+
+**Goal.** It starts once VER-61 has landed (P4w, a later milestone, so not listed as a dependency,
+as VER-56). Filed by `reviews/ver61-bounds-ruling.md`. VER-61 set the browser client's bounds
+(`verify.soak_udp.browser_loss_slack_pct` 0.1, `browser_rtt_p50_slack_ms` 17,
+`browser_rtt_p95_slack_ms` 34) from five back-to-back runs on one quiet cloud container at one
+commit. Read them again on the host that runs `ci/nightly.ron` on a schedule.
+
+**Scope.**
+- Starts when a scheduled nightly host has run the step "net soak web" five times, on at least
+  three different days. Until then it waits; it is not ready work.
+- Copy the five logs and reports to `ci-logs/`, with VER-61's per-run table and its host-probe
+  figures. Exit-2 runs do not count; record how many there were.
+- Confirm the bounds, or have qa-lead move one, if: a counted run fails a browser loss or RTT row;
+  or a browser value comes within 3 ms (RTT) or 0.03 pp (loss) of its bound; or the native
+  spread is over 10 ms at p50. A moved value names its runs in the setting's help text.
+
+**Done when.** The runs are in `ci-logs/`, the reading is recorded here and in the three help
+texts if anything moved; `cargo run -p xtask -- check-settings` and `check-plan` pass.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak).
+
+### VER-67 The touch page's packaged sizes after wasm-opt
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | XS | VER-60 | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep5-ruling.md` row 3, from VER-60's Still open
+(`reviews/p4w-pr1060-review.md` decision 3). VER-60 recorded the touch page's release wasm before
+wasm-opt, because `xtask web` never runs it and the container's binaryen (108) is older than
+`WASM_OPT_MIN_VERSION` (110). What a 2D game ships is the packaged figure, after `-Oz` and brotli,
+and KERN-48's saving may differ there, since the UI path carries font and shaping data wasm-opt
+cannot shrink.
+
+**Scope.** On any machine with binaryen 110 or newer, one `xtask web --package` run of the touch
+page with its default features and one with `--no-default-features`, recording each build's wasm
+after `-Oz`, its brotli bytes and the difference, with the commit, in VER-60's Built paragraph and
+KERN-48's entry. It can run with the P4w web soak.
+
+**Done when.** Both packaged figures are recorded in both places with the run's log in `ci-logs/`;
+`cargo run -p xtask -- check-plan` passes.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (hardware runs);
+[web-play.md](../../web-play.md).

@@ -1592,7 +1592,7 @@ fn a_cached_plan_equals_a_fresh_replan() {
                 assert_eq!(cached, fresh, "{label:?} {mode:?}");
             }
             let shown: Vec<Vec<&str>> = world.last_plan().to_vec();
-            let fresh = world.plan(ScheduleLabel::Frame, mode);
+            let fresh = world.plan(ScheduleLabel::Frame, mode, None);
             assert_eq!(shown, fresh.names, "last_plan shows the last run's plan");
         }
     };
@@ -1669,7 +1669,7 @@ fn a_cached_plan_equals_a_fresh_replan() {
         let shown: Vec<Vec<&str>> = world.last_plan().to_vec();
         assert_eq!(
             shown,
-            world.plan(ScheduleLabel::Tick, mode).names,
+            world.plan(ScheduleLabel::Tick, mode, None).names,
             "{mode:?}"
         );
     }

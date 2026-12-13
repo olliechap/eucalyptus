@@ -2554,7 +2554,7 @@ mod tests {
         let good = report(row(
             3,
             true,
-            link(138.0, 173.0, 0.7, 0.6),
+            link(138.0, 173.0, 0.35, 0.25),
             Some(clean.clone()),
         ));
         assert!(
@@ -2575,6 +2575,14 @@ mod tests {
         ));
         let faults = browser_faults(&lossy);
         assert_eq!(names(&lossy), ["browser_loss"]);
+        // 0.6 up passed under VER-34's provisional 0.5 points; VER-61's 0.1 fails it.
+        let moved = report(row(
+            3,
+            true,
+            link(119.0, 130.0, 0.6, 0.2),
+            Some(clean.clone()),
+        ));
+        assert_eq!(names(&moved), ["browser_loss"]);
         assert!(
             faults[0].1.contains("client 3") && faults[0].1.contains("up"),
             "{faults:?}"

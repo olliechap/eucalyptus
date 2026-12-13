@@ -8,6 +8,7 @@ use web_time::Instant;
 use prost::Message;
 
 use crate::types::{id128_from_wire, id128_to_wire, telemetry_id_from_wire};
+use crate::wiped::Wiped;
 use crate::{
     wire, AccountExport, AccountId, BlockedAccount, MatchRequest, MatchTicket, ModeId, OnlineError,
     Party, PartyId, PartyInvite, PlatformToken, PlayTransport, PlayerProfile, Presence,
@@ -315,12 +316,13 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 /// service answered.
 pub const REPLY_LINGER: Duration = Duration::from_secs(10);
 
-/// What a login leaves on the client: the auth token later calls carry, the account it is for,
+/// What a login leaves on the client: the auth token later calls carry (wiped when a logout,
+/// a deletion, another login or the client's drop lets it go, ONLN-30), the account it is for,
 /// and telemetry's pseudonym for it. `generation` counts logins and survives a logout, so a
 /// reply to a call started under an older session cannot log out a newer one.
 #[derive(Default)]
 struct SessionState {
-    auth: Option<Vec<u8>>,
+    auth: Option<Wiped>,
     account: Option<AccountId>,
     telemetry_id: Option<TelemetryId>,
     /// The account's residency region from the last login, exactly as received (ONLN-13).
@@ -467,13 +469,16 @@ impl<T: OnlineTransport> OnlineClient<T> {
     /// Signs in with a platform token. When the call succeeds, later calls carry the auth token
     /// the service returned.
     pub fn login(&mut self, token: PlatformToken) -> Result<Call<PlayerProfile>, OnlineError> {
-        let request = wire::LoginRequest {
+        let mut request = wire::LoginRequest {
             platform: token.platform,
             token: token.token,
         };
-        self.start(Method::Login, &request, |bytes, session, _| {
+        let call = self.start(Method::Login, &request, |bytes, session, _| {
             let reply = wire::LoginResponse::decode(bytes).map_err(decode_error)?;
-            if reply.auth_token.is_empty() {
+            // The token moves into a buffer wiped on drop at once, so a reply refused below
+            // leaves no copy (ONLN-30); the caller wipes the reply's bytes.
+            let auth = Wiped::new("session token", reply.auth_token);
+            if auth.is_empty() {
                 return Err(OnlineError::BadReply("login returned no auth token".into()));
             }
             let profile: PlayerProfile = reply
@@ -481,14 +486,20 @@ impl<T: OnlineTransport> OnlineClient<T> {
                 .ok_or_else(|| OnlineError::BadReply("login returned no profile".into()))?
                 .try_into()?;
             *session = SessionState {
-                auth: Some(reply.auth_token),
+                auth: Some(auth),
                 account: Some(profile.account),
                 telemetry_id: telemetry_id_from_wire(reply.telemetry_id),
                 residency_region: Some(reply.residency_region),
                 generation: session.generation + 1,
             };
             Ok(profile)
-        })
+        });
+        // The platform token is in the encoded bytes the transport holds now; the message's
+        // copy is wiped whether or not the call started (ONLN-30).
+        #[cfg(test)]
+        crate::join::wipe_hook::wiping("login request", &request.token);
+        zeroize::Zeroize::zeroize(&mut request.token);
+        call
     }
 
     /// The caller's profile.
@@ -927,6 +938,7 @@ impl<T: OnlineTransport> OnlineClient<T> {
             }
             CallPoll::Ready(result) => {
                 call.finished = true;
+                let wipe_reply = call.method == Method::Login;
                 if call.method.needs_login()
                     && matches!(
                         result,
@@ -940,11 +952,16 @@ impl<T: OnlineTransport> OnlineClient<T> {
                     // unless it has logged in again since the call started.
                     self.session.clear_if(call.generation);
                 }
-                Poll::Ready(
-                    result.and_then(|bytes| {
-                        (call.decode)(&bytes, &mut self.session, call.generation)
-                    }),
-                )
+                Poll::Ready(result.and_then(|mut bytes| {
+                    let decoded = (call.decode)(&bytes, &mut self.session, call.generation);
+                    // A login reply's bytes held the account token (ONLN-30).
+                    if wipe_reply {
+                        #[cfg(test)]
+                        crate::join::wipe_hook::wiping("login reply", &bytes);
+                        zeroize::Zeroize::zeroize(&mut bytes);
+                    }
+                    decoded
+                }))
             }
             CallPoll::Pending if now >= call.deadline => {
                 call.finished = true;
@@ -998,4 +1015,124 @@ impl<T: OnlineTransport> OnlineClient<T> {
 
 fn decode_error(err: prost::DecodeError) -> OnlineError {
     OnlineError::BadReply(err.to_string())
+}
+
+/// ONLN-30: the client's copies of the account token and the platform token are wiped.
+#[cfg(test)]
+mod wipe_tests {
+    use super::*;
+    use crate::join::wipe_hook;
+
+    /// Answers every call at once with the next scripted reply.
+    #[derive(Default)]
+    struct Scripted {
+        replies: Vec<Result<Vec<u8>, OnlineError>>,
+        next: u64,
+    }
+
+    impl OnlineTransport for Scripted {
+        fn start(
+            &mut self,
+            _: Method,
+            _: Option<&[u8]>,
+            _: Vec<u8>,
+            _: Instant,
+        ) -> Result<CallId, OnlineError> {
+            self.next += 1;
+            Ok(CallId(self.next))
+        }
+        fn poll(&mut self, _: CallId) -> CallPoll {
+            CallPoll::Ready(self.replies.remove(0))
+        }
+        fn cancel(&mut self, _: CallId) {}
+    }
+
+    // Obviously fake tokens, not ones any service issued.
+    const AUTH: &[u8] = b"fake-auth-0a7e";
+    const PLATFORM: &[u8] = b"fake-platform-5c1d";
+
+    fn login_reply() -> Vec<u8> {
+        wire::LoginResponse {
+            profile: Some(wire::PlayerProfile {
+                account: vec![7; 16],
+                ..Default::default()
+            }),
+            auth_token: AUTH.to_vec(),
+            telemetry_id: 3,
+            residency_region: "eu".into(),
+        }
+        .encode_to_vec()
+    }
+
+    fn logged_in(more: Vec<Result<Vec<u8>, OnlineError>>) -> OnlineClient<Scripted> {
+        let mut replies = vec![Ok(login_reply())];
+        replies.extend(more);
+        let mut client = OnlineClient::new(Scripted { replies, next: 0 });
+        wipe_hook::watch(PLATFORM);
+        let mut call = client
+            .login(PlatformToken {
+                platform: "dev".into(),
+                token: PLATFORM.to_vec(),
+            })
+            .unwrap();
+        assert_eq!(
+            wipe_hook::held(),
+            ["login request"],
+            "the Login message's platform token is wiped once encoded"
+        );
+        wipe_hook::watch(AUTH);
+        assert!(matches!(client.poll(&mut call), Poll::Ready(Ok(_))));
+        assert!(client.is_logged_in());
+        assert_eq!(
+            wipe_hook::held(),
+            ["login reply"],
+            "the reply's bytes are wiped; the token is stored, not copied"
+        );
+        client
+    }
+
+    #[test]
+    fn a_client_drop_wipes_the_stored_token() {
+        let client = logged_in(Vec::new());
+        wipe_hook::watch(AUTH);
+        drop(client);
+        assert_eq!(wipe_hook::held(), ["session token"]);
+    }
+
+    #[test]
+    fn a_sign_out_wipes_the_stored_token() {
+        let mut client = logged_in(vec![Err(OnlineError::Status {
+            code: StatusCode::Unauthenticated,
+            message: String::new(),
+        })]);
+        wipe_hook::watch(AUTH);
+        let mut call = client.get_profile().unwrap();
+        assert!(client.poll(&mut call).is_ready());
+        assert!(!client.is_logged_in());
+        assert_eq!(wipe_hook::held(), ["session token"]);
+    }
+
+    #[test]
+    fn a_refused_login_reply_leaves_no_token() {
+        // A token with no profile: refused, and the token wiped with the reply.
+        let reply = wire::LoginResponse {
+            auth_token: AUTH.to_vec(),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let mut client = OnlineClient::new(Scripted {
+            replies: vec![Ok(reply)],
+            next: 0,
+        });
+        let mut call = client
+            .login(PlatformToken {
+                platform: "dev".into(),
+                token: PLATFORM.to_vec(),
+            })
+            .unwrap();
+        wipe_hook::watch(AUTH);
+        assert!(matches!(client.poll(&mut call), Poll::Ready(Err(_))));
+        assert!(!client.is_logged_in());
+        assert_eq!(wipe_hook::held(), ["login reply", "session token"]);
+    }
 }
