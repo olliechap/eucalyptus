@@ -88,7 +88,7 @@ Override order: for each guid, the sources are the base payload and the active l
 
 Measured by verification's streaming gates (VER-06, `euc_verify_bots::streaming`): on a generated 8 km city with a disk answering in 100 to 200 ms, ten minutes of `drive_300` had no pop-in, `fly_500` had no hole, and twenty teleports were ready within 15 ticks, with the engine's default settings. The partition's update cost about 2.7 ms a tick in a release build on a 4-core container; profile it before the P4 world. A teleport must pin its destination out to the leaf load radius with `pin_region` before it waits on `is_region_ready`; pinning less leaves the cells the source asks for on arrival to pop in.
 
-**Built (cell arenas under the web cfg in a gate, WPART-38, review).** `xtask web-memory-test` runs `euc_world`'s cell arena tests under `--cfg euc_web_memory` in a target of its own, as the pre-merge step "test cell arenas web memory".
+**Done (cell arenas under the web cfg in a gate, WPART-38, done).** `xtask web-memory-test` runs `euc_world`'s cell arena tests under `--cfg euc_web_memory` in a target of its own, as the pre-merge step "test cell arenas web memory".
 
 ## Purpose and scope
 

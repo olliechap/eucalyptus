@@ -1073,7 +1073,7 @@ buffers and 5 of its own:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | GEOM-29 | review |
+| P4w | XS | GEOM-29 | done |
 
 **Goal.** Filed by `reviews/batch56-ruling.md` B4 (the #991 review's nit; the ruling's GEOM-30,
 renumbered because `reviews/terr34-scope-ruling.md`'s GEOM-30 was filed first). For a view with no
@@ -1092,7 +1092,9 @@ unchanged; `cargo test -p euc_geometry` passes with `EUC_REQUIRE_GPU=1`.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md); GEOM-29.
 
-**Built (review).** `CullingFeature::view_buffers` notes whether it made the params buffer in this call; when the stats create then fails for that new view, it destroys that params buffer and returns `None`, so a device that keeps refusing leaks nothing frame after frame. A view that had buffers keeps them, as GEOM-29 does. `batch_params_buffer` makes one buffer and has no such fault. Test: `a_failed_stats_create_for_a_new_view_leaks_no_params_buffer` (four refused frames leave the device's live buffer count unchanged; fails without the change with 4 left); GEOM-29's `a_failed_stats_create_keeps_the_views_old_buffer` passes unchanged; both with `EUC_REQUIRE_GPU=1` on lavapipe.
+**Built.** `CullingFeature::view_buffers` notes whether it made the params buffer in this call; when the stats create then fails for that new view, it destroys that params buffer and returns `None`, so a device that keeps refusing leaks nothing frame after frame. A view that had buffers keeps them, as GEOM-29 does. `batch_params_buffer` makes one buffer and has no such fault. Test: `a_failed_stats_create_for_a_new_view_leaks_no_params_buffer` (four refused frames leave the device's live buffer count unchanged; fails without the change with 4 left); GEOM-29's `a_failed_stats_create_keeps_the_views_old_buffer` passes unchanged; both with `EUC_REQUIRE_GPU=1` on lavapipe.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep4-ruling.md` row 1: MARK; built in #1057 (`58b090058`), reviewed in `reviews/p4w-pr1057-review.md` (APPROVE WITH CONDITIONS; its conditions met: C1 by the segmented gate below, C2 by the browser net smoke there and `ci-logs/p4w/batchA-web-net-gateway-adeab88.log`, `refused_datagram_size=0`); `a_failed_stats_create_for_a_new_view_leaks_no_params_buffer` and GEOM-29's `a_failed_stats_create_keeps_the_views_old_buffer` pass with `EUC_REQUIRE_GPU=1` in the base's test step, which ran every `euc_geometry` test; on the green base ci at #1057's head `adeab886b`, segmented (`reviews/done-sweep/sweep4-ruling.md`, "The base"): `ci-logs/p4w/batchA-affected-adeab88.log` (`xtask ci --affected --base origin/main` with `EUC_REQUIRE_GPU=1`; a change outside the crates, so every crate tested; every step from lockfile through the build plan check passed, the test step with the Khronos validation layer on; Miri skipped as not installed, which `xtask miri` allows when the change touches none of its paths; it stopped at the provenance check, which needs the full history, in a shallow clone), then `ci-logs/p4w/batchA-tail-adeab88.log` (provenance check through wasm tests at the same HEAD, each step's own ok line; browser smoke and browser net smoke in Chrome, 37 wasm tests) and `ci-logs/p4w/batchA-deny-adeab88.log` (cargo deny: advisories, bans, licences and sources ok); main `58b090058`'s tree differs from `adeab886b`'s only by #1058's docs, whose readers the marking's gate ran. Every dependency is `done`.
 
 ### GEOM-30 The cull's per-view draw lists within the storage binding
 

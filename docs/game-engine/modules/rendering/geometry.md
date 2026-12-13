@@ -74,7 +74,7 @@
 
 **Gone views (REND-46, done).** Culling's, the meshlets' and the impostors' `forget_view` free a view the renderer has not drawn for `VIEW_KEEP_FRAMES` (8) frames: culling's cull and batcher parameters, statistics, frozen lists and record space, the view's meshlet buffers, and the impostors' GPU cull parameters and statistics. The visibility buffer frees its cluster records and classification parameters. Test: `tests/meshlets.rs`, two views then one, three times, back to the one-view counts; the impostors' path has its own, `a_view_no_longer_drawn_frees_its_impostor_buffers` in `tests/impostor.rs` (REND-51, done).
 
-**Built (no params buffer leak on a failed stats create, GEOM-31, review).** A new view whose stats create fails has the params buffer made for it in that call destroyed, so a device that keeps refusing leaks nothing.
+**Done (no params buffer leak on a failed stats create, GEOM-31, done).** A new view whose stats create fails has the params buffer made for it in that call destroyed, so a device that keeps refusing leaks nothing.
 
 ## Purpose and scope
 
