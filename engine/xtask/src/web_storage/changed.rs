@@ -860,7 +860,13 @@ impl Diff {
                 .collect(),
             added_files: parsed.added_files.into_iter().map(respell).collect(),
         };
-        let mut args = vec!["ls-files", "--others", "--exclude-standard", "--full-name", "--"];
+        let mut args = vec![
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--full-name",
+            "--",
+        ];
         args.extend(rel.iter().map(String::as_str));
         for file in git(&args)?.lines().filter(|f| f.ends_with(".rs")) {
             let path = respell(top.join(file));
@@ -928,8 +934,14 @@ pub fn reached(sources: &[Source], others: &[Source], diff: &Diff) -> Reached {
                 });
             }
         }
+        let text_lines: Vec<&str> = source.text.lines().collect();
         for line in lines {
             if !is_test_line(source, *line) {
+                continue;
+            }
+            // A blank or comment-only line changes no test.
+            let code = text_lines.get(line - 1).map_or("", |l| l.trim());
+            if code.is_empty() || code.starts_with("//") {
                 continue;
             }
             // The innermost function holding the line.
@@ -1234,6 +1246,21 @@ fn build(device: &Device) {
         assert_eq!(names(r.direct.iter().collect()), ["changed"]);
         assert_eq!(names(r.indirect.keys().collect()), ["uses_wrapper"]);
         assert_eq!(r.indirect.values().next().unwrap(), "fixture");
+        // A blank line or a comment outside any function reaches nothing.
+        let appended = format!("{text}\n/// A new test.\n#[test]\nfn added() {{}}\n");
+        let s2 = source("/c/tests/a.rs", &appended);
+        let first_new = text.lines().count() + 1;
+        let diff = Diff {
+            base: "m".into(),
+            added_lines: BTreeMap::from([(
+                PathBuf::from("/c/tests/a.rs"),
+                (first_new..=first_new + 3).collect(),
+            )]),
+            added_files: BTreeSet::new(),
+        };
+        let r = reached(std::slice::from_ref(&s2), &[], &diff);
+        assert_eq!(names(r.direct.iter().collect()), ["added"]);
+        assert!(r.indirect.is_empty());
         // An added file runs every test in it.
         let diff = Diff {
             base: "m".into(),

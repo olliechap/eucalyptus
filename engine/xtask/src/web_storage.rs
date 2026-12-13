@@ -554,8 +554,8 @@ pub fn write_targets(
     let _ = writeln!(
         out,
         "// VER-42: the tests the pre-merge `web storage` step runs under the WebGPU profile, {} of\n\
-         // them. Written by `cargo run -p xtask -- web-storage {}` at {}{}{}: {} tests run, {}\n\
-         // (label, layout signature) pipelines other than `test.*`.\n\
+         // them. Written by `cargo run -p xtask -- web-storage {}` at {}{}\n\
+         // {}: {} tests run alone, {} (label, layout signature) pipelines other than `test.*`.\n\
          // Change it only with `web-storage --update` or `--full --update`. A qa-lead path\n\
          // (reviews/p4w-ver42-budget-ruling.md, reviews/ver51-design-ruling.md).",
         entries.len(),
@@ -569,8 +569,8 @@ pub fn write_targets(
         header
             .log
             .as_ref()
-            .map(|log| format!(", log {log}"))
-            .unwrap_or_default(),
+            .map(|log| format!("(log {log})"))
+            .unwrap_or_else(|| "(no log named)".to_string()),
         header.tests_run,
         header.pair_count,
     );
@@ -2082,7 +2082,11 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
             elapsed.as_secs()
         ))
     } else {
-        Err(format!("web-storage: {}{base_note}", problems.join("; ")))
+        Err(format!(
+            "web-storage: {}{base_note}, tests run in {}s",
+            problems.join("; "),
+            elapsed.as_secs()
+        ))
     }
 }
 
@@ -2566,7 +2570,7 @@ mod tests {
         let entries: Vec<TestId> = runs.iter().map(|r| r.test.clone()).collect();
         let text = write_targets(&entries, &runs, &kept, &features, &header);
         assert!(text.contains(
-            "web-storage --full --update` at 012345678 with uncommitted changes, log a.log"
+            "web-storage --full --update` at 012345678 with uncommitted changes\n// (log a.log): 10 tests run alone"
         ));
         let parsed = Targets::parse(&text).unwrap();
         assert_eq!(parsed.tests, vec![runs[0].test.clone()]);
