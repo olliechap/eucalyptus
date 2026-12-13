@@ -1,5 +1,11 @@
-# One region's fleet of the fixture server (rendered by up.sh: @REGION@, @IMAGE@, @PORT@,
-# @PROTOCOL@ and @UNJOINED@ are filled in; nothing secret is in this file).
+# One region's fleet of the fixture server (rendered by up.sh, which fills in the region, image,
+# port, protocol and unjoined limit; nothing secret is in this file).
+#
+# A region with a WebTransport gateway (TRAN-43; reviews/tran43-design-ruling.md C3) keeps the
+# lines between the "gateway:" markers, with the gateway's image, port, web origin and relay
+# source filled in: a second container, `gateway`, on the pod's loopback, relaying browser
+# players to the server's game port. A region without one has those lines removed, and its
+# servers take UDP players only.
 apiVersion: agones.dev/v1
 kind: Fleet
 metadata:
@@ -14,12 +20,23 @@ spec:
         eucalyptus.dev/fleet: euc-fixture
         eucalyptus.dev/region: @REGION@
     spec:
+      # Agones's health and SDK stay with the server, not the gateway.
+      container: server
       ports:
       - name: game
         portPolicy: Dynamic
+        container: server
         # The image's exposed <port>/udp, read from its descriptor (images/server.json).
         containerPort: @PORT@
         protocol: UDP
+      # gateway: begin
+      # The gateway's QUIC port, found by its name (euc_online_svc's fleet reads it, ONLN-31).
+      - name: gateway
+        portPolicy: Dynamic
+        container: gateway
+        containerPort: @GATEWAY_PORT@
+        protocol: UDP
+      # gateway: end
       health:
         initialDelaySeconds: 5
         periodSeconds: 5
@@ -47,12 +64,25 @@ spec:
             emptyDir:
               medium: Memory
               sizeLimit: 1Ki
+          # gateway: begin
+          # The gateway's TLS pair, its own Secret: only the init step mounts it, and copies it
+          # to the gateway's own memory volume. The server never mounts either, and the gateway
+          # never mounts `keys`, so it holds no connect-token key.
+          - name: gateway-secret
+            secret:
+              secretName: euc-gateway-tls
+              defaultMode: 0440
+          - name: gateway-tls
+            emptyDir:
+              medium: Memory
+              sizeLimit: 1Mi
+          # gateway: end
           initContainers:
           - name: key
             # The engine's static key copier (PKG-16), FROM scratch: no shell, a new 0600 file.
             image: @KEYCOPY_IMAGE@
             imagePullPolicy: Never
-            args: ["/secret/token-key", "/keys/token-key"]
+            args: ["/secret/token-key", "/keys/token-key"@GATEWAY_KEYCOPY_ARGS@]
             securityContext:
               runAsNonRoot: true
               runAsUser: 65532
@@ -67,6 +97,13 @@ spec:
               readOnly: true
             - name: keys
               mountPath: /keys
+            # gateway: begin
+            - name: gateway-secret
+              mountPath: /gateway-secret
+              readOnly: true
+            - name: gateway-tls
+              mountPath: /gateway-tls
+            # gateway: end
             # Agones masks the service-account token only in the game-server container; this
             # step gets no token either.
             - name: no-token
@@ -77,7 +114,7 @@ spec:
             # The PKG-03 image, unmodified, by its manifest digest.
             image: @IMAGE@
             imagePullPolicy: Never
-            args: ["--token-key", "/run/euc/token-key", "--port", "@PORT@", "--protocol-id", "@PROTOCOL@", "--unjoined-limit-s", "@UNJOINED@"]
+            args: ["--token-key", "/run/euc/token-key", "--port", "@PORT@", "--protocol-id", "@PROTOCOL@", "--unjoined-limit-s", "@UNJOINED@"@FIXTURE_GATEWAY_ARGS@]
             securityContext:
               runAsNonRoot: true
               runAsUser: 65532
@@ -97,3 +134,35 @@ spec:
                 memory: 16Mi
               limits:
                 memory: 64Mi
+          # gateway: begin
+          - name: gateway
+            # The gateway image (euc-package, FROM scratch), by its manifest digest.
+            image: @GATEWAY_IMAGE@
+            imagePullPolicy: Never
+            # Relays from the loopback relay source the fixture trusts to the game port; the page's
+            # one origin; the pair the init step copied. No pod field sets the open-file limit:
+            # the gateway raises its own soft limit within the hard one and logs it.
+            args: ["--bind", "0.0.0.0:@GATEWAY_PORT@", "--server", "127.0.0.1:@PORT@", "--relay-source", "@RELAY_SOURCE@", "--path", "/play", "--origin", "@WEB_ORIGIN@", "--cert", "/run/euc/tls/tls.crt", "--key", "/run/euc/tls/tls.key"]
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 65532
+              runAsGroup: 65532
+              readOnlyRootFilesystem: true
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop: ["ALL"]
+            volumeMounts:
+            - name: gateway-tls
+              mountPath: /run/euc/tls
+              readOnly: true
+            # No service-account token in the gateway either.
+            - name: no-token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            resources:
+              requests:
+                cpu: 20m
+                memory: 32Mi
+              limits:
+                memory: 128Mi
+          # gateway: end

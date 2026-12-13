@@ -2515,18 +2515,47 @@ opens a session whose `maxDatagramSize` is below the floor and the gateway refus
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | TRAN-42, ONLN-31 | todo |
+| P4w | L | TRAN-42, ONLN-31 | review |
 
-**Goal.** Filed by the PR #1013 review, carrying crate ruling C1 (`reviews/tran35-crate-ruling.md`).
-The gateway ships as an image and runs as a sidecar of each dedicated server pod, on the pod's
-loopback, with its certificate from the cluster. The pod spec sets the open-file limit to hold
-`net.gateway.max_ports` plus 64 (R1), which the gateway checks at start.
+**Goal.** Filed by the PR #1013 review, carrying crate ruling C1 (`reviews/tran35-crate-ruling.md`);
+design ruled in `reviews/tran43-design-ruling.md`. The gateway ships as an image and runs as a
+second container of each dedicated server pod, on the pod's loopback, with its certificate from the
+cluster. Kubernetes has no pod open-file field, so the gateway raises its own soft limit to
+`net.gateway.max_ports` plus 64 within the hard limit (R1), logs it, and refuses to start below it.
 
-**Done when.** The local cluster runs a dedicated server with its gateway and a browser client
-joins through it; the pod's open-file limit passes the gateway's start check.
+**Scope.**
+- The gateway: on unix, `getrlimit`/`setrlimit` through `rustix` (approved in the ruling) raise the
+  soft limit to `min(max_ports + 64, hard)`, never lowering it or touching the hard limit; the
+  check reads `getrlimit` on every unix; one start line logs before, after, hard and need.
+- The image, packed as the services' are, by digest.
+- The Fleet template: a `gateway` container (same securityContext as the server, no
+  service-account token) on a Dynamic UDP Agones port named `gateway`; `container: server` for
+  the `game` port and the `GameServer`; the gateway's key from its own Secret, copied by
+  `euc-keycopy` into its own memory emptyDir that only the gateway mounts.
+- `fleet_fixture --gateway <ip>` trusts that relay source.
+- The fixture's agent (`euc_online::agones`, `public_addr`) and the cluster test's
+  `check_allocation` read the port named `game`; the services already do (ONLN-31).
+- `euc-local-certs` issues a P-256 leaf valid 13 days for the node's address; `up.sh` writes its
+  SHA-256 to `cluster.env`.
+- `web_net`'s page gains a fleet mode (the fixture's protocol and layout); `xtask web-net` gains a
+  cluster mode that joins through the online services with
+  `join_session_over(session, PlayTransport::WebTransport)` and opens the allocation's
+  `web_gateway`, pinned by hash, with the token in the URL fragment only.
 
-**Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway");
-[web-play.md](../../web-play.md) ("Online").
+**Done when.** On the local cluster, a session's join through the online services allocates a
+fixture server whose pod runs the gateway image by digest; the allocation's `web_gateway` is
+`https://<node address>:<gateway port>/play` and is the URL the page opened; the page joins through
+the gateway and the fixture admits it relayed from the relay source with no relay fault, then the
+session ends and Agones removes the server; the gateway's log shows an open-file soft limit of at
+least `max_ports + 64` and its stats line shows the session with no refused or dropped datagram; no
+container but Agones's sidecar holds a service-account token, the gateway holds no connect-token
+key, and no log holds the token, a session key or the TLS key; a test raises a lowered soft
+limit and refuses a hard limit below need; the default `xtask web-net` still passes;
+`cargo run -p xtask -- ci`.
+
+**Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway": the
+"Ports" bullet's limit sentence is corrected);
+[web-play.md](../../web-play.md) ("Online"); `euc_online_svc/cluster/README.md`.
 
 ### TRAN-44 The WebTransport gateway wipes its key file
 

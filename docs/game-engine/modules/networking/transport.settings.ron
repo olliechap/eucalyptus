@@ -403,11 +403,12 @@
         ),
         (
             // PR #1013 review, R1: every session socket, live or in its port quarantine, is an
-            // open file and a loopback port. The gateway refuses to start on Linux when the
-            // open-file limit cannot hold this and 64 more.
+            // open file and a loopback port. On unix the gateway raises its open-file soft limit
+            // (within the hard limit) to hold this and 64 more, and refuses to start when even
+            // the hard limit cannot (TRAN-43).
             key: "net.gateway.max_ports",
             name: "Gateway ports",
-            help: "Session ports the gateway holds at once, open sessions and closed ones still in their port quarantine. Each is an open file and a loopback port, so the process's open-file limit must hold this plus 64. At least the gateway's session cap.",
+            help: "Session ports the gateway holds at once, open sessions and closed ones still in their port quarantine. Each is an open file and a loopback port: the gateway raises its open-file soft limit to this plus 64 at start, within the hard limit, which must allow it. At least the gateway's session cap.",
             section: "WebTransport gateway",
             kind: Int(min: 16, max: 16384),
             default: 1024,
