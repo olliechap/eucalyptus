@@ -4642,7 +4642,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | VER-34 | todo |
+| P4w | XS | VER-34 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep2-a-ruling.md` (VER-34, row 4), as VER-57 there;
 renumbered at marking, since #1052 took VER-57 and VER-58 (`reviews/done-sweep/sweep2-brief.md`,
@@ -4676,6 +4676,21 @@ help text and here; `cargo run -p xtask -- check-settings` and `cargo run -p xta
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak);
 [web-play.md](../../web-play.md) ("Checking it").
+
+**Evidence.** Five runs of the step's own command at main `178b609e0` (tree `eed383fe2`), on one
+4-core cloud container on 2026-12-13 between 21:08 and 21:33 UTC, one after another: no scheduled
+nightly runs `ci/nightly.ron` yet, so these are agent runs of the step. Logs, reports and a table per
+run are in `ci-logs/ver61/` (`README.md`). Every run exited 0 and passed, none was inconclusive and
+the page's pace was `timer` in all five, so all five count. Worst counted run on each bound, as the
+browser's value over the native clients' largest:
+
+| Bound | Slack | Worst run | Least margin |
+|---|---|---|---|
+| Round-trip median | 17 ms | +2.8 ms (run 2) | 14.2 ms |
+| Round-trip p95 | 34 ms | -0.9 ms (run 3) | 34.9 ms |
+| Added loss, each way | 0.5 points | +0.000 points up and down | 0.5 points |
+
+**Decision.** DECISION_PENDING
 
 ### VER-64 `web-storage --full` in the nightly pipeline
 
