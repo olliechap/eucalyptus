@@ -2422,7 +2422,7 @@ tests in the Miri step (`sigaltstack` is unsupported there). `xtask miri` passes
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-47 | review |
+| P4m | S | PHYS-47 | done |
 
 **Goal.** Filed by the #986 review of PHYS-47 (`reviews/p4m-pr986-review.md`, C4b and the
 ruling's amendment 1). `DedicatedServerHost` (`euc_telemetry/src/server_host.rs`) and
@@ -2441,7 +2441,7 @@ builder. The review prefers the first, as additive and like `Client::app`.
 pass netcode's check and run one pool; `cargo test -p euc_telemetry --test net_host` and
 `cargo test -p euc_client --test net_hosts`.
 
-**Built (review).** The first option, which the review preferred. `DedicatedServerDesc` and
+**Built.** The first option, which the review preferred. `DedicatedServerDesc` and
 `NetClientDesc` gain `jobs: Option<Arc<JobSystem>>`. With `Some`, `DedicatedServerHost::new`
 (still forcing `AppMode::Server`) and `NetClientLoop::connect` build the app with `App::with_jobs`,
 so KERN-41 refuses a pool whose mode or worker count is not the desc's. With `None` they build it
@@ -2455,6 +2455,8 @@ each given a pool, connect, and each app's pool is the same `Arc` as its world's
 `jobs: None` the test fails, because the host makes a second pool.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); PHYS-44; PHYS-47; KERN-41.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep3-ruling.md` row 2: MARK; built in #1055 (`153f281da`), reviewed in `reviews/p4m-pr1055-review.md` (APPROVE WITH CONDITIONS; its conditions met: C1 by `ci-logs/p4m/b21-0f9ab37a-stamp.md`, with the squash tree `20dfc1e7` equal to the restamped head's, and C2 by KERN-49, filed in #1056 (`c4ddb964d`)); its tests `euc_client --test net_hosts` (5) and `euc_telemetry --test net_host` (4) pass in the base; on the green base ci at main `c4ddb964d`, segmented (`ci-logs/dm/main-c4ddb964-full-ci.log`: one HEAD and tree, `7f7ecaa0`, with clean porcelain at each segment's ends, resumed three times at that stamp, after a time limit in "foliage forest_dense gate", a container ENOSPC in "web storage" and a missing `wasm-bindgen-cli` in "browser smoke", each of which then ran whole and passed; every step from lockfile through cargo deny passed, "ci ok", `CI EXIT: 0`; the test step with the Khronos validation layer 1.4.304 on; Miri skipped as not installed, which `xtask miri` allows when the change since `origin/main` touches none of its paths; step logs in `ci-logs/dm/main-c4ddb964-steps/`). Every dependency is `done`.
 
 ## Module rules for implementers
 

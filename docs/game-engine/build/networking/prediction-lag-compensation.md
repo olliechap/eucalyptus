@@ -2175,7 +2175,7 @@ commit takes the label off (`KNOWN_RED_UNFIRED` is `None`).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-47 | review |
+| P4m | S | PHYS-47 | done |
 
 **Goal.** Filed by the #986 review of PHYS-47 (`reviews/p4m-pr986-review.md`, C4a). PHYS-47's
 backstop checks the world's `SimJobs` pool against the app's job mode, but netcode steps a
@@ -2191,7 +2191,7 @@ differs yet.
 **Tests.** A Deterministic client's held-tick step and re-simulation run on the world's pool (by
 pointer or mode); `cargo test -p euc_netcode`, the allocation tests included.
 
-**Built (review).** `PredictionClient` holds no `JobSystem` of its own for stepping: its
+**Built.** `PredictionClient` holds no `JobSystem` of its own for stepping: its
 re-simulated and first-time ticks (`run_tick`) and the client plugin's held tick (`step_held`,
 which replaced the plugin's own `JobSystem::new(0)`) both take `step_pool`, the world's `SimJobs`
 pool, or, for a world without one, one fallback pool made with the client (an `Arc`, so a tick
@@ -2204,6 +2204,8 @@ app's pool, then that, after holds, predicted steps and rollbacks, both modes ar
 With the old pool it reports `(Some(Normal), Some(Normal))`.
 
 **Spec.** [prediction-lag-compensation.md](../../modules/networking/prediction-lag-compensation.md); PHYS-47.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep3-ruling.md` row 1: MARK; built in #1055 (`153f281da`), reviewed in `reviews/p4m-pr1055-review.md` (APPROVE WITH CONDITIONS; its conditions met: C1 by `ci-logs/p4m/b21-0f9ab37a-stamp.md`, with the squash tree `20dfc1e7` equal to the restamped head's, and C2 by KERN-49, filed in #1056 (`c4ddb964d`)); netcode rule 3's review given there and in that ruling; its test `a_deterministic_clients_prediction_steps_on_the_worlds_pool` and the allocation tests pass in the base; on the green base ci at main `c4ddb964d`, segmented (`ci-logs/dm/main-c4ddb964-full-ci.log`: one HEAD and tree, `7f7ecaa0`, with clean porcelain at each segment's ends, resumed three times at that stamp, after a time limit in "foliage forest_dense gate", a container ENOSPC in "web storage" and a missing `wasm-bindgen-cli` in "browser smoke", each of which then ran whole and passed; every step from lockfile through cargo deny passed, "ci ok", `CI EXIT: 0`; the test step with the Khronos validation layer 1.4.304 on; Miri skipped as not installed, which `xtask miri` allows when the change since `origin/main` touches none of its paths; step logs in `ci-logs/dm/main-c4ddb964-steps/`). Every dependency is `done`.
 
 ### NETC-57 A camera following a remote entity frames the pose that frame draws
 
