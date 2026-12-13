@@ -74,8 +74,8 @@ impl HostRule {
 
 /// How far a browser client of the net soak over UDP may fall behind the native clients of the
 /// same run (VER-34, the #1046 review's C4): added loss, each way, in percentage points, and the
-/// round trip's median and p95, in milliseconds. Provisional until qa-lead reads five nightly
-/// runs.
+/// round trip's median and p95, in milliseconds. Set by qa-lead (delegated) from five runs of the
+/// nightly step (VER-61, reviews/ver61-bounds-ruling.md).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct BrowserBounds {
     pub loss_slack_pct: f64,
@@ -86,7 +86,7 @@ pub struct BrowserBounds {
 impl Default for BrowserBounds {
     fn default() -> Self {
         Self {
-            loss_slack_pct: 0.5,
+            loss_slack_pct: 0.1,
             rtt_p50_slack_ms: 17.0,
             rtt_p95_slack_ms: 34.0,
         }

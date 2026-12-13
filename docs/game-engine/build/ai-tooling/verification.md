@@ -4447,6 +4447,10 @@ Filed from the #1044 review's C5 ruling (delegated under Ollie's standing instru
   paced from its frames.
 - Until then, the soak's summary warns when a run paced from the timer saw frames under 20 ms,
   so the switch is noticed.
+- If `pace=raf` becomes the default, run the step five times at the new pace and read the three
+  `verify.soak_udp.browser_*` bounds against them as VER-61 did, before the switch merges
+  (`reviews/ver61-bounds-ruling.md`). 17 and 34 ms are one and two 60 Hz frames, so a page still
+  capped at 15 Hz is expected to fail them; that is a reason not to switch, not to loosen them.
 
 **Done when.** A UDP soak with a browser client passes paced from `requestAnimationFrame`, or
 the cause is recorded with the evidence that it cannot be lifted in a headless run.
@@ -4649,7 +4653,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | XS | VER-34 | todo |
+| P4w | XS | VER-34 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep2-a-ruling.md` (VER-34, row 4), as VER-57 there;
 renumbered at marking, since #1052 took VER-57 and VER-58 (`reviews/done-sweep/sweep2-brief.md`,
@@ -4683,6 +4687,26 @@ help text and here; `cargo run -p xtask -- check-settings` and `cargo run -p xta
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak);
 [web-play.md](../../web-play.md) ("Checking it").
+
+**Evidence.** Five runs of the step's own command at main `178b609e0` (tree `eed383fe2`), on one
+4-core cloud container on 2026-12-13 from 21:03 (run 1's cold build) to 21:33 UTC, one after another: no scheduled
+nightly runs `ci/nightly.ron` yet, so these are agent runs of the step. Logs, reports and a table per
+run are in `ci-logs/ver61/` (`README.md`). Every run exited 0 and passed, none was inconclusive and
+the page's pace was `timer` in all five, so all five count. Worst counted run on each bound, as the
+browser's value over the native clients' largest:
+
+| Bound | Slack | Worst run | Least margin |
+|---|---|---|---|
+| Round-trip median | 17 ms | +2.8 ms (run 2) | 14.2 ms |
+| Round-trip p95 | 34 ms | -0.9 ms (run 3) | 34.9 ms |
+| Added loss, each way | 0.5 points | +0.000 points up and down | 0.5 points |
+
+**Decision.** qa-lead (delegated, Decision Maker, 2026-12-13), `reviews/ver61-bounds-ruling.md`:
+`browser_rtt_p50_slack_ms` is confirmed at 17 ms (one 60 Hz frame) and `browser_rtt_p95_slack_ms`
+at 34 ms (two frames); `browser_loss_slack_pct` moves from 0.5 to 0.1 points, about 11 datagrams
+each way, since the browser path on loopback should add no loss and drops inside Chromium have no
+other counter. All five runs pass at 0.1 (least margin 0.1 points up, 0.109 down). The bounds are
+read again on a scheduled nightly host (VER-66) and before VER-56 switches the pace.
 
 ### VER-62 The 3D fixture pins its preset and render scale
 
@@ -4782,3 +4806,29 @@ literals behind forms it does not read yet, so check 2 sees about a third of the
 construction, each recognised as a `Dynamic` note; `cargo run -p xtask -- check-plan` passes.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (the web storage step), VER-51.
+
+### VER-66 The browser soak's bounds on the nightly host
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | — | todo |
+
+**Goal.** It starts once VER-61 has landed (P4w, a later milestone, so not listed as a dependency,
+as VER-56). Filed by `reviews/ver61-bounds-ruling.md`. VER-61 set the browser client's bounds
+(`verify.soak_udp.browser_loss_slack_pct` 0.1, `browser_rtt_p50_slack_ms` 17,
+`browser_rtt_p95_slack_ms` 34) from five back-to-back runs on one quiet cloud container at one
+commit. Read them again on the host that runs `ci/nightly.ron` on a schedule.
+
+**Scope.**
+- Starts when a scheduled nightly host has run the step "net soak web" five times, on at least
+  three different days. Until then it waits; it is not ready work.
+- Copy the five logs and reports to `ci-logs/`, with VER-61's per-run table and its host-probe
+  figures. Exit-2 runs do not count; record how many there were.
+- Confirm the bounds, or have qa-lead move one, if: a counted run fails a browser loss or RTT row;
+  or a browser value comes within 3 ms (RTT) or 0.03 pp (loss) of its bound; or the native
+  spread is over 10 ms at p50. A moved value names its runs in the setting's help text.
+
+**Done when.** The runs are in `ci-logs/`, the reading is recorded here and in the three help
+texts if anything moved; `cargo run -p xtask -- check-settings` and `check-plan` pass.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (net soak).
