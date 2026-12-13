@@ -807,7 +807,8 @@ impl ChunkCache {
     ///
     /// A ramp texel whose ramp `palette` does not hold yet is left for the frame's shade. A
     /// swaying texel keeps the shade of where it rests, so its grain and dither move with it.
-    /// After changing a ramp in `palette`, call [`ChunkCache::unshade_baked`] first.
+    /// A changed `palette` reshades every baked chunk by itself; [`ChunkCache::unshade_baked`]
+    /// is for a changed [`ChunkCache::shade_baked_with`] offset.
     pub fn shade_baked(&mut self, palette: &Palette, sun: &Sun, shading: &IsoShading) -> u32 {
         self.shade_baked_inner(palette, sun, shading, None)
     }

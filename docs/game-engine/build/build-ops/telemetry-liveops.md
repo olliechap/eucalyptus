@@ -1139,7 +1139,7 @@ and open questions"); KERN-40.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | todo |
+| P4 | XS | — | review |
 
 **Goal.** Filed by the KERN-40 ruling (`reviews/kern40-consent-ruling.md` F1, condition 7). The
 `full` option of `telemetry.consent` is named "Crash reports and performance"
@@ -1158,6 +1158,8 @@ included. The game's privacy notice says what, if anything, is sent before you c
 
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md);
 `telemetry-liveops.settings.ron`.
+
+**Built (review).** The suggested wording is in `telemetry-liveops.settings.ron`: the `full` option is named "Crash reports, performance and usage", and the help says "crash reports with performance, session and gameplay data". No behaviour changes. The scope asks a person to approve the wording; that approval is still open, and so is each game's own consent-screen sign-off.
 
 ### TELE-26 Release ids have no order: remote config's `build_min`, and the server's id
 

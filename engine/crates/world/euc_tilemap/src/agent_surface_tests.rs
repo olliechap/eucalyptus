@@ -402,3 +402,74 @@ fn painting_needs_asset_write() {
     assert!(matches!(err, ToolError::PermissionDenied { .. }), "{err:?}");
     fs::remove_dir_all(&root).unwrap();
 }
+
+/// TILE-13: a FIFO named like a map is refused without blocking by every tool that reads a map.
+#[cfg(unix)]
+#[test]
+fn a_fifo_map_is_refused_without_blocking() {
+    let root = project("fifo");
+    let fifo = "content/maps/pipe.tilemap.ron";
+    let made = std::process::Command::new("mkfifo")
+        .arg(root.join(fifo))
+        .status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("mkfifo is not available; skipped");
+        return;
+    }
+    let cases = [
+        ("tilemap_info", json!({ "map": fifo })),
+        ("tilemap_read", json!({ "map": fifo, "layer": "ground" })),
+        (
+            "tilemap_paint",
+            json!({ "map": fifo, "layer": "ground", "cells": [{ "col": 0, "row": 0, "tile": 2 }] }),
+        ),
+        ("tilemap_validate", json!({ "map": fifo })),
+    ];
+    for (tool, args) in cases {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let at = root.clone();
+        std::thread::spawn(move || {
+            let mut registry = registry(&at, Grants::all());
+            let _ = tx.send(call(&mut registry, tool, args).map_err(|e| e.to_string()));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("{tool} blocked on a FIFO"));
+        let text = match got {
+            Ok(value) => value.to_string(),
+            Err(error) => error,
+        };
+        assert!(text.contains("not a regular file"), "{tool}: {text}");
+    }
+    // The listing skips anything but regular files, so it never opens the FIFO.
+    let mut registry = registry(&root, Grants::all());
+    let list = call(&mut registry, "tilemap_list", json!({})).unwrap();
+    assert!(!list.to_string().contains("pipe"), "{list}");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// TILE-13: a link planted at the temp name a paint writes through makes the paint fail, and
+/// the link's target is left byte for byte.
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_temp_name_fails_the_paint_and_spares_its_target() {
+    let root = project("temp-link");
+    let outside = root.join("outside.txt");
+    fs::write(&outside, b"keep me").unwrap();
+    let temp = root.join(format!("content/maps/.town.tilemap.ron.{}.tmp", std::process::id()));
+    std::os::unix::fs::symlink(&outside, &temp).unwrap();
+    let before = fs::read(root.join(MAP)).unwrap();
+    let mut registry = registry(&root, Grants::all());
+    let err = call(
+        &mut registry,
+        "tilemap_paint",
+        json!({ "map": MAP, "layer": "decor", "cells": [{ "col": 0, "row": 0, "tile": 7 }] }),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("temp file"), "{err}");
+    assert_eq!(fs::read(&outside).unwrap(), b"keep me");
+    assert_eq!(fs::read(root.join(MAP)).unwrap(), before);
+    // The planted link is not removed either: it was never this paint's file.
+    assert!(fs::symlink_metadata(&temp).unwrap().file_type().is_symlink());
+    fs::remove_dir_all(&root).unwrap();
+}

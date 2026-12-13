@@ -3286,7 +3286,7 @@ output unchanged (an empty frame is still one pixel of paper).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-37, ISO-42, ISO-46 | todo |
+| P4 | XS | ISO-37, ISO-42, ISO-46 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep2-c-ruling.md` (rows 12 and 17), as ISO-43 there,
 widened by `reviews/done-sweep/sweep2-d-ruling.md` (row 13); renumbered at marking, since #1052
@@ -3325,3 +3325,5 @@ the two new steps run, and `cargo doc -p euc_iso` clean. The targeted gate follo
 table: a `pre-merge.ron` change runs `cargo test -p euc_build`.
 
 **Spec.** [rendering/iso.md](../../modules/rendering/iso.md).
+
+**Built (review).** `engine/ci/pre-merge.ron` gains `clippy iso png` (after the mono-font clippy steps) and `test iso png` (after the panel sample test), both pinned in `the_pre_merge_pipeline_reads`. The test step runs 12 CPU tests in 0.1 s (`round5_tests::a_png_round_trips_the_frame_and_scaling_repeats_pixels` and the eleven `round6_tests`, the four PNG tests among them) and no GPU test. `shade_baked`'s doc now says a changed palette reshades every baked chunk by itself and `unshade_baked` is for a changed `shade_baked_with` offset. `pre-merge.ron` is a qa-lead path.

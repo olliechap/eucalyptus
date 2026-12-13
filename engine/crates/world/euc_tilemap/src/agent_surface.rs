@@ -424,28 +424,79 @@ fn relative_to(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
+/// A map at `path`, a canonical path (no links left in it), read only if it is a regular file
+/// of at most [`MAX_MAP_BYTES`] (TILE-13, as VOX-15's `read_regular`). The type and size are
+/// checked on the opened handle, so the check and the read are of the same file. On unix the
+/// open neither follows a link (`O_NOFOLLOW`) nor waits for a FIFO's writer (`O_NONBLOCK`), so a
+/// FIFO is opened without blocking and refused by the handle check.
 fn read_map(path: &Path) -> Result<TileMapAsset, String> {
-    let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
-    if size > MAX_MAP_BYTES {
-        return Err(format!(
-            "the file is {size} bytes, more than the {MAX_MAP_BYTES} these tools read"
-        ));
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let not_regular = || "the map is not a regular file".to_string();
+    let too_large =
+        || format!("the file is more than the {MAX_MAP_BYTES} bytes these tools read");
+    let file = match options.open(path) {
+        Ok(file) => file,
+        // A link where the canonical path had none: it was swapped after the path resolved.
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(not_regular()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() {
+        return Err(not_regular());
+    }
+    if meta.len() > MAX_MAP_BYTES {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    // Still bounded: the file may grow after the check.
+    file.take(MAX_MAP_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_MAP_BYTES {
+        return Err(too_large());
+    }
+    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
     TileMapAsset::from_ron(&text).map_err(|e| e.to_string())
 }
 
+/// Writes `map` to `path` through a temp file beside it, created new (and, on unix, without
+/// following a link), so a name already there, a link or not, is refused, never followed or
+/// truncated (TILE-13). The temp file is removed if the write or the rename fails.
 fn write_map(path: &Path, map: &TileMapAsset) -> Result<(), String> {
+    use std::io::Write;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let temp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    fs::write(&temp, map.to_ron()).map_err(|e| e.to_string())?;
-    fs::rename(&temp, path).map_err(|e| {
-        let _ = fs::remove_file(&temp);
-        e.to_string()
-    })
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options
+        .open(&temp)
+        .map_err(|e| format!("the temp file {}: {e}", temp.display()))?;
+    let written = file
+        .write_all(map.to_ron().as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    written
+        .and_then(|()| fs::rename(&temp, path))
+        .map_err(|e| {
+            let _ = fs::remove_file(&temp);
+            e.to_string()
+        })
 }
 
 fn tile_json(tile: TileId) -> Value {
