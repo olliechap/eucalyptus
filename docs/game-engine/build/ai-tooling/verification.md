@@ -4811,9 +4811,10 @@ construction, each recognised as a `Dynamic` note; `cargo run -p xtask -- check-
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | VER-61 | todo |
+| P4m | XS | — | todo |
 
-**Goal.** Filed by `reviews/ver61-bounds-ruling.md`. VER-61 set the browser client's bounds
+**Goal.** It starts once VER-61 has landed (P4w, a later milestone, so not listed as a dependency,
+as VER-56). Filed by `reviews/ver61-bounds-ruling.md`. VER-61 set the browser client's bounds
 (`verify.soak_udp.browser_loss_slack_pct` 0.1, `browser_rtt_p50_slack_ms` 17,
 `browser_rtt_p95_slack_ms` 34) from five back-to-back runs on one quiet cloud container at one
 commit. Read them again on the host that runs `ci/nightly.ron` on a schedule.
