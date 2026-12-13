@@ -417,6 +417,9 @@ pub struct MatchRequest {
     pub regions: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
     #[prost(bool, tag = "4")]
     pub crossplay: bool,
+    /// How the client reaches the server (ONLN-31): unset is UDP.
+    #[prost(enumeration = "PlayTransport", tag = "5")]
+    pub transport: i32,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct MatchTicket {
@@ -474,6 +477,10 @@ pub struct ServerAllocation {
     /// SHA-256 of the server image packaging published.
     #[prost(bytes = "vec", tag = "5")]
     pub image: ::prost::alloc::vec::Vec<u8>,
+    /// The https URL of the server's WebTransport gateway, set only for a WebTransport request
+    /// (ONLN-31). Never a certificate hash: a deployed gateway uses the web PKI.
+    #[prost(string, optional, tag = "6")]
+    pub web_gateway: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Session {
@@ -523,6 +530,34 @@ pub struct MatchResult {
     pub schema_hash: u64,
     #[prost(bytes = "vec", tag = "4")]
     pub signature: ::prost::alloc::vec::Vec<u8>,
+}
+/// How a client reaches its server (ONLN-31). A browser cannot send UDP: it plays through the
+/// WebTransport gateway beside the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum PlayTransport {
+    Udp = 0,
+    WebTransport = 1,
+}
+impl PlayTransport {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Udp => "PLAY_TRANSPORT_UDP",
+            Self::WebTransport => "PLAY_TRANSPORT_WEB_TRANSPORT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "PLAY_TRANSPORT_UDP" => Some(Self::Udp),
+            "PLAY_TRANSPORT_WEB_TRANSPORT" => Some(Self::WebTransport),
+            _ => None,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
@@ -725,6 +760,10 @@ pub struct JoinSessionRequest {
     /// 16 bytes.
     #[prost(bytes = "vec", tag = "1")]
     pub session: ::prost::alloc::vec::Vec<u8>,
+    /// How the client reaches the server (ONLN-31): unset is UDP. A WebTransport join to a server
+    /// with no gateway is FAILED_PRECONDITION.
+    #[prost(enumeration = "PlayTransport", tag = "2")]
+    pub transport: i32,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetSessionRequest {}

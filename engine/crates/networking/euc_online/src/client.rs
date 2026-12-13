@@ -10,8 +10,9 @@ use prost::Message;
 use crate::types::{id128_from_wire, id128_to_wire, telemetry_id_from_wire};
 use crate::{
     wire, AccountExport, AccountId, BlockedAccount, MatchRequest, MatchTicket, ModeId, OnlineError,
-    Party, PartyId, PartyInvite, PlatformToken, PlayerProfile, Presence, ProfileBytes, Region,
-    RegionId, ServerAllocation, Session, SessionId, TelemetryId, TicketId, PROFILE_BYTES_MAX,
+    Party, PartyId, PartyInvite, PlatformToken, PlayTransport, PlayerProfile, Presence,
+    ProfileBytes, Region, RegionId, ServerAllocation, Session, SessionId, TelemetryId, TicketId,
+    PROFILE_BYTES_MAX,
 };
 
 /// How often an owner polls [`OnlineClient::party`] while a party screen is open.
@@ -840,8 +841,19 @@ impl<T: OnlineTransport> OnlineClient<T> {
         &mut self,
         session: SessionId,
     ) -> Result<Call<ServerAllocation>, OnlineError> {
+        self.join_session_over(session, PlayTransport::Udp)
+    }
+
+    /// [`Self::join_session`] for a client over `transport` (ONLN-31): a WebTransport join gets
+    /// the server's `web_gateway`, and `FailedPrecondition` where the server has none.
+    pub fn join_session_over(
+        &mut self,
+        session: SessionId,
+        transport: PlayTransport,
+    ) -> Result<Call<ServerAllocation>, OnlineError> {
         let request = wire::JoinSessionRequest {
             session: id128_to_wire(session.0),
+            transport: wire::PlayTransport::from(transport) as i32,
         };
         self.start(Method::JoinSession, &request, |bytes, _, _| {
             wire::ServerAllocation::decode(bytes)
