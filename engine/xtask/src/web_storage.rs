@@ -900,6 +900,9 @@ fn metadata(cargo: &OsStr, root: &Path) -> Result<Vec<scan::Package>, String> {
 /// and the test-only features, as N1 reads it) of `euc_rhi` or a workspace crate with a normal
 /// dependency on it. Such code could name an engine pipeline `test.*`, which the cover ignores.
 pub fn check_test_literals(root: &Path, packages: &[scan::Package]) -> Vec<String> {
+    // Package directories come from cargo, canonical.
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = canonical.as_path();
     let mut found = Vec::new();
     for package in packages
         .iter()
