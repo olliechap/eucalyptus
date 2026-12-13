@@ -4146,7 +4146,7 @@ named gates out, and the check fails on a step whose limit is below its gates' s
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | VER-32, POST-30, VER-36 | todo |
+| P4w | S | VER-32, POST-30, VER-36 | review |
 
 **Goal.** Filed by `reviews/ver32-webgpu-bug-ruling.md`. Take the 3D fixture's WebGPU golden on
 the gate host (SwiftShader on Linux, at the fixture's size). The frame is a fixed index after the
@@ -4162,6 +4162,12 @@ The WebGPU golden against the native lavapipe image is within the cross-backend 
 recorded.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md), VER-32, VER-36, POST-30.
+
+**Built (review).** The golden is `goldens/web/web_3d.png` (640 by 360, the fixture's `SIZE`), the screenshot of the settled frame of run 1 on the gate host: headless Google Chrome for Testing 158.0.8127.88, WebGPU on SwiftShader (`google swiftshader`), Linux. It waits for the qa-lead's approval, and `engine/asset-allowlist.ron` lists it. `xtask web-3d` now compares the screenshot with it after the page's checks (`web_3d::GOLDEN_3D`, `web_3d::golden_check`, `flip_passes` in main.rs, which the 2D smoke now shares): a missing golden fails naming its path, a blank screenshot fails, a screenshot of another size fails naming both sizes, SwiftShader is held to `verify.golden.image_*` (mean 0.01, p99 0.1) and a named GPU to `verify.golden.hardware_image_*`. The last line is `web smoke 3d: the screenshot matches goldens/web/web_3d.png (VER-49)` (it named the golden as skipped before). The screenshot stays held to the page's readback within 2 at the points judged right (VER-40's check), as before. The threshold is the default one, from four runs, all against run 1 by FLIP: run 2 on the gate host mean 0.0014, p99 0.0130, max 0.0367; run 3 on the gate host (through the new compare) mean 0.0015, p99 0.0135, max 0.0373; run 4 on another Chromium build, Playwright's `chrome-headless-shell` (the same version 158.0.8127.88; this container has no Chromium of another version) mean 0.0024, p99 0.0204, max 0.0721. Every point stayed right in every run. Against the native lavapipe image of the same frame (`cargo run -p web_smoke_3d -- --shot`), FLIP gives mean 0.0497, p99 0.2353, max 0.5946, which is past even the hardware limits. The difference is mostly in the shadows: the native frame's shadows are longer and darker to the left of each object. POST-30 recorded no cross-backend FLIP threshold, only the check points' tolerance of 8, which all seven points meet, so the Tests line's cross-backend threshold is not set here; the number is recorded for the qa-lead (see Still open). Tests: `web_3d::tests::a_missing_golden_fails_naming_its_path`, `the_golden_is_compared_only_with_a_drawn_shot_of_its_size`, `the_golden_is_the_fixtures_size_and_in_the_protected_folder` and `the_last_line_names_ver_49_and_each_known_bad_point`. Logs: `ci-logs/p4w/ver49/` on the project files (`ver49-runs.log`, `ver49-golden-runs.log`, each run's shot and console, `native3d.png`, and `cmp3d.png` with the web frame above the native one).
+
+Still open:
+- The qa-lead approves the golden.
+- A cross-backend threshold for the WebGPU frame against lavapipe's, or a WP on why their shadows differ (mean 0.0497, p99 0.2353 today): the qa-lead's call.
 
 ### VER-51 A new pipeline cannot land outside the web-storage cover
 

@@ -56,8 +56,55 @@ pub const VALIDATION_LINE: &str = "euc: validation errors ";
 /// settled in about 185 s on a shared 4-core container (the ruling's Q5 allows a little over
 /// twice that).
 pub const SETTLE_LIMIT_S: u64 = 420;
-/// The last line of a passing run: the golden comparison waits on POST-30 and VER-49.
-pub const GOLDEN_SKIPPED: &str = "web smoke 3d: golden comparison skipped; the WebGPU golden is VER-49 (reviews/ver32-webgpu-bug-ruling.md)";
+/// The fixture's approved WebGPU golden, from the engine directory (VER-49): the screenshot of
+/// the settled frame on SwiftShader on Linux, at [`SIZE`], approved by the qa-lead.
+pub const GOLDEN_3D: &str = "../goldens/web/web_3d.png";
+/// The last line of a passing run, before the known-bad points.
+pub const GOLDEN_MATCHED: &str =
+    "web smoke 3d: the screenshot matches goldens/web/web_3d.png (VER-49)";
+
+/// How the screenshot is held to [`GOLDEN_3D`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoldenLimits3d {
+    /// SwiftShader, where the golden was taken: `verify.golden.image_*`.
+    Software,
+    /// A named GPU: `verify.golden.hardware_image_*` (`euc-verify flip --hardware`, VER-43).
+    Hardware,
+}
+
+/// Whether the screenshot can be compared with the golden, and within which limits: a missing
+/// golden fails naming its path, a blank screenshot fails (the golden is a drawn frame), and a
+/// screenshot of another size fails naming both sizes.
+pub fn golden_check(
+    golden: &Path,
+    shot: &Path,
+    shot_drawn: bool,
+    shot_size: (u32, u32),
+    golden_size: impl FnOnce() -> Result<(u32, u32), String>,
+    adapter: &str,
+) -> Result<GoldenLimits3d, String> {
+    crate::web::golden_present(golden, shot)?;
+    if !shot_drawn {
+        return Err(format!(
+            "the screenshot {} is blank, so it cannot be compared with {}",
+            shot.display(),
+            golden.display()
+        ));
+    }
+    let want = golden_size()?;
+    if shot_size != want {
+        return Err(format!(
+            "the screenshot is {}x{}, not the golden's {}x{}",
+            shot_size.0, shot_size.1, want.0, want.1
+        ));
+    }
+    // The 3D page reports the browser's GPUAdapterInfo, in lower case ("google swiftshader").
+    if adapter.to_ascii_lowercase().contains("swiftshader") {
+        Ok(GoldenLimits3d::Software)
+    } else {
+        Ok(GoldenLimits3d::Hardware)
+    }
+}
 
 /// One check point's outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,6 +272,8 @@ pub struct Smoke3d {
     /// Whether the screenshot of the WebGPU canvas shows the frame (not one flat colour).
     pub shot_drawn: bool,
     pub console: PathBuf,
+    /// The adapter the page logged (`euc: gpu adapter ...`, without the prefix).
+    pub adapter: String,
 }
 
 /// Plays the built 3D fixture in `dir` in headless Chromium on WebGPU, saves a screenshot of the
@@ -364,6 +413,7 @@ pub fn smoke(dir: &Path, shot: &Path) -> Result<Smoke3d, String> {
         shot: shot.to_path_buf(),
         shot_drawn,
         console,
+        adapter,
     })
 }
 
@@ -398,16 +448,16 @@ pub fn shot_matches_readback(
     Ok(())
 }
 
-/// The run's last line: the golden comparison skipped, naming VER-49, and each known-bad point.
+/// The run's last line: the golden matched, naming VER-49, and each known-bad point.
 pub fn last_line() -> String {
     if KNOWN_BAD.is_empty() {
-        return GOLDEN_SKIPPED.to_string();
+        return GOLDEN_MATCHED.to_string();
     }
     let bad: Vec<String> = KNOWN_BAD
         .iter()
         .map(|(name, wp)| format!("{name} ({wp})"))
         .collect();
-    format!("{GOLDEN_SKIPPED}; known bad: {}", bad.join(", "))
+    format!("{GOLDEN_MATCHED}; known bad: {}", bad.join(", "))
 }
 
 /// Saves the page's console beside the screenshot (`<stem>-console.log`).
@@ -590,9 +640,63 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_golden_fails_naming_its_path() {
+        let dir = std::env::temp_dir().join(format!("euc-ver49-a-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let golden = dir.join("web_3d.png");
+        let shot = dir.join("shot.png");
+        let err = golden_check(
+            &golden,
+            &shot,
+            true,
+            SIZE,
+            || Ok(SIZE),
+            "google swiftshader",
+        )
+        .unwrap_err();
+        assert!(err.contains(&golden.display().to_string()), "{err}");
+        assert!(err.contains("no golden"), "{err}");
+    }
+
+    #[test]
+    fn the_golden_is_compared_only_with_a_drawn_shot_of_its_size() {
+        let dir = std::env::temp_dir().join(format!("euc-ver49-b-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let golden = dir.join("web_3d.png");
+        fs::write(&golden, b"png").unwrap();
+        let shot = dir.join("shot.png");
+        let check =
+            |drawn, size, adapter| golden_check(&golden, &shot, drawn, size, || Ok(SIZE), adapter);
+        assert_eq!(
+            check(
+                true,
+                SIZE,
+                "google swiftshader (cpu, the browser's GPUAdapterInfo)"
+            ),
+            Ok(GoldenLimits3d::Software)
+        );
+        assert_eq!(
+            check(true, SIZE, "nvidia ada (discrete-gpu)"),
+            Ok(GoldenLimits3d::Hardware)
+        );
+        let blank = check(false, SIZE, "google swiftshader").unwrap_err();
+        assert!(blank.contains("blank"), "{blank}");
+        let small = check(true, (SIZE.0 - 1, SIZE.1), "google swiftshader").unwrap_err();
+        assert!(small.contains(&format!("{}x{}", SIZE.0, SIZE.1)), "{small}");
+    }
+
+    #[test]
+    fn the_golden_is_the_fixtures_size_and_in_the_protected_folder() {
+        assert!(GOLDEN_3D.starts_with("../goldens/web/"));
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let golden = engine.join(GOLDEN_3D);
+        assert_eq!(image::image_dimensions(&golden).unwrap(), SIZE);
+    }
+
+    #[test]
     fn the_last_line_names_ver_49_and_each_known_bad_point() {
         let line = last_line();
-        assert!(line.starts_with(GOLDEN_SKIPPED), "{line}");
+        assert!(line.starts_with(GOLDEN_MATCHED), "{line}");
         assert!(line.contains("VER-49"), "{line}");
         for (name, wp) in KNOWN_BAD {
             assert!(line.contains(&format!("{name} ({wp})")), "{line}");
