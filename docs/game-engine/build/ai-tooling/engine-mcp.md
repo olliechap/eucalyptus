@@ -1948,14 +1948,26 @@ resources_read`, `Subscriptions::read`), so a stdio connection whose grants lack
 (the permission `tasks_get` needs) reads every task and hears of every change, and nothing is
 audited. The permission model is the module's "Human review required".
 
-**Scope.** Live task reads, subscriptions and the updates they send require the permission
+**Read first.** MCP-12's Built paragraph; `euc_engine_mcp/src/mcp.rs` (`handle`, `resources_read`, `resources_subscribe`, `poll_updates`), `src/subscriptions.rs`; `euc_agent_surface`'s `Registry::permits`, `Registry::audit` and `AuditEntry`.
+
+**Change.** `engine/crates/ai-tooling/euc_engine_mcp/src/mcp.rs` only.
+
+**API.** None public. A refused live read or subscribe is JSON-RPC error `-32003` (server range) whose message names the permission.
+
+**Steps.** Live task reads, subscriptions and the updates they send require the permission
 `tasks_get` requires, checked against the connection's grants and token as a tool call is; a
 refusal is a JSON-RPC error naming the permission; each read and subscribe is written to the
 audit log like a call. `resources/templates/list` lists the task template only when it is granted.
 
+**Tests.** `live_task_resources_answer_to_the_grants`: a connection granted only `capture` is refused a task read and a subscription and sees no template, with two `Denied` audit lines; one granted `catalogue.read` gets both and the template, with two `Ok` lines.
+
+**Settings.** None.
+
 **Done when.** A test where a connection granted only `capture` is refused a task read and a
 subscription, and one granted `catalogue.read` gets both, with audit lines;
 `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
+
+**Review.** The permission is the one `tasks_get` declares; stored results are unchanged; the permission model is the module's human review.
 
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (permissions, resources).
 

@@ -652,7 +652,13 @@ fixed the same defect in the voxel tools; PROC-12 applied that fix). `write_map`
 file `.<name>.<pid>.tmp` with `fs::write`, which follows a link at that name and truncates its
 target, so a link planted there makes a paint write outside the root.
 
-**Scope.**
+**Read first.** `euc_tilemap/src/agent_surface.rs` (`read_map`, `write_map`, `resolve`); VOX-15's `read_regular` in `euc_voxel_bake/src/agent_surface.rs`; `src/agent_surface_tests.rs`.
+
+**Change.** `engine/crates/world/euc_tilemap/src/agent_surface.rs`, `src/agent_surface_tests.rs`, `Cargo.toml` (`libc` under `tools`, as `euc_voxel_bake` has it).
+
+**API.** None: both functions are private.
+
+**Steps.**
 - Read as VOX-15's `read_regular` does: on unix open with `O_NOFOLLOW | O_NONBLOCK`, refuse
   `ELOOP` and anything whose opened handle is not a regular file, check the size on the handle,
   and keep the read bounded at `MAX_MAP_BYTES + 1`.
@@ -663,7 +669,11 @@ target, so a link planted there makes a paint write outside the root.
 each reading tool; a link at the temp name makes a paint fail and leaves the link's target byte
 for byte; the existing tests pass.
 
+**Settings.** None.
+
 **Done when.** `cargo test -p euc_tilemap --features tools`; `cargo run -p xtask -- ci`.
+
+**Review.** The size check and the read are on one handle; the temp file is never followed or truncated; no `unsafe` (the crate forbids it).
 
 **Spec.** [tilemap.md](../../modules/world/tilemap.md) (Agent surface); VOX-15 in
 [voxel.md](../rendering/voxel.md).

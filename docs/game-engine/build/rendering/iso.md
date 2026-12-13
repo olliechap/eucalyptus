@@ -3300,7 +3300,13 @@ took ISO-43. Two loose ends of the iso work:
   after changing a ramp in the palette. Since ISO-42 a changed palette reshades by itself, as the
   same doc's first paragraph, `unshade_baked`'s doc and the guide say (round 2 guide review E5).
 
-**Scope.**
+**Read first.** `engine/ci/pre-merge.ron` (the mono-font steps); `euc_build`'s `ci.rs` test `the_pre_merge_pipeline_reads`; `euc_iso/src/bake.rs` (`shade_baked`, `unshade_baked`); ISO-37, ISO-42 and ISO-46's Built paragraphs.
+
+**Change.** `engine/ci/pre-merge.ron`; `engine/crates/build-ops/euc_build/src/ci.rs` (the pinned step list); `engine/crates/rendering/euc_iso/src/bake.rs` (a doc comment).
+
+**API.** None.
+
+**Steps.**
 - Add two steps to `ci/pre-merge.ron`, beside the mono-font clippy steps:
   `(name: "clippy iso png", step: Cargo(["clippy", "-p", "euc_iso", "--features", "png", "--all-targets", "--", "-D", "warnings"]))`
   and a test step that runs the `png` tests without re-running the crate's GPU tests:
@@ -3320,9 +3326,13 @@ took ISO-43. Two loose ends of the iso work:
 `encode_round_trips_any_buffer_and_scales`, `encode_refuses_empty_and_mismatched_buffers` and
 `a_frames_png_goes_through_encode`.
 
+**Settings.** None.
+
 **Done when.** `cargo test -p euc_build` (the pinned step list), `cargo run -p xtask -- ci` with
 the two new steps run, and `cargo doc -p euc_iso` clean. The targeted gate follows the reader
 table: a `pre-merge.ron` change runs `cargo test -p euc_build`.
+
+**Review.** The test step runs only the CPU `png` tests (no GPU test twice); the step names match the pinned list; `pre-merge.ron` is a qa-lead path.
 
 **Spec.** [rendering/iso.md](../../modules/rendering/iso.md).
 

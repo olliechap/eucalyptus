@@ -1284,14 +1284,26 @@ Windows, a file held open), the install is untouched, but the next `recover` or 
 sees the install present, reports `Recovery::Finished`, and deletes the verified staging and the
 downloads, so a launcher believes the new build is installed.
 
-**Scope.** `recover` reports `Finished` only when the install's manifest hash is the journal's
+**Read first.** PKG-06's Built paragraph; `euc_package/src/apply.rs` (`apply_until`, `recover`, `link_or_copy`, `set_executable`) and its tests `a_swap_cut_between_its_renames_is_finished_or_rolled_back` and `an_interrupted_download_and_apply_resume_where_they_stopped`; `PackageManifest::from_bytes`.
+
+**Change.** `engine/crates/build-ops/euc_package/src/apply.rs` only.
+
+**API.** None: `Recovery` keeps its variants; a swap that never moved the install is `Recovery::Nothing`.
+
+**Steps.** `recover` reports `Finished` only when the install's manifest hash is the journal's
 `to` (or `old/` holds the previous build); a swap that never moved the install resumes from
 staging or reports that nothing changed, keeping the downloads. On a resumed apply, a staged
 file that is a hard link into the install is not `chmod`ed (its mode is the old file's).
 
+**Tests.** A swap whose first rename fails: the install is the old build, `recover` does not report `Finished`, and the next apply swaps without downloading again; a resumed apply leaves a linked file's mode.
+
+**Settings.** None.
+
 **Done when.** A test where the first rename fails: the install is the old build, `recover`
 does not report `Finished`, and the next `apply` swaps without downloading again; the
 hard-link mode test; `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
+
+**Review.** `recover` never deletes staging or downloads unless the install is the journal's build or the old build is aside; no `unsafe` (module rule 5).
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (patching).
 
