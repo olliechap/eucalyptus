@@ -1,22 +1,32 @@
 //! Instancing at volume (GEOM-15): instanced draws, per-instance cull data and instance batches.
 //!
-//! The instance cull keeps an instance by writing one entry into its draw bin. Before anything
-//! draws, the batcher regroups each bin's entries into one instanced draw per mesh and LOD, so a
-//! forest of a few tree meshes draws in a few dozen indirect draws however many trees it has.
-//! It runs on the GPU in four compute passes with no CPU work per instance:
+//! The instance cull keeps an instance by appending one entry, its visible-list word and its
+//! draw bin, to a scratch list. Before anything draws, the batcher regroups the entries into one
+//! instanced draw per bin, mesh and LOD, so a forest of a few tree meshes draws in a few dozen
+//! indirect draws however many trees it has. It runs on the GPU in four compute passes with no
+//! CPU work per instance:
 //!
-//! 1. `batch_count`: each entry counts itself against its `(bin, geometry, LOD)` key and keeps
-//!    its place in that key's run (in its own draw argument entry, as scratch).
+//! 1. `batch_count`: each entry counts itself against its `(bin, geometry, LOD)` key.
 //! 2. `batch_scan`: per bin, one workgroup turns the counts into each key's first entry and draw
-//!    index, keys in order, so the draws of a bin come out sorted by geometry and LOD.
+//!    index within the bin, keys in order, so the draws of a bin come out sorted by geometry and
+//!    LOD, and the bin's entry and draw totals.
 //! 3. `batch_scatter`: each entry writes its `slot | lod << 28` word to its key's run in the
-//!    bin's visible list, and clears its scratch.
+//!    visible list, after the entries of every bin before its own (the global scan).
 //! 4. `batch_draws`: each key with entries writes one draw, `instance_count` entries from its
 //!    run, and the bin's count becomes its number of draws.
 //!
+//! The lists scale with draws, not with instances times bins (GEOM-30, [`DrawListLayout`]): the
+//! draw arguments hold [`DrawListLayout::stride`] draws a bin (the batch keys, or the scene's
+//! capacity where that is smaller), and the visible list is one list of the scene's capacity,
+//! partitioned by bin, followed by the scratch (two words a slot). Every per-slot list is at most
+//! 12 bytes a slot, below the scene's own 32-byte records, so whatever capacity the scene admits
+//! on a device, its lists fit the same storage binding.
+//!
 //! The renderer's contract is unchanged: entry `first_instance + i` of the visible list names
-//! the instance a draw's `i`th instance is. The batcher runs on both culling passes' lists, the
-//! debug view's occlusion-culled bins and shadow views; a frozen view replays the batched lists.
+//! the instance a draw's `i`th instance is, and bin `b`'s draws start at entry `b * stride` of
+//! the arguments ([`euc_renderer::draw_stride`]). The batcher runs on both culling passes'
+//! lists, the debug view's occlusion-culled bins and shadow views; a frozen view replays the
+//! batched lists.
 //!
 //! [`InstanceCulling`] gives instances a LOD bias and a draw distance range
 //! ([`InstanceCullData`]), read by the cull from a per-slot buffer that is written only when the
@@ -69,6 +79,12 @@ struct BatchParams {
     keys: u32,
     // The draws of bins 0 to `count_draws - 1` are counted into `stats[12]`.
     count_draws: u32,
+    // Draw arguments a bin: bin `b`'s draws start at entry `b * stride` (`crate::DrawListLayout`).
+    stride: u32,
+    // The stats word counting the entries in the scratch: 14 for the first pass, 15 the late.
+    entries: u32,
+    pad0: u32,
+    pad1: u32,
 };
 struct DrawArgs {
     index_count: u32,
@@ -80,8 +96,11 @@ struct DrawArgs {
 @group(2) @binding(0) var<uniform> bp: BatchParams;
 @group(2) @binding(1) var<storage, read_write> args: array<DrawArgs>;
 @group(2) @binding(2) var<storage, read_write> counts: array<u32>;
+// The visible list, `capacity` words, then the cull's scratch: two words an entry, its word and
+// its bin.
 @group(2) @binding(3) var<storage, read_write> visible: array<u32>;
-// Four words a bin (entries, draws), then four a key of each bin (count, first entry, draw).
+// Four words a bin (entries, draws), then four a key of each bin (count, first entry in the
+// bin, draw, entries placed).
 @group(2) @binding(4) var<storage, read_write> table: array<atomic<u32>>;
 @group(2) @binding(5) var<storage, read_write> stats: array<atomic<u32>>;
 
@@ -91,36 +110,36 @@ fn entry_of(bin: u32, key: u32) -> u32 {
     return HEADER + (bin * bp.keys + key) * 4u;
 }
 
-// The bin and index of the `i`th kept entry over all bins, or `bp.bins` past the last.
-fn locate(i: u32) -> vec2<u32> {
-    var rest = i;
-    for (var b = 0u; b < bp.bins; b = b + 1u) {
-        let n = counts[b];
-        if (rest < n) {
-            return vec2<u32>(b, rest);
-        }
-        rest = rest - n;
-    }
-    return vec2<u32>(bp.bins, 0u);
-}
-
 fn key_of(word: u32) -> u32 {
     let g = instance_geometry(draw_slot(word));
     return min(g, bp.keys / 4u - 1u) * 4u + ((word >> 28u) & 3u);
 }
 
+// The scratch entry `i`, `(word, bin)`, or a bin of `bp.bins` past the last entry.
+fn scratch(i: u32) -> vec2<u32> {
+    if (i >= atomicLoad(&stats[bp.entries])) {
+        return vec2<u32>(0u, bp.bins);
+    }
+    let at = bp.capacity + 2u * i;
+    return vec2<u32>(visible[at], min(visible[at + 1u], bp.bins));
+}
+
+// The first entry of `bin` in the visible list: the entries of every bin before it.
+fn bin_base(bin: u32) -> u32 {
+    var base = 0u;
+    for (var b = 0u; b < bin; b = b + 1u) {
+        base = base + atomicLoad(&table[b * 4u]);
+    }
+    return base;
+}
+
 @compute @workgroup_size(64)
 fn batch_count(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let at = locate(gid.x);
-    if (at.x >= bp.bins) {
+    let e = scratch(gid.x);
+    if (e.y >= bp.bins) {
         return;
     }
-    let i = at.x * bp.capacity + at.y;
-    let word = visible[i];
-    let key = key_of(word);
-    let local = atomicAdd(&table[entry_of(at.x, key)], 1u);
-    // Scratch until `batch_scatter`: the word, its place in the key's run, the key.
-    args[i] = DrawArgs(word, local, key, 0, 0u);
+    atomicAdd(&table[entry_of(e.y, key_of(e.x))], 1u);
 }
 
 var<workgroup> sums: array<vec2<u32>, 64>;
@@ -161,17 +180,17 @@ fn batch_scan(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
     }
 }
 
+// Each entry goes to its key's run in the visible list: the bins one after another, each bin's
+// keys in order.
 @compute @workgroup_size(64)
 fn batch_scatter(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let at = locate(gid.x);
-    if (at.x >= bp.bins) {
+    let s = scratch(gid.x);
+    if (s.y >= bp.bins) {
         return;
     }
-    let i = at.x * bp.capacity + at.y;
-    let scratch = args[i];
-    let first = atomicLoad(&table[entry_of(at.x, scratch.first_index) + 1u]);
-    visible[at.x * bp.capacity + first + scratch.instance_count] = scratch.index_count;
-    args[i] = DrawArgs(0u, 0u, 0u, 0, 0u);
+    let e = entry_of(s.y, key_of(s.x));
+    let first = bin_base(s.y) + atomicLoad(&table[e + 1u]);
+    visible[first + atomicAdd(&table[e + 3u], 1u)] = s.x;
 }
 
 @compute @workgroup_size(64)
@@ -194,8 +213,8 @@ fn batch_draws(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let range = geometries[k / 4u].lods[k % 4u];
-    let first = b * bp.capacity + atomicLoad(&table[e + 1u]);
-    let at = b * bp.capacity + atomicLoad(&table[e + 2u]);
+    let first = bin_base(b) + atomicLoad(&table[e + 1u]);
+    let at = b * bp.stride + atomicLoad(&table[e + 2u]);
     args[at] = DrawArgs(range.x, n, range.y, bitcast<i32>(range.z), first);
 }
 "#;
@@ -222,9 +241,13 @@ pub(crate) struct BatchRun {
     pub capacity: u32,
     pub bins: u32,
     pub keys: u32,
+    /// Draw arguments a bin ([`DrawListLayout::stride`]).
+    pub stride: u32,
     /// Threads per entry pass: at least the entries over all bins (each instance is in at most
     /// one bin of a set of lists).
     pub entries: u32,
+    /// The stats word counting the scratch's entries: the first pass's, or the late pass's.
+    pub late: bool,
     /// The leading bins whose draws are counted into the view's draw count: the
     /// [`euc_renderer::DRAW_BINS`] bins drawn, plus a shadow view's fading bins
     /// ([`euc_renderer::SHADOW_FADE_BINS`]), but never the debug view's culled bins.
@@ -234,6 +257,85 @@ pub(crate) struct BatchRun {
 /// Bytes of the batch table for `bins` bins of `keys` keys.
 pub(crate) fn table_size(bins: u32, keys: u32) -> u64 {
     (TABLE_HEADER_WORDS + bins as u64 * keys as u64 * 4) * 4
+}
+
+/// Bytes of the batcher's parameters.
+pub(crate) const BATCH_PARAMS_BYTES: u64 = 32;
+
+/// The stats word counting the first pass's scratch entries; the late pass counts in the next.
+pub(crate) const ENTRY_COUNT_WORD: u32 = 14;
+
+/// Bytes of an indexed indirect draw.
+const ARGS_STRIDE: u64 = euc_renderer::DRAW_ARGS_STRIDE;
+
+/// The size of one set of per-view draw lists (GEOM-30): what the cull, the batcher and every
+/// pass that draws them bind. With batching the draw arguments hold [`Self::stride`] draws a bin
+/// and the visible list is one list of the scene's capacity, then the cull's scratch; without
+/// it each kept instance has its own draw, and every bin room for every slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrawListLayout {
+    /// Draw bins: [`euc_renderer::DRAW_BINS`], or more for a shadow view's fading bins or the
+    /// debug view's culled bins.
+    pub bins: u32,
+    /// The scene's capacity in slots.
+    pub capacity: u32,
+    /// Batch keys: four LODs for every geometry slot.
+    pub keys: u32,
+    /// Whether the batcher regroups the lists.
+    pub batched: bool,
+}
+
+impl DrawListLayout {
+    /// Draws a bin has room for: a bin draws at most one draw per key, and at most one per
+    /// instance; without batching, one per slot.
+    pub fn stride(&self) -> u32 {
+        if self.batched {
+            self.keys.min(self.capacity).max(1)
+        } else {
+            self.capacity.max(1)
+        }
+    }
+
+    /// Bytes of the draw arguments, [`euc_renderer::DRAW_ARGS`].
+    pub fn args_bytes(&self) -> u64 {
+        u64::from(self.bins) * u64::from(self.stride()) * ARGS_STRIDE
+    }
+
+    /// Bytes of the draw counts, a word a bin, [`euc_renderer::DRAW_COUNTS`].
+    pub fn counts_bytes(&self) -> u64 {
+        (u64::from(self.bins) * 4).max(16)
+    }
+
+    /// Bytes of the visible list, [`euc_renderer::DRAW_VISIBLE`]: with batching the list and
+    /// the scratch, three words a slot; without, a word a slot of every bin.
+    pub fn visible_bytes(&self) -> u64 {
+        let words = if self.batched {
+            3
+        } else {
+            u64::from(self.bins)
+        };
+        (words * u64::from(self.capacity) * 4).max(16)
+    }
+
+    /// Bytes of the batcher's table, 0 without batching.
+    pub fn table_bytes(&self) -> u64 {
+        if self.batched {
+            table_size(self.bins, self.keys)
+        } else {
+            0
+        }
+    }
+
+    /// Every buffer the cull and the batcher bind for these lists, with its graph name and its
+    /// bytes: the draw arguments, the counts, the visible list and the batch table.
+    pub fn bindings(&self) -> [(&'static str, u64); 4] {
+        [
+            (euc_renderer::DRAW_ARGS, self.args_bytes()),
+            (euc_renderer::DRAW_COUNTS, self.counts_bytes()),
+            (euc_renderer::DRAW_VISIBLE, self.visible_bytes()),
+            (crate::culling::BATCH_TABLE, self.table_bytes()),
+        ]
+    }
 }
 
 /// The batch keys for a scene: four LODs for every geometry slot.
@@ -283,8 +385,18 @@ impl Batcher {
         scene_group: euc_rhi::BindGroup,
         run: BatchRun,
     ) {
-        let mut bytes = Vec::with_capacity(16);
-        for word in [run.capacity, run.bins, run.keys, run.count_draws] {
+        let mut bytes = Vec::with_capacity(BATCH_PARAMS_BYTES as usize);
+        let entries = ENTRY_COUNT_WORD + u32::from(run.late);
+        for word in [
+            run.capacity,
+            run.bins,
+            run.keys,
+            run.count_draws,
+            run.stride,
+            entries,
+            0,
+            0,
+        ] {
             bytes.extend(word.to_le_bytes());
         }
         ctx.encoder.update_buffer(run.params, 0, &bytes);
@@ -336,6 +448,74 @@ pub fn batch_draws(kept: &[(GeometryId, u32)]) -> Vec<(GeometryId, u32, u32)> {
     runs.into_iter()
         .map(|((g, lod), n)| (GeometryId(g), lod, n))
         .collect()
+}
+
+/// One set of per-view draw lists as the batcher leaves them ([`DrawListLayout`]): the draw
+/// arguments, `[index_count, instance_count, first_index, base_vertex, first_instance]` with bin
+/// `b`'s at `b * stride`, the draw count of each bin, and the visible list's used entries.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DrawLists {
+    pub args: Vec<[u32; 5]>,
+    pub counts: Vec<u32>,
+    pub visible: Vec<u32>,
+}
+
+impl DrawLists {
+    /// The same lists with each draw's run of the visible list sorted: the GPU places the
+    /// entries of one key in any order.
+    pub fn canonical(mut self) -> Self {
+        for draw in &self.args {
+            let (first, n) = (draw[4] as usize, draw[1] as usize);
+            if n > 0 && first + n <= self.visible.len() {
+                self.visible[first..first + n].sort_unstable();
+            }
+        }
+        self
+    }
+}
+
+/// The CPU twin of the batched lists (GEOM-30): `entries` are the kept instances as the cull
+/// appends them, `(bin, geometry, word)`, the word being the visible list's `slot | lod << 28`
+/// (a culled entry's LOD plus four, a fading entry's bits); `range` gives a geometry's LOD's
+/// `(index_count, first_index, base_vertex)`. Bins come one after another in the visible list,
+/// each bin's draws sorted by geometry and LOD, and each draw's run in `entries`' order.
+/// Entries past `layout`'s bins are dropped, as the GPU drops them.
+pub fn draw_lists(
+    layout: &DrawListLayout,
+    entries: &[(u32, GeometryId, u32)],
+    range: impl Fn(GeometryId, u32) -> (u32, u32, i32),
+) -> DrawLists {
+    let keys = layout.keys.max(LODS);
+    let key_of =
+        |geometry: GeometryId, word: u32| (geometry.0.min(keys / LODS - 1), (word >> 28) & 3);
+    let mut runs: BTreeMap<(u32, (u32, u32)), Vec<u32>> = BTreeMap::new();
+    for (bin, geometry, word) in entries {
+        if *bin < layout.bins {
+            runs.entry((*bin, key_of(*geometry, *word)))
+                .or_default()
+                .push(*word);
+        }
+    }
+    let stride = layout.stride() as usize;
+    let mut lists = DrawLists {
+        args: vec![[0; 5]; layout.bins as usize * stride],
+        counts: vec![0; layout.bins as usize],
+        visible: Vec::new(),
+    };
+    for ((bin, (g, lod)), words) in runs {
+        let draw = lists.counts[bin as usize] as usize;
+        let (index_count, first_index, base_vertex) = range(GeometryId(g), lod);
+        lists.args[bin as usize * stride + draw] = [
+            index_count,
+            words.len() as u32,
+            first_index,
+            base_vertex as u32,
+            lists.visible.len() as u32,
+        ];
+        lists.counts[bin as usize] += 1;
+        lists.visible.extend(words);
+    }
+    lists
 }
 
 /// An instance's own culling: a LOD bias, a draw distance range and the distance it is drawn
@@ -925,6 +1105,106 @@ mod tests {
         let kept = [(a, 0), (b, 1), (a, 0), (a, 2), (b, 1), (a, 4)];
         // A culled entry's LOD word is its LOD plus four.
         assert_eq!(batch_draws(&kept), vec![(b, 1, 2), (a, 0, 3), (a, 2, 1)]);
+    }
+
+    /// The splitmix64 step: a seeded stream for the property test.
+    fn next(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// GEOM-30's twin, against random kept sets: the bins come one after another in one
+    /// visible list, each bin's draws fit its stride, come sorted by geometry and LOD and name
+    /// runs of their own key, and every kept entry is in exactly one run.
+    #[test]
+    fn the_cpu_twin_partitions_one_visible_list_by_bin() {
+        let mut state = 0x0006_e030;
+        for case in 0..300 {
+            let geometries = 1 + (next(&mut state) % 6) as u32;
+            let bins = [8, 10, 16][(next(&mut state) % 3) as usize];
+            let capacity = 1 + (next(&mut state) % 64) as u32;
+            let layout = DrawListLayout {
+                bins,
+                capacity,
+                keys: geometries * LODS,
+                batched: true,
+            };
+            let kept = (next(&mut state) % u64::from(capacity + 1)) as u32;
+            let entries: Vec<(u32, GeometryId, u32)> = (0..kept)
+                .map(|slot| {
+                    let bin = (next(&mut state) % u64::from(bins)) as u32;
+                    let g = GeometryId((next(&mut state) % u64::from(geometries)) as u32);
+                    let lod = (next(&mut state) % 4) as u32 + if bin >= 8 { 4 } else { 0 };
+                    (bin, g, slot | lod << 28)
+                })
+                .collect();
+            let range = |g: GeometryId, lod: u32| (3 * (g.0 + 1), 100 * g.0 + lod, -(lod as i32));
+            let lists = draw_lists(&layout, &entries, range);
+            let stride = layout.stride() as usize;
+            assert_eq!(lists.args.len(), bins as usize * stride, "case {case}");
+            assert_eq!(lists.visible.len(), entries.len(), "case {case}");
+            let mut next_first = 0;
+            let mut seen = vec![false; kept as usize];
+            for bin in 0..bins as usize {
+                let draws = lists.counts[bin] as usize;
+                assert!(draws <= stride, "case {case}: bin {bin}");
+                let bin_entries: Vec<_> = entries.iter().filter(|e| e.0 == bin as u32).collect();
+                let mut keys = Vec::new();
+                for d in 0..stride {
+                    let [count, n, first_index, base_vertex, first] = lists.args[bin * stride + d];
+                    if d >= draws {
+                        assert_eq!([count, n, first_index, base_vertex, first], [0; 5]);
+                        continue;
+                    }
+                    assert_eq!(first, next_first, "case {case}: the global scan");
+                    next_first += n;
+                    let run = &lists.visible[first as usize..(first + n) as usize];
+                    let g = bin_entries
+                        .iter()
+                        .find(|e| e.2 == run[0])
+                        .map(|e| e.1)
+                        .unwrap();
+                    let lod = (run[0] >> 28) & 3;
+                    assert_eq!(
+                        (count, first_index, base_vertex as i32),
+                        range(g, lod),
+                        "case {case}"
+                    );
+                    for word in run {
+                        let e = bin_entries.iter().find(|e| e.2 == *word).unwrap();
+                        assert_eq!((e.1, (e.2 >> 28) & 3), (g, lod), "case {case}");
+                        let slot = (word & 0x0fff_ffff) as usize;
+                        assert!(!seen[slot], "case {case}: {slot} twice");
+                        seen[slot] = true;
+                    }
+                    keys.push((g.0, lod));
+                }
+                assert!(
+                    keys.windows(2).all(|w| w[0] < w[1]),
+                    "case {case}: {keys:?}"
+                );
+                let held: u32 = (0..draws).map(|d| lists.args[bin * stride + d][1]).sum();
+                assert_eq!(held as usize, bin_entries.len(), "case {case}: bin {bin}");
+            }
+            assert!(seen.iter().all(|s| *s), "case {case}");
+            // The twin agrees with the per-bin draws of `batch_draws`.
+            for bin in 0..bins {
+                let kept: Vec<_> = entries
+                    .iter()
+                    .filter(|e| e.0 == bin)
+                    .map(|e| (e.1, e.2 >> 28))
+                    .collect();
+                let want = batch_draws(&kept);
+                let base = (bin as usize) * stride;
+                let got: Vec<_> = (0..lists.counts[bin as usize] as usize)
+                    .map(|d| lists.args[base + d][1])
+                    .collect();
+                assert_eq!(got, want.iter().map(|w| w.2).collect::<Vec<_>>());
+            }
+        }
     }
 
     #[test]

@@ -37,7 +37,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::impostor::{Impostors, IMPOSTOR_HANDOVER};
 use crate::instancing::{
-    batch_keys, table_size, BatchRun, Batcher, CullDataBuffer, InstanceCulling, CULL_TABLE_WGSL,
+    batch_keys, BatchRun, Batcher, CullDataBuffer, DrawListLayout, InstanceCulling,
+    BATCH_PARAMS_BYTES, CULL_TABLE_WGSL,
 };
 use crate::meshlet::{MeshletCull, MeshletPath, MeshletReader, Meshlets};
 use crate::visbuffer::{
@@ -53,9 +54,8 @@ use euc_renderer::{
     visbuffer_active, BufferWrite, BuildContext, GpuScene, GraphBufferDesc, GraphTexture,
     GraphTextureDesc, InsertionPoint, PassContext, PassKind, PrepareContext, Projection,
     RenderError, RenderFeature, RenderGraph, ResourceUse, TextureRead, TextureWrite, UseKind, View,
-    ViewId, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE,
-    GBUFFER_DEPTH, LATE_DRAW_ARGS, LATE_DRAW_COUNTS, LATE_DRAW_VISIBLE, SHADOW_FADE_BINS,
-    VIS_CLUSTERS, VIS_IDS,
+    ViewId, ViewKind, DRAW_ARGS, DRAW_BINS, DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_DEPTH,
+    LATE_DRAW_ARGS, LATE_DRAW_COUNTS, LATE_DRAW_VISIBLE, SHADOW_FADE_BINS, VIS_CLUSTERS, VIS_IDS,
 };
 use euc_rhi::{
     AccessScope, BindGroupDesc, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry,
@@ -85,14 +85,21 @@ pub const IMPOSTER_FADE_M: &str = "geo.imposter_fade_m";
 /// default is 8) cull without it, and the renderer's own id raster draws the visibility buffer
 /// there. The cull without it binds the scene's and five of its own, within 8 (GEOM-28).
 pub const VIS_CULL_STORAGE_BUFFERS: u32 = euc_renderer::SCENE_STORAGE_BUFFERS + 8;
-/// `u32` counters in a view's stats buffer ([`CullStats`]).
+/// `u32` counters in a view's stats buffer ([`CullStats`] in words 0 to 13; words 14 and 15
+/// count the first and the late pass's entries in the batcher's scratch, GEOM-30).
 const STATS_WORDS: u64 = 16;
 /// Words of a view's stats buffer before the first pass's occlusion-culled instances: the
 /// stats, then the candidates' count and three words of padding; one `slot | lod << 28` word
 /// each follows, one per scene slot.
 const CANDIDATE_WORDS: u64 = STATS_WORDS + 4;
+/// The most geometry slots whose per-view draw lists fit a 128 MiB storage binding (WebGPU's and
+/// lavapipe's) in every view kind, at any scene capacity (GEOM-30): the debug view's 16 bins of
+/// four LODs a geometry, 20 bytes a draw. The lists scale with the scene's capacity only below
+/// 12 bytes a slot, so the batch keys are what bounds them; past this many geometries
+/// [`check_draw_lists`] may refuse the frame by name.
+pub const MAX_BOUNDED_GEOMETRIES: u32 = 104_857;
 /// The batcher's table, per view ([`crate::instancing`]).
-const BATCH_TABLE: &str = "geometry.batch.table";
+pub(crate) const BATCH_TABLE: &str = "geometry.batch.table";
 
 const CULL_WGSL: &str = r#"
 struct CullParams {
@@ -145,6 +152,12 @@ const FLAG_MESHLET_SLOTS: u32 = 32u;
 const FLAG_CULL_DATA: u32 = 64u;
 // Hand instances past their impostor distance to the impostor path (GEOM-24).
 const FLAG_IMPOSTORS: u32 = 128u;
+// The batcher regroups the lists (GEOM-30): each kept instance appends its entry, its word and
+// its bin, to the scratch after the visible list's `capacity` words, counted at `ENTRIES` (the
+// first pass) or `ENTRIES + 1` (the late pass), and the batcher writes the draws. Without it
+// each kept instance writes its own draw at `bin * capacity`.
+const FLAG_BATCH: u32 = 256u;
+const ENTRIES: u32 = 14u;
 // The renderer's draw bins (`euc_renderer::bin_of`): skinned adds 1, mirrored
 // (`INSTANCE_MIRRORED`) adds 2, a two-sided material (`MATERIAL_TWO_SIDED`) adds 4.
 const DRAW_BINS: u32 = 8u;
@@ -170,6 +183,21 @@ fn hand_over(slot: u32, kind: u32) {
     let n = atomicAdd(&handover[kind * 4u], 6u) / 6u;
     let first = atomicLoad(&handover[kind * 4u + 2u]) / 6u;
     atomicStore(&handover[first + n], slot);
+}
+
+// Keeps `slot`'s entry `word` at `lod` in draw bin `bin`.
+fn keep(bin: u32, word: u32, geometry: u32, lod: u32, late: bool) {
+    if ((params.flags & FLAG_BATCH) != 0u) {
+        let i = atomicAdd(&stats[ENTRIES + u32(late)], 1u);
+        visible_out[params.capacity + 2u * i] = word;
+        visible_out[params.capacity + 2u * i + 1u] = bin;
+        return;
+    }
+    let index = atomicAdd(&counts[bin], 1u);
+    let at = bin * params.capacity + index;
+    let range = geometries[geometry].lods[lod];
+    args[at] = DrawArgs(range.x, 1u, range.y, bitcast<i32>(range.z), at);
+    visible_out[at] = word;
 }
 
 "#;
@@ -431,21 +459,12 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         if ((params.flags & FLAG_LIST_CULLED) == 0u) {
             return;
         }
-        bin = bin + DRAW_BINS;
-        let index = atomicAdd(&counts[bin], 1u);
-        let at = bin * params.capacity + index;
-        let range = geometries[info.x].lods[lod];
-        args[at] = DrawArgs(range.x, 1u, range.y, bitcast<i32>(range.z), at);
-        visible_out[at] = slot | ((lod + 4u) << 28u);
+        keep(bin + DRAW_BINS, slot | ((lod + 4u) << 28u), info.x, lod, false);
         return;
     }
     atomicAdd(&stats[3], 1u);
     atomicAdd(&stats[4u + lod], 1u);
-    let index = atomicAdd(&counts[bin], 1u);
-    let at = bin * params.capacity + index;
-    let range = geometries[info.x].lods[lod];
-    args[at] = DrawArgs(range.x, 1u, range.y, bitcast<i32>(range.z), at);
-    visible_out[at] = slot | (lod << 28u) | fade_word;
+    keep(bin, slot | (lod << 28u) | fade_word, info.x, lod, false);
     write_clusters(slot, info, lod, false, fade);
 }
 
@@ -469,12 +488,7 @@ fn cull_late(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicAdd(&stats[3], 1u);
     atomicAdd(&stats[4u + lod], 1u);
     atomicAdd(&stats[8], 1u);
-    let bin = draw_bin(info);
-    let index = atomicAdd(&counts[bin], 1u);
-    let at = bin * params.capacity + index;
-    let range = geometries[info.x].lods[lod];
-    args[at] = DrawArgs(range.x, 1u, range.y, bitcast<i32>(range.z), at);
-    visible_out[at] = slot | (lod << 28u);
+    keep(draw_bin(info), slot | (lod << 28u), info.x, lod, true);
     write_clusters(slot, info, lod, true, 0u);
 }
 "#;
@@ -591,6 +605,52 @@ impl CullStatsReader {
     }
 }
 
+/// A shared handle to the draw lists frozen views captured (`geo.freeze_culling`), for
+/// comparing the GPU's batched lists with the CPU twin ([`crate::draw_lists`]). For tests.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct FrozenLists(Arc<Mutex<HashMap<ViewId, FrozenEntry>>>);
+
+/// A frozen view's arguments, counts and visible list, and its snapshot key.
+type FrozenEntry = ([Buffer; 3], [u32; 5]);
+
+impl FrozenLists {
+    /// `view`'s frozen lists as the frame freezing began wrote them, waiting for the GPU: the
+    /// arguments of every bin, the counts and the visible list's used entries.
+    pub fn read(&self, device: &Device, view: ViewId) -> Option<crate::DrawLists> {
+        let ([args, counts, visible], key) = *self.0.lock().ok()?.get(&view)?;
+        let words = |buffer: Buffer| -> Option<Vec<u32>> {
+            let size = device.buffer_desc(buffer)?.size;
+            let bytes = device.read_buffer(buffer, 0, size).ok()?;
+            Some(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| u32::from_le_bytes(*b))
+                    .collect(),
+            )
+        };
+        let (bins, stride) = (key[2] as usize, key[3] as usize);
+        let args: Vec<[u32; 5]> = words(args)?
+            .as_chunks::<5>()
+            .0
+            .iter()
+            .take(bins * stride)
+            .copied()
+            .collect();
+        let counts: Vec<u32> = words(counts)?.into_iter().take(bins).collect();
+        let used = args.iter().map(|a| a[1] as usize).sum::<usize>();
+        let mut visible = words(visible)?;
+        visible.truncate(used);
+        Some(crate::DrawLists {
+            args,
+            counts,
+            visible,
+        })
+    }
+}
+
 /// One frozen view's draw lists, and its visibility buffer records under the `visbuffer`
 /// pipeline, copied from the frame freezing began.
 struct Snapshot {
@@ -599,9 +659,9 @@ struct Snapshot {
     visible: Buffer,
     /// The instance cull's records and draws, and the records' size in bytes.
     vis: Option<FrozenVis>,
-    /// Scene capacity, instance count, bins and record capacity (0 without records) when
-    /// captured; any change culls again.
-    key: (u32, u32, u32, u32),
+    /// Scene capacity, instance count, bins, draws a bin and record capacity (0 without
+    /// records) when captured; any change culls again.
+    key: [u32; 5],
 }
 
 #[derive(Clone, Copy)]
@@ -612,12 +672,7 @@ struct FrozenVis {
 }
 
 impl Snapshot {
-    fn new(
-        device: &Device,
-        sizes: [u64; 3],
-        key: (u32, u32, u32, u32),
-        vis_size: Option<u64>,
-    ) -> Option<Self> {
+    fn new(device: &Device, sizes: [u64; 3], key: [u32; 5], vis_size: Option<u64>) -> Option<Self> {
         let make = |label: &str, size: u64| {
             device
                 .create_buffer(&BufferDesc::new(
@@ -785,6 +840,7 @@ pub struct CullingFeature {
     /// Each view's cull parameters, and the scene capacity its stats buffer has room for.
     views: HashMap<ViewId, (Buffer, u32)>,
     frozen: HashMap<ViewId, Snapshot>,
+    frozen_lists: FrozenLists,
     stats: CullStatsReader,
     /// `geo.debug_view`, shared with the [`crate::debug::GeometryDebugFeature`].
     pub(crate) debug: Arc<AtomicU32>,
@@ -834,6 +890,7 @@ impl Default for CullingFeature {
             freeze: false,
             views: HashMap::new(),
             frozen: HashMap::new(),
+            frozen_lists: FrozenLists::default(),
             stats: CullStatsReader::default(),
             debug: Arc::new(AtomicU32::new(0)),
             meshlets: None,
@@ -926,14 +983,16 @@ impl CullingFeature {
 
     /// Bounds the per-view draw lists at `bytes` below the device's storage binding and buffer
     /// limits, so a test reaches [`check_draw_lists`]'s refusal with a small scene (TERR-34).
+    /// No scene the device admits reaches it otherwise (GEOM-30).
     #[doc(hidden)]
     pub fn with_draw_list_bytes(mut self, bytes: u64) -> Self {
         self.draw_list_bytes = Some(bytes);
         self
     }
 
-    /// The most draw bins any of `views` binds a slot this frame: the debug view's culled
-    /// lists, a shadow view's fading bins when it may hand over (GEOM-26), or [`DRAW_BINS`].
+    /// The draw bins `view`'s lists hold this frame: the debug view's culled lists, a shadow
+    /// view's fading bins when it may hand over (GEOM-26), or [`DRAW_BINS`]. `build` sizes the
+    /// lists with the bins it finds, which are never more.
     fn largest_draw_bins(&self, views: &[View]) -> u32 {
         let may_hand_over = self.imposter_fade_m > 0.0
             && self.instance_cull.is_some()
@@ -1012,6 +1071,12 @@ impl CullingFeature {
         self.meshlets.as_ref().map(MeshletPath::reader)
     }
 
+    /// The handle to read frozen views' draw lists through ([`FrozenLists`]). For tests.
+    #[doc(hidden)]
+    pub fn frozen_lists(&self) -> FrozenLists {
+        self.frozen_lists.clone()
+    }
+
     /// The handle to read per-view [`CullStats`] through after the feature is added.
     pub fn stats(&self) -> CullStatsReader {
         self.stats.clone()
@@ -1029,7 +1094,7 @@ impl CullingFeature {
         let buffer = device
             .create_buffer(&BufferDesc::new(
                 "geometry.batch.params",
-                16,
+                BATCH_PARAMS_BYTES,
                 BufferUsage::UNIFORM,
             ))
             .ok()?;
@@ -1091,18 +1156,18 @@ impl CullingFeature {
     }
 }
 
-/// Refuses per-view draw lists of `bins` bins over `capacity` scene slots that a binding of
-/// `binding` bytes or a buffer of `buffer` bytes cannot hold (`test_bytes` lowers both): the
-/// draw arguments ([`DRAW_ARGS_STRIDE`] a slot and bin), and the visible lists (4 bytes). The
-/// error names the list, its bytes, the limit and the limit's bytes (TERR-34).
+/// Refuses per-view draw lists laid out as `lists` that a binding of `binding` bytes or a buffer
+/// of `buffer` bytes cannot hold (`test_bytes` lowers both): each buffer
+/// [`DrawListLayout::bindings`] names. The error names the list, its bytes, the limit and the
+/// limit's bytes (TERR-34). Since GEOM-30 the lists scale with draws, not slots times bins: no
+/// capacity the scene admits reaches it with batching, so it is a backstop (a geometry table past
+/// the bound in [`DrawListLayout`]'s docs, or a tool's unbatched lists).
 pub fn check_draw_lists(
-    bins: u32,
-    capacity: u32,
+    lists: &DrawListLayout,
     binding: u64,
     buffer: u64,
     test_bytes: Option<u64>,
 ) -> Result<(), RenderError> {
-    let slots = u64::from(bins) * u64::from(capacity);
     let (limit_name, limit) = if buffer < binding {
         ("max_buffer_size", buffer)
     } else {
@@ -1112,15 +1177,18 @@ pub fn check_draw_lists(
         Some(bytes) if bytes < limit => ("the test's draw-list bound", bytes),
         _ => (limit_name, limit),
     };
-    for (list, stride) in [
-        ("geometry.draw_args", DRAW_ARGS_STRIDE),
-        ("geometry.draw_visible", 4),
-    ] {
-        let need = slots * stride;
+    for (list, need) in lists.bindings() {
         if need > limit {
+            let DrawListLayout {
+                bins,
+                capacity,
+                keys,
+                ..
+            } = *lists;
+            let stride = lists.stride();
             return Err(RenderError::Rhi(euc_rhi::RhiError::Device(format!(
-                "{list} needs {need} B ({bins} bins × {capacity} slots × {stride} B), over \
-                 {limit_name} {limit} B"
+                "{list} needs {need} B ({bins} bins, {stride} draws a bin, {keys} batch keys, \
+                 {capacity} slots), over {limit_name} {limit} B"
             ))));
         }
     }
@@ -1418,33 +1486,46 @@ impl RenderFeature for CullingFeature {
         };
         // The draws counted in the view's stats: never the debug view's culled bins.
         let counted_bins = if shadow_fade { bin_count } else { DRAW_BINS };
-        let bins = bin_count as u64 * capacity as u64;
-        let sizes = [bins * DRAW_ARGS_STRIDE, bin_count as u64 * 4, bins * 4];
-        graph.create_buffer(DRAW_ARGS, GraphBufferDesc { size: sizes[0] });
-        graph.create_buffer(
-            DRAW_COUNTS,
-            GraphBufferDesc {
-                size: sizes[1].max(16),
-            },
-        );
-        graph.create_buffer(DRAW_VISIBLE, GraphBufferDesc { size: sizes[2] });
+        // Sized by draws, not slots times bins (GEOM-30): readers find each bin's draws at
+        // `bin * stride`, the stride being the arguments' entries over their bins.
         let batch_keys = batch_keys(ctx.scene);
-        if batch_params.is_some() {
+        let lists = DrawListLayout {
+            bins: bin_count,
+            capacity,
+            keys: batch_keys,
+            batched: batch_params.is_some(),
+        };
+        let (stride, batched) = (lists.stride(), lists.batched);
+        let sizes = [
+            lists.args_bytes(),
+            lists.counts_bytes(),
+            lists.visible_bytes(),
+        ];
+        graph.create_buffer(DRAW_ARGS, GraphBufferDesc { size: sizes[0] });
+        graph.create_buffer(DRAW_COUNTS, GraphBufferDesc { size: sizes[1] });
+        graph.create_buffer(DRAW_VISIBLE, GraphBufferDesc { size: sizes[2] });
+        if lists.batched {
             graph.create_buffer(
                 BATCH_TABLE,
                 GraphBufferDesc {
-                    size: table_size(bin_count, batch_keys),
+                    size: lists.table_bytes(),
                 },
             );
         }
+        let late_lists = DrawListLayout {
+            bins: DRAW_BINS,
+            ..lists
+        };
         if two_pass {
-            let late = DRAW_BINS as u64 * capacity as u64;
-            let late_sizes = [late * DRAW_ARGS_STRIDE, DRAW_BINS as u64 * 4, late * 4];
             for (name, size) in [LATE_DRAW_ARGS, LATE_DRAW_COUNTS, LATE_DRAW_VISIBLE]
                 .into_iter()
-                .zip(late_sizes)
+                .zip([
+                    late_lists.args_bytes(),
+                    late_lists.counts_bytes(),
+                    late_lists.visible_bytes(),
+                ])
             {
-                graph.create_buffer(name, GraphBufferDesc { size: size.max(16) });
+                graph.create_buffer(name, GraphBufferDesc { size });
             }
         }
 
@@ -1507,12 +1588,13 @@ impl RenderFeature for CullingFeature {
 
         // Frozen: replay this view's lists, or capture them this frame when there are none
         // that fit the scene.
-        let key = (
+        let key = [
             capacity,
             instance_count,
             bin_count,
+            stride,
             if instance_vis { vis_capacity } else { 0 },
-        );
+        ];
         let vis_size =
             instance_vis.then(|| VIS_GROUPS as u64 * vis_capacity as u64 * VIS_CLUSTER_STRIDE);
         let mut capture = None;
@@ -1526,6 +1608,9 @@ impl RenderFeature for CullingFeature {
                     }
                     if let Some(snapshot) = Snapshot::new(ctx.device, sizes, key, vis_size) {
                         capture = Some(snapshot.buffers());
+                        if let Ok(mut lists) = self.frozen_lists.0.lock() {
+                            lists.insert(view.id, (snapshot.buffers().0, key));
+                        }
                         self.frozen.insert(view.id, snapshot);
                     }
                 }
@@ -1627,7 +1712,8 @@ impl RenderFeature for CullingFeature {
                             0
                         }
                         | if cull_data.is_some() { 64 } else { 0 }
-                        | if handover.is_some() { 128 } else { 0 };
+                        | if handover.is_some() { 128 } else { 0 }
+                        | if batched { 256 } else { 0 };
                     let mut bytes = Vec::with_capacity(48);
                     for word in [instance_count, capacity, flags, mips as u32] {
                         bytes.extend(word.to_le_bytes());
@@ -1705,7 +1791,9 @@ impl RenderFeature for CullingFeature {
                             capacity,
                             bins: bin_count,
                             keys: batch_keys,
+                            stride,
                             entries: instance_count,
+                            late: false,
                             count_draws: counted_bins,
                         };
                         batcher.record(ctx, &view_group, scene_group, run);
@@ -1889,7 +1977,9 @@ impl RenderFeature for CullingFeature {
                                 capacity,
                                 bins: DRAW_BINS,
                                 keys: batch_keys,
+                                stride,
                                 entries: instance_count,
+                                late: true,
                                 count_draws: DRAW_BINS,
                             };
                             batcher.record(ctx, &view_group, scene_group, run);
@@ -1927,14 +2017,20 @@ impl RenderFeature for CullingFeature {
         if let Some(meshlets) = &mut self.meshlets {
             meshlets.prepare(ctx)?;
         }
-        // The per-view draw lists are bound whole, a slot of every bin: past the device's
-        // binding the backend refuses their bind groups and nothing is drawn, so fail the frame
-        // here, saying so (TERR-34; bounded by GEOM-30).
+        // The per-view draw lists are bound whole: past the device's binding the backend
+        // refuses their bind groups and nothing is drawn, so fail the frame here, saying so
+        // (TERR-34). Since GEOM-30 they scale with draws, so no capacity the scene admits
+        // reaches this with batching.
         if !ctx.views.is_empty() {
             let caps = ctx.device.caps();
+            let lists = DrawListLayout {
+                bins: self.largest_draw_bins(ctx.views),
+                capacity: ctx.scene.capacity(),
+                keys: batch_keys(ctx.scene),
+                batched: self.batching,
+            };
             check_draw_lists(
-                self.largest_draw_bins(ctx.views),
-                ctx.scene.capacity(),
+                &lists,
                 caps.max_storage_buffer_binding_size,
                 caps.max_buffer_size,
                 self.draw_list_bytes,
@@ -2059,8 +2155,15 @@ mod tests {
     #[test]
     fn draw_lists_past_the_binding_are_refused_by_name() {
         let mib128 = 128 << 20;
-        // forest_dense's 2,138,724 slots at the main view's 8 bins: 342,195,840 B of arguments.
-        let err = check_draw_lists(DRAW_BINS, 2_138_724, mib128, 256 << 20, None)
+        // forest_dense's 2,138,724 slots, unbatched at the main view's 8 bins: 342,195,840 B of
+        // arguments, as every view's lists were before GEOM-30.
+        let unbatched = |bins, capacity| DrawListLayout {
+            bins,
+            capacity,
+            keys: 4,
+            batched: false,
+        };
+        let err = check_draw_lists(&unbatched(DRAW_BINS, 2_138_724), mib128, 256 << 20, None)
             .unwrap_err()
             .to_string();
         assert!(
@@ -2071,21 +2174,109 @@ mod tests {
             err.contains("max_storage_buffer_binding_size 134217728 B"),
             "{err}"
         );
-        // The largest capacity that fits, and one past it.
-        let fits = (mib128 / (u64::from(DRAW_BINS) * DRAW_ARGS_STRIDE)) as u32;
-        assert!(check_draw_lists(DRAW_BINS, fits, mib128, mib128, None).is_ok());
-        assert!(check_draw_lists(DRAW_BINS, fits + 1, mib128, mib128, None).is_err());
+        // Batched, the same scene's lists are a few hundred bytes of arguments and 12 B a slot.
+        let batched = DrawListLayout {
+            batched: true,
+            ..unbatched(DRAW_BINS, 2_138_724)
+        };
+        assert_eq!(batched.args_bytes(), 8 * 4 * 20);
+        assert_eq!(batched.visible_bytes(), 2_138_724 * 12);
+        assert!(check_draw_lists(&batched, mib128, mib128, None).is_ok());
+        // The largest unbatched capacity that fits, and one past it.
+        let fits = (mib128 / (u64::from(DRAW_BINS) * euc_renderer::DRAW_ARGS_STRIDE)) as u32;
+        assert!(check_draw_lists(&unbatched(DRAW_BINS, fits), mib128, mib128, None).is_ok());
+        assert!(check_draw_lists(&unbatched(DRAW_BINS, fits + 1), mib128, mib128, None).is_err());
         // The debug view's 16 bins stop at half that; a smaller buffer limit is named instead.
-        assert!(check_draw_lists(DEBUG_DRAW_BINS, fits, mib128, mib128, None).is_err());
-        let err = check_draw_lists(DRAW_BINS, fits, mib128, 1 << 20, None)
+        assert!(check_draw_lists(&unbatched(DEBUG_DRAW_BINS, fits), mib128, mib128, None).is_err());
+        let err = check_draw_lists(&unbatched(DRAW_BINS, fits), mib128, 1 << 20, None)
             .unwrap_err()
             .to_string();
         assert!(err.contains("max_buffer_size 1048576 B"), "{err}");
-        // A test's bound lowers both.
-        let err = check_draw_lists(DRAW_BINS, 100, mib128, mib128, Some(1000))
+        // A test's bound lowers both: 1,000 slots' visible list and scratch, 12,000 B.
+        let err = check_draw_lists(
+            &DrawListLayout {
+                capacity: 1000,
+                ..batched
+            },
+            mib128,
+            mib128,
+            Some(1000),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("geometry.visible needs 12000 B") && err.contains("bound 1000 B"),
+            "{err}"
+        );
+    }
+
+    /// The splitmix64 step: a seeded stream for the property tests.
+    fn next(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// GEOM-30's property test: at the largest capacity a `GpuScene` admits under a 128 MiB
+    /// storage binding (every slot takes a 32-byte record in the scene's one binding, REND-48),
+    /// and at random capacities below it, every per-view binding of every view kind fits: the
+    /// cull's, the late cull's and the batcher's lists, a shadow view's fading bins, the debug
+    /// view's culled bins and the stats with the second pass's candidates. Geometry tables up to
+    /// [`MAX_BOUNDED_GEOMETRIES`] included, the bound the lists are sized to.
+    #[test]
+    fn every_per_view_binding_fits_whatever_capacity_the_scene_admits() {
+        let mib128: u64 = 128 << 20;
+        let largest = ((mib128 - 16) / euc_renderer::STATIC_INSTANCE_BYTES) as u32;
+        assert_eq!(largest, 4_194_303);
+        let mut state = 30;
+        let mut cases = vec![(largest, MAX_BOUNDED_GEOMETRIES), (largest, 1), (1, 1)];
+        for _ in 0..500 {
+            let capacity = 1 + (next(&mut state) % u64::from(largest)) as u32;
+            let geometries = 1 + (next(&mut state) % u64::from(MAX_BOUNDED_GEOMETRIES)) as u32;
+            cases.push((capacity, geometries));
+        }
+        for (capacity, geometries) in cases {
+            for bins in [DRAW_BINS, DRAW_BINS + SHADOW_FADE_BINS, DEBUG_DRAW_BINS] {
+                let lists = DrawListLayout {
+                    bins,
+                    capacity,
+                    keys: geometries * 4,
+                    batched: true,
+                };
+                let case = format!("{capacity} slots, {geometries} geometries, {bins} bins");
+                assert!(
+                    check_draw_lists(&lists, mib128, mib128, None).is_ok(),
+                    "{case}: {:?}",
+                    lists.bindings()
+                );
+                for (name, bytes) in lists.bindings() {
+                    assert!(bytes <= mib128, "{case}: {name} {bytes} B");
+                }
+                // The stats and the candidates: a word a slot after the stats.
+                assert!(
+                    (CANDIDATE_WORDS + u64::from(capacity)) * 4 <= mib128,
+                    "{case}"
+                );
+                // Per slot, never more than the scene's own record.
+                assert!(
+                    lists.visible_bytes() <= 16.max(u64::from(capacity) * 12),
+                    "{case}"
+                );
+            }
+        }
+        // Past the bound the lists may not fit, and the backstop names them.
+        let over = DrawListLayout {
+            bins: DEBUG_DRAW_BINS,
+            capacity: largest,
+            keys: (MAX_BOUNDED_GEOMETRIES + 1) * 4,
+            batched: true,
+        };
+        let err = check_draw_lists(&over, mib128, mib128, None)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("16000 B") && err.contains("1000 B"), "{err}");
+        assert!(err.contains("geometry.draw_args needs"), "{err}");
     }
 
     #[test]
