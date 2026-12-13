@@ -821,9 +821,18 @@ fn crate_dirs(root: &Path) -> BTreeMap<String, PathBuf> {
     dirs
 }
 
+/// `path` relative to the engine root, however either is spelled (`xtask/..` or canonical).
 fn shown(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
+    let relative = path.strip_prefix(root).map(Path::to_path_buf).or_else(|_| {
+        let canonical = path.canonicalize().map_err(|_| ())?;
+        let root = root.canonicalize().map_err(|_| ())?;
+        canonical
+            .strip_prefix(&root)
+            .map(Path::to_path_buf)
+            .map_err(|_| ())
+    });
+    relative
+        .unwrap_or_else(|_| path.to_path_buf())
         .to_string_lossy()
         .replace('\\', "/")
 }
@@ -897,17 +906,20 @@ fn metadata(cargo: &OsStr, root: &Path) -> Result<Vec<scan::Package>, String> {
 }
 
 /// VER-51 condition 6: a string literal starting `test.` in the non-test code (outside test code
-/// and the test-only features, as N1 reads it) of `euc_rhi` or a workspace crate with a normal
-/// dependency on it. Such code could name an engine pipeline `test.*`, which the cover ignores.
+/// and the test-only features, as N1 reads it) of `euc_rhi`, a workspace crate with a normal
+/// dependency on it, or one of [`CRATES`] (review N3: `euc_vfx_canvas` reaches the RHI only
+/// through `euc_renderer`). Such code could name an engine pipeline `test.*`, which the cover
+/// ignores.
 pub fn check_test_literals(root: &Path, packages: &[scan::Package]) -> Vec<String> {
     // Package directories come from cargo, canonical.
     let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let root = canonical.as_path();
     let mut found = Vec::new();
-    for package in packages
-        .iter()
-        .filter(|p| p.name == "euc_rhi" || p.normal_deps.contains("euc_rhi"))
-    {
+    for package in packages.iter().filter(|p| {
+        p.name == "euc_rhi"
+            || p.normal_deps.contains("euc_rhi")
+            || CRATES.contains(&p.name.as_str())
+    }) {
         for source in scan::read_crate(&package.dir) {
             let test = |line: usize| source.test.get(line - 1).copied().unwrap_or(false);
             for (line, literal) in changed::test_prefix_literals(&source.text, |l| !test(l)) {
@@ -964,6 +976,9 @@ fn source_checks(cargo: &OsStr, root: &Path, targets: &Targets, full: bool) -> V
         )),
         Ok(_) => {}
         Err(err) => problems.push(err.clone()),
+    }
+    if let Some(problem) = check_listed_helpers(root) {
+        problems.push(problem);
     }
     if !full {
         let known: BTreeSet<&String> = targets.features.iter().collect();
@@ -1229,6 +1244,34 @@ fn listed_helpers(root: &Path) -> Vec<changed::Helper> {
         .collect()
 }
 
+/// Condition 4a, checked by the step itself (review C5): [`scan::LABEL_HELPERS`] is exactly the
+/// helpers other files call, so the change that adds one fails its own step.
+fn check_listed_helpers(root: &Path) -> Option<String> {
+    let sources: Vec<scan::Source> = scanned_sources(root).into_values().flatten().collect();
+    let found = changed::helpers(&sources);
+    let mut listed = listed_helpers(root);
+    listed.sort();
+    if found == listed {
+        return None;
+    }
+    let rows: Vec<String> = found
+        .iter()
+        .map(|h| {
+            format!(
+                "(\"{}\", \"{}\", {})",
+                shown(root, &h.file),
+                h.name,
+                h.index
+            )
+        })
+        .collect();
+    Some(format!(
+        "a label helper other files call is not listed, or a listed one no longer is (VER-51 \
+         condition 4a): set scan::LABEL_HELPERS to [{}]",
+        rows.join(", ")
+    ))
+}
+
 /// The tests a change reaches, as the step runs them.
 #[derive(Clone, Debug, Default)]
 struct Change {
@@ -1239,6 +1282,12 @@ struct Change {
     indirect: usize,
     /// Over [`INDIRECT_MAX`]: how many and through which helpers, none of them run.
     capped: Option<(usize, BTreeSet<String>)>,
+    /// The tests reached only through helpers, as `test (through helper)` (review N2).
+    through: Vec<String>,
+    /// Reached tests already targets, which run in the targets' run (review N1).
+    already: usize,
+    /// Reached test functions that map to no listed test of a built binary (review N2).
+    unmapped: Vec<String>,
 }
 
 /// The module path a file's items sit under in its test binary: `a::b::` for `src/a/b.rs` or
@@ -1318,7 +1367,12 @@ fn test_ids(
 }
 
 /// Conditions 1 to 3: the diff against `base` and the tests it reaches.
-fn change(root: &Path, base: &str, binaries: &[Binary]) -> Result<Change, String> {
+fn change(
+    root: &Path,
+    base: &str,
+    binaries: &[Binary],
+    targets: &BTreeSet<TestId>,
+) -> Result<Change, String> {
     let dirs = crate_dirs(root);
     let paths: Vec<PathBuf> = scanned_crates()
         .filter_map(|name| dirs.get(name))
@@ -1332,6 +1386,7 @@ fn change(root: &Path, base: &str, binaries: &[Binary]) -> Result<Change, String
     let mut listed = BTreeMap::new();
     let mut direct = BTreeSet::new();
     let mut indirect: BTreeMap<TestId, String> = BTreeMap::new();
+    let mut unmapped = Vec::new();
     for (krate, own) in &sources {
         if !own.iter().any(|s| diff.added_lines.contains_key(&s.path)) {
             continue;
@@ -1344,19 +1399,42 @@ fn change(root: &Path, base: &str, binaries: &[Binary]) -> Result<Change, String
         let reached = changed::reached(own, &others, &diff);
         let dir = &dirs[*krate];
         for test in &reached.direct {
-            direct.extend(test_ids(root, krate, dir, test, binaries, &mut listed)?);
+            let ids = test_ids(root, krate, dir, test, binaries, &mut listed)?;
+            if ids.is_empty() {
+                unmapped.push(format!("{} in {}", test.name, shown(root, &test.file)));
+            }
+            direct.extend(ids);
         }
         for (test, helper) in &reached.indirect {
             let krate_of = sources
                 .iter()
                 .find(|(_, s)| s.iter().any(|s| s.path == test.file))
                 .map_or(*krate, |(k, _)| *k);
-            for id in test_ids(root, krate_of, &dirs[krate_of], test, binaries, &mut listed)? {
+            let ids = test_ids(root, krate_of, &dirs[krate_of], test, binaries, &mut listed)?;
+            if ids.is_empty() {
+                unmapped.push(format!("{} in {}", test.name, shown(root, &test.file)));
+            }
+            for id in ids {
                 indirect.entry(id).or_insert_with(|| helper.clone());
             }
         }
     }
     indirect.retain(|id, _| !direct.contains(id));
+    // A target already runs in the targets' run, so it does not count toward the cap (N1).
+    let before = indirect.len();
+    indirect.retain(|id, _| !targets.contains(id));
+    let already = before - indirect.len() + direct.iter().filter(|id| targets.contains(id)).count();
+    let through = indirect
+        .iter()
+        .map(|(id, helper)| {
+            format!(
+                "{} {} {} (through {helper})",
+                id.package, id.target, id.name
+            )
+        })
+        .collect();
+    unmapped.sort();
+    unmapped.dedup();
     let mut run = direct.clone();
     let capped = if indirect.len() > INDIRECT_MAX {
         Some((indirect.len(), indirect.values().cloned().collect()))
@@ -1370,6 +1448,9 @@ fn change(root: &Path, base: &str, binaries: &[Binary]) -> Result<Change, String
         indirect: indirect.len(),
         run,
         capped,
+        through,
+        already,
+        unmapped,
     })
 }
 
@@ -1637,14 +1718,27 @@ pub fn run(root: &Path, cargo: &OsStr, args: &Args) -> Result<String, String> {
         CRATES.len(),
         built.as_secs()
     );
-    let change = change(root, &base, &binaries)?;
+    let target_set: BTreeSet<TestId> = targets.tests.iter().cloned().collect();
+    let change = change(root, &base, &binaries, &target_set)?;
     println!(
         "web-storage: base {} (merge-base of {base} and HEAD); the change reaches {} tests \
-         directly and {} through helpers",
+         directly and {} more through helpers ({} reached tests are already targets)",
         &change.diff.base[..change.diff.base.len().min(9)],
         change.direct,
         change.indirect,
+        change.already,
     );
+    if change.capped.is_none() {
+        for test in &change.through {
+            println!("web-storage: reached through a helper: {test}");
+        }
+    }
+    for test in &change.unmapped {
+        println!(
+            "web-storage: note: the reached test {test} is no listed test of a built binary, so \
+             it does not run here"
+        );
+    }
     if let Some((count, helpers)) = &change.capped {
         println!(
             "web-storage: {count} tests are reached only through changed helpers ({}), over \
@@ -2101,14 +2195,9 @@ mod tests {
     #[test]
     fn the_listed_helpers_are_the_trees() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-        let sources: Vec<scan::Source> = scanned_sources(&root).into_values().flatten().collect();
-        let found = changed::helpers(&sources);
-        let mut listed = listed_helpers(&root);
-        listed.sort();
-        assert_eq!(
-            found, listed,
-            "set scan::LABEL_HELPERS to what the tree has"
-        );
+        if let Some(problem) = check_listed_helpers(&root) {
+            panic!("{problem}");
+        }
     }
 
     fn run_of(package: &str, name: &str, secs: u64, made: &[(&str, &str)]) -> TestRun {
@@ -2559,6 +2648,10 @@ mod tests {
                 name: "euc_tool".into(),
                 reason: "makes no renderer".into(),
             }],
+            profile_absent: vec![Exempt {
+                label: "geometry.cull.vis".into(),
+                reason: "built only above 8 storage buffers".into(),
+            }],
             ..Targets::default()
         };
         let features = BTreeSet::from(["euc_x::XFeature".to_string()]);
@@ -2579,6 +2672,7 @@ mod tests {
         assert_eq!(parsed.tests, vec![runs[0].test.clone()]);
         assert_eq!(parsed.exempt[0].label, "test.pane");
         assert_eq!(parsed.exempt_crates, kept.exempt_crates);
+        assert_eq!(parsed.profile_absent, kept.profile_absent);
         assert_eq!(parsed.features, ["euc_x::XFeature"]);
         assert!(
             text.contains("// cargo test -p p --test t -- ab --exact: 2.0s, 2 pipelines: a#s, b#s")

@@ -640,7 +640,6 @@ pub fn applicable(source: &Source, cross: &[Helper]) -> BTreeMap<String, usize> 
         .collect()
 }
 
-#[cfg(test)]
 /// A file's own helpers: each function (not closure or method) of its non-test code whose
 /// parameter becomes a label, given the helpers it calls from elsewhere.
 fn file_helpers(source: &Source, cross: &[Helper]) -> BTreeMap<String, usize> {
@@ -674,7 +673,6 @@ fn calls_from_elsewhere(masked: &str, stem: &str, name: &str) -> bool {
             .any(|(at, _)| free_call(masked, at, name))
 }
 
-#[cfg(test)]
 /// The helpers other files call (condition 4a), to a fixed point. Helpers a file calls only
 /// itself are found per file by [`label_sites`].
 pub fn helpers(sources: &[Source]) -> Vec<Helper> {
@@ -935,6 +933,7 @@ pub fn reached(sources: &[Source], others: &[Source], diff: &Diff) -> Reached {
             }
         }
         let text_lines: Vec<&str> = source.text.lines().collect();
+        let named = named_items(&source.text);
         for line in lines {
             if !is_test_line(source, *line) {
                 continue;
@@ -949,6 +948,24 @@ pub fn reached(sources: &[Source], others: &[Source], diff: &Diff) -> Reached {
                 .iter()
                 .filter(|f| f.first <= *line && *line <= f.last)
                 .min_by_key(|f| f.last - f.first);
+            // Not in a function: a named item (a fixture const, a type, a `use`) maps, like a
+            // helper, to the tests that name it (review C6).
+            let item = holder
+                .is_none()
+                .then(|| named.iter().find(|i| i.first <= *line && *line <= i.last))
+                .flatten()
+                // A glob `use` names nothing to follow: its file falls back whole.
+                .filter(|i| !i.names.is_empty());
+            if let Some(item) = item {
+                let in_src = source.path.components().any(|c| c.as_os_str() == "src");
+                for name in &item.names {
+                    helpers.insert(name.clone());
+                    if in_src && item.public {
+                        shared.insert(name.clone());
+                    }
+                }
+                continue;
+            }
             match holder {
                 Some(f) if f.test => {}
                 Some(f) => {
@@ -1049,6 +1066,114 @@ fn shown_file(path: &Path) -> String {
 }
 
 /// Whether `body` names the identifier `name` as a whole word.
+/// A named item outside any function: its lines and the names it brings in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedItem {
+    pub first: usize,
+    pub last: usize,
+    pub names: Vec<String>,
+    pub public: bool,
+}
+
+/// The `const`, `static`, `struct`, `enum` and `type` items of `text` and its `use` lines, with
+/// their 1-based line spans (on the masked text, so a fixture string's braces do not count).
+pub fn named_items(text: &str) -> Vec<NamedItem> {
+    let masked = mask(text);
+    let bytes = masked.as_bytes();
+    let line_of = |at: usize| masked[..at].matches('\n').count() + 1;
+    let mut out = Vec::new();
+    let mut at = 0;
+    for line in masked.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let mut words = line.split_whitespace().peekable();
+        let mut public = false;
+        while let Some(w) = words.peek() {
+            if *w == "pub" || w.starts_with("pub(") {
+                public = true;
+                words.next();
+            } else {
+                break;
+            }
+        }
+        let Some(keyword) = words.next() else {
+            continue;
+        };
+        if !["const", "static", "struct", "enum", "type", "use"].contains(&keyword) {
+            continue;
+        }
+        // The item ends at its `;` or its closing brace, at depth 0.
+        let mut depth = 0i32;
+        let mut end = None;
+        for (i, b) in bytes.iter().enumerate().skip(start) {
+            match b {
+                b'{' | b'(' | b'[' => depth += 1,
+                b'}' | b')' | b']' => {
+                    depth -= 1;
+                    if depth == 0 && *b == b'}' && keyword != "use" {
+                        let rest = masked[i + 1..].trim_start();
+                        if !rest.starts_with(';') && keyword != "const" && keyword != "static" {
+                            end = Some(i);
+                            break;
+                        }
+                    }
+                }
+                b';' if depth == 0 => {
+                    end = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            continue;
+        };
+        let statement = &masked[start..=end];
+        let names = if keyword == "use" {
+            use_names(statement)
+        } else {
+            let mut rest = words.skip_while(|w| *w == "mut");
+            rest.next()
+                .map(|w| {
+                    w.chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect::<String>()
+                })
+                .filter(|n| !n.is_empty() && n != "_")
+                .into_iter()
+                .collect()
+        };
+        out.push(NamedItem {
+            first: line_of(start),
+            last: line_of(end),
+            names,
+            public,
+        });
+    }
+    out
+}
+
+/// The names a `use` statement brings in: each leaf's last segment or its `as` name.
+fn use_names(statement: &str) -> Vec<String> {
+    let body = statement
+        .trim()
+        .trim_end_matches(';')
+        .split_once("use ")
+        .map_or("", |(_, b)| b);
+    let mut out = Vec::new();
+    for leaf in body.split(['{', '}', ',']) {
+        let leaf = leaf.trim();
+        let name = match leaf.split_once(" as ") {
+            Some((_, alias)) => alias.trim(),
+            None => leaf.rsplit("::").next().unwrap_or("").trim(),
+        };
+        if !name.is_empty() && name != "*" && name != "self" && name != "_" {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
 fn names(body: &str, name: &str) -> bool {
     body.match_indices(name).any(|(at, _)| {
         let before = at.checked_sub(1).map(|i| body.as_bytes()[i]);
@@ -1271,6 +1396,68 @@ fn build(device: &Device) {
         assert_eq!(
             names(r.direct.iter().collect()),
             ["changed", "untouched", "uses_wrapper"]
+        );
+    }
+    /// Review C6: a changed fixture const, type or `use` reaches only the tests that name it;
+    /// a line in no named item (a macro call) falls back to its whole file.
+    #[test]
+    fn a_changed_fixture_item_reaches_only_the_tests_that_name_it() {
+        let text = "use std::collections::{BTreeMap as Map, BTreeSet};
+                    const SHADER: &str = \"@compute fn main() { let a = 1; }\n\";
+                    struct Probe {
+    hits: u32,
+}
+                    some_macro!();
+                    #[test]
+fn compiles_the_shader() {
+    let _ = SHADER;
+}
+                    #[test]
+fn probes() {
+    let _ = Probe { hits: 0 };
+}
+                    #[test]
+fn maps() {
+    let _: Map<u8, u8> = Map::new();
+}
+                    #[test]
+fn other() {}
+";
+        let items = named_items(text);
+        let spans: Vec<(usize, usize, Vec<String>)> = items
+            .iter()
+            .map(|i| (i.first, i.last, i.names.clone()))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                (1, 1, vec!["Map".to_string(), "BTreeSet".to_string()]),
+                (2, 3, vec!["SHADER".to_string()]),
+                (4, 6, vec!["Probe".to_string()]),
+            ]
+        );
+        let s = source("/c/tests/a.rs", text);
+        let reach = |lines: &[usize]| {
+            let diff = Diff {
+                base: "m".into(),
+                added_lines: BTreeMap::from([(
+                    PathBuf::from("/c/tests/a.rs"),
+                    lines.iter().copied().collect(),
+                )]),
+                added_files: BTreeSet::new(),
+            };
+            let r = reached(std::slice::from_ref(&s), &[], &diff);
+            r.indirect
+                .keys()
+                .map(|t| t.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(reach(&[2]), ["compiles_the_shader"]);
+        assert_eq!(reach(&[5]), ["probes"]);
+        assert_eq!(reach(&[1]), ["maps"]);
+        assert_eq!(
+            reach(&[7]),
+            ["compiles_the_shader", "maps", "other", "probes"]
         );
     }
 }
