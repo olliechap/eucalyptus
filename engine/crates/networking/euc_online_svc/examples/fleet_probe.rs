@@ -90,6 +90,7 @@ fn run() -> Result<(), String> {
                 name: last.clone(),
                 endpoint: "0.0.0.0:0".parse().map_err(|_| "endpoint")?,
                 image: image(digest)?,
+                web_gateway: None,
             };
             runtime
                 .block_on(fleet.release(&server))

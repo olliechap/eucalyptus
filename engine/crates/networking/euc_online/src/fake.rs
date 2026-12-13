@@ -10,14 +10,14 @@ use prost::Message;
 
 use crate::client::{CallId, CallPoll, Method, OnlineTransport, StatusCode, REPLY_LINGER};
 use crate::join::{JoinKey, JOIN_KEY_ID};
-use crate::session::{MintConfig, MintLimits, SessionError, SessionHost};
+use crate::session::{MintConfig, MintLimits, SessionError, SessionHost, NO_WEB_GATEWAY};
 use crate::social::{Social, SocialError, BAD_ID, BAD_PRESENCE};
 use crate::types::{id128_from_wire, id128_to_wire};
 use crate::{
     wire, AccountId, ImageDigest, MatchRequest, MatchTicket, ModeId, OnlineError, PartyId,
-    PlatformLink, PlayerProfile, Presence, ProfileBytes, Region, RegionId, RegionTable,
-    ResourceClass, ServerAllocation, SessionId, SessionRecord, SkillRating, TicketId, TicketState,
-    PLATFORMS, PROFILE_BYTES_MAX,
+    PlatformLink, PlayTransport, PlayerProfile, Presence, ProfileBytes, Region, RegionId,
+    RegionTable, ResourceClass, ServerAllocation, SessionId, SessionRecord, SkillRating, TicketId,
+    TicketState, PLATFORMS, PROFILE_BYTES_MAX,
 };
 
 /// What the fake's matchmaker and fleet hand out.
@@ -50,6 +50,9 @@ pub struct FakeConfig {
     pub join_key: JoinKey,
     /// The mint limits ([`FakeOnline::set_mint_limits`] applies a change).
     pub mint: MintConfig,
+    /// Each region's WebTransport gateway URL, as a fleet records its servers' gateway sidecars
+    /// (ONLN-31). A WebTransport request in a region with none is `FailedPrecondition`.
+    pub web_gateways: BTreeMap<RegionId, String>,
 }
 
 impl FakeConfig {
@@ -72,6 +75,7 @@ impl FakeConfig {
                 blake3::derive_key("euc_online fake join key", &token_key.0),
             ),
             mint: MintConfig::default(),
+            web_gateways: BTreeMap::new(),
         }
     }
 
@@ -180,12 +184,26 @@ impl FakeOnline {
         self.limits = MintLimits::new(mint);
     }
 
-    /// Mints through the one mint function, with the next client id.
+    /// Mints through the one mint function, with the next client id, for a client over
+    /// `transport` in `region`: a WebTransport client gets the region's gateway, and a region
+    /// with none refuses it before anything is minted (ONLN-31).
     fn mint(
         &mut self,
         account: AccountId,
         session: SessionId,
+        region: &RegionId,
+        transport: PlayTransport,
     ) -> Result<ServerAllocation, OnlineError> {
+        let web_gateway = match transport {
+            PlayTransport::Udp => None,
+            PlayTransport::WebTransport => Some(
+                self.config
+                    .web_gateways
+                    .get(region)
+                    .cloned()
+                    .ok_or_else(|| status(StatusCode::FailedPrecondition, NO_WEB_GATEWAY))?,
+            ),
+        };
         // The connection id is per allocation, never the account: the join token is what tells
         // a server which account a connection is.
         let client = ClientId(self.next_client);
@@ -201,6 +219,7 @@ impl FakeOnline {
             token,
             resource_class: self.config.resource_class.clone(),
             image: self.config.image,
+            web_gateway,
         })
     }
 
@@ -604,10 +623,15 @@ impl FakeOnline {
                         "the ticket has no proposed match",
                     ));
                 }
-                ticket.state = TicketState::Allocated;
-                // A session for the match, through the one mint function (ONLN-04).
+                let transport = ticket.request.transport;
+                // A session for the match, through the one mint function (ONLN-04), in the
+                // fake's default region.
+                let region = self.config.host().region.clone();
                 let session = SessionId(self.fresh_id());
-                let allocation = self.mint(caller, session)?;
+                let allocation = self.mint(caller, session, &region, transport)?;
+                if let Some((_, ticket)) = self.tickets.get_mut(&id) {
+                    ticket.state = TicketState::Allocated;
+                }
                 wire::ServerAllocation::from(&allocation).encode_to_vec()
             }
             Method::CreatePrivateSession => {
@@ -637,12 +661,14 @@ impl FakeOnline {
             Method::JoinSession => {
                 let request = wire::JoinSessionRequest::decode(request).map_err(invalid)?;
                 let id = SessionId(id_arg(&request.session, "session")?);
+                let transport = crate::types::play_transport(request.transport)
+                    .map_err(|err| status(StatusCode::InvalidArgument, err.to_string()))?;
                 let caller = caller.expect("needs login");
                 let session = self
                     .social
                     .joinable_session(caller, id, self.config.now_s)
                     .map_err(session_status)?;
-                let mut allocation = self.mint(caller, id)?;
+                let mut allocation = self.mint(caller, id, &session.region, transport)?;
                 allocation.region = session.region;
                 self.social.add_player(caller, id);
                 wire::ServerAllocation::from(&allocation).encode_to_vec()

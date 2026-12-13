@@ -1461,7 +1461,7 @@ call's request body is wiped once encoded.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | ONLN-26, TRAN-43 | todo |
+| P4w | S | ONLN-26, TRAN-43 | review |
 
 **Goal.** Filed by `reviews/ver34-scope-ruling.md` (F4). `ServerAllocation` carries
 `endpoint: SocketAddr` and a connect token. A browser cannot send UDP: it reaches a server only through
@@ -1481,3 +1481,9 @@ the gateway beside it (TRAN-35, TRAN-43). A web client that queues today gets an
 WebTransport request gets one, and a region without one refuses.
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
+
+**Built (review).** Ahead of TRAN-43, by the order `reviews/ver34-scope-ruling.md` set, so that TRAN-43's cluster leg can read it; its fleet record is the port name `reviews/tran43-design-ruling.md` C2 rules. Protos (regenerated with `xtask proto`): `enum PlayTransport { PLAY_TRANSPORT_UDP, PLAY_TRANSPORT_WEB_TRANSPORT }`, `MatchRequest.transport` (5), `JoinSessionRequest.transport` (2; the real service serves joins, not the matchmaker, so the choice rides on both requests) and `optional string web_gateway = 6` on `ServerAllocation`. The SDK has `PlayTransport` (default `Udp`), `MatchRequest::transport`, `ServerAllocation::web_gateway` and `OnlineClient::join_session_over(session, transport)` (`join_session` is its UDP form). An unknown transport from the wire is refused, never read as UDP (`InvalidArgument` "unknown transport" at the service), and a `web_gateway` that is not `https://` with a host, printable ASCII and at most `WEB_GATEWAY_URL_MAX` (512) bytes is refused as a bad reply (`valid_web_gateway`). The services: `FleetServer::web_gateway`. `AgonesFleet` reads the allocation's ports by name: the port named `game` (`GAME_PORT`), or the only port when there is one, never the first of several, and the port named `gateway` (`WEB_GATEWAY_PORT`), which gives `https://<address>:<port>/play` (`WEB_GATEWAY_PATH`); a `gateway` port without a valid port number is `Malformed`. `StaticFleet::with_web_gateways` names the static server's gateway per region (`online-accounts --session-gateway region=url`, repeated; refused with a `--fleet`). A WebTransport join whose server has no gateway is `FailedPrecondition` `NO_WEB_GATEWAY` ("no WebTransport gateway in this region") before anything is minted; a UDP join gets no gateway. `FakeOnline` has `FakeConfig::web_gateways` per region and applies the same rule to `Accept` (the ticket stays `Proposed` when refused) and `JoinSession`. The allocation never carries a certificate hash. Tests: the contract's `a_web_client_is_told_its_gateway_and_refused_where_there_is_none` on the fake and on the real service (`login_integration`, a static fleet with a gateway in the first region only); `a_web_match_is_told_its_gateway` and `a_bad_gateway_or_transport_from_the_wire_is_refused` (fake and wire); `every_type_survives_the_wire` carries a WebTransport request and a gateway; `agones::every_reply_case_is_read` reads the gateway port in either order, over IPv6, without one, and refuses a bad one and two ports with none named `game`.
+
+Still open:
+- A deployed gateway's URL needs a host name its web-PKI certificate covers; a node's IP address is not one. How a deployment names per-node gateways is a person's decision, recorded as an open question in the module spec (`reviews/tran43-design-ruling.md`, "Carried to ONLN-31").
+- Whether a server waits for its gateway before `Ready` (the ruling's "Noted, not required").

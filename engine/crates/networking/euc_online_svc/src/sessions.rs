@@ -15,10 +15,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use euc_online::join::{JoinKey, JOIN_KEY_ID};
-use euc_online::session::SessionError;
+use euc_online::session::{SessionError, NO_WEB_GATEWAY};
 use euc_online::social::BAD_ID;
 use euc_online::{
-    id128_from_wire, wire, MintConfig, MintLimits, ModeId, RegionId, ResourceClass,
+    id128_from_wire, wire, MintConfig, MintLimits, ModeId, PlayTransport, RegionId, ResourceClass,
     ServerAllocation, SessionHost, SessionId,
 };
 use euc_transport::{ClientId, Key};
@@ -248,6 +248,8 @@ fn random_u64() -> Result<u64, Status> {
 
 /// How often a join waiting on its session's allocation looks again.
 const JOIN_POLL: Duration = Duration::from_millis(50);
+/// The refusal of a join whose transport the service does not know (ONLN-31).
+const BAD_TRANSPORT: &str = "unknown transport";
 
 /// What one locked step of a join did.
 enum JoinStep {
@@ -271,6 +273,7 @@ fn join_step(
     caller: euc_online::AccountId,
     id: SessionId,
     client: ClientId,
+    transport: PlayTransport,
     now_ms: u64,
     started: bool,
 ) -> Result<JoinStep, Status> {
@@ -279,6 +282,17 @@ fn join_step(
         .map_err(session_status)?;
     match placements.get(id) {
         Some(Placement::Allocated(server)) => {
+            // A browser client reaches the server only through its gateway: refused, before
+            // anything is minted, where the server has none (ONLN-31).
+            let web_gateway = match transport {
+                PlayTransport::Udp => None,
+                PlayTransport::WebTransport => Some(
+                    server
+                        .web_gateway
+                        .clone()
+                        .ok_or_else(|| Status::failed_precondition(NO_WEB_GATEWAY))?,
+                ),
+            };
             let token = limits
                 .mint_for(host, server.endpoint, caller, id, client, now_ms)
                 .map_err(session_status)?;
@@ -289,6 +303,7 @@ fn join_step(
                 token,
                 resource_class: ResourceClass(String::new()),
                 image: server.image,
+                web_gateway,
             }))
         }
         Some(Placement::Allocating { .. }) => Ok(JoinStep::Wait),
@@ -411,6 +426,8 @@ impl Sessions for SessionsService {
         let id = id128_from_wire(&request.get_ref().session, "session")
             .map(SessionId)
             .map_err(|_| Status::invalid_argument(BAD_ID))?;
+        let transport = euc_online::play_transport(request.get_ref().transport)
+            .map_err(|_| Status::invalid_argument(BAD_TRANSPORT))?;
         // The connection id is per token, never the account: the join token is what tells the
         // server which account a connection is.
         let client = ClientId(random_u64()?);
@@ -424,7 +441,7 @@ impl Sessions for SessionsService {
             self.store
                 .placements(caller, &mut |s, host, limits, placements| {
                     step = Some(join_step(
-                        s, host, limits, placements, caller, id, client, now_ms, started,
+                        s, host, limits, placements, caller, id, client, transport, now_ms, started,
                     ));
                 })
                 .map_err(store_status)?;

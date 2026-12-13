@@ -7,6 +7,7 @@
 //!                 [--token-key-file <path> --join-key-file <path>]
 //!                 [--protocol-id <u64>] [--session-server 127.0.0.1:40000]
 //!                 [--session-region local] [--region <id>=<beacon ip:port>]...
+//!                 [--session-gateway <region>=<https url>]...
 //!                 [--tls-cert <path> --tls-key <path>]
 //!                 [--settings <file>] [--token-expiry-s 30]
 //!                 [--mint-per-account 6] [--mint-per-server-s 200]
@@ -40,7 +41,10 @@
 //! own config directory, beside the dev sign-in key, and prints their paths, never their bytes.
 //! `--session-server` is the one dedicated server private sessions name until ONLN-05's fleet
 //! allocates them, `--session-region` its fleet region and `--protocol-id` the game's transport
-//! protocol id. `--token-expiry-s`, `--mint-per-account` and `--mint-per-server-s` feed
+//! protocol id. `--session-gateway region=url` names the static server's WebTransport gateway
+//! as that region's sessions see it (ONLN-31): a browser client's join in a region with none is
+//! `FAILED_PRECONDITION`. An Agones fleet reads each server's gateway from its port named `gateway`
+//! instead (TRAN-43), and takes no `--session-gateway`. `--token-expiry-s`, `--mint-per-account` and `--mint-per-server-s` feed
 //! `net.token_expiry_s`, `online.mint_per_account` and `online.mint_per_server_s` to
 //! `SessionConfig::from_settings`; the service refuses to start when the per-server rate times
 //! the lifetime, plus the burst, is over 32,768.
@@ -89,6 +93,7 @@ struct Args {
     session_server: SocketAddr,
     session_region: String,
     regions: Vec<euc_online::Region>,
+    session_gateways: std::collections::BTreeMap<euc_online::RegionId, String>,
     settings: Option<std::path::PathBuf>,
     token_expiry_s: Option<i64>,
     mint_per_account: Option<i64>,
@@ -131,6 +136,7 @@ fn args() -> Result<Args, String> {
         session_server: SocketAddr::from(([127, 0, 0, 1], 40000)),
         session_region: "local".into(),
         regions: Vec::new(),
+        session_gateways: std::collections::BTreeMap::new(),
         settings: None,
         token_expiry_s: None,
         mint_per_account: None,
@@ -182,6 +188,17 @@ fn args() -> Result<Args, String> {
                     .map_err(|e| format!("--session-server: {e}"))?
             }
             "--session-region" => out.session_region = value("--session-region")?,
+            "--session-gateway" => {
+                let text = value("--session-gateway")?;
+                let (region, url) = text
+                    .split_once('=')
+                    .ok_or("--session-gateway: give region=https url")?;
+                if !euc_online::valid_region_id(region) || !euc_online::valid_web_gateway(url) {
+                    return Err(format!("--session-gateway: {text} is not region=https url"));
+                }
+                out.session_gateways
+                    .insert(euc_online::RegionId(region.into()), url.into());
+            }
             "--region" => out.regions.push(
                 euc_online::Region::parse(&value("--region")?)
                     .map_err(|e| format!("--region: {e}"))?,
@@ -252,6 +269,9 @@ fn fleet(args: &Args, config: euc_online_svc::fleet::FleetConfig) -> Result<Flee
     let f = &args.fleet;
     if !f.any() {
         return Ok((None, None));
+    }
+    if !args.session_gateways.is_empty() {
+        return Err("--session-gateway is for the static server; a fleet reads each server's gateway from its `gateway` port".into());
     }
     let kind = f.kind.as_deref().unwrap_or_default();
     let need =
@@ -470,6 +490,10 @@ fn main() {
                 .with_fleet_config(fleet_config);
             let store = Arc::new(match fleet {
                 Some(fleet) => store.with_fleet(fleet),
+                None if !args.session_gateways.is_empty() => store.with_fleet(Arc::new(
+                    euc_online_svc::fleet::StaticFleet::new(args.session_server)
+                        .with_web_gateways(args.session_gateways.clone()),
+                )),
                 None => store,
             });
             // The servers of sessions that end outside a `Sessions` call are released here.

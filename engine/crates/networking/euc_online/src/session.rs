@@ -32,6 +32,9 @@ use crate::{
 /// The one answer to a join of a session the caller may not see: it never existed, it ended,
 /// the caller is not a member of its party, or the caller is in no party.
 pub const NO_SUCH_SESSION: &str = "no such session";
+/// The refusal of a WebTransport join or match where the server has no gateway (ONLN-31):
+/// `FailedPrecondition`.
+pub const NO_WEB_GATEWAY: &str = "no WebTransport gateway in this region";
 /// A private session's tick rate until the game's mode settings reach the services (ONLN-05).
 pub const PRIVATE_SESSION_TICK_HZ: u16 = 60;
 

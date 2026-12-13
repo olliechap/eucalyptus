@@ -133,6 +133,9 @@ pub struct FleetServer {
     pub endpoint: SocketAddr,
     /// The server image, by digest.
     pub image: ImageDigest,
+    /// The https URL of the server's WebTransport gateway sidecar, when it has one (ONLN-31,
+    /// TRAN-43): where a browser client connects.
+    pub web_gateway: Option<String>,
 }
 
 impl std::fmt::Debug for FleetServer {
@@ -290,21 +293,33 @@ pub trait Fleet: Send + Sync + 'static {
 /// One server for every session (ONLN-04's behaviour): `--session-server`.
 pub struct StaticFleet {
     server: SocketAddr,
+    web_gateways: BTreeMap<RegionId, String>,
 }
 
 impl StaticFleet {
     pub fn new(server: SocketAddr) -> Self {
-        Self { server }
+        Self {
+            server,
+            web_gateways: BTreeMap::new(),
+        }
+    }
+
+    /// The server's WebTransport gateway URL as each region's sessions see it
+    /// (`--session-gateway region=url`, ONLN-31); a region not named has none.
+    pub fn with_web_gateways(mut self, gateways: BTreeMap<RegionId, String>) -> Self {
+        self.web_gateways = gateways;
+        self
     }
 }
 
 #[tonic::async_trait]
 impl Fleet for StaticFleet {
-    async fn allocate(&self, _request: &AllocationRequest) -> Result<FleetServer, FleetError> {
+    async fn allocate(&self, request: &AllocationRequest) -> Result<FleetServer, FleetError> {
         Ok(FleetServer {
             name: "static".into(),
             endpoint: self.server,
             image: ImageDigest([0; 32]),
+            web_gateway: self.web_gateways.get(&request.region).cloned(),
         })
     }
 
@@ -959,14 +974,30 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 /// What Agones answered an allocation.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AllocationReply {
-    Allocated { name: String, endpoint: SocketAddr },
+    Allocated {
+        name: String,
+        endpoint: SocketAddr,
+        /// The gateway sidecar's URL, from the port named [`WEB_GATEWAY_PORT`] (ONLN-31).
+        web_gateway: Option<String>,
+    },
     UnAllocated,
     Contention,
 }
 
+/// The name of a game server's port that clients reach the server itself on. With more than one
+/// port, a reply must name it (never a fallback to the first port).
+pub const GAME_PORT: &str = "game";
+/// The name of a game server's port that its WebTransport gateway sidecar listens on (TRAN-43);
+/// a server whose ports name none has no gateway (ONLN-31).
+pub const WEB_GATEWAY_PORT: &str = "gateway";
+/// The path the gateway sidecar serves sessions on (its `--path`).
+pub const WEB_GATEWAY_PATH: &str = "/play";
+
 /// Reads a `GameServerAllocation` reply: only `status.state`, `status.gameServerName`,
-/// `status.address` (an IP literal) and the first port of `status.ports`. An unknown state is
-/// not allocated (ruling R3.6). Never panics.
+/// `status.address` (an IP literal) and two ports of `status.ports`, by name: [`GAME_PORT`], or
+/// the only port when there is one, and [`WEB_GATEWAY_PORT`], if any, which gives the gateway's
+/// URL (the fleet's record of the gateway sidecar, ONLN-31). An unknown state is not
+/// allocated (ruling R3.6). Never panics.
 ///
 /// The reply's strings, the key's annotation among them, are wiped once read (ONLN-20).
 pub fn read_allocation(body: &[u8]) -> Result<AllocationReply, FleetError> {
@@ -1004,18 +1035,42 @@ fn allocation_reply(value: &serde_json::Value) -> Result<AllocationReply, FleetE
         .and_then(|a| a.as_str())
         .and_then(|a| a.parse().ok())
         .ok_or(FleetError::Malformed)?;
-    let port = status
+    let ports = status
         .get("ports")
         .and_then(|p| p.as_array())
-        .and_then(|p| p.first())
-        .and_then(|p| p.get("port"))
-        .and_then(|p| p.as_u64())
-        .and_then(|p| u16::try_from(p).ok())
-        .filter(|p| *p != 0)
         .ok_or(FleetError::Malformed)?;
+    let port_of = |p: &serde_json::Value| {
+        p.get("port")
+            .and_then(|p| p.as_u64())
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| *p != 0)
+    };
+    let named = |name: &str| {
+        ports
+            .iter()
+            .find(|p| p.get("name").and_then(|n| n.as_str()) == Some(name))
+    };
+    let game = match (named(GAME_PORT), ports.as_slice()) {
+        (Some(game), _) => game,
+        // One port, named or not, is the game's; with more, the game's must be named.
+        (None, [only]) => only,
+        _ => return Err(FleetError::Malformed),
+    };
+    let port = port_of(game).ok_or(FleetError::Malformed)?;
+    let web_gateway = match named(WEB_GATEWAY_PORT) {
+        Some(web) => {
+            let web = port_of(web).ok_or(FleetError::Malformed)?;
+            Some(format!(
+                "https://{}{WEB_GATEWAY_PATH}",
+                SocketAddr::new(ip, web)
+            ))
+        }
+        None => None,
+    };
     Ok(AllocationReply::Allocated {
         name: name.into(),
         endpoint: SocketAddr::new(ip, port),
+        web_gateway,
     })
 }
 
@@ -1034,11 +1089,16 @@ impl Fleet for AgonesFleet {
                 return Err(FleetError::Refused);
             }
             match read_allocation(&reply)? {
-                AllocationReply::Allocated { name, endpoint } => {
+                AllocationReply::Allocated {
+                    name,
+                    endpoint,
+                    web_gateway,
+                } => {
                     return Ok(FleetServer {
                         name,
                         endpoint,
                         image: self.image,
+                        web_gateway,
                     })
                 }
                 AllocationReply::UnAllocated => return Err(FleetError::NoReadyServer),

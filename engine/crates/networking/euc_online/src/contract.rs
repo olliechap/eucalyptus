@@ -45,6 +45,9 @@ pub trait Harness {
     /// The fleet regions the service is configured with, in order: two or more (ONLN-15).
     /// The first is [`Harness::session_server`]'s region.
     fn regions(&mut self) -> Vec<crate::Region>;
+    /// The WebTransport gateway URL the first region's servers have (ONLN-31); the other
+    /// regions' servers have none.
+    fn web_gateway(&mut self) -> String;
 }
 
 /// How long [`wait`] pumps before it gives up.
@@ -124,6 +127,7 @@ pub fn run_all<H: Harness>(h: &mut H) {
     a_mint_over_the_server_limit_is_refused(h);
     export_and_deletion_cover_the_session(h);
     regions_are_listed_and_a_session_runs_in_the_one_it_names(h);
+    a_web_client_is_told_its_gateway_and_refused_where_there_is_none(h);
 }
 
 /// A first login makes an account; the next login of the same identity finds it, with the same
@@ -1680,4 +1684,51 @@ pub fn regions_are_listed_and_a_session_runs_in_the_one_it_names<H: Harness>(h: 
     assert_eq!(default.region, first);
     assert_eq!(h.session_server().1, first.0);
     call!(h, lead, leave_party()).unwrap();
+}
+
+/// ONLN-31: a UDP join gets no gateway, a WebTransport join gets the server's, and a
+/// WebTransport join in a region whose servers have none is `FailedPrecondition`, with nothing
+/// minted. No allocation carries a certificate hash: the gateway is a plain https URL.
+pub fn a_web_client_is_told_its_gateway_and_refused_where_there_is_none<H: Harness>(h: &mut H) {
+    let regions = h.regions();
+    let (first, second) = (regions[0].id.clone(), regions[1].id.clone());
+    let gateway = h.web_gateway();
+    assert!(crate::valid_web_gateway(&gateway), "{gateway}");
+    let (mut lead, _) = signed_in(h, "web-lead");
+    call!(h, lead, create_party()).unwrap();
+    let session = call!(h, lead, create_private_session_in(ModeId(2), &first)).unwrap();
+    let udp = call!(h, lead, join_session(session.id)).unwrap();
+    assert_eq!(udp.web_gateway, None);
+    let web = call!(
+        h,
+        lead,
+        join_session_over(session.id, crate::PlayTransport::WebTransport)
+    )
+    .unwrap();
+    assert_eq!(web.web_gateway.as_deref(), Some(gateway.as_str()));
+    assert_eq!(web.region, first);
+    // The same server either way: only the way in differs.
+    assert_eq!(web.endpoint, udp.endpoint);
+    call!(h, lead, leave_party()).unwrap();
+
+    let (mut far, _) = signed_in(h, "web-far");
+    call!(h, far, create_party()).unwrap();
+    let session = call!(h, far, create_private_session_in(ModeId(2), &second)).unwrap();
+    assert_eq!(
+        refusal(call!(
+            h,
+            far,
+            join_session_over(session.id, crate::PlayTransport::WebTransport)
+        )),
+        (
+            StatusCode::FailedPrecondition,
+            crate::session::NO_WEB_GATEWAY.to_string()
+        )
+    );
+    // A UDP client still plays there.
+    assert_eq!(
+        call!(h, far, join_session(session.id)).unwrap().web_gateway,
+        None
+    );
+    call!(h, far, leave_party()).unwrap();
 }

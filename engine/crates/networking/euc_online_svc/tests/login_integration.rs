@@ -21,6 +21,7 @@ use euc_online::{
     MintConfig, OnlineClient, OnlineError, OnlineTransport, PlatformToken, Region, RegionId,
     RegionTable, SessionHost, StatusCode,
 };
+use euc_online_svc::fleet::StaticFleet;
 use euc_online_svc::{
     serve_grpc, Clock, DevAuth, ManualClock, MemoryStore, Platforms, SocialStore,
 };
@@ -43,8 +44,14 @@ impl Service {
         let (stop, stopped) = mpsc::channel::<()>();
         let clock = ManualClock::at_ms(START_MS);
         let server_clock = clock.clone();
-        let store =
-            Arc::new(MemoryStore::new().with_sessions(session_host(), MintConfig::default()));
+        // The session server's gateway in the first region only (ONLN-31).
+        let fleet = StaticFleet::new(session_server())
+            .with_web_gateways([(RegionId("local".into()), SESSION_GATEWAY.to_string())].into());
+        let store = Arc::new(
+            MemoryStore::new()
+                .with_sessions(session_host(), MintConfig::default())
+                .with_fleet(Arc::new(fleet)),
+        );
         let served = store.clone();
         let thread = thread::spawn(move || {
             let rt = common::runtime();
@@ -146,10 +153,17 @@ impl Harness for Real {
     fn regions(&mut self) -> Vec<Region> {
         session_regions()
     }
+
+    fn web_gateway(&mut self) -> String {
+        SESSION_GATEWAY.into()
+    }
 }
 
 /// The protocol id, server and region the service's private sessions name.
 pub const SESSION_PROTOCOL: u64 = 0x4555_435f_4f4e_4c4e;
+/// The WebTransport gateway the session server has in the first region (ONLN-31).
+pub const SESSION_GATEWAY: &str = "https://127.0.0.1:4433/play";
+
 pub fn session_server() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 40_000))
 }
