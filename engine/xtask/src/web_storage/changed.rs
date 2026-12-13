@@ -216,7 +216,19 @@ pub fn fn_items(text: &str) -> Vec<FnItem> {
             .collect();
         // The body: the first `{` before any `;` (a declaration has none).
         let rest = &masked[params_end..];
-        let (Some(brace), semi) = (rest.find('{'), rest.find(';')) else {
+        // A `;` inside brackets (`-> [f32; 3]`) is a type's, not the end of a declaration.
+        let semi = {
+            let mut depth = 0i32;
+            rest.bytes().position(|b| {
+                match b {
+                    b'[' | b'(' => depth += 1,
+                    b']' | b')' => depth -= 1,
+                    _ => {}
+                }
+                b == b';' && depth == 0
+            })
+        };
+        let (Some(brace), semi) = (rest.find('{'), semi) else {
             continue;
         };
         if semi.is_some_and(|s| s < brace) {
@@ -1226,9 +1238,9 @@ fn build(device: &Device) {
 
     #[test]
     fn functions_are_found_with_their_spans_and_tests() {
-        let text = "fn helper(a: u32, mut b: &str) -> u32 {\n    a\n}\n\n#[test]\n#[ignore = \"slow\"]\nfn slow() {\n    helper(1, \"}\");\n}\n#[test]\nfn quick() {}\nfn decl();\n";
+        let text = "fn helper(a: u32, mut b: &str) -> u32 {\n    a\n}\n\n#[test]\n#[ignore = \"slow\"]\nfn slow() {\n    helper(1, \"}\");\n}\n#[test]\nfn quick() {}\nfn decl();\nfn array() -> [f32; 3] {\n    [0.0; 3]\n}\n";
         let items = fn_items(text);
-        assert_eq!(items.len(), 3);
+        assert_eq!(items.len(), 4);
         assert_eq!(items[0].name, "helper");
         assert_eq!(items[0].params, ["a", "b"]);
         assert_eq!((items[0].first, items[0].last), (1, 3));
@@ -1237,6 +1249,9 @@ fn build(device: &Device) {
         assert!(items[1].test && items[1].ignored);
         assert_eq!((items[1].first, items[1].last), (5, 9));
         assert!(items[2].test && !items[2].ignored);
+        // A `;` in an array return type does not make the function a declaration.
+        assert_eq!(items[3].name, "array");
+        assert_eq!((items[3].first, items[3].last), (13, 15));
     }
 
     #[test]
