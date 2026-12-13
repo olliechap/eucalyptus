@@ -63,26 +63,37 @@ pub const GOLDEN_3D: &str = "../goldens/web/web_3d.png";
 pub const GOLDEN_MATCHED: &str =
     "web smoke 3d: the screenshot matches goldens/web/web_3d.png (VER-49)";
 
-/// How the screenshot is held to [`GOLDEN_3D`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GoldenLimits3d {
-    /// SwiftShader, where the golden was taken: `verify.golden.image_*`.
-    Software,
-    /// A named GPU: `verify.golden.hardware_image_*` (`euc-verify flip --hardware`, VER-43).
-    Hardware,
+/// What the smoke reports when the page logged no adapter line.
+pub const UNNAMED_ADAPTER: &str = "an unnamed adapter";
+
+/// Whether the screenshot is held to [`GOLDEN_3D`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GoldenCheck3d {
+    /// SwiftShader on the CPU, where the golden was taken: within `verify.golden.image_*`.
+    Compare,
+    /// Another adapter, where the run chose to be (off Linux, or switches set on purpose): not
+    /// compared, with the line that says so. A GPU draws another preset (SET-14), so no 3D
+    /// hardware compare exists until the fixture pins its preset (#1062 review, F1).
+    Skip(String),
 }
 
-/// Whether the screenshot can be compared with the golden, and within which limits: a missing
-/// golden fails naming its path, a blank screenshot fails (the golden is a drawn frame), and a
-/// screenshot of another size fails naming both sizes.
+/// Whether the screenshot can be compared with the golden: a missing golden fails naming its
+/// path, a blank screenshot fails (the golden is a drawn frame), and a screenshot of another size
+/// fails naming both sizes. SwiftShader on the CPU is compared. On Linux with the default switches
+/// an unnamed or other adapter fails, naming it, as the 2D smoke's `web::golden_verdict` does
+/// (the #907 review's E2): ci's switches always give SwiftShader there. Anywhere else it is
+/// skipped, naming the adapter.
+#[allow(clippy::too_many_arguments)]
 pub fn golden_check(
     golden: &Path,
     shot: &Path,
     shot_drawn: bool,
     shot_size: (u32, u32),
     golden_size: impl FnOnce() -> Result<(u32, u32), String>,
-    adapter: &str,
-) -> Result<GoldenLimits3d, String> {
+    adapter: Option<&str>,
+    linux: bool,
+    overridden: bool,
+) -> Result<GoldenCheck3d, String> {
     crate::web::golden_present(golden, shot)?;
     if !shot_drawn {
         return Err(format!(
@@ -98,12 +109,25 @@ pub fn golden_check(
             shot_size.0, shot_size.1, want.0, want.1
         ));
     }
-    // The 3D page reports the browser's GPUAdapterInfo, in lower case ("google swiftshader").
-    if adapter.to_ascii_lowercase().contains("swiftshader") {
-        Ok(GoldenLimits3d::Software)
-    } else {
-        Ok(GoldenLimits3d::Hardware)
+    // The 3D page reports the browser's GPUAdapterInfo, in lower case ("google swiftshader
+    // (cpu, ...)").
+    let software = adapter.is_some_and(|a| {
+        let a = a.to_ascii_lowercase();
+        a.contains("swiftshader") && a.contains("(cpu")
+    });
+    if software {
+        return Ok(GoldenCheck3d::Compare);
     }
+    let name = adapter.unwrap_or("an adapter it did not name");
+    if linux && !overridden {
+        return Err(format!(
+            "the 3D run drew on {name}, not SwiftShader, on Linux with the default switches, so the golden cannot be compared; set {} to run on another adapter on purpose",
+            crate::web::SMOKE_SWITCHES_VAR
+        ));
+    }
+    Ok(GoldenCheck3d::Skip(format!(
+        "golden not compared: the 3D run drew on {name}; the golden is SwiftShader's (Linux), and a GPU draws another preset"
+    )))
 }
 
 /// One check point's outcome.
@@ -373,7 +397,7 @@ pub fn smoke(dir: &Path, shot: &Path) -> Result<Smoke3d, String> {
         .iter()
         .filter(|l| !l.starts_with("euc: gpu adapter retry"))
         .find_map(|l| l.strip_prefix("euc: gpu adapter "))
-        .unwrap_or("an unnamed adapter")
+        .unwrap_or(UNNAMED_ADAPTER)
         .to_string();
     println!("web smoke 3d: adapter {adapter}");
     let errors = page_errors(&page.events);
@@ -639,6 +663,8 @@ mod tests {
         assert!(FINISH_LIMIT_S >= frames * 6, "{FINISH_LIMIT_S}");
     }
 
+    const SWIFTSHADER: &str = "google swiftshader (cpu, the browser's GPUAdapterInfo)";
+
     #[test]
     fn a_missing_golden_fails_naming_its_path() {
         let dir = std::env::temp_dir().join(format!("euc-ver49-a-{}", std::process::id()));
@@ -651,38 +677,97 @@ mod tests {
             true,
             SIZE,
             || Ok(SIZE),
-            "google swiftshader",
+            Some(SWIFTSHADER),
+            true,
+            false,
         )
         .unwrap_err();
+        fs::remove_dir_all(&dir).unwrap();
         assert!(err.contains(&golden.display().to_string()), "{err}");
         assert!(err.contains("no golden"), "{err}");
     }
 
     #[test]
-    fn the_golden_is_compared_only_with_a_drawn_shot_of_its_size() {
+    fn the_golden_is_compared_only_with_a_drawn_swiftshader_shot_of_its_size() {
         let dir = std::env::temp_dir().join(format!("euc-ver49-b-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let golden = dir.join("web_3d.png");
         fs::write(&golden, b"png").unwrap();
         let shot = dir.join("shot.png");
-        let check =
-            |drawn, size, adapter| golden_check(&golden, &shot, drawn, size, || Ok(SIZE), adapter);
-        assert_eq!(
-            check(
+        let check = |drawn, size, adapter, linux, overridden| {
+            golden_check(
+                &golden,
+                &shot,
+                drawn,
+                size,
+                || Ok(SIZE),
+                adapter,
+                linux,
+                overridden,
+            )
+        };
+        let results = (
+            check(true, SIZE, Some(SWIFTSHADER), true, false),
+            check(true, SIZE, Some(SWIFTSHADER), false, true),
+            check(false, SIZE, Some(SWIFTSHADER), true, false),
+            check(true, (SIZE.0 - 1, SIZE.1), Some(SWIFTSHADER), true, false),
+        );
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(results.0, Ok(GoldenCheck3d::Compare));
+        assert_eq!(results.1, Ok(GoldenCheck3d::Compare));
+        let blank = results.2.unwrap_err();
+        assert!(blank.contains("blank"), "{blank}");
+        let small = results.3.unwrap_err();
+        assert!(small.contains(&format!("{}x{}", SIZE.0, SIZE.1)), "{small}");
+    }
+
+    #[test]
+    fn an_unnamed_or_gpu_adapter_fails_on_linux_and_is_skipped_elsewhere() {
+        let dir = std::env::temp_dir().join(format!("euc-ver49-c-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let golden = dir.join("web_3d.png");
+        fs::write(&golden, b"png").unwrap();
+        let shot = dir.join("shot.png");
+        let check = |adapter, linux, overridden| {
+            golden_check(
+                &golden,
+                &shot,
                 true,
                 SIZE,
-                "google swiftshader (cpu, the browser's GPUAdapterInfo)"
-            ),
-            Ok(GoldenLimits3d::Software)
+                || Ok(SIZE),
+                adapter,
+                linux,
+                overridden,
+            )
+        };
+        const GPU: &str = "nvidia ada (discrete-gpu)";
+        // SwiftShader on a GPU-backed path is not the golden's software adapter.
+        const NOT_CPU: &str = "google swiftshader";
+        let unnamed = check(None, true, false);
+        let gpu = check(Some(GPU), true, false);
+        let not_cpu = check(Some(NOT_CPU), true, false);
+        let on_purpose = check(Some(GPU), true, true);
+        let elsewhere = check(None, false, false);
+        fs::remove_dir_all(&dir).unwrap();
+        let unnamed = unnamed.unwrap_err();
+        assert!(unnamed.contains("an adapter it did not name"), "{unnamed}");
+        assert!(
+            unnamed.contains(crate::web::SMOKE_SWITCHES_VAR),
+            "{unnamed}"
         );
-        assert_eq!(
-            check(true, SIZE, "nvidia ada (discrete-gpu)"),
-            Ok(GoldenLimits3d::Hardware)
-        );
-        let blank = check(false, SIZE, "google swiftshader").unwrap_err();
-        assert!(blank.contains("blank"), "{blank}");
-        let small = check(true, (SIZE.0 - 1, SIZE.1), "google swiftshader").unwrap_err();
-        assert!(small.contains(&format!("{}x{}", SIZE.0, SIZE.1)), "{small}");
+        let gpu = gpu.unwrap_err();
+        assert!(gpu.contains(GPU), "{gpu}");
+        assert!(not_cpu.is_err(), "{not_cpu:?}");
+        match on_purpose {
+            Ok(GoldenCheck3d::Skip(line)) => assert!(line.contains(GPU), "{line}"),
+            other => panic!("{other:?}"),
+        }
+        match elsewhere {
+            Ok(GoldenCheck3d::Skip(line)) => {
+                assert!(line.contains("an adapter it did not name"), "{line}")
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

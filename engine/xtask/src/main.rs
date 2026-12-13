@@ -2095,7 +2095,6 @@ fn web_budget_cmd(args: Vec<String>) {
     }
 }
 
-/// VER-32: builds the 3D fixture for the web and plays it on WebGPU in headless Chromium.
 /// Whether `euc-verify flip` holds `shot` to `golden` within `verify.golden.image_*`, or within
 /// `verify.golden.hardware_image_*` when `hardware`.
 fn flip_passes(
@@ -2126,6 +2125,7 @@ fn flip_passes(
         .is_ok_and(|status| status.success())
 }
 
+/// VER-32: builds the 3D fixture for the web and plays it on WebGPU in headless Chromium.
 fn web_3d_cmd(args: Vec<String>) {
     let root = workspace_root();
     let (out, shot) = match web_3d::parse(&args, &target_guard::target_dir(&root)) {
@@ -2166,30 +2166,32 @@ fn web_3d_cmd(args: Vec<String>) {
                 image::image_dimensions(path)
                     .map_err(|err| format!("cannot read {}: {err}", path.display()))
             };
-            let limits = size(&smoke.shot).and_then(|shot_size| {
+            let adapter =
+                (smoke.adapter != web_3d::UNNAMED_ADAPTER).then_some(smoke.adapter.as_str());
+            let check = size(&smoke.shot).and_then(|shot_size| {
                 web_3d::golden_check(
                     &golden,
                     &smoke.shot,
                     smoke.shot_drawn,
                     shot_size,
                     || size(&golden),
-                    &smoke.adapter,
+                    adapter,
+                    cfg!(target_os = "linux"),
+                    web::smoke_switches_overridden(),
                 )
             });
-            let hardware = match limits {
-                Ok(limits) => limits == web_3d::GoldenLimits3d::Hardware,
+            match check {
+                Ok(web_3d::GoldenCheck3d::Compare) => {}
+                Ok(web_3d::GoldenCheck3d::Skip(line)) => {
+                    println!("web smoke 3d: {line}");
+                    return;
+                }
                 Err(why) => {
                     eprintln!("web smoke 3d: {why}");
                     std::process::exit(1);
                 }
-            };
-            if hardware {
-                println!(
-                    "web smoke 3d: the golden compared on {} within the hardware limits (verify.golden.hardware_image_*)",
-                    smoke.adapter
-                );
             }
-            if !flip_passes(&root, &golden, &smoke.shot, hardware) {
+            if !flip_passes(&root, &golden, &smoke.shot, false) {
                 eprintln!(
                     "web smoke 3d: the screenshot {} differs from {}",
                     smoke.shot.display(),
