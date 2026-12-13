@@ -531,3 +531,172 @@ fn bench_plan_5000_systems() {
         "{small_time} -> {large_time} ns"
     );
 }
+
+// ECS-12b: run one set.
+
+const PREDICT: SystemSet = SystemSet::new("predict");
+const PREDICT_INNER: SystemSet = SystemSet::new("predict_inner");
+
+#[derive(Default)]
+struct Log(Vec<&'static str>);
+impl Resource for Log {}
+
+fn logger(name: &'static str) -> impl FnMut(&mut World) + Send + 'static {
+    move |world: &mut World| world.resource_mut::<Log>().unwrap().0.push(name)
+}
+
+/// Members added out of order, ordered through anchors and a nested set, with non-members
+/// before, between and after them.
+fn logged_world(mode: ExecutorMode) -> World {
+    let mut world = World::new(WorldDesc::default());
+    world.insert_resource(Log::default());
+    world.set_executor(mode);
+    world.add_system_with(none("outside_first"), logger("outside_first"));
+    world.add_system_with(none("m_late"), logger("m_late"));
+    world.add_to_set(ScheduleLabel::Tick, "m_late", PREDICT);
+    world.add_system_with(none("outside_between"), logger("outside_between"));
+    world.add_system_with(none("m_nested"), logger("m_nested"));
+    world.add_to_set(ScheduleLabel::Tick, "m_nested", PREDICT_INNER);
+    world.add_system_with(none("m_early"), logger("m_early"));
+    world.add_to_set(ScheduleLabel::Tick, "m_early", PREDICT);
+    world.add_system_with(none("outside_last"), logger("outside_last"));
+    world
+        .configure_set(ScheduleLabel::Tick, PREDICT_INNER)
+        .in_set(PREDICT);
+    // m_early before outside_between, then m_nested, then m_late.
+    world
+        .configure_set(ScheduleLabel::Tick, PREDICT_INNER)
+        .after(OrderTarget::System("outside_between"));
+    world
+        .configure_set(ScheduleLabel::Tick, PREDICT_INNER)
+        .before(OrderTarget::System("m_late"));
+    world
+        .configure_set(ScheduleLabel::Tick, SystemSet::new("first_half"))
+        .before(OrderTarget::System("outside_between"));
+    world.add_to_set(ScheduleLabel::Tick, "m_early", SystemSet::new("first_half"));
+    world
+}
+
+#[test]
+fn run_set_runs_only_members_in_full_order() {
+    for mode in [ExecutorMode::Deterministic, ExecutorMode::Parallel] {
+        let mut world = logged_world(mode);
+        world.run_schedule();
+        let full = std::mem::take(&mut world.resource_mut::<Log>().unwrap().0);
+        let members = ["m_early", "m_nested", "m_late"];
+        let expected: Vec<&str> = full
+            .iter()
+            .copied()
+            .filter(|name| members.contains(name))
+            .collect();
+        assert_eq!(
+            expected, members,
+            "{mode:?}: the full run's order, {full:?}"
+        );
+        let tick = world.change_tick();
+        for _ in 0..3 {
+            world.run_set(ScheduleLabel::Tick, PREDICT);
+            let ran = std::mem::take(&mut world.resource_mut::<Log>().unwrap().0);
+            assert_eq!(ran, expected, "{mode:?}");
+        }
+        assert_eq!(
+            world.change_tick(),
+            tick,
+            "{mode:?}: the tick is the caller's"
+        );
+        // The nested set alone runs its one member.
+        world.run_set(ScheduleLabel::Tick, PREDICT_INNER);
+        assert_eq!(world.resource::<Log>().unwrap().0, ["m_nested"], "{mode:?}");
+        // A set the schedule never named runs nothing.
+        world.resource_mut::<Log>().unwrap().0.clear();
+        world.run_set(ScheduleLabel::Tick, SystemSet::new("nowhere"));
+        assert!(world.resource::<Log>().unwrap().0.is_empty(), "{mode:?}");
+        // A full run afterwards still runs everyone.
+        world.run_schedule();
+        assert_eq!(world.resource::<Log>().unwrap().0, full, "{mode:?}");
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Member(f32);
+impl Component for Member {}
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Other(f32);
+impl Component for Other {}
+
+fn member_add(mut q: Query<&mut Member>) {
+    for m in q.iter_mut() {
+        m.0 += 1.0;
+    }
+}
+fn member_scale(mut q: Query<&mut Member>) {
+    for m in q.iter_mut() {
+        m.0 *= 3.0;
+    }
+}
+fn member_spawn(q: Query<&Member>, mut commands: Commands) {
+    if q.iter().count() < 6 {
+        commands.push(|world| {
+            let entity = world.spawn();
+            world.insert(entity, Member(0.5)).unwrap();
+        });
+    }
+}
+fn other_add(mut q: Query<&mut Other>) {
+    for o in q.iter_mut() {
+        o.0 += 7.0;
+    }
+}
+
+fn members_world(mode: ExecutorMode) -> World {
+    let mut world = World::new(WorldDesc::default());
+    world.set_executor(mode);
+    for at in 0..4 {
+        let e = world.spawn();
+        world.insert(e, Member(at as f32)).unwrap();
+        world.insert(e, Other(at as f32)).unwrap();
+    }
+    world.add_fn_system(named(other_add, "other_add")).unwrap();
+    world
+        .add_fn_system(named(member_scale, "member_scale").in_set(PREDICT_INNER))
+        .unwrap();
+    world
+        .add_fn_system(named(member_add, "member_add").in_set(PREDICT))
+        .unwrap();
+    world
+        .add_fn_system(named(member_spawn, "member_spawn").in_set(PREDICT))
+        .unwrap();
+    world
+        .configure_set(ScheduleLabel::Tick, PREDICT_INNER)
+        .in_set(PREDICT)
+        .after(OrderTarget::System("member_add"));
+    world
+}
+
+fn members_of(world: &mut World) -> Vec<Member> {
+    let mut query = world.query::<&Member>();
+    let mut out: Vec<Member> = query.iter(world).copied().collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+#[test]
+fn run_set_matches_full_run_on_members() {
+    let mut results = Vec::new();
+    for mode in [ExecutorMode::Deterministic, ExecutorMode::Parallel] {
+        let mut full = members_world(mode);
+        let mut restricted = members_world(mode);
+        for _ in 0..4 {
+            full.run_schedule();
+            restricted.run_set(ScheduleLabel::Tick, PREDICT);
+        }
+        let (a, b) = (members_of(&mut full), members_of(&mut restricted));
+        assert_eq!(a, b, "{mode:?}");
+        // The non-member never ran in the restricted world.
+        let mut query = restricted.query::<&Other>();
+        let others: Vec<f32> = query.iter(&restricted).map(|o| o.0).collect();
+        assert_eq!(others, [0.0, 1.0, 2.0, 3.0], "{mode:?}");
+        results.push(b);
+    }
+    assert_eq!(results[0], results[1], "both executor modes agree");
+}

@@ -18,8 +18,8 @@
 use std::sync::Arc;
 
 use euc_ecs::{
-    Commands, Component, Entity, ExecutorMode, Local, Query, Res, ResMut, Resource, With, World,
-    WorldDesc,
+    Commands, Component, Entity, ExecutorMode, Local, Query, Res, ResMut, Resource, ScheduleLabel,
+    SystemSet, With, World, WorldDesc,
 };
 use euc_kernel::{JobMode, JobSystem, Reservation};
 use euc_memory::CountingAllocator;
@@ -203,8 +203,31 @@ fn per_run(n: usize, mode: ExecutorMode, pool: Option<(usize, JobMode)>) -> (u64
     (first, jobs.map_or(0, |jobs| jobs.stats().boxed_spawns))
 }
 
+/// Allocations of each of 20 warm `run_set` runs over half of eight systems (ECS-12b).
+fn run_set_per_run(mode: ExecutorMode, pool: Option<(usize, JobMode)>) -> Vec<u64> {
+    const HALF: SystemSet = SystemSet::new("half");
+    let (mut world, _jobs) = world(8, mode, pool);
+    world.run_schedule();
+    let names: Vec<&'static str> = world.last_plan().iter().flatten().copied().collect();
+    for name in names.iter().step_by(2) {
+        world.add_to_set(ScheduleLabel::Tick, name, HALF);
+    }
+    for _ in 0..5 {
+        world.run_set(ScheduleLabel::Tick, HALF);
+    }
+    let ran: usize = world.last_plan().iter().map(Vec::len).sum();
+    assert_eq!(ran, 4, "{mode:?}: the set's four members");
+    (0..20)
+        .map(|_| {
+            let before = GLOBAL.report().allocations;
+            world.run_set(ScheduleLabel::Tick, HALF);
+            GLOBAL.report().allocations - before
+        })
+        .collect()
+}
+
 fn main() {
-    println!("running 1 test (harness = false)");
+    println!("running 2 tests (harness = false)");
     let pools = [
         ("0 workers", 0, JobMode::Normal),
         ("3 workers", 3, JobMode::Normal),
@@ -262,4 +285,23 @@ fn main() {
     }
     println!("wave_alloc: allocations a warm run (systems, pool, count): {report:?}");
     println!("test a_warm_run_allocates_nothing ... ok");
+    let mut set_cases = vec![
+        ("run_set, no pool", ExecutorMode::Parallel, None),
+        (
+            "run_set, Deterministic executor",
+            ExecutorMode::Deterministic,
+            None,
+        ),
+    ];
+    for (name, workers, mode) in pools {
+        set_cases.push((name, ExecutorMode::Parallel, Some((workers, mode))));
+    }
+    for (name, mode, pool) in set_cases {
+        let counts = run_set_per_run(mode, pool);
+        assert!(
+            counts.iter().all(|c| *c == 0),
+            "{name}: a warm run_set allocated: {counts:?}"
+        );
+    }
+    println!("test run_set_allocates_nothing_warm ... ok");
 }

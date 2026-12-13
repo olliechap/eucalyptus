@@ -796,6 +796,8 @@ fn named_panic<R>(name: &str, f: impl FnOnce() -> R) -> R {
 struct Plan {
     label: ScheduleLabel,
     mode: ExecutorMode,
+    /// The set a [`World::run_set`] plan is restricted to (ECS-12b); `None` for a full run.
+    set: Option<SystemSet>,
     /// [`World::schedule_version`] when it was planned.
     version: u64,
     order: Vec<usize>,
@@ -915,8 +917,9 @@ pub struct World {
     jobs: Option<Arc<euc_kernel::JobSystem>>,
     /// Each schedule's order and waves (ECS-33), planned once and kept until a system is added.
     plans: Vec<Plan>,
-    /// The plan [`Self::last_plan`] shows: the last schedule run's label and mode.
-    last_run: Option<(ScheduleLabel, ExecutorMode)>,
+    /// The plan [`Self::last_plan`] shows: the last schedule run's label, mode and, for a
+    /// [`Self::run_set`], set.
+    last_run: Option<(ScheduleLabel, ExecutorMode, Option<SystemSet>)>,
     /// Bumped by every change to the systems a plan reads: each push, and any future remove,
     /// replace or relabel. A cached plan stands while it is unchanged (ECS-33).
     schedule_version: u64,
@@ -1067,7 +1070,7 @@ impl World {
     /// After an exclusive system runs a schedule from inside another, it shows the outer run's.
     pub fn last_plan(&self) -> &[Vec<&'static str>] {
         self.last_run
-            .and_then(|(label, mode)| self.cached_plan(label, mode))
+            .and_then(|(label, mode, set)| self.cached_plan(label, mode, set))
             .map_or(&[], |plan| &plan.names)
     }
 
@@ -1745,7 +1748,42 @@ impl World {
             self.advance_change_tick();
         }
         let mode = self.executor;
-        self.execute(label, mode);
+        self.execute(label, mode, None);
+    }
+
+    /// Runs `set`'s members in `label`, in the order a full run gives them, at the world's
+    /// executor mode, with one sync point at the end. Does not advance the change tick for
+    /// `Tick` (the caller's re-simulation owns the tick); events flip as after a full run.
+    ///
+    /// A member is a system put in `set` or in a set nested in it, at any depth (ECS-12b). The
+    /// restricted plan is the full run's order with the other systems left out, packed into
+    /// waves by the same rule, so a member never runs before a member it follows in a full run;
+    /// a non-member between two members still passes its order on. The plan is cached beside
+    /// the full run's, so a warm run allocates nothing. A set `label` has never named runs
+    /// nothing and still syncs and flips events.
+    pub fn run_set(&mut self, label: ScheduleLabel, set: SystemSet) {
+        let mode = self.executor;
+        // The world's own copy of the name, so a cached plan never holds a library's.
+        let named = self
+            .set_entries
+            .iter()
+            .find(|entry| entry.label == label && entry.set == set)
+            .map(|entry| entry.set);
+        match named {
+            Some(set) => self.execute(label, mode, Some(set)),
+            None => {
+                let empty = Plan {
+                    label,
+                    mode,
+                    set: None,
+                    version: self.schedule_version,
+                    order: Vec::new(),
+                    waves: Vec::new(),
+                    names: Vec::new(),
+                };
+                self.execute_plan(&empty, mode);
+            }
+        }
     }
 
     pub fn run_fixed_ticks(&mut self, ticks: u32) {
@@ -2463,34 +2501,52 @@ impl World {
         });
     }
 
-    /// The plan for `label` in `mode` while it still stands.
-    fn cached_plan(&self, label: ScheduleLabel, mode: ExecutorMode) -> Option<&Plan> {
+    /// The plan for `label` in `mode` (restricted to `set`, if any) while it still stands.
+    fn cached_plan(
+        &self,
+        label: ScheduleLabel,
+        mode: ExecutorMode,
+        set: Option<SystemSet>,
+    ) -> Option<&Plan> {
         self.plans.iter().find(|plan| {
-            plan.label == label && plan.mode == mode && plan.version == self.schedule_version
+            plan.label == label
+                && plan.mode == mode
+                && plan.set == set
+                && plan.version == self.schedule_version
         })
     }
 
     /// Takes `label`'s plan in `mode` out of the cache, or plans it if none stands. A run inside
     /// a system's run (an exclusive system running a schedule) whose plan the outer run holds
     /// plans its own copy.
-    fn take_plan(&mut self, label: ScheduleLabel, mode: ExecutorMode) -> Plan {
+    fn take_plan(
+        &mut self,
+        label: ScheduleLabel,
+        mode: ExecutorMode,
+        set: Option<SystemSet>,
+    ) -> Plan {
         let version = self.schedule_version;
         self.plans.retain(|plan| plan.version == version);
         if let Some(at) = self
             .plans
             .iter()
-            .position(|plan| plan.label == label && plan.mode == mode)
+            .position(|plan| plan.label == label && plan.mode == mode && plan.set == set)
         {
             return self.plans.swap_remove(at);
         }
-        self.plan(label, mode)
+        self.plan(label, mode, set)
     }
 
-    /// `label`'s order and waves in `mode`, planned from the systems as they stand.
-    fn plan(&self, label: ScheduleLabel, mode: ExecutorMode) -> Plan {
+    /// `label`'s order and waves in `mode`, planned from the systems as they stand; with `set`,
+    /// only its members' (ECS-12b).
+    fn plan(&self, label: ScheduleLabel, mode: ExecutorMode, set: Option<SystemSet>) -> Plan {
         let graph = self.schedule_graph(label);
-        let order = graph.order();
-        let waves = self.pack(&graph, &order, mode);
+        let mut order = graph.order();
+        let members = set.map(|set| self.set_members(label, set));
+        if let Some(members) = &members {
+            order.retain(|index| members[*index]);
+        }
+        let waves = self.pack_members(&graph, &order, mode, members.as_deref());
         let names = waves
             .iter()
             .map(|wave| {
@@ -2502,6 +2558,7 @@ impl World {
         Plan {
             label,
             mode,
+            set,
             version: self.schedule_version,
             order,
             waves,
@@ -2513,7 +2570,7 @@ impl World {
     /// inside this one put the same schedule's plan back first.
     fn keep_plan(&mut self, plan: Plan) {
         if plan.version == self.schedule_version
-            && self.cached_plan(plan.label, plan.mode).is_none()
+            && self.cached_plan(plan.label, plan.mode, plan.set).is_none()
         {
             self.plans.push(plan);
         }
@@ -2524,7 +2581,7 @@ impl World {
     fn plans_held(&self, label: ScheduleLabel, mode: ExecutorMode) -> usize {
         self.plans
             .iter()
-            .filter(|plan| plan.label == label && plan.mode == mode)
+            .filter(|plan| plan.label == label && plan.mode == mode && plan.set.is_none())
             .count()
     }
 
@@ -2536,8 +2593,8 @@ impl World {
         label: ScheduleLabel,
         mode: ExecutorMode,
     ) -> [(Vec<usize>, Vec<Vec<usize>>); 2] {
-        let cached = self.take_plan(label, mode);
-        let fresh = self.plan(label, mode);
+        let cached = self.take_plan(label, mode, None);
+        let fresh = self.plan(label, mode, None);
         let out = [
             (cached.order.clone(), cached.waves.clone()),
             (fresh.order, fresh.waves),
@@ -2546,11 +2603,11 @@ impl World {
         out
     }
 
-    fn execute(&mut self, label: ScheduleLabel, mode: ExecutorMode) {
-        let plan = self.take_plan(label, mode);
+    fn execute(&mut self, label: ScheduleLabel, mode: ExecutorMode, set: Option<SystemSet>) {
+        let plan = self.take_plan(label, mode, set);
         let outcome = catch_unwind(AssertUnwindSafe(|| self.execute_plan(&plan, mode)));
         self.keep_plan(plan);
-        self.last_run = Some((label, mode));
+        self.last_run = Some((label, mode, set));
         if let Err(payload) = outcome {
             std::panic::resume_unwind(payload);
         }
@@ -2822,6 +2879,19 @@ impl World {
         order: &[usize],
         mode: ExecutorMode,
     ) -> Vec<Vec<usize>> {
+        self.pack_members(graph, order, mode, None)
+    }
+
+    /// [`Self::pack`] of the systems `members` marks (by global index), with `order` already
+    /// filtered to them (ECS-12b). A system left out is placed as a set's virtual node is: it
+    /// takes no wave and passes its predecessors' floor on.
+    fn pack_members(
+        &self,
+        graph: &schedule::Graph,
+        order: &[usize],
+        mode: ExecutorMode,
+        members: Option<&[bool]>,
+    ) -> Vec<Vec<usize>> {
         if mode == ExecutorMode::Deterministic {
             return order.iter().copied().map(|index| vec![index]).collect();
         }
@@ -2838,7 +2908,10 @@ impl World {
                 .iter()
                 .filter_map(|first| floor[*first])
                 .max();
-            let Some(index) = graph.system_of(node) else {
+            let Some(index) = graph
+                .system_of(node)
+                .filter(|index| members.is_none_or(|members| members[*index]))
+            else {
                 floor[node] = Some(after_predecessor.unwrap_or(0));
                 continue;
             };
