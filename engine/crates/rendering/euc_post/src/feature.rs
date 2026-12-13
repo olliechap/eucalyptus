@@ -641,7 +641,8 @@ const TEXTURE_3D: BindingType = BindingType::SampledTexture {
 
 /// The most bloom levels a view builds (POST-31): the chain's scale
 /// (`BLOOM_CHAIN_SCALE` in `COMMON_WGSL`, an eighth) keeps up to this many summed levels within
-/// a half float's range.
+/// a half float's range. A readback of a `post.bloom.<i>` level holds that eighth: multiply by
+/// 8 for the scene's units.
 pub const BLOOM_MAX_LEVELS: u32 = 8;
 
 impl PostFeature {

@@ -80,6 +80,7 @@ euc_diagnostics = { workspace = true }
 # The browser test of entropy_seed (PLAT-36), run in node by `xtask wasm-test`.
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
 wasm-bindgen-test = { workspace = true }
+wasm-bindgen-futures = { workspace = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }

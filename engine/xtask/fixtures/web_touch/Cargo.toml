@@ -1,0 +1,42 @@
+[package]
+name = "web_touch"
+description = "A touch page for the phone checks (VER-60): the touch controls, a monospace panel of what they read, a tap marker and a quiet chip tune, as a page and natively."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.euc]
+side = "client"
+ships = false
+
+[features]
+default = ["ui"]
+# The controls and the panel drawn through `euc_ui`'s `TouchUi` and `Client::update_ui`, beside
+# the canvas path. Without it the page draws only through `TouchCanvas` and links no UI tree,
+# layout or font shaping (KERN-48), which the release size of each build shows.
+ui = ["euc_client/mono-font"]
+
+# A 2D game's client: no world features, no Opus, no TLS (KERN-16, KERN-19).
+[dependencies]
+euc_audio = { workspace = true }
+euc_audio_chip = { workspace = true }
+euc_client = { workspace = true }
+euc_input = { workspace = true }
+euc_math = { workspace = true }
+euc_platform = { workspace = true }
+euc_reflect = { workspace = true }
+euc_renderer = { workspace = true }
+euc_ui = { workspace = true }
+
+[dev-dependencies]
+# Saving a test's frames to look at (`EUC_TOUCH_DUMP`).
+euc_verify = { workspace = true }
+
+[[bin]]
+name = "web-touch"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

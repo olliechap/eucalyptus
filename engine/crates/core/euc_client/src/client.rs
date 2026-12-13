@@ -195,6 +195,11 @@ pub struct ClientDesc {
     /// In a browser, let the browser's context menu open over the canvas. Off by default, so a
     /// right click or a long press reaches the game (PLAT-38); a native window ignores it.
     pub canvas_context_menu: bool,
+    /// In a browser, hold the screen in landscape while the page is fullscreen (PLAT-39), the
+    /// only time browsers allow it. A browser that refuses or cannot (Safari on iPhone) logs
+    /// once, and the game's prompt to turn the phone stays the fallback. Off by default; a
+    /// native window ignores it.
+    pub lock_landscape: bool,
 }
 
 impl ClientDesc {
@@ -236,6 +241,7 @@ impl ClientDesc {
             warmup_overlay: true,
             pause_when_hidden: true,
             canvas_context_menu: false,
+            lock_landscape: false,
         }
     }
 
@@ -455,6 +461,9 @@ pub struct Client {
     page_watch: Option<page::PageWatch>,
     #[cfg(target_arch = "wasm32")]
     canvas_context_menu: bool,
+    /// Landscape held while the page is fullscreen, when the game asked for it (PLAT-39).
+    #[cfg(target_arch = "wasm32")]
+    orientation: page::PageOrientation,
     pacer: FramePacer,
     pacing: Pacing,
     play: Option<WindowPlay>,
@@ -856,6 +865,8 @@ impl Client {
             page_watch: None,
             #[cfg(target_arch = "wasm32")]
             canvas_context_menu: desc.canvas_context_menu,
+            #[cfg(target_arch = "wasm32")]
+            orientation: page::PageOrientation::page(desc.lock_landscape),
             pacer: pacer(desc.pacing),
             pacing: desc.pacing,
             play: desc
@@ -1008,6 +1019,7 @@ impl Client {
         if let Some(parts) = &self.window {
             let now = page::is_fullscreen(&parts.window);
             self.page.observe_fullscreen(now);
+            self.orientation.observe(now);
         }
         self.time += dt;
         self.frame_dt = Some(dt);

@@ -2411,7 +2411,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | S | INPUT-19, PLAT-26 | todo |
+| P4w | S | INPUT-19, PLAT-26 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep2-b-ruling.md` row 4 (INPUT-19), from INPUT-19's and
 UI-23's Still open lists: a game played in a phone's browser that wants landscape asks the player
@@ -2434,6 +2434,8 @@ skipped; all in `xtask wasm-test`'s `REQUIRED`.
 on an Android phone in Chrome, fullscreen holds landscape when the phone is turned upright.
 
 **Spec.** [platform.md](../../modules/core/platform.md) (the page); INPUT-19, UI-23, PLAT-26.
+
+**Built (review).** As scoped. `euc_platform::page` gains `LandscapeLock` (bookkeeping on every target: `Lock` as the page enters fullscreen, `Unlock` as it leaves, nothing between, so a refused lock is asked again only at the next entry; off, it never asks) and, on wasm32, `PageOrientation`, which asks the page's `screen.orientation` (or a stand-in): `lock("landscape")` with the returned promise's rejection caught, a `lock` that throws caught, and a page without `screen`, `orientation` or `lock` skipped; each case logs one console warning for the page's life, and `unlock()` is called when there is one. `ClientDesc::lock_landscape` (off by default) builds it, and the client feeds it the page's fullscreen each frame beside `PageRequests::observe_fullscreen`; a native window ignores it. Tests: `page::tests::landscape_is_locked_in_fullscreen_and_unlocked_after` and `a_game_that_wants_no_landscape_asks_nothing` natively, and in node, in `xtask wasm-test`'s `REQUIRED`: `page::web_tests::fullscreen_locks_landscape_and_leaving_unlocks`, `a_refused_lock_is_caught_and_not_asked_every_frame` (a rejecting and a throwing `lock`, one warning) and `a_page_without_the_api_is_skipped` (no target, an object without `lock`, node's own page). `wasm-test ok: 40 tests passed`. The person check stays VER-23's, on an Android phone in Chrome; the touch page (VER-60) sets `lock_landscape`.
 
 ## Module rules for implementers
 

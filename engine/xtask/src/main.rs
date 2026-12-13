@@ -406,6 +406,9 @@ fn web_memory_test() {
             .args(*args)
             .env("RUSTFLAGS", "--cfg euc_web_memory")
             .env("CARGO_TARGET_DIR", &target)
+            // A target of its own: built without debug info, so it costs the disk little.
+            .env("CARGO_PROFILE_DEV_DEBUG", "0")
+            .env("CARGO_PROFILE_TEST_DEBUG", "0")
             .status()
             .is_ok_and(|status| status.success());
         if !ok {
@@ -1926,7 +1929,7 @@ fn web(args: Vec<String>) {
         }
     }
     if let Some(port) = args.serve
-        && let Err(err) = web::serve(&site, port)
+        && let Err(err) = web::serve(&site, port, args.listen)
     {
         eprintln!("{err}");
         std::process::exit(1);

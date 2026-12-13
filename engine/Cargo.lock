@@ -2014,6 +2014,7 @@ dependencies = [
  "socket2",
  "thiserror 2.0.21",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
  "web-sys",
  "web-time",
@@ -6880,6 +6881,22 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "web_touch"
+version = "0.1.0"
+dependencies = [
+ "euc_audio",
+ "euc_audio_chip",
+ "euc_client",
+ "euc_input",
+ "euc_math",
+ "euc_platform",
+ "euc_reflect",
+ "euc_renderer",
+ "euc_ui",
+ "euc_verify",
 ]
 
 [[package]]

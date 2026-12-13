@@ -144,6 +144,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | No zoom, scroll, pull to refresh or long-press menu on the web page | Nothing: the page `xtask web` writes blocks them (UI-23) |
 | A web game that stops while its tab is hidden | Nothing: the client pauses its sound and holds its clock (`ClientDesc::pause_when_hidden`, on by default) and the first frame back is one step; `Client::page_hidden()` says whether the page is hidden |
 | A right-button hold or long press in a browser without the page's menu | Nothing: the menu is cancelled over the canvas (`ClientDesc::canvas_context_menu` lets it open) |
+| A phone page that stays in landscape | `ClientDesc::lock_landscape`: the screen is held in landscape while the page is fullscreen; where a browser cannot (Safari on iPhone), the touch controls' turn-your-phone prompt stays |
 
 ## Saving and files
 
