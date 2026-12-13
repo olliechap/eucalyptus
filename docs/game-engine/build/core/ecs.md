@@ -1025,7 +1025,7 @@ for whole-world systems is the declared names, and the docs say so.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | ECS-12a | todo |
+| P4 | S | ECS-12a | review |
 
 **Goal.** A caller runs only the members of one set (with its nested sets) of a schedule, in the
 order and with the sync rules a full run gives them, so netcode can move its `PredictionSystems`
@@ -1060,6 +1060,24 @@ flag as a parameter rather than guessing.
 touch nothing); `run_set_allocates_nothing_warm` (in `tests/wave_alloc.rs`); both modes agree.
 
 **Settings.** None. **Done when.** `cargo test -p euc_ecs`; `cargo run -p xtask -- ci`.
+
+**Built.** `World::run_set` as the API says. `Plan` carries `set: Option<SystemSet>` and the cache
+(`cached_plan`, `take_plan`, `keep_plan`) keys on it, as `last_run` does, so `last_plan` shows a
+restricted run's waves. `plan` filters `graph.order()` to `World::set_members` (`schedule.rs`:
+the systems whose direct sets are the set or nest in it through `configure_set(..).in_set`,
+walked to a fixed point so a nesting cycle ends) and packs it through `pack_members`, which is
+`pack` with a left-out system placed as a set's virtual node: it takes no wave and passes its
+predecessors' floor on. No second ordering path. `run_set` looks the set up among the label's
+set entries and plans under the world's interned copy of the name; a set the label never named
+runs an empty plan (sync and event flip only). Events flip after a restricted run, as the API
+says: each re-simulated step is a tick for event readers. If re-simulation should not flip them,
+that is a parameter on `run_set` in NETC's move, not a guess here. The change tick is never
+advanced. Tests: `run_set_runs_only_members_in_full_order` (exclusive systems; members, a nested
+set's member and non-members interleaved; repeated runs; the nested set alone; an unnamed set;
+no tick advance; both modes), `run_set_matches_full_run_on_members` (function systems whose
+order changes the result, a member that spawns through `Commands`, a non-member untouched; both
+modes agree), and `run_set_allocates_nothing_warm` in `tests/wave_alloc.rs` (every pool mode and
+both executors).
 
 **Review.** No second ordering code path: the restricted order is the full order filtered.
 
