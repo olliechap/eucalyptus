@@ -2166,7 +2166,7 @@ toolchain lines (add the browser-threads line from the ruling when this lands).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | BUILD-40 | todo |
+| P4 | XS | BUILD-40 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 7 (BUILD-40), as BUILD-43 there;
 renumbered at marking, since `reviews/kern33-threads-ruling.md` took BUILD-43. BUILD-40 requires
@@ -2183,6 +2183,8 @@ caller or by ci) and a Vulkan driver is installed, with the same refusal and the
 **Done when.** `gpu.rs` unit tests for the caller-set case (refused, allowed with the flag);
 `cargo run -p xtask -- ci` with `EUC_REQUIRE_GPU=1` set by the caller on a host with the package
 prints the CTS line ending "validation layer on" and ends `ci ok`.
+
+**Built (review, with RHI-40).** `gpu::validation` requires the layer wherever a Vulkan driver is installed and GPU tests are required: by ci, or by the caller's `EUC_REQUIRE_GPU=1`. It refuses with the same line, and `--allow-missing vk-validation` lets the run go ahead and names it. A caller's `EUC_REQUIRE_GPU=0` requires nothing. The function now also reads the layer's version for RHI-40 (`reviews/rhi40-fix-ruling.md` Scope 4), so both land as one runner change. Tests: `a_driver_needs_the_validation_layer_unless_allowed` covers the caller-set cases (refused, allowed with the flag, on with the layer, nothing with `0`). One of RHI-40's three serial ci passes runs with the caller's `EUC_REQUIRE_GPU=1` and prints the CTS line ending "validation layer on"; the PR names it.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
 

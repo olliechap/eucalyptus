@@ -2998,7 +2998,7 @@ ruling is `reviews/kern33-threads-ruling.md` (Q1).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | M | — | todo |
+| P4m | M | — | review |
 
 **Goal.** Filed by the #1033 gate (`reviews/p4m-pr1033-review.md`, `reviews/p4m-pr1053-review.md`).
 GPU test binaries crash with SIGSEGV on llvmpipe (Mesa 25.2.8, LLVM 20.1.2), on main and on
@@ -3019,16 +3019,59 @@ logs):
 Both stacks are on device-loss or recovery tests, with several devices alive in one
 process.
 
-**Scope.** Find the cause: a core of each binary under the layer (the CTS and `captures` loops
-first, up to about 300 runs each), and the same loops with the layer off, to tell a layer bug
-from an engine use-after-free or a race between devices in one process. Then fix it in the
-RHI (object lifetimes across a lost device, naming objects of a device being torn down), or, if
-it is the layer's or Mesa's, pin or work around it where `gpu.rs` sets the layer up, with the
-upstream issue cited. No test is skipped or loosened.
+**Scope.**
 
-**Done when.** 300 runs each of the CTS, `client_2d` and `captures` binaries with the layer on
-end without a SIGSEGV, with the loop logs on file; `cargo run -p xtask -- ci` passes three times
-running.
+1. **Attribute the other two crashes first.** Loop euc_rhi's CTS binary and euc_lighting's `captures` binary 300 times each with the layer on, as three loops in parallel like the `client_2d` loops, and 300 times each with `VK_LOADER_LAYERS_DISABLE=~all~`. Take a core and all-thread backtrace of every crash.
+   - **If a crash has frame 0 outside the layer, or happens with the layer off,** it is an engine bug. Fix it in the RHI (object lifetimes across a lost device, naming objects of a device being torn down), as the old scope said.
+   - **If it is too big to fix here,** file it as its own WP and say so.
+2. **Layer version in `gpu.rs`.**
+   - `validation_layer()` also returns the manifest's `layer.api_version`, parsed as major.minor.patch.
+   - A const `VALIDATION_LAYER_THREAD_SAFE` = 1.4.304 has a comment that cites KhronosGroup/Vulkan-ValidationLayers#4391 and `ci-logs/p4m/rhi40/findings.md`.
+   - `Validation::On` carries the version.
+   - A layer whose version is older, or whose version cannot be parsed, gives a new `Validation::OnSerial(path, version)`.
+   - The `ci:` line names the path, the version and the mode. For example: "the Khronos validation layer 1.3.275 is installed (…); it predates 1.4.304, whose dispatch maps are thread-safe (#4391), so tests run one at a time (RUST_TEST_THREADS=1); install a newer layer (CONTRIBUTING.md) to run them in parallel".
+3. **The serial mode in `fn ci`.**
+   - In `OnSerial`, ci sets `RUST_TEST_THREADS=1` for every step it spawns, overriding a caller's value. `--resume` gets the same setting.
+   - The report records the mode, and the last line names it the way a skip is named: `ci ok (tests serial: validation layer 1.3.275 < 1.4.304)`.
+   - Nothing is skipped. The test set and the counts are the same as a parallel run's.
+4. **Same function as BUILD-44.** BUILD-44 (require the layer when the caller sets `EUC_REQUIRE_GPU=1`) changes the same function. Build them in one PR, or BUILD-44 first and then RHI-40 at once, so that the runner changes only once.
+5. **Never filter.** A newer layer reports messages that 1.3.275 does not.
+   - Each new validation error is a real finding. Fix it in RHI-40 if it is small. Otherwise file it with the VUID and the test.
+   - Never filter or suppress message IDs, and never downgrade errors to warnings.
+6. **Docs.**
+   - CONTRIBUTING (Setting up): the minimum version and why, how to install a newer layer (the LunarG SDK's Linux tarball, or a build of Vulkan-ValidationLayers at tag `vulkan-sdk-1.4.304.0` or later, put in `/usr/local/share/vulkan/explicit_layer.d` or named by `VK_ADD_LAYER_PATH`), and that an older layer makes tests serial and slower.
+   - CONTRIBUTING (Checks): the new last-line form.
+   - `docs/agents.md` ("Say what could not run"): a serial run is said in the PR.
+   - Update build-system's and rhi's Implementation status and `progress.md`'s rows.
+7. **Not in scope.** No engine lock and no layer settings. No agent downloads or builds a layer: the implementer's attempt was refused by the permission check, which must not be retried or worked around (see "Needs a person").
+
+**Tests.** `gpu.rs` unit tests:
+- version parsing: "1.3.275", "1.4.304", "1.4.363", a missing field and garbage;
+- the decision: an old layer gives `OnSerial`, an equal or newer one gives `On`, an unparsable one gives `OnSerial`, and the existing cases are unchanged;
+- the line names the version and the mode.
+
+**Done when.**
+
+1. **Attribution is on file:** the CTS and `captures` loops from Scope 1 (300 runs each, layer on and off), with any non-layer crash fixed or filed.
+2. **Serial mode, old layer (1.3.275, the gate container as it is today), with `RUST_TEST_THREADS=1`, under three loops in parallel:**
+   - `client_2d`: 3,000 runs, 0 SIGSEGV. That is about the 3,300 that showed 4 crashes. At the old rate, a clean 3,000 by chance is about 3% likely.
+   - CTS: 300 runs, 0 SIGSEGV.
+   - `captures`: 300 runs, 0 SIGSEGV.
+
+   The loop logs go in `ci-logs/p4m/rhi40/`.
+3. **`cargo run -p xtask -- ci` passes three times running in serial mode,** each ending `ci ok (tests serial: …)`.
+   - The PR records the test step's time in serial mode next to the parallel time above (about 100 minutes), and the test counts, which must be equal.
+   - Then set RHI-40 to `review`.
+4. **After a person installs a layer at 1.4.304 or later** (see below; any agent may run this):
+   - In parallel mode: `client_2d` 3,000 runs, CTS 300 and `captures` 300, each with 0 SIGSEGV.
+   - One `xtask ci` ending plain `ci ok`, with the `ci:` line naming the new version.
+   - New validation errors are handled as Scope 5 says.
+
+   A person marks RHI-40 `done` only after this step.
+
+Ruling: `reviews/rhi40-fix-ruling.md` (option C, refined); evidence `ci-logs/p4m/rhi40/`.
+
+**Built (review; steps 1 to 3 of Done when).** Attribution: every SIGSEGV in the loops has Ubuntu's 1.3.275 validation layer on the faulting stack (`client_2d` 4 in 3,300, CTS 31 in 300, `captures` 1 in 300 with the layer on), and none happens with it off (`client_2d` 0 in 1,800, CTS 0 in 300, `captures` 0 in 300), so no non-layer crash was found. The fix is the runner change in BUILD-44's paragraph: `gpu.rs` reads the layer manifest's `api_version` against `VALIDATION_LAYER_THREAD_SAFE` (1.4.304), and on an older layer ci sets `RUST_TEST_THREADS=1` on every step and ends `ci ok (tests serial: …)`. Serial mode on the old layer, three loops in parallel: `client_2d` 0 in 3,000, CTS 0 in 300, `captures` 0 in 300; a running test's `/proc/<pid>/environ` held `RUST_TEST_THREADS=1` with the layer mapped. The three serial ci passes, the serial test-step time and the test counts are in the PR. With the 1.4.304 layer, the Decision Maker's full ci at main c4ddb964 ran its test step in parallel with no SIGSEGV; the validation error it logged is filed as POST-32. Step 4 (new-layer loops and a plain `ci ok`) is still to do. Evidence: `ci-logs/p4m/rhi40/findings.md`.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (device loss, validation).
 
