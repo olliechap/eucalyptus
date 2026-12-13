@@ -58,7 +58,7 @@
 
 **Done (per-account call budget, ONLN-17, done).** Every authenticated call is charged at the authenticator to the caller's read, write or export bucket by its `Method::budget()`, before the body is decoded, the six social, session and region reads included (their handlers charge only a call that did not come through the authenticator); an empty bucket is `ResourceExhausted` and the other buckets and accounts are still served.
 
-**Review (a browser client's gateway, ONLN-31, review).** `MatchRequest` and `JoinSessionRequest` carry a `PlayTransport` (UDP or WebTransport), and `ServerAllocation` carries `web_gateway`, the https URL of the server's WebTransport gateway, for a WebTransport request only, never with a certificate hash. The Agones fleet reads it from the game server's port named `gateway`, and the server's own port from the one named `game`; the static fleet names it per region (`--session-gateway`). A WebTransport join or match where the server has no gateway is `FailedPrecondition` before anything is minted. `FakeOnline` and the contract cover it.
+**Review (a browser client's gateway, ONLN-31, review).** `MatchRequest` and `JoinSessionRequest` carry a `PlayTransport` (UDP or WebTransport), and `ServerAllocation` carries `web_gateway`, the https URL of the server's WebTransport gateway, for a WebTransport request only, never with a certificate hash. The Agones fleet reads it from the game server's port named `gateway`, and the server's own port from the one named `game`; the static fleet names it per region (`--session-gateway`). A WebTransport join or match where the server has no gateway is `FailedPrecondition` (`NO_WEB_GATEWAY`) before anything is minted; on the Agones fleet path the session's server is allocated first, so the refusal comes after that allocation, and on the static fleet it comes at once. An unknown transport is `InvalidArgument` (`UNKNOWN_TRANSPORT`) before anything is allocated. The URL's path is the game's `net.gateway.path` (default `/play`), read from the services' `--settings`. `FakeOnline` and the contract cover it.
 
 **Done (online services from a browser, ONLN-26, done).** `euc_online` builds for
 `wasm32-unknown-unknown` with `FetchTransport`, an `OnlineTransport` over the page's `fetch`
@@ -339,6 +339,15 @@ pub struct MatchRequest {
     pub mode: ModeId,
     pub regions: Vec<RegionId>,     // preference order; empty = all under the RTT cap
     pub crossplay: bool,
+    pub transport: PlayTransport,   // how the client reaches the server; default Udp (ONLN-31)
+}
+
+/// UDP, or WebTransport through the server's gateway (a browser).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlayTransport {
+    #[default]
+    Udp,
+    WebTransport,
 }
 
 #[derive(Clone, Debug)]
@@ -357,6 +366,7 @@ pub struct ServerAllocation {
     pub token: ConnectToken,
     pub resource_class: ResourceClass,
     pub image: ImageDigest,          // the server image packaging published
+    pub web_gateway: Option<String>, // https URL of the server's gateway, WebTransport only
 }
 
 #[derive(Clone, Debug)]

@@ -273,6 +273,30 @@ fn the_first_join_allocates_and_later_joins_reuse_the_server() {
 }
 
 #[test]
+fn an_unknown_transport_is_refused_before_anything_is_allocated() {
+    let f = fx(Duration::ZERO, Duration::from_secs(2));
+    let lead = f.account("lead");
+    paused().block_on(async {
+        let id = f.session(lead, &[]).await;
+        let err = f
+            .sessions
+            .join_session(as_caller(
+                lead,
+                wire::JoinSessionRequest {
+                    session: id.clone(),
+                    transport: 7,
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument);
+        assert_eq!(err.message(), euc_online::session::UNKNOWN_TRANSPORT);
+        assert_eq!(f.fleet.allocations(), 0);
+        assert_eq!(f.store.placements_len(), 0);
+    });
+}
+
+#[test]
 fn two_first_joins_allocate_once() {
     let f = fx(Duration::from_millis(150), Duration::from_secs(2));
     let lead = f.account("lead");
@@ -612,6 +636,8 @@ mod agones {
         for bad in [
             r#"{"status":{"state":"Allocated","gameServerName":"gs","address":"10.0.0.1","ports":[{"name":"game","port":7},{"name":"gateway","port":0}]}}"#,
             r#"{"status":{"state":"Allocated","gameServerName":"gs","address":"10.0.0.1","ports":[{"name":"game","port":7},{"name":"gateway"}]}}"#,
+            // One port, and it is the gateway's: not the game's.
+            r#"{"status":{"state":"Allocated","gameServerName":"gs","address":"10.0.0.1","ports":[{"name":"gateway","port":7443}]}}"#,
             // Two ports and none named game: never the first port.
             r#"{"status":{"state":"Allocated","gameServerName":"gs","address":"10.0.0.1","ports":[{"name":"gateway","port":7443},{"name":"other","port":7001}]}}"#,
         ] {

@@ -1711,13 +1711,21 @@ pub fn a_web_client_is_told_its_gateway_and_refused_where_there_is_none<H: Harne
     assert_eq!(web.endpoint, udp.endpoint);
     call!(h, lead, leave_party()).unwrap();
 
-    let (mut far, _) = signed_in(h, "web-far");
-    call!(h, far, create_party()).unwrap();
+    // Room for exactly two tokens on the server, so a refusal that minted would leave none for
+    // the UDP join after it.
+    h.set_mint_limits(MintConfig {
+        per_account_min: 60,
+        per_server_s: 1,
+    });
+    let (mut far, far_id) = signed_in(h, "web-far");
+    let (mut b, bid) = signed_in(h, "web-far-b");
+    party_of(h, &mut far, &mut [(&mut b, bid)]);
     let session = call!(h, far, create_private_session_in(ModeId(2), &second)).unwrap();
+    call!(h, far, join_session(session.id)).unwrap();
     assert_eq!(
         refusal(call!(
             h,
-            far,
+            b,
             join_session_over(session.id, crate::PlayTransport::WebTransport)
         )),
         (
@@ -1725,10 +1733,16 @@ pub fn a_web_client_is_told_its_gateway_and_refused_where_there_is_none<H: Harne
             crate::session::NO_WEB_GATEWAY.to_string()
         )
     );
-    // A UDP client still plays there.
     assert_eq!(
-        call!(h, far, join_session(session.id)).unwrap().web_gateway,
+        call!(h, far, get_session()).unwrap().unwrap().players,
+        [far_id]
+    );
+    // A UDP client still plays there, on the token the refusal did not spend.
+    assert_eq!(
+        call!(h, b, join_session(session.id)).unwrap().web_gateway,
         None
     );
+    h.set_mint_limits(MintConfig::default());
+    call!(h, b, leave_party()).unwrap();
     call!(h, far, leave_party()).unwrap();
 }

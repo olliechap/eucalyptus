@@ -35,6 +35,9 @@ pub const NO_SUCH_SESSION: &str = "no such session";
 /// The refusal of a WebTransport join or match where the server has no gateway (ONLN-31):
 /// `FailedPrecondition`.
 pub const NO_WEB_GATEWAY: &str = "no WebTransport gateway in this region";
+/// The refusal of a join or match whose transport is not one the services know (ONLN-31):
+/// `InvalidArgument`, before anything is allocated or minted.
+pub const UNKNOWN_TRANSPORT: &str = "unknown transport";
 /// A private session's tick rate until the game's mode settings reach the services (ONLN-05).
 pub const PRIVATE_SESSION_TICK_HZ: u16 = 60;
 

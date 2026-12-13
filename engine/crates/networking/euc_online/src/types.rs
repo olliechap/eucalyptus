@@ -510,7 +510,7 @@ pub fn play_transport(value: i32) -> Result<PlayTransport, OnlineError> {
     match wire::PlayTransport::try_from(value) {
         Ok(wire::PlayTransport::Udp) => Ok(PlayTransport::Udp),
         Ok(wire::PlayTransport::WebTransport) => Ok(PlayTransport::WebTransport),
-        Err(_) => Err(bad("unknown transport")),
+        Err(_) => Err(bad(crate::session::UNKNOWN_TRANSPORT)),
     }
 }
 

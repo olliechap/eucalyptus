@@ -53,7 +53,8 @@
 //! game's repository, ONLN-15): `online.party_cap`, `online.mint_per_account`,
 //! `online.mint_per_server_s`, `online.fleet_regions`, `online.web_origins` and the connection limits
 //! (`online.max_connections`, `online.idle_timeout_s`, `online.call_timeout_s`,
-//! `online.connection_age_s`, ONLN-16) are read from it by key. A flag
+//! `online.connection_age_s`, ONLN-16) are read from it by key, and so is `net.gateway.path`, the
+//! path in each Agones allocation's `web_gateway` URL (default `/play`, ONLN-31). A flag
 //! overrides the file, for dev runs: `--party-cap` feeds `online.party_cap` (1 to 16, default
 //! 4) to `PartiesConfig::from_settings`.
 //!
@@ -76,6 +77,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use euc_online_svc::fleet::{WEB_GATEWAY_PATH, WEB_GATEWAY_PATH_KEY};
 use euc_online_svc::{
     serve_grpc_with, serve_health_with, Clock, MemoryStore, PartiesConfig, Platforms, ServeLimits,
     SocialStore, SystemClock, SWEEP_S,
@@ -264,7 +266,11 @@ type Fleets = (
     Option<Arc<euc_online_svc::fleet::AgonesFleet>>,
 );
 
-fn fleet(args: &Args, config: euc_online_svc::fleet::FleetConfig) -> Result<Fleets, String> {
+fn fleet(
+    args: &Args,
+    config: euc_online_svc::fleet::FleetConfig,
+    gateway_path: Option<String>,
+) -> Result<Fleets, String> {
     use euc_online_svc::fleet::AgonesFleet;
     let f = &args.fleet;
     if !f.any() {
@@ -290,7 +296,9 @@ fn fleet(args: &Args, config: euc_online_svc::fleet::FleetConfig) -> Result<Flee
                     image(&need(&f.image, "--fleet-image")?)?,
                     config.allocation_timeout,
                 )
-                .map_err(|e| format!("--fleet agones-in-cluster: {e}"))?,
+                .map_err(|e| format!("--fleet agones-in-cluster: {e}"))?
+                .with_gateway_path(gateway_path.as_deref().unwrap_or(WEB_GATEWAY_PATH))
+                .map_err(|_| format!("{WEB_GATEWAY_PATH_KEY} is not a path"))?,
             );
             Ok((Some(fleet.clone()), Some(fleet)))
         }
@@ -310,7 +318,9 @@ fn fleet(args: &Args, config: euc_online_svc::fleet::FleetConfig) -> Result<Flee
                 image(&need(&f.image, "--fleet-image")?)?,
                 config.allocation_timeout,
             )
-            .map_err(|e| format!("--fleet-api: {e}"))?;
+            .map_err(|e| format!("--fleet-api: {e}"))?
+            .with_gateway_path(gateway_path.as_deref().unwrap_or(WEB_GATEWAY_PATH))
+            .map_err(|_| format!("{WEB_GATEWAY_PATH_KEY} is not a path"))?;
             Ok((Some(Arc::new(fleet)), None))
         }
         #[cfg(not(feature = "tools"))]
@@ -424,7 +434,11 @@ fn main() {
         }
         let fleet_config =
             euc_online_svc::fleet::FleetConfig::from_settings(|key| settings.int(key));
-        let (fleet, in_cluster) = fleet(&args, fleet_config)?;
+        let (fleet, in_cluster) = fleet(
+            &args,
+            fleet_config,
+            settings.text(euc_online_svc::fleet::WEB_GATEWAY_PATH_KEY),
+        )?;
         let keys =
             euc_online_svc::load_session_keys(&args.keys, &[args.listen, args.health], dev_dir)?;
         for path in &keys.dev_files {

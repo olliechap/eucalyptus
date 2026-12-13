@@ -2515,7 +2515,7 @@ opens a session whose `maxDatagramSize` is below the floor and the gateway refus
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | TRAN-42 | todo |
+| P4w | M | TRAN-42, ONLN-31 | todo |
 
 **Goal.** Filed by the PR #1013 review, carrying crate ruling C1 (`reviews/tran35-crate-ruling.md`).
 The gateway ships as an image and runs as a sidecar of each dedicated server pod, on the pod's

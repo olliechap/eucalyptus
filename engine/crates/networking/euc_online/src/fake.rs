@@ -10,7 +10,9 @@ use prost::Message;
 
 use crate::client::{CallId, CallPoll, Method, OnlineTransport, StatusCode, REPLY_LINGER};
 use crate::join::{JoinKey, JOIN_KEY_ID};
-use crate::session::{MintConfig, MintLimits, SessionError, SessionHost, NO_WEB_GATEWAY};
+use crate::session::{
+    MintConfig, MintLimits, SessionError, SessionHost, NO_WEB_GATEWAY, UNKNOWN_TRANSPORT,
+};
 use crate::social::{Social, SocialError, BAD_ID, BAD_PRESENCE};
 use crate::types::{id128_from_wire, id128_to_wire};
 use crate::{
@@ -581,12 +583,12 @@ impl FakeOnline {
                 .encode_to_vec()
             }
             Method::Queue => {
-                let request: MatchRequest = wire::MatchRequest::decode(request)
-                    .map_err(invalid)?
-                    .try_into()
-                    .map_err(|err: OnlineError| {
-                        status(StatusCode::InvalidArgument, err.to_string())
-                    })?;
+                let request = wire::MatchRequest::decode(request).map_err(invalid)?;
+                crate::types::play_transport(request.transport)
+                    .map_err(|_| status(StatusCode::InvalidArgument, UNKNOWN_TRANSPORT))?;
+                let request: MatchRequest = request.try_into().map_err(|err: OnlineError| {
+                    status(StatusCode::InvalidArgument, err.to_string())
+                })?;
                 let caller = caller.expect("needs login");
                 if self.social.leader(request.party) != Some(caller) {
                     return Err(status(
@@ -662,7 +664,7 @@ impl FakeOnline {
                 let request = wire::JoinSessionRequest::decode(request).map_err(invalid)?;
                 let id = SessionId(id_arg(&request.session, "session")?);
                 let transport = crate::types::play_transport(request.transport)
-                    .map_err(|err| status(StatusCode::InvalidArgument, err.to_string()))?;
+                    .map_err(|_| status(StatusCode::InvalidArgument, UNKNOWN_TRANSPORT))?;
                 let caller = caller.expect("needs login");
                 let session = self
                     .social

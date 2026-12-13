@@ -248,8 +248,6 @@ fn random_u64() -> Result<u64, Status> {
 
 /// How often a join waiting on its session's allocation looks again.
 const JOIN_POLL: Duration = Duration::from_millis(50);
-/// The refusal of a join whose transport the service does not know (ONLN-31).
-const BAD_TRANSPORT: &str = "unknown transport";
 
 /// What one locked step of a join did.
 enum JoinStep {
@@ -427,7 +425,7 @@ impl Sessions for SessionsService {
             .map(SessionId)
             .map_err(|_| Status::invalid_argument(BAD_ID))?;
         let transport = euc_online::play_transport(request.get_ref().transport)
-            .map_err(|_| Status::invalid_argument(BAD_TRANSPORT))?;
+            .map_err(|_| Status::invalid_argument(euc_online::session::UNKNOWN_TRANSPORT))?;
         // The connection id is per token, never the account: the join token is what tells the
         // server which account a connection is.
         let client = ClientId(random_u64()?);
