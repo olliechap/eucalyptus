@@ -525,6 +525,42 @@ fn a_damaged_cell_delta_is_refused() {
 }
 
 #[test]
+fn a_cell_delta_from_a_newer_build_is_too_new_not_corrupt() {
+    let [a, _] = cells();
+    let mut newer = euc_world::CellDelta {
+        removed: BTreeSet::from([EntityGuid(guid(a, 0))]),
+        ..Default::default()
+    }
+    .encode()
+    .unwrap();
+    let path = euc_world::CELL_DELTA_TYPE_PATH.as_bytes();
+    let at = newer
+        .windows(path.len())
+        .position(|window| window == path)
+        .unwrap()
+        + path.len();
+    newer[at..at + 2].copy_from_slice(&(euc_world::CELL_DELTA_VERSION + 1).to_le_bytes());
+    let mut partition = Game::bare().partition;
+    let partition = Arc::get_mut(&mut partition).unwrap().get_mut().unwrap();
+    let saved = [CellDelta {
+        cell: a.to_bits(),
+        data: newer,
+    }];
+    let refused = load_partition_cells(partition, &saved, &[]);
+    assert_eq!(
+        refused,
+        Err(SaveError::TooNew {
+            cell: a.to_bits(),
+            found: euc_world::CELL_DELTA_VERSION + 1,
+            supported: euc_world::CELL_DELTA_VERSION,
+        })
+    );
+    let message = refused.unwrap_err().to_string();
+    assert!(message.contains("newer version"), "{message}");
+    assert!(partition.activation().stored_deltas().is_empty());
+}
+
+#[test]
 fn a_busy_partition_fails_the_save_without_waiting() {
     let game = play();
     let held = game.partition.lock().unwrap();
