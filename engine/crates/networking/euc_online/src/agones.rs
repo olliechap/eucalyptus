@@ -190,16 +190,33 @@ fn game_server_state(value: &serde_json::Value) -> Result<GameServerState, Agent
     ))
 }
 
-/// `status.address`, an IP literal with no lookup, and `status.ports[0].port`.
+/// The name of the game server's own port. With more than one port (the gateway's beside it,
+/// TRAN-43), the port is found by this name, never taken as the first.
+pub const GAME_PORT: &str = "game";
+
+/// The name of the WebTransport gateway's port beside it (TRAN-43), never the game's.
+pub const GATEWAY_PORT: &str = "gateway";
+
+/// `status.address`, an IP literal with no lookup, and the port named [`GAME_PORT`], or the only
+/// port when there is one.
 fn public_endpoint(value: &serde_json::Value) -> Option<SocketAddr> {
     let status = value.get("status")?;
     let ip: std::net::IpAddr = status.get("address")?.as_str()?.parse().ok()?;
-    let port = status
-        .get("ports")?
-        .as_array()?
-        .first()?
-        .get("port")?
-        .as_u64()?;
+    let ports = status.get("ports")?.as_array()?;
+    let game = match ports
+        .iter()
+        .find(|p| p.get("name").and_then(|n| n.as_str()) == Some(GAME_PORT))
+    {
+        Some(game) => game,
+        // One port is the game's, unless it is the gateway's (as the services read it).
+        None if ports.len() == 1
+            && ports[0].get("name").and_then(|n| n.as_str()) != Some(GATEWAY_PORT) =>
+        {
+            &ports[0]
+        }
+        None => return None,
+    };
+    let port = game.get("port")?.as_u64()?;
     let port = u16::try_from(port).ok().filter(|p| *p != 0)?;
     Some(SocketAddr::new(ip, port))
 }
@@ -699,7 +716,27 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        // Two ports, either order: the one named game (TRAN-43's gateway port beside it).
+        for ports in [
+            r#"[{"name":"game","port":7123},{"name":"gateway","port":7443}]"#,
+            r#"[{"name":"gateway","port":7443},{"name":"game","port":7123}]"#,
+        ] {
+            let placed = allocated.replace(
+                r#""state":"Allocated""#,
+                &format!(r#""state":"Allocated","address":"172.18.0.2","ports":{ports}"#),
+            );
+            match read_game_server(placed.as_bytes()).unwrap() {
+                GameServerState::Allocated(Some(_), Some(at)) => {
+                    assert_eq!(at, SocketAddr::from(([172, 18, 0, 2], 7123)), "{ports}")
+                }
+                other => panic!("{other:?}"),
+            }
+        }
         for status in [
+            // Two ports and none named game: never the first.
+            r#""address":"172.18.0.2","ports":[{"name":"gateway","port":7443},{"name":"x","port":7123}]"#,
+            // A lone gateway port is not the game's.
+            r#""address":"172.18.0.2","ports":[{"name":"gateway","port":7443}]"#,
             r#""address":"node-1","ports":[{"port":7123}]"#,
             r#""address":"172.18.0.2","ports":[]"#,
             r#""address":"172.18.0.2","ports":[{"port":70000}]"#,
