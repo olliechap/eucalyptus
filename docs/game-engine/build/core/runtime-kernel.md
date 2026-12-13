@@ -791,7 +791,7 @@ Checks: `cargo run -p xtask -- miri` passes on the pinned nightly (the kernel fi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | KERN-11a | todo |
+| P4 | L | KERN-11a | review |
 
 **Goal.** A `Normal` pool with workers gives each worker one deque per `TaskPriority` and the
 pool one injector for jobs from threads that are not workers. Workers take work most urgent
@@ -859,6 +859,26 @@ Still open:
 
 **Review.** Human review required (scheduling policy). The ordered modes' code paths are
 untouched (diff them). `scope_wake.rs`'s medians do not regress by more than 10%.
+
+**Built (review).** `src/worker.rs` holds the deques, the injector, the sweep and the
+`Normal` worker loop; `lib.rs` sends a `Normal` pool with workers there (`Shared::steal`) and
+leaves the ordered modes' queue, `worker_loop` and `help` path as they were. Each worker owns
+four deques (one per priority) and records its index in a thread-local keyed by the pool, as
+`TURN` is. `enqueue` and `enqueue_batch` put the job in the arena and push its token to the
+worker's deque or the injector; `help`, the waits and `Drop` run the sweep. A claimed record is
+released before its job runs. One change from step 6: the deques are 256 tokens each for the
+pool's life and `reserve` does not resize them, because a thief may be reading a deque's buffer
+and resizing would need a reclamation scheme; `reserve` sizes the arena (`queue_depth + workers`)
+and every injector lane (`queue_depth`), so a reserved pool still queues without allocating
+(`scope_alloc.rs`, `batch_jobs_alloc` unchanged and passing). Waking: a worker counts itself idle
+under the queue lock, fences (`SeqCst`) and looks at every deque and the injector again before
+it waits; a pusher fences after its push and, if any worker is idle, notifies under the same lock.
+`Drop` sets shutdown, wakes all, sweeps until nothing is left, joins, and sweeps once more; a
+worker leaves only when shutdown is set and nothing is queued anywhere. The park protocol uses
+`std` atomics, not `src/sync.rs`, so the loom models do not cover it; KERN-11e replaces it.
+Checks run here: `cargo test -p euc_kernel` 20 times in a row, `cargo test -p euc_ecs`,
+`euc_physics --test batch_jobs_alloc` (0 allocations at 0 and 3 workers), `xtask loom --always`.
+Miri was not run: this container has no nightly toolchain. BENCHES
 
 ### KERN-11c Atomic counters: allocation-free `spawn`, `JobHandle` on a counter, `spawn_after`
 

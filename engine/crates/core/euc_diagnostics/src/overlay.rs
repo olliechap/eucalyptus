@@ -428,6 +428,8 @@ mod tests {
                 completed: 38,
                 panicked: 1,
                 boxed_spawns: 0,
+                stolen: 0,
+                injected: 0,
             },
         );
         pages.sample(&registry, &metrics);
