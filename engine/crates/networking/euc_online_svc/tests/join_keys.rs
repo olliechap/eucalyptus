@@ -237,6 +237,7 @@ fn the_master_join_key_never_leaves_the_service() {
                         account,
                         wire::JoinSessionRequest {
                             session: id.clone(),
+                            ..Default::default()
                         },
                     ))
                     .await
@@ -249,6 +250,7 @@ fn the_master_join_key_never_leaves_the_service() {
                     account,
                     wire::JoinSessionRequest {
                         session: vec![9; 16],
+                        ..Default::default()
                     },
                 ))
                 .await

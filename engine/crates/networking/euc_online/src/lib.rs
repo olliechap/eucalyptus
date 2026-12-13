@@ -107,15 +107,17 @@ pub use region::{
 pub use session::{MintConfig, MintLimits, SessionError, SessionHost, NO_SUCH_SESSION};
 pub use social::{BlockedAccount, Presence, PresenceState, SocialExport};
 #[doc(hidden)]
-pub use types::{id128_from_wire, id128_to_wire};
+pub use types::{
+    id128_from_wire, id128_to_wire, play_transport, valid_web_gateway, WEB_GATEWAY_URL_MAX,
+};
 pub use types::{valid_residency_region, MAX_RESIDENCY_REGION_LEN};
 pub use types::{
     AccountExport, AccountId, AssetId, ImageDigest, LedgerEntry, MatchConfig, MatchRequest,
     MatchResult, MatchTicket, ModeId, Party, PartyId, PartyInvite, PartyMember, Placement,
-    PlatformLink, PlatformToken, PlayerProfile, ProfileBytes, RegionId, ResourceClass, Sanction,
-    SanctionKind, ServerAllocation, Session, SessionId, SessionRecord, SkillRating, TelemetryId,
-    TicketId, TicketState, UnknownPresenceState, VoiceChannel, VoiceChannelId, VoiceFrame,
-    VoiceKind, PLATFORMS, PROFILE_BYTES_MAX,
+    PlatformLink, PlatformToken, PlayTransport, PlayerProfile, ProfileBytes, RegionId,
+    ResourceClass, Sanction, SanctionKind, ServerAllocation, Session, SessionId, SessionRecord,
+    SkillRating, TelemetryId, TicketId, TicketState, UnknownPresenceState, VoiceChannel,
+    VoiceChannelId, VoiceFrame, VoiceKind, PLATFORMS, PROFILE_BYTES_MAX,
 };
 
 /// Why an online call failed.

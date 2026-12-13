@@ -103,6 +103,7 @@ fn server() -> FleetServer {
         name: "euc-fleet-x7k2p".into(),
         endpoint: "172.18.0.2:7654".parse().unwrap(),
         image: IMAGE,
+        web_gateway: None,
     }
 }
 

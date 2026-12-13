@@ -94,6 +94,32 @@ pub struct MatchRequest {
     /// Preference order; empty means every region under the RTT cap.
     pub regions: Vec<RegionId>,
     pub crossplay: bool,
+    /// How the client reaches its server (ONLN-31).
+    pub transport: PlayTransport,
+}
+
+/// How a client reaches its server (ONLN-31). A browser cannot send UDP: it plays through the
+/// WebTransport gateway beside the server (TRAN-35, TRAN-43).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PlayTransport {
+    /// UDP to the allocation's `endpoint`.
+    #[default]
+    Udp,
+    /// WebTransport to the allocation's `web_gateway`.
+    WebTransport,
+}
+
+/// The longest `ServerAllocation::web_gateway` URL a reply may carry.
+pub const WEB_GATEWAY_URL_MAX: usize = 512;
+
+/// Whether `url` is a gateway URL an allocation may carry: `https://`, printable ASCII, no
+/// spaces, at most [`WEB_GATEWAY_URL_MAX`] bytes, and a host after the scheme.
+pub fn valid_web_gateway(url: &str) -> bool {
+    url.len() <= WEB_GATEWAY_URL_MAX
+        && url
+            .strip_prefix("https://")
+            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
+        && url.bytes().all(|b| b.is_ascii_graphic())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -144,6 +170,9 @@ pub struct ServerAllocation {
     pub resource_class: ResourceClass,
     /// The server image packaging published.
     pub image: ImageDigest,
+    /// The server's WebTransport gateway (an https URL), for a WebTransport request only
+    /// (ONLN-31). It never carries certificate hashes: a deployed gateway uses the web PKI.
+    pub web_gateway: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -462,7 +491,26 @@ impl From<&MatchRequest> for wire::MatchRequest {
             mode: r.mode.0,
             regions: r.regions.iter().map(|r| r.0.clone()).collect(),
             crossplay: r.crossplay,
+            transport: wire::PlayTransport::from(r.transport) as i32,
         }
+    }
+}
+
+impl From<PlayTransport> for wire::PlayTransport {
+    fn from(t: PlayTransport) -> Self {
+        match t {
+            PlayTransport::Udp => Self::Udp,
+            PlayTransport::WebTransport => Self::WebTransport,
+        }
+    }
+}
+
+/// A wire transport value: an unknown one is refused, never read as UDP.
+pub fn play_transport(value: i32) -> Result<PlayTransport, OnlineError> {
+    match wire::PlayTransport::try_from(value) {
+        Ok(wire::PlayTransport::Udp) => Ok(PlayTransport::Udp),
+        Ok(wire::PlayTransport::WebTransport) => Ok(PlayTransport::WebTransport),
+        Err(_) => Err(bad(crate::session::UNKNOWN_TRANSPORT)),
     }
 }
 
@@ -474,6 +522,7 @@ impl TryFrom<wire::MatchRequest> for MatchRequest {
             mode: ModeId(w.mode),
             regions: w.regions.into_iter().map(RegionId).collect(),
             crossplay: w.crossplay,
+            transport: play_transport(w.transport)?,
         })
     }
 }
@@ -610,6 +659,7 @@ impl From<&ServerAllocation> for wire::ServerAllocation {
             token: Some((&a.token).into()),
             resource_class: a.resource_class.0.clone(),
             image: a.image.0.to_vec(),
+            web_gateway: a.web_gateway.clone(),
         }
     }
 }
@@ -623,6 +673,11 @@ impl TryFrom<wire::ServerAllocation> for ServerAllocation {
             token: required(w.token, "allocation token")?.try_into()?,
             resource_class: ResourceClass(w.resource_class),
             image: ImageDigest(array(&w.image, "image digest")?),
+            web_gateway: match w.web_gateway {
+                Some(url) if valid_web_gateway(&url) => Some(url),
+                Some(_) => return Err(bad("allocation web gateway is not an https URL")),
+                None => None,
+            },
         })
     }
 }

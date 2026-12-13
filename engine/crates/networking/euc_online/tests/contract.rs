@@ -83,6 +83,7 @@ fn queue_allocate_and_join_end_to_end() {
         mode: ModeId(3),
         regions: vec![RegionId("local".into())],
         crossplay: true,
+        transport: PlayTransport::Udp,
     };
     let ticket = run!(client, client.queue(&request).unwrap()).unwrap();
     assert_eq!(ticket.request, request);
@@ -151,6 +152,90 @@ fn client_login(client: &mut OnlineClient<FakeOnline>, token: &str) -> Call<Play
     client.login(dev(token)).unwrap()
 }
 
+/// ONLN-31 on the matchmaker's path: a WebTransport match gets the region's gateway, a UDP one
+/// none, and a region with none refuses a WebTransport match and leaves its ticket proposed.
+#[test]
+fn a_web_match_is_told_its_gateway() {
+    let gateway = "https://127.0.0.1:4433/play";
+    for (has_gateway, transport) in [
+        (true, PlayTransport::WebTransport),
+        (true, PlayTransport::Udp),
+        (false, PlayTransport::WebTransport),
+    ] {
+        let mut fake = fake();
+        if has_gateway {
+            fake.config_mut()
+                .web_gateways
+                .insert(RegionId("local".into()), gateway.into());
+        }
+        let mut client = OnlineClient::new(fake);
+        run!(client, client_login(&mut client, "web-player")).unwrap();
+        let party = run!(client, client.create_party().unwrap()).unwrap();
+        let request = MatchRequest {
+            party,
+            mode: ModeId(3),
+            regions: vec![RegionId("local".into())],
+            crossplay: false,
+            transport,
+        };
+        let ticket = run!(client, client.queue(&request).unwrap()).unwrap();
+        assert_eq!(ticket.request.transport, transport);
+        assert_eq!(client.transport_mut().propose_all(), 1);
+        let accepted = run!(client, client.accept(ticket.id).unwrap());
+        let state = client.transport().ticket(ticket.id).unwrap().state;
+        match (has_gateway, transport) {
+            (true, PlayTransport::WebTransport) => {
+                assert_eq!(accepted.unwrap().web_gateway.as_deref(), Some(gateway));
+                assert_eq!(state, TicketState::Allocated);
+            }
+            (true, PlayTransport::Udp) => {
+                assert_eq!(accepted.unwrap().web_gateway, None);
+                assert_eq!(state, TicketState::Allocated);
+            }
+            _ => {
+                assert!(
+                    matches!(
+                        &accepted,
+                        Err(OnlineError::Status { code: StatusCode::FailedPrecondition, message })
+                            if message == euc_online::session::NO_WEB_GATEWAY
+                    ),
+                    "{accepted:?}"
+                );
+                assert_eq!(state, TicketState::Proposed);
+            }
+        }
+    }
+}
+
+/// A gateway URL that is not https, or an unknown transport, is refused from the wire.
+#[test]
+fn a_bad_gateway_or_transport_from_the_wire_is_refused() {
+    let mut w = wire::ServerAllocation::from(&allocation());
+    for bad in [
+        "http://gw/play",
+        "https://",
+        "https:///play",
+        "https://a b/",
+        "",
+    ] {
+        w.web_gateway = Some(bad.into());
+        assert!(ServerAllocation::try_from(w.clone()).is_err(), "{bad}");
+    }
+    w.web_gateway = Some(format!("https://{}", "a".repeat(WEB_GATEWAY_URL_MAX)));
+    assert!(ServerAllocation::try_from(w.clone()).is_err());
+    w.web_gateway = None;
+    assert_eq!(ServerAllocation::try_from(w).unwrap().web_gateway, None);
+    let mut m = wire::MatchRequest::from(&MatchRequest {
+        party: PartyId(1),
+        mode: ModeId(1),
+        regions: vec![],
+        crossplay: false,
+        transport: PlayTransport::Udp,
+    });
+    m.transport = 7;
+    assert!(MatchRequest::try_from(m).is_err());
+}
+
 #[test]
 fn the_fake_refuses_what_a_service_refuses() {
     let mut client = OnlineClient::new(fake());
@@ -180,6 +265,7 @@ fn the_fake_refuses_what_a_service_refuses() {
         mode: ModeId(1),
         regions: Vec::new(),
         crossplay: false,
+        transport: PlayTransport::Udp,
     };
     let err = run!(a, a.queue(&request).unwrap()).unwrap_err();
     assert!(matches!(
@@ -355,6 +441,7 @@ fn mint_allocation() -> ServerAllocation {
             .unwrap(),
         resource_class: ResourceClass("standard-150".into()),
         image: ImageDigest([9; 32]),
+        web_gateway: Some("https://gw.local.test:4433/play".into()),
     }
 }
 
@@ -516,6 +603,7 @@ fn every_type_survives_the_wire() {
         mode: ModeId(9),
         regions: vec![RegionId("eu-west".into()), RegionId("us-east".into())],
         crossplay: true,
+        transport: PlayTransport::WebTransport,
     };
     assert_eq!(round_trip::<_, wire::MatchRequest>(&request), request);
     for state in [
@@ -718,7 +806,13 @@ impl euc_online::contract::Harness for FakeHarness {
     fn regions(&mut self) -> Vec<Region> {
         contract_regions()
     }
+    fn web_gateway(&mut self) -> String {
+        CONTRACT_GATEWAY.into()
+    }
 }
+
+/// The gateway the contract run's first region has (ONLN-31).
+const CONTRACT_GATEWAY: &str = "https://127.0.0.1:4433/play";
 
 /// The two regions the contract run's fake is configured with.
 fn contract_regions() -> Vec<Region> {
@@ -732,6 +826,9 @@ fn contract_regions() -> Vec<Region> {
 fn the_fake_keeps_the_contract() {
     let mut fake = fake();
     fake.config_mut().regions = contract_regions();
+    fake.config_mut()
+        .web_gateways
+        .insert(RegionId("local".into()), CONTRACT_GATEWAY.into());
     let fake = SharedFake(std::rc::Rc::new(std::cell::RefCell::new(fake)));
     euc_online::contract::run_all(&mut FakeHarness(fake));
 }
@@ -1073,6 +1170,7 @@ fn queueing_never_changes_the_region() {
         mode: ModeId(3),
         regions: vec![RegionId("us-east".into())],
         crossplay: true,
+        transport: PlayTransport::Udp,
     };
     run!(client, client.queue(&request).unwrap()).unwrap();
     run!(client, client_login(&mut client, "queue-region")).unwrap();

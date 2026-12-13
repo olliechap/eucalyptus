@@ -86,6 +86,7 @@ impl Fleet for FakeFleet {
             name: format!("gs-{n}"),
             endpoint: SocketAddr::from(([127, 0, 0, 1], 41_000 + n as u16)),
             image: ImageDigest([7; 32]),
+            web_gateway: None,
         })
     }
 
@@ -224,6 +225,7 @@ impl Fx {
                 caller,
                 wire::JoinSessionRequest {
                     session: id.to_vec(),
+                    ..Default::default()
                 },
             ))
             .await
@@ -267,6 +269,30 @@ fn the_first_join_allocates_and_later_joins_reuse_the_server() {
         assert_eq!(f.fleet.allocations(), 1);
         assert_eq!(f.store.placements_len(), 1);
         assert_eq!(f.store.server_buckets(), 1);
+    });
+}
+
+#[test]
+fn an_unknown_transport_is_refused_before_anything_is_allocated() {
+    let f = fx(Duration::ZERO, Duration::from_secs(2));
+    let lead = f.account("lead");
+    paused().block_on(async {
+        let id = f.session(lead, &[]).await;
+        let err = f
+            .sessions
+            .join_session(as_caller(
+                lead,
+                wire::JoinSessionRequest {
+                    session: id.clone(),
+                    transport: 7,
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument);
+        assert_eq!(err.message(), euc_online::session::UNKNOWN_TRANSPORT);
+        assert_eq!(f.fleet.allocations(), 0);
+        assert_eq!(f.store.placements_len(), 0);
     });
 }
 
@@ -577,6 +603,47 @@ mod agones {
             let (out, _) = case(vec![Reply::Json(201, bad.into())]);
             assert_eq!(out, Err(FleetError::Malformed), "{bad}");
         }
+        // ONLN-31: ports by name. The port named "gateway" is the gateway sidecar's, in either
+        // order; a server without one has no gateway, and a malformed one is refused.
+        for ports in [
+            r#"[{"name":"game","port":7001},{"name":"gateway","port":7443}]"#,
+            r#"[{"name":"gateway","port":7443},{"name":"game","port":7001}]"#,
+        ] {
+            let body = format!(
+                r#"{{"status":{{"state":"Allocated","gameServerName":"gs-w","address":"10.0.0.1","ports":{ports}}}}}"#
+            );
+            let (out, _) = case(vec![Reply::Json(201, body)]);
+            let server = out.unwrap();
+            assert_eq!(server.endpoint, "10.0.0.1:7001".parse().unwrap(), "{ports}");
+            assert_eq!(
+                server.web_gateway.as_deref(),
+                Some("https://10.0.0.1:7443/play")
+            );
+            assert!(euc_online::valid_web_gateway(
+                server.web_gateway.as_deref().unwrap()
+            ));
+        }
+        let (out, _) = case(vec![Reply::Json(
+            201,
+            r#"{"status":{"state":"Allocated","gameServerName":"gs-v6","address":"fd00::1","ports":[{"name":"game","port":7001},{"name":"gateway","port":7443}]}}"#.into(),
+        )]);
+        assert_eq!(
+            out.unwrap().web_gateway.as_deref(),
+            Some("https://[fd00::1]:7443/play")
+        );
+        let (out, _) = case(vec![allocated("gs-u", "10.0.0.2", 7002)]);
+        assert_eq!(out.unwrap().web_gateway, None);
+        for bad in [
+            r#"{"status":{"state":"Allocated","gameServerName":"gs","address":"10.0.0.1","ports":[{"name":"game","port":7},{"name":"gateway","port":0}]}}"#,
+            r#"{"status":{"state":"Allocated","gameServerName":"gs","address":"10.0.0.1","ports":[{"name":"game","port":7},{"name":"gateway"}]}}"#,
+            // One port, and it is the gateway's: not the game's.
+            r#"{"status":{"state":"Allocated","gameServerName":"gs","address":"10.0.0.1","ports":[{"name":"gateway","port":7443}]}}"#,
+            // Two ports and none named game: never the first port.
+            r#"{"status":{"state":"Allocated","gameServerName":"gs","address":"10.0.0.1","ports":[{"name":"gateway","port":7443},{"name":"other","port":7001}]}}"#,
+        ] {
+            let (out, _) = case(vec![Reply::Json(201, bad.into())]);
+            assert_eq!(out, Err(FleetError::Malformed), "{bad}");
+        }
         let (out, _) = case(vec![Reply::Json(
             403,
             r#"{"message":"secret detail"}"#.into(),
@@ -605,6 +672,7 @@ mod agones {
             name: "euc-fleet-x7k2p".into(),
             endpoint: "10.0.0.1:7".parse().unwrap(),
             image: IMAGE,
+            web_gateway: None,
         };
         for (status, ok) in [(200, true), (404, true), (500, false)] {
             let api = FakeApi::start(vec![Reply::Json(status, "{}".into())]);

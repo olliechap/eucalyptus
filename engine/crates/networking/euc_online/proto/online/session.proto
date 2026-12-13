@@ -37,6 +37,9 @@ message CreatePrivateSessionResponse {
 message JoinSessionRequest {
   // 16 bytes.
   bytes session = 1;
+  // How the client reaches the server (ONLN-31): unset is UDP. A WebTransport join to a server
+  // with no gateway is FAILED_PRECONDITION.
+  PlayTransport transport = 2;
 }
 
 message GetSessionRequest {}

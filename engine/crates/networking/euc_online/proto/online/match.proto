@@ -19,6 +19,15 @@ message MatchRequest {
   // Preference order; empty means every region under the RTT cap.
   repeated string regions = 3;
   bool crossplay = 4;
+  // How the client reaches the server (ONLN-31): unset is UDP.
+  PlayTransport transport = 5;
+}
+
+// How a client reaches its server (ONLN-31). A browser cannot send UDP: it plays through the
+// WebTransport gateway beside the server.
+enum PlayTransport {
+  PLAY_TRANSPORT_UDP = 0;
+  PLAY_TRANSPORT_WEB_TRANSPORT = 1;
 }
 
 enum TicketState {
@@ -65,6 +74,9 @@ message ServerAllocation {
   string resource_class = 4;
   // SHA-256 of the server image packaging published.
   bytes image = 5;
+  // The https URL of the server's WebTransport gateway, set only for a WebTransport request
+  // (ONLN-31). Never a certificate hash: a deployed gateway uses the web PKI.
+  optional string web_gateway = 6;
 }
 
 message Session {
