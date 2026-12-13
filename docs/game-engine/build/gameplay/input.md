@@ -562,8 +562,9 @@ Still open:
   Widgets for both are a later WP if more than one game wants the same look.
   Filed and built as UI-23 (done): `euc_ui::TouchUi`, `TouchOverlay` and `thumb_layout`.
 - Locking the screen's orientation (`screen.orientation.lock`, which browsers allow only in
-  fullscreen) was not added to `euc_client/src/web.rs`. Filed as PLAT-39 (sweep2-b-ruling row 4).
+  fullscreen) was not added to `euc_client/src/web.rs`. Filed as PLAT-39 (sweep2-b-ruling row 4), done.
 - `xtask web --smoke` passed in the done sweep's base; a check on a real phone is carried to VER-23 (sweep2-b-ruling row 4).
+- A game's HUD widgets that take taps should win over a floating stick region (an input-level exclusion, or a hit test that asks the UI first). INPUT owns it; the VER-60 touch page instead keeps its tap rows out of `thumb_layout`'s regions. A WP when a game needs it (`reviews/p4w-pr1060-review.md` decision 1; `reviews/done-sweep/sweep5-ruling.md` row 3).
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-b-ruling.md` row 4: MARK WITH CARRY (VER-23: two thumbs on a real phone) AND FILING (PLAT-39, the landscape lock); built in #1045 (`e7c870d2f`); no PR review: retro read in the ruling; its code-pin row signed off (qa-lead, delegated); on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
