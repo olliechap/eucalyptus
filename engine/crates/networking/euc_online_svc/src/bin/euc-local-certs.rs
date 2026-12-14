@@ -6,7 +6,14 @@
 //! ```text
 //! euc-local-certs ca <dir>                      # <dir>/ca.crt and <dir>/ca.key (0600)
 //! euc-local-certs leaf <dir> <out> <name>...    # <out>.crt and <out>.key (0600), from <dir>'s CA
+//! euc-local-certs webtransport <out> <name>...  # <out>.crt and <out>.key (0600), self-signed
 //! ```
+//!
+//! `webtransport` (TRAN-43) writes the local cluster's WebTransport gateway leaf: its own P-256
+//! key, valid for `euc_tls::DEV_CERT_VALIDITY` (13 days), because Chrome refuses to pin a
+//! certificate by hash (`serverCertificateHashes`) that is valid for more than 14 days. It prints
+//! `sha256 <hex>`, the SHA-256 of the leaf's DER, which the page pins; it is not secret. It is
+//! never the services' pair and never from the CA, whose key stays on the host.
 //!
 //! Each name is a DNS name or an IP address. `leaf` prints the certificate's SHA-256 fingerprint,
 //! which a client sees after the services load it. No key is printed.
@@ -73,7 +80,18 @@ fn run() -> Result<(), String> {
             println!("fingerprint {}", info.fingerprint_hex());
             Ok(())
         }
-        _ => Err("usage: euc-local-certs ca <dir> | leaf <dir> <out> <name>...".into()),
+        ["webtransport", out, names @ ..] if !names.is_empty() => {
+            let leaf = euc_tls::webtransport_dev_certificate(names).map_err(|e| e.to_string())?;
+            write(Path::new(&format!("{out}.crt")), &leaf.cert_pem, 0o644)?;
+            write(Path::new(&format!("{out}.key")), &leaf.key_pem, 0o600)?;
+            let hex: String = leaf.sha256.iter().map(|b| format!("{b:02x}")).collect();
+            println!("sha256 {hex}");
+            Ok(())
+        }
+        _ => Err(
+            "usage: euc-local-certs ca <dir> | leaf <dir> <out> <name>... | webtransport <out> <name>..."
+                .into(),
+        ),
     }
 }
 

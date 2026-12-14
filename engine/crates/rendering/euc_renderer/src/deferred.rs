@@ -25,9 +25,11 @@
 //! not evaluate the model read metallic through `gb_metallic` ([`GBUFFER_METALLIC_WGSL`]).
 //!
 //! Scene draws are indirect. Each view reads three buffers by name: [`DRAW_ARGS`] (indexed
-//! indirect args, 20 bytes each, bin `b` starting at entry `b * capacity`), [`DRAW_COUNTS`] (one
-//! `u32` per bin) and [`DRAW_VISIBLE`] (entry `first_instance + i` is `slot | lod << 28`).
-//! `capacity` is [`crate::GpuScene::capacity`]. Bin 0 draws static meshes, bin 1 skinned meshes,
+//! indirect args, 20 bytes each, bin `b` starting at entry `b * stride`), [`DRAW_COUNTS`] (one
+//! `u32` per bin) and [`DRAW_VISIBLE`] (entry `first_instance + i` is `slot | lod << 28`). The
+//! bins are the counts' words, and `stride`, the draws a bin has room for, is the arguments'
+//! entries over the bins ([`draw_stride`]): [`crate::GpuScene::capacity`] for
+//! [`DirectDrawFeature`]'s lists, fewer for `euc_geometry`'s batched ones (GEOM-30). Bin 0 draws static meshes, bin 1 skinned meshes,
 //! and bins 2 and 3 the same for mirrored instances ([`crate::FLAG_MIRRORED`]), whose winding a
 //! negative-determinant transform reverses: pipelines that cull or read `front_facing` draw them
 //! with clockwise front faces (REND-13). Bins 4 to 7 repeat the four for instances of two-sided
@@ -248,6 +250,13 @@ pub const fn bin_front_face(bin: u32) -> FrontFace {
 }
 /// Bytes per indexed indirect draw.
 pub const DRAW_ARGS_STRIDE: u64 = 20;
+
+/// The draws each bin of a [`DRAW_ARGS`] buffer of `args_bytes` bytes has room for, over `bins`
+/// bins: bin `b`'s draws start at entry `b * stride` (GEOM-30). The lists' maker publishes it in
+/// the buffer's size, so every reader finds the same bins.
+pub fn draw_stride(args_bytes: u64, bins: u32) -> u32 {
+    (args_bytes / (u64::from(bins.max(1)) * DRAW_ARGS_STRIDE)).clamp(1, u64::from(u32::MAX)) as u32
+}
 
 /// What the debug pass shows (`r.debug_view`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -901,7 +910,8 @@ pub struct SceneDraw {
     args: Option<GraphBuffer>,
     counts: Option<GraphBuffer>,
     visible: Option<GraphBuffer>,
-    capacity: u32,
+    /// Draws a bin has room for ([`draw_stride`]).
+    stride: u32,
     /// Bins the lists hold: [`DRAW_BINS`], or more for a debug view's culled bins or a shadow
     /// view's fading bins.
     bins: u32,
@@ -965,10 +975,10 @@ impl SceneDraw {
                 .set_index_buffer(self.indices, 0, IndexFormat::U32);
             ctx.encoder.draw_indexed_indirect_count(
                 args,
-                bin as u64 * self.capacity as u64 * DRAW_ARGS_STRIDE,
+                bin as u64 * self.stride as u64 * DRAW_ARGS_STRIDE,
                 counts,
                 bin as u64 * 4,
-                self.capacity,
+                self.stride,
             );
         }
     }
@@ -2002,13 +2012,18 @@ impl DrawTemplate {
             .buffer(names[1])
             .and_then(|b| pass.buffer_desc(b))
             .map_or(DRAW_BINS, |d| (d.size / 4) as u32);
+        // The arguments hold `stride` draws a bin; without a size, the scene's capacity.
+        let stride = pass
+            .buffer(names[0])
+            .and_then(|b| pass.buffer_desc(b))
+            .map_or(self.capacity, |d| draw_stride(d.size, bins));
         let mut read =
             |name: &str, usage: BufferRead| pass.buffer(name).map(|b| pass.read_buffer(b, usage));
         SceneDraw {
             args: read(names[0], BufferRead::Indirect),
             counts: read(names[1], BufferRead::Indirect),
             visible: read(names[2], BufferRead::Storage),
-            capacity: self.capacity,
+            stride,
             bins,
             vertices: self.vertices,
             indices: self.indices,

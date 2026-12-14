@@ -34,6 +34,29 @@ environment. `vulkan-validationlayers` is the Khronos validation layer: where a 
 installed, `xtask ci` makes the GPU tests run and fails before its first step unless the loader
 lists `VK_LAYER_KHRONOS_validation`, since the layer is the only automatic check of the Vulkan
 backend's calls (`--allow-missing vk-validation` runs without it, and the last line says so).
+This holds when you set `EUC_REQUIRE_GPU=1` yourself too (BUILD-44); `EUC_REQUIRE_GPU=0` requires
+nothing.
+
+The layer should be 1.4.304 or later. Older layers, such as Ubuntu 24.04's 1.3.275, keep every
+instance's and device's data in one map with no lock, so a test that creates or drops a device
+crashes other tests' Vulkan calls in the same process now and then
+([Vulkan-ValidationLayers#4391](https://github.com/KhronosGroup/Vulkan-ValidationLayers/issues/4391);
+RHI-40). On such a layer `xtask ci` still runs every test with the layer on, but one at a time
+(`RUST_TEST_THREADS=1`), which makes the test step slower, and its `ci:` line and last line say
+so. To run tests in parallel, install a newer layer: the LunarG Vulkan SDK's Linux tarball at
+1.4.304.0 or later, or a build of
+[Vulkan-ValidationLayers](https://github.com/KhronosGroup/Vulkan-ValidationLayers) at tag
+`vulkan-sdk-1.4.304.0` or later. Put its manifest (`VkLayer_khronos_validation.json`) in
+`/etc/vulkan/explicit_layer.d`, with `library_path` set to the absolute path of its
+`libVkLayer_khronos_validation.so`. The loader reads `/etc` before `/usr/share`, where Ubuntu's
+package keeps its own manifest, and uses the first manifest that names the layer. The path must
+be absolute: a bare file name is resolved by the system's library search, which can open the
+package's older `.so` while the manifest says 1.4.304 (RHI-40 findings, phase 2). Naming the
+folder in `VK_ADD_LAYER_PATH` works too, with the same absolute `library_path`. xtask searches
+the loader's folders in the loader's order (`VK_ADD_LAYER_PATH`; then `VK_LAYER_PATH` in place
+of `~/.config`, `/etc/xdg`, `/etc`, `~/.local/share`, `/usr/local/share` and `/usr/share`, or
+their `XDG_*` variables), reads the version from the first manifest's `api_version`, and names
+that manifest and its library on the `ci:` line.
 Windows needs the usual Rust linker (Visual Studio's C++ build tools) and
 CMake on `PATH` (the "C++ CMake tools for Windows" component or cmake.org's installer). macOS needs
 the Xcode command line tools and CMake (`brew install cmake`).
@@ -168,7 +191,9 @@ report records it as skipped and the last line names it, as in
 `ci ok (skipped: cargo deny, not installed)`. Say so in the pull request. A run of another
 pipeline (`--pipeline ci/nightly.ron`) names it on the same line, as in `ci ok (pipeline
 ci.nightly)` or `ci ok (pipeline ci.nightly; skipped: ...)`; the default pipeline's line with
-nothing skipped is exactly `ci ok`.
+nothing skipped is exactly `ci ok`. On a validation layer older than 1.4.304 the tests run one
+at a time and the line says why, as in `ci ok (tests serial: validation layer 1.3.275 <
+1.4.304)`: nothing is skipped, so the run counts as a pass, but say it in the pull request.
 
 In a cloud container or on a small disk: export `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
 CARGO_PROFILE_TEST_DEBUG=0` and delete `engine/target` before a full run, or the disk fills

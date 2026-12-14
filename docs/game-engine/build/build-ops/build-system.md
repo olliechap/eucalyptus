@@ -2175,30 +2175,18 @@ sets it (every gate run on file: b9124849d's full ci printed "validation layer n
 passed; d8f65f61f's prints "EUC_REQUIRE_GPU=1 was set by the caller") is not checked, so the
 gate hosts BUILD-40 was filed for still run the Vulkan suite without the layer.
 
-**Read first.** BUILD-40's Built paragraph; `engine/xtask/src/gpu.rs` (`validation`, `require_gpu`) and its call in `xtask/src/main.rs` (`ci`).
-
-**Change.** `engine/xtask/src/gpu.rs` (`validation` and its test), a comment in `engine/xtask/src/main.rs`.
-
-**API.** No signature changes: `gpu::validation(set, driver, layer, allow_missing)` keeps its arguments; a caller's `Some("1")` now counts as required.
-
-**Steps.** Require the layer whenever GPU tests are required (`EUC_REQUIRE_GPU=1`, set by the
+**Scope.** Require the layer whenever GPU tests are required (`EUC_REQUIRE_GPU=1`, set by the
 caller or by ci) and a Vulkan driver is installed, with the same refusal and the same
 `--allow-missing vk-validation`; check that xtask's manifest search and the Vulkan CTS's own
 "validation layer on / not installed" agree on a host with and without the package.
-
-**Tests.** `gpu.rs`'s `a_driver_needs_the_validation_layer_unless_allowed` gains the caller-set cases: refused without the layer, allowed with `--allow-missing vk-validation`, on with it; `0` needs none.
-
-**Settings.** None.
 
 **Done when.** `gpu.rs` unit tests for the caller-set case (refused, allowed with the flag);
 `cargo run -p xtask -- ci` with `EUC_REQUIRE_GPU=1` set by the caller on a host with the package
 prints the CTS line ending "validation layer on" and ends `ci ok`.
 
-**Review.** A caller's `EUC_REQUIRE_GPU=0` and a host with no driver still need no layer; the refusal text is unchanged.
+**Built (review, with RHI-40).** `gpu::validation` requires the layer wherever a Vulkan driver is installed and GPU tests are required: by ci, or by the caller's `EUC_REQUIRE_GPU=1`. It refuses with the same line, and `--allow-missing vk-validation` lets the run go ahead and names it. A caller's `EUC_REQUIRE_GPU=0` requires nothing. The function now also reads the layer's version for RHI-40 (`reviews/rhi40-fix-ruling.md` Scope 4), so both land as one runner change. The manifest search now follows the loader's own order (`layer_search_dirs`; the #1070 review's C1), so xtask reads the manifest the loader loads and agrees with the CTS, and the `ci:` line names the layer's library (C2). Tests: `a_driver_needs_the_validation_layer_unless_allowed` covers the caller-set cases (refused, allowed with the flag, on with the layer, nothing with `0`). One of RHI-40's three serial ci passes runs with the caller's `EUC_REQUIRE_GPU=1` and prints the CTS line ending "validation layer on"; the PR names it.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
-
-**Built (review).** `gpu::validation` (`engine/xtask/src/gpu.rs`) needs the layer wherever GPU tests are required and a Vulkan driver is installed: `EUC_REQUIRE_GPU` unset (ci sets it from the driver) or set to `1` by the caller, with the same refusal and the same `--allow-missing vk-validation`. A caller's `0` and a host with no driver need no layer. `a_driver_needs_the_validation_layer_unless_allowed` covers the caller-set case (refused, allowed with the flag, on with the layer) and `0`. On a host with the validation package and a Vulkan driver (lavapipe), the full gate with this change merged ended `ci ok` with the CTS line `Vulkan CTS runs on "llvmpipe (LLVM 20.1.2, 256 bits)" ..., validation layer on`, and a run with `EUC_REQUIRE_GPU=1` set by the caller printed "EUC_REQUIRE_GPU=1 was set by the caller" and "the Khronos validation layer is installed ..., so Vulkan tests run with it on" before `ci ok`.
 
 ### BUILD-45 Browser tools as step data, not runner code
 

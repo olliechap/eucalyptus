@@ -627,29 +627,121 @@ pub fn check_port_caps(config: &GatewayConfig) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuses an open-file limit that cannot hold `max_ports` session sockets and [`FD_MARGIN`]:
-/// `limits` is the text of `/proc/self/limits`, whose "Max open files" soft limit is read. Text
-/// without that line, or an unlimited limit, passes.
-pub fn check_open_files(limits: &str, max_ports: usize) -> Result<(), String> {
-    let Some(line) = limits.lines().find(|l| l.starts_with("Max open files")) else {
+/// A process's open-file limit (`RLIMIT_NOFILE`): `None` is unlimited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenFiles {
+    pub soft: Option<u64>,
+    pub hard: Option<u64>,
+}
+
+/// The descriptors `max_ports` session sockets need: one each, and [`FD_MARGIN`] more.
+pub fn open_files_needed(max_ports: usize) -> u64 {
+    (max_ports + FD_MARGIN) as u64
+}
+
+/// The soft limit to set so the gateway can hold `max_ports` session ports: `min(need, hard)`,
+/// only when that is above the soft limit now. It never lowers the soft limit, never aims at the
+/// hard limit or unlimited for its own sake, and never touches the hard limit
+/// (`reviews/tran43-design-ruling.md`, call 1).
+pub fn open_files_raise(limits: OpenFiles, max_ports: usize) -> Option<u64> {
+    let need = open_files_needed(max_ports);
+    let soft = limits.soft?;
+    let target = limits.hard.map_or(need, |hard| need.min(hard));
+    (target > soft).then_some(target)
+}
+
+/// Refuses an open-file soft limit that cannot hold `max_ports` session sockets and
+/// [`FD_MARGIN`], naming the soft limit, the hard limit and the need. An unlimited soft limit
+/// passes.
+pub fn check_open_files(limits: OpenFiles, max_ports: usize) -> Result<(), String> {
+    let need = open_files_needed(max_ports);
+    let Some(soft) = limits.soft else {
         return Ok(());
     };
-    let soft = line
-        .trim_start_matches("Max open files")
-        .split_whitespace()
-        .next()
-        .unwrap_or("unlimited");
-    let Ok(soft) = soft.parse::<usize>() else {
-        return Ok(());
-    };
-    let need = max_ports + FD_MARGIN;
     if soft < need {
+        let hard = limits
+            .hard
+            .map_or_else(|| "unlimited".to_string(), |h| h.to_string());
         return Err(format!(
-            "the open-file limit ({soft}) cannot hold {max_ports} session ports and {FD_MARGIN} \
-             more: raise it (ulimit -n {need}) or lower net.gateway.max_ports"
+            "the open-file soft limit ({soft}) cannot hold {max_ports} session ports and \
+             {FD_MARGIN} more ({need}), and the hard limit is {hard}: raise the runtime's hard \
+             limit or lower net.gateway.max_ports"
         ));
     }
     Ok(())
+}
+
+/// What [`raise_open_files`] found and did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenFilesReport {
+    pub before: OpenFiles,
+    pub after: OpenFiles,
+    pub need: u64,
+    /// Whether the gateway raised its soft limit.
+    pub raised: bool,
+}
+
+impl std::fmt::Display for OpenFilesReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n = |v: Option<u64>| v.map_or_else(|| "unlimited".to_string(), |v| v.to_string());
+        write!(
+            f,
+            "open files: soft {} before, {} after, hard {}, need {}, {}",
+            n(self.before.soft),
+            n(self.after.soft),
+            n(self.after.hard),
+            self.need,
+            if self.raised { "raised" } else { "not raised" }
+        )
+    }
+}
+
+/// Raises this process's open-file soft limit to what `max_ports` needs, within the hard limit,
+/// then checks it (TRAN-43, call 1): Kubernetes has no pod field for the limit, and common
+/// runtimes hand containers a soft limit of 1,024. A failed raise is not fatal by itself: the
+/// check after it decides. On a platform without the limit (Windows) it is `None`.
+pub fn raise_open_files(max_ports: usize) -> Result<Option<OpenFilesReport>, String> {
+    #[cfg(unix)]
+    {
+        use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+        let read = || {
+            let r = getrlimit(Resource::Nofile);
+            OpenFiles {
+                soft: r.current,
+                hard: r.maximum,
+            }
+        };
+        let before = read();
+        let mut raised = false;
+        if let Some(target) = open_files_raise(before, max_ports) {
+            match setrlimit(
+                Resource::Nofile,
+                Rlimit {
+                    current: Some(target),
+                    maximum: before.hard,
+                },
+            ) {
+                Ok(()) => raised = true,
+                Err(err) => tracing::warn!("could not raise the open-file soft limit: {err}"),
+            }
+        }
+        let after = read();
+        let report = OpenFilesReport {
+            before,
+            after,
+            need: open_files_needed(max_ports),
+            raised,
+        };
+        tracing::info!("{report}");
+        check_open_files(after, max_ports)?;
+        Ok(Some(report))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = max_ports;
+        tracing::info!("open files: this platform has no open-file limit for sockets");
+        Ok(None)
+    }
 }
 
 /// Why a session request is refused after the handshake.
@@ -718,10 +810,7 @@ impl Gateway {
             return Err(GatewayError::Config("the path starts with '/'".into()));
         }
         check_port_caps(&config).map_err(GatewayError::Config)?;
-        #[cfg(target_os = "linux")]
-        if let Ok(limits) = std::fs::read_to_string("/proc/self/limits") {
-            check_open_files(&limits, config.max_ports).map_err(GatewayError::Config)?;
-        }
+        raise_open_files(config.max_ports).map_err(GatewayError::Config)?;
         // The relay leg is loopback only (ruling C1): the server trusts frames from no other
         // address, and the server sits in this namespace.
         let relay_source = euc_transport::relay::canonical_ip(config.relay_source);
@@ -1123,7 +1212,7 @@ mod tests {
     }
 
     #[test]
-    fn port_caps_must_hold_the_session_caps_and_fit_the_open_file_limit() {
+    fn port_caps_must_hold_the_session_caps_and_the_open_file_limit_is_raised_to_fit() {
         let c = GatewayConfig::default();
         assert!(check_port_caps(&GatewayConfig {
             max_ports: 255,
@@ -1135,18 +1224,27 @@ mod tests {
             ..c.clone()
         })
         .is_err());
-        let limits = |soft: &str| {
-            format!(
-                "Limit                     Soft Limit           Hard Limit           Units\n\
-                 Max cpu time              unlimited            unlimited            seconds\n\
-                 Max open files            {soft}                 524288               files\n"
-            )
-        };
-        let err = check_open_files(&limits("1024"), 1024).unwrap_err();
-        assert!(err.contains("ulimit -n 1088"), "{err}");
-        check_open_files(&limits("1088"), 1024).unwrap();
-        check_open_files(&limits("unlimited"), 1024).unwrap();
-        check_open_files("no such line", 1024).unwrap();
+        let l = |soft: Option<u64>, hard: Option<u64>| OpenFiles { soft, hard };
+        // Below the need: refused, naming the soft limit, the hard limit and the need.
+        let err = check_open_files(l(Some(1024), Some(524_288)), 1024).unwrap_err();
+        for part in ["(1024)", "(1088)", "524288"] {
+            assert!(err.contains(part), "{err}");
+        }
+        check_open_files(l(Some(1088), Some(524_288)), 1024).unwrap();
+        check_open_files(l(None, None), 1024).unwrap();
+        let err = check_open_files(l(Some(256), None), 1024).unwrap_err();
+        assert!(err.contains("unlimited"), "{err}");
+        // The raise: to the need within the hard limit, never down, never past the need.
+        assert_eq!(
+            open_files_raise(l(Some(1024), Some(524_288)), 1024),
+            Some(1088)
+        );
+        assert_eq!(open_files_raise(l(Some(1024), None), 1024), Some(1088));
+        assert_eq!(open_files_raise(l(Some(256), Some(300)), 512), Some(300));
+        assert_eq!(open_files_raise(l(Some(1088), Some(524_288)), 1024), None);
+        assert_eq!(open_files_raise(l(Some(4096), Some(524_288)), 1024), None);
+        assert_eq!(open_files_raise(l(None, None), 1024), None);
+        assert_eq!(open_files_raise(l(Some(300), Some(300)), 512), None);
     }
 
     #[test]

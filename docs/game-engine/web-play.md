@@ -119,6 +119,12 @@ needs a `fetch` driver on the page (ONLN-26). WebSocket (TCP) and WebRTC were co
 WebSocket's head-of-line blocking hurts an action game, and WebRTC's data channels bring a much
 larger signalling stack for the same result.
 
+In a cluster the gateway runs as a second container of each dedicated server's pod (TRAN-43): an
+Agones port named `gateway`, relaying on the pod's loopback, with its own certificate and no
+connect-token key. A WebTransport join (`join_session_over`, ONLN-31) gets that server's
+`web_gateway` URL. `xtask web-net --cluster` proves it on the local kind cluster
+(`euc_online_svc/cluster/README.md`).
+
 ### Checking it
 
 Headless Chromium runs in the cloud containers with no GPU (WebGL2 on SwiftShader; WebGPU on

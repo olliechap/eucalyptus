@@ -18,9 +18,9 @@ use euc_renderer::{
     DRAW_BINS,
 };
 use euc_renderer::{
-    BufferRead, BuildContext, InsertionPoint, PassKind, PrepareContext, RenderError, RenderFeature,
-    RenderGraph, ResourceUse, UseKind, View, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE, DRAW_COUNTS,
-    DRAW_VISIBLE, GBUFFER_DEPTH, OUTPUT,
+    draw_stride, BufferRead, BuildContext, InsertionPoint, PassKind, PrepareContext, RenderError,
+    RenderFeature, RenderGraph, ResourceUse, UseKind, View, ViewKind, DRAW_ARGS, DRAW_ARGS_STRIDE,
+    DRAW_COUNTS, DRAW_VISIBLE, GBUFFER_DEPTH, OUTPUT,
 };
 use euc_rhi::{
     BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource, BindingType,
@@ -265,6 +265,15 @@ impl RenderFeature for GeometryDebugFeature {
             InsertionPoint::Debug,
             PassKind::Raster,
             move |pass| {
+                // Each bin's draws start at `bin * stride` (GEOM-30): the arguments' entries over
+                // the counts' bins, the scene's capacity without them.
+                let size = |name: &str| {
+                    pass.buffer(name)
+                        .and_then(|b| pass.buffer_desc(b))
+                        .map(|d| d.size)
+                };
+                let bins = size(DRAW_COUNTS).map_or(DRAW_BINS, |s| (s / 4) as u32);
+                let stride = size(DRAW_ARGS).map_or(capacity, |s| draw_stride(s, bins));
                 let mut read =
                     |name: &str, usage| pass.buffer(name).map(|b| pass.read_buffer(b, usage));
                 let lists = (
@@ -290,7 +299,8 @@ impl RenderFeature for GeometryDebugFeature {
                     if !ctx.begin_render_pass() {
                         return;
                     }
-                    for (bin, pipelines) in &draws {
+                    // Only the bins the lists hold.
+                    for (bin, pipelines) in draws.iter().filter(|(bin, _)| *bin < bins) {
                         let skinned = bin_is_skinned(*bin) as usize;
                         ctx.encoder
                             .set_pipeline(pipelines[(*bin % DRAW_BINS) as usize]);
@@ -311,10 +321,10 @@ impl RenderFeature for GeometryDebugFeature {
                         ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
                         ctx.encoder.draw_indexed_indirect_count(
                             args,
-                            *bin as u64 * capacity as u64 * DRAW_ARGS_STRIDE,
+                            *bin as u64 * stride as u64 * DRAW_ARGS_STRIDE,
                             counts,
                             *bin as u64 * 4,
-                            capacity,
+                            stride,
                         );
                     }
                     ctx.end_render_pass();

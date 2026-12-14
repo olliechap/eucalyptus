@@ -40,6 +40,7 @@ mod web;
 mod web_3d;
 mod web_budget;
 mod web_net;
+mod web_net_cluster;
 mod web_soak;
 mod web_static;
 mod web_storage;
@@ -1008,13 +1009,14 @@ fn ci(args: Vec<String>) {
     let caller_set = std::env::var(gpu::REQUIRE_GPU_VAR).ok();
     let (require_gpu, why) = gpu::require_gpu(caller_set.as_deref(), driver.as_deref());
     println!("ci: {why}");
-    // BUILD-40, BUILD-44: wherever GPU tests must run on a driver, the caller's
-    // `EUC_REQUIRE_GPU=1` included, the Khronos validation layer must be on for them, unless
-    // `--allow-missing vk-validation`, which the last line names.
+    // BUILD-40 and BUILD-44: where GPU tests must run on a Vulkan driver, the Khronos
+    // validation layer must be on for them, unless `--allow-missing vk-validation`, which the
+    // last line names. RHI-40: a layer older than 1.4.304 races itself across threads, so on
+    // one every step runs its tests one at a time, which the last line also names.
     let validation = gpu::validation(
         caller_set.as_deref(),
         driver.as_deref(),
-        gpu::validation_layer().as_deref(),
+        gpu::validation_layer().as_ref(),
         allow_missing.iter().any(|t| t == gpu::ALLOW_NO_VALIDATION),
     );
     if let Some(line) = validation.line() {
@@ -1024,6 +1026,8 @@ fn ci(args: Vec<String>) {
         eprintln!("ci: the Vulkan validation layer is missing");
         std::process::exit(1);
     }
+    let serial_reason = validation.serial_reason();
+    let serial_tests = serial_reason.is_some();
     // BUILD-20: the report says whether this run had debug info, since a debug-off run can pass
     // where a debug-on build fails; the "test with debug info" step covers the crates where
     // that matters.
@@ -1170,6 +1174,9 @@ fn ci(args: Vec<String>) {
         if require_gpu {
             command.env(gpu::REQUIRE_GPU_VAR, "1");
         }
+        if serial_tests {
+            command.env(gpu::TEST_THREADS_VAR, "1");
+        }
         let elapsed = |started: std::time::Instant| started.elapsed().as_millis() as u64;
         let log = format!("{logs}/{}", log_name(index, &step.name));
         let outcome = match run_with_limit(&mut command, limit, Some(&root.join(&log))) {
@@ -1186,6 +1193,7 @@ fn ci(args: Vec<String>) {
         outcome
     });
     report.debug = debug;
+    report.tests_serial = serial_reason;
     if validation == gpu::Validation::Allowed {
         report.skipped_checks.push(format!(
             "Vulkan validation layer, not installed (--allow-missing {})",
@@ -2025,20 +2033,31 @@ fn plays_a_page(xtask_args: &[String]) -> bool {
 /// gateway in headless Chromium.
 fn web_net_cmd(args: Vec<String>) {
     let root = workspace_root();
-    let (out, allow_missing) = match web_net::parse(&args, &target_guard::target_dir(&root)) {
+    let parsed = match web_net::parse(&args, &target_guard::target_dir(&root)) {
         Ok(parsed) => parsed,
         Err(err) => {
             eprintln!("{err}");
             std::process::exit(2);
         }
     };
+    let out = parsed.out;
     if let Some(missing) = web::smoke_missing(&root) {
-        if allow_missing {
+        if parsed.allow_missing {
             println!("web net: {missing}, so it was not run (--allow-missing chromium)");
             return;
         }
         eprintln!("web net: {missing}");
         std::process::exit(1);
+    }
+    if parsed.cluster {
+        match web_net_cluster::run(&root, &out) {
+            Ok(run) => println!("{}", run.last_line()),
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     match web_net::run(&root, &out) {
         Ok(run) => println!("{}", run.last_line()),

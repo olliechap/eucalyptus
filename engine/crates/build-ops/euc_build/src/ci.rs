@@ -182,6 +182,10 @@ pub struct CiReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_checks: Vec<String>,
     pub ok: bool,
+    /// Why this run's tests ran one at a time (`RUST_TEST_THREADS=1`), when they did, as in
+    /// `validation layer 1.3.275 < 1.4.304` (RHI-40). The last line names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests_serial: Option<String>,
     /// For a resumed run, where it resumed and the logs of the steps it did not run again
     /// ([`crate::resume::resumed_note`], VER-47).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -232,6 +236,8 @@ impl CiReport {
     /// `ci ok (pipeline ci.nightly; skipped: ...)` (BUILD-27). The default pipeline's line with
     /// nothing skipped is exactly `ci ok`. Skipped checks outside the steps
     /// ([`CiReport::skipped_checks`], BUILD-40) come after the steps.
+    /// A run whose tests ran one at a time says why after a resume note, as in
+    /// `ci ok (tests serial: validation layer 1.3.275 < 1.4.304)` (RHI-40).
     pub fn ok_line(&self) -> String {
         let skipped: Vec<String> = self
             .steps
@@ -249,6 +255,9 @@ impl CiReport {
         }
         if let Some(resumed) = &self.resumed {
             notes.push(resumed.clone());
+        }
+        if let Some(why) = &self.tests_serial {
+            notes.push(format!("tests serial: {why}"));
         }
         if !skipped.is_empty() {
             notes.push(format!("skipped: {}", skipped.join("; ")));
@@ -348,6 +357,7 @@ pub fn run_pipeline(
         steps,
         skipped_checks: Vec::new(),
         ok,
+        tests_serial: None,
         resumed: None,
     }
 }
@@ -541,6 +551,21 @@ mod tests {
         assert_eq!(report.steps[0].status, StepStatus::Resumed);
         report.resumed = Some("resumed at abc: 1 steps".into());
         assert_eq!(report.ok_line(), "ci ok (resumed at abc: 1 steps)");
+        // RHI-40: a run whose tests ran one at a time names it, after the resume note.
+        report.tests_serial = Some("validation layer 1.3.275 < 1.4.304".into());
+        assert_eq!(
+            report.ok_line(),
+            "ci ok (resumed at abc: 1 steps; tests serial: validation layer 1.3.275 < 1.4.304)"
+        );
+        report.resumed = None;
+        assert_eq!(
+            report.ok_line(),
+            "ci ok (tests serial: validation layer 1.3.275 < 1.4.304)"
+        );
+        let json = report.to_json();
+        assert!(json.contains("\"tests_serial\""), "{json}");
+        let back: CiReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.tests_serial, report.tests_serial);
     }
 
     #[test]

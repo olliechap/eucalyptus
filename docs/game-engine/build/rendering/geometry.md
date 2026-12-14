@@ -1100,7 +1100,7 @@ unchanged; `cargo test -p euc_geometry` passes with `EUC_REQUIRE_GPU=1`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | M | TERR-34, GEOM-28 | todo |
+| P4w | L | TERR-34, GEOM-28 | review |
 
 **Goal.** Filed by `reviews/terr34-scope-ruling.md` (C8): admitted means drawable. For every
 capacity `GpuScene` admits on a device (REND-48's `data_limit`), every buffer the cull, the late
@@ -1136,6 +1136,75 @@ say the per-view lists are bounded. TERR-18 can then be marked.
 
 **Spec.** [geometry.md](../../modules/rendering/geometry.md); TERR-34, TERR-18,
 `reviews/terr34-scope-ruling.md`.
+
+**Built.** The architect's mechanism, sized as L rather than M. The per-view lists now scale with
+draws, not slots times bins (`DrawListLayout`, `instancing.rs`):
+- Draw arguments: `bins × stride` draws, `stride` = min(batch keys, capacity), the batch keys being
+  four LODs a geometry slot. A bin draws at most one draw a key and one an instance. Unbatched lists
+  (`CullingFeature::without_batching`, for tests and tools) keep `stride` = capacity.
+- Visible list: one list of the scene's capacity, partitioned by bin, then the cull's scratch (two
+  words a slot: the entry's word and its bin), 12 B a slot in all. The cull appends each kept
+  instance to the scratch, counted in stats word 14 (15 for the late pass), instead of writing a
+  draw into its bin; `batch_count` counts entries by `(bin, key)`; `batch_scan` stays per bin;
+  `batch_scatter` places each entry after the entries of every bin before its own (the global
+  scan) with the key's fourth table word as its cursor; `batch_draws` writes each bin's draws at
+  `bin * stride`, `first_instance` pointing into the one list. No per-instance CPU work, and no
+  new storage binding: the cull binds the scene's 3 and its own 5, the batcher its own 5.
+- Readers: the stride is published in `DRAW_ARGS`'s size, the bins in `DRAW_COUNTS`'s
+  (`euc_renderer::draw_stride`). `SceneDraw` (deferred.rs) and the debug view (debug.rs) draw bin
+  `b` at `b * stride` with `stride` as the most draws; `DirectDrawFeature`'s lists give
+  `stride` = capacity as before. A frozen view's key includes the stride.
+- Bound: every per-slot list is at most 12 B a slot, under the scene's own 32 B record in one
+  binding (REND-48), so any capacity the scene admits fits. The per-key lists are what bounds
+  them: at 128 MiB, every view kind fits up to `MAX_BOUNDED_GEOMETRIES` (104,857) geometry slots,
+  the debug view's 16 bins × 4 LODs × 20 B a draw. Past that, `check_draw_lists`, which now
+  checks every list `DrawListLayout::bindings` names (arguments, counts, visible list, batch
+  table), refuses the frame by name; no capacity reaches it.
+
+Tests, with `EUC_REQUIRE_GPU=1` on lavapipe:
+- `every_per_view_binding_fits_whatever_capacity_the_scene_admits` (lib): at 4,194,303 slots, the
+  largest a 128 MiB binding admits at 32 B a slot, and 500 seeded random capacities and geometry
+  counts up to the bound, for 8, 10 and 16 bins. Every binding, the stats with candidates included,
+  fits and `check_draw_lists` passes. Past the bound it is refused by name.
+- `the_cpu_twin_partitions_one_visible_list_by_bin` (lib, 300 seeded cases): the twin
+  `draw_lists` agrees with `batch_draws` per bin, keeps each bin's draws within its stride and
+  sorted, and puts every entry in exactly one run of its own key, bins in order.
+- `the_gpu_lists_are_the_cpu_twins` (`tests/instancing.rs`): a frozen view's GPU lists, read back
+  through `CullingFeature::frozen_lists`, equal the twin's for a forest without occlusion plus a
+  mirrored row in bin 2 (arguments and counts exactly, each run as a set).
+- `draw_lists_past_the_binding_are_refused_by_name` and `draw_lists_past_the_binding_fail_the_frame`
+  now name the visible list under a test's bound.
+- Every `euc_geometry` test passes.
+
+The `forest_dense` gate's refusal branch is deleted. On lavapipe, in release, it prints `drawn: cull
+CullStats { tested: 2138724, frustum_culled: 1702341, visible: 1818, distance_culled: 432074,
+draws: 9, impostors: 2491, .. }` with an empty validation log. It prints the same under
+`EUC_RHI_WEB_PROFILE=1` (WebGPU's default limits). Logs: `ci-logs/p4w/geom30-gate.log`,
+`ci-logs/p4w/geom30-gate-web.log`.
+
+### GEOM-32 The instance cull's and batcher's dispatches past 65,535 workgroups
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4w | S | GEOM-30 | todo |
+
+**Goal.** Filed by `reviews/p4w-pr1067-review.md` F2 (a defect older than GEOM-30). Natively,
+`device_limits` takes the adapter's better values. On a GPU whose storage binding is over 128 MiB,
+the scene can therefore admit more than 4,194,240 instances (`r.max_instances` defaults to 16M). The
+instance cull, the late cull and the batcher's entry passes then dispatch
+`instance_count.div_ceil(64)` workgroups in one dimension. That is past 65,535, WebGPU's default
+`maxComputeWorkgroupsPerDimension` and the usual native value, so a scene that is admitted would not
+be drawable on that hardware.
+
+**Scope.** Dispatch these passes in two dimensions, as `meshlet_dispatch` does, and fold the
+workgroup id back into a slot in the shaders. Add a test hook that lowers the per-dimension limit,
+as `CullingFeature::with_meshlet_limits` does for meshlets.
+
+**Done when.** A test with the limit lowered draws the same lists as with the default (the
+GEOM-30 twin), with an empty validation log. `cargo test -p euc_geometry` passes with
+`EUC_REQUIRE_GPU=1`.
+
+**Spec.** [geometry.md](../../modules/rendering/geometry.md); GEOM-17, GEOM-30.
 
 ## Module rules for implementers
 

@@ -2436,3 +2436,37 @@ non-blended pass that adds and clamps before the store. The choice and its cost 
 Still open:
 - Whether to pre-expose the HDR target (scale the scene by the exposure before bloom) instead of scaling the chain by a fixed eighth; the #1057 review's F3, part 2 (reviews/p4w-pr1060-review.md, F3 row).
 
+### POST-32 The capture copy carries the usage its view needs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | — | review |
+
+**Goal.** Filed for the Decision Maker under RHI-40's rule that errors the newer validation layer
+finds get fixed or filed, never filtered. With the 1.4.304 layer, the full ci at main c4ddb964
+(`ci-logs/dm/main-c4ddb964-full-ci.log`) logs `VUID-VkImageViewCreateInfo-image-04441` on
+`post.capture.Final`: the capture copy is created with `COPY_SRC | COPY_DST` only, and a view is
+then made of it, which needs a sampled (or other view) usage. It comes from `euc_verify`'s
+`surface_contract` test `every_tool_example_runs_in_a_fresh_session`, which still passes. #1055's
+full ci shows it too. Afterwards, no capture copy is viewed without a usage that allows it, and
+the layer logs no error for it.
+
+**Read first.** RHI-40 and `reviews/rhi40-fix-ruling.md`; `euc_post/src/feature.rs` (the capture
+copy in the `post.capture` hook) and `agent_surface.rs` (`post_capture`); `euc_rhi`'s texture
+usage and view creation.
+
+**Change.** `euc_post`, and `euc_rhi` only if the view is made there. Give the capture copy the
+usage its view needs (likely `TextureUsage::SAMPLED`), or read it back without a view. Consider
+making `every_tool_example_runs_in_a_fresh_session`, or the capture tool test, fail when the
+validation layer reports an error during the run; the choice goes in the PR.
+
+**Done when.**
+- A ci run on the 1.4.304 layer logs no `VUID-VkImageViewCreateInfo-image-04441` for any
+  `post.capture.*` image.
+- A test fails without the change: either it reads the capture's usage and asserts the view's
+  needs are met, or it fails on the validation error (the PR says which).
+- The capture tools' existing tests pass unchanged.
+
+**Built (review).** The view was the RHI's, not the post feature's: `Device::create_texture` made a whole-texture view for every texture, and Vulkan forbids a view of an image with no sampled, storage or attachment usage. `TextureUsage::has_view_usage` now decides it: a copy-only texture such as `post.capture.<stage>` (and `euc_lighting`'s copy-only capture targets) gets no default view, and a bind group that binds one is refused by name before wgpu sees it. Copies in and out, and `read_texture`, need no view. The capture copy keeps `COPY_SRC | COPY_DST`, so no usage was added. Test: `euc_rhi`'s `a_copy_only_texture_gets_no_view_and_still_copies` (no default view, the copy and readback match, no wgpu validation error); it fails with views made for every texture. With the 1.4.304 layer, `euc_verify`'s `every_tool_example_runs_in_a_fresh_session` logged `VUID-VkImageViewCreateInfo-image-04441` on `post.capture.Final` three times without the change and none with it. The test was not made to fail on a layer error: the layer's messages go to the log, not to `take_validation_errors`, and catching them is RHI work of its own. `euc_rhi`'s tests (CTS 465 included) pass.
+
+**Spec.** [Post and upscaling](../../modules/rendering/post-upscaling.md), capture tools.
