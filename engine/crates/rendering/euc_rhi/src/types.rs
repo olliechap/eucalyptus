@@ -153,6 +153,20 @@ impl BufferUsage {
 }
 
 impl TextureUsage {
+    /// Whether a view of the texture may be made: Vulkan needs a sampled, storage or attachment
+    /// usage for one (VUID-VkImageViewCreateInfo-image-04441), so a copy-only texture gets none
+    /// (POST-32).
+    pub(crate) fn has_view_usage(self) -> bool {
+        [
+            Self::SAMPLED,
+            Self::STORAGE,
+            Self::COLOR_TARGET,
+            Self::DEPTH_STENCIL,
+        ]
+        .into_iter()
+        .any(|usage| self.contains(usage))
+    }
+
     pub(crate) fn to_wgpu(self) -> wgpu::TextureUsages {
         let pairs = [
             (Self::SAMPLED, wgpu::TextureUsages::TEXTURE_BINDING),
