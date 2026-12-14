@@ -835,7 +835,7 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
 const MUZZLE_AHEAD: f32 = 0.9;
 const WALL_AHEAD: f32 = 0.45;
 
-/// The slug in slot 0, and a one-sided trimesh wall (no inside, no thickness) `WALL_AHEAD`
+/// The slug in slot 0, and a zero-thickness trimesh wall (no inside) `WALL_AHEAD`
 /// metres in front of the shooter's feet, across its line of fire, on the server only.
 fn arm_server_slug_at_wall(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
     arm_server_slug(world, reg, pawns);

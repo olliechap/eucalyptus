@@ -1348,12 +1348,16 @@ spawn point past it, as melee swings already sweep from the eye. The offline pat
 (`spawn_projectile` from `fire_one`) launches from the same line. No code change was needed;
 `projectile_shot`'s doc comment now says the line starts at the eye, not the muzzle. Test:
 `euc_gameplay_net` `a_projectile_from_a_muzzle_through_a_thin_wall_is_stopped_at_the_wall`. A
-one-sided trimesh wall, with no inside, stands 0.45 m ahead of the shooter's feet, outside the
+zero-thickness trimesh wall, with no inside, stands 0.45 m ahead of the shooter's feet, outside the
 capsule and short of a muzzle 0.9 m along the shot. The server-only wall is checked between
 the eye and that muzzle. A 200 m/s slug (3.3 m a tick) fired into it has one impact on the
 server, on the wall at its face, and no server projectile is ever past it. Mutation: launching
 from 0.9 m along the line instead of the eye fails it ("a server projectile at x 2.68 is past
 the wall at 0.45").
+
+**Still open, filed as ACHT-23 (`reviews/p4m-pr1083-review.md`).** `projectile_shot` is `pub` and
+starts a projectile at whatever origin it is given, and nothing checks that the eye it is given
+lies inside the shooter's capsule.
 
 ### ACHT-22 The aim-assist audit wired into the server and the client
 
@@ -1395,6 +1399,33 @@ tolerance printed and asserted at the bar; the settings read live; the net-id co
 **Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md); [input.md](../../modules/gameplay/input.md)
 (aim assist); ACHT-18, ACHT-21.
 
+
+### ACHT-23 Any projectile origin is swept from the eye, and the eye is checked inside the capsule
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | ACHT-20 | todo |
+
+**Goal.** Filed by the #1083 review (`reviews/p4m-pr1083-review.md`, condition 2). ACHT-20 found
+that every engine caller launches a projectile from the eye, but `projectile_shot` is `pub` and
+takes any origin, so a game's own launch code (a muzzle socket, a turret, a grenade from the
+hand) could start one past a thin wall; and nothing checks that `eye_of` lies inside the pawn's
+capsule, which the eye-origin argument rests on.
+
+**Scope.** On the server, a projectile launched from an origin other than the shooter's eye has
+the eye-to-origin segment swept against statics first, with the projectile's radius, as melee
+sweeps from the eye; a hit there stops it at the wall, as a hit in flight would. A shooter with
+no eye (no pawn) keeps today's behaviour. A debug check (and a test) that `eye_of` is inside the
+pawn's capsule, standing and crouched, for the default `MovementParams` and `AimRig`.
+
+**Done when.** Tests: a projectile given a muzzle origin past a thin trimesh wall is stopped at
+the wall on the server; one given a clear muzzle origin flies as before (its path unchanged);
+the eye is inside the capsule standing and crouched. `cargo test -p euc_gameplay_weapons -p
+euc_gameplay_net`; `cargo run -p xtask -- ci`.
+
+**Review.** Security (anti-cheat, server hit validation).
+
+**Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md).
 ## Module rules for implementers
 
 1. The server validates; the client is never trusted.
