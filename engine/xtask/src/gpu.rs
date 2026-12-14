@@ -678,15 +678,9 @@ mod tests {
         )
         .unwrap();
         let driver = Some(Path::new("/usr/share/vulkan/icd.d/lvp_icd.json"));
-        let roots = |first: &Path, second: &Path| {
-            let list = std::env::join_paths([
-                first.parent().unwrap().parent().unwrap(),
-                second.parent().unwrap().parent().unwrap(),
-            ])
-            .unwrap();
-            let list = list.into_string().unwrap();
-            layer_search_dirs(env(&[("XDG_DATA_DIRS", list.as_str())]))
-        };
+        // The two folders stand for `/etc` and `/usr/share` in the loader's order; the real
+        // defaults are not searched, so the host's own layers cannot change the result.
+        let roots = |first: &Path, second: &Path| vec![first.to_path_buf(), second.to_path_buf()];
 
         // The setup script's layout: 1.4.304 earlier, Ubuntu's 1.3.275 later. Parallel.
         let picked = layer_in(&roots(&etc, &usr), VALIDATION_LAYER).unwrap();
