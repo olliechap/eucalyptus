@@ -2227,7 +2227,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-22, REFL-18 | todo |
+| P4 | M | REFL-22, REFL-18 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-b-ruling.md` row 8 (REFL-22), from REFL-22's and
 REFL-18's Still open lists. `xtask codegen` passes since REFL-22 because its schema and cvar steps
@@ -2267,6 +2267,8 @@ output is deterministic (two runs, same bytes); `cargo run -p xtask -- ci`.
 **Spec.** [reflection.md](../../modules/core/reflection.md) (item 14, schema export);
 [build-system.md](../../modules/build-ops/build-system.md) (codegen driver, schema stamp); REFL-18,
 REFL-22.
+
+**Built (review).** Both tools are in `euc_script_engine_api`, the crate that assembles the engine's registry (SCRIPT-22's pattern), taken under the standing instruction to go with the recommended option; a person confirms. `euc-schema --out <dir>` writes REFL-18's `SchemaExport` for `engine_registry()` as `registry.json` and, per adopter, `<crate>.registry.json` from that crate's registration alone (`crate_registry`, `schema_files`). `euc-cvar-export --out <dir> [--root <repo>]` writes `cvars.json` from `Catalogue::cvar_export` (new in `euc_reflect`, format `euc.reflect.cvar_export` version 1): no `#[cvar]` statics exist, and a setting's key is its cvar name (`docs/game-engine/settings.md`), so the settings catalogue is the cvar registry, 945 cvars today; a catalogue problem fails the tool. `CODEGEN_STEPS` is schema, cvars, script-bindgen again; `PLANNED_STEPS` is gone. Output: `cargo run -p xtask -- schema` printed `euc-schema: wrote 3 files to target/codegen/schema` and `schema ok`; `cargo run -p xtask -- codegen` printed `codegen ok: 3 steps` (`target/codegen/schema/`, `target/codegen/cvars/cvars.json`, `target/codegen/script/`); `git status --porcelain` showed nothing but this change after both. The output goes to `target/codegen/<step>/` as the driver already did; the build-system spec's `target/schemas/` is not changed here. Tests: `euc_script_engine_api/tests/schema_tools.rs` (each tool twice, same bytes; the merged registry is the union of the per-crate files; the cvar export holds `r.gi.method` as a choice of `lighting-gi`), `euc_reflect`'s `the_cvar_export_is_canonical_and_in_key_order`, `euc_build`'s updated `steps_run_in_the_spec_order_and_name_their_owner`. Not in scope: the schema hash in the export, a game's own registry.
 
 ## Module rules for implementers
 
