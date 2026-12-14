@@ -1552,12 +1552,26 @@ mesh's collider and meshlets follow its LODs.
 |---|---|---|---|
 | P4 | M | IO-06 | todo |
 
-**Scope.** Filed by IO-06. The client keeps a `LevelStreamer` over its content's IO service,
+**Read first.** IO-06's Built paragraph (`LevelStreamer`, `StreamedTexture`, `texel_sizes`); IO-26's (`streamed_scene_meshes`, the LOD levels); `euc_io/src/streaming.rs` (the events, `add` replacing an asset, `remove`); `euc_asset_pipeline/src/content.rs` (`cooked_scene`, `fetch_texture`, `streamed_texture`); `euc_client/src/scene_spawn.rs` (`load_scene`, `spawn_scene`, `SceneInstance::despawn`, `rgba8`); `client.rs` (`render`, `draw`, the content `Client::new` opens); `euc_materials` (`MaterialRuntime::upload_texture_with` replacing a texture of the same name).
+
+**Change.** `content.rs`: `cooked_scene` reads a split embedded texture whole (before, a cooked scene's large embedded textures came back as their mip tails), and a new `Content::streamed_scene(path) -> StreamedScene { scene, textures }` reads the same scene with each split texture's tail in place of the whole and its `StreamedTexture` beside it. New `euc_client/src/texture_stream.rs`: the client's `TextureStreaming` (a `LevelStreamer` over the content's IO service, each streamed texture's name, upload options, tail and held levels, and the bounds of the instances that draw it). `scene_spawn.rs`: `load_scene` reads `streamed_scene`, uploads a streamed texture's tail and records which nodes draw it; `spawn_scene` adds its textures to the streamer with the bounds of what it spawned; `SceneInstance::despawn` takes them back out. `client.rs`: `render` steps the streamer from the camera before it draws and uploads each texture again from the levels it holds. `lib.rs` exports; io-streaming spec, progress, the guide page on scenes if it names texture loading.
+
+**API.** Decided here (under the standing instruction; a person confirms): **Where it lives**: the client owns one `LevelStreamer` (with the content's `io.stream_*` settings) and ticks it once a frame in `Client::render`, before drawing, with the camera as the one source (its position, its velocity from the last frame) and the view's height and `1 / tan(fov_y / 2)`. **Which textures**: a cooked scene's textures the release cook split (embedded or external); a folder's scene and one-level textures load whole as before. **Bounds and size**: a texture streams over the union of the bounding spheres of the spawned nodes whose materials sample it, with its world size the diameter of the largest one (one texture across one mesh); spawning the same scene again widens the sphere, despawning shrinks it, and the last despawn removes it from the streamer. **Upload**: a level arriving or dropping uploads the texture again under the same material name from `CookedTexture::from_stream_levels` of the levels held (RGBA8 formats; a float texture stays at its tail), so materials never rebind. `Client::texture_streaming() -> TextureStreamStats { textures, resident_levels, uploads, ... }` and `Client::streamed_texture_level(path, texture) -> Option<LevelState>` for tools and tests. **Feedback**: this WP feeds the streamer by distance only; the renderer's per-draw mip report (`report_feedback`), assets leaving with world-partition cells, and the simulator soak need the renderer's feedback pass and the cell streamer, and are left Still open for a person to file.
+
+**Steps.** Filed by IO-06. The client keeps a `LevelStreamer` over its content's IO service,
 fed by the camera and world partition's sources; a material's texture loads from
 `Content::streamed_texture`, uploads again from `CookedTexture::from_stream_levels` as levels
 arrive and drop, and reports the level its draws sampled (a mip computed per draw, or sampler
 feedback where the adapter has it) through `report_feedback`. Streamed assets leave with their
 cells. Measure the drive soak on the simulator.
+
+**Tests.** `content.rs` / `cook_tests.rs`: a cooked scene with a 256px embedded texture split at `stream_tail_px` 128 reads whole through `Content::scene` (256 wide, every mip) and as its tail through `Content::streamed_scene`, with the texture's `StreamedTexture`. `euc_client/tests/texture_streaming.rs` (GPU, skips without an adapter): a client on that package spawns the scene; far away the texture holds one level, close up it brings the 256 mip in and uploads it again, far again it drops back to the tail; a despawn removes it from the streamer; a folder scene streams nothing. Unit tests in `texture_stream.rs`: the union sphere of several instances, and the world size.
+
+**Settings.** None new: the streamer reads the existing `io.stream_*` settings through the content's `IoSettings`.
+
+**Done when.** The tests above; `cargo test -p euc_asset_pipeline` and `-p euc_client --features world`; `cargo run -p xtask -- check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** A package with no split textures loads and draws as before; no read blocks the frame (the streamer only polls); the material keeps its texture name through every upload; a despawned scene leaves nothing in the streamer.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-06;
 [renderer.md](../../modules/rendering/renderer.md).
