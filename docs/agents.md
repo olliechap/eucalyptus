@@ -457,6 +457,8 @@ What worked, and what cost time:
   core, environment and VFX) with few conflicts; shared files took minimal edits.
 - **Say what could not run.** Without a GPU, render tests run on lavapipe: list each new golden and
   a real-GPU run as a person check. cargo-deny and Miri are often missing in containers: say so.
+  A run on a validation layer older than 1.4.304 ends `ci ok (tests serial: ...)`: its tests ran
+  one at a time (RHI-40), so say that too, with the test step's time.
 - **The board may be unreachable.** When the `eucalyptus` MCP server does not connect, the build
   spec's status and `**Built (review).**` paragraph are the record; say in the pull request that
   the board was not updated.
