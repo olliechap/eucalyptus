@@ -1486,6 +1486,7 @@ fn large_textures_cook_into_mip_levels_that_stream() {
 }
 
 /// A one-metre quad facing +Z drawn with an embedded `side`-pixel PNG as its base colour.
+#[cfg(mesh)]
 fn textured_quad_glb(side: u32) -> Vec<u8> {
     let texels: Vec<u8> = (0..side * side)
         .flat_map(|i| [(i * 5) as u8, 255 - (i / 7) as u8, (i * 3) as u8, 255])
