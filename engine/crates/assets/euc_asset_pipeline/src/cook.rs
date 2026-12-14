@@ -2236,6 +2236,8 @@ fn process_scene(
         scene.animations.iter().map(|a| a.name.as_str()).collect(),
     );
     let collider = ColliderAssetSettings::from_importer(Some(importer))?;
+    // Mesh LODs the `.meta` asks for (IO-26).
+    let lods = crate::mesh_lod::MeshLodSettings::from_importer(Some(importer))?;
     let collider_ids = if collider.mode == CollisionMode::None {
         Vec::new()
     } else {
@@ -2295,7 +2297,7 @@ fn process_scene(
             type_id: types::MESH,
             name: mesh.name.clone(),
             sub_path: Some(mesh_ids[i].0.clone()),
-            bytes: encode_cooked_mesh(&cooked)?,
+            bytes: crate::mesh_lod::cook_mesh_lods(&cooked, encode_cooked_mesh(&cooked)?, &lods)?,
         });
         // The mesh's collider, beside it at `collider/<name>` (APIPE-15).
         if let Some(bytes) = cook_collider(mesh, &collider, &ctx.colliders)? {
@@ -2822,6 +2824,14 @@ fn texture_levels(type_id: &str, bytes: &[u8], tail_px: u32) -> Option<Vec<Vec<u
     (levels.len() > 1).then_some(levels)
 }
 
+/// A mesh's package levels when it cooked LODs (IO-26): one `MLOD` record a LOD, coarsest
+/// first ([`crate::mesh_lod::split_mesh_levels`]). `None` keeps the asset as one level.
+fn mesh_levels(type_id: &str, bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    (type_id == types::MESH)
+        .then(|| crate::mesh_lod::split_mesh_levels(bytes))
+        .flatten()
+}
+
 fn write_release(
     report: &CookReport,
     target: &CookTarget,
@@ -2872,6 +2882,18 @@ fn write_release(
     if !split.is_empty() {
         build.field(b"stream tail");
         build.field(&stream_tail_px.to_le_bytes());
+    }
+    // Meshes with LODs are split into one level a LOD (IO-26); their artifact bytes are already
+    // in the build id below, so only packages that split one name it.
+    let mut lods_split = false;
+    for artifact in report.artifacts() {
+        if let Some(levels) = mesh_levels(artifact.type_id.as_str(), &artifact.bytes) {
+            split.insert(artifact.id, levels);
+            lods_split = true;
+        }
+    }
+    if lods_split {
+        build.field(b"mesh lods");
     }
     // The id and type too: an asset that changes either keeps its bytes but not its build.
     for artifact in report.artifacts() {

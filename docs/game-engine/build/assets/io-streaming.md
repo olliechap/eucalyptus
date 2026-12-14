@@ -1519,7 +1519,7 @@ code in `euc_platform`: a person reads it (module spec, Human review required).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | IO-06 | todo |
+| P4 | M | IO-06 | review |
 
 **Read first.** IO-06's Built paragraph (`LevelStreamer`, `StreamedAsset::detail_m`, the texture split in `write_release`); `euc_asset_format/src/texture_stream.rs`; `euc_asset_pipeline/src/mesh.rs` (`simplify_mesh`, `encode_cooked_mesh`, `decode_cooked_mesh_with_meshlets`); `cook.rs` (the scene cook's mesh loop, `texture_levels`, `write_release`); `content.rs` (`cooked_scene`, `streamed_texture`); `collider.rs` (`ColliderAssetSettings::from_importer`, how importer settings read).
 
@@ -1543,6 +1543,8 @@ mesh's collider and meshlets follow its LODs.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-06;
 [asset-pipeline.md](../../modules/assets/asset-pipeline.md).
+
+**Built (review).** Decided under the standing instruction (a person confirms): the importer option is `lods` (0 to 6) with `lod_ratio` (0.1 to 0.9, default 0.5), LOD k keeping ratio^k of the triangles through `simplify_mesh` (`max_error` 1.0 and the count forced, so a LOD reaches its count); the error record is each level's geometric error in metres in the mesh's space (`simplify_mesh`'s error times the mesh's largest side), carried by every package level so level 0 alone gives the streamer every level's detail, the finest 0; the collider follows the finest mesh only, and each LOD is a whole cooked mesh with meshlets of its own. New `euc_asset_pipeline::mesh_lod` (`MeshLodSettings`, `cook_mesh_lods`, `MeshLevel`, `split_mesh_levels`, `mesh_level_errors`, `is_mesh_lod_record`); the cook's mesh artifact is an `MLDS` set when LODs were asked; `write_release` splits it into `MLOD` levels and names `mesh lods` in the build id only when a mesh splits; `decode_cooked_mesh` reads the mesh inside either record, so the impostor, cluster, HLOD and lighting cooks are unchanged; `Content::scene` asks for a split mesh's finest level (`request_finest`); `Content::streamed_scene_meshes` and `StreamedMesh::asset(center, radius, scale)`. Tests: `meshes_with_lods_cook_into_levels_that_stream` (the 2,048-triangle sheet with `lods: 2`: three levels coarsest first, at most 512 and 1,024 triangles below the finest, falling errors, the scene read whole is the finest and equal to a cook without LODs, a `LevelStreamer` brings all three in at 2 m and drops to one at 100 km, the plain package keeps one level and its bytes), `mesh_lod`'s `the_settings_read_and_refuse_bad_values` and `the_records_round_trip_and_refuse_hostile_bytes`; `cargo test -p euc_asset_pipeline` passes, clippy clean. Not in scope: the renderer drawing streamed LODs (IO-27's consumer), LODs for skinned meshes beyond what `simplify_mesh` keeps.
 
 ### IO-27 The client and renderer stream textures through the level streamer
 

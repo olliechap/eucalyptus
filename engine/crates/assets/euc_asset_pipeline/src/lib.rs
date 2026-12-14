@@ -38,6 +38,7 @@ mod image_import;
 pub mod impostor_cook;
 pub mod ir;
 mod mesh;
+pub mod mesh_lod;
 pub mod mesh_processor;
 #[cfg(mesh)]
 mod obj_import;
@@ -60,7 +61,7 @@ pub use vt_cook::{
     VIRTUAL_TEXTURE_SUB_PATH, VT_COOK_VERSION,
 };
 // The virtual-texture layout and `MVTX` format the cook writes (APIPE-43).
-pub use content::{Content, ContentSource, SoundMedia, StreamedTexture};
+pub use content::{Content, ContentSource, SoundMedia, StreamedMesh, StreamedTexture};
 pub use cook::{
     check_texture_usage, cook_memory_estimate, decode_audio, decode_material, decode_skeleton,
     importer_for, is_notice_file, texture_preview, texture_usage, texture_usage_in, Artifact,
@@ -103,6 +104,12 @@ pub use mesh::{
     generate_normals, generate_tangents, MeshStats, Meshlet, Meshlets, SimplifySettings,
     SimplifyStats, MESHLET_CONE_WEIGHT, MESHLET_MAX_TRIANGLES, MESHLET_MAX_VERTICES,
     MESH_PROCESSOR_VERSION,
+};
+#[cfg(mesh)]
+pub use mesh_lod::cook_mesh_lods;
+pub use mesh_lod::{
+    is_mesh_lod_record, mesh_level_errors, split_mesh_levels, MeshLevel, MeshLodSettings,
+    MAX_MESH_LODS,
 };
 pub use mesh_processor::{
     MeshProcessor, MeshProcessorCtx, MeshProcessorInput, MeshProcessorOutput,

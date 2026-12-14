@@ -4697,3 +4697,186 @@ fn a_web_client_start_set_is_its_paths_with_everything_they_need() {
     assert!(refused.contains("io.web_chunk_budget_mb"), "{refused}");
     assert!(refused.contains("MB"), "{refused}");
 }
+
+/// A 32 x 32 quad sheet, 2 m across, bent in a gentle wave: 2,048 triangles that simplify.
+#[cfg(mesh)]
+fn wavy_sheet_glb() -> Vec<u8> {
+    const N: u32 = 32;
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    for j in 0..=N {
+        for i in 0..=N {
+            let (x, z) = (
+                2.0 * i as f32 / N as f32 - 1.0,
+                2.0 * j as f32 / N as f32 - 1.0,
+            );
+            positions.push([x, 0.1 * (3.0 * x).sin() * (2.0 * z).cos(), z]);
+        }
+    }
+    let mut indices: Vec<u16> = Vec::new();
+    for j in 0..N {
+        for i in 0..N {
+            let a = (j * (N + 1) + i) as u16;
+            let b = a + 1;
+            let c = a + (N + 1) as u16;
+            let d = c + 1;
+            indices.extend([a, c, b, b, c, d]);
+        }
+    }
+    let mut bin: Vec<u8> = positions
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let pos_len = bin.len();
+    bin.extend(indices.iter().flat_map(|i| i.to_le_bytes()));
+    let idx_len = bin.len() - pos_len;
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{total}}}],
+"bufferViews":[{{"buffer":0,"byteLength":{pos_len}}},{{"buffer":0,"byteOffset":{pos_len},"byteLength":{idx_len}}}],
+"accessors":[{{"bufferView":0,"componentType":5126,"count":{count},"type":"VEC3","min":[-1,-0.1,-1],"max":[1,0.1,1]}},
+{{"bufferView":1,"componentType":5123,"count":{icount},"type":"SCALAR"}}],
+"meshes":[{{"name":"sheet","primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],
+"nodes":[{{"name":"sheet","mesh":0}}]}}"#,
+        total = bin.len(),
+        count = positions.len(),
+        icount = indices.len(),
+    );
+    crate::make_glb(json.as_bytes(), &bin)
+}
+
+/// IO-26: a mesh whose `.meta` asks for LODs cooks a LOD set, which a release package stores
+/// as one level a LOD, coarsest first; a scene read whole gets the finest mesh, and a level
+/// streamer brings the finer LODs in up close and drops them far away. A mesh without the
+/// option keeps its bytes and one level.
+#[cfg(mesh)]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn meshes_with_lods_cook_into_levels_that_stream() {
+    use crate::content::{Content, ContentSource};
+    use euc_io::package::PackageReader;
+    use euc_io::{LevelEvent, LevelStreamer, StreamSettings, StreamSource, StreamView};
+    let cook = |name: &str, lods: Option<i64>| {
+        let project = Project::new(name);
+        project.write("props/sheet.glb", &wavy_sheet_glb());
+        let settings: Vec<_> = lods
+            .map(|n| ("lods", euc_reflect::settings::SettingValue::Int(n)))
+            .into_iter()
+            .collect();
+        scene_meta(
+            &project,
+            "props/sheet.glb",
+            Some(AssetId(0x0190_0000_0000_7000_8000_0000_0000_0026)),
+            &settings,
+        );
+        let out = project.0.join("out");
+        let report = project
+            .cooker()
+            .cook(
+                &mut project.db(),
+                &CookTarget::pc_client(),
+                CookMode::Playtest,
+                Some(&out),
+            )
+            .unwrap();
+        let mesh = report
+            .artifacts()
+            .find(|a| a.type_id == types::MESH)
+            .unwrap()
+            .bytes
+            .clone();
+        (project, mesh, out.join("pc-client"))
+    };
+    let (_plain_project, plain, plain_dir) = cook("mesh-lods-none", None);
+    let (_project, set, dir) = cook("mesh-lods-two", Some(2));
+    assert!(!crate::is_mesh_lod_record(&plain));
+    assert!(crate::is_mesh_lod_record(&set));
+    // The set reads as the finest mesh, the one a cook without LODs makes.
+    let finest = decode_cooked_mesh(&plain).unwrap();
+    assert_eq!(decode_cooked_mesh(&set).unwrap(), finest);
+    assert_eq!(finest.triangle_count(), 2048);
+    let errors = crate::mesh_level_errors(&set).unwrap();
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(
+        errors[0] >= errors[1] && errors[1] > 0.0 && errors[2] == 0.0,
+        "{errors:?}"
+    );
+
+    // The package holds three levels, coarsest first, each a whole mesh.
+    let reader = PackageReader::open(&dir.join(crate::PACKAGE_FILE), VerifyMode::Always).unwrap();
+    let plain_reader =
+        PackageReader::open(&plain_dir.join(crate::PACKAGE_FILE), VerifyMode::Always).unwrap();
+    let id = AssetId::derive(
+        AssetId(0x0190_0000_0000_7000_8000_0000_0000_0026),
+        "mesh/sheet",
+    );
+    assert_eq!(plain_reader.levels(id).unwrap().len(), 1);
+    assert_eq!(plain_reader.read_level(id, 0).unwrap(), plain);
+    assert_eq!(reader.levels(id).unwrap().len(), 3);
+    let triangles: Vec<usize> = (0..3)
+        .map(|level| {
+            decode_cooked_mesh(&reader.read_level(id, level).unwrap())
+                .unwrap()
+                .triangle_count()
+        })
+        .collect();
+    assert!(
+        triangles[0] < triangles[1] && triangles[1] < triangles[2] && triangles[2] == 2048,
+        "{triangles:?}"
+    );
+    assert!(triangles[1] <= 1024 && triangles[0] <= 512, "{triangles:?}");
+
+    // Read whole, the scene has the finest mesh; read for streaming, the coarsest and the
+    // errors.
+    let content = Content::open(ContentSource::at(&dir)).unwrap();
+    assert_eq!(content.scene("props/sheet.glb").unwrap().meshes[0], finest);
+    let streamed = content.streamed_scene_meshes("props/sheet.glb").unwrap();
+    assert_eq!(streamed.len(), 1);
+    assert_eq!(streamed[0].id, Some(id));
+    assert_eq!(streamed[0].errors_m, errors);
+    assert_eq!(streamed[0].coarsest.triangle_count(), triangles[0]);
+    let plain_content = Content::open(ContentSource::at(&plain_dir)).unwrap();
+    let plain_streamed = plain_content
+        .streamed_scene_meshes("props/sheet.glb")
+        .unwrap();
+    assert_eq!(plain_streamed[0].levels(), 1);
+    assert!(plain_streamed[0].asset([0.0; 3], 1.5, 1.0).is_none());
+
+    // A streamer brings every LOD in up close and drops to the coarsest far away.
+    let mut streamer = LevelStreamer::new(StreamSettings::default());
+    streamer.set_view(StreamView::default());
+    streamer
+        .add(content.io(), streamed[0].asset([0.0; 3], 1.5, 1.0).unwrap())
+        .unwrap();
+    let mut levels: Vec<Vec<u8>> = Vec::new();
+    let run = |streamer: &mut LevelStreamer, x: f64, levels: &mut Vec<Vec<u8>>| {
+        streamer.set_sources(&[StreamSource::at([x, 0.0, 0.0])]);
+        for _ in 0..1000 {
+            streamer.tick(content.io());
+            for event in streamer.drain_events() {
+                match event {
+                    LevelEvent::Ready { level, bytes, .. } => {
+                        assert_eq!(usize::from(level), levels.len());
+                        levels.push(bytes);
+                    }
+                    LevelEvent::Dropped { level, .. } => levels.truncate(usize::from(level)),
+                    LevelEvent::Failed { error, .. } => panic!("{error}"),
+                }
+            }
+            if streamer.stats().in_flight == 0 {
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!("reads did not finish");
+    };
+    run(&mut streamer, 100_000.0, &mut levels);
+    assert_eq!(levels.len(), 1);
+    run(&mut streamer, 2.0, &mut levels);
+    assert_eq!(levels.len(), 3);
+    assert_eq!(decode_cooked_mesh(levels.last().unwrap()).unwrap(), finest);
+    run(&mut streamer, 100_000.0, &mut levels);
+    assert_eq!(levels.len(), 1);
+
+    // The two packages differ in build id.
+    assert_ne!(reader.header().build_id, plain_reader.header().build_id);
+}
