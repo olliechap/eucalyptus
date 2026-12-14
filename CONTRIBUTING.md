@@ -46,10 +46,17 @@ RHI-40). On such a layer `xtask ci` still runs every test with the layer on, but
 so. To run tests in parallel, install a newer layer: the LunarG Vulkan SDK's Linux tarball at
 1.4.304.0 or later, or a build of
 [Vulkan-ValidationLayers](https://github.com/KhronosGroup/Vulkan-ValidationLayers) at tag
-`vulkan-sdk-1.4.304.0` or later. Put its manifest (`VkLayer_khronos_validation.json`, with
-`library_path` pointing at the built `libVkLayer_khronos_validation.so`) in
-`/usr/local/share/vulkan/explicit_layer.d`, which the loader reads before `/usr/share`, or name
-its folder in `VK_ADD_LAYER_PATH`. xtask reads the version from the manifest's `api_version`.
+`vulkan-sdk-1.4.304.0` or later. Put its manifest (`VkLayer_khronos_validation.json`) in
+`/etc/vulkan/explicit_layer.d`, with `library_path` set to the absolute path of its
+`libVkLayer_khronos_validation.so`. The loader reads `/etc` before `/usr/share`, where Ubuntu's
+package keeps its own manifest, and uses the first manifest that names the layer. The path must
+be absolute: a bare file name is resolved by the system's library search, which can open the
+package's older `.so` while the manifest says 1.4.304 (RHI-40 findings, phase 2). Naming the
+folder in `VK_ADD_LAYER_PATH` works too, with the same absolute `library_path`. xtask searches
+the loader's folders in the loader's order (`VK_ADD_LAYER_PATH`; then `VK_LAYER_PATH` in place
+of `~/.config`, `/etc/xdg`, `/etc`, `~/.local/share`, `/usr/local/share` and `/usr/share`, or
+their `XDG_*` variables), reads the version from the first manifest's `api_version`, and names
+that manifest and its library on the `ci:` line.
 Windows needs the usual Rust linker (Visual Studio's C++ build tools) and
 CMake on `PATH` (the "C++ CMake tools for Windows" component or cmake.org's installer). macOS needs
 the Xcode command line tools and CMake (`brew install cmake`).

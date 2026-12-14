@@ -48,13 +48,11 @@ pub const ALLOW_NO_VALIDATION: &str = "vk-validation";
 /// The Debian and Ubuntu package that installs the layer (`CONTRIBUTING.md`).
 pub const VALIDATION_PACKAGE: &str = "vulkan-validationlayers";
 
-/// Where the Vulkan loader looks for explicit layers' manifests on Linux, after the user's own
-/// data folder (`$XDG_DATA_HOME`, else `~/.local/share`).
-const LAYER_DIRS: &[&str] = &[
-    "/usr/local/share/vulkan/explicit_layer.d",
-    "/usr/share/vulkan/explicit_layer.d",
-    "/etc/vulkan/explicit_layer.d",
-];
+/// The folder under each search root that holds explicit layers' manifests.
+const EXPLICIT_LAYERS: &str = "vulkan/explicit_layer.d";
+
+/// The Linux loader's system config folder (`SYSCONFDIR`; `/etc` on Debian and Ubuntu).
+const SYSCONFDIR: &str = "/etc";
 
 /// The first validation layer whose dispatch maps are locked: before it, `GetLayerDataPtr` and
 /// `FreeLayerDataPtr` read and write one global map with no lock ("TODO: We probably should
@@ -86,42 +84,86 @@ impl std::fmt::Display for LayerVersion {
     }
 }
 
-/// An installed validation layer: its manifest and the `api_version` it declares, if that
-/// parses.
+/// An installed validation layer: its manifest, the `api_version` it declares (if that
+/// parses) and its `library_path` as written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layer {
     pub path: PathBuf,
     pub version: Option<LayerVersion>,
+    pub library: Option<String>,
 }
 
-/// The validation layer's manifest as the loader would list it, if installed: `VK_LAYER_PATH`
-/// replaces the loader's folders, `VK_ADD_LAYER_PATH` goes before them. Linux only, as
-/// [`vulkan_driver`] is.
+impl Layer {
+    /// The library the loader opens, for the `ci:` line: an absolute `library_path` as is, a
+    /// relative one beside the manifest, and a bare file name marked as found by the system's
+    /// library search, which can open another install's file than the manifest describes
+    /// (`ci-logs/p4m/rhi40/findings.md`, phase 2).
+    pub fn library_text(&self) -> String {
+        match self.library.as_deref() {
+            None => "no library_path".to_string(),
+            Some(lib) if Path::new(lib).is_absolute() => lib.to_string(),
+            Some(lib) if lib.contains('/') => match self.path.parent() {
+                Some(dir) => dir.join(lib).display().to_string(),
+                None => lib.to_string(),
+            },
+            Some(lib) => format!("{lib}, a bare name the system library search resolves"),
+        }
+    }
+}
+
+/// The folders the Linux loader reads explicit layers' manifests from, in its order, with
+/// `var` reading the environment (RHI-40 review C1): `VK_ADD_LAYER_PATH` first; then
+/// `VK_LAYER_PATH` in place of the defaults, or else `$XDG_CONFIG_HOME` (else `~/.config`),
+/// `$XDG_CONFIG_DIRS` (else `/etc/xdg`), `/etc`, `$XDG_DATA_HOME` (else `~/.local/share`) and
+/// `$XDG_DATA_DIRS` (else `/usr/local/share:/usr/share`), each with `vulkan/explicit_layer.d`.
+/// The loader uses the first manifest that names a layer, so the order decides which
+/// validation layer, old or new, the tests get.
+pub fn layer_search_dirs(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let list = |name: &str| {
+        var(name)
+            .filter(|value| !value.is_empty())
+            .map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
+    };
+    let mut dirs = list("VK_ADD_LAYER_PATH").unwrap_or_default();
+    if let Some(replaced) = list("VK_LAYER_PATH") {
+        dirs.extend(replaced);
+        return dirs;
+    }
+    let home = var("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    let user = |xdg: &str, fallback: &str| {
+        var(xdg)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|h| h.join(fallback)))
+    };
+    let system = |xdg: &str, fallback: &str| {
+        list(xdg).unwrap_or_else(|| std::env::split_paths(fallback).collect())
+    };
+    let mut roots = Vec::new();
+    roots.extend(user("XDG_CONFIG_HOME", ".config"));
+    roots.extend(system("XDG_CONFIG_DIRS", "/etc/xdg"));
+    roots.push(PathBuf::from(SYSCONFDIR));
+    roots.extend(user("XDG_DATA_HOME", ".local/share"));
+    roots.extend(system("XDG_DATA_DIRS", "/usr/local/share:/usr/share"));
+    dirs.extend(roots.into_iter().map(|root| root.join(EXPLICIT_LAYERS)));
+    dirs
+}
+
+/// The validation layer's manifest as the loader would pick it, if installed
+/// ([`layer_search_dirs`]). Linux only, as [`vulkan_driver`] is.
 pub fn validation_layer() -> Option<Layer> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let split = |var: &str| {
-        std::env::var_os(var)
-            .map(|list| std::env::split_paths(&list).collect::<Vec<_>>())
-            .unwrap_or_default()
-    };
-    let mut dirs = split("VK_ADD_LAYER_PATH");
-    let replaced = split("VK_LAYER_PATH");
-    if replaced.is_empty() {
-        let data_home = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share")));
-        dirs.extend(data_home.map(|d| d.join("vulkan/explicit_layer.d")));
-        dirs.extend(LAYER_DIRS.iter().map(PathBuf::from));
-    } else {
-        dirs.extend(replaced);
-    }
-    layer_in(&dirs, VALIDATION_LAYER)
+    layer_in(
+        &layer_search_dirs(|name| std::env::var_os(name)),
+        VALIDATION_LAYER,
+    )
 }
 
 /// The first `.json` in `dirs` (each in name order) that declares the layer `name`, in the
-/// manifest's `layer` object or its `layers` list, with that entry's `api_version`.
+/// manifest's `layer` object or its `layers` list, with that entry's `api_version` and
+/// `library_path`.
 fn layer_in(dirs: &[PathBuf], name: &str) -> Option<Layer> {
     dirs.iter().find_map(|dir| {
         let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
@@ -131,21 +173,29 @@ fn layer_in(dirs: &[PathBuf], name: &str) -> Option<Layer> {
             .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
             .collect();
         found.sort();
-        found
-            .into_iter()
-            .find_map(|path| declared_layer(&path, name).map(|version| Layer { path, version }))
+        found.into_iter().find_map(|path| {
+            declared_layer(&path, name).map(|(version, library)| Layer {
+                path,
+                version,
+                library,
+            })
+        })
     })
 }
 
-/// `Some` when `manifest` declares the layer `name`, holding its `api_version` if that parses.
-fn declared_layer(manifest: &Path, name: &str) -> Option<Option<LayerVersion>> {
+/// `Some` when `manifest` declares the layer `name`, holding its `api_version` if that parses
+/// and its `library_path`.
+fn declared_layer(manifest: &Path, name: &str) -> Option<(Option<LayerVersion>, Option<String>)> {
     let text = std::fs::read_to_string(manifest).ok()?;
     let json = serde_json::from_str::<serde_json::Value>(&text).ok()?;
     let named = |layer: &&serde_json::Value| layer["name"].as_str() == Some(name);
     let layer = std::iter::once(&json["layer"])
         .chain(json["layers"].as_array().into_iter().flatten())
         .find(named)?;
-    Some(layer["api_version"].as_str().and_then(LayerVersion::parse))
+    Some((
+        layer["api_version"].as_str().and_then(LayerVersion::parse),
+        layer["library_path"].as_str().map(str::to_string),
+    ))
 }
 
 /// What ci does about the validation layer (BUILD-40).
@@ -155,11 +205,11 @@ pub enum Validation {
     NotRequired,
     /// Installed at [`VALIDATION_LAYER_THREAD_SAFE`] or later: the Vulkan tests run with it on,
     /// in parallel.
-    On(PathBuf, LayerVersion),
+    On(Layer, LayerVersion),
     /// Installed but older than [`VALIDATION_LAYER_THREAD_SAFE`], or of a version that does not
     /// parse: the tests run with it on, one at a time ([`TEST_THREADS_VAR`]`=1`), since the
     /// layer's own maps race (RHI-40). Nothing is skipped.
-    OnSerial(PathBuf, Option<LayerVersion>),
+    OnSerial(Layer),
     /// Required, missing, and `--allow-missing vk-validation` was passed: run without it and
     /// name it on the last line.
     Allowed,
@@ -172,17 +222,19 @@ impl Validation {
     pub fn line(&self) -> Option<String> {
         match self {
             Validation::NotRequired => None,
-            Validation::On(path, version) => Some(format!(
-                "the Khronos validation layer {version} is installed ({}), so Vulkan tests run \
-                 with it on, in parallel",
-                path.display()
+            Validation::On(layer, version) => Some(format!(
+                "the Khronos validation layer {version} is installed ({}, library {}), so \
+                 Vulkan tests run with it on, in parallel",
+                layer.path.display(),
+                layer.library_text(),
             )),
-            Validation::OnSerial(path, version) => Some(format!(
-                "the Khronos validation layer {} is installed ({}); {}, so tests run one at a \
-                 time ({TEST_THREADS_VAR}=1) with it on; install a layer at \
+            Validation::OnSerial(layer) => Some(format!(
+                "the Khronos validation layer {} is installed ({}, library {}); {}, so tests run \
+                 one at a time ({TEST_THREADS_VAR}=1) with it on; install a layer at \
                  {VALIDATION_LAYER_THREAD_SAFE} or later (CONTRIBUTING.md) to run them in parallel",
-                version_text(*version),
-                path.display(),
+                version_text(layer.version),
+                layer.path.display(),
+                layer.library_text(),
                 self.serial_reason().unwrap_or_default(),
             )),
             Validation::Allowed => Some(format!(
@@ -207,10 +259,13 @@ impl Validation {
     /// in parallel.
     pub fn serial_reason(&self) -> Option<String> {
         match self {
-            Validation::OnSerial(_, Some(version)) => Some(format!(
+            Validation::OnSerial(Layer {
+                version: Some(version),
+                ..
+            }) => Some(format!(
                 "validation layer {version} < {VALIDATION_LAYER_THREAD_SAFE}"
             )),
-            Validation::OnSerial(_, None) => Some(format!(
+            Validation::OnSerial(Layer { version: None, .. }) => Some(format!(
                 "validation layer version unknown, {VALIDATION_LAYER_THREAD_SAFE} needed"
             )),
             _ => None,
@@ -239,12 +294,11 @@ pub fn validation(
         return Validation::NotRequired;
     }
     if let Some(layer) = layer {
-        let path = layer.path.clone();
         return match layer.version {
             Some(version) if version >= VALIDATION_LAYER_THREAD_SAFE => {
-                Validation::On(path, version)
+                Validation::On(layer.clone(), version)
             }
-            version => Validation::OnSerial(path, version),
+            _ => Validation::OnSerial(layer.clone()),
         };
     }
     let required = set.is_none_or(|value| value == "1");
@@ -339,6 +393,7 @@ mod tests {
         Layer {
             path: PathBuf::from(MANIFEST),
             version,
+            library: Some("libVkLayer_khronos_validation.so".to_string()),
         }
     }
 
@@ -351,7 +406,7 @@ mod tests {
         let new = layer(Some(VALIDATION_LAYER_THREAD_SAFE));
         assert_eq!(
             validation(None, driver, Some(&new), false),
-            Validation::On(PathBuf::from(MANIFEST), VALIDATION_LAYER_THREAD_SAFE)
+            Validation::On(new.clone(), VALIDATION_LAYER_THREAD_SAFE)
         );
         assert_eq!(validation(None, driver, None, false), Validation::Refused);
         assert_eq!(validation(None, driver, None, true), Validation::Allowed);
@@ -371,7 +426,7 @@ mod tests {
         );
         assert_eq!(
             validation(Some("1"), driver, Some(&new), false),
-            Validation::On(PathBuf::from(MANIFEST), VALIDATION_LAYER_THREAD_SAFE)
+            Validation::On(new.clone(), VALIDATION_LAYER_THREAD_SAFE)
         );
         assert_eq!(
             validation(Some("0"), driver, None, false),
@@ -425,10 +480,7 @@ mod tests {
         let driver = Some(Path::new("/usr/share/vulkan/icd.d/lvp_icd.json"));
         let old = layer(Some(LayerVersion(1, 3, 275)));
         let serial = validation(None, driver, Some(&old), false);
-        assert_eq!(
-            serial,
-            Validation::OnSerial(PathBuf::from(MANIFEST), Some(LayerVersion(1, 3, 275)))
-        );
+        assert_eq!(serial, Validation::OnSerial(old.clone()));
         assert_eq!(
             serial.serial_reason().as_deref(),
             Some("validation layer 1.3.275 < 1.4.304")
@@ -447,12 +499,12 @@ mod tests {
         assert_eq!(validation(Some("0"), driver, Some(&old), true), serial);
 
         let unknown = validation(None, driver, Some(&layer(None)), false);
-        assert_eq!(unknown, Validation::OnSerial(PathBuf::from(MANIFEST), None));
+        assert_eq!(unknown, Validation::OnSerial(layer(None)));
         assert!(unknown.serial_reason().unwrap().contains("unknown"));
 
         for version in [VALIDATION_LAYER_THREAD_SAFE, LayerVersion(1, 4, 363)] {
             let on = validation(None, driver, Some(&layer(Some(version))), false);
-            assert_eq!(on, Validation::On(PathBuf::from(MANIFEST), version));
+            assert_eq!(on, Validation::On(layer(Some(version)), version));
             assert_eq!(on.serial_reason(), None);
             let line = on.line().unwrap();
             assert!(
@@ -491,7 +543,8 @@ mod tests {
             layer_in(&[other.clone(), khronos.clone()], VALIDATION_LAYER),
             Some(Layer {
                 path: one,
-                version: Some(LayerVersion(1, 3, 275))
+                version: Some(LayerVersion(1, 3, 275)),
+                library: None
             })
         );
         std::fs::write(
@@ -503,7 +556,8 @@ mod tests {
             layer_in(&[other.clone(), khronos.clone()], VALIDATION_LAYER),
             Some(Layer {
                 path: other.join("c.json"),
-                version: Some(VALIDATION_LAYER_THREAD_SAFE)
+                version: Some(VALIDATION_LAYER_THREAD_SAFE),
+                library: None
             })
         );
         std::fs::write(
@@ -515,9 +569,169 @@ mod tests {
             layer_in(&[other.clone(), khronos], VALIDATION_LAYER),
             Some(Layer {
                 path: other.join("c.json"),
-                version: None
+                version: None,
+                library: None
             })
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn env<'a>(
+        pairs: &'a [(&'a str, &'a str)],
+    ) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| std::ffi::OsString::from(value))
+        }
+    }
+
+    fn dirs(roots: &[&str]) -> Vec<PathBuf> {
+        roots
+            .iter()
+            .map(|root| Path::new(root).join(EXPLICIT_LAYERS))
+            .collect()
+    }
+
+    /// RHI-40 review C1: the folders come in the loader's order, so the manifest ci reads is the
+    /// one the loader loads.
+    #[test]
+    fn layers_are_searched_in_the_loaders_order() {
+        let defaults = dirs(&[
+            "/home/u/.config",
+            "/etc/xdg",
+            "/etc",
+            "/home/u/.local/share",
+            "/usr/local/share",
+            "/usr/share",
+        ]);
+        assert_eq!(layer_search_dirs(env(&[("HOME", "/home/u")])), defaults);
+        // Empty variables count as unset.
+        assert_eq!(
+            layer_search_dirs(env(&[
+                ("HOME", "/home/u"),
+                ("XDG_CONFIG_DIRS", ""),
+                ("VK_LAYER_PATH", "")
+            ])),
+            defaults
+        );
+        assert_eq!(
+            layer_search_dirs(env(&[
+                ("HOME", "/home/u"),
+                ("XDG_CONFIG_HOME", "/cfg"),
+                ("XDG_CONFIG_DIRS", "/c1:/c2"),
+                ("XDG_DATA_HOME", "/data"),
+                ("XDG_DATA_DIRS", "/d1:/d2"),
+            ])),
+            dirs(&["/cfg", "/c1", "/c2", "/etc", "/data", "/d1", "/d2"])
+        );
+        // No HOME and no XDG user folders: the system folders only.
+        assert_eq!(
+            layer_search_dirs(env(&[])),
+            dirs(&["/etc/xdg", "/etc", "/usr/local/share", "/usr/share"])
+        );
+        // VK_ADD_LAYER_PATH goes first; VK_LAYER_PATH replaces the defaults.
+        let mut added = vec![PathBuf::from("/a"), PathBuf::from("/b")];
+        added.extend(defaults);
+        assert_eq!(
+            layer_search_dirs(env(&[("HOME", "/home/u"), ("VK_ADD_LAYER_PATH", "/a:/b")])),
+            added
+        );
+        assert_eq!(
+            layer_search_dirs(env(&[
+                ("HOME", "/home/u"),
+                ("VK_ADD_LAYER_PATH", "/a"),
+                ("VK_LAYER_PATH", "/x:/y")
+            ])),
+            vec![
+                PathBuf::from("/a"),
+                PathBuf::from("/x"),
+                PathBuf::from("/y")
+            ]
+        );
+    }
+
+    /// RHI-40 review C1: with a new layer in an `/etc`-like folder and an old one in a
+    /// `/usr/share`-like folder, the earlier folder decides, both ways round.
+    #[test]
+    fn the_first_manifest_in_the_loaders_order_decides_the_mode() {
+        let root = std::env::temp_dir().join(format!("xtask_layer_order_{}", std::process::id()));
+        let etc = root.join("etc").join(EXPLICIT_LAYERS);
+        let usr = root.join("usr/share").join(EXPLICIT_LAYERS);
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::create_dir_all(&usr).unwrap();
+        let manifest = |version: &str, library: &str| {
+            format!(
+                r#"{{"file_format_version":"1.2.0","layer":{{"name":"VK_LAYER_KHRONOS_validation","library_path":"{library}","api_version":"{version}"}}}}"#
+            )
+        };
+        let sdk = "/opt/vulkan/1.4.304.0/x86_64/lib/libVkLayer_khronos_validation.so";
+        std::fs::write(
+            etc.join("VkLayer_khronos_validation.json"),
+            manifest("1.4.304", sdk),
+        )
+        .unwrap();
+        std::fs::write(
+            usr.join("VkLayer_khronos_validation.json"),
+            manifest("1.3.275", "libVkLayer_khronos_validation.so"),
+        )
+        .unwrap();
+        let driver = Some(Path::new("/usr/share/vulkan/icd.d/lvp_icd.json"));
+        let roots = |first: &Path, second: &Path| {
+            let list = std::env::join_paths([
+                first.parent().unwrap().parent().unwrap(),
+                second.parent().unwrap().parent().unwrap(),
+            ])
+            .unwrap();
+            let list = list.into_string().unwrap();
+            layer_search_dirs(env(&[("XDG_DATA_DIRS", list.as_str())]))
+        };
+
+        // The setup script's layout: 1.4.304 earlier, Ubuntu's 1.3.275 later. Parallel.
+        let picked = layer_in(&roots(&etc, &usr), VALIDATION_LAYER).unwrap();
+        assert_eq!(picked.version, Some(VALIDATION_LAYER_THREAD_SAFE));
+        let on = validation(None, driver, Some(&picked), false);
+        assert!(matches!(on, Validation::On(_, v) if v == VALIDATION_LAYER_THREAD_SAFE));
+        let line = on.line().unwrap();
+        assert!(line.contains(sdk) && line.contains("in parallel"), "{line}");
+
+        // The reverse: the old layer is the one the loader loads. Serial.
+        let picked = layer_in(&roots(&usr, &etc), VALIDATION_LAYER).unwrap();
+        assert_eq!(picked.version, Some(LayerVersion(1, 3, 275)));
+        let serial = validation(None, driver, Some(&picked), false);
+        assert!(matches!(serial, Validation::OnSerial(_)));
+        let line = serial.line().unwrap();
+        assert!(
+            line.contains("a bare name") && line.contains("one at a time"),
+            "{line}"
+        );
+
+        // The real defaults put /etc before /usr/share, as the loader does.
+        let defaults = layer_search_dirs(env(&[]));
+        let at = |dir: &str| {
+            defaults
+                .iter()
+                .position(|d| d == &Path::new(dir).join(EXPLICIT_LAYERS))
+        };
+        assert!(at("/etc").unwrap() < at("/usr/share").unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// RHI-40 review C2: the `ci:` line names the library the manifest points at.
+    #[test]
+    fn the_library_is_named_as_the_loader_would_open_it() {
+        let with = |library: Option<&str>| Layer {
+            path: PathBuf::from("/etc/vulkan/explicit_layer.d/VkLayer_khronos_validation.json"),
+            version: Some(VALIDATION_LAYER_THREAD_SAFE),
+            library: library.map(str::to_string),
+        };
+        assert_eq!(with(Some("/opt/v/lib.so")).library_text(), "/opt/v/lib.so");
+        assert_eq!(
+            with(Some("../../../lib/lib.so")).library_text(),
+            "/etc/vulkan/explicit_layer.d/../../../lib/lib.so"
+        );
+        assert!(with(Some("lib.so")).library_text().contains("a bare name"));
+        assert_eq!(with(None).library_text(), "no library_path");
     }
 }
