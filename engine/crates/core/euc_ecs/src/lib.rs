@@ -14,6 +14,7 @@
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod chunk;
+mod executor;
 mod guid;
 mod guid_mint;
 mod hierarchy;
@@ -688,91 +689,17 @@ impl<'w> EntityReserver<'w> {
     }
 }
 
-/// A function system taken out of the world for one parallel wave.
+/// A function system taken out of the world for one parallel segment (ECS-12d).
 struct WaveSlot {
     index: usize,
     name: &'static str,
     tick: u32,
-    body: Box<dyn system::RunSystem>,
+    priority: euc_kernel::TaskPriority,
+    /// Out of the slot only while its job runs it; back before a panic leaves the segment.
+    body: Option<Box<dyn system::RunSystem>>,
     nanos: u128,
     /// The run returned (it did not panic).
     done: bool,
-}
-
-/// Claims each slot's parameters from one pool split off `world` and runs the system at once on
-/// `jobs` (or in order without a pool), then waits for them all. Each run is a kernel job named
-/// after its system, so the kernel's profiler hooks time every system.
-fn run_prepared<'a>(
-    world: &'a mut World,
-    slots: &'a mut [WaveSlot],
-    jobs: Option<&euc_kernel::JobSystem>,
-) {
-    let mut parts = system::PoolParts::new(world);
-    // One slot per system for its prepared run, from a list the world keeps (ECS-35).
-    let mut prepared: Vec<Option<system::Prepared<'_, '_>>> =
-        query::recycle(parts.prepared_slots());
-    prepared.resize_with(slots.len(), || None);
-    {
-        let mut pool = system::Pool::new(&parts);
-        {
-            // Each system is prepared just before its job is spawned (ECS-33). The claims are
-            // disjoint (the planner put only non-conflicting systems in the wave, and the
-            // pool's counts check it), so a system that already runs never sees a later
-            // system's claim.
-            let mut runs = slots
-                .iter_mut()
-                .zip(prepared.iter_mut())
-                .map(|(slot, place)| {
-                    *place = Some(
-                        slot.body
-                            .prepare(&mut pool, slot.tick)
-                            .expect("a parallel wave holds only function systems"),
-                    );
-                    (slot, place)
-                });
-            match jobs {
-                Some(jobs) => jobs.scope(|scope| {
-                    for (slot, place) in runs.by_ref() {
-                        let desc = euc_kernel::JobDesc {
-                            name: slot.name,
-                            priority: euc_kernel::TaskPriority::Normal,
-                            tag: MemTag::Ecs,
-                        };
-                        // Never boxed, and nothing in it is: the capture (the slot, which holds
-                        // the system, and its prepared run's place) fits the kernel's inline
-                        // job slot, checked at compile time (KERN-34, ECS-35).
-                        scope.spawn_inline(desc, move || run_timed(slot, place));
-                    }
-                }),
-                None => {
-                    for (slot, place) in runs {
-                        run_timed(slot, place);
-                    }
-                }
-            }
-        }
-        // Each finished run's claim goes back to the pool, then its lists to its system
-        // (ECS-12c). The wave ends here anyway, so nothing claims after it yet; the ready-queue
-        // executor (ECS-12d) gives each back as its system finishes.
-        for (slot, place) in slots.iter_mut().zip(prepared.iter_mut()) {
-            if let Some(mut run) = place.take() {
-                pool.give_back(&mut run);
-                slot.body.close(run);
-            }
-        }
-    }
-    let back = query::recycle(prepared);
-    parts.keep_prepared_slots(back);
-}
-
-/// Runs a wave slot's system with its prepared parameters, timing it, and puts the finished
-/// run's claim back in its place for the pool.
-fn run_timed<'p, 'w>(slot: &mut WaveSlot, place: &mut Option<system::Prepared<'p, 'w>>) {
-    let prepared = place.take().expect("prepared before its job was spawned");
-    let start = euc_kernel::Stopwatch::start();
-    *place = Some(named_panic(slot.name, || slot.body.run_prepared(prepared)));
-    slot.nanos = start.elapsed().as_nanos();
-    slot.done = true;
 }
 
 /// Runs `f`; a panic inside it panics again with the system's name in front.
@@ -804,6 +731,9 @@ struct Plan {
     waves: Vec<Vec<usize>>,
     /// The waves by system name, for [`World::last_plan`].
     names: Vec<Vec<&'static str>>,
+    /// Parallel mode's steps and segments, which the executor runs by (ECS-12d); the waves
+    /// stay the diagnostic view.
+    ready: executor::ReadyPlan,
 }
 
 /// The lists one schedule run fills and empties, kept in the world between runs so a warm run
@@ -813,6 +743,57 @@ struct RunLists {
     ran: Vec<(usize, SyncItem)>,
     sync: Vec<SyncItem>,
     slots: Vec<WaveSlot>,
+    /// A segment's predecessor counts and ready queue (ECS-12d).
+    waiting: Vec<u32>,
+    queue: Vec<u32>,
+}
+
+/// The schedule as [`executor::ReadyPlan::build`] reads it.
+struct PlanEdges<'a> {
+    world: &'a World,
+    graph: &'a schedule::Graph,
+    members: Option<&'a [bool]>,
+    node_of: Vec<Option<usize>>,
+}
+
+impl<'a> PlanEdges<'a> {
+    fn new(world: &'a World, graph: &'a schedule::Graph, members: Option<&'a [bool]>) -> Self {
+        let mut node_of = vec![None; world.systems.len()];
+        for node in 0..graph.node_count() {
+            if let Some(index) = graph.system_of(node) {
+                node_of[index] = Some(node);
+            }
+        }
+        Self {
+            world,
+            graph,
+            members,
+            node_of,
+        }
+    }
+}
+
+impl executor::Edges for PlanEdges<'_> {
+    fn function_system(&self, index: usize) -> bool {
+        self.world.is_function_system(index)
+    }
+    fn conflict(&self, a: usize, b: usize) -> bool {
+        self.world.pair_conflict(a, b)
+    }
+    fn nodes(&self) -> usize {
+        self.graph.node_count()
+    }
+    fn node_of(&self, index: usize) -> Option<usize> {
+        self.node_of.get(index).copied().flatten()
+    }
+    fn preds(&self, node: usize) -> &[usize] {
+        self.graph.preds(node)
+    }
+    fn member(&self, node: usize) -> Option<usize> {
+        self.graph
+            .system_of(node)
+            .filter(|index| self.members.is_none_or(|members| members[*index]))
+    }
 }
 
 /// What a schedule run applies at its sync point, in system order.
@@ -836,6 +817,8 @@ struct SystemEntry {
     /// Added with `add_fn_system*` (`Body::Boxed`), recorded at push: the planner reads this,
     /// not `body`, which a run swaps out while the system runs (ECS-33).
     boxed: bool,
+    /// The kernel priority of its job in a parallel run (ECS-12d).
+    priority: euc_kernel::TaskPriority,
     nanos: u128,
 }
 
@@ -1723,6 +1706,9 @@ impl World {
             Body::Boxed(system.body),
             system.access,
         );
+        if let Some(entry) = self.systems.last_mut() {
+            entry.priority = system.priority;
+        }
         Ok(())
     }
 
@@ -1780,6 +1766,7 @@ impl World {
                     order: Vec::new(),
                     waves: Vec::new(),
                     names: Vec::new(),
+                    ready: executor::ReadyPlan::default(),
                 };
                 self.execute_plan(&empty, mode);
             }
@@ -2495,6 +2482,7 @@ impl World {
             sets,
             run_if,
             boxed: matches!(body, Body::Boxed(_)),
+            priority: euc_kernel::TaskPriority::Normal,
             body,
             access: access.map(|access| access.interned(interners.name)),
             nanos: 0,
@@ -2555,6 +2543,11 @@ impl World {
                     .collect()
             })
             .collect();
+        let ready = if mode == ExecutorMode::Parallel {
+            executor::ReadyPlan::build(&PlanEdges::new(self, &graph, members.as_deref()), &order)
+        } else {
+            executor::ReadyPlan::default()
+        };
         Plan {
             label,
             mode,
@@ -2563,6 +2556,7 @@ impl World {
             order,
             waves,
             names,
+            ready,
         }
     }
 
@@ -2614,27 +2608,38 @@ impl World {
     }
 
     fn execute_plan(&mut self, plan: &Plan, mode: ExecutorMode) {
-        let Plan { order, waves, .. } = plan;
+        let Plan {
+            order,
+            waves,
+            ready: ready_plan,
+            ..
+        } = plan;
         let head = SyncItem::Ops(std::mem::take(&mut self.deferred));
         let mut lists = std::mem::take(&mut self.run_lists);
         let ran = &mut lists.ran;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            for wave in waves {
-                let together = mode == ExecutorMode::Parallel
-                    && wave.len() > 1
-                    && wave.iter().all(|index| self.is_function_system(*index));
-                if together {
-                    self.run_wave(wave, ran, &mut lists.slots);
-                    continue;
-                }
-                for &index in wave {
-                    if self.invoke(index) {
-                        let item = match self.systems[index].body {
-                            Body::Legacy(_) => SyncItem::Ops(std::mem::take(&mut self.deferred)),
-                            Body::Boxed(_) => SyncItem::Apply(index),
-                        };
-                        ran.push((index, item));
+            if mode == ExecutorMode::Parallel {
+                // The ready queue (ECS-12d): whole-world systems alone, function systems in
+                // segments, each starting once what it follows has finished.
+                for step in &ready_plan.steps {
+                    match *step {
+                        executor::Step::Alone(index) => self.run_alone(index, ran),
+                        executor::Step::Segment(at) => {
+                            self.run_segment(
+                                &ready_plan.segments[at],
+                                ran,
+                                &mut lists.slots,
+                                &mut lists.waiting,
+                                &mut lists.queue,
+                            );
+                        }
                     }
+                }
+                return;
+            }
+            for wave in waves {
+                for &index in wave {
+                    self.run_alone(index, ran);
                 }
             }
         }));
@@ -2708,25 +2713,36 @@ impl World {
         system.boxed && system.access.is_some()
     }
 
-    /// Runs a wave of function systems at once on the job pool (ECS-04). The planner put them
-    /// in one wave because their access does not conflict, so one pool split off the world
-    /// hands each its own columns and resources, and they run with no `unsafe`.
+    /// Runs system `index` on this thread, unless its condition says no, and records what it
+    /// leaves for the sync point.
+    fn run_alone(&mut self, index: usize, ran: &mut Vec<(usize, SyncItem)>) {
+        if self.invoke(index) {
+            let item = match self.systems[index].body {
+                Body::Legacy(_) => SyncItem::Ops(std::mem::take(&mut self.deferred)),
+                Body::Boxed(_) => SyncItem::Apply(index),
+            };
+            ran.push((index, item));
+        }
+    }
+
+    /// Runs a segment of function systems on the job pool (ECS-12d): each starts once every
+    /// system it must follow has finished. Their access is claimed from one pool split off the
+    /// world, so they run with no `unsafe`.
     ///
-    /// Every body taken out for the wave goes back before a panic leaves it (ECS-26), whichever
-    /// system or run condition panicked, so no system is left a no-op.
-    fn run_wave(
+    /// Every body taken out for the segment goes back before a panic leaves it (ECS-26).
+    fn run_segment(
         &mut self,
-        wave: &[usize],
+        segment: &executor::Segment,
         ran: &mut Vec<(usize, SyncItem)>,
         slots: &mut Vec<WaveSlot>,
+        waiting: &mut Vec<u32>,
+        queue: &mut Vec<u32>,
     ) {
         slots.clear();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            for &index in wave {
-                if !self.allowed(index) {
-                    continue;
-                }
-                // Ticks go out in wave order, as one after another would give them.
+            for &index in &segment.systems {
+                // Ticks go out in schedule order, as one after another would give them, so the
+                // order the jobs finish in never changes a stamp.
                 let tick = self.stamp_now();
                 self.advance_change_tick();
                 let body = std::mem::replace(
@@ -2734,33 +2750,41 @@ impl World {
                     Body::Legacy(Box::new(|_| {})),
                 );
                 let Body::Boxed(body) = body else {
-                    unreachable!("a parallel wave holds only function systems");
+                    unreachable!("a segment holds only function systems");
                 };
                 slots.push(WaveSlot {
                     index,
                     name: self.systems[index].desc.name,
                     tick,
-                    body,
+                    priority: self.systems[index].priority,
+                    body: Some(body),
                     nanos: 0,
                     done: false,
                 });
             }
+            // Structural changes wait for the sync point, so what reads the whole world reads
+            // the same at the segment's start as before any system in it.
             for slot in slots.iter_mut() {
-                slot.body.update(self);
+                if let Some(body) = slot.body.as_mut() {
+                    body.update(self);
+                }
             }
             let jobs = self.jobs.clone();
-            run_prepared(self, slots, jobs.as_deref());
+            executor::run_segment(self, segment, slots, waiting, queue, jobs.as_deref());
         }));
-        for mut slot in slots.drain(..) {
+        for slot in slots.drain(..) {
+            let mut body = slot
+                .body
+                .expect("every body is back in its slot when the segment ends");
             // A system whose run did not return drops what it buffered; one that finished
-            // keeps it for the sync point, even when a wave-mate panicked.
+            // keeps it for the sync point, even when another system panicked.
             if slot.done {
                 ran.push((slot.index, SyncItem::Apply(slot.index)));
             } else {
-                slot.body.discard();
+                body.discard();
             }
             let system = &mut self.systems[slot.index];
-            system.body = Body::Boxed(slot.body);
+            system.body = Body::Boxed(body);
             system.nanos = system.nanos.saturating_add(slot.nanos);
         }
         if let Err(payload) = outcome {

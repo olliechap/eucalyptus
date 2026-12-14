@@ -1291,6 +1291,8 @@ pub struct System {
     pub(crate) anchors: Vec<Anchor>,
     pub(crate) sets: Vec<SystemSet>,
     pub(crate) body: Box<dyn RunSystem>,
+    /// The kernel priority its job runs at in a parallel run (ECS-12d).
+    pub(crate) priority: euc_kernel::TaskPriority,
 }
 
 impl System {
@@ -1318,6 +1320,14 @@ impl System {
     /// Runs after the system named `name`. Each call adds an anchor (ECS-12a).
     pub fn after(mut self, name: &'static str) -> Self {
         self.anchors.push(Anchor::After(OrderTarget::System(name)));
+        self
+    }
+
+    /// The kernel priority this system's job runs at when the executor runs it on the job
+    /// pool (ECS-12d); `Normal` unless set. Priority decides which ready job a worker takes
+    /// first, never the order the planner gives: the world a run leaves is the same.
+    pub fn priority(mut self, priority: euc_kernel::TaskPriority) -> Self {
+        self.priority = priority;
         self
     }
 
@@ -1380,6 +1390,7 @@ where
             anchors: Vec::new(),
             sets: Vec::new(),
             body: Box::new(ExclusiveSystem { func: self }),
+            priority: euc_kernel::TaskPriority::Normal,
         }
     }
 }
@@ -1494,6 +1505,7 @@ macro_rules! function_system {
                     access: Some(access),
                     anchors: Vec::new(),
                     sets: Vec::new(),
+                    priority: euc_kernel::TaskPriority::Normal,
                     body: Box::new(FunctionSystem::<Func, ($($name,)*)> {
                         func: self,
                         name,

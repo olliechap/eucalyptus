@@ -1173,7 +1173,7 @@ given-back claim from being used by the system that gave it back.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ECS-12a, ECS-12c | todo |
+| P4 | L | ECS-12a, ECS-12c | review |
 
 **Goal.** In `ExecutorMode::Parallel` a function system starts as soon as every system it must
 follow has finished (its ordering predecessors and the earlier systems it conflicts with, the
@@ -1248,6 +1248,34 @@ euc_verify --test determinism`; `cargo run -p xtask -- ci`.
 **Review.** The riskiest WP in the split: the reviewer reads the whole executor. The planner's
 edges, not timing, decide what may overlap; a test that fails on the wave executor proves the
 ready queue is real; no `unsafe`, no allocation, no lock held while a system runs.
+
+**Built (review).** `src/executor.rs` holds the plan side (`ReadyPlan::build`: steps and
+segments, each segment's per-system predecessor count and successor list, flat with offsets)
+and the run side (`run_segment`). Edges: a system's ordering predecessors in its segment, found
+through set nodes and systems a `run_set` leaves out, then the earlier systems it conflicts with,
+latest first; an edge already implied through the ones added is skipped (ancestor bitsets at
+plan time), so a segment where every system writes one resource is a chain, not n²/2 edges.
+A segment of one system runs alone through `invoke`, as a wave of one did. `run_wave`,
+`run_prepared` and `run_timed` are gone; `WaveSlot` holds the body as an `Option` (out only
+while its job runs) and the system's priority, and `RunLists` gains the counts and the ready
+queue. The queue is spawned with no lock held, by one thread at a time (a `draining` flag): a
+pool that runs a job inline on the spawning thread (no workers, `single_thread`) would otherwise
+re-enter the lock, or recurse once per system. After a panic no further system starts; the ones
+running finish and keep their commands, a claimed system that never started gives its claim
+back, and every body is back before the panic leaves. Run conditions sit only on whole-world
+systems, which run alone, so they are read with the whole world as before.
+
+Tests: `tests/ready.rs` with `a_ready_system_starts_before_its_wave_mates_finish` (fails on the
+wave executor after 5 s with its message: checked by running it against the old `src/`),
+`ready_queue_matches_deterministic` (three generated 200-system schedules over six components
+and four resources, with order-sensitive mixing, anchors and entity reservations; 6 ticks;
+world values, each component's last change tick and the world tick equal Deterministic mode's
+at 1, 2 and 8 workers and shuffle seeds 1 to 8) and `priorities_reach_the_kernel`. The headless
+fixture's Deterministic-against-Parallel comparison is `tests/headless.rs`' `determinism`
+(ignored; the gate runs it), which now runs on the ready queue. `waves.rs`, `spawn_order.rs`,
+`parallel.rs`, the ECS-26 panic tests and `wave_alloc.rs` (0 allocations, `boxed_spawns` 0, every
+pool mode and none) pass unchanged. `bench_schedule_500_systems` (release, whole-world empty
+systems): 302 to 304 ns a system after, 303 to 307 before, 0.15 ms for 500.
 
 ### ECS-12e Ambiguities and cycles are errors in Deterministic mode
 
