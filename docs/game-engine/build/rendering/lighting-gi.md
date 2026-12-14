@@ -7832,7 +7832,7 @@ criteria"; LGT-46's and LGT-47's Built paragraphs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-50 | todo |
+| P4 | S | LGT-50 | review |
 
 **Goal.** Filed by the LGT-50 done ruling (`reviews/done-sweep/sweep-all-d-ruling.md` row 7).
 `Client::spawn_scene` draws a cooked scene mesh's parts as separate renderer meshes, so LGT-50
@@ -7867,3 +7867,5 @@ mesh uploads no mesh of its own (the device's labelled bytes, or the mesh pool's
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Global illumination"
 item 3); LGT-50's Built paragraph (Deviations).
+
+**Built (review).** The capture names the parts' own meshes (the Scope's first option), for the renderer and lighting owners: card capture already draws one part at a time from the mesh pool's shared vertex and index buffers, so several meshes into one card cost nothing, and the renderer's part drawing needs no change. `GiMeshGpu` is now `{ parts: Vec<GiMeshPart> }`, each part a mesh, a range of its indices and a material; `GiMeshGpu::one_mesh(mesh, parts)` builds the earlier shape (the material system's `card_capture` test uses it). `Client::spawn_scene` names each part's LOD 0 mesh, the one `MeshPool::upload_parts` made for drawing, and the second upload and its clean-up are gone. A part whose mesh is gone or skinned leaves the card on its CPU capture, as a missing mesh did; a part range past its mesh draws nothing, as before. GPU memory: `gi_scene`'s crate grows the mesh pool by 24 vertices and 36 indices (1,584 bytes at 60 bytes a static vertex and 4 an index), where it grew by twice that (3,168 bytes) before; a scene of many static meshes saves each cooked GI mesh's whole vertex and index size in the same way (computed from the pool's strides, not measured on a separate scene). `gi_scene` asserts the growth, keeps its results (cards captured on the GPU with none pending, green over most texels and red over the rest) and passes on lavapipe; `card_capture` passes; clippy is clean. No cooked payload changes; GI instance lifetimes are unchanged.
