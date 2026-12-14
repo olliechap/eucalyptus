@@ -140,6 +140,7 @@ fn read_errors(r: &mut Reader<'_>) -> Result<Vec<f32>, AssetError> {
 }
 
 /// A cook's LOD set (`MLDS`): every level's error and mesh, coarsest first.
+#[cfg(any(mesh, test))]
 fn encode_set(levels: &[(f32, Vec<u8>)]) -> Vec<u8> {
     let mut w = Writer::with_magic(MLDS_MAGIC, MLDS_VERSION);
     w.len(levels.len());
