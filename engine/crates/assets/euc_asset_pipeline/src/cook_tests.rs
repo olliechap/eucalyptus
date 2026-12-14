@@ -1433,8 +1433,11 @@ fn large_textures_cook_into_mip_levels_that_stream() {
     let mut levels: Vec<Vec<u8>> = Vec::new();
     let run = |streamer: &mut LevelStreamer, x: f64, levels: &mut Vec<Vec<u8>>| {
         streamer.set_sources(&[StreamSource::at([x, 0.0, 0.0])]);
-        // The service reads on its own threads: tick until nothing is in flight.
-        for _ in 0..1000 {
+        // The service reads on its own threads: tick until nothing is in flight. The bound is
+        // time, not a count of yields: under a loaded full gate, 1,000 yields ran out before the
+        // reads did (RHI-40's parallel gate at 886453c8).
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(60) {
             streamer.tick(content.io());
             for event in streamer.drain_events() {
                 match event {

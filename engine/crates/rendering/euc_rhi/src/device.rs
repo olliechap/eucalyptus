@@ -470,7 +470,9 @@ pub(crate) struct BufferEntry {
 pub(crate) struct TextureEntry {
     raw: wgpu::Texture,
     desc: TextureDesc,
-    view: wgpu::TextureView,
+    /// The whole-texture view bind groups use; `None` for a texture whose usage allows no view,
+    /// such as a copy-only one (POST-32).
+    view: Option<wgpu::TextureView>,
     /// Single-mip, single-layer views made for render pass attachments, by (mip, layer), kept
     /// with the texture so a pass that targets it again makes no view (RHI-32).
     attachment_views: Vec<(u32, u32, wgpu::TextureView)>,
@@ -1930,10 +1932,12 @@ impl Device {
                 view_formats: &[],
             })
         })?;
-        let view = raw.create_view(&wgpu::TextureViewDescriptor {
-            label: Some(&desc.label),
-            dimension: Some(default_view_dimension(desc).to_wgpu()),
-            ..Default::default()
+        let view = desc.usage.has_view_usage().then(|| {
+            raw.create_view(&wgpu::TextureViewDescriptor {
+                label: Some(&desc.label),
+                dimension: Some(default_view_dimension(desc).to_wgpu()),
+                ..Default::default()
+            })
         });
         let mut resources = self.resources_mut();
         resources.textures_created += 1;
@@ -2109,6 +2113,15 @@ impl Device {
             .map(|e| f(&e.desc))
     }
 
+    /// Whether `texture` has the whole-texture view bind groups use (POST-32's tests).
+    #[cfg(test)]
+    pub(crate) fn has_default_view(&self, texture: Texture) -> bool {
+        self.resources()
+            .textures
+            .get(texture.raw())
+            .is_some_and(|entry| entry.view.is_some())
+    }
+
     /// How many attachment views `texture` keeps (RHI-32's tests).
     #[cfg(test)]
     pub(crate) fn attachment_view_count(&self, texture: Texture) -> usize {
@@ -2177,7 +2190,7 @@ impl Device {
         Texture(self.resources_mut().textures.insert(TextureEntry {
             raw,
             desc,
-            view,
+            view: Some(view),
             attachment_views: Vec::new(),
             external: true,
         }))
@@ -2439,8 +2452,17 @@ impl Device {
                         let storage = matches!(ty, BindingType::StorageTexture { .. });
                         let depth_only = tex.desc.format.has_stencil()
                             && matches!(ty, BindingType::SampledTexture { .. });
-                        if mip.is_none() && !storage && !depth_only {
-                            return Ok(tex.view.clone());
+                        if !tex.desc.usage.has_view_usage() {
+                            return Err(validation(format!(
+                                "bind group {} binds {}, whose usage allows no view (give it \
+                                 SAMPLED or STORAGE)",
+                                desc.label, tex.desc.label
+                            )));
+                        }
+                        if let (None, false, false, Some(view)) =
+                            (mip, storage, depth_only, tex.view.as_ref())
+                        {
+                            return Ok(view.clone());
                         }
                         let single = storage || mip.is_some();
                         let mip = mip.unwrap_or(0);
