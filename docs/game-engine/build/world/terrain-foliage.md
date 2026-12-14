@@ -3104,7 +3104,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | TERR-08, GEOM-15, GEOM-16, GEOM-22 | review |
+| P4 | M | TERR-08, GEOM-15, GEOM-16, GEOM-22 | done |
 
 **Goal.** The trees, bushes and rocks TERR-08 cooks are drawn. While a leaf cell is active,
 each of its foliage types is one `InstanceBatch` in the GPU scene (GEOM-15: one instanced draw
@@ -3309,13 +3309,13 @@ for a person to confirm:
   it and its baseline is in `verify/baselines/reference/euc_terrain.json`.
 
 Still open:
-- Held (batch41-ruling-a.md row 5, Q4; moved by reviews/terr34-scope-ruling.md C7): the Done-when gate failed on main since REND-48 (#912) held the scene to one storage binding and foliage spawned in the 176-byte full layout (762,039 of 2,138,724 instances on lavapipe). TERR-34 spawns it compact; mark once GEOM-30 is done and the ci gate prints `drawn` on lavapipe.
+- Held (batch41-ruling-a.md row 5, Q4; moved by reviews/terr34-scope-ruling.md C7): the Done-when gate failed on main since REND-48 (#912) held the scene to one storage binding and foliage spawned in the 176-byte full layout (762,039 of 2,138,724 instances on lavapipe). TERR-34 spawns it compact; mark once GEOM-30 is done and the ci gate prints `drawn` on lavapipe. Released: GEOM-30 is done and main `d446d36a0`'s gate prints `drawn` (sweep7-ruling.md row 4).
 - architect approval (delegated, Decision Maker, 2026-12-08) of the `layers.ron` peer edge `("euc_terrain_render", "euc_geometry")`: given, reviews/done-sweep/batch41-ruling-a.md Q3a. Person check: `engine/layers.ron` gains the peer edge `("euc_terrain_render", "euc_geometry")`
   (protected; both module specs name it).
 - qa-lead approval (delegated, Decision Maker, 2026-12-08) of the `bench_forest_dense` row in `verify/baselines/reference/euc_terrain.json`: given, batch41-ruling-a.md Q3b; the reference run carries to VER-20 when TERR-18 is marked. Person check: run `bench_forest_dense` on reference hardware and confirm the budget row
-  (≤ 1.5 ms, hard 2.5 ms) and its baseline; lavapipe records nothing. Until GEOM-30 lands, this
-  run is also the only evidence that `forest_dense` draws at scale (reviews/terr34-scope-ruling.md
-  C11).
+  (≤ 1.5 ms, hard 2.5 ms) and its baseline; lavapipe records nothing. Since GEOM-30, ci's gate
+  draws `forest_dense` on lavapipe, so this run is the timing evidence only
+  (reviews/terr34-scope-ruling.md C11); carried to VER-20 at marking.
 - Resolved by TERR-34 (compact static); drawing at scale is GEOM-30's.
 - A change to the cull table rewrites every slot's 16 bytes (GEOM-15's `CullDataBuffer`): a
   cell streaming in costs a full rewrite of a 2M-slot table. (GEOM-24, review, replaced the CPU
@@ -3326,6 +3326,8 @@ Still open:
   bind a type's mesh and impostor from files, and handing far trees on to the cell HLOD.
 - The `eucalyptus` MCP server does not connect in this container, so the board was not
   updated. cargo-deny and Miri are not installed here.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-14): `reviews/done-sweep/sweep7-ruling.md` row 4: MARK WITH CARRY (VER-20: `bench_forest_dense` and the whole-world draw on reference hardware); built in #610 (`f24f128bb`), its tests restated by TERR-34; held by `reviews/done-sweep/batch41-ruling-a.md` row 5 (Q4) and `reviews/terr34-scope-ruling.md` C7, released by GEOM-30 (done in the same sweep). Done when: main `d446d36a0`'s full ci (`ci-logs/dm/main-d446d36a-full-ci.log`) passes every test of `euc_geometry`, `euc_terrain` and `euc_terrain_render`, the Tests paragraph's included, and its "foliage forest_dense gate" step runs `forest_dense_whole_world` in release on lavapipe: 2,138,724 instances in 256 cells, all compact, `drawn` with visible 1,818, draws 9 and impostors 2,491 and an empty validation log; under `EUC_RHI_WEB_PROFILE=1` it draws the same (`ci-logs/p4w/geom30-gate-web-24e4f821f.log`). The `layers.ron` peer edge and the `bench_forest_dense` baseline row were approved in batch41-ruling-a.md Q3. TERR-10, provisional on TERR-18, stays in review.
 
 ### TERR-28 Terrain saves under a content folder stay inside it
 
