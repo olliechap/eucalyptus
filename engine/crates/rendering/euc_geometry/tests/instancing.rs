@@ -3,8 +3,8 @@
 //! returns early when there is no adapter.
 
 use euc_geometry::{
-    batch_draws, select_lod, BatchError, BatchTransform, CullStats, CullStatsReader,
-    CullingFeature, InstanceBatch, InstanceCullData, InstanceCulling,
+    batch_draws, draw_lists, select_lod, BatchError, BatchTransform, CullStats, CullStatsReader,
+    CullingFeature, DrawListLayout, InstanceBatch, InstanceCullData, InstanceCulling,
 };
 use euc_math::{DVec3, Quat, Vec3, WorldPos};
 use euc_renderer::{
@@ -146,6 +146,98 @@ fn a_forest_draws_once_per_mesh_and_lod() {
     assert!(s.visible > 100, "{s:?}");
     assert_eq!(s.draws as usize, draws.len(), "{s:?} against {draws:?}");
     assert!(s.draws <= (SPECIES * 3) as u32, "{s:?}");
+    assert_eq!(r.device().take_validation_errors(), Vec::new());
+}
+
+/// GEOM-30, module rule 1: the GPU's batched lists are the CPU twin's ([`draw_lists`]): one
+/// visible list partitioned by bin, each bin's draws at `bin * stride`, sorted by geometry and
+/// LOD. A forest without occlusion keeps exactly the trees the CPU's frustum test keeps, and a
+/// mirrored row puts some of them in bin 2. Freezing keeps a copy of the lists to read back.
+#[test]
+fn the_gpu_lists_are_the_cpu_twins() {
+    let mut culling = CullingFeature::new();
+    culling.occlusion = false;
+    culling.freeze = true;
+    let frozen = culling.frozen_lists();
+    let Some((mut r, stats)) = renderer(culling, 1 << 20) else {
+        return;
+    };
+    let (batches, trees) = forest(&mut r, 24, None);
+    // A mirrored row of the first species, nearer the camera.
+    let mirrored: Vec<_> = (0..12)
+        .map(|i| {
+            let p = Vec3::new(-2.5 + i as f32 * 0.45, -1.0, -1.8);
+            (p, 0)
+        })
+        .collect();
+    let mirror = InstanceBatch::spawn(
+        r.scene_mut(),
+        batches[0].geometry,
+        MaterialId::DEFAULT,
+        FLAG_CAST_SHADOW,
+        &mirrored
+            .iter()
+            .map(|(p, _)| BatchTransform {
+                scale: Vec3::new(-1.0, 1.0, 1.0),
+                ..BatchTransform::at(at(p.x as f64, p.y as f64, p.z as f64))
+            })
+            .collect::<Vec<_>>(),
+        None,
+    )
+    .unwrap();
+    let view = camera(WorldPos::ORIGIN);
+    let s = frame(&mut r, &stats, &view);
+    // Each tree's instance: the batches hold each species' trees in the forest's order.
+    let mut next = [0usize; SPECIES];
+    let mut instances = Vec::new();
+    for (p, kind) in &trees {
+        instances.push((*p, *kind, batches[*kind].instances[next[*kind]], 0));
+        next[*kind] += 1;
+    }
+    for ((p, kind), id) in mirrored.iter().zip(&mirror.instances) {
+        instances.push((*p, *kind, *id, 2));
+    }
+    let planes = view.view_proj(WorldPos::ORIGIN).frustum_planes();
+    let kept: Vec<(u32, GeometryId, u32)> = instances
+        .iter()
+        .filter_map(|(p, kind, id, bin)| {
+            let half = 0.2 + 0.05 * *kind as f32;
+            let radius = half * 3f32.sqrt();
+            let inside = planes
+                .iter()
+                .all(|q| q[0] * p.x + q[1] * p.y + q[2] * p.z + q[3] >= -radius);
+            let ppm = view.pixels_per_metre(p.length() - radius);
+            let lod = select_lod(&ERRORS, ppm, 1.0) as u32;
+            let slot = r.scene().slot(*id)?;
+            inside.then_some((*bin, batches[*kind].geometry, slot | lod << 28))
+        })
+        .collect();
+    assert!(kept.iter().any(|k| k.0 == 2) && kept.iter().any(|k| k.0 == 0));
+    assert_eq!(s.visible as usize, kept.len(), "{s:?}");
+    let layout = DrawListLayout {
+        bins: 8,
+        capacity: r.scene().capacity(),
+        keys: r.scene().meshes().geometry_count() * 4,
+        batched: true,
+    };
+    let meshes = r.scene().meshes();
+    let ranges: std::collections::BTreeMap<_, _> = kept
+        .iter()
+        .map(|(_, g, word)| {
+            let lod = (word >> 28) & 3;
+            let range = meshes.lod_range(*g, lod as usize).unwrap();
+            (
+                (*g, lod),
+                (range.index_count, range.first_index, range.base_vertex),
+            )
+        })
+        .collect();
+    let want = draw_lists(&layout, &kept, &ranges);
+    let got = frozen.read(r.device(), view.id).expect("frozen lists");
+    assert_eq!(got.counts, want.counts);
+    assert_eq!(got.args, want.args);
+    assert_eq!(s.draws as usize, want.counts.iter().sum::<u32>() as usize);
+    assert_eq!(got.canonical(), want.canonical());
     assert_eq!(r.device().take_validation_errors(), Vec::new());
 }
 
@@ -310,8 +402,8 @@ fn distance_range(table_width: Option<u32>) {
 /// recorded, instead of the backend refusing their bind groups and nothing being drawn.
 #[test]
 fn draw_lists_past_the_binding_fail_the_frame() {
-    // A bound of 1,000 B holds 6 slots of 8 bins' draw arguments, below the 25 instances'
-    // lists, whatever the adapter allows.
+    // A bound of 1,000 B holds 83 slots of the visible list and its scratch (12 B a slot),
+    // below the scene's capacity, whatever the adapter allows.
     let feature = CullingFeature::new().with_draw_list_bytes(1000);
     let Some((mut r, _stats)) = renderer(feature, 1024) else {
         return;
@@ -338,9 +430,9 @@ fn draw_lists_past_the_binding_fail_the_frame() {
         })
         .unwrap_err()
         .to_string();
-    let need = u64::from(capacity) * 8 * 20;
+    let need = u64::from(capacity) * 12;
     assert!(
-        err.contains("geometry.draw_args") && err.contains(&format!("{need} B")),
+        err.contains("geometry.visible") && err.contains(&format!("{need} B")),
         "{err}"
     );
     assert!(
