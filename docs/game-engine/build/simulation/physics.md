@@ -2838,7 +2838,7 @@ fallback for app-less worlds only. Until then (a) holds.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-31 | todo |
+| P4 | M | PHYS-31 | blocked: the seam plan (API) waits for review before its code |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-c-ruling.md` (PHYS-31). PHYS-31's Scope named
 D31's rows (two separate cuboid colliders flush at a seam and entered there,
@@ -2873,6 +2873,8 @@ answer. PHYS-31's rows and pins are unchanged.
 **Review.** Every PHYS-31 row and pin holds bit for bit; the union runs only with two or more inside answers; the band's scratch is taken and put back on every path (no early return keeps it); no allocation on a warm band answer.
 
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the core contact query); PHYS-31.
+
+**Built so far (in progress).** The band's lists are on a per-thread scratch (`band.rs`: `Scratch`, `solid_of` writing over a kept `Solid`, `solid_push` and `sheet_push` on index lists), so a warm band answer allocates nothing: `tests/band_alloc.rs` (15 answers over a cuboid, a hull, a two-cuboid compound at its seam, a mesh and a height field, sunk 1e-5 m, 1 cm and r/2, 1 km out; `faults::band_queries`). `cargo test -p euc_physics --features test-faults` passes with every PHYS-31 row and pin unchanged. The whole-capsule query `core_contact` runs before handing over is parry's and still allocates (665 allocations over those 15 queries through `core_contact`); skipping it when the band will answer changes PHYS-24's and PHYS-30's paths, so it is left for a person to file. The seam between separate colliders waits on the plan's review (API above); D31's rows come with it.
 
 ## Module rules for implementers
 
