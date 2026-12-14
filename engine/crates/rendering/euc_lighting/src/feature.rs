@@ -1815,7 +1815,7 @@ impl ShadowJob {
                 end: if i == last { s.end } else { None },
             });
             ctx.encoder.begin_render_pass(&RenderPassDesc {
-                label: ctx.pass_name().to_string(),
+                label: ctx.pass_name().into(),
                 color: Vec::new(),
                 depth: Some(DepthAttachment::clear(
                     ViewRef::Mip {
@@ -4626,7 +4626,7 @@ impl LightingFeature {
                     ctx.encoder.clear_buffer(counter_b, 0, None);
                     let timestamps = timer.pass(ctx.pass_name());
                     ctx.encoder.begin_compute_pass(&ComputePassDesc {
-                        label: ctx.pass_name().to_string(),
+                        label: ctx.pass_name().into(),
                         timestamps,
                     });
                     ctx.encoder.set_pipeline(gpu.cluster);
@@ -5119,7 +5119,7 @@ impl LightingFeature {
                         };
                         let timestamps = timer.pass(ctx.pass_name());
                         ctx.encoder.begin_compute_pass(&ComputePassDesc {
-                            label: ctx.pass_name().to_string(),
+                            label: ctx.pass_name().into(),
                             timestamps,
                         });
                         ctx.encoder.set_pipeline(gpu.volume);

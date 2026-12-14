@@ -596,8 +596,8 @@ impl ReadbackCore {
     /// unmapped again: pooled ones go back to the free list, dedicated ones are destroyed (and
     /// returned). A failed mapping destroys the chunk once its slices are released. This is the
     /// only path back to the free list.
-    pub fn retire(&mut self, completed: u64) -> Vec<u32> {
-        let mut destroyed = Vec::new();
+    pub fn retire(&mut self, completed: u64, destroyed: &mut Vec<u32>) {
+        destroyed.clear();
         let mut waiting = std::mem::take(&mut self.in_flight);
         waiting.retain(|&id| {
             let chunk = self.chunks[id as usize];
@@ -622,10 +622,9 @@ impl ReadbackCore {
             false
         });
         self.in_flight = waiting;
-        for &id in &destroyed {
+        for &id in destroyed.iter() {
             self.destroy(id);
         }
-        destroyed
     }
 
     pub fn stats(&self) -> ReadbackStats {
@@ -667,6 +666,8 @@ pub(crate) struct GpuChunk {
 }
 
 struct Inner {
+    /// Chunk ids the last retire destroyed, kept so retiring allocates nothing (REND-56).
+    retired: Vec<u32>,
     core: ReadbackCore,
     gpu: Vec<Option<Arc<GpuChunk>>>,
     /// Device-path copies for the next submit.
@@ -777,6 +778,7 @@ impl ReadbackRing {
                 wgpu::Backend::Noop,
             )),
             inner: Mutex::new(Inner {
+                retired: Vec::new(),
                 core: ReadbackCore::new(),
                 gpu: Vec::new(),
                 pending: None,
@@ -982,8 +984,11 @@ impl ReadbackRing {
         self.unmap(unmap);
         let destroyed = {
             let mut inner = self.lock();
-            let ids = inner.core.retire(completed);
-            Self::take_chunks(&mut inner, &ids)
+            let mut ids = std::mem::take(&mut inner.retired);
+            inner.core.retire(completed, &mut ids);
+            let chunks = Self::take_chunks(&mut inner, &ids);
+            inner.retired = ids;
+            chunks
         };
         destroyed.iter().for_each(|c| c.buffer.destroy());
     }
@@ -1069,6 +1074,16 @@ impl ReadbackRing {
 }
 
 #[cfg(test)]
+impl ReadbackCore {
+    /// [`ReadbackCore::retire`] into a new list, for the tests.
+    pub(crate) fn retire_list(&mut self, completed: u64) -> Vec<u32> {
+        let mut destroyed = Vec::new();
+        self.retire(completed, &mut destroyed);
+        destroyed
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1118,7 +1133,7 @@ mod tests {
                     core.unmapped(slice.chunk);
                 }
             }
-            core.retire(completed);
+            core.retire_list(completed);
             assert_eq!(core.stats().free_chunks, 0, "withheld condition {withheld}");
         }
         let mut core = ReadbackCore::new();
@@ -1127,7 +1142,7 @@ mod tests {
         core.mapped(slice.chunk, true);
         assert!(core.release(slice.chunk, slice.generation));
         core.unmapped(slice.chunk);
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().free_chunks, 1);
     }
 
@@ -1142,13 +1157,13 @@ mod tests {
         assert!(!core.mapped(a.chunk, true));
         // One taken, the other dropped later: free only after both and the unmap.
         assert!(!core.release(a.chunk, a.generation));
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().free_chunks, 0);
         assert!(core.release(b.chunk, b.generation));
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().free_chunks, 0, "still mapped");
         core.unmapped(b.chunk);
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().free_chunks, 1);
         // A release of the old generation after reuse changes nothing.
         let c = core.alloc(8, false);
@@ -1167,7 +1182,7 @@ mod tests {
         );
         assert!(core.mapped(a.chunk, true), "nothing is left to read it");
         core.unmapped(a.chunk);
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().free_chunks, 1);
     }
 
@@ -1182,7 +1197,7 @@ mod tests {
         core.mapped(big.chunk, true);
         assert!(core.release(big.chunk, big.generation));
         core.unmapped(big.chunk);
-        assert_eq!(core.retire(1), vec![big.chunk], "destroyed at retire");
+        assert_eq!(core.retire_list(1), vec![big.chunk], "destroyed at retire");
         let stats = core.stats();
         assert_eq!((stats.dedicated_chunks, stats.dedicated_bytes), (0, 0));
         assert_eq!(stats.free_chunks, 0);
@@ -1212,13 +1227,13 @@ mod tests {
         assert!(!core.release(a.chunk, a.generation));
         assert!(core.release(b.chunk, b.generation));
         core.unmapped(a.chunk);
-        core.retire(4);
+        core.retire_list(4);
         assert_eq!(
             core.stats().free_chunks,
             0,
             "it took the last copy's serial"
         );
-        core.retire(5);
+        core.retire_list(5);
         assert_eq!(core.stats().free_chunks, 1);
     }
 
@@ -1236,7 +1251,7 @@ mod tests {
         );
         assert!(core.release(a.chunk, a.generation));
         core.unmapped(a.chunk);
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().free_chunks, 1);
         // A settle of the old generation after reuse changes nothing.
         let b = core.alloc(16, true);
@@ -1277,7 +1292,7 @@ mod tests {
         core.mapped(slice.chunk, true);
         core.release(slice.chunk, slice.generation);
         core.unmapped(slice.chunk);
-        core.retire(1);
+        core.retire_list(1);
         for frame in 0..READBACK_TRIM_FRAMES {
             assert_eq!(core.end_frame(1).trimmed, None, "frame {frame}");
         }
@@ -1292,13 +1307,13 @@ mod tests {
         let slice = core.alloc(16, false);
         submit(&mut core, 1);
         assert!(!core.mapped(slice.chunk, false));
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().pooled_chunks, 1, "a slice still holds it");
         assert!(
             !core.release(slice.chunk, slice.generation),
             "nothing to unmap"
         );
-        assert_eq!(core.retire(1), vec![slice.chunk]);
+        assert_eq!(core.retire_list(1), vec![slice.chunk]);
         let stats = core.stats();
         assert_eq!(
             (stats.pooled_chunks, stats.lost, stats.free_chunks),
@@ -1313,9 +1328,9 @@ mod tests {
         let slice = core.alloc(64, false);
         submit(&mut core, 7);
         let before = core.stats();
-        assert!(core.retire(6).is_empty());
+        assert!(core.retire_list(6).is_empty());
         assert!(!core.release(slice.chunk, slice.generation));
-        assert!(core.retire(6).is_empty());
+        assert!(core.retire_list(6).is_empty());
         let after = core.stats();
         assert_eq!(before.in_flight_bytes, after.in_flight_bytes);
         assert_eq!(after.free_chunks, 0);
@@ -1397,7 +1412,7 @@ mod tests {
                         for id in unmapped_owed.drain(..) {
                             core.unmapped(id);
                         }
-                        core.retire(completed);
+                        core.retire_list(completed);
                     }
                 }
                 // A chunk on the free list holds no live slice.

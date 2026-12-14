@@ -1158,7 +1158,7 @@ fn render(rig: &mut Rig) -> Vec<String> {
         .expect("render");
     report
         .passes
-        .into_iter()
+        .iter()
         .map(|p| p.rsplit('/').next().unwrap_or_default().to_string())
         .collect()
 }

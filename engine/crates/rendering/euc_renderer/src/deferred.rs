@@ -412,18 +412,24 @@ impl DirectionalLight {
     /// hemispheres, so forward diffuse ambient equals the deferred path's `ambient × albedo`
     /// for non-metals.
     pub fn forward_light(&self) -> ForwardLight {
-        let sky = self.ambient.map(|c| c * self.ambient_intensity);
-        ForwardLight {
-            directional: vec![ForwardDirectional {
-                direction: self.direction,
-                color: self.color.map(|c| c * self.illuminance),
-            }],
-            sky_up: sky,
-            sky_down: sky,
-        }
+        let mut light = ForwardLight::default();
+        self.set_forward_light(&mut light);
+        light
     }
 
-    fn to_bytes(self) -> Vec<u8> {
+    /// Makes `light` [`Self::forward_light`], reusing its list (REND-56).
+    pub fn set_forward_light(&self, light: &mut ForwardLight) {
+        let sky = self.ambient.map(|c| c * self.ambient_intensity);
+        light.directional.clear();
+        light.directional.push(ForwardDirectional {
+            direction: self.direction,
+            color: self.color.map(|c| c * self.illuminance),
+        });
+        light.sky_up = sky;
+        light.sky_down = sky;
+    }
+
+    fn to_bytes(self) -> [u8; 64] {
         let d = self.direction.normalize_or_zero();
         let values = [
             d.x,
@@ -443,7 +449,11 @@ impl DirectionalLight {
             self.sky[2],
             1.0,
         ];
-        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+        let mut out = [0; 64];
+        for (bytes, v) in out.chunks_exact_mut(4).zip(values) {
+            bytes.copy_from_slice(&v.to_le_bytes());
+        }
+        out
     }
 }
 
@@ -1571,7 +1581,8 @@ impl RenderFeature for DeferredFeature {
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         // Forward passes' stand-in light; a lighting feature later in the order replaces it.
-        ctx.scene.set_forward_light(self.light.forward_light());
+        self.light
+            .set_forward_light(ctx.scene.forward_light_mut());
         if let Some(gpu) = &mut self.gpu {
             gpu.refresh_models(
                 ctx.device,
@@ -1585,10 +1596,8 @@ impl RenderFeature for DeferredFeature {
         if let Some(gpu) = &self.gpu {
             ctx.device
                 .write_buffer(gpu.light_buffer, 0, &self.light.to_bytes())?;
-            let tonemap: Vec<u8> = [self.exposure, 0.0, 0.0, 0.0]
-                .iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect();
+            let mut tonemap = [0; 16];
+            tonemap[..4].copy_from_slice(&self.exposure.to_le_bytes());
             ctx.device.write_buffer(gpu.tonemap_buffer, 0, &tonemap)?;
         }
         Ok(())
