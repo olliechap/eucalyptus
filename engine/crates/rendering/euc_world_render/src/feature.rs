@@ -302,6 +302,23 @@ impl RenderFeature for HlodFeature {
         Self::NAME
     }
 
+    /// Frees the uploaded proxy meshes and the record buffer, and forgets the shadow hook's
+    /// copies of the meshes (REND-55).
+    fn destroy(&mut self, device: &euc_rhi::Device) {
+        if let Some(gpu) = self.gpu.take() {
+            for (_, mesh) in gpu.meshes {
+                device.destroy_buffer(mesh.vertices);
+                device.destroy_buffer(mesh.indices);
+            }
+            if let Some((records, _)) = gpu.records {
+                device.destroy_buffer(records);
+            }
+        }
+        let mut shared = lock(&self.shared);
+        shared.meshes.clear();
+        shared.pipelines = None;
+    }
+
     fn uses(&self) -> Vec<ResourceUse> {
         gbuffer_uses(InsertionPoint::VisibilityBuffer, UseKind::Modify)
     }

@@ -1203,6 +1203,44 @@ impl RenderFeature for CullingFeature {
         }
     }
 
+    /// Frees every view's state, the meshlet path's buffers, the cull data table and the
+    /// stand-ins (REND-55).
+    fn destroy(&mut self, device: &Device) {
+        let mut views: Vec<ViewId> = self
+            .views
+            .keys()
+            .chain(self.frozen.keys())
+            .chain(self.batch_params.keys())
+            .copied()
+            .collect();
+        views.extend(self.vis_reader.views());
+        views.extend(
+            self.stats
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .keys()
+                .copied(),
+        );
+        views.sort_unstable_by_key(|v| v.0);
+        views.dedup();
+        for view in views {
+            self.forget_view(device, view);
+        }
+        if let Some(meshlets) = &mut self.meshlets {
+            meshlets.destroy(device);
+        }
+        if let Some(texture) = self.instance_cull.as_mut().and_then(|c| c.texture.take()) {
+            device.destroy_texture(texture);
+        }
+        if let Some(gpu) = self.gpu.take() {
+            device.destroy_texture(gpu.dummy_hzb);
+            device.destroy_texture(gpu.dummy_cull_data);
+            device.destroy_buffer(gpu.dummy_slots);
+            device.destroy_buffer(gpu.dummy_handover);
+        }
+    }
+
     fn replaces(&self) -> &'static [&'static str] {
         &["renderer.direct_draws"]
     }

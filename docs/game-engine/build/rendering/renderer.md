@@ -5090,7 +5090,7 @@ cull (by slot); the author may bound it while here.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-52 | todo |
+| P4 | S | REND-52 | review |
 
 **Goal.** Filed by the REND-52 done ruling (`reviews/done-sweep/sweep-all-d-ruling.md` row 13).
 REND-52 made `Renderer`, `GpuScene`, `ResourcePool` and `euc_renderer`'s own features free what
@@ -5128,6 +5128,8 @@ N `render_*` tool calls leave the device's labelled bytes where the first call l
 **Review.** Nothing a feature hands to the renderer's pool or scene is destroyed twice; shared handles (material bindings, VT binding table, ground cover handle) are cleared so a clone held elsewhere does not keep a freed handle; a lost device is replaced on the next tool call.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md); REND-52's Built paragraph (Choices).
+
+**Built (review).** Every shipped feature crate now answers `RenderFeature::destroy`, so a renderer dropped on a shared device gives back every buffer, texture, view, sampler and bind group its features made: materials (and `Drop` for `MaterialRuntime`: instance, terrain, foliage, volume and particle-fallback groups, decal and virtual-texture placeholders, built-in textures, samplers, the parameter buffer), lighting (probe pages, the temporal denoiser, light and probe buffers, the capture array and pool, lightmaps, surface cache and screen probes), environment (wind, atmosphere, fog and cloud GPU parts), post and its upscalers (`Upscaler::destroy`, default nothing; FSR's parameters), VFX (heap, field texture, GPU jobs and dummies), terrain and ground cover, geometry (culling's meshlet path, impostor atlases and pool, skinning), characters, HLOD proxies and virtual texturing (`VtGpu::destroy`: atlas, sampler, tables, parameters and groups; the feedback buffer and retired ones). Shared handles a clone can hold (the material bindings, the VT binding table, the ground cover handle) are cleared. The `render_*` agent tools draw on one device for the surface's life (`RenderSurface::device()`, replaced if lost; `RenderSurface` is `Clone` and a clone shares it). Tests: `euc_terrain_render/tests/feature_drop.rs` (the shipped 3D set, three rounds on one device: labelled bytes and every count back to the start; about 234 MB a round leaked before), `euc_renderer_vt` `the_feature_frees_its_atlas_and_tables_when_the_renderer_drops` (fails without the destroy), `euc_engine_mcp` `rendering_calls_share_one_device_and_leave_nothing_behind` (five rounds of capture, dump and timings). Geometry, characters and HLOD have no drop test of their own: no shipped test builds them together on one device, and they are noted for review. No `euc_rhi` change; the size was larger than S (eleven crates).
 
 ### REND-56 The steady frame's last allocations
 

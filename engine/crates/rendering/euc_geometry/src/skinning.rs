@@ -1209,6 +1209,24 @@ impl RenderFeature for SkinningFeature {
         Self::NAME
     }
 
+    /// Frees the skinned output, the morph buffer and the job, use and parameter buffers
+    /// (REND-55). Entries stay registered, without GPU state.
+    fn destroy(&mut self, device: &Device) {
+        let mut state = self.skinning.lock();
+        if let Some(gpu) = state.gpu.take() {
+            device.destroy_buffer(gpu.params);
+            for (buffer, _) in [gpu.jobs, gpu.uses].into_iter().flatten() {
+                device.destroy_buffer(buffer);
+            }
+        }
+        for buffer in [state.output.take(), state.morph_buffer.take()]
+            .into_iter()
+            .flatten()
+        {
+            device.destroy_buffer(buffer);
+        }
+    }
+
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         self.skinning.register(ctx)
     }

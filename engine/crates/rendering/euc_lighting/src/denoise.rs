@@ -90,6 +90,14 @@ impl TemporalAtrous {
         Self::default()
     }
 
+    /// Frees every view's parameter buffer (REND-55).
+    pub fn destroy(&mut self, device: &Device) {
+        for (_, (buffer, _)) in self.params.drain() {
+            device.destroy_buffer(buffer);
+        }
+        self.used.clear();
+    }
+
     /// Starts a frame: no view has taken a parameter slot yet.
     pub fn begin_frame(&mut self) {
         self.used.clear();

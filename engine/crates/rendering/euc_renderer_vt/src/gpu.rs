@@ -299,6 +299,17 @@ impl VtGpu {
         Ok(())
     }
 
+    /// Frees the atlas, the sampler and every texture's table, parameters and group.
+    pub fn destroy(self, device: &Device) {
+        for (_, t) in self.textures {
+            device.destroy_bind_group(t.group);
+            device.destroy_texture(t.table);
+            device.destroy_buffer(t.params);
+        }
+        device.destroy_texture(self.atlas);
+        device.destroy_sampler(self.sampler);
+    }
+
     pub fn remove(&mut self, device: &Device, id: VirtualTextureId) {
         if let Some(t) = self.textures.remove(&id) {
             device.destroy_bind_group(t.group);
