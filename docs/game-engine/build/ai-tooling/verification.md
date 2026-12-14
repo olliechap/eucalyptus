@@ -4124,7 +4124,7 @@ refuses; the same base resumes; `cargo test -p euc_build`; `cargo run -p xtask -
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VER-45 | todo |
+| P4 | S | VER-45 | review |
 
 **Goal.** Filed by `reviews/p4-batch957-965-architect.md` (VER-45's review). `ci/nightly.ron`'s
 "nightly gates" step runs every Nightly gate under one 240-minute limit, but the gates' own
@@ -4160,6 +4160,8 @@ named gates out, and the check fails on a step whose limit is below its gates' s
 **Review.** The gate file is read for `id`, `triggers` and `timeout_s` only, the rest left to euc_verify; the margin is a check constant, not a setting; both changed files are protected, so the qa-lead or a person signs.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
+
+**Built (review).** The long gates have steps of their own in `engine/ci/nightly.ron`: `gate.fuzz` 210 minutes, `gate.mutation` 240 and `gate.cargo_fuzz` 90 (each `timeout_s` plus 30), and "nightly gates" runs the rest with `--except` under 540 minutes, their sum (510) plus 30. `euc-verify` takes `--except`; `xtask check-plan` checks every `run --all` and `run --only` step of both pipelines against the gate files and fails when a limit is short (checked: 539 fails). Still open: a failing step stops the steps after it, as before, so a red "nightly gates" step leaves the long gates unrun; the qa-lead signs `nightly.ron`.
 
 ### VER-49 The 3D web smoke's golden
 

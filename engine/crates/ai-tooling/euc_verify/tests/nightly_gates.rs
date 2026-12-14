@@ -156,3 +156,33 @@ fn quick_exit(code: i32) -> GateRun {
         args,
     }
 }
+
+/// VER-48: `--except` leaves the named gates out of the suite (the long nightly gates run in
+/// steps of their own), and an unknown gate is refused rather than ignored.
+#[test]
+fn except_leaves_the_named_gates_out() {
+    let root = repo_root();
+    let suite = |extra: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_euc-verify"))
+            .args(["suite", "--trigger", "nightly", "--all", "--root"])
+            .arg(&root)
+            .args(extra)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let (ok, all) = suite(&[]);
+    assert!(ok);
+    for long in ["gate.fuzz", "gate.mutation", "gate.cargo_fuzz"] {
+        assert!(all.contains(&format!("\"{long}\"")), "{long} runs nightly");
+    }
+    let (ok, rest) = suite(&["--except", "gate.fuzz", "--except", "gate.mutation"]);
+    assert!(ok);
+    assert!(!rest.contains("\"gate.fuzz\"") && !rest.contains("\"gate.mutation\""));
+    assert!(rest.contains("\"gate.cargo_fuzz\"") && rest.contains("\"gate.unit\""));
+    let (ok, _) = suite(&["--except", "gate.no_such_gate"]);
+    assert!(!ok, "an unknown --except gate is refused");
+}

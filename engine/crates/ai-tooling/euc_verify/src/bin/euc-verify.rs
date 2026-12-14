@@ -60,7 +60,9 @@ options:
   --changed-file PATH   a changed path, relative to the project root (repeatable); without
                any, the change is read from git
   --all        every gate at the trigger, over the whole workspace
-  --only GATE  just this gate (repeatable), whatever the change: for rerunning a few by hand";
+  --only GATE  just this gate (repeatable), whatever the change: for rerunning a few by hand
+  --except GATE  leave this gate out of the suite (repeatable): for a pipeline that runs a
+               long gate in a step of its own (VER-48)";
 
 #[derive(Default)]
 struct Args {
@@ -72,6 +74,8 @@ struct Args {
     hints: Vec<String>,
     all: bool,
     only: Vec<String>,
+    /// `--except`: gates left out of whatever the other options select (VER-48).
+    except: Vec<String>,
     /// `flip --hardware`: the hardware adapter limits (VER-43).
     hardware: bool,
     rest: Vec<String>,
@@ -96,6 +100,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--hint" => args.hints.push(value("--hint")?),
             "--all" => args.all = true,
             "--only" => args.only.push(value("--only")?),
+            "--except" => args.except.push(value("--except")?),
             "--hardware" => args.hardware = true,
             _ => args.rest.push(arg),
         }
@@ -114,6 +119,20 @@ fn find_root() -> PathBuf {
 }
 
 fn suite(args: &Args, root: &Path) -> Result<(TestSuite, GateRegistry), VerifyError> {
+    let (mut suite, registry) = select(args, root)?;
+    for id in &args.except {
+        registry.get(&euc_verify::GateId::new(id.as_str()))?;
+    }
+    if !args.except.is_empty() {
+        // Gates another step runs (VER-48): left out of this one's suite and report.
+        let kept = |id: &euc_verify::GateId| !args.except.iter().any(|e| e == id.as_str());
+        suite.gates.retain(kept);
+        suite.reason.retain(|(id, _)| kept(id));
+    }
+    Ok((suite, registry))
+}
+
+fn select(args: &Args, root: &Path) -> Result<(TestSuite, GateRegistry), VerifyError> {
     let trigger = args.trigger.unwrap_or(Trigger::SelfCheck);
     let registry = match &args.base {
         Some(base) => GateRegistry::load_with_base(root, base)?,

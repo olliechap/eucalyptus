@@ -1376,7 +1376,8 @@ fn check_lockfile() {
 /// Reads the work packages in `docs/game-engine/build/` and exits non-zero on any problem.
 fn check_plan() {
     let packages = load_plan();
-    let problems = plan::check(&packages);
+    let mut problems = plan::check(&packages);
+    problems.extend(pipeline_limit_problems());
     if problems.is_empty() {
         println!("build plan ok: {} work packages", packages.len());
     } else {
@@ -1386,6 +1387,27 @@ fn check_plan() {
         eprintln!("{} build plan problems", problems.len());
         std::process::exit(1);
     }
+}
+
+/// VER-48: every pipeline's `run --all` and `run --only` verify steps have a time limit that
+/// covers their gates' `timeout_s` plus a build margin, so a new gate cannot silently overrun its
+/// step.
+fn pipeline_limit_problems() -> Vec<String> {
+    use euc_build::{step_limit_problems, CiPipeline, CiSettings, GateTime, NIGHTLY, PRE_MERGE};
+    let workspace = workspace_root();
+    let gates = match GateTime::load(&workspace.join("..")) {
+        Ok(gates) => gates,
+        Err(err) => return vec![err],
+    };
+    let settings = CiSettings::load(&workspace.join(".."));
+    let mut problems = Vec::new();
+    for path in [PRE_MERGE, NIGHTLY] {
+        match CiPipeline::load(&workspace, path) {
+            Ok(pipeline) => problems.extend(step_limit_problems(&pipeline, &gates, &settings)),
+            Err(err) => problems.push(err),
+        }
+    }
+    problems
 }
 
 /// Prints the build plan: a summary by milestone, the packages ready to start (`--ready`), the
