@@ -878,7 +878,33 @@ worker leaves only when shutdown is set and nothing is queued anywhere. The park
 `std` atomics, not `src/sync.rs`, so the loom models do not cover it; KERN-11e replaces it.
 Checks run here: `cargo test -p euc_kernel` 20 times in a row, `cargo test -p euc_ecs`,
 `euc_physics --test batch_jobs_alloc` (0 allocations at 0 and 3 workers), `xtask loom --always`.
-Miri was not run: this container has no nightly toolchain. BENCHES
+`xtask miri` passes (on its pinned nightly).
+
+Wake-ups, after the first benches. The first build doubled `scope_wake.rs`'s medians (32-part
+`parallel_for` 30 to 65 µs, spawns after idle 32 to 67 µs): every take that left work behind
+sent a notice while a woken worker was still counted idle, each a lock and a system call, and
+the waiting caller sent them too. Three changes: a waker takes the worker it wakes off the idle
+count under the queue lock (`Stealing::woken` holds wakes sent and not yet taken, so a spurious
+wake-up still leaves the counts right); a batch from outside the pool wakes one worker and the
+workers that take its parts wake the rest, while a waiting caller that helps wakes none; and the
+injector counts its tokens per lane, and a sweep passes a deque whose length hint is empty, so a
+`Normal` sweep takes no lock and no fence for the empty `Critical` and `High` levels.
+
+Benches, release, on this container (4 cores, 3 workers), interleaved runs of the same binaries
+before (main at 6bd9eb10) and after. `scope_wake.rs` medians: 32 spawns back to back 241 to 274
+and 78 to 259 µs (p90 255 to 282 and 498 to 554: when the caller's spin runs out it waits out the
+200 µs timeout more often than before); 32-part `parallel_for` back to back 25 to 33 and 21 to 27
+µs; spawns after 1 ms idle 32 to 35 and 14 to 15 µs; `parallel_for` after idle 31 to 36 and 13
+to 14 µs. `bench_pool.rs` (copied onto main for the before run): `bench_fork_join` 149 to 155
+and 154 to 163 ms for 100k leaves; `bench_frame_sim` 3.94 to 4.00 and 4.00 to 4.03 ms (94 to 95%
+and 93 to 94% of linear on 4 threads); `bench_par_for` 1.75 to 2.86 and 1.74 to 1.77 ms over 1M
+items; `bench_spawn_empty` 1.02 to 1.18 and 1.15 to 1.38 µs a job; `bench_steal_latency` 5.7 to
+6.4 and 5.5 to 5.6 µs. A caller that runs every job itself (its one worker held busy) takes 8.0
+µs for a 32-part `parallel_for` and a 32-job scope where main takes 5.8: about 35 ns a job for the
+arena and the sweep. `bench_fork_join` overflows the 2 MiB stack of the test thread, on main as
+on this branch: a thread waiting on a `join` from outside the pool runs whatever it steals, each
+inside the last wait, so its stack grows with every steal. Its numbers above are with
+`RUST_MIN_STACK=268435456`. KERN-11d's own-scope rule is where a bound belongs (its step 5).
 
 ### KERN-11c Atomic counters: allocation-free `spawn`, `JobHandle` on a counter, `spawn_after`
 
@@ -996,6 +1022,10 @@ pub struct JobStats { /* … */ pub promoted: u64 }
    class.
 4. `AppDesc::from_settings` reads `kernel.background_aging_ms`, and `App::new` applies it to a
    pool it makes; an app on a shared pool leaves it as the pool's owner set it.
+5. A waiting thread runs helped jobs inside its wait, so each one it steals adds to its stack;
+   KERN-11b's `bench_fork_join` (100k leaves, joined from the test thread) overflows a 2 MiB
+   stack. Count a thread's nested waits, and past a bound (about 16) let a wait run only the
+   step 2 exceptions (its own waited job and its scope's own jobs), which cannot deadlock it.
 
 **Tests.**
 - `critical_wait_never_runs_background_work` (a `Critical` job waits on a `Critical` handle while
@@ -1003,6 +1033,8 @@ pub struct JobStats { /* … */ pub promoted: u64 }
 - `waiting_on_a_lower_priority_job_runs_it` (a `High` job waits on a queued `Normal` job on a pool
   whose other workers are all blocked: completes, no deadlock).
 - `scope_waiter_runs_its_own_background_jobs` (a `Critical` scope of `Background` jobs ends).
+- `deep_fork_join_from_outside_fits_the_stack` (`bench_fork_join`'s 100k-leaf fork, joined from a
+  thread with a 2 MiB stack, on 3 workers: completes).
 - `background_job_runs_under_sustained_high_load` (workers kept full of `High` jobs for 200 ms
   with aging at 8 ms: a `Background` job starts within 4 periods plus one `High` job).
 - `aging_promotes_one_class_per_period` (on a manual clock seam: ages 0, 1, 2, 3 periods take

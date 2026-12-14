@@ -18,7 +18,10 @@
 //! one parked worker if one is parked, and a worker that takes a job and sees more wakes the
 //! next. A worker parks on the pool's condvar only after it has counted itself idle and looked
 //! at every deque and the injector once more; a pusher counts idle workers after its push, with
-//! a `SeqCst` fence on both sides, so one of the two always sees the other.
+//! a `SeqCst` fence on both sides, so one of the two always sees the other. A waker takes the
+//! worker it wakes off the idle count, so the pushes and takes that follow while that worker is
+//! still waking send it no second notice (each costs a lock and a system call); the injector
+//! counts its tokens per lane, so a sweep locks it only for a lane that holds one.
 //!
 //! The ordered modes (`Deterministic`, `Shuffle`) never come here: they keep their one locked
 //! queue of jobs.
@@ -54,12 +57,17 @@ pub(crate) struct Stealing {
     /// `deques[worker][priority]`.
     deques: Box<[[Deque; PRIORITIES]]>,
     pub(crate) injector: Mutex<Injector>,
-    /// Tokens in the injector, so a sweep skips its lock when it is empty.
-    injector_len: AtomicUsize,
-    /// Workers counted idle: about to park or parked on the pool's condvar.
+    /// Tokens in each of the injector's lanes, so a sweep takes its lock only for a lane that
+    /// holds one: a sweep for `Normal` work passes the `Critical` and `High` lanes without it.
+    injector_len: [AtomicUsize; PRIORITIES],
+    /// Workers counted idle and not yet sent a wake: about to park or parked on the pool's
+    /// condvar. A waker takes one off (under the queue lock) for each wake it sends, so a burst
+    /// of pushes sends one wake a parked worker, not one each.
     idle: AtomicUsize,
-    /// Where a thread that is not a worker starts its steal order.
-    outside_start: AtomicUsize,
+    /// Wakes sent and not yet taken by a worker leaving its wait. Changed only under the queue
+    /// lock; a worker that leaves its wait takes one, or, if none is left (a spurious wake-up),
+    /// takes itself off `idle`.
+    woken: AtomicUsize,
     /// Tokens taken from another worker's deque: [`crate::JobStats::stolen`].
     pub(crate) stolen: AtomicU64,
     /// Tokens put in the injector: [`crate::JobStats::injected`].
@@ -72,6 +80,9 @@ thread_local! {
     static WORKER: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     /// The worker's steal-order stream, drawn from its index.
     static STEAL_ORDER: RefCell<Option<Rng>> = const { RefCell::new(None) };
+    /// Where a thread that is not a worker starts its next steal order: its own count, so a
+    /// waiting caller's sweeps write no line the workers read.
+    static OUTSIDE_START: Cell<usize> = const { Cell::new(0) };
 }
 
 impl Stealing {
@@ -82,9 +93,9 @@ impl Stealing {
                 .map(|_| std::array::from_fn(|_| Deque::with_capacity(DEQUE_CAPACITY)))
                 .collect(),
             injector: Mutex::new(Injector::default()),
-            injector_len: AtomicUsize::new(0),
+            injector_len: std::array::from_fn(|_| AtomicUsize::new(0)),
             idle: AtomicUsize::new(0),
-            outside_start: AtomicUsize::new(0),
+            woken: AtomicUsize::new(0),
             stolen: AtomicU64::new(0),
             injected: AtomicU64::new(0),
         }
@@ -102,7 +113,9 @@ impl Stealing {
 
     /// Whether any deque or the injector holds a token.
     fn has_work(&self) -> bool {
-        self.injector_len.load(Ordering::SeqCst) > 0
+        self.injector_len
+            .iter()
+            .any(|len| len.load(Ordering::SeqCst) > 0)
             || self
                 .deques
                 .iter()
@@ -125,12 +138,26 @@ impl Shared {
     /// Wakes one parked worker if any is counted idle. The fence pairs with the one a worker
     /// runs after counting itself idle: either this sees its count, or it sees this push.
     fn wake_one(&self) {
+        self.wake(1);
+    }
+
+    /// Wakes up to `count` idle workers that no wake has been sent to yet.
+    fn wake(&self, count: usize) {
+        let stealing = self.stealing();
         fence(Ordering::SeqCst);
-        if self.stealing().idle.load(Ordering::SeqCst) > 0 {
-            // Under the lock the worker parks with, so the notice cannot fall between its last
-            // look and its wait.
-            let _queue = lock(&self.queue);
-            self.work.notify_one();
+        if stealing.idle.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        // Under the lock the worker parks with, so the notice cannot fall between its last look
+        // and its wait, and two wakers cannot send their wakes to one worker.
+        let _queue = lock(&self.queue);
+        let wakes = stealing.idle.load(Ordering::SeqCst).min(count);
+        if wakes > 0 {
+            stealing.idle.fetch_sub(wakes, Ordering::SeqCst);
+            stealing.woken.fetch_add(wakes, Ordering::SeqCst);
+            for _ in 0..wakes {
+                self.work.notify_one();
+            }
         }
     }
 
@@ -159,7 +186,7 @@ impl Shared {
     /// Queues `count` jobs from `make`. From a worker each goes to its deque (the overflow to
     /// the injector), waking one parked worker if the first push found the deque empty; the
     /// workers that take them wake the rest. From any other thread they go to the injector
-    /// under one lock, waking at most one parked worker a job (KERN-36).
+    /// under one lock, waking one parked worker, and the workers that take them wake the rest.
     pub(crate) fn push_batch(&self, count: usize, make: &mut dyn FnMut(usize) -> Job) {
         let stealing = self.stealing();
         if let Some(index) = self.worker_index() {
@@ -183,36 +210,36 @@ impl Shared {
             return;
         }
         let mut injector = lock(&stealing.injector);
+        let mut added = [0; PRIORITIES];
         for i in 0..count {
             let job = make(i);
             let priority = job.priority as usize;
             injector.lanes[priority].push_back(stealing.arena.alloc(job));
+            added[priority] += 1;
         }
-        stealing.injector_len.fetch_add(count, Ordering::SeqCst);
-        stealing.injected.fetch_add(count as u64, Ordering::Relaxed);
-        drop(injector);
-        fence(Ordering::SeqCst);
-        let idle = stealing.idle.load(Ordering::SeqCst).min(count);
-        if idle > 0 {
-            let _queue = lock(&self.queue);
-            for _ in 0..idle {
-                self.work.notify_one();
+        for (len, added) in stealing.injector_len.iter().zip(added) {
+            if added > 0 {
+                len.fetch_add(added, Ordering::SeqCst);
             }
         }
+        stealing.injected.fetch_add(count as u64, Ordering::Relaxed);
+        drop(injector);
+        // One wake: the woken worker that takes a part and sees more wakes the next, so a
+        // short batch the caller finishes alone wakes one worker, not all of them.
+        self.wake(1);
     }
 
-    /// Puts tokens in the injector, waking one parked worker if it was empty.
+    /// Puts tokens in the injector, waking one parked worker if a lane it pushed to was empty.
     fn inject(&self, tokens: &[(Token, usize)]) {
         let stealing = self.stealing();
         let was_empty = {
             let mut injector = lock(&stealing.injector);
+            let mut was_empty = false;
             for &(token, priority) in tokens {
                 injector.lanes[priority].push_back(token);
+                was_empty |= stealing.injector_len[priority].fetch_add(1, Ordering::SeqCst) == 0;
             }
-            stealing
-                .injector_len
-                .fetch_add(tokens.len(), Ordering::SeqCst)
-                == 0
+            was_empty
         };
         stealing
             .injected
@@ -232,10 +259,9 @@ impl Shared {
                 .map(|rng| rng.range_u32(0..u32::try_from(n).unwrap_or(u32::MAX)) as usize)
         });
         drawn.unwrap_or_else(|| {
-            self.stealing()
-                .outside_start
-                .fetch_add(1, Ordering::Relaxed)
-                % n
+            let start = OUTSIDE_START.get();
+            OUTSIDE_START.set(start.wrapping_add(1));
+            start % n
         })
     }
 
@@ -250,7 +276,9 @@ impl Shared {
         for priority in 0..PRIORITIES {
             if let Some(index) = me {
                 let own = &stealing.deques[index][priority];
-                if let Some(token) = own.pop() {
+                // The owner's hint never reads low (only thieves move `top`, and only up), so an
+                // empty hint skips the pop's fence.
+                if let Some(token) = (own.len_hint() > 0).then(|| own.pop()).flatten() {
                     return Some((token, own.len_hint() > 0));
                 }
             }
@@ -260,6 +288,12 @@ impl Shared {
                     continue;
                 }
                 let deque = &stealing.deques[victim][priority];
+                // A deque that looks empty is passed without the steal's fence; a token pushed
+                // just now is found by the next sweep, and a worker looks again, fenced, before
+                // it parks.
+                if deque.len_hint() == 0 {
+                    continue;
+                }
                 loop {
                     match deque.steal() {
                         Steal::Taken(token) => {
@@ -271,10 +305,11 @@ impl Shared {
                     }
                 }
             }
-            if stealing.injector_len.load(Ordering::SeqCst) > 0 {
+            let lane_len = &stealing.injector_len[priority];
+            if lane_len.load(Ordering::SeqCst) > 0 {
                 let mut injector = lock(&stealing.injector);
                 if let Some(token) = injector.lanes[priority].pop_front() {
-                    let left = stealing.injector_len.fetch_sub(1, Ordering::SeqCst) - 1;
+                    let left = lane_len.fetch_sub(1, Ordering::SeqCst) - 1;
                     return Some((token, left > 0));
                 }
             }
@@ -295,7 +330,10 @@ impl Shared {
         };
         stealing.arena.release(token);
         // Work is left where this was found and a worker is parked: wake it to take the next.
-        if more {
+        // Only a worker passes the wake on (KERN-36's "a worker that takes a job"): a waiting
+        // caller that helps keeps on taking the work itself, and a system call on its path
+        // to the scope's end would cost more than the jobs (scope_wake.rs).
+        if more && self.worker_index().is_some() {
             self.wake_one();
         }
         job.run(self);
@@ -336,7 +374,14 @@ pub(crate) fn worker_loop(shared: &Shared, index: usize) {
             .work
             .wait(queue)
             .unwrap_or_else(PoisonError::into_inner);
-        stealing.idle.fetch_sub(1, Ordering::SeqCst);
+        // A sent wake, or a spurious wake-up that no waker counted: then this worker was still
+        // counted idle. Shutdown's `notify_all` sends none, so its workers take themselves off.
+        let taken = stealing
+            .woken
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        if taken.is_err() {
+            stealing.idle.fetch_sub(1, Ordering::SeqCst);
+        }
         drop(queue);
         if let Some(hooks) = hooks {
             hook(move || hooks.unpark());
