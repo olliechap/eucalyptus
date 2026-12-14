@@ -476,14 +476,14 @@ impl DrawLists {
 
 /// The CPU twin of the batched lists (GEOM-30): `entries` are the kept instances as the cull
 /// appends them, `(bin, geometry, word)`, the word being the visible list's `slot | lod << 28`
-/// (a culled entry's LOD plus four, a fading entry's bits); `range` gives a geometry's LOD's
-/// `(index_count, first_index, base_vertex)`. Bins come one after another in the visible list,
+/// (a culled entry's LOD plus four, a fading entry's bits); `ranges` holds each `(geometry, LOD)`'s
+/// `(index_count, first_index, base_vertex)`, zero where it has none. Bins come one after another in the visible list,
 /// each bin's draws sorted by geometry and LOD, and each draw's run in `entries`' order.
 /// Entries past `layout`'s bins are dropped, as the GPU drops them.
 pub fn draw_lists(
     layout: &DrawListLayout,
     entries: &[(u32, GeometryId, u32)],
-    range: impl Fn(GeometryId, u32) -> (u32, u32, i32),
+    ranges: &BTreeMap<(GeometryId, u32), (u32, u32, i32)>,
 ) -> DrawLists {
     let keys = layout.keys.max(LODS);
     let key_of =
@@ -504,7 +504,10 @@ pub fn draw_lists(
     };
     for ((bin, (g, lod)), words) in runs {
         let draw = lists.counts[bin as usize] as usize;
-        let (index_count, first_index, base_vertex) = range(GeometryId(g), lod);
+        let (index_count, first_index, base_vertex) = ranges
+            .get(&(GeometryId(g), lod))
+            .copied()
+            .unwrap_or_default();
         lists.args[bin as usize * stride + draw] = [
             index_count,
             words.len() as u32,
@@ -1142,7 +1145,11 @@ mod tests {
                 })
                 .collect();
             let range = |g: GeometryId, lod: u32| (3 * (g.0 + 1), 100 * g.0 + lod, -(lod as i32));
-            let lists = draw_lists(&layout, &entries, range);
+            let ranges: BTreeMap<_, _> = (0..geometries)
+                .flat_map(|g| (0..LODS).map(move |lod| (GeometryId(g), lod)))
+                .map(|(g, lod)| ((g, lod), range(g, lod)))
+                .collect();
+            let lists = draw_lists(&layout, &entries, &ranges);
             let stride = layout.stride() as usize;
             assert_eq!(lists.args.len(), bins as usize * stride, "case {case}");
             assert_eq!(lists.visible.len(), entries.len(), "case {case}");

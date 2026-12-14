@@ -221,10 +221,18 @@ fn the_gpu_lists_are_the_cpu_twins() {
         batched: true,
     };
     let meshes = r.scene().meshes();
-    let want = draw_lists(&layout, &kept, |g, lod| {
-        let range = meshes.lod_range(g, lod as usize).unwrap();
-        (range.index_count, range.first_index, range.base_vertex)
-    });
+    let ranges: std::collections::BTreeMap<_, _> = kept
+        .iter()
+        .map(|(_, g, word)| {
+            let lod = (word >> 28) & 3;
+            let range = meshes.lod_range(*g, lod as usize).unwrap();
+            (
+                (*g, lod),
+                (range.index_count, range.first_index, range.base_vertex),
+            )
+        })
+        .collect();
+    let want = draw_lists(&layout, &kept, &ranges);
     let got = frozen.read(r.device(), view.id).expect("frozen lists");
     assert_eq!(got.counts, want.counts);
     assert_eq!(got.args, want.args);
