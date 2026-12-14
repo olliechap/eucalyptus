@@ -4133,7 +4133,13 @@ refuses; the same base resumes; `cargo test -p euc_build`; `cargo run -p xtask -
 gate runs long, the step is cut off and the gates after it never run, so their findings are lost
 quietly.
 
-**Scope.**
+**Read first.** VER-45's Built paragraph and its review (`reviews/p4-batch957-965-architect.md`); `engine/ci/nightly.ron`; `verify/gates/engine.ron` (each gate's `triggers` and `timeout_s`); `euc_verify/src/bin/euc-verify.rs` (`suite`, `--only`); `euc_build/src/ci.rs` (`CiPipeline`, `PipelineStep::time_limit`); `xtask/src/main.rs` (`check_plan`).
+
+**Change.** `engine/ci/nightly.ron` (protected); `euc_verify/src/bin/euc-verify.rs`; `euc_build/src/ci.rs` and `lib.rs`; `xtask/src/main.rs` (`check_plan`).
+
+**API.** `euc-verify suite|run --except GATE` (repeatable). `euc_build::GateTime { id, triggers, timeout_s }` with `GateTime::load(project)`, `euc_build::step_limit_problems(&CiPipeline, &[GateTime], &CiSettings) -> Vec<String>` and `GATE_STEP_MARGIN_MIN` (30 minutes).
+
+**Steps.**
 - Give the long gates (`gate.fuzz`, `gate.mutation`, `gate.cargo_fuzz`) a `ci/nightly.ron` step
   each, `Verify(["run", "--trigger", "nightly", "--only", <id>])`, with `timeout_min` equal to
   the gate's `timeout_s` plus a build margin.
@@ -4144,8 +4150,14 @@ quietly.
 - Both files are protected, so a person or the delegated qa-lead signs the change. Until it
   lands, whoever runs the nightly by hand reruns the gates a cut-off step left with `--only`.
 
+**Tests.** `euc_verify/tests/nightly_gates.rs` `except_leaves_the_named_gates_out` (the binary's suite without the named gates; an unknown gate refused). `euc_build` `a_step_whose_limit_is_below_its_gates_sum_is_a_problem` (one minute short fails, exact passes, split steps, a verify step with the default limit, an unknown gate, a by-change step unchecked) and the nightly pipeline test, which asserts the real pipeline and gate files have no problem.
+
+**Settings.** None.
+
 **Done when.** A nightly run gives each long gate its own step and limit, `--except` leaves the
 named gates out, and the check fails on a step whose limit is below its gates' sum.
+
+**Review.** The gate file is read for `id`, `triggers` and `timeout_s` only, the rest left to euc_verify; the margin is a check constant, not a setting; both changed files are protected, so the qa-lead or a person signs.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
 
