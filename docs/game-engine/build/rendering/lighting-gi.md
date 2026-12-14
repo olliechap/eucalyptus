@@ -7809,7 +7809,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-46, LGT-47 | todo |
+| P4 | M | LGT-46, LGT-47 | review |
 
 **Goal.** Filed by `reviews/pr1009-lgt47-ruling.md` (condition 3), so the spec targets that
 batch51, batch52 and batch53 held "until LGT-46 and LGT-47" keep an owner, and the interim
@@ -7827,6 +7827,8 @@ when it is met; one that cannot be met is brought to a person with the figures.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md), "Testing and acceptance
 criteria"; LGT-46's and LGT-47's Built paragraphs.
+
+**Built (review).** The temporal row moved; the lamp and High's golden did not reach the spec, and are brought to a person with the figures (lavapipe, `tests/sdf_gi_gates.rs`). **Found.** The flicker is the screen probes' ray noise passing the tiles' change test: a probe's irradiance often lands more than half off its tile's mean in one frame (a tile's probe moving onto another surface, or its rays finding the window), which restarted the tile's count, so the pixels it serves averaged a few frames rather than 16. Measured at High over 100 frames: direct light alone 100% steady (the noise is the GI's); four times the rays 95.1%; each pixel's history uncapped by its tiles 97.2%; the drift hold off 64.3%; the change test off 83.9%; a 64-frame history alone changed nothing (59.8%). **Change.** The change test now asks for the light to move by a ratio, `SP_CHANGE_RATIO` = 2.5 either way (|ln(x / mean)| > ln 2.5), beside the 3σ test, in place of `SP_CHANGE_FLOOR` (x off the mean by half of it); a dimmed light now restarts the count, which the old floor could not see below half. The WGSL and the CPU twin change together; `a_noisy_frame_is_not_a_change_and_a_dimmed_light_is` tests both cases (it fails on the old floor). **Figures** (before, LGT-46, in brackets): pixels with σ²/μ² within 1% 77.1% Medium and 76.6% High (58.2%, 58.9%) against 99%; per-pixel σ/μ 6.82% and 6.31% (8.39%, 7.75%); the view's 0.89% and 0.86% (1.17%, 1.10%); High's golden FLIP 0.0704 (0.0697) against 0.05, Medium 0.0746 (0.0739); the door 4 and 4 frames; the lamp 5 and 6 frames (5, 6) against 4; furnace and sealed room unchanged and passing. **Gates moved** by POST-03's rule: per-pixel σ/μ 0.110 and 0.101 to 0.089 and 0.083, the view's 0.016 to 0.012, and a new floor of 70% steady pixels; High's golden stays at 0.091 and the lamp at 6. `sdf_gi_medium.png` and `sdf_gi_high.png` are reblessed (FLIP 0.012 against the old Medium golden). Still open, for a person: (1) the temporal row's last 22%: the probes' ray noise where a tile's probe changes surface. Four times the rays reached 95% at four times the trace cost, so the next lever is a tile's probe kept on its surface across frames, or more rays only where the variance is high. (2) The lamp: a bounce a frame through the lit image (LGT-46's Choices) is unchanged; 4 frames needs more than one bounce a frame, for example the cards relit twice in a light's first frames. (3) High's golden at 0.05: this change moved it by 0.0007; the gap is bias, not noise. Person check: the reblessed goldens and the tightened bounds (qa-lead), as for LGT-46.
 
 ### LGT-52 A cooked GI mesh's capture shares the scene's mesh upload
 
