@@ -1173,7 +1173,7 @@ included. The game's privacy notice says what, if anything, is sent before you c
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md);
 `telemetry-liveops.settings.ron`.
 
-**Built (review).** The suggested wording is in `telemetry-liveops.settings.ron`: the `full` option is named "Crash reports, performance and usage", and the help says "crash reports with performance, session and gameplay data". No behaviour changes. The scope asks a person to approve the wording; that approval is still open, and so is each game's own consent-screen sign-off.
+**Built (review).** The suggested wording is in `telemetry-liveops.settings.ron`: the `full` option is named "Crash reports, performance and usage", and the help says "crash reports with performance, session, gameplay and in-game economy data, which may be linked to your account". `Consent::Full`'s doc comment lists economy events, and the spec says a game gives the three options equal prominence and pre-selects none. No behaviour changes. The engine's wording was approved by delegated review (project files, reviews/p4-other-ai-prs-ruling.md, section 8a); each game's own consent screen and privacy notice still need their own sign-off.
 
 ### TELE-26 Release ids have no order: remote config's `build_min`, and the server's id
 
