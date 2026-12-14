@@ -1218,7 +1218,17 @@ unbuilt. After this WP:
 **Read first.** TELE-20's Built paragraph and Still open; PKG-29; `euc_package` `symbols.rs`
 and `build_release`; `euc_build::BuildProfile::plan`.
 
+**Change.** `euc_package`: `src/symbols.rs`, new `src/release_build.rs`, `src/lib.rs`, `src/bin/euc-package.rs`, `Cargo.toml` (`tools` turns on `euc_diagnostics/debuginfo`), `tests/symbols.rs`, `tests/ship_features.rs`. `euc_build/src/profile.rs` (`BuildHost::detect`, `BuildPaths::detect`, `BuildProfile::get_or_engine`); `xtask/src/build.rs` uses them.
+
+**API.** `symbols::MAX_DEBUGINFO_BYTES`; `SymbolsPolicy::publish(store, shipping, debuginfo, no_debuginfo)`; `release_build::{RELEASE_PROFILE, release_build_plan}`; `euc_build::BuildHost::detect`, `BuildPaths::detect`, `BuildProfile::get_or_engine`. The command gains `--no-debuginfo`.
+
+**Tests.** `tests/symbols.rs` `symbolicate_shows_file_and_line_from_the_stored_debuginfo` (a fixture built with line tables: names only without debuginfo, `fixture.rs` and a line in `crash_here` with it) and `a_shipping_pack_stores_debuginfo_by_default`; `release_build` `the_pack_build_is_the_shipping_profile_with_line_tables_and_the_remap`; `ship_features` `a_clean_game_passes_the_check_and_is_built` now sees the profile's build line.
+
+**Settings.** None.
+
 **Done when.** `cargo test -p euc_package` with a test for each, and `cargo run -p xtask -- ci`.
+
+**Review.** No shipping build links gimli (only the packer's `tools`); the server image keeps debuginfo by default as a shipped build; a game workspace with no `ci/profiles.ron` uses the engine's.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md),
 [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (crash symbolication).
