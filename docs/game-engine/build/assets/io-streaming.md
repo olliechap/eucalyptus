@@ -1521,11 +1521,25 @@ code in `euc_platform`: a person reads it (module spec, Human review required).
 |---|---|---|---|
 | P4 | M | IO-06 | todo |
 
-**Scope.** Filed by IO-06. A mesh whose `.meta` asks for LODs cooks them with the pipeline's
+**Read first.** IO-06's Built paragraph (`LevelStreamer`, `StreamedAsset::detail_m`, the texture split in `write_release`); `euc_asset_format/src/texture_stream.rs`; `euc_asset_pipeline/src/mesh.rs` (`simplify_mesh`, `encode_cooked_mesh`, `decode_cooked_mesh_with_meshlets`); `cook.rs` (the scene cook's mesh loop, `texture_levels`, `write_release`); `content.rs` (`cooked_scene`, `streamed_texture`); `collider.rs` (`ColliderAssetSettings::from_importer`, how importer settings read).
+
+**Change.** New `euc_asset_pipeline/src/mesh_lod.rs` (the settings, the LOD set and level records, the split); `mesh.rs` (a cooked mesh's bytes may be a LOD set or a level: the decoders read the mesh inside); `cook.rs` (the scene cook makes LODs where the `.meta` asks; `write_release` splits a LOD set into package levels; the build id names it); `content.rs` (`cooked_scene` reads a split mesh's finest level; `Content::streamed_mesh` and `StreamedMesh`); `lib.rs` exports; the asset-pipeline guide page if it lists importer options.
+
+**API.** Decided here (the Scope's three questions, under the standing instruction; a person confirms): **Importer option**: `lods` (Int 0 to 6, default 0) and `lod_ratio` (Float 0.1 to 0.9, default 0.5) in a mesh source's `.meta`: LOD k keeps `ratio^k` of the triangles. **Error record**: each LOD's geometric error in metres in the mesh's space (`simplify_mesh`'s error times the mesh's extent), carried by every level so level 0 alone tells the streamer each level's detail; the finest level's error is 0. **Collider and meshlets**: the collider is cooked from the finest mesh only (physics wants the exact shape, and a collider does not stream); each LOD is a whole cooked mesh with meshlets of its own, so the meshlet path draws any level. Records: `MLDS` (the cook's artifact: every LOD with its error, coarsest first, the finest last) and `MLOD` (one package level: its index, every level's error, its mesh). `MeshLodSettings::from_importer`, `cook_mesh_lods(mesh, finest_bytes, settings) -> Vec<u8>`, `split_mesh_levels(bytes) -> Option<Vec<Vec<u8>>>`, `MeshLevel::{encode, decode}`, `mesh_level_errors(bytes)`; `Content::streamed_mesh(path) -> StreamedMesh { id, coarsest: MeshIr, errors_m }` with `StreamedMesh::asset(center, radius) -> Option<StreamedAsset>`.
+
+**Steps.** Filed by IO-06. A mesh whose `.meta` asks for LODs cooks them with the pipeline's
 `simplify_mesh` and stores them as package levels, coarsest first, each a whole cooked mesh with
 its geometric error, so `LevelStreamer` streams them as it streams texture mips and
 `Content` reads the finest whole. Decide the importer option, the error record and whether a
 mesh's collider and meshlets follow its LODs.
+
+**Tests.** `cook_tests.rs` `meshes_with_lods_cook_into_levels_that_stream`: a mesh with `lods: 2` cooks an `MLDS` whose decode is the finest mesh, and a release package of three levels, coarsest first with fewer triangles and falling errors; `Content::scene` reads the finest whole (the same mesh as a cook without LODs); `Content::streamed_mesh` gives level 0 and the errors, and a `LevelStreamer` brings the finer levels up close and drops them far away; a mesh without `lods` keeps its bytes and one level. `mesh_lod.rs` unit tests: the records round-trip and refuse hostile counts and truncation; bad `lods` and `lod_ratio` values are refused naming the key.
+
+**Settings.** None: the LODs are a per-asset `.meta` option, not a module setting.
+
+**Done when.** The tests above; `cargo test -p euc_asset_pipeline` and `-p euc_io`; `cargo run -p xtask -- check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** A package without LOD meshes keeps its bytes and build id; hostile level records error before allocating (module rule 1); the collider comes from the finest mesh; `MSH2` readers see a mesh whatever record holds it.
 
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-06;
 [asset-pipeline.md](../../modules/assets/asset-pipeline.md).
