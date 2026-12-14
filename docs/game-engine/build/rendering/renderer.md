@@ -5103,7 +5103,13 @@ studio, the tools and REND-48's re-layout, which REND-52's Goal named. Afterward
 feature frees what it made, and the `render_*` agent tools keep one device across calls
 (`agent_surface.rs` opens `Device::headless()` per call today), as REND-52's Goal foresaw.
 
-**Scope.** Each feature crate's `RenderFeature` answers `destroy` with every GPU resource it
+**Read first.** REND-52's WP and Built paragraph (`RenderFeature::destroy`, `forget_view`, what the device interns); `euc_renderer/src/feature.rs` (`destroy`'s contract); each feature crate's `RenderFeature` impl and the GPU objects it keeps in fields; `euc_renderer/src/agent_surface.rs` (`RenderSurface`, `device()`).
+
+**Change.** `destroy` on the features of `euc_materials` (with `Drop` for `MaterialRuntime`), `euc_lighting` (with `ProbePages::destroy`, `TemporalAtrous::destroy`), `euc_env_render` (`WindGpu`, `AtmosphereGpu`, `FogGpu`, `CloudGpu`), `euc_post` (with `Upscaler::destroy`, FSR's), `euc_vfx`, `euc_terrain_render` (terrain and ground cover), `euc_geometry` (culling with `MeshletPath::destroy`, impostors, skinning), `euc_char_render`, `euc_world_render` (HLOD) and `euc_renderer_vt` (with `VtGpu::destroy`); `RenderSurface` keeps one device.
+
+**API.** `RenderFeature::destroy` overridden by each shipped feature (no new trait method). Additive: `Upscaler::destroy(&mut self, &Device)` with a default that does nothing; `VtGpu::destroy(self, &Device)`; `ProbePages::destroy`, `TemporalAtrous::destroy`; `destroy(self, &Device)` on the environment GPU parts; `RenderSurface::device()` and `RenderSurface: Clone` (a clone shares the device). No `euc_rhi` change.
+
+**Steps.** Each feature crate's `RenderFeature` answers `destroy` with every GPU resource it
 made that is not interned by the device (bind group layouts and pipelines stay interned, as
 REND-52 chose). The `render_*` agent tools keep one device across calls. No `euc_rhi` change is
 expected; if one is needed, it takes the architect's sign-off.
@@ -5114,8 +5120,12 @@ cover), built, drawn and dropped three times on one device, returns `Device::lab
 and the counts of textures, buffers, views, samplers and bind groups to where they were.
 N `render_*` tool calls leave the device's labelled bytes where the first call left them.
 
+**Settings.** None.
+
 **Done when.** `cargo test` of the touched crates on lavapipe; `cargo run -p xtask -- check-plan`;
 `cargo run -p xtask -- ci`.
+
+**Review.** Nothing a feature hands to the renderer's pool or scene is destroyed twice; shared handles (material bindings, VT binding table, ground cover handle) are cleared so a clone held elsewhere does not keep a freed handle; a lost device is replaced on the next tool call.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md); REND-52's Built paragraph (Choices).
 
