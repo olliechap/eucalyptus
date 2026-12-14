@@ -2440,7 +2440,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | — | review |
+| P4m | S | — | done |
 
 **Goal.** Filed for the Decision Maker under RHI-40's rule that errors the newer validation layer
 finds get fixed or filed, never filtered. With the 1.4.304 layer, the full ci at main c4ddb964
@@ -2470,3 +2470,5 @@ validation layer reports an error during the run; the choice goes in the PR.
 **Built (review).** The view was the RHI's, not the post feature's: `Device::create_texture` made a whole-texture view for every texture, and Vulkan forbids a view of an image with no sampled, storage or attachment usage. `TextureUsage::has_view_usage` now decides it: a copy-only texture such as `post.capture.<stage>` (and `euc_lighting`'s copy-only capture targets) gets no default view, and a bind group that binds one is refused by name before wgpu sees it. Copies in and out, and `read_texture`, need no view. The capture copy keeps `COPY_SRC | COPY_DST`, so no usage was added. Test: `euc_rhi`'s `a_copy_only_texture_gets_no_view_and_still_copies` (no default view, the copy and readback match, no wgpu validation error); it fails with views made for every texture. With the 1.4.304 layer, `euc_verify`'s `every_tool_example_runs_in_a_fresh_session` logged `VUID-VkImageViewCreateInfo-image-04441` on `post.capture.Final` three times without the change and none with it. The test was not made to fail on a layer error: the layer's messages go to the log, not to `take_validation_errors`, and catching them is RHI work of its own. `euc_rhi`'s tests (CTS 465 included) pass.
 
 **Spec.** [Post and upscaling](../../modules/rendering/post-upscaling.md), capture tools.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-14): `reviews/done-sweep/sweep7-ruling.md` row 5: MARK; built in #1076 (`b1f83e628`, the squash of PR head `47198d2ff`, whose tree `be01d689` equals the squash's), reviewed in `reviews/p4m-pr1076-review.md` (APPROVE; the protected-file sign-off for `euc_rhi`). Its gate, `ci-logs/p4m/post32/gate-47198d2f.log`, is a full `xtask ci` of that tree: plain `ci ok`, parallel on the 1.4.304 layer, 0 VUID and 0 SIGSEGV where main `d446d36a0`'s ci logged 04441 on `post.capture.Final`; `a_copy_only_texture_gets_no_view_and_still_copies` (it fails with a view for every texture) and `every_tool_example_runs_in_a_fresh_session` pass. Main then moved only by #1077 (docs). The review's follow-up is RHI-41 (todo): layer errors into the device's log, and `make_view` refusing a copy-only texture.
