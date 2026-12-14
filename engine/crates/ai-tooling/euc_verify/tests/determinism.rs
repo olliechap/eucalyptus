@@ -373,7 +373,11 @@ fn a_packed_wave_order_holds_on_the_checkers_shuffled_jobs() {
     );
     // The ready queue (ECS-12d) runs the whole segment as jobs, the packed wave's two systems
     // and the one after them; the waves stay the plan's diagnostic view.
-    assert_eq!(jobs.stats().completed, 3, "the segment's three systems ran as jobs");
+    assert_eq!(
+        jobs.stats().completed,
+        3,
+        "the segment's three systems ran as jobs"
+    );
     let mut query = run.world.query::<&Paint>();
     let paint: Vec<Paint> = query.iter(&run.world).cloned().collect();
     assert_eq!(
