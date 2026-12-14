@@ -1574,7 +1574,7 @@ fn a_scene_reads_its_split_textures_whole_or_streamed() {
             Some(&out),
         )
         .unwrap();
-    let content = Content::open(ContentSource::at(&out.join("pc-client"))).unwrap();
+    let content = Content::open(ContentSource::at(out.join("pc-client"))).unwrap();
     let embedded = |source: &TextureSource| match source {
         TextureSource::Embedded(image) => image.clone(),
         TextureSource::External(path) => panic!("external {path}"),
