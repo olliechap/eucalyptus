@@ -523,7 +523,7 @@ fn play_frame(
         .map(|kind| RawInputEvent {
             device: DeviceId::MOUSE,
             t_ns: *t,
-            kind: kind.clone(),
+            kind: *kind,
         })
         .collect();
     map.process(P0, &events, *t + 1);
