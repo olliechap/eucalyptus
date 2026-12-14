@@ -1100,7 +1100,7 @@ unchanged; `cargo test -p euc_geometry` passes with `EUC_REQUIRE_GPU=1`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | TERR-34, GEOM-28 | review |
+| P4w | L | TERR-34, GEOM-28 | done |
 
 **Goal.** Filed by `reviews/terr34-scope-ruling.md` (C8): admitted means drawable. For every
 capacity `GpuScene` admits on a device (REND-48's `data_limit`), every buffer the cull, the late
@@ -1181,6 +1181,8 @@ CullStats { tested: 2138724, frustum_culled: 1702341, visible: 1818, distance_cu
 draws: 9, impostors: 2491, .. }` with an empty validation log. It prints the same under
 `EUC_RHI_WEB_PROFILE=1` (WebGPU's default limits). Logs: `ci-logs/p4w/geom30-gate.log`,
 `ci-logs/p4w/geom30-gate-web.log`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-14): `reviews/done-sweep/sweep7-ruling.md` row 3: MARK WITH CARRY (VER-20: the cost of the one visible list's append in TERR-18's `bench_forest_dense` on reference hardware; VER-23: the no-indirect-count path in desktop Chrome on a real GPU, with VER-49's line); built in #1067 (`dbdad1f4e`, the squash of PR head `45e05a4f4`, whose tree equals the squash's), reviewed in `reviews/p4w-pr1067-review.md` (APPROVE WITH CONDITIONS; C1 to C4 met on main: C1 by main's full ci and the stamped web-profile gate at `24e4f821f`, `ci-logs/p4w/geom30-gate-web-24e4f821f.log`, `drawn` with visible 1,818 and draws 9; C2 by `xtask web-3d` at `cd763332f` matching `goldens/web/web_3d.png`, `ci-logs/p4w/geom30-web3d-cd763332f.log`; C3 the step comment in `ci/pre-merge.ron` as approved; C4 the terrain and geometry specs and `progress.md`); F2 filed as GEOM-32. Done when: main `d446d36a0`'s full ci (`ci-logs/dm/main-d446d36a-full-ci.log`) prints `drawn` at the "foliage forest_dense gate" step (2,138,724 instances, visible 1,818, draws 9, impostors 2,491) and passes every `euc_geometry` test, the named ones included; the geometry spec and `progress.md` say the per-view lists are bounded. The review's N2, N4 and N5 are not taken (`sweep7-ruling.md` O3).
 
 ### GEOM-32 The instance cull's and batcher's dispatches past 65,535 workgroups
 
