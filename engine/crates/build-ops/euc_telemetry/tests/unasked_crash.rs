@@ -92,6 +92,7 @@ fn signed(regions: &[&str], generation: u64, upload: Option<bool>, seed: &[u8; 3
                 rollout_percent: 100,
                 region: None,
                 build_min: None,
+                builds: Vec::new(),
             })
             .into_iter()
             .collect(),

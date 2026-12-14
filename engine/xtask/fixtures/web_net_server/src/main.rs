@@ -36,7 +36,7 @@ use euc_replication::{replication_channels, NetClassDesc, ReplicationConfig, Rep
 use euc_server::{
     bind_server_endpoint, DedicatedServerDesc, DedicatedServerHost, ServerTelemetryDesc,
 };
-use euc_telemetry::{BuildId, EventRegistry, TelemetrySettings};
+use euc_telemetry::{EventRegistry, TelemetrySettings};
 use euc_transport::{
     ChannelLayout, ClientId, ConnectToken, EndpointDesc, Key, NetClock, NetInstant, TokenMinter,
     TRANSPORT_SETTINGS, USER_DATA_BYTES,
@@ -185,7 +185,7 @@ fn run() -> Result<(), String> {
         telemetry: ServerTelemetryDesc {
             registry: EventRegistry::engine().map_err(|e| format!("telemetry: {e}"))?,
             settings: TelemetrySettings::default(),
-            build: BuildId(0),
+            build: None,
         },
     })
     .map_err(|e| format!("host: {e}"))?;

@@ -1163,7 +1163,7 @@ included. The game's privacy notice says what, if anything, is sent before you c
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PKG-14 | todo |
+| P4 | S | PKG-14 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 11 (PKG-14), from its Built
 notes "for the telemetry owner". A release id is packaging's content-derived 128-bit `build_id`,
@@ -1195,6 +1195,8 @@ an entry for a later release does not apply to an earlier one; `cargo run -p xta
 
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (remote config);
 [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (the manifest); PKG-14.
+
+**Built (review).** Decision (taken under Ollie's standing instruction for this batch to go with the recommended option; a person confirms in review): an entry names its releases in `builds`, a list of release ids, not an ordered sequence. Release ids are content-derived and nothing assigns releases an order today (no channel or publish counter exists), so a list is exact and needs no manifest change; the config tool expands "this release and later" from the publish records. Migration: `build_min` stays readable and an entry carrying it is ignored with a reason naming `builds`; builds before TELE-26 refuse a document with `builds`. Deviation: a server image has no installed manifest, so the server cannot use `installed_release`; the image config's `Env` sets `EUC_RELEASE` to its `build_id` and `euc_server::running_release` reads it, 0 (`dev`) without it. `cargo test -p euc_telemetry -p euc_server` and `euc_package --features tools` (`server_image`, `integrity`) pass. Not done: the server does not yet stamp its crash reports' release (`euc_diagnostics`), which the client does.
 
 ## Module rules for implementers
 

@@ -441,7 +441,7 @@ the dedicated server host still takes its `BuildId` from its caller, and remote 
 no order (both noted for the telemetry owner); `EUC_BUILD_IDENTITY`, the soak's source-tree
 identity, is a different thing and stays.
 
-Still open, filed as TELE-26 (sweep-all-a1-ruling row 11): remote config's `build_min` against an id with no order, and the dedicated server's id from its manifest.
+Still open, filed as TELE-26 (sweep-all-a1-ruling row 11): remote config's `build_min` against an id with no order, and the dedicated server's id from its manifest. TELE-26 (review) answered both: entries name releases in `builds`, and the server image sets `EUC_RELEASE`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 11: MARK WITH FILING (TELE-26); built in #988 (`c048aecb2`); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 

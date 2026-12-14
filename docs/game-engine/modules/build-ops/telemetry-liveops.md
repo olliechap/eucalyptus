@@ -58,7 +58,7 @@
 
 **Done (redacted crash messages, PLAT-30, done).** `CrashUpload::from_report` reduces the message to its shape before it cuts it to `MAX_MESSAGE` (the device's home folder as `~`, IP and email addresses as `<redacted>`, through diagnostics' `redact_text`), so a cut never leaves part of an address, and redacts frames that are not module offsets; `from_report_with_home` takes the home folder, and `from_report_full_message` is the opt-in full message. Hang reports upload the same way, and `minimal` is unchanged.
 
-**Built (the release id, PKG-14, done).** `BuildId` is packaging's 128-bit release id, written as 32 hex digits; ingest reads 1 to 32 digits, so events and crashes from builds that sent the old 64-bit id read as the same number while those builds are live. The game client passes the installed manifest's id to `TelemetryClient`; a development run sends 0. Remote config's `build_min` is still a `u64` compared against the wider id, and a content-derived id has no order, so it does not yet mean "newer than"; the dedicated server host still takes its id from its caller. Both are TELE-26.
+**Built (the release id, PKG-14, done).** `BuildId` is packaging's 128-bit release id, written as 32 hex digits; ingest reads 1 to 32 digits, so events and crashes from builds that sent the old 64-bit id read as the same number while those builds are live. The game client passes the installed manifest's id to `TelemetryClient`; a development run sends 0. Since TELE-26 (review) a remote config entry names the releases it is for in `builds` (release ids, 32 hex digits, from the publish records; "this release and later" is the list the config tool keeps as releases ship), a development build (0) is never named, and an entry that still carries `build_min` is ignored with a reason naming `builds`; builds before TELE-26 refuse a document with `builds`, so a game names releases only once none is live. The dedicated server host reads its release id from `EUC_RELEASE` (`euc_telemetry::RELEASE_ENV`), which the server image's config sets to its `build_id` (a server image has no installed manifest), and reports 0 (`dev`) without it; `ServerTelemetryDesc::build` is `None` for that and `Some` only for tests and tools.
 
 **Still to do.** platform minidumps in `CrashUpload` (TELE-18; diagnostics' text report is read instead), symbols for Windows and macOS builds (TELE-19), each game's region policy document (written and signed off by a person; see Region policy), the account's consent and residency region checked by the service (TELE-11; the telemetry id it maps from is TELE-13) and the residency region from online services (ONLN-13, review; the game passes it to `set_account`), a rule for changing a shipped event (TELE-16), `telemetry.trace_export`, experiments, heatmaps, alerts, regression tasks, the agent surface and the ingest service as `euc_telemetry_svc`. Interface request to diagnostics: write the build id and session id into the local crash report (and the GPU and recent span names), so telemetry does not have to supply them.
 
@@ -105,7 +105,7 @@ and regression tasks. P7 keeps the same pipeline at flagship concurrency.
 6. **Performance stream**: frame time, hitch flag, camera cell id, sim tick microseconds, downstream bytes. Sampled: 1 Hz steady, every hitch. This is what heatmaps aggregate.
 7. **Gameplay events**: session start and end, death, weapon used. The game registers them. The SDK does not scrape ECS.
 8. **Ingest service**: validate schema, drop unknown names, write to a column store partitioned by day and region. p99 durable under 200 ms.
-9. **`RemoteConfig`**: a document of `{cvar, value, rollout_percent, region, build_min}`. Signed. Clients poll every 60 s and on session start. A value that fails the cvar's type or range is ignored and reported. Last good document is cached.
+9. **`RemoteConfig`**: a document of `{cvar, value, rollout_percent, region, builds}` (`builds`: the releases an entry is for, by release id; `build_min` retired by TELE-26). Signed. Clients poll every 60 s and on session start. A value that fails the cvar's type or range is ignored and reported. Last good document is cached.
 10. **`Experiment`**: id, variants, metric name, assignment salt. Assignment is `hash(account_id, experiment_id) % 100`. Exposure is an event the first time the client applies the variant. Analysis is offline; this crate does not pick a winner.
 11. **`Heatmap`**: ingest bins performance and death events into cell-sized buckets (the world-partition cell, 128 m). Queries return counts. Raw positions older than 24 h are deleted; the buckets stay for the season.
 12. **Alerts**: budget breaches (tick p99, crash-free session rate, queue time) page the on-call channel. A breach that repeats for 3 nights files a telemetry task.
@@ -292,7 +292,7 @@ pub struct CrashUpload {
 #[derive(Clone, Debug)]
 pub struct RemoteConfig {
     pub generation: u64,
-    pub entries: Vec<ConfigEntry>,   // cvar name, value, rollout, region, build_min
+    pub entries: Vec<ConfigEntry>,   // cvar name, value, rollout, region, builds
     pub signature: Signature,
 }
 
