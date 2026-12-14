@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use crate::web::{console_lines, evaluate, listen, page_errors};
 
-pub const USAGE: &str = "cargo run -p xtask -- web-net [--out <dir>] [--allow-missing chromium]   (a browser client through the WebTransport gateway, KERN-45)";
+pub const USAGE: &str = "cargo run -p xtask -- web-net [--out <dir>] [--allow-missing chromium] [--cluster]   (a browser client through the WebTransport gateway, KERN-45; --cluster: through a fleet server's gateway on the local kind cluster, TRAN-43)";
 
 /// The page fixture's manifest, from the engine folder.
 pub const FIXTURE_NET: &str = "xtask/fixtures/web_net/Cargo.toml";
@@ -64,15 +64,27 @@ pub const FAILED_LINE: &str = "euc: net failed";
 /// The server's token line, which is never written to a log.
 const TOKEN_LINE: &str = "web-net-server token ";
 
-/// `web-net`'s arguments: the output folder (default `<target>/web-net`) and whether a missing
-/// browser toolchain skips the run.
-pub fn parse(args: &[String], target: &Path) -> Result<(PathBuf, bool), String> {
-    let mut out = target.join("web-net");
+/// `web-net`'s arguments.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Parsed {
+    /// The output folder (default `<target>/web-net`, or `<target>/web-net-cluster`).
+    pub out: PathBuf,
+    /// Whether a missing browser toolchain skips the run.
+    pub allow_missing: bool,
+    /// The cluster mode (TRAN-43, `web_net_cluster`).
+    pub cluster: bool,
+}
+
+/// Reads `web-net`'s arguments.
+pub fn parse(args: &[String], target: &Path) -> Result<Parsed, String> {
+    let mut out = None;
     let mut allow_missing = false;
+    let mut cluster = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--out" => out = args.next().ok_or("--out needs a folder")?.into(),
+            "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a folder")?)),
+            "--cluster" => cluster = true,
             "--allow-missing" => match args.next().map(String::as_str) {
                 Some("chromium") => allow_missing = true,
                 other => {
@@ -84,7 +96,24 @@ pub fn parse(args: &[String], target: &Path) -> Result<(PathBuf, bool), String> 
             other => return Err(format!("web-net: unknown argument {other}\n{USAGE}")),
         }
     }
-    Ok((out, allow_missing))
+    // A cluster run fails, never passes, without what it needs (review C5).
+    if cluster && allow_missing {
+        return Err(format!(
+            "web-net: --cluster cannot be skipped: it takes no --allow-missing\n{USAGE}"
+        ));
+    }
+    let out = out.unwrap_or_else(|| {
+        target.join(if cluster {
+            "web-net-cluster"
+        } else {
+            "web-net"
+        })
+    });
+    Ok(Parsed {
+        out,
+        allow_missing,
+        cluster,
+    })
 }
 
 /// A child process killed when dropped, with its stdout lines arriving on a channel.
@@ -664,10 +693,33 @@ mod tests {
         let target = Path::new("/t");
         assert_eq!(
             parse(&[], target).unwrap(),
-            (PathBuf::from("/t/web-net"), false)
+            Parsed {
+                out: PathBuf::from("/t/web-net"),
+                allow_missing: false,
+                cluster: false
+            }
         );
         let args = ["--out", "o", "--allow-missing", "chromium"].map(String::from);
-        assert_eq!(parse(&args, target).unwrap(), (PathBuf::from("o"), true));
+        assert_eq!(
+            parse(&args, target).unwrap(),
+            Parsed {
+                out: PathBuf::from("o"),
+                allow_missing: true,
+                cluster: false
+            }
+        );
+        assert_eq!(
+            parse(&["--cluster".into()], target).unwrap(),
+            Parsed {
+                out: PathBuf::from("/t/web-net-cluster"),
+                allow_missing: false,
+                cluster: true
+            }
+        );
         assert!(parse(&["--allow-missing".into(), "deny".into()], target).is_err());
+        let both = ["--cluster", "--allow-missing", "chromium"].map(String::from);
+        assert!(parse(&both, target)
+            .unwrap_err()
+            .contains("--cluster cannot be skipped"));
     }
 }

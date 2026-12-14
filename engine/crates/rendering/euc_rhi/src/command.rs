@@ -2308,6 +2308,45 @@ mod tests {
         assert_eq!(device.attachment_view_count(texture), 0);
     }
 
+    /// POST-32: a copy-only texture gets no view, which Vulkan forbids for it
+    /// (VUID-VkImageViewCreateInfo-image-04441), and still takes copies in and out.
+    #[test]
+    fn a_copy_only_texture_gets_no_view_and_still_copies() {
+        let Some(device) = Device::headless_for_test() else {
+            return;
+        };
+        let source = device
+            .create_texture(&TextureDesc::d2(
+                "source",
+                4,
+                4,
+                Format::Rgba8Unorm,
+                TextureUsage::COLOR_TARGET | TextureUsage::COPY_SRC,
+            ))
+            .unwrap();
+        let copy = device
+            .create_texture(&TextureDesc::d2(
+                "copy",
+                4,
+                4,
+                Format::Rgba8Unorm,
+                TextureUsage::COPY_SRC | TextureUsage::COPY_DST,
+            ))
+            .unwrap();
+        assert!(device.has_default_view(source));
+        assert!(!device.has_default_view(copy));
+        device.submit_with("fill and copy", |encoder| {
+            encoder.begin_render_pass(&clear(ViewRef::Texture(source), 153));
+            encoder.end_render_pass();
+            let region = crate::TextureRegion::full(4, 4);
+            encoder.copy_texture(source, &region, copy, &region);
+        });
+        assert_eq!(device.read_texture(copy, 0, 0).unwrap().bytes[0], 153);
+        assert!(device.take_validation_errors().is_empty());
+        device.destroy_texture(copy);
+        device.destroy_texture(source);
+    }
+
     /// RHI-32: a submitted list's breadcrumbs go back to the device, and the next encoder's
     /// passes take their memory with their own names and no stale pipelines.
     #[test]

@@ -65,6 +65,14 @@ PROTOCOL=$((0x4555435f464c4545))
 UNJOINED_S=60
 # The two regions and their beacons' host ports.
 REGIONS=(local-a local-b)
+# The WebTransport gateway (TRAN-43; reviews/tran43-design-ruling.md C3): a second container in
+# local-a's servers only, so local-b's take UDP players only (ONLN-31's region without one). Its
+# container port, the loopback relay source the fixture trusts, and the one page origin it
+# admits, which `xtask web-net --cluster` serves its page on.
+GATEWAY_REGION=local-a
+GATEWAY_PORT=4433
+RELAY_SOURCE=127.0.0.13
+WEB_ORIGIN=http://127.0.0.1:47811
 BEACON_PORT=40001
 BEACON_HOST_PORTS=(40101 40102)
 
@@ -155,7 +163,7 @@ for pair in "${REMAP[@]}"; do
   SHIP_RUSTFLAGS="$SHIP_RUSTFLAGS --remap-path-prefix=$pair"
   SHIP_CFLAGS="${SHIP_CFLAGS:+$SHIP_CFLAGS }-ffile-prefix-map=$pair"
 done
-say "building the fixture server, the beacon, the services, the fleet probe and the key copier (static, no tools)"
+say "building the fixture server, the beacon, the services, the fleet probe, the key copier and the gateway (static, no tools)"
 (cd "$ENGINE" && RUSTFLAGS="$SHIP_RUSTFLAGS" CFLAGS="$SHIP_CFLAGS" CXXFLAGS="$SHIP_CFLAGS" \
   CARGO_TARGET_DIR="$TARGET_DIR" \
   cargo build -q "${SHIP[@]}" -p euc_online --example fleet_fixture)
@@ -167,9 +175,13 @@ say "building the fixture server, the beacon, the services, the fleet probe and 
 (cd "$ENGINE" && RUSTFLAGS="$SHIP_RUSTFLAGS" CFLAGS="$SHIP_CFLAGS" CXXFLAGS="$SHIP_CFLAGS" \
   CARGO_TARGET_DIR="$TARGET_DIR" \
   cargo build -q "${SHIP[@]}" -p euc_keycopy --bin euc-keycopy)
+# The WebTransport gateway (TRAN-43, C8): packed the same way, run beside the fixture.
+(cd "$ENGINE" && RUSTFLAGS="$SHIP_RUSTFLAGS" CFLAGS="$SHIP_CFLAGS" CXXFLAGS="$SHIP_CFLAGS" \
+  CARGO_TARGET_DIR="$TARGET_DIR" \
+  cargo build -q "${SHIP[@]}" -p euc_webtransport_gw --bin euc-webtransport-gw)
 # The local CA's tool: a tools build for the host only, never packed.
 (cd "$ENGINE" && cargo build -q -p euc_online_svc --features tools --bin euc-local-certs)
-CERTS="$ENGINE/target/debug/euc-local-certs"
+CERTS="${CARGO_TARGET_DIR:-$ENGINE/target}/debug/euc-local-certs"
 REL="$TARGET_DIR/x86_64-unknown-linux-gnu/release"
 rm -rf "$OUT/images"/*
 (cd "$ENGINE" && cargo run -q -p euc_package --bin euc-package -- package --target linux-server \
@@ -190,6 +202,9 @@ rm -rf "$OUT/images"/*
 (cd "$ENGINE" && cargo run -q -p euc_package --bin euc-package -- package --target linux-server \
   --game euc_keycopy --product key-copier --binary "$REL/euc-keycopy" \
   --port 1 --no-symbols --out "$OUT/images")
+(cd "$ENGINE" && cargo run -q -p euc_package --bin euc-package -- package --target linux-server \
+  --game euc_webtransport_gw --product webtransport-gw --binary "$REL/euc-webtransport-gw" \
+  --port "$GATEWAY_PORT" --no-symbols --out "$OUT/images")
 FIXTURE_OCI="$OUT/images/fleet-fixture-server-linux-x86_64.oci"
 BEACON_OCI="$OUT/images/online-beacon-server-linux-x86_64.oci"
 # descriptor <oci dir> <field>: one field of images/server.json.
@@ -211,6 +226,9 @@ PROBE_IMAGE="docker.io/euc/fleet-probe@${PROBE_DIGEST}"
 KEYCOPY_IMAGE="docker.io/euc/key-copier@${KEYCOPY_DIGEST}"
 FIXTURE_IMAGE="docker.io/euc/fleet-fixture@${FIXTURE_DIGEST}"
 BEACON_IMAGE="docker.io/euc/online-beacon@${BEACON_DIGEST}"
+GATEWAY_OCI="$OUT/images/webtransport-gw-server-linux-x86_64.oci"
+GATEWAY_DIGEST=$(descriptor "$GATEWAY_OCI" oci_digest)
+GATEWAY_IMAGE="docker.io/euc/webtransport-gw@${GATEWAY_DIGEST}"
 
 # ---- the cluster ------------------------------------------------------------------------------
 say "creating the kind cluster ${CLUSTER} (${NODE_IMAGE%%@*})"
@@ -263,6 +281,8 @@ tar -C "$PROBE_OCI" -cf - . | docker exec -i "$NODE" ctr -n k8s.io images import
   --base-name docker.io/euc/fleet-probe --digests --platform linux/amd64 - >/dev/null
 tar -C "$KEYCOPY_OCI" -cf - . | docker exec -i "$NODE" ctr -n k8s.io images import \
   --base-name docker.io/euc/key-copier --digests --platform linux/amd64 - >/dev/null
+tar -C "$GATEWAY_OCI" -cf - . | docker exec -i "$NODE" ctr -n k8s.io images import \
+  --base-name docker.io/euc/webtransport-gw --digests --platform linux/amd64 - >/dev/null
 
 say "installing Agones ${AGONES_VERSION}"
 "$KUBECTL" create namespace agones-system >/dev/null
@@ -321,6 +341,15 @@ TLS_FINGERPRINT=$("$CERTS" leaf "$OUT/keys/ca" "$OUT/keys/tls-1" \
 "$KUBECTL" -n "$SVC_NAMESPACE" create configmap euc-test-ca \
   --from-file=ca.crt="$OUT/keys/ca/ca.crt" >/dev/null
 
+# The gateway's own leaf (C4): P-256, valid 13 days, for the node's address, issued fresh on
+# every run and never from the CA. Its SHA-256 is what the page pins; it is not secret. The key
+# goes only into its own Secret in the fleet namespace, which only the init step mounts.
+GATEWAY_SHA256=$("$CERTS" webtransport "$OUT/keys/gateway" "$NODE_IP" | sed -n 's/^sha256 //p')
+[ -n "$GATEWAY_SHA256" ] || die "euc-local-certs printed no sha256 for the gateway's leaf"
+GATEWAY_ISSUED=$(date +%s)
+"$KUBECTL" -n "$NAMESPACE" create secret generic euc-gateway-tls \
+  --from-file=tls.crt="$OUT/keys/gateway.crt" --from-file=tls.key="$OUT/keys/gateway.key" >/dev/null
+
 "$KUBECTL" apply -f "$HERE/rbac.yaml" >/dev/null
 say "the services' account may do (kubectl auth can-i --list):"
 "$KUBECTL" auth can-i --list -n "$NAMESPACE" \
@@ -332,11 +361,27 @@ render() {
     -e "s|@PROTOCOL@|$PROTOCOL|g" -e "s|@UNJOINED@|$UNJOINED_S|g" -e "s|@KEYCOPY_IMAGE@|$KEYCOPY_IMAGE|g" \
     "$1"
 }
+# render_fleet <region>: the fleet with its gateway in GATEWAY_REGION, and without one elsewhere
+# (the lines between the "gateway:" markers removed).
+render_fleet() {
+  if [ "$1" = "$GATEWAY_REGION" ]; then
+    render "$HERE/fleet.yaml.in" "$1" "$FIXTURE_IMAGE" "$FIXTURE_PORT" \
+      | sed -e "s|@GATEWAY_IMAGE@|$GATEWAY_IMAGE|g" -e "s|@GATEWAY_PORT@|$GATEWAY_PORT|g" \
+        -e "s|@RELAY_SOURCE@|$RELAY_SOURCE|g" -e "s|@WEB_ORIGIN@|$WEB_ORIGIN|g" \
+        -e "s|@GATEWAY_KEYCOPY_ARGS@|, \"/gateway-secret/tls.crt\", \"/gateway-tls/tls.crt\", \"/gateway-secret/tls.key\", \"/gateway-tls/tls.key\"|" \
+        -e "s|@FIXTURE_GATEWAY_ARGS@|, \"--gateway\", \"$RELAY_SOURCE\"|"
+  else
+    render "$HERE/fleet.yaml.in" "$1" "$FIXTURE_IMAGE" "$FIXTURE_PORT" \
+      | sed -e '/# gateway: begin/,/# gateway: end/d' \
+        -e 's|@GATEWAY_KEYCOPY_ARGS@||' -e 's|@FIXTURE_GATEWAY_ARGS@||'
+  fi
+}
 REGION_ARGS=()
 for i in "${!REGIONS[@]}"; do
   region=${REGIONS[$i]}
-  render "$HERE/fleet.yaml.in" "$region" "$FIXTURE_IMAGE" "$FIXTURE_PORT" \
-    > "$OUT/manifests/fleet-$region.yaml"
+  render_fleet "$region" > "$OUT/manifests/fleet-$region.yaml"
+  grep -q '@[A-Z_]*@' "$OUT/manifests/fleet-$region.yaml" \
+    && die "fleet-$region.yaml still holds a placeholder"
   render "$HERE/beacon.yaml.in" "$region" "$BEACON_IMAGE" "$BEACON_PORT" "${BEACON_HOST_PORTS[$i]}" \
     > "$OUT/manifests/beacon-$region.yaml"
   "$KUBECTL" apply -f "$OUT/manifests/fleet-$region.yaml" -f "$OUT/manifests/beacon-$region.yaml" >/dev/null
@@ -398,6 +443,12 @@ token_key=$OUT/keys/token-key
 join_key=$OUT/keys/join-key
 kubectl=$KUBECTL
 kubeconfig=$KUBECONFIG
+gateway_region=$GATEWAY_REGION
+gateway_image=${GATEWAY_DIGEST#sha256:}
+gateway_sha256=$GATEWAY_SHA256
+gateway_issued=$GATEWAY_ISSUED
+relay_source=$RELAY_SOURCE
+web_origin=$WEB_ORIGIN
 EOF
 say "cluster up: Agones ${AGONES_VERSION} on Kubernetes ${KUBECTL_VERSION}, node ${NODE_IP}"
 say "fixture image ${FIXTURE_IMAGE}"
@@ -405,6 +456,8 @@ say "beacon image ${BEACON_IMAGE}"
 say "services image ${SERVICES_IMAGE}, on ${NODE_IP}:${SVC_NODE_PORT} over TLS (certificate ${TLS_FINGERPRINT})"
 say "fleet probe image ${PROBE_IMAGE}"
 say "key copier image ${KEYCOPY_IMAGE} (the init steps)"
+say "gateway image ${GATEWAY_IMAGE} in ${GATEWAY_REGION}'s servers (leaf sha256 ${GATEWAY_SHA256}, page origin ${WEB_ORIGIN})"
 say "for ONLN-05's old-mode test, start kubectl proxy with cluster/proxy.sh first"
 say "run: EUC_ONLINE_CLUSTER=$OUT cargo test -p euc_online_svc --features tools --test cluster_services -- --ignored --test-threads 1"
-say "then, after proxy.sh: the same with --test cluster"
+say "then, after proxy.sh: the same with --test cluster, and the browser through the gateway:"
+say "  EUC_ONLINE_CLUSTER=$OUT cargo run -p xtask -- web-net --cluster"

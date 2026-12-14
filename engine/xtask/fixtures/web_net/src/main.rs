@@ -11,6 +11,10 @@
 //! - `euc: net synced rtt_ms=<n>` once netcode's clock sync has the server's first report;
 //! - `euc: net closed` after holding the connection for 10 s and quitting.
 //!
+//! With `#fleet-token=<hex>` in place of `#token=` (TRAN-43, `xtask web-net --cluster`) it joins a
+//! cluster's `fleet_fixture` instead: its protocol and one-channel layout, a bare transport
+//! endpoint with no clock sync, so it logs `connected`, holds 2 s, closes and logs `closed`.
+//!
 //! A failure is a console error starting `euc: net failed`. Outside a browser it does nothing.
 
 #[cfg(target_arch = "wasm32")]
