@@ -111,9 +111,10 @@ pub(crate) fn spawn_projectile(
 }
 
 /// The projectile pellet `pellet` of shot `shot_seq` of the projectile weapon `weapon` (of def
-/// `def`, carried by `owner`) launches along `line` (origin, direction), as it leaves the
-/// muzzle: `None` for a def that is not a projectile weapon. A networked weapon spawns it
-/// under a prediction key (GAME-39).
+/// `def`, carried by `owner`) launches along `line` (origin, direction): `None` for a def that
+/// is not a projectile weapon. The origin is the shooter's eye (`pellet_line_in`), never a
+/// muzzle, so the first sweep starts inside the pawn and a barrel through a thin wall gives no
+/// spawn point past it (ACHT-20). A networked weapon spawns it under a prediction key (GAME-39).
 pub fn projectile_shot(
     world: &World,
     (weapon, owner): (Entity, Entity),

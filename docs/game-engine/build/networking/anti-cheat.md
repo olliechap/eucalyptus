@@ -1324,7 +1324,7 @@ change the ruling asks for is its own WP, with a security review.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-27 | todo |
+| P4m | S | PHYS-27 | review |
 
 **Goal.** Filed by `reviews/p4-batch957-965-security.md` (F4.1, PHYS-27's anti-cheat ruling). Server hit validation for
 projectiles depends on the sweep never passing a wall, which PHYS-27 now holds. But a thin trimesh
@@ -1337,6 +1337,23 @@ already sweep from the eye, and pin it with a test. If it does not, make it so.
 on the server.
 
 **Spec.** [anti-cheat.md](../../modules/networking/anti-cheat.md).
+
+**Built.** Checked, and it holds: the server has no muzzle. A networked projectile weapon's
+launch (`euc_gameplay_net` `launch_projectiles`) takes each pellet's line from
+`pellet_line_in`, whose origin is `look_from_eye`, the pawn's eye from the server's own feet,
+eye height and crouch; the over-the-shoulder aim only turns the direction toward what the
+camera sees, never moves the origin. `projectile_shot` starts the projectile there, and its
+first tick's sweep runs from the eye, so a barrel clipped through a wall gives the client no
+spawn point past it, as melee swings already sweep from the eye. The offline path
+(`spawn_projectile` from `fire_one`) launches from the same line. No code change was needed;
+`projectile_shot`'s doc comment now says the line starts at the eye, not the muzzle. Test:
+`euc_gameplay_net` `a_projectile_from_a_muzzle_through_a_thin_wall_is_stopped_at_the_wall`. A
+one-sided trimesh wall, with no inside, stands 0.45 m ahead of the shooter's feet, outside the
+capsule and short of a muzzle 0.9 m along the shot. The server-only wall is checked between
+the eye and that muzzle. A 200 m/s slug (3.3 m a tick) fired into it has one impact on the
+server, on the wall at its face, and no server projectile is ever past it. Mutation: launching
+from 0.9 m along the line instead of the eye fails it ("a server projectile at x 2.68 is past
+the wall at 0.45").
 
 ### ACHT-22 The aim-assist audit wired into the server and the client
 
