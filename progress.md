@@ -511,10 +511,11 @@ Roadmap: P1 S sync loads · P2 **v1** async · P3 ↑ packages · P4 v2 deadline
 - Native read backends (IO-07, done): package files read through platform's `ReadQueue` on io_uring (Linux) or positional reads, chosen by `io.backend`, with all of a read's blocks submitted at once and a parity test of the two.
 - Mip and LOD streaming by distance (IO-06, done): `LevelStreamer` loads the finer levels of multi-level assets by distance, screen size, lookahead and renderer level reports, in order and within each category's budget, and drops them with hysteresis or for a nearer asset; residency scores by distance and keeps a floor; the cook splits large textures into a mip tail and one level a larger mip.
 - Mesh LODs cooked into package levels (IO-26, review): a mesh's `.meta` `lods` (0 to 6) and `lod_ratio` cook coarser copies with `simplify_mesh`, stored as one package level a LOD, coarsest first, each a whole cooked mesh with its meshlets and every level's geometric error; the collider comes from the finest; `Content::scene` reads the finest whole and `Content::streamed_scene_meshes` gives level 0 and the errors for a `LevelStreamer`.
+- The client streams textures (IO-27, review): a spawned scene's split textures load at their mip tail and stream their finer mips by distance from the camera through one `LevelStreamer`, uploading again under the same material name; `Content::scene` reads split embedded textures whole and `Content::streamed_scene` as tails.
 
 **To do**
 - **P2–P3 (v1):** IOCP (IO-18) and dispatch adapters; zstd dictionary training in the cook and LZ4; `Content` mounting with a trusted key.
-- **P4 (v2):** one job pool per process (KERN-15); the client streaming textures through the level streamer (IO-27; today `Content` reads whole assets at load); GPU decompression (GDeflate); DirectStorage backend (optional, licence pending); IO trace record and replay; drawing the overlay page.
+- **P4 (v2):** one job pool per process (KERN-15); the renderer's level feedback and assets leaving with cells; GPU decompression (GDeflate); DirectStorage backend (optional, licence pending); IO trace record and replay; drawing the overlay page.
 - **P6:** patch and DLC packages.
 - **P6–P7 (v3):** console paths, read-only mod mount, networked streaming.
 

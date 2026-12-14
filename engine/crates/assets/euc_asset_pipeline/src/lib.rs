@@ -61,7 +61,9 @@ pub use vt_cook::{
     VIRTUAL_TEXTURE_SUB_PATH, VT_COOK_VERSION,
 };
 // The virtual-texture layout and `MVTX` format the cook writes (APIPE-43).
-pub use content::{Content, ContentSource, SoundMedia, StreamedMesh, StreamedTexture};
+pub use content::{
+    Content, ContentSource, SoundMedia, StreamedMesh, StreamedScene, StreamedTexture,
+};
 pub use cook::{
     check_texture_usage, cook_memory_estimate, decode_audio, decode_material, decode_skeleton,
     importer_for, is_notice_file, texture_preview, texture_usage, texture_usage_in, Artifact,

@@ -1485,6 +1485,118 @@ fn large_textures_cook_into_mip_levels_that_stream() {
     );
 }
 
+/// A one-metre quad facing +Z drawn with an embedded `side`-pixel PNG as its base colour.
+fn textured_quad_glb(side: u32) -> Vec<u8> {
+    let texels: Vec<u8> = (0..side * side)
+        .flat_map(|i| [(i * 5) as u8, 255 - (i / 7) as u8, (i * 3) as u8, 255])
+        .collect();
+    let positions: [[f32; 3]; 4] = [
+        [-0.5, -0.5, 0.0],
+        [0.5, -0.5, 0.0],
+        [0.5, 0.5, 0.0],
+        [-0.5, 0.5, 0.0],
+    ];
+    let uvs: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let indices: [u32; 6] = [0, 1, 2, 0, 2, 3];
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views = Vec::new();
+    let mut view = |bin: &mut Vec<u8>, bytes: Vec<u8>| {
+        let offset = bin.len();
+        bin.extend_from_slice(&bytes);
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        views.push(format!(
+            r#"{{"buffer":0,"byteOffset":{offset},"byteLength":{}}}"#,
+            bytes.len()
+        ));
+        views.len() - 1
+    };
+    let p = view(
+        &mut bin,
+        positions
+            .iter()
+            .flatten()
+            .flat_map(|x| x.to_le_bytes())
+            .collect(),
+    );
+    let t = view(
+        &mut bin,
+        uvs.iter().flatten().flat_map(|x| x.to_le_bytes()).collect(),
+    );
+    let i = view(
+        &mut bin,
+        indices.iter().flat_map(|i| i.to_le_bytes()).collect(),
+    );
+    let png = view(&mut bin, encode_png(side, side, &texels).unwrap());
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],
+"nodes":[{{"name":"panel","mesh":0}}],
+"meshes":[{{"name":"panel","primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1}},"indices":2,"material":0}}]}}],
+"materials":[{{"name":"painted","pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}},"metallicFactor":0.0}}}}],
+"textures":[{{"source":0}}],
+"images":[{{"bufferView":{png},"mimeType":"image/png"}}],
+"accessors":[
+  {{"bufferView":{p},"componentType":5126,"count":4,"type":"VEC3","min":[-0.5,-0.5,0.0],"max":[0.5,0.5,0.0]}},
+  {{"bufferView":{t},"componentType":5126,"count":4,"type":"VEC2"}},
+  {{"bufferView":{i},"componentType":5125,"count":6,"type":"SCALAR"}}],
+"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
+        views.join(","),
+        bin.len()
+    );
+    crate::make_glb(json.as_bytes(), &bin)
+}
+
+/// IO-27: a cooked scene's embedded texture the release cook split into mip levels reads
+/// whole through `Content::scene` (before, it came back as its mip tail), and as its tail with
+/// its streaming record through `Content::streamed_scene`.
+#[cfg(mesh)]
+#[test]
+fn a_scene_reads_its_split_textures_whole_or_streamed() {
+    use crate::content::{Content, ContentSource};
+    use crate::ir::{Pixels, TextureSource};
+    let project = Project::new("scene-mip-levels");
+    project.write("props/panel.glb", &textured_quad_glb(256));
+    let settings = PipelineSettings {
+        local_parallelism: 2,
+        hot_reload_debounce_ms: 0,
+        ddc_local_max_gb: 1,
+        stream_tail_px: 128,
+        ..PipelineSettings::default()
+    };
+    let cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+    let out = project.0.join("split");
+    cooker
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    let content = Content::open(ContentSource::at(&out.join("pc-client"))).unwrap();
+    let embedded = |source: &TextureSource| match source {
+        TextureSource::Embedded(image) => image.clone(),
+        TextureSource::External(path) => panic!("external {path}"),
+    };
+
+    let whole = content.scene("props/panel.glb").unwrap();
+    let image = embedded(&whole.textures[0].source);
+    assert_eq!((image.width, image.height), (256, 256));
+    assert!(matches!(image.pixels, Pixels::Rgba8(_)));
+
+    let streamed = content.streamed_scene("props/panel.glb").unwrap();
+    let tail = embedded(&streamed.scene.textures[0].source);
+    assert_eq!((tail.width, tail.height), (128, 128));
+    let record = streamed.textures[0].as_ref().expect("the texture streams");
+    assert_eq!(record.level_sides, [128, 256]);
+    assert_eq!((record.tail.width, record.tail.height), (128, 128));
+    assert!(record.asset([0.0; 3], 1.0, 1.0).is_some());
+    // Everything else is the scene `Content::scene` reads.
+    assert_eq!(streamed.scene.meshes, whole.meshes);
+    assert_eq!(streamed.scene.materials, whole.materials);
+}
+
 /// A 16-bit WAV of a tone mix, `frames` long at `rate`, with the channels apart unless `same`.
 fn tone_wav(frames: usize, rate: u32, channels: u16, same: bool) -> Vec<u8> {
     let mut data = Vec::with_capacity(frames * usize::from(channels) * 2);

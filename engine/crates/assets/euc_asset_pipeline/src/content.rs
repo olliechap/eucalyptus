@@ -697,10 +697,34 @@ impl Content {
     }
 
     fn load_scene(&self, path: &str) -> Result<SceneIr, AssetError> {
+        self.load_scene_as(path, false).map(|loaded| loaded.scene)
+    }
+
+    /// A scene to draw while its large textures stream in (IO-27): as [`Self::scene`], but
+    /// each embedded texture the release cook split into mip levels (IO-06) comes as its mip
+    /// tail, with its [`StreamedTexture`] at the same index of [`StreamedScene::textures`].
+    /// Hand each to an `euc_io::LevelStreamer` and upload the texture again from
+    /// `CookedTexture::from_stream_levels` as its levels arrive. A content folder's scene, and
+    /// every texture of one level, comes whole with `None` beside it; an external image is
+    /// `None` too, and streams through [`Self::streamed_texture`] of its path.
+    pub fn streamed_scene(&self, path: &str) -> Result<StreamedScene, AssetError> {
+        self.load_scene_as(path, true)
+    }
+
+    fn load_scene_as(&self, path: &str, tails: bool) -> Result<StreamedScene, AssetError> {
         let scope = LoadingScope::begin(format!("scene {path}"));
-        let mut scene = match self.locate(path, &[types::SCENE], "scene")? {
-            Found::Folder => self.import_scene(path, &scope)?,
-            Found::Asset(id) => self.cooked_scene(path, id, &scope)?,
+        let StreamedScene {
+            mut scene,
+            textures,
+        } = match self.locate(path, &[types::SCENE], "scene")? {
+            Found::Folder => {
+                let scene = self.import_scene(path, &scope)?;
+                StreamedScene {
+                    textures: vec![None; scene.textures.len()],
+                    scene,
+                }
+            }
+            Found::Asset(id) => self.cooked_scene(path, id, tails, &scope)?,
         };
         // An 8-bit image is sRGB when the scene uses it as colour, as the cook treats it.
         for texture in &mut scene.textures {
@@ -710,7 +734,7 @@ impl Content {
                 image.srgb = texture.usage.is_srgb();
             }
         }
-        Ok(scene)
+        Ok(StreamedScene { scene, textures })
     }
 
     /// A standalone image. 8-bit pixels are sRGB when the image is colour, by its importer's
@@ -755,6 +779,14 @@ impl Content {
                 self.fetch_texture(id, path, &scope)
             }
         }
+    }
+
+    /// The package levels `id` is stored in: 1 for one not split, or not in a package.
+    fn levels_of(&self, id: AssetId) -> usize {
+        self.io
+            .vfs()
+            .asset_levels(id)
+            .map_or(1, |sizes| sizes.len())
     }
 
     /// A cooked texture whole: one level, or every level of a texture the cook split into
@@ -1188,12 +1220,15 @@ impl Content {
     }
 
     /// A cooked scene and its parts, every part's read sent before the first is waited for.
+    /// A cooked scene and, with `tails`, each split embedded texture as its tail and its
+    /// streaming record; without, every texture whole.
     fn cooked_scene(
         &self,
         path: &str,
         id: AssetId,
+        tails: bool,
         scope: &LoadingScope,
-    ) -> Result<SceneIr, AssetError> {
+    ) -> Result<StreamedScene, AssetError> {
         let bytes = self.fetch_asset(id, StreamCategory::World, scope)?;
         let cooked = CookedScene::decode(&bytes).map_err(|e| context(path, e))?;
         let ask = |ids: &[AssetId], category: StreamCategory| -> Vec<(AssetId, RequestHandle)> {
@@ -1241,16 +1276,37 @@ impl Content {
                 .push(decode_material(&part(read)?, &texture_ids).map_err(decoded)?);
         }
         let mut textures = textures.into_iter();
+        let mut streamed = Vec::with_capacity(cooked.textures.len());
         for texture in &cooked.textures {
+            let mut stream = None;
             let source = match &texture.external {
                 Some(external) => TextureSource::External(external.clone()),
                 None => {
                     let read = textures.next().expect("one read per embedded texture");
-                    let image =
-                        CookedTexture::decode(&part(read)?).map_err(|e| decoded(e.into()))?;
+                    let levels = self.levels_of(texture.id);
+                    // A texture the cook split into mip levels (IO-06) is read whole unless
+                    // the caller streams it: level 0 is only its mip tail (IO-27; before, a
+                    // cooked scene's large embedded textures came back as their tails).
+                    let image = if levels > 1 && !tails {
+                        drop(read);
+                        self.fetch_texture(texture.id, path, scope)?
+                    } else {
+                        CookedTexture::decode(&part(read)?).map_err(|e| decoded(e.into()))?
+                    };
+                    if levels > 1 {
+                        stream = Some(StreamedTexture {
+                            id: Some(texture.id),
+                            level_sides: euc_asset_format::stream_level_sides(
+                                image.width.max(image.height),
+                                levels,
+                            ),
+                            tail: image.clone(),
+                        });
+                    }
                     TextureSource::Embedded(texture_ir(&image).map_err(decoded)?)
                 }
             };
+            streamed.push(stream);
             scene.textures.push(SceneTexture {
                 name: texture.name.clone(),
                 source,
@@ -1278,7 +1334,10 @@ impl Content {
                 AssetError::Format("a submesh names a material the scene does not have".into()),
             ));
         }
-        Ok(scene)
+        Ok(StreamedScene {
+            scene,
+            textures: streamed,
+        })
     }
 }
 
@@ -1294,6 +1353,16 @@ fn package_paths(mount: &PackageMount) -> BTreeMap<String, (AssetId, u32)> {
         .assets()
         .filter_map(|asset| Some((asset.path?, (asset.id, asset.type_code))))
         .collect()
+}
+
+/// A scene read for streaming ([`Content::streamed_scene`], IO-27).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StreamedScene {
+    /// The scene, each split embedded texture as its mip tail.
+    pub scene: SceneIr,
+    /// Per scene texture, its streaming record when it is split into levels; `None` for one
+    /// that came whole, and for an external image.
+    pub textures: Vec<Option<StreamedTexture>>,
 }
 
 /// A mesh read for streaming by distance ([`Content::streamed_scene_meshes`], IO-26).
