@@ -22,8 +22,9 @@ mod timing;
 pub mod visbuffer;
 
 pub use culling::{
-    check_draw_lists, CullStats, CullStatsReader, CullingFeature, DEBUG_DRAW_BINS,
-    ERROR_THRESHOLD_PX, FREEZE_CULLING, HZB, TWO_PASS_OCCLUSION, VIS_CULL_STORAGE_BUFFERS,
+    check_draw_lists, CullStats, CullStatsReader, CullingFeature, FrozenLists, DEBUG_DRAW_BINS,
+    ERROR_THRESHOLD_PX, FREEZE_CULLING, HZB, MAX_BOUNDED_GEOMETRIES, TWO_PASS_OCCLUSION,
+    VIS_CULL_STORAGE_BUFFERS,
 };
 pub use debug::{GeometryDebugFeature, GeometryDebugView, DEBUG_VIEW};
 pub use impostor::{
@@ -34,7 +35,8 @@ pub use impostor::{
     IMPOSTOR_SHADOW_PASS,
 };
 pub use instancing::{
-    batch_draws, BatchError, BatchTransform, InstanceBatch, InstanceCullData, InstanceCulling,
+    batch_draws, draw_lists, BatchError, BatchTransform, DrawListLayout, DrawLists, InstanceBatch,
+    InstanceCullData, InstanceCulling,
 };
 pub use map_casters::{
     pad_to, sphere_in_planes, CasterMaps, MapCasterDraws, MapCasterPass, MapCasters,

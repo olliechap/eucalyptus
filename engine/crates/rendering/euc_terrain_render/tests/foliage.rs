@@ -24,7 +24,7 @@ use euc_math::{DVec3, Vec3, WorldPos};
 use euc_reflect::settings::SettingValue;
 use euc_renderer::{
     FrameInput, GeometryId, Mat4Ext, MaterialId, MeshData, RenderFeature, RenderWorld, Renderer,
-    RendererDesc, RendererSettings, View, ViewId, ViewKind, DRAW_ARGS_STRIDE, DRAW_BINS,
+    RendererDesc, RendererSettings, View, ViewId, ViewKind,
 };
 use euc_rhi::Device;
 use euc_terrain::{FoliageCellData, FoliageInstanceId, FoliageInstances};
@@ -727,40 +727,11 @@ fn forest_dense_whole_world() {
     assert_eq!(c.full_layout, 0);
     assert_eq!(compact as usize, total);
     assert_eq!(rig.r.scene().static_cell_count() as u64, c.cells);
-    // The cull binds its draw arguments whole, `DRAW_BINS` a slot of the scene's capacity. Two
-    // outcomes only: past the device's limit the frame fails naming it (the cull's prepare,
-    // TERR-34), and within it the frame draws.
-    let caps = rig.r.device().caps();
-    let (limit_name, limit) = if caps.max_buffer_size < caps.max_storage_buffer_binding_size {
-        ("max_buffer_size", caps.max_buffer_size)
-    } else {
-        (
-            "max_storage_buffer_binding_size",
-            caps.max_storage_buffer_binding_size,
-        )
-    };
-    let need = u64::from(rig.r.scene().capacity()) * u64::from(DRAW_BINS) * DRAW_ARGS_STRIDE;
+    // GEOM-30: the cull's lists scale with draws, not slots times bins, so every scene the
+    // device admits draws; the cull's refusal (TERR-34) stays as a backstop it never reaches.
     let errors = rig.r.device().take_validation_errors();
-    if need > limit {
-        // Removed by GEOM-30: forest_dense must draw on lavapipe.
-        let err = match frame {
-            Ok(_) => {
-                panic!("{counts}: drawn without error past {limit_name} {limit} B (need {need} B)")
-            }
-            Err(e) => e.to_string(),
-        };
-        assert!(
-            err.contains("geometry.draw_args")
-                && err.contains(&format!("{need} B"))
-                && err.contains(&format!("{limit_name} {limit} B")),
-            "{err}"
-        );
-        assert_eq!(errors, Vec::new(), "nothing reached the backend");
-        println!("refused: geometry.draw_args {need} B > {limit_name} {limit} B");
-        return;
-    }
     if let Err(e) = frame {
-        panic!("{counts}: not drawn within {limit_name} {limit} B (need {need} B): {e}");
+        panic!("{counts}: not drawn: {e}");
     }
     assert_eq!(errors, Vec::new());
     let s = rig.stats.read(rig.r.device(), view.id).expect("stats");
