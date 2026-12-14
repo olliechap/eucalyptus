@@ -2515,7 +2515,7 @@ opens a session whose `maxDatagramSize` is below the floor and the gateway refus
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4w | L | TRAN-42, ONLN-31 | review |
+| P4w | L | TRAN-42, ONLN-31 | done |
 
 **Goal.** Filed by the PR #1013 review, carrying crate ruling C1 (`reviews/tran35-crate-ruling.md`);
 design ruled in `reviews/tran43-design-ruling.md`. The gateway ships as an image and runs as a
@@ -2556,6 +2556,8 @@ limit and refuses a hard limit below need; the default `xtask web-net` still pas
 **Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway": the
 "Ports" bullet's limit sentence is corrected);
 [web-play.md](../../web-play.md) ("Online"); `euc_online_svc/cluster/README.md`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-14): `reviews/done-sweep/sweep6-ruling.md` row 1: MARK WITH CARRY (VER-20: the open-file raise under a real container runtime; VER-23: a browser join through a cluster gateway over a real network); built in #1065 (`7e5a15650`, the squash of PR head `bd445eab1`, which is the code commit `150b5c6fe` with main merged in cleanly), design ruled in `reviews/tran43-design-ruling.md`, reviewed in `reviews/p4w-pr1065-review.md` (APPROVE WITH CONDITIONS; C1 to C7 met on main: C1 by the cluster run and the targeted gate at `150b5c6fe` with a clean tree, C2 to C6 in the code, C7 in the settings comment and the squash's message); the cluster run (`ci-logs/p4w/tran43/final/`: `up.sh`, `cluster_services` 6 of 6, `cluster` 2 of 2, and `xtask web-net --cluster`: the page opened the allocation's `web_gateway`, connected in 380 ms through the gateway image by digest, relayed from the relay source with no relay fault, the session ended and the server was released, the gateway's soft open-file limit 20,000 after (kind's runtime gives it, so not raised), and no token, session key or TLS key in seven logs, each non-empty); `a_lowered_soft_limit_is_raised_and_a_low_hard_limit_refuses`, the gateway's 12 unit tests, the seven `web_net_cluster` tests, `web_net::tests::the_arguments_parse` (`--cluster` refuses `--allow-missing`) and `agones::tests::the_game_server_reply_is_read` (ports by name, a lone `gateway` port refused) pass in the base, and its browser net smoke (the default `xtask web-net`) connected and synced; how a deployment names its gateways stays an Open question for a person (online-services spec); on main `7e5a15650`'s full ci (`ci-logs/dm/main-7e5a1565-full-ci.log`: `xtask ci` with `EUC_REQUIRE_GPU=1` on llvmpipe and the Khronos validation layer on, killed by the container's 2-hour limit during the "test without default features" step and resumed once by `xtask ci --resume` at the same HEAD and tree with clean porcelain; every one of the 58 steps passed, the browser steps in Chrome, Miri skipped as not installed, which `xtask miri` allows when no `MIRI_PATHS` file changed; "ci ok", exit 0). Every dependency is `done`.
 
 ### TRAN-44 The WebTransport gateway wipes its key file
 
