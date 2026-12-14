@@ -826,7 +826,7 @@ reloads succeed. After a swap, the new build's code runs. `plugin_reload` keeps 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | DIAG-16 | todo |
+| P4m | XS | DIAG-16 | review |
 
 **Goal.** Filed by the #1033 review's N3 (`reviews/p4m-pr1033-review.md`). DIAG-16's rule 3
 redacts an `x:y@` token up to its last `@`, which hides text crash reports need:
@@ -849,6 +849,30 @@ the security review); `cargo test -p euc_diagnostics` and `-p euc_agent_surface 
 **Review.** Security (credentials leaving the device).
 
 **Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture log, redaction).
+
+**Built.** In `euc_redact`'s rule 3 (`schemeless_userinfo`), the userinfo now starts after the
+last `=`, `;`, `,` or `(` before the token's first `:`, so `key=user:pw@host` is written
+`key=<redacted>@host` and `DSN=app:pw@db;…` keeps `DSN=`. A userinfo that starts with an ASCII
+letter, `:` and `\` or `/` is a Windows path and is kept: `open D:\game\ui\button@2x.png
+failed` and `C:/game/ui/button@2x.png` are untouched. **`u:/pw@db` goes the keeping way:** a
+one-letter user whose password starts with `/` or `\` is indistinguishable from a drive path
+without a list of hosts, so it is kept, with `u:\pw@db`; a two-letter user (`ab:/pw@db`), a
+digit (`1:/pw@db`) and a password with `/` later (`u:pw/x@db`) still go, and so does any such
+token inside a URL (rules 1 and 2 are unchanged). **Image digests are kept, by their form:**
+when the token's last `@` is followed by `sha256:` and exactly 64 hex digits, or `sha512:` and
+128, then the token's end or a byte that is not alphanumeric, that `@` is the reference's
+digest and rule 3 reads the token without it, so `nginx:1.25@sha256:…` is kept and
+`u:pw@registry.test/nginx@sha256:…` still loses `u:pw`. No list of registries is needed; the
+price is that a password-bearing `u:pw@sha256:<64 hex>`, whose "host" would be `sha256` with a
+64-hex-digit port, is kept. Markers, `mailto:` (now checked on the part after the key name,
+so `href=mailto:jo@x` is kept) and the single scan are unchanged; `without_digest` adds one
+backward scan to the token's last `@`, so the pass stays linear. Tests (`euc_redact`):
+`a_schemeless_rule_keeps_paths_key_names_and_digests` (the three shapes, the drive-letter
+look-alikes both ways, a digest after credentials, and six digest near-misses that still go),
+`every_diag16_shape_is_still_redacted` (each rule 3 probe, none showing `pw`), the C2 test's
+`DSN=` row now keeping its key, and three more linear-pass shapes. `euc_diagnostics`'
+`a_crash_message_writes_no_dsn_credentials` gains `app:pw3@db?next=https://h`, written
+`<redacted>@db?next=https://h`.
 
 ## Module rules for implementers
 
