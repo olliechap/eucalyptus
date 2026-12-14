@@ -3075,6 +3075,51 @@ Ruling: `reviews/rhi40-fix-ruling.md` (option C, refined); evidence `ci-logs/p4m
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (device loss, validation).
 
+### RHI-41 The validation layer's errors reach the device's log, and views of copy-only textures are refused everywhere
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | POST-32 | todo |
+
+**Goal.** Filed by the #1076 review (`reviews/p4m-pr1076-review.md`). POST-32 stopped the default
+view of a copy-only texture, and `euc_rhi` refuses to bind one, but two gaps remain:
+- On the `wgpu` path, the Khronos layer's errors go to the log only. `Device::take_validation_errors`
+  never sees them, so a test cannot fail on one: POST-32's VUID was found by reading a ci log.
+  (`euc_rhi_vulkan`'s own messenger already sends errors to each device's log.)
+- `Device::make_view`, behind `create_texture_view`, still makes a view of any texture, so an
+  explicit view of a copy-only texture repeats VUID-VkImageViewCreateInfo-image-04441.
+Afterwards, every layer error reaches the device's validation log, and no path makes a view
+Vulkan forbids.
+
+**Read first.** POST-32's Built paragraph; `euc_rhi/src/device.rs` (`create_texture`,
+`make_view`, `create_bind_group`'s `texture_view`, `take_validation_errors`), `types.rs`
+(`TextureUsage::has_view_usage`, `to_wgpu`); `euc_rhi_vulkan/src/instance.rs`
+(`layer_callback`, `LayerSink`).
+
+**Scope.**
+1. Route the validation layer's error messages on the `wgpu` path into the device's validation
+   log, so `take_validation_errors` and `validation_error_count` include them. Never filter a
+   message: every error the layer reports is kept, with its VUID and object names.
+2. `make_view` refuses a texture whose usage allows no view, naming the texture and the usage
+   it needs, as binding does.
+3. When `euc_rhi_vulkan` makes image views, it applies the same rule.
+
+**Tests.**
+- A view of a copy-only texture through `create_texture_view` is refused by name, and a bind
+  group binding one is refused by name (POST-32's refusal, untested so far).
+- `has_view_usage` agrees with `to_wgpu()`: for every combination of `TextureUsage` flags, it is
+  true exactly when the wgpu usage has `TEXTURE_BINDING`, `STORAGE_BINDING` or
+  `RENDER_ATTACHMENT`.
+- With the layer on, a deliberate layer error (one wgpu does not catch itself) shows up in
+  `take_validation_errors` with its VUID; the test skips, saying so, when the layer is absent.
+
+**Done when.**
+- The tests above pass in a full `xtask ci` with the layer on, and no existing test starts
+  failing on a layer error; any that does is fixed or filed, never filtered.
+- The rhi module spec says where layer errors go.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (validation).
+
 ## Module rules for implementers
 
 1. Misuse is a validation error, never a panic.
