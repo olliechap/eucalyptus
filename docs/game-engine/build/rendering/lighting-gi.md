@@ -7841,7 +7841,13 @@ that second upload): every cooked GI mesh's geometry is on the GPU twice, a cost
 the world. Afterwards the capture reads geometry the client has already uploaded, and a cooked
 GI mesh costs no second copy.
 
-**Scope.** Either the capture names the parts' own meshes (a mesh and its material ranges per
+**Read first.** LGT-50's Built paragraph (Deviations); LGT-43's `GiMeshGpu` and `card_capture_gpu.rs` (how a job draws a mesh's index ranges from the pool's one vertex and index buffer); `euc_client/src/scene_spawn.rs` (`load_gi_meshes`, the parts `MeshPool::upload_parts` makes).
+
+**Change.** `euc_lighting/src/surface_cache.rs` (`GiMeshGpu` as parts, `GiMeshPart`, `GiMeshGpu::one_mesh`), `card_capture_gpu.rs` (each part's range from its own mesh), `lib.rs` (export); `euc_client/src/scene_spawn.rs` (the capture names the parts' meshes; the second upload and its clean-up go); `euc_materials/tests/card_capture.rs` (`one_mesh`).
+
+**API.** `GiMeshGpu { parts: Vec<GiMeshPart> }` and `GiMeshPart { mesh: MeshHandle, indices: Range<u32>, material: MaterialId }`, replacing `GiMeshGpu { mesh, parts: Vec<(Range<u32>, MaterialId)> }`; `GiMeshGpu::one_mesh(mesh, parts)` builds the old shape. The capture names the parts' own meshes (the Scope's first option): card capture already draws a part at a time from the pool's shared buffers, so several meshes into one card cost nothing, and the renderer keeps drawing parts as it does.
+
+**Steps.** Either the capture names the parts' own meshes (a mesh and its material ranges per
 part, if card capture can draw several meshes into one card), or the client uploads a cooked
 scene mesh once with its index ranges and draws its parts from it; the PR says which and why,
 for the renderer and lighting owners. GI instance lifetimes are unchanged. Report GPU memory
@@ -7852,8 +7858,12 @@ changes; if one must, its version moves.
 pending, green over most texels and red over the rest), and asserts that registering the GI
 mesh uploads no mesh of its own (the device's labelled bytes, or the mesh pool's count).
 
+**Settings.** None.
+
 **Done when.** `cargo test -p euc_client --features world --test gi_scene` on lavapipe;
 `cargo run -p xtask -- check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** A part whose mesh is gone or skinned leaves the card on its CPU capture, as a missing mesh did; a part range past its mesh draws nothing, as before. GI instance lifetimes and cooked payloads are unchanged.
 
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Global illumination"
 item 3); LGT-50's Built paragraph (Deviations).
