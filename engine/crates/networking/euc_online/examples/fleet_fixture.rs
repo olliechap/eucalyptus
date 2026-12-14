@@ -3,7 +3,16 @@
 //!
 //! ```text
 //! fleet_fixture --token-key <file> [--port 7777] [--protocol-id <u64>] [--unjoined-limit-s 60]
+//!               [--gateway <relay source ip>]
 //! ```
+//!
+//! `--gateway` trusts that loopback address as a WebTransport gateway's relay source
+//! (`net.trusted_gateways`, TRAN-43): the gateway container in the same pod relays browser
+//! players to the game port. Without it the server takes UDP players only. Each admitted player
+//! is logged with the connection's source (`remote`, the relay source for a relayed player) and
+//! its player address (`peer`), and the endpoint's relay counters are logged when it stops:
+//! `fleet_fixture: counters connections_opened=<n> relay_frames=<n> relay_untrusted=<n>
+//! relay_malformed=<n> relay_peer_changed=<n>`.
 //!
 //! It does what a game's server does with [`euc_online::agones`] and nothing more: the
 //! [`FleetAgent`] says `Ready`, waits to be allocated and hands over the session's join key from
@@ -54,6 +63,7 @@ struct Args {
     port: u16,
     protocol_id: u64,
     unjoined_limit_s: u64,
+    gateways: Vec<std::net::IpAddr>,
 }
 
 fn args() -> Result<Args, String> {
@@ -63,6 +73,7 @@ fn args() -> Result<Args, String> {
         port: 7777,
         protocol_id: DEFAULT_PROTOCOL,
         unjoined_limit_s: 60,
+        gateways: Vec::new(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -83,6 +94,10 @@ fn args() -> Result<Args, String> {
                 out.unjoined_limit_s = value("--unjoined-limit-s")?
                     .parse()
                     .map_err(|e| format!("--unjoined-limit-s: {e}"))?
+            }
+            "--gateway" => {
+                out.gateways = euc_transport::relay::parse_trusted_gateways(&value("--gateway")?)
+                    .map_err(|e| format!("--gateway: {e}"))?
             }
             other => return Err(format!("unknown argument {other}")),
         }
@@ -130,6 +145,7 @@ fn run() -> Result<(), String> {
                     .ok_or("the allocated game server has no address and port")?;
                 let mut desc = EndpointDesc::server(args.protocol_id, layout(), token_key);
                 desc.public_addrs = vec![public];
+                desc.trusted_gateways = args.gateways.clone();
                 let bind = SocketAddr::from((Ipv4Addr::UNSPECIFIED, args.port));
                 let endpoint =
                     Endpoint::bind_udp(desc, bind).map_err(|e| format!("{bind}: {e}"))?;
@@ -165,10 +181,17 @@ fn run() -> Result<(), String> {
                     report.refused_total()
                 );
             }
-            for _ in &s.events.connected {
+            for id in &s.events.connected {
                 s.joined += 1;
                 agent.admitted();
-                println!("fleet_fixture: admitted a player");
+                match s.endpoint.connection(*id) {
+                    Some(c) => println!(
+                        "fleet_fixture: admitted a player peer={} remote={}",
+                        c.peer_addr(),
+                        c.remote_addr()
+                    ),
+                    None => println!("fleet_fixture: admitted a player"),
+                }
             }
             if s.joined > 0
                 && !s.events.disconnected.is_empty()
@@ -180,6 +203,18 @@ fn run() -> Result<(), String> {
             s.endpoint.flush(at).map_err(|e| format!("flush: {e}"))?;
         }
         if stopping_since.is_some_and(|at| now >= at + SHUTDOWN_GRACE_MS) {
+            if let Some(s) = &session {
+                let c = s.endpoint.counters();
+                println!(
+                    "fleet_fixture: counters connections_opened={} relay_frames={} \
+                     relay_untrusted={} relay_malformed={} relay_peer_changed={}",
+                    c.connections_opened,
+                    c.relay_frames,
+                    c.relay_untrusted,
+                    c.relay_malformed,
+                    c.relay_peer_changed
+                );
+            }
             return Ok(());
         }
         std::thread::sleep(TICK);

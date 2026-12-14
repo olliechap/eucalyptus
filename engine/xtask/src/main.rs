@@ -40,6 +40,7 @@ mod web;
 mod web_3d;
 mod web_budget;
 mod web_net;
+mod web_net_cluster;
 mod web_soak;
 mod web_static;
 mod web_storage;
@@ -2024,20 +2025,31 @@ fn plays_a_page(xtask_args: &[String]) -> bool {
 /// gateway in headless Chromium.
 fn web_net_cmd(args: Vec<String>) {
     let root = workspace_root();
-    let (out, allow_missing) = match web_net::parse(&args, &target_guard::target_dir(&root)) {
+    let parsed = match web_net::parse(&args, &target_guard::target_dir(&root)) {
         Ok(parsed) => parsed,
         Err(err) => {
             eprintln!("{err}");
             std::process::exit(2);
         }
     };
+    let out = parsed.out;
     if let Some(missing) = web::smoke_missing(&root) {
-        if allow_missing {
+        if parsed.allow_missing {
             println!("web net: {missing}, so it was not run (--allow-missing chromium)");
             return;
         }
         eprintln!("web net: {missing}");
         std::process::exit(1);
+    }
+    if parsed.cluster {
+        match web_net_cluster::run(&root, &out) {
+            Ok(run) => println!("{}", run.last_line()),
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     match web_net::run(&root, &out) {
         Ok(run) => println!("{}", run.last_line()),

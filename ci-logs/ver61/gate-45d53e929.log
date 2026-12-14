@@ -1,0 +1,79 @@
+# VER-61 gate (R5): HEAD 45d53e929bb4017ddf22e60858d4d312705625be tree 5234686aadd9ba17b0b1dc2b398de1577018f5b6 status: 0 changed; 4 cores, Linux 6.18.44-fc-v1607, 2026-12-13T21:53:09Z
+## cargo fmt --all -- --check
+## exit 0
+## cargo run -q -p xtask -- check-settings
+settings check ok: 945 settings in 51 modules, 635 live, 95 rules, 4116 new-game answer sets
+## exit 0
+## cargo run -q -p xtask -- check-plan
+build plan ok: 1617 work packages
+## exit 0
+## cargo clippy -q -p euc_verify_bots --all-targets -- -D warnings
+## exit 0
+## cargo build -q -p euc_engine_mcp --bin eucalyptus-session
+## exit 0
+## cargo test -q -p euc_verify_bots
+
+running 45 tests
+.............................................
+test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 1 test
+i
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+test: bench_bot_act, ignore_message: a benchmark: run it with --release -- --ignored
+
+
+running 6 tests
+......
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.60s
+
+
+running 2 tests
+..
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.08s
+
+
+running 13 tests
+.....test a_host_stall_that_drops_server_ticks_does_not_snap has been running for over 60 seconds
+test a_late_fire_counts_as_loss has been running for over 60 seconds
+test a_single_dropped_message_costs_no_verdict_with_late_claims has been running for over 60 seconds
+.test a_whole_host_stall_skips_the_old_states_and_the_prediction_row_passes has been running for over 60 seconds
+......test sixteen_clients_pass_the_short_soak_and_a_second_run_is_the_same has been running for over 60 seconds
+.
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 260.24s
+
+
+running 8 tests
+........
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 54.58s
+
+
+running 7 tests
+.......
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+
+
+running 11 tests
+.i....i...test laps_of_a_circuit_do_not_grow has been running for over 60 seconds
+.
+test result: ok. 9 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 106.19s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+## exit 0
+# end 2026-12-13T22:00:47Z

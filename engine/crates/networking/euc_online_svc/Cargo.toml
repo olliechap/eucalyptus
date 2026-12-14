@@ -16,7 +16,9 @@ ships = false
 [features]
 # Dev sign-in: the `dev` platform, `--dev-auth` and `--dev-key`. Never in a shipping build
 # (euc_build's DEV_ONLY_FEATURES refuses `tools`).
-tools = ["euc_online/tools"]
+# The local cluster's WebTransport leaf (`euc-local-certs webtransport`, TRAN-43) uses
+# euc_tls's `quic` certificate rules (P-256, 13 days, as Chrome requires of a pinned one).
+tools = ["euc_online/tools", "euc_tls/quic"]
 
 # The local kind cluster's CA and certificates (ONLN-18, C16): tools builds only, never shipped.
 [[bin]]
