@@ -394,7 +394,7 @@ fn check_allocation(
         .parse()
         .unwrap();
     let port: u16 = cluster
-        .game_server(&name, "{.status.ports[0].port}")
+        .game_server(&name, "{.status.ports[?(@.name==\"game\")].port}")
         .parse()
         .unwrap();
     assert_eq!(allocation.endpoint, SocketAddr::new(address, port));

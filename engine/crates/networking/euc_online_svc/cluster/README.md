@@ -1,4 +1,4 @@
-# Local Agones cluster (ONLN-05, ONLN-18)
+# Local Agones cluster (ONLN-05, ONLN-18, TRAN-43)
 
 These files bring up a **local kind cluster only**, for ONLN-05's and ONLN-18's cluster tests.
 Deploying the
@@ -13,6 +13,8 @@ EUC_ONLINE_CLUSTER=cluster/.out cargo test -p euc_online_svc --features tools \
 cluster/proxy.sh                     # kubectl proxy, for ONLN-05's old-mode test only
 EUC_ONLINE_CLUSTER=cluster/.out cargo test -p euc_online_svc --features tools \
   --test cluster -- --ignored --test-threads 1               # ONLN-05: the services on the host
+EUC_ONLINE_CLUSTER=$PWD/crates/networking/euc_online_svc/cluster/.out \
+  cargo run -p xtask -- web-net --cluster                    # TRAN-43: a browser through the gateway
 cluster/down.sh                      # the proxy, the Jobs, the cluster, its keys and kubeconfig
 cluster/run.sh 2>&1 | tee run.log    # all of it, with the commit header and the log greps
 ```
@@ -41,7 +43,8 @@ toolchain. Everything they write is under `.out/` (git-ignored); the keys are un
   scratch`, user 65532, no Dockerfile and no base image. The OCI layouts are imported into the
   node by their manifest digests from `images/server.json`, and the Fleet names the fixture by
   that digest. `online-accounts`, the `fleet_probe` example and the key copier
-  (`euc-keycopy`, PKG-16) are built and packed the same way, without `tools`. The node pulls nothing: every image is pulled on the host and loaded.
+  (`euc-keycopy`, PKG-16) are built and packed the same way, without `tools`, and so is the
+  WebTransport gateway (`euc-webtransport-gw`, TRAN-43), named in the Fleet by its digest. The node pulls nothing: every image is pulled on the host and loaded.
 - **Agones** without its ping and allocator services, so nothing of Agones is exposed outside
   the cluster. Game servers run in namespace `euc`.
 - **Keys.** The connect-token key and the services' master join key: 32 bytes each from the OS,
@@ -81,6 +84,22 @@ toolchain. Everything they write is under `.out/` (git-ignored); the keys are un
   policy on the image's exposed port, and a hardened security context. One beacon per region
   answers on the node's address at 40101 and 40102. There are no kind port mappings: the tests
   reach the node's address on the Docker network.
+- **The WebTransport gateway (TRAN-43, `reviews/tran43-design-ruling.md`).** `local-a`'s servers
+  run a second container, `gateway`, on the pod's loopback: an Agones port named `gateway`
+  (Dynamic, UDP, `container: gateway`) beside the server's `game` (`container: server`; the
+  GameServer's `container: server` keeps Agones's health and SDK with the server). It relays
+  from `127.0.0.13`, which the fixture trusts (`--gateway`), to the game port, admits one page
+  origin (`http://127.0.0.1:47811`, in `cluster.env`) on `/play`, and has the server's security
+  context and no service-account token. Its TLS leaf is P-256, valid 13 days (Chrome refuses to
+  pin a longer one), for the node's address, issued fresh on every run by `euc-local-certs
+  webtransport` and never from the CA; its SHA-256, which the page pins, goes to `cluster.env`.
+  The pair is in its own Secret `euc-gateway-tls`, mounted only in the init step, whose copier
+  writes both files to a separate memory `emptyDir` that only the gateway mounts; the gateway
+  never mounts the connect-token key. Kubernetes has no pod field for the open-file limit: the
+  gateway raises its own soft limit to `net.gateway.max_ports` plus 64 within the hard limit
+  and logs it, so the runtime's hard limit must allow that (common runtimes allow 524,288 or
+  more). `local-b`'s template has the lines between the `gateway:` markers removed, so its
+  servers take UDP players only.
 - **The API on loopback, for the old mode only.** `proxy.sh` starts `kubectl proxy` on
   `127.0.0.1` with an OS-chosen port, as the services' account, and adds it to `cluster.env`
   for ONLN-05's test, which runs the services on the host with `--fleet agones --fleet-api`
@@ -100,6 +119,16 @@ toolchain. Everything they write is under `.out/` (git-ignored); the keys are un
   wrong-audience token stopping at its self-check.
 - `cluster` (ONLN-05): allocation, admission and release through the services on the host, and
   each region's beacon.
+- `xtask web-net --cluster` (TRAN-43; needs `proxy.sh`): the services on the host join a session
+  in `local-a` over WebTransport; the allocation's `web_gateway` must be the GameServer's
+  `https://<node>:<gateway port>/play`, the pod must run the gateway image by digest, and the
+  gateway must mount only its TLS volume and the token mask. Headless Chromium opens that URL,
+  pinned by hash, with the token only in the URL fragment; the fixture must admit the page
+  relayed from `127.0.0.13` with no relay fault, the session must end and Agones remove the
+  server, and the gateway's log must show a soft limit of at least 1,088, one session and no
+  refused or dropped datagram, with `restartCount` 0. No log (the services', the fixture's, the
+  gateway's, the sidecar's, Agones's, the page's) may hold the token, the session's join key or
+  the gateway's TLS key. It fails when the leaf is near its 13 days: re-run up.sh.
 - `run.sh` greps its whole log for the keys' hex, every line of the TLS keys, a join-key
   annotation value and a service-account token, and fails if one is there.
 

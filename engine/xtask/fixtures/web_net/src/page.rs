@@ -13,8 +13,8 @@ use euc_physics::{PhysicsPlugin, PhysicsWorldDesc, StepMode};
 use euc_replication::{replication_channels, NetClassDesc, ReplicationConfig, ReplicationRegistry};
 use euc_telemetry::{BuildId, EventRegistry, SessionId, TelemetryClient, TelemetrySettings};
 use euc_transport::{
-    ChannelLayout, ConnectToken, ConnectTokenPublic, EndpointDesc, Key, NetClock,
-    PRIVATE_TOKEN_BYTES,
+    Channel, ChannelLayout, ConnectToken, ConnectTokenPublic, ConnectionId, DisconnectReason,
+    Endpoint, EndpointDesc, Key, NetClock, NetInstant, TransportEvents, PRIVATE_TOKEN_BYTES,
 };
 use js_sys::{Function, Reflect};
 use wasm_bindgen::closure::Closure;
@@ -22,6 +22,10 @@ use wasm_bindgen::{JsCast, JsValue};
 
 /// The server's (`web_net_server`'s) protocol id.
 const PROTOCOL: u64 = 0x4555_435f_4b34_3500;
+/// The cluster's fixture server's (`euc_online`'s `fleet_fixture`) protocol id (TRAN-43).
+const FLEET_PROTOCOL: u64 = 0x4555_435f_464c_4545;
+/// How long fleet mode holds its connection before it closes it.
+const FLEET_HOLD_MS: f64 = 2_000.0;
 const HZ: u32 = 60;
 /// The page timer's period and the frame each step runs.
 const FRAME_MS: i32 = 16;
@@ -38,6 +42,15 @@ fn layout() -> ChannelLayout {
     replication_channels(netcode_channels(ChannelLayout::builder(), &schema()))
         .build()
         .expect("the layout")
+}
+
+/// `fleet_fixture`'s one channel (it declares the same); a layout that differs is refused at
+/// the handshake, so the run fails loudly.
+fn fleet_layout() -> ChannelLayout {
+    ChannelLayout::builder()
+        .channel("events", Channel::Reliable { ordered: true }, 6)
+        .build()
+        .expect("the fleet layout")
 }
 
 fn world() -> Result<(World, Arc<ReplicationRegistry>), String> {
@@ -108,17 +121,32 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// The token in the page's fragment, `#token=<hex>`.
-fn page_token() -> Result<ConnectToken, String> {
+/// Which server the page joins: `web_net_server` (`#token=<hex>`), or a cluster's
+/// `fleet_fixture` (`#fleet-token=<hex>`, TRAN-43), which is a bare transport endpoint with no
+/// clock sync.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Smoke,
+    Fleet,
+}
+
+/// The mode and the token in the page's fragment.
+fn page_token() -> Result<(Mode, ConnectToken), String> {
     let hash = web_sys::window()
         .and_then(|w| w.location().hash().ok())
         .unwrap_or_default();
-    let hex = hash
-        .strip_prefix("#token=")
-        .ok_or("the page's URL has no #token= fragment")?;
-    unhex(hex)
+    let (mode, hex) = if let Some(hex) = hash.strip_prefix("#fleet-token=") {
+        (Mode::Fleet, hex)
+    } else {
+        let hex = hash
+            .strip_prefix("#token=")
+            .ok_or("the page's URL has no #token= or #fleet-token= fragment")?;
+        (Mode::Smoke, hex)
+    };
+    let token = unhex(hex)
         .and_then(|bytes| decode_token(&bytes))
-        .ok_or_else(|| "the page's token does not read".to_string())
+        .ok_or_else(|| "the page's token does not read".to_string())?;
+    Ok((mode, token))
 }
 
 fn now_ms() -> f64 {
@@ -133,6 +161,14 @@ enum Phase {
     Opening {
         connect: WebNetConnect,
         token: ConnectToken,
+        mode: Mode,
+    },
+    /// Fleet mode: the bare endpoint, connected at `connected` until it is held long enough.
+    Fleet {
+        endpoint: Box<Endpoint>,
+        events: TransportEvents,
+        connection: ConnectionId,
+        connected_at: Option<f64>,
     },
     Running {
         net: Box<NetClientLoop>,
@@ -144,6 +180,12 @@ enum Phase {
     /// reach the page rather than a closed session, which the gateway would count as dropped.
     Closing {
         net: Box<NetClientLoop>,
+        until: f64,
+    },
+    /// Fleet mode closed its connection: the session stays open a moment so the goodbyes go
+    /// out.
+    FleetClosing {
+        endpoint: Box<Endpoint>,
         until: f64,
     },
     Done,
@@ -165,7 +207,7 @@ thread_local! {
 pub fn start() {
     let started = (|| -> Result<State, String> {
         let gateway = WebGateway::from_page()?;
-        let token = page_token()?;
+        let (mode, token) = page_token()?;
         let server = *token
             .public
             .server_addrs
@@ -174,7 +216,10 @@ pub fn start() {
         let connect = WebNetConnect::open(
             &gateway,
             server,
-            EndpointDesc::client(PROTOCOL, layout()),
+            match mode {
+                Mode::Smoke => EndpointDesc::client(PROTOCOL, layout()),
+                Mode::Fleet => EndpointDesc::client(FLEET_PROTOCOL, fleet_layout()),
+            },
             OPEN_DEADLINE_MS,
         )?;
         let telemetry = TelemetryClient::new(
@@ -184,7 +229,11 @@ pub fn start() {
             SessionId(0),
         );
         Ok(State {
-            phase: Phase::Opening { connect, token },
+            phase: Phase::Opening {
+                connect,
+                token,
+                mode,
+            },
             telemetry,
             timer: None,
         })
@@ -229,8 +278,16 @@ fn step() {
         };
         let phase = std::mem::replace(&mut state.phase, Phase::Done);
         state.phase = match phase {
-            Phase::Opening { mut connect, token } => match connect.poll() {
-                WebConnect::Opening => Phase::Opening { connect, token },
+            Phase::Opening {
+                mut connect,
+                token,
+                mode,
+            } => match connect.poll() {
+                WebConnect::Opening => Phase::Opening {
+                    connect,
+                    token,
+                    mode,
+                },
                 WebConnect::Failed(why) => {
                     fail(&why);
                     Phase::Done
@@ -240,20 +297,30 @@ fn step() {
                         "euc: net open max_datagram={}",
                         connect.max_datagram().unwrap_or(0)
                     ));
-                    match running(*endpoint, token) {
-                        Ok(net) => Phase::Running {
-                            net: Box::new(net),
-                            connected_at: None,
-                            synced: false,
-                            last: now_ms(),
-                        },
-                        Err(why) => {
-                            fail(&why);
-                            Phase::Done
+                    if mode == Mode::Fleet {
+                        fleet_connect(endpoint, token)
+                    } else {
+                        match running(*endpoint, token) {
+                            Ok(net) => Phase::Running {
+                                net: Box::new(net),
+                                connected_at: None,
+                                synced: false,
+                                last: now_ms(),
+                            },
+                            Err(why) => {
+                                fail(&why);
+                                Phase::Done
+                            }
                         }
                     }
                 }
             },
+            Phase::Fleet {
+                endpoint,
+                events,
+                connection,
+                connected_at,
+            } => fleet_step(endpoint, events, connection, connected_at),
             Phase::Running {
                 mut net,
                 mut connected_at,
@@ -321,12 +388,85 @@ fn step() {
                     Phase::Done
                 }
             }
+            Phase::FleetClosing {
+                mut endpoint,
+                until,
+            } => {
+                if now_ms() < until {
+                    let now = NetInstant::now();
+                    let mut events = TransportEvents::default();
+                    let _ = endpoint.flush(now);
+                    let _ = endpoint.poll(now, &mut events);
+                    Phase::FleetClosing { endpoint, until }
+                } else {
+                    drop(endpoint);
+                    euc_client::console_line("euc: net closed");
+                    Phase::Done
+                }
+            }
             Phase::Done => Phase::Done,
         };
         if matches!(state.phase, Phase::Done) {
             stop_timer(state.timer.take().as_ref());
         }
     });
+}
+
+/// Fleet mode's start: connects the bare endpoint with the allocation's token.
+fn fleet_connect(mut endpoint: Box<Endpoint>, token: ConnectToken) -> Phase {
+    match endpoint.connect(NetInstant::now(), token) {
+        Ok(connection) => Phase::Fleet {
+            endpoint,
+            events: TransportEvents::default(),
+            connection,
+            connected_at: None,
+        },
+        Err(e) => {
+            fail(&format!("connect: {e}"));
+            Phase::Done
+        }
+    }
+}
+
+/// One fleet-mode step: logs `connected` once the fixture admits the page, holds the connection
+/// for [`FLEET_HOLD_MS`], then closes it, which ends the fixture's session ("last player
+/// left"), and lingers so the goodbye goes out before the session closes.
+fn fleet_step(
+    mut endpoint: Box<Endpoint>,
+    mut events: TransportEvents,
+    connection: ConnectionId,
+    mut connected_at: Option<f64>,
+) -> Phase {
+    let now = NetInstant::now();
+    let polled = endpoint
+        .flush(now)
+        .and_then(|()| endpoint.poll(now, &mut events));
+    if let Err(e) = polled {
+        fail(&format!("transport: {e}"));
+        return Phase::Done;
+    }
+    if let Some((_, reason)) = events.disconnected.first() {
+        fail(&format!("the fixture closed the connection: {reason:?}"));
+        return Phase::Done;
+    }
+    if connected_at.is_none() && events.connected.contains(&connection) {
+        euc_client::console_line("euc: net connected");
+        connected_at = Some(now_ms());
+    }
+    if connected_at.is_some_and(|at| now_ms() - at >= FLEET_HOLD_MS) {
+        endpoint.disconnect(connection, DisconnectReason::Closed);
+        let _ = endpoint.flush(NetInstant::now());
+        return Phase::FleetClosing {
+            endpoint,
+            until: now_ms() + LINGER_MS,
+        };
+    }
+    Phase::Fleet {
+        endpoint,
+        events,
+        connection,
+        connected_at,
+    }
 }
 
 fn running(

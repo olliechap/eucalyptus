@@ -35,8 +35,15 @@ zeroize = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, default-features = false, features = ["fmt", "std", "registry"] }
 
+# The open-file soft limit, raised within the hard limit at start (TRAN-43, call 1).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

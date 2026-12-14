@@ -40,6 +40,7 @@ mod web;
 mod web_3d;
 mod web_budget;
 mod web_net;
+mod web_net_cluster;
 mod web_soak;
 mod web_static;
 mod web_storage;
@@ -1975,33 +1976,15 @@ fn web_smoke_golden(root: &std::path::Path, shot: &std::path::Path, adapter: Opt
             std::process::exit(1);
         }
     };
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut flip = std::process::Command::new(cargo);
-    flip.args([
-        "run",
-        "-q",
-        "-p",
-        "euc_verify",
-        "--bin",
-        "euc-verify",
-        "--",
-        "flip",
-    ])
-    .arg(&golden)
-    .arg(shot);
-    if limits == web::GoldenLimits::Hardware {
+    let hardware = limits == web::GoldenLimits::Hardware;
+    if hardware {
         // The golden is SwiftShader's; a GPU is held to limits of its own (VER-43).
         println!(
             "web smoke: the golden compared on {} within the hardware limits (verify.golden.hardware_image_*)",
             adapter.unwrap_or_default().trim_start_matches("euc: gpu adapter ").trim()
         );
-        flip.arg("--hardware");
     }
-    let passed = flip
-        .current_dir(root)
-        .status()
-        .is_ok_and(|status| status.success());
-    if !passed {
+    if !flip_passes(root, &golden, shot, hardware) {
         eprintln!(
             "web smoke: the screenshot differs from {}",
             web::FIXTURE_GOLDEN
@@ -2042,20 +2025,31 @@ fn plays_a_page(xtask_args: &[String]) -> bool {
 /// gateway in headless Chromium.
 fn web_net_cmd(args: Vec<String>) {
     let root = workspace_root();
-    let (out, allow_missing) = match web_net::parse(&args, &target_guard::target_dir(&root)) {
+    let parsed = match web_net::parse(&args, &target_guard::target_dir(&root)) {
         Ok(parsed) => parsed,
         Err(err) => {
             eprintln!("{err}");
             std::process::exit(2);
         }
     };
+    let out = parsed.out;
     if let Some(missing) = web::smoke_missing(&root) {
-        if allow_missing {
+        if parsed.allow_missing {
             println!("web net: {missing}, so it was not run (--allow-missing chromium)");
             return;
         }
         eprintln!("web net: {missing}");
         std::process::exit(1);
+    }
+    if parsed.cluster {
+        match web_net_cluster::run(&root, &out) {
+            Ok(run) => println!("{}", run.last_line()),
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     match web_net::run(&root, &out) {
         Ok(run) => println!("{}", run.last_line()),
@@ -2116,6 +2110,36 @@ fn web_budget_cmd(args: Vec<String>) {
     }
 }
 
+/// Whether `euc-verify flip` holds `shot` to `golden` within `verify.golden.image_*`, or within
+/// `verify.golden.hardware_image_*` when `hardware`.
+fn flip_passes(
+    root: &std::path::Path,
+    golden: &std::path::Path,
+    shot: &std::path::Path,
+    hardware: bool,
+) -> bool {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut flip = std::process::Command::new(cargo);
+    flip.args([
+        "run",
+        "-q",
+        "-p",
+        "euc_verify",
+        "--bin",
+        "euc-verify",
+        "--",
+        "flip",
+    ])
+    .arg(golden)
+    .arg(shot);
+    if hardware {
+        flip.arg("--hardware");
+    }
+    flip.current_dir(root)
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 /// VER-32: builds the 3D fixture for the web and plays it on WebGPU in headless Chromium.
 fn web_3d_cmd(args: Vec<String>) {
     let root = workspace_root();
@@ -2151,6 +2175,45 @@ fn web_3d_cmd(args: Vec<String>) {
                 if smoke.shot_drawn { "drawn" } else { "blank" },
                 smoke.console.display()
             );
+            // The screenshot against the approved golden (VER-49).
+            let golden = root.join(web_3d::GOLDEN_3D);
+            let size = |path: &std::path::Path| {
+                image::image_dimensions(path)
+                    .map_err(|err| format!("cannot read {}: {err}", path.display()))
+            };
+            let adapter =
+                (smoke.adapter != web_3d::UNNAMED_ADAPTER).then_some(smoke.adapter.as_str());
+            let check = size(&smoke.shot).and_then(|shot_size| {
+                web_3d::golden_check(
+                    &golden,
+                    &smoke.shot,
+                    smoke.shot_drawn,
+                    shot_size,
+                    || size(&golden),
+                    adapter,
+                    cfg!(target_os = "linux"),
+                    web::smoke_switches_overridden(),
+                )
+            });
+            match check {
+                Ok(web_3d::GoldenCheck3d::Compare) => {}
+                Ok(web_3d::GoldenCheck3d::Skip(line)) => {
+                    println!("web smoke 3d: {line}");
+                    return;
+                }
+                Err(why) => {
+                    eprintln!("web smoke 3d: {why}");
+                    std::process::exit(1);
+                }
+            }
+            if !flip_passes(&root, &golden, &smoke.shot, false) {
+                eprintln!(
+                    "web smoke 3d: the screenshot {} differs from {}",
+                    smoke.shot.display(),
+                    web_3d::GOLDEN_3D
+                );
+                std::process::exit(1);
+            }
             println!("{}", web_3d::last_line());
         }
         Err(err) => {

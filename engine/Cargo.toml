@@ -311,6 +311,9 @@ blake3 = { version = "1.8", default-features = false, features = ["std", "pure"]
 # linked through rustls-pki-types). Plain functions over bytes, like blake3: its types never cross
 # a public API. Used by euc_online, euc_online_svc and euc_tls; needs the qa-lead's sign-off.
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
+# The WebTransport gateway's open-file soft limit (TRAN-43; reviews/tran43-design-ruling.md,
+# call 1): safe getrlimit and setrlimit on unix, so the gateway keeps unsafe_code forbidden.
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
 tracy-client = { version = "0.19", default-features = false, features = ["enable", "ondemand", "only-localhost"] }
 ed25519-dalek = "3"
 sha2 = "0.11"

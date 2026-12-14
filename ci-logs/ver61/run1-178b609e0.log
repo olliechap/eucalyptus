@@ -1,0 +1,550 @@
+# VER-61 run 1: net soak web (engine/ci/nightly.ron)
+# HEAD 178b609e02666fb8cedc7af184d2b5f31b86a7c2 tree eed383fe20071281374fe419840967c23931a982 status: 0 changed
+# host: 4 cores, Linux 6.18.44-fc-v1607, load 2.68 1.05 0.39, start 2026-12-13T21:03:21Z
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded tonic-build v0.14.9
+  Downloaded web-time v1.1.0
+  Downloaded ed25519 v3.0.0
+  Downloaded miniz_oxide v0.8.9
+  Downloaded block-buffer v0.12.1
+  Downloaded mimalloc v0.1.52
+  Downloaded rustc_version v0.4.1
+  Downloaded fdeflate v0.3.7
+  Downloaded tracy-client v0.19.0
+  Downloaded logos-derive v0.16.1
+  Downloaded thread_local v1.1.10
+  Downloaded inout v0.2.5
+  Downloaded multimap v0.10.1
+  Downloaded signature v3.0.0
+  Downloaded universal-hash v0.6.1
+  Downloaded matchers v0.2.0
+  Downloaded openssl-probe v0.2.2
+  Downloaded cpufeatures v0.3.1
+  Downloaded curve25519-dalek-derive v0.1.1
+  Downloaded fnv v1.0.7
+  Downloaded toml_datetime v1.1.2+spec-1.1.0
+  Downloaded zune-core v0.5.3
+  Downloaded aead v0.6.1
+  Downloaded cmov v0.5.4
+  Downloaded ctutils v0.4.7
+  Downloaded zstd-safe v8.2.0
+  Downloaded tonic-prost-build v0.14.9
+  Downloaded typeid v1.0.3
+  Downloaded byteorder-lite v0.1.0
+  Downloaded cipher v0.5.2
+  Downloaded tracing-log v0.2.0
+  Downloaded digest v0.11.3
+  Downloaded fixedbitset v0.5.7
+  Downloaded lazy_static v1.5.1
+  Downloaded rustls-native-certs v0.8.5
+  Downloaded tracing-attributes v0.1.31
+  Downloaded crypto-common v0.2.2
+  Downloaded xxhash-rust v0.8.19
+  Downloaded constant_time_eq v0.4.2
+  Downloaded foldhash v0.1.5
+  Downloaded jobserver v0.1.35
+  Downloaded prost-derive v0.14.4
+  Downloaded chacha20 v0.10.2
+  Downloaded hybrid-array v0.4.15
+  Downloaded pkg-config v0.3.34
+  Downloaded sha2 v0.11.1
+  Downloaded arrayvec v0.7.8
+  Downloaded const-oid v0.10.2
+  Downloaded libloading v0.9.0
+  Downloaded protox v0.10.0
+  Downloaded logos v0.16.1
+  Downloaded pin-project-lite v0.2.17
+  Downloaded protox-parse v0.10.0
+  Downloaded toml_parser v1.1.5+spec-1.1.0
+  Downloaded bytemuck v1.25.2
+  Downloaded logos-codegen v0.16.1
+  Downloaded rustls-platform-verifier v0.7.1
+  Downloaded tracing-core v0.1.36
+  Downloaded blake3 v1.8.7
+  Downloaded poly1305 v0.9.1
+  Downloaded prost-types v0.14.4
+  Downloaded nu-ansi-term v0.50.3
+  Downloaded prost v0.14.4
+  Downloaded prost-build v0.14.4
+  Downloaded pulldown-cmark-to-cmark v22.0.3
+  Downloaded socket2 v0.6.5
+  Downloaded sharded-slab v0.1.7
+  Downloaded toml_edit v0.25.17+spec-1.1.0
+  Downloaded zstd v0.14.3
+  Downloaded prettyplease v0.2.37
+  Downloaded uuid v1.29.0
+  Downloaded ed25519-dalek v3.0.0
+  Downloaded miette-derive v7.6.0
+  Downloaded chacha20poly1305 v0.11.0
+  Downloaded zune-jpeg v0.5.15
+  Downloaded typenum v1.20.1
+  Downloaded miette v7.6.0
+  Downloaded png v0.18.1
+  Downloaded prost-reflect v0.16.5
+  Downloaded ron v0.12.3
+  Downloaded hashbrown v0.15.5
+  Downloaded image v0.25.10
+  Downloaded itertools v0.14.0
+  Downloaded serde_json v1.0.157
+  Downloaded pulldown-cmark v0.13.6
+  Downloaded moxcms v0.8.1
+  Downloaded tracing-subscriber v0.3.23
+  Downloaded winnow v1.0.4
+  Downloaded unicode-width v0.1.14
+  Downloaded curve25519-dalek v5.1.0
+  Downloaded tracy-client-sys v0.30.1
+  Downloaded tracing v0.1.44
+  Downloaded libmimalloc-sys v0.1.49
+  Downloaded petgraph v0.8.3
+  Downloaded zstd-sys v2.1.2+zstd.1.5.7
+  Downloaded pxfm v0.1.30
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling libc v0.2.191
+   Compiling proc-macro2 v1.0.107
+   Compiling cfg-if v1.0.5
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.15
+   Compiling serde_core v1.0.229
+   Compiling typenum v1.20.1
+   Compiling syn v2.0.119
+   Compiling syn v3.0.9
+   Compiling jobserver v0.1.35
+   Compiling cc v1.10.0
+   Compiling bitflags v2.13.2
+   Compiling hybrid-array v0.4.15
+   Compiling thiserror v2.0.21
+   Compiling memchr v2.8.3
+   Compiling crypto-common v0.2.2
+   Compiling thiserror-impl v2.0.21
+   Compiling once_cell v1.21.4
+   Compiling typeid v1.0.3
+   Compiling getrandom v0.4.3
+   Compiling zmij v1.0.23
+   Compiling serde v1.0.229
+   Compiling serde_derive v1.0.229
+   Compiling serde_json v1.0.157
+   Compiling block-buffer v0.12.1
+   Compiling itoa v1.0.18
+   Compiling cpufeatures v0.3.1
+   Compiling anyhow v1.0.104
+   Compiling euc_math v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_math)
+   Compiling euc_reflect_macros v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_reflect_macros)
+   Compiling zeroize v1.9.1
+   Compiling either v1.19.0
+   Compiling itertools v0.14.0
+   Compiling ring v0.17.14
+   Compiling libmimalloc-sys v0.1.49
+   Compiling log v0.4.34
+   Compiling prost-derive v0.14.4
+   Compiling ron v0.12.3
+   Compiling pkg-config v0.3.34
+   Compiling euc_reflect v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_reflect)
+   Compiling subtle v2.6.1
+   Compiling bytes v1.12.1
+   Compiling const-oid v0.10.2
+   Compiling digest v0.11.3
+   Compiling aho-corasick v1.1.5
+   Compiling zstd-sys v2.1.2+zstd.1.5.7
+   Compiling prost v0.14.4
+   Compiling rustls-pki-types v1.15.1
+   Compiling blake3 v1.8.7
+   Compiling getrandom v0.2.17
+   Compiling untrusted v0.9.0
+   Compiling regex-syntax v0.8.11
+   Compiling mimalloc v0.1.52
+   Compiling regex-automata v0.4.18
+   Compiling tracing-core v0.1.36
+   Compiling tracy-client-sys v0.30.1
+   Compiling inout v0.2.5
+   Compiling socket2 v0.6.5
+   Compiling libloading v0.9.0
+   Compiling constant_time_eq v0.4.2
+   Compiling fnv v1.0.7
+   Compiling web-time v1.1.0
+   Compiling arrayvec v0.7.8
+   Compiling simd-adler32 v0.3.10
+   Compiling rustls v0.23.46
+   Compiling cmov v0.5.4
+   Compiling semver v1.0.28
+   Compiling ctutils v0.4.7
+   Compiling rustc_version v0.4.1
+   Compiling euc_platform v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_platform)
+   Compiling logos-codegen v0.16.1
+   Compiling rustls-webpki v0.103.16
+   Compiling euc_memory v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_memory)
+   Compiling prost-types v0.14.4
+   Compiling sha2 v0.11.1
+   Compiling adler2 v2.0.1
+   Compiling crc32fast v1.5.3
+   Compiling rustix v1.1.6
+   Compiling equivalent v1.0.3
+   Compiling lazy_static v1.5.1
+   Compiling autocfg v1.5.1
+   Compiling openssl-probe v0.2.2
+   Compiling pulldown-cmark v0.13.6
+   Compiling hashbrown v0.17.1
+   Compiling prettyplease v0.2.37
+   Compiling zstd-safe v8.2.0
+   Compiling num-traits v0.2.19
+   Compiling rustls-native-certs v0.8.5
+   Compiling sharded-slab v0.1.7
+   Compiling indexmap v2.14.2
+   Compiling euc_kernel v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_kernel)
+   Compiling logos-derive v0.16.1
+   Compiling curve25519-dalek v5.1.0
+   Compiling universal-hash v0.6.1
+   Compiling cipher v0.5.2
+   Compiling tracing-log v0.2.0
+   Compiling tracing-attributes v0.1.31
+   Compiling miette-derive v7.6.0
+   Compiling uuid v1.29.0
+   Compiling thread_local v1.1.10
+   Compiling smallvec v1.16.4
+   Compiling linux-raw-sys v0.12.1
+   Compiling unicode-width v0.1.14
+   Compiling foldhash v0.1.5
+   Compiling pin-project-lite v0.2.17
+   Compiling nu-ansi-term v0.50.3
+   Compiling unicase v2.10.0
+   Compiling tracing-subscriber v0.3.23
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling tracing v0.1.44
+   Compiling miette v7.6.0
+   Compiling hashbrown v0.15.5
+   Compiling euc_asset_db v0.1.0 (/home/user/eucalyptus/engine/crates/assets/euc_asset_db)
+   Compiling chacha20 v0.10.2
+   Compiling poly1305 v0.9.1
+   Compiling logos v0.16.1
+   Compiling tracy-client v0.19.0
+   Compiling miniz_oxide v0.9.1
+   Compiling aead v0.6.1
+   Compiling curve25519-dalek-derive v0.1.1
+   Compiling fastrand v2.5.0
+   Compiling signature v3.0.0
+   Compiling euc_transport_attrs v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_transport_attrs)
+   Compiling euc_redact v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_redact)
+   Compiling fixedbitset v0.5.7
+   Compiling euc_transport_macros v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_transport_macros)
+   Compiling petgraph v0.8.3
+   Compiling euc_diagnostics v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_diagnostics)
+   Compiling ed25519 v3.0.0
+   Compiling tempfile v3.27.0
+   Compiling flate2 v1.1.10
+   Compiling chacha20poly1305 v0.11.0
+   Compiling zstd v0.14.3
+   Compiling regex v1.13.1
+   Compiling euc_tls v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_tls)
+   Compiling pulldown-cmark-to-cmark v22.0.3
+   Compiling miniz_oxide v0.8.9
+   Compiling fdeflate v0.3.7
+   Compiling multimap v0.10.1
+   Compiling heck v0.5.0
+   Compiling zune-core v0.5.3
+   Compiling pxfm v0.1.30
+   Compiling winnow v1.0.4
+   Compiling prost-build v0.14.4
+   Compiling zune-jpeg v0.5.15
+   Compiling png v0.18.1
+   Compiling toml_parser v1.1.5+spec-1.1.0
+   Compiling euc_transport v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_transport)
+   Compiling euc_compress v0.1.0 (/home/user/eucalyptus/engine/crates/assets/euc_compress)
+   Compiling moxcms v0.8.1
+   Compiling ed25519-dalek v3.0.0
+   Compiling tonic-build v0.14.9
+   Compiling prost-reflect v0.16.5
+   Compiling protox-parse v0.10.0
+   Compiling xxhash-rust v0.8.19
+   Compiling byteorder-lite v0.1.0
+   Compiling bytemuck v1.25.2
+   Compiling toml_datetime v1.1.2+spec-1.1.0
+   Compiling toml_edit v0.25.17+spec-1.1.0
+   Compiling euc_io v0.1.0 (/home/user/eucalyptus/engine/crates/assets/euc_io)
+   Compiling image v0.25.10
+   Compiling protox v0.10.0
+   Compiling euc_online v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_online)
+   Compiling tonic-prost-build v0.14.9
+   Compiling euc_agents v0.1.0 (/home/user/eucalyptus/engine/crates/ai-tooling/euc_agents)
+   Compiling euc_build v0.1.0 (/home/user/eucalyptus/engine/crates/build-ops/euc_build)
+   Compiling euc_knowledge v0.1.0 (/home/user/eucalyptus/engine/crates/ai-tooling/euc_knowledge)
+   Compiling euc_asset_format v0.1.0 (/home/user/eucalyptus/engine/crates/assets/euc_asset_format)
+   Compiling xtask v0.1.0 (/home/user/eucalyptus/engine/xtask)
+    Finished `dev` profile [unoptimized] target(s) in 44.95s
+     Running `target/debug/xtask soak net --transport udp --clients 3 --web-clients 1 --minutes 3 --seed 1`
+building eucalyptus-session, then net-soak, from 178b609e0266
+== web: web_soak (web-soak) for wasm32-unknown-unknown in release
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling cfg-if v1.0.5
+   Compiling wasm-bindgen-shared v0.2.130
+   Compiling rustversion v1.0.23
+   Compiling serde_core v1.0.229
+   Compiling libc v0.2.191
+   Compiling bumpalo v3.20.3
+   Compiling thiserror v2.0.21
+   Compiling wasm-bindgen v0.2.130
+   Compiling syn v3.0.9
+   Compiling syn v2.0.119
+   Compiling jobserver v0.1.35
+   Compiling find-msvc-tools v0.1.15
+   Compiling shlex v2.0.1
+   Compiling slab v0.4.12
+   Compiling cc v1.10.0
+   Compiling futures-core v0.3.34
+   Compiling pin-project-lite v0.2.17
+   Compiling futures-task v0.3.34
+   Compiling futures-util v0.3.34
+   Compiling wasm-bindgen-macro-support v0.2.130
+   Compiling thiserror-impl v2.0.21
+   Compiling cfg_aliases v0.2.2
+   Compiling bitflags v2.13.2
+   Compiling once_cell v1.21.4
+   Compiling autocfg v1.5.1
+   Compiling arrayvec v0.7.8
+   Compiling serde v1.0.229
+   Compiling libm v0.2.16
+   Compiling num-traits v0.2.19
+   Compiling serde_derive v1.0.229
+   Compiling zmij v1.0.23
+   Compiling typeid v1.0.3
+   Compiling raw-window-handle v0.6.2
+   Compiling typenum v1.20.1
+   Compiling serde_json v1.0.157
+   Compiling memchr v2.8.3
+   Compiling itoa v1.0.18
+   Compiling tracing-core v0.1.36
+   Compiling ron v0.12.3
+   Compiling wasm-bindgen-macro v0.2.130
+   Compiling euc_reflect_macros v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_reflect_macros)
+   Compiling bytemuck_derive v1.12.1
+   Compiling js-sys v0.3.107
+   Compiling euc_math v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_math)
+   Compiling bytemuck v1.25.2
+   Compiling euc_reflect v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_reflect)
+   Compiling winit v0.30.13
+   Compiling tracing-attributes v0.1.31
+   Compiling pin-project-internal v1.1.13
+   Compiling smallvec v1.16.4
+   Compiling getrandom v0.4.3
+   Compiling log v0.4.34
+   Compiling pin-project v1.1.13
+   Compiling tracing v0.1.44
+   Compiling blake3 v1.8.7
+   Compiling smol_str v0.2.2
+   Compiling dpi v0.1.2
+   Compiling cursor-icon v1.2.0
+   Compiling constant_time_eq v0.4.2
+   Compiling euc_memory v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_memory)
+   Compiling hybrid-array v0.4.15
+   Compiling foldhash v0.2.0
+   Compiling hashbrown v0.17.1
+   Compiling equivalent v1.0.3
+   Compiling crypto-common v0.2.2
+   Compiling indexmap v2.14.2
+   Compiling static_assertions v1.1.0
+   Compiling block-buffer v0.12.1
+   Compiling tracy-client-sys v0.30.1
+   Compiling profiling-procmacros v1.0.18
+   Compiling lazy_static v1.5.1
+   Compiling sharded-slab v0.1.7
+   Compiling profiling v1.0.18
+   Compiling tracing-log v0.2.0
+   Compiling thread_local v1.1.10
+   Compiling nu-ansi-term v0.50.3
+   Compiling tracy-client v0.19.0
+   Compiling euc_redact v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_redact)
+   Compiling tracing-subscriber v0.3.23
+   Compiling pkg-config v0.3.34
+   Compiling zstd-sys v2.1.2+zstd.1.5.7
+   Compiling const-oid v0.10.2
+   Compiling web-sys v0.3.107
+   Compiling wasm-bindgen-futures v0.4.80
+   Compiling web-time v1.1.0
+   Compiling digest v0.11.3
+   Compiling approx v0.5.1
+   Compiling matrixmultiply v0.3.11
+   Compiling wide v1.7.1
+   Compiling num-complex v0.4.6
+   Compiling num-integer v0.1.47
+   Compiling heapless v0.8.0
+   Compiling byteorder v1.5.0
+   Compiling rawpointer v0.2.1
+   Compiling zstd-safe v8.2.0
+   Compiling hash32 v0.3.1
+   Compiling num-rational v0.4.2
+   Compiling simba v0.10.2
+   Compiling glam v0.33.12
+   Compiling sha2 v0.11.1
+   Compiling nalgebra-macros v0.3.0
+   Compiling euc_platform v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_platform)
+   Compiling stable_deref_trait v1.2.1
+   Compiling nalgebra v0.35.0
+   Compiling uuid v1.29.0
+   Compiling euc_kernel v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_kernel)
+   Compiling euc_ecs v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_ecs)
+   Compiling euc_diagnostics v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_diagnostics)
+   Compiling glamx v0.3.1
+   Compiling euc_asset_db v0.1.0 (/home/user/eucalyptus/engine/crates/assets/euc_asset_db)
+   Compiling zstd v0.14.3
+   Compiling rstar v0.13.0
+   Compiling ena v0.14.4
+   Compiling ordered-float v5.5.1
+   Compiling num-derive v0.5.1
+   Compiling downcast-rs v2.0.2
+   Compiling either v1.19.0
+   Compiling parry3d v0.31.1
+   Compiling euc_compress v0.1.0 (/home/user/eucalyptus/engine/crates/assets/euc_compress)
+   Compiling inout v0.2.5
+   Compiling euc_physics_format v0.1.0 (/home/user/eucalyptus/engine/crates/simulation/euc_physics_format)
+   Compiling semver v1.0.28
+   Compiling cmov v0.5.4
+   Compiling version_check v0.9.5
+   Compiling slotmap v1.1.1
+   Compiling ctutils v0.4.7
+   Compiling rustc_version v0.4.1
+   Compiling rapier3d v0.36.1
+   Compiling ring v0.17.14
+   Compiling zerocopy v0.8.63
+   Compiling curve25519-dalek v5.1.0
+   Compiling universal-hash v0.6.1
+   Compiling cipher v0.5.2
+   Compiling euc_input v0.1.0 (/home/user/eucalyptus/engine/crates/gameplay/euc_input)
+   Compiling euc_physics v0.1.0 (/home/user/eucalyptus/engine/crates/simulation/euc_physics)
+   Compiling getrandom v0.2.17
+   Compiling zerocopy-derive v0.8.63
+   Compiling zeroize v1.9.1
+   Compiling euc_transport_attrs v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_transport_attrs)
+   Compiling untrusted v0.9.0
+   Compiling rustc-hash v1.1.0
+   Compiling naga-types v30.0.1
+   Compiling chacha20 v0.10.2
+   Compiling poly1305 v0.9.1
+   Compiling aead v0.6.1
+   Compiling naga v30.0.1
+   Compiling bit-vec v0.9.1
+   Compiling unicode-width v0.2.3
+   Compiling signature v3.0.0
+   Compiling subtle v2.6.1
+   Compiling parking_lot_core v0.9.12
+   Compiling ed25519 v3.0.0
+   Compiling codespan-reporting v0.13.1
+   Compiling bit-set v0.10.0
+   Compiling chacha20poly1305 v0.11.0
+   Compiling half v2.7.1
+   Compiling euc_tls v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_tls)
+   Compiling euc_transport_macros v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_transport_macros)
+   Compiling scopeguard v1.2.0
+   Compiling lock_api v0.4.14
+   Compiling euc_transport v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_transport)
+   Compiling ed25519-dalek v3.0.0
+   Compiling wgpu-types v30.0.1
+   Compiling euc_audio_types v0.1.0 (/home/user/eucalyptus/engine/crates/audio/euc_audio_types)
+   Compiling euc_asset_format v0.1.0 (/home/user/eucalyptus/engine/crates/assets/euc_asset_format)
+   Compiling wgpu-hal v30.0.1
+   Compiling euc_agent_surface_macros v0.1.0 (/home/user/eucalyptus/engine/crates/ai-tooling/euc_agent_surface_macros)
+   Compiling euc_replication_attrs v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_replication_attrs)
+   Compiling euc_replication_macros v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_replication_macros)
+   Compiling euc_agent_surface v0.1.0 (/home/user/eucalyptus/engine/crates/ai-tooling/euc_agent_surface)
+   Compiling wgpu-naga-bridge v30.0.1
+   Compiling parking_lot v0.12.5
+   Compiling glow v0.17.0
+   Compiling xxhash-rust v0.8.19
+   Compiling euc_replication v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_replication)
+   Compiling euc_io v0.1.0 (/home/user/eucalyptus/engine/crates/assets/euc_io)
+   Compiling euc_netcode_macros v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_netcode_macros)
+   Compiling font-types v0.12.7
+   Compiling euc_audio_codec v0.1.0 (/home/user/eucalyptus/engine/crates/audio/euc_audio_codec)
+   Compiling wgpu-core v30.0.1
+   Compiling litrs v1.0.1
+   Compiling euc_asset_pipeline v0.1.0 (/home/user/eucalyptus/engine/crates/assets/euc_asset_pipeline)
+   Compiling read-fonts v0.41.0
+   Compiling document-features v0.2.12
+   Compiling euc_netcode v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_netcode)
+   Compiling wgpu-core-deps-wasm v30.0.2
+   Compiling euc_ddc v0.1.0 (/home/user/eucalyptus/engine/crates/assets/euc_ddc)
+   Compiling wgpu v30.0.1
+   Compiling skrifa v0.44.0
+   Compiling yazi v0.2.1
+   Compiling zeno v0.3.3
+   Compiling swash v0.2.10
+   Compiling euc_nav v0.1.0 (/home/user/eucalyptus/engine/crates/game-ai/euc_nav)
+   Compiling pollster v1.0.1
+   Compiling anyhow v1.0.104
+   Compiling euc_behavior v0.1.0 (/home/user/eucalyptus/engine/crates/game-ai/euc_behavior)
+   Compiling euc_animation v0.1.0 (/home/user/eucalyptus/engine/crates/simulation/euc_animation)
+   Compiling euc_rhi v0.1.0 (/home/user/eucalyptus/engine/crates/rendering/euc_rhi)
+   Compiling taffy v0.15.1
+   Compiling euc_gameplay_camera v0.1.0 (/home/user/eucalyptus/engine/crates/gameplay/euc_gameplay_camera)
+   Compiling euc_gameplay_stamina v0.1.0 (/home/user/eucalyptus/engine/crates/gameplay/euc_gameplay_stamina)
+   Compiling font8x8 v0.3.1
+   Compiling cpal v0.18.2
+   Compiling itertools v0.14.0
+   Compiling euc_renderer v0.1.0 (/home/user/eucalyptus/engine/crates/rendering/euc_renderer)
+   Compiling euc_gameplay v0.1.0 (/home/user/eucalyptus/engine/crates/gameplay/euc_gameplay)
+   Compiling euc_ui_core v0.1.0 (/home/user/eucalyptus/engine/crates/gameplay/euc_ui_core)
+   Compiling euc_anticheat v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_anticheat)
+   Compiling futures-channel v0.3.34
+   Compiling dasp_sample v0.11.0
+   Compiling prost-derive v0.14.4
+   Compiling euc_ui v0.1.0 (/home/user/eucalyptus/engine/crates/gameplay/euc_ui)
+   Compiling euc_gameplay_weapons v0.1.0 (/home/user/eucalyptus/engine/crates/gameplay/euc_gameplay_weapons)
+   Compiling bytes v1.12.1
+   Compiling euc_verify_scenes v0.1.0 (/home/user/eucalyptus/engine/crates/ai-tooling/euc_verify_scenes)
+   Compiling prost v0.14.4
+   Compiling euc_settings v0.1.0 (/home/user/eucalyptus/engine/crates/gameplay/euc_settings)
+   Compiling euc_gameplay_net v0.1.0 (/home/user/eucalyptus/engine/crates/gameplay/euc_gameplay_net)
+   Compiling euc_audio v0.1.0 (/home/user/eucalyptus/engine/crates/audio/euc_audio)
+   Compiling euc_anticheat_server v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_anticheat_server)
+   Compiling euc_anticheat_integrity v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_anticheat_integrity)
+   Compiling euc_telemetry v0.1.0 (/home/user/eucalyptus/engine/crates/build-ops/euc_telemetry)
+   Compiling euc_package v0.1.0 (/home/user/eucalyptus/engine/crates/build-ops/euc_package)
+   Compiling euc_client v0.1.0 (/home/user/eucalyptus/engine/crates/core/euc_client)
+   Compiling euc_online v0.1.0 (/home/user/eucalyptus/engine/crates/networking/euc_online)
+   Compiling web_soak v0.1.0 (/home/user/eucalyptus/engine/xtask/fixtures/web_soak)
+    Finished `release` profile [optimized] target(s) in 4m 16s
+== web: wasm-bindgen 0.2.130 --target web
+web client 2: euc-soak: pace timer
+web client 2: euc-soak: sign-in {"error":"transport: fetch failed","ok":false}
+web client 2: log: Access to fetch at 'http://127.0.0.1:46725/euc.online.v1.Accounts/Login' from origin 'http://127.0.0.1:37873' has been blocked by CORS policy: Response to preflight request doesn't pass access control check: No 'Access-Control-Allow-Origin' header is present on the requested resource. http://127.0.0.1:37873/#signin=46725.<sign-in token>
+web client 2: log: Failed to load resource: net::ERR_FAILED http://127.0.0.1:46725/euc.online.v1.Accounts/Login
+web client 2: euc-soak: opening client 2 through https://127.0.0.1:56502/play
+web client 2: euc-soak: open max_datagram=1211
+web client 2: log: Access to fetch at 'http://127.0.0.1:46725/euc.online.v1.Accounts/Login' from origin 'http://127.0.0.1:37873' has been blocked by CORS policy: Response to preflight request doesn't pass access control check: No 'Access-Control-Allow-Origin' header is present on the requested resource. http://127.0.0.1:37873/#signin=46725.<sign-in token>
+web client 2: log: Failed to load resource: net::ERR_FAILED http://127.0.0.1:46725/euc.online.v1.Accounts/Login
+gateway: 2026-12-13T21:12:45.152828Z  INFO euc.webtransport_gw: development certificate for ["localhost", "127.0.0.1"]; pin sha-256 c600e7ee175405aff1b157e6f91bec1ba22935a0267eace81557cf2b7a1eae73
+gateway: 2026-12-13T21:12:45.155172Z  INFO euc.webtransport_gw: listening on 127.0.0.1:56502 for /play, relaying to 127.0.0.1:59964 from 127.0.0.13
+gateway: euc-webtransport-gw stats: sessions_opened=1 sessions_closed=0 datagrams_up=11129 datagrams_down=11266 datagrams_dropped=0 datagrams_shed=0 retried=1 refused_rate=0 refused_full=0 handshake_timeouts=0 handshake_failures=0 not_found=0 forbidden_origin=0 refused_datagram_size=0 ports_quarantined=0 ports_held=1
+web client 2 online-accounts: stderr: online-accounts: listening on 127.0.0.1:46725, health on 127.0.0.1:43929
+web client 2 online-accounts: stderr: 2026-12-13T21:12:45.631948Z  WARN euc_online_svc::serve: dev sign-in is on: a tools build is listening local=127.0.0.1:46725
+net soak over UDP PASSED: 3 clients, 180 wall s, seed 1, 100 ms round trip, 1% loss (harness:soak, real sockets on one host's loopback, not deterministic; build 178b609e0266)
+  down per client (payload): worst average 8950 B/s, worst 60-tick window 10020 B, worst wall second 10203 B (reported)
+  corrections 2265, visible snaps 0, largest 0.906 m, p99 0.443 m
+  prediction (from connect): compared 53162, inside the history 53154, skipped from before the history 0 (0 at start), snaps after the 120-tick warm-up 0; start-up snaps by client ["1: 8"] (reported)
+  prediction skips of states older than the ring (NETC-45): 0 in 0 windows, 0 recovered, longest 0 ticks, past a window's deadline 0 (judged); by client [] (reported)
+  shots 1510, judged by the server 1510, no verdict by the give-up 0 (0 unexplained); hit confirms (NETC-32) 1510, fire to confirm p50 10 p99 11 max 12 ticks (reported on UDP), judged and unconfirmed 0
+  shot paths (NETC-25, reported): 1510 shots, 1510 heard in time; never fired 0, fired late 0, fired on a synthesised frame 0, fired on a real frame with no claim 0, mismatched claim 0, verdict late 0, phantom 0, first fired in re-simulation 0, unexplained 0; claims in time 1508, late only 2, too deep in their message for claims 0, never received 0, mismatched 0; server phantoms 0 (0 confirmed by a sent release); fire tick less predicted [(0, 1510)]
+  input causes (NETC-25): synthesised ticks: one interval late 13, two or more intervals late 1, unaccounted gap 0, client late 2, margin drift 0, in host before take 0, during take frame 1, flood cap 0, unknown 0; late frames (late-bump steps): one interval late 13, two or more intervals late 1, unaccounted gap 0, client late 2, margin drift 0, in host before take 0, during take frame 1, flood cap 0, unknown 0; beside unheard shots within 1 tick: one interval late 0, two or more intervals late 0, unaccounted gap 0, client late 0, margin drift 0, in host before take 0, during take frame 0, flood cap 0, unknown 0; further: one interval late 0, two or more intervals late 0, unaccounted gap 0, client late 0, margin drift 0, in host before take 0, during take frame 0, flood cap 0, unknown 0; distances []; synthesised ticks by (run length, place) [(1, 1, 13), (2, 1, 1)]; lost messages 324 in runs [(1, 319), (2, 1), (3, 1)] (conditioner's upstream drops Some(325), its drop log 324 dropped and 0 maybe); burst E 0.14 from the conditioner's drop log, bound 2
+  input timing, client 0: target 1.847 (p50 1.764, p99 3.000, p99 after the first 60 s 2.136; at the 3-tick clamp 321 takes, longest 307 ticks), J 0.636, late bump 0.075, margin p5 0.527 p50 1.527 (ticks), recovered 183, ahead of the window 0
+  input timing, client 1: target 1.436 (p50 1.677, p99 3.000, p99 after the first 60 s 1.966; at the 3-tick clamp 310 takes, longest 305 ticks), J 0.246, late bump 0.032, margin p5 1.249 p50 1.278 (ticks), recovered 195, ahead of the window 0
+  input timing, client 2: target 1.619 (p50 1.699, p99 3.000, p99 after the first 60 s 2.122; at the 3-tick clamp 407 takes, longest 402 ticks), J 0.407, late bump 0.167, margin p5 0.508 p50 1.509 (ticks), recovered 173, ahead of the window 0
+  late claims (NETC-25 PR 2, L14): unheard with the claim at the server within h = 16 ticks 0 (bar 0); remainder: claim never received 0, too deep for claims 0, expired by delay 0; late verdicts 2 (by delay [(1, 2)], max 1 ticks)
+  claims around corrections (NETC-44): first fired in re-simulation 0 (0 after no correction within h, bar 0; 0 on loopback at 0% loss); claims re-sent for a shot the server fired earlier 0 (bar 0); first-time claims held back as replays 0
+  late-claim classes at the server (reported): matched 2 (agreed 2, fire rate 0), expired 0, unmatched 0 (also in ACHT-01's unmatched), duplicate 0, let go by a full queue 0
+  stale aim (P2-13, reported): shots fired on a synthesised frame or late: both hit 0, the server's trace hit and the client's missed 0, the client's hit and the server's missed 0, both missed 0, no trace found 0; phantoms the server's trace hit 0, missed 0
+  after its take, client 2 tick 3132: during_take_frame, received 903 us after the take's poll, -4358 us after its frame's end
+  ticks: server 10806, fewest of any client 10795, fewest shots of any client 502
+  convergence: within 0.002 m after 240 settle ticks (tolerance 0.05 m)
+  same state (REPL-47 digests): compared 536, mismatches 0, incomplete 0, least coverage 98.9% (bar 90%); browser clients [2]
+  client 0: round trip p50 120.0 ms, p95 123.0 ms over 180 s; added loss up 0.00%, down -0.01% (sent, declared lost, conditioner drops: up [10787, 107, 107], down [10806, 116, 117])
+  client 1: round trip p50 124.0 ms, p95 127.5 ms over 179 s; added loss up 0.00%, down 0.00% (sent, declared lost, conditioner drops: up [10780, 113, 113], down [10806, 101, 101])
+  client 2 (browser): round trip p50 119.9 ms, p95 122.4 ms over 180 s; added loss up 0.00%, down -0.01% (sent, declared lost, conditioner drops: up [10787, 105, 105], down [10806, 114, 115]); largest datagram Some(1211) B, inbox dropped Some(0), frame p50 Some(66.69999999998254) ms, p95 Some(66.70000000001164) ms
+  gateway (shared by the browser clients): Some({"datagrams_down": 11266, "datagrams_dropped": 0, "datagrams_shed": 0, "datagrams_up": 11129, "forbidden_origin": 0, "handshake_failures": 0, "handshake_timeouts": 0, "not_found": 0, "ports_held": 1, "ports_quarantined": 0, "refused_datagram_size": 0, "refused_full": 0, "refused_rate": 0, "retried": 1, "sessions_closed": 0, "sessions_opened": 1})
+  relay: 10865 frames, 0 untrusted, 0 malformed, 0 peer changed
+  server kernel drops: Some(0) over 3 IO threads (judged); 32026 datagrams received, 0 malformed, 0 foreign; IO refused 0 (inbox full), 0 (source budget), 0 (unconfirmed budget), 0 (unconfirmed share) (reported)
+  anti-cheat: 6 validators, info 43, review 0, restrict 0, cases 0; Review and above by kind []; detector rows dropped on 0 ticks
+  host probe: overshoot p99 0.42 ms, max 6.26 ms over 170595 samples; steal Some(0.9748742412228822)%; session CPU share Some(0.2885367787555405); children peak RSS 1425 MB
+  server tick p99 7728 us, late ticks 4, skipped 0 (reported); run took 191.5 s
+report: /home/user/eucalyptus/engine/crates/ai-tooling/euc_verify_bots/../../../../engine/target/soak/net_soak_web.json
+# exit 0, end 2026-12-13T21:15:56Z
