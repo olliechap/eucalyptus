@@ -41,7 +41,8 @@ pub enum ScreenLayer {
     /// scene draws this layer before post's output is overlaid with the rest, hiding what
     /// [`crate::DrawCmd::Occlude`] says is behind the scene. Never takes input or focus.
     World,
-    /// Always drawn, never takes input or focus.
+    /// Always drawn, never takes focus. Its enabled widgets take the pointer while no menu
+    /// or modal is open (UI-21).
     Hud,
     /// Pages of a menu. Only the top one is drawn and focused.
     Menu,
@@ -58,7 +59,9 @@ impl ScreenLayer {
         ScreenLayer::Modal,
     ];
 
-    /// Menus and modals take input and focus; the world and HUD layers never do.
+    /// Menus and modals take input and focus; the world and HUD layers never do. HUD widgets
+    /// still take the pointer while no menu or modal is open (UI-21): hover, press and click,
+    /// never focus or navigation.
     pub fn takes_focus(self) -> bool {
         matches!(self, ScreenLayer::Menu | ScreenLayer::Modal)
     }
@@ -920,17 +923,7 @@ impl UiTree {
             return Vec::new();
         };
         let mut out = Vec::new();
-        let mut stack = vec![self.screens[s].node];
-        while let Some(n) = stack.pop() {
-            let node = &self.nodes[n as usize];
-            if node.style.display == Display::None {
-                continue;
-            }
-            if node.widget.focusable() && !node.disabled {
-                out.push(n);
-            }
-            stack.extend(node.children.iter().rev().copied());
-        }
+        self.collect_focusable(self.screens[s].node, &mut out);
         out
     }
 
@@ -1033,12 +1026,55 @@ impl UiTree {
         )
     }
 
-    /// The front-most enabled focusable widget under a point.
+    /// The front-most enabled focusable widget under a point: in the focus scope while a menu
+    /// or modal is open, else on the HUD screens.
     fn hit(&self, x: f32, y: f32) -> Option<u32> {
-        self.candidates()
+        self.pointer_candidates()
             .into_iter()
             .rev()
             .find(|c| self.nodes[*c as usize].rect.contains(x, y))
+    }
+
+    /// What the pointer can reach: the focus scope while a menu or modal is open, else every
+    /// HUD screen's enabled, displayed focusable widgets, bottom screen first and in tree order,
+    /// so the last is drawn on top.
+    fn pointer_candidates(&self) -> Vec<u32> {
+        if self.focus_screen_index().is_some() {
+            return self.candidates();
+        }
+        let mut out = Vec::new();
+        for screen in self.screens.iter().filter(|s| s.layer == ScreenLayer::Hud) {
+            self.collect_focusable(screen.node, &mut out);
+        }
+        out
+    }
+
+    fn collect_focusable(&self, root: u32, out: &mut Vec<u32>) {
+        let mut stack = vec![root];
+        while let Some(n) = stack.pop() {
+            let node = &self.nodes[n as usize];
+            if node.style.display == Display::None {
+                continue;
+            }
+            if node.widget.focusable() && !node.disabled {
+                out.push(n);
+            }
+            stack.extend(node.children.iter().rev().copied());
+        }
+    }
+
+    /// The front-most enabled widget the pointer would press at `(x, y)` (pixels, as
+    /// [`UiFrameInput::pointer`]): on the open menu or modal, else on the HUD (UI-21). `None`
+    /// over empty space and over panels and text that take no pointer.
+    pub fn widget_under(&self, x: f32, y: f32) -> Option<UiNodeId> {
+        self.hit(x, y).map(|i| self.id_of(i))
+    }
+
+    /// Whether a click at `(x, y)` belongs to the UI and not the world: a menu or modal is
+    /// open (it takes all input), or a HUD widget is under the point. A game asks this before
+    /// acting on its own action bound to the same button (UI-21).
+    pub fn pointer_over(&self, x: f32, y: f32) -> bool {
+        self.wants_input() || self.hit(x, y).is_some()
     }
 
     fn scroll_into_view(&mut self, n: u32) {
@@ -1231,7 +1267,10 @@ impl UiTree {
                 self.pressed = hover;
                 if let Some(h) = hover {
                     self.selector_changed(h);
-                    self.set_focus(Some(h));
+                    // A HUD press takes no focus: the HUD is never navigated (UI-21).
+                    if self.wants_input() {
+                        self.set_focus(Some(h));
+                    }
                 }
             }
             if down

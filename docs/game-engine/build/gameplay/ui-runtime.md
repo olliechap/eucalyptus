@@ -1050,7 +1050,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** A game can put a button on a HUD screen (a toolbar, a build palette, an inventory slot)
 and click it during play, while the game's own actions stay live, and can ask whether the pointer
@@ -1083,6 +1083,8 @@ the game's own action bound to the same mouse button still fires unless the game
 **Review.** Menus and modals keep their behaviour; HUD widgets never take focus or navigation; the pointer context consumes nothing; the guide's "Not built yet" line is gone.
 
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (screens, pointer input).
+
+**Built (review).** HUD widgets take the pointer with no menu or modal open (hover, press, activate, no focus); `UiInputBridge::sync` keeps a non-consuming `ui.pointer` context binding `UI_POINT` to the left button; `UiTree::pointer_over` and `widget_under` added; `docs/guide/ui.md` updated. `cargo test -p euc_ui -p euc_ui_core` passes. Choice: panels and text take no pointer, so `pointer_over` is false over a toolbar's background; a game that wants that checks the panel's `layout_rect`.
 
 ### UI-22 A bundled monospace font
 
