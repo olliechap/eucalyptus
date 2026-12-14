@@ -985,7 +985,7 @@ loopback ingest, and `without_a_usable_debuginfo_file_a_frame_keeps_its_name_alo
 `euc_build` plan goldens and pre-merge step names.
 
 Still open:
-- Packer hook (`euc_package`, owned elsewhere): `euc-package symbolicate` turns on
+- Packer hooks, all three built by PKG-30 (review). Packer hook (`euc_package`, owned elsewhere): `euc-package symbolicate` turns on
   `euc_diagnostics/debuginfo` and calls `symbols::symbolicate_located` with
   `LineTables::locate_return_addresses` over the store's `debuginfo`, so the command line shows
   lines as ingest does.

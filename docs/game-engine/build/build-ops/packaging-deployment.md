@@ -1202,7 +1202,7 @@ Person check, met: the architect (delegated) approved the `("euc_package", "euc_
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TELE-20, PKG-29 | todo |
+| P4 | S | TELE-20, PKG-29 | review |
 
 **Goal.** Filed by the TELE-20 done ruling (`reviews/done-sweep/batch44-ruling-a.md` TELE-20). TELE-20 gave symbolicated crashes a file and line at ingest, and named three packer hooks it left
 unbuilt. After this WP:
@@ -1232,6 +1232,8 @@ and `build_release`; `euc_build::BuildProfile::plan`.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md),
 [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (crash symbolication).
+
+**Built (review).** All three hooks. (1) `symbolicate_report` reads the store's debuginfo for file and line, as ingest does; the packer's `tools` turns on `euc_diagnostics/debuginfo`. (2) `--symbols` on a shipping pack and on every server image keeps the unstripped file by default; `--no-debuginfo` opts out. Chosen over a compact line table beside the symbol table: ingest and the command already read the file, and a new store format can come with TELE-11's production ingest. (3) A pack without `--binary` builds through `BuildProfile::plan` with `client-ship` (the workspace's profiles, else the engine's built in), so it gets line tables and PKG-15's remap; the machine detection moved from xtask into euc_build. `cargo test -p euc_package --features tools` and `-p euc_build` pass, and `xtask`'s build tests.
 
 ### PKG-31 A web release with a threaded variant, its headers and its loader
 

@@ -54,6 +54,18 @@ pub enum SymbolsPolicy {
     },
 }
 
+impl SymbolsPolicy {
+    /// `--symbols <store>` as a pack gives it (PKG-30): a shipping pack also keeps the
+    /// unstripped file (its line tables give crash reports file and line) unless `no_debuginfo`;
+    /// any other pack only with `debuginfo`.
+    pub fn publish(store: PathBuf, shipping: bool, debuginfo: bool, no_debuginfo: bool) -> Self {
+        SymbolsPolicy::Publish {
+            store,
+            debuginfo: if shipping { !no_debuginfo } else { debuginfo },
+        }
+    }
+}
+
 /// A binary ready for an image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedExecutable {
@@ -444,9 +456,16 @@ pub fn prepare_executable(
     }
 }
 
+/// The largest debuginfo file `symbolicate_report` reads for file and line, in bytes; a
+/// larger one gives names without lines (ingest's limit, TELE-20).
+pub const MAX_DEBUGINFO_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
 /// A crash report's frames with function names from `store`, innermost first: each frame
 /// inside a module whose table the store has becomes `name+0x<distance>`, and every other
-/// frame is as the report had it. Also returns how many frames were named.
+/// frame is as the report had it. A module whose store also holds its unstripped file
+/// (`--debuginfo`, the default for a shipping pack) gets its file and line too,
+/// `name+0x<distance> at <file>:<line>`, as ingest gives them (PKG-30); a missing, oversized
+/// or unreadable file gives names without lines. Also returns how many frames were named.
 pub fn symbolicate_report(
     store: &Path,
     report: &CrashReport,
@@ -456,7 +475,49 @@ pub fn symbolicate_report(
     for module in &modules {
         tables.push(read_table(store, &module.id)?);
     }
-    Ok(format::symbolicate(&frames, |i| {
-        tables.get(i).and_then(Option::as_ref)
-    }))
+    let mut lines: Vec<(usize, u64, format::SourceLocation)> = Vec::new();
+    for (index, table) in tables.iter().enumerate() {
+        let Some(table) = table else {
+            continue;
+        };
+        let offsets: Vec<u64> = frames
+            .iter()
+            .filter_map(|frame| format::parse_module_frame(frame))
+            .filter(|&(module, _)| module == index)
+            .map(|(_, offset)| offset)
+            .collect();
+        if offsets.is_empty() {
+            continue;
+        }
+        let path = store.join(format::store_debuginfo_path(table.module()));
+        let Some(bytes) = std::fs::metadata(&path)
+            .ok()
+            .filter(|meta| meta.len() <= MAX_DEBUGINFO_BYTES)
+            .and_then(|_| std::fs::read(&path).ok())
+        else {
+            continue;
+        };
+        let Ok(line_tables) = euc_diagnostics::debuginfo::LineTables::parse(&bytes, table.module())
+        else {
+            continue;
+        };
+        let Ok(found) = line_tables.locate_return_addresses(&offsets) else {
+            continue;
+        };
+        for (offset, location) in offsets.into_iter().zip(found) {
+            if let Some(location) = location {
+                lines.push((index, offset, location));
+            }
+        }
+    }
+    Ok(format::symbolicate_located(
+        &frames,
+        |i| tables.get(i).and_then(Option::as_ref),
+        |module, offset| {
+            lines
+                .iter()
+                .find(|(m, o, _)| *m == module && *o == offset)
+                .map(|(_, _, location)| location.clone())
+        },
+    ))
 }

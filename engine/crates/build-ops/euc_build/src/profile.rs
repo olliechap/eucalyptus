@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 /// The profiles file, relative to the engine workspace.
 pub const PROFILES: &str = "ci/profiles.ron";
 
+/// The engine's own profiles file, for a workspace that keeps none ([`BuildProfile::get_or_engine`]).
+const ENGINE_PROFILES: &str = include_str!("../../../../ci/profiles.ron");
+
 /// Features a shipping profile may never turn on, by name or as `crate/name`. `interpreter` is
 /// `euc_script`'s graph interpreter: a shipped game runs its graphs only as compiled code
 /// (SCRIPT-25).
@@ -174,6 +177,26 @@ pub struct BuildHost {
     pub paths: BuildPaths,
 }
 
+impl BuildHost {
+    /// The machine this runs on, building the workspace at `root`: `CI`, its cores, whether
+    /// `sccache` is installed, and its folders a shipping build remaps (PKG-15). `xtask build`
+    /// and `euc-package`'s own build both use it (PKG-30).
+    pub fn detect(root: &Path) -> Self {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        BuildHost {
+            ci: std::env::var_os("CI").is_some(),
+            cores: cores.min(u16::MAX as usize) as u16,
+            sccache_installed: std::process::Command::new("sccache")
+                .arg("--version")
+                .output()
+                .is_ok_and(|out| out.status.success()),
+            paths: BuildPaths::detect(root),
+        }
+    }
+}
+
 /// The C and C++ compiler a shipping build of an MSVC target uses (PKG-23): Clang's MSVC
 /// driver, which Visual Studio installs with its "C++ Clang tools for Windows" component and
 /// LLVM's Windows installer puts on `PATH`. It must be on `PATH` for such a build.
@@ -207,6 +230,26 @@ pub struct BuildPaths {
 }
 
 impl BuildPaths {
+    /// This machine's folders a shipping build remaps (PKG-15), as the environment gives them:
+    /// Cargo hands rustc a dependency's path under `CARGO_HOME` as set. The workspace is
+    /// resolved, and so is a `CARGO_TARGET_DIR` outside it.
+    pub fn detect(root: &Path) -> Self {
+        let var = |name: &str| {
+            std::env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let home = var("HOME").or_else(|| var("USERPROFILE"));
+        BuildPaths {
+            rustup_home: var("RUSTUP_HOME").or_else(|| home.as_ref().map(|h| h.join(".rustup"))),
+            cargo_home: var("CARGO_HOME").or_else(|| home.as_ref().map(|h| h.join(".cargo"))),
+            workspace: Some(fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())),
+            // Only when it is set: by default it is inside the workspace.
+            target_dir: var("CARGO_TARGET_DIR").map(|dir| fs::canonicalize(&dir).unwrap_or(dir)),
+            home,
+        }
+    }
+
     /// The `--remap-path-prefix` flags, least specific first: rustc applies the last mapping
     /// that matches, so a workspace or Cargo home inside the home folder keeps its own name.
     /// A folder that is the file system root, or empty, is left alone.
@@ -292,6 +335,19 @@ impl BuildProfile {
             .into_iter()
             .find(|p| p.name == name)
             .ok_or_else(|| format!("no build profile {name}; the profiles are {known}"))
+    }
+
+    /// The profile called `name` in `workspace`'s profiles file, or in the engine's own
+    /// (built in) when the workspace has none: a game's workspace builds with the engine's
+    /// shipping profiles unless it keeps its own (PKG-30).
+    pub fn get_or_engine(workspace: &Path, name: &str) -> Result<BuildProfile, String> {
+        if workspace.join(PROFILES).is_file() {
+            return Self::get(workspace, name);
+        }
+        Self::parse_all(ENGINE_PROFILES)?
+            .into_iter()
+            .find(|p| p.name == name)
+            .ok_or_else(|| format!("the engine has no build profile {name}"))
     }
 
     /// True when the profile turns on an `editor`, `tools` or `leak-sampling` feature.
