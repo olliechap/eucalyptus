@@ -1503,7 +1503,7 @@ fn textured_quad_glb(side: u32) -> Vec<u8> {
     let mut view = |bin: &mut Vec<u8>, bytes: Vec<u8>| {
         let offset = bin.len();
         bin.extend_from_slice(&bytes);
-        while bin.len() % 4 != 0 {
+        while !bin.len().is_multiple_of(4) {
             bin.push(0);
         }
         views.push(format!(
