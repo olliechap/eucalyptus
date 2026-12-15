@@ -2226,11 +2226,112 @@ a game spawns its replicated level entities on the server only, and clients rece
 
 **Spec.** What to build item 2 and its resolutions; world-partition Level instances.
 
+**Goal.** Entities placed in a cooked level (doors, pickups, switches, destructibles) replicate
+with no `Spawn`: server and client derive the same `NetEntity` from the cooked world, the client
+binds it to the entity its own cell activation made, and only state crosses the wire. A
+destroyed one stays destroyed for a client that joins later or activates its cell afterwards.
+Expanded from the outline against `main` at `2b25b29c7`.
+
+**Read first.** Module spec: What to build item 2 with both Resolutions (the guid-table rule and
+the ranges above 2^21), the `NetEntity::stable` API line, Data formats (Hello, Spawn, Despawn),
+"Replays". `euc_replication`: `ids.rs` (`NetEntity`, `UNMAPPED`), `wire.rs` (`WIRE_VERSION` 6,
+`DYNAMIC_INDEX_LIMIT`, `Hello`), `state.rs` (`NetEntityMap`), the server's allocator and the
+recorder's ids (REPL-38). World partition's Level instances (WPART-11 Built: `expand_instances`,
+`derive_instance_guid`, `MAX_EXPANDED_INSTANCES`, `LevelPayload`) and `euc_world_cook`'s level
+and instance builders. `euc_ecs::World::guid_entity`.
+
+**Decisions taken here** (the outline's "decide" items; recorded in the spec's Implementation
+status, the Resolutions stay a person's):
+- **Ranges.** A stable id has generation 0 and an index in `[2^21, 2^22)`, so it can never be
+  `UNMAPPED` (generation 1023) or a dynamic id (below 2^21), and 2^21 stable entities fit a
+  world. The world cook assigns them: it walks the world's top-level entities (instance 0) and
+  then every expanded level instance in `expand_instances` order, which already covers several
+  placements of one level and nesting to depth 4, and gives each a contiguous range the size of
+  its level's replicated-guid table. `LevelInstanceId` is the instance's position in that walk.
+  A level instanced at run time by gameplay (not cooked into the world) gets no range, and its
+  replicated entities are spawned by message as today. The cook refuses a world over 2^21
+  stable entities and names the largest levels.
+- **The table.** `local` is the entity's index in its level's cooked, sorted table of the guids
+  of entities that carry `NetReplicate` (the Resolution's guid table, narrowed to replicated
+  entities so ranges stay small). The cook writes a `net_ids` section (`MNID`, version 1): per
+  instance its guid and base, per level its sorted replicated guids, and a content hash.
+- **Agreement.** The `Hello` gains the stable table's hash; a mismatch refuses the connection
+  (`ReplicationError::StableTableMismatch`), as a schema mismatch does. A world with no table
+  sends 0 and accepts only 0.
+- **Destroyed.** The server keeps a bitset of destroyed stable ids for the session. A `Despawn`
+  of a stable id goes to every client, relevant or not (4 bytes, reliable), and a joining client
+  gets the whole set, run-length coded, in a new `StableDestroyed` message before its first
+  state. A client keeps the set and despawns, at activation, any entity whose stable id is in
+  it. A stable id is never reused in a session; a level reset is a map reload.
+- **Replays.** Stable ids pass through the recorder unchanged: they depend on the cooked world
+  alone, which REPL-38 asks of every recorded id. The recorder's own ids stay below 2^21, and
+  its header carries the stable table hash; playback refuses another world's table. The
+  recorder stops mapping ids at or above 2^21 to `UNMAPPED` for stable ids it holds.
+
+**Change.**
+- `euc_world_cook`: the `net_ids` section, built with the world (`NetIdTableBuilder`), the cap
+  and its refusal, and the cook report's `stable_entities` count. An entity is replicated when
+  its payload holds `euc_replication::NetReplicate` by type path (the cook links no networking
+  crate).
+- `euc_world`: activation inserts `LevelNetSlot { instance: LevelInstanceId, local: u32 }` on
+  each replicated level entity from the table (a world-layer component; no networking
+  dependency), and `WorldPartition::net_ids()` gives the parsed table.
+- `euc_replication`: `LevelInstanceId`, `NetEntity::stable(level, local)` (with
+  `NetEntity::is_stable`), a `StableIds` resource built from the table, the server treating an
+  entity with `LevelNetSlot` and `NetReplicate` as holding its stable id (never allocated or
+  freed, no `Spawn`; its first send to a client is a full-state baseline), the client binding
+  `Added<LevelNetSlot>` to its stable id in `NetEntityMap`, state for a stable id not yet bound
+  held newest-per-entity up to `repl.stable_pending` entities and applied at binding (older
+  pending entries dropped and counted), the destroyed set and `StableDestroyed`, the `Hello`
+  hash, and the recorder change. `WIRE_VERSION` 7, with the wire goldens re-pinned.
+- Setting `repl.stable_pending` (new, Int 0 to 65,536, default 4,096, live) in
+  `replication.settings.ron`.
+
+**API.**
+
+```rust
+// euc_replication
+pub struct LevelInstanceId(pub u32);
+impl NetEntity {
+    pub const STABLE_BASE: u32 = 1 << 21;
+    pub fn stable(level: LevelInstanceId, local: u32, ids: &StableIds) -> Option<NetEntity>;
+    pub const fn is_stable(self) -> bool;  // generation 0 and index >= STABLE_BASE
+}
+pub struct StableIds { /* bases per instance, hash */ }  // Resource; from_table, hash, len
+// euc_world
+pub struct LevelNetSlot { pub instance: u32, pub local: u32 }   // Component, immutable
+```
+
+`stable` takes the table, so it returns `None` for an instance or `local` outside it; the
+spec's two-argument form is recorded as a deviation.
+
+**Tests.**
+- `euc_world_cook`: one level placed three times and nested twice gets five disjoint ranges in
+  expansion order; the table round-trips; a world over the cap is refused; two cooks of one
+  world give one hash.
+- `euc_replication/tests/stable.rs` on loopback with a cooked test world: a level door
+  replicates with no `Spawn` and both ends hold the same id; a client whose cell activates after
+  the door's first state applies the held state at binding; a door destroyed before a client
+  joins never appears on it; destroyed while the client's cell is inactive, it is despawned at
+  activation; mismatched tables refuse the connection; dynamic spawns at the 2^21 limit never
+  collide with a stable id; the oracle comparison (server view equals client state) holds
+  every tick at 5 % loss with stable and dynamic entities mixed.
+- Replay: a recording with stable entities plays back with their ids unchanged and refuses a
+  world with another table.
+- Wire goldens re-pinned at version 7.
+
+**Settings.** `repl.stable_pending` (new, live).
+
+**Done when.** `cargo test -p euc_replication -p euc_world -p euc_world_cook`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Networking code: a person reviews it, and the five decisions above.
+
 ### REPL-19 Spawn from entity templates
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REPL-04 | todo |
+| P4 | M | REPL-04, ECS-38 | todo |
 
 **Scope.**
 - `Spawn` names a template and carries its state as a delta against the template's defaults.
@@ -2252,6 +2353,63 @@ a game spawns its replicated level entities on the server only, and clients rece
   its `docs/engine-improvements.md`, and this WP moves to P3b.
 
 **Spec.** What to build items 3 and 6; Data formats (Event message, Spawn); "Baseline resolution".
+
+**Goal.** A `Spawn` names a registered template by a 16-bit id and carries only the replicated
+values that differ from the template's defaults; the client spawns from its own copy, and the
+`Spawn` is the entity's first baseline, so the first snapshot after it is a delta and every
+entity's first send is about half what it is now. Expanded from the outline against `main` at
+`2b25b29c7`; it waits on ECS-38 (entity templates), added to Depends on by this expansion.
+
+**Read first.** Module spec: What to build items 3 and 6, Data formats (Event message, Spawn),
+"Baseline resolution", the `NetReplicate` API. ECS-38 (the template runtime and its encoded
+defaults). `euc_replication`: `wire.rs` (Spawn, `SpawnBatch`, `WIRE_VERSION`, `hello_version`),
+`registry.rs` (hashes, `register_class`), `server.rs` and `client.rs` (spawn path, REPL-10's
+join and its `EUC_REPL10_BURST_JOIN` hook), the ring and baselines (REPL-04).
+
+**Decisions taken here** (recorded in the spec's Implementation status):
+- **Registration and hash.** A game registers the templates it replicates with
+  `ReplicationRegistryBuilder::template(asset)` on both ends. `finish` sorts them by `AssetId`,
+  numbers them (`NetTemplateId`, u16, at most 65,535), and computes `template_table_hash`: blake3
+  over each template's id and the encoded defaults of its replicated components only (cosmetic
+  and unreplicated values do not change the hash). The `Hello` carries it beside the schema and
+  class-table hashes, and a mismatch refuses the connection (`TemplateTableMismatch`). Folding it
+  into the class-table hash was rejected: the two change for different reasons, and a separate
+  value names the cause.
+- **A template the client does not hold** cannot reach it once the hashes agree. A server entity
+  whose `NetReplicate::template` is not registered spawns as today (full state, template id
+  none), counted in `SendReport::unregistered_templates` with one warning a template.
+- **The `Spawn` is a baseline.** A reliable `Spawn` at tick `t` holds the entity's full
+  replicated state at `t` as a delta against the template; once transport acks it, `t` is the
+  client's baseline for that entity, so the next snapshot deltas against it instead of sending
+  full state. A baseline that leaves the ring falls back to the template's defaults, not to full
+  state, which closes "Baseline resolution"'s REPL-19 note.
+- **Authored classes.** `NetReplicate` in authored data (a template or a level payload) names its
+  class by `NetClassDesc::name`; `NetClass` is resolved at registry finish and at template load,
+  and an unknown name is refused there.
+- `WIRE_VERSION` 8 (after REPL-18's 7; whichever lands first takes 7). `SpawnBatch` entries are
+  written by the same function and re-pinned with it. REPL-10's test-only burst hook
+  (`EUC_REPL10_BURST_JOIN`, `wire::hello_version`) is removed.
+
+**Change.** `euc_replication`: `NetTemplateId`, the builder's `template`, the template table and
+its hash, the `Hello` field, the `Spawn` body (template id, then a changed-component mask and the
+changed values, each by the component's existing delta codec against the default), the client's
+spawn from template, baseline on ack, the template floor in the ring, class names in authored
+`NetReplicate`, and the hook's removal. No new setting, crate or dependency.
+
+**Tests.**
+- A spawned pawn from a template with two changed components: the `Spawn` holds those two only;
+  the client's entity equals the server's (the oracle comparison, every tick, at 5 % loss).
+- The first snapshot after an acked `Spawn` is a delta: bytes for the first second of 200
+  template spawns are at most 0.6 of the main-branch figure, measured and written down.
+- A baseline out of the ring deltas against the template.
+- Mismatched template tables refuse the connection; an unregistered template spawns full state
+  and counts.
+- A template naming an unknown class is refused at load.
+- REPL-10's join tests pass without the hook; wire and batch goldens re-pinned.
+
+**Done when.** `cargo test -p euc_replication -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
+
+**Review.** Networking code: a person reviews it, and the four decisions above.
 
 ### REPL-20 Change-driven reliable sends
 

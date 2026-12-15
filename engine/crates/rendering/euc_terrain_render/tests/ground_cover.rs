@@ -255,6 +255,7 @@ impl Rig {
                     lod: LodConfig::new(&[300.0, 600.0], 0.3).unwrap(),
                     debug_view: TerrainDebugView::Off,
                     layer_map_size: 64,
+                    ..TerrainRenderConfig::default()
                 },
             );
             r.add_feature(Box::new(ground)).expect("terrain");

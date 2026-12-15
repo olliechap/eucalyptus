@@ -5722,6 +5722,7 @@ mod tests {
             layers_layout: euc_rhi::BindGroupLayoutDesc::new("unit.layers", Vec::new()),
             topology: euc_rhi::PrimitiveTopology::TriangleList,
             vertex_buffers: Vec::new(),
+            targets: None,
         }
     }
 

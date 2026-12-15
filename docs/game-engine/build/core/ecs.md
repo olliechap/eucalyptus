@@ -2759,6 +2759,22 @@ single-threaded build the mark changes nothing. The ruling is `reviews/kern33-th
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (executor).
 
+### ECS-38 Entity templates
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-22 | todo |
+
+**Scope.** The spec's "Entity templates": the RON and cooked asset form of a bundle (component
+values by reflected type path), loaded through the asset pipeline, and
+`World::spawn_template(&EntityTemplate)` (and `SpawnCommands::spawn_template`) that inserts its
+values, refusing an unregistered type. A template's default values are encoded once at load in
+`euc_reflect`'s binary form, so replication (REPL-19) can delta against them and hash them. The
+`ecs.spawn` tool's `template_asset` argument uses it. Prefabs (hierarchies) build on it later.
+Filed by REPL-19's expansion, which depends on it.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (Data formats: Entity templates; Agent surface).
+
 ## Module rules for implementers
 
 From the module spec's invariants; put them in every ECS prompt.
