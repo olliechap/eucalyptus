@@ -86,8 +86,10 @@ enum CallState {
     },
     /// On a connection the driver holds.
     InFlight,
-    /// The reply, kept until polled or [`REPLY_LINGER`] past the deadline.
-    Done(Result<Vec<u8>, OnlineError>),
+    /// The reply, kept until polled or [`REPLY_LINGER`] past the deadline. A login reply holds
+    /// the account token, so a reply the client never takes (cancelled, expired, or the
+    /// transport dropped) is wiped (ONLN-32); a polled one is the client's to wipe (ONLN-30).
+    Done(Result<Wiped, OnlineError>),
 }
 
 #[derive(Debug)]
@@ -229,7 +231,7 @@ impl OnlineTransport for GrpcWebTransport {
         match table.calls.get(&call).map(|c| &c.state) {
             None => CallPoll::Ready(Err(OnlineError::Cancelled)),
             Some(CallState::Done(_)) => match table.calls.remove(&call).map(|c| c.state) {
-                Some(CallState::Done(result)) => CallPoll::Ready(result),
+                Some(CallState::Done(result)) => CallPoll::Ready(result.map(Wiped::into_bytes)),
                 _ => CallPoll::Ready(Err(OnlineError::Cancelled)),
             },
             Some(_) => CallPoll::Pending,
@@ -456,7 +458,8 @@ mod native {
         /// A finished call: its result, and whether the connection can carry another.
         Finished {
             call: CallId,
-            result: Result<Vec<u8>, OnlineError>,
+            /// Wiped if it never reaches the table, as a call cancelled or timed out meanwhile.
+            result: Result<Wiped, OnlineError>,
             reusable: bool,
         },
     }
@@ -505,7 +508,7 @@ mod native {
         let mut buf = zeroize::Zeroizing::new([0u8; READ_CHUNK]);
         let finished = |reply: grpc_web::Reply| Step::Finished {
             call,
-            result: reply.result,
+            result: reply.result.map(|bytes| Wiped::new("reply", bytes)),
             reusable: reply.reusable,
         };
         let failed = |err: OnlineError| Step::Finished {
@@ -712,7 +715,7 @@ mod native {
             // 5. Results back to the table, and how many opens the connector should make.
             let mut table = lock(&self.table);
             for (call, result) in results {
-                // A call cancelled meanwhile is gone: its reply is dropped.
+                // A call cancelled meanwhile is gone: its reply is dropped, and wiped.
                 if let Some(entry) = table.calls.get_mut(&call)
                     && matches!(entry.state, CallState::InFlight)
                 {
@@ -1325,6 +1328,32 @@ mod native {
                     reads.len()
                 );
                 assert_eq!(front.poll(call), CallPoll::Ready(Ok(message.clone())));
+            }
+        }
+
+        #[test]
+        fn a_login_reply_the_client_never_takes_is_wiped() {
+            let message = [b"login-reply:".as_slice(), REPLY_TOKEN].concat();
+            let reply = grpc_web::encode_reply(&Ok(message));
+            // The reply lands and is kept for the client; it is then cancelled, expires past
+            // its linger, or the transport is dropped, all without a poll (ONLN-32).
+            for how in ["cancelled", "expired", "dropped"] {
+                let (mut front, mut driver, script, t0, call) = login_sent();
+                script.lock().unwrap().inbox = reply.clone();
+                driver.drive(t0);
+                crate::join::wipe_hook::watch(REPLY_TOKEN);
+                match how {
+                    "cancelled" => front.cancel(call),
+                    "expired" => {
+                        driver.drive(t0 + Duration::from_secs(10) + REPLY_LINGER * 2);
+                        assert_eq!(
+                            front.poll(call),
+                            CallPoll::Ready(Err(OnlineError::Cancelled))
+                        );
+                    }
+                    _ => drop((front, driver)),
+                }
+                assert_eq!(crate::join::wipe_hook::held(), ["reply"], "{how}");
             }
         }
 

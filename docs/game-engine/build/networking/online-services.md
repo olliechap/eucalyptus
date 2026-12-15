@@ -1539,15 +1539,26 @@ drop) and wipes each body chunk it takes from it once handed on. `Frames` grows 
 hand, wiping the old allocation; wipes a payload where it lay before taking it out, so no part is
 left in the spare capacity; and on drop wipes its whole capacity and any payload it still holds
 (a reply cut short mid-frame, or one that ended without trailers). A data payload a failed reply
-never hands on (an error status, a missing or bad `grpc-status`) is wiped too. The driver's stack
-read buffer (`read_some`) is a `Zeroizing` array, wiped when the read ends. Still unwiped on this
-path: rustls's plaintext and record buffers inside the TLS stream, and the reply message itself
-until the client decodes it (ONLN-30 wipes it then). Tests (`grpc_web_transport.rs`, with the
+never hands on is wiped too: an error status, no trailers, a missing, bad or repeated
+`grpc-status`, a trailer frame that does not parse, or bytes after the reply's end. The driver's
+stack read buffer (`read_some`) is a `Zeroizing` array, wiped when the read ends. A finished
+reply's message is held in `Wiped` from the reader to the call table (`Step::Finished`,
+`CallState::Done`), so a reply the client never takes is wiped: one whose call was cancelled or
+timed out before it landed, one cancelled or expired past `REPLY_LINGER` unpolled, and one in the
+table when the transport is dropped. Still unwiped on this path: rustls's plaintext and record
+buffers inside the TLS stream, and the polled reply message from `poll` until the client decodes
+it (ONLN-30 wipes it then; prost's decode internals as that WP records). Tests (`grpc_web_transport.rs`, with the
 ONLN-20 wipe hook watching a fake token in a scripted Login reply):
 `a_login_reply_s_buffers_are_wiped_once_read` (in one read the HTTP reader, the body chunk and
 the frame buffer each held the token and wiped it; cut inside the token over two reads, only the
 frame buffer ever held it whole) and `a_login_reply_cut_short_mid_frame_is_wiped` (the peer closes
-mid-frame: the frame buffer and the HTTP reader are wiped on drop). Mutation: the HTTP reader
-built with `new`, or `Frames` not wiped on drop, fails them (`ci-logs/p4m/onln32/mutation.txt`).
+mid-frame: the frame buffer and the HTTP reader are wiped on drop), and
+`a_login_reply_the_client_never_takes_is_wiped` (cancelled, expired and dropped unpolled);
+`grpc_web.rs`: `a_failed_reply_wipes_the_message_it_never_hands_on` (the five failed-reply cases,
+and none for a reply that reads) and `a_reply_with_bytes_after_its_end_wipes_its_message`.
+Mutation: the HTTP reader built with `new`, or `Frames` not wiped on drop, fails them
+(`ci-logs/p4m/onln32/mutation.txt`); so does removing each failed-reply wipe, or taking the reply
+out of `Wiped` as it lands (`ci-logs/p4m/onln32/mutation-c4.txt`; reviewed in
+`reviews/p4m-pr1092-review.md`).
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
