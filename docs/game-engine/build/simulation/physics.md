@@ -960,7 +960,7 @@ dependency on physics. No staging work on the tick thread.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06a | todo |
+| P4 | L | PHYS-06a | review |
 
 **Goal.** Every scene query (ray, batch ray, sweep, projectile sweep, overlap, closest point,
 the character mover's queries) and every rewound view answers across regions as it does in one:
@@ -1014,6 +1014,38 @@ more than 5%); `cargo run -p xtask -- ci`.
 
 **Review.** Merge order never depends on job timing. No query path converts a world position
 to `f32` outside a region frame. Rewind never mutates live state.
+
+**Built.** `src/query_regions.rs` (new): a grid world's `SceneQuery` holds `RegionParts`, one
+`RegionPart` per region (the region's own query, shared, with the world box around its
+colliders); rays and sweeps clipped in `f64` per part and run in its frame, first hit wins, ties
+to the lower `RegionId`; overlap, triangles and closest point merged; filters and results
+translated through `HandleMaps` (`region.rs`), which keeps removed handles for the rewind window;
+the mover on the one part its reach touches or on a merged view at a seam. `src/world/grid.rs`:
+the grid query (rebuilt only when a region's query or the maps changed), region worlds with their
+own rewind buffers, lent to them by `PhysicsWorld::lent` for each operation that may record,
+idle regions recording their slot, and a dropped region's buffer kept for its window.
+`src/rewind.rs`: a grid world's buffer holds the regions' buffers and answers `view_at`, `pose_at`,
+`stats` and `misses_dropped_static` for all of them. `src/query.rs`: the dispatch at the top of
+each public query, `QueryTree::bounds`, `SceneQuery::empty`. A world without a grid takes none of
+these paths. Tests: `tests/region_queries.rs` (six tests, below) and `tests/region_alloc.rs`
+(harness off: warm rays, sweeps, closest points, projectile batches, the mover and a rewound
+view on two regions allocate nothing).
+
+**Measured against the test list.** The one-region world is built at an origin on the corner, so
+its local coordinates stay small, while a region frame rounds a pose to about 6e-5 m per axis 1 km
+from its centre: rays are compared across the surface they hit, within 2e-4 m, not as distances
+within 1e-4 m (a grazing ray turns that rounding into a longer distance). Sweeps hit the same
+colliders, but a parry shape cast moves by millimetres with where on its path it starts, in one
+world (a ball cast 21 m onto a box: 3 mm), so the test holds the grid's worst difference to twice
+the one-region world's own spread for the same casts started halfway (measured: 2.0 cm against
+1.5 cm on casts of tens of metres). The mover's walk over both seams stays within 5 mm of the
+one-region world's over 60 moves, with the same ground and hits each move. Bucketing batch rays by
+start region (step 3) was not needed: each ray is cast whole and written to its own slot, so the
+batch keeps input order on any worker count without it.
+
+**Still open.** The release `bench_*` rows against a one-region run are not logged yet. The
+mover's merged view at a seam is built for each move there (it allocates); a cache of it per tick
+would make moves at a seam allocation-free too.
 
 ### PHYS-06e Bodies across region edges, seams and the seam gate
 

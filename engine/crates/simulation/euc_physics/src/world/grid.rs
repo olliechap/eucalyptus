@@ -11,14 +11,20 @@
 //! on the caller's pool, and the results merge in [`RegionId`] order, then in the order the
 //! world already sorts events in, so nothing depends on the worker count or on job timing.
 //!
-//! Not yet across regions (each named for the package that brings it): scene queries and the
-//! rewind buffer (PHYS-06d; a grid world's [`PhysicsWorld::query`] holds no colliders and its
-//! [`PhysicsWorld::rewind`] is `None`), bodies crossing a region's margin and joints between
-//! regions (PHYS-06e; such a body stays and is counted in [`PhysicsStats::beyond_margin`]), and
-//! [`PhysicsWorld::step_subset`] (PHYS-06e).
+//! Scene queries and rewind (PHYS-06d): [`PhysicsWorld::query`] holds each region's own query
+//! as a part, in the region's frame and with the region's handles, and every query runs on the
+//! parts and translates handles at its edges (`query_regions.rs`). Each region records its own
+//! rewind buffer in its own frame; between operations the buffers live in the world's
+//! [`RewindBuffer`], which answers for all of them, and each operation that may record lends
+//! every region its buffer and takes it back after ([`PhysicsWorld::lent`]).
+//!
+//! Not yet across regions (each named for the package that brings it): bodies crossing a
+//! region's margin and joints between regions (PHYS-06e; such a body stays and is counted in
+//! [`PhysicsStats::beyond_margin`]), and [`PhysicsWorld::step_subset`] (PHYS-06e).
 
 use super::*;
-use crate::region::Slots;
+use crate::query_regions::{RegionPart, RegionParts};
+use crate::region::{HandleMaps, Slots};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct BodyRoute {
@@ -47,8 +53,8 @@ pub(super) struct GridMaps {
     bodies: Slots<BodyRoute>,
     colliders: Slots<ColliderRoute>,
     joints: Slots<JointRoute>,
-    /// A region's own body handle back to the engine's.
-    inner_bodies: BTreeMap<(RegionId, BodyHandle), BodyHandle>,
+    /// Each region's own handles against the engine's, shared with the queries built from them.
+    handles: Arc<HandleMaps>,
     entity_bodies: BTreeMap<u64, BodyHandle>,
     /// What each body and collider was made from, so a teleport can move it to another region.
     body_descs: BTreeMap<BodyHandle, BodyDesc>,
@@ -87,9 +93,9 @@ impl GridSnapshot {
             fill_body_states(state, &BodySelection::All, &mut states)
                 .expect("selecting every body cannot name an unknown one");
             for s in &states.bodies {
-                if let Some(h) = self.maps.inner_bodies.get(&(*id, s.handle)) {
+                if let Some(h) = self.maps.handles.body(*id, s.handle) {
                     out.bodies.push(BodyState {
-                        handle: *h,
+                        handle: h,
                         region: *id,
                         ..*s
                     });
@@ -123,19 +129,31 @@ fn route_of(maps: &GridMaps, body: BodyHandle) -> Result<BodyRoute, PhysicsError
 
 /// A new region's world: the outer description with the region's origin, no grid and no rewind
 /// buffer, at the outer world's tick.
+/// A new region's world: the outer description with the region's origin, no grid and its own
+/// rewind buffer, at the outer world's tick. The region's retired handles from an earlier world
+/// in the same place are forgotten, since the new world hands out the same handles again.
 fn region_world(
     desc: &PhysicsWorldDesc,
     grid: &RegionGrid,
+    handles: &mut Arc<HandleMaps>,
     id: RegionId,
     tick: u64,
 ) -> PhysicsWorld {
     let mut d = desc.clone();
     d.regions = None;
     d.origin = grid.origin(id);
-    d.rewind_ticks = 0;
     let mut world =
         PhysicsWorld::new(d).expect("a region's description is the world's, which was valid");
     world.state.tick = tick;
+    if let Some(buf) = world.rewind.as_mut() {
+        *buf = RewindBuffer::new(
+            desc.rewind_ticks,
+            desc.rewind_max_colliders,
+            grid.origin(id),
+            tick,
+        );
+    }
+    Arc::make_mut(handles).forget_region(id);
     world
 }
 
@@ -313,11 +331,93 @@ impl PhysicsWorld {
         self.grid.as_deref().expect("only called on a grid world")
     }
 
-    /// A grid world: no backend state of its own, one region world per region in use.
+    /// A grid world: no backend state of its own, one region world per region in use. Its
+    /// rewind buffer, when rewind is on, records no colliders of its own: it keeps the window's
+    /// ticks and the regions' buffers between operations.
     pub(super) fn with_grid(mut self, grid: RegionGrid) -> Self {
-        self.rewind = None;
+        if let Some(buf) = self.rewind.as_mut() {
+            buf.hold_regions(grid);
+        }
         self.grid = Some(Box::new(Grid::new(grid)));
         self
+    }
+
+    /// Runs `f` with each region's rewind buffer lent to its region's world, so the region's
+    /// own recording (steps, removed cover, changed statics, jumps, restores) runs as it does
+    /// without a grid, and takes them back after. A region made during `f` brings a buffer of
+    /// its own; one dropped during `f` leaves its buffer behind ([`Self::grid_step`]).
+    pub(super) fn lent<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        if let (Some(buf), Some(g)) = (self.rewind.as_mut(), self.grid.as_deref_mut()) {
+            for (id, w) in g.regions.iter_mut() {
+                if let Some(sub) = buf.lend_region(*id) {
+                    w.rewind = Some(sub);
+                }
+            }
+        }
+        let out = f(self);
+        let tick = self.state.tick;
+        if let (Some(buf), Some(g)) = (self.rewind.as_mut(), self.grid.as_deref_mut()) {
+            for (id, w) in g.regions.iter_mut() {
+                if let Some(sub) = w.rewind.take() {
+                    buf.keep_region(*id, sub);
+                }
+            }
+            // Retired handles and the buffers of dropped regions last as long as the window.
+            let oldest = buf.oldest_tick();
+            buf.forget_regions_before(oldest, |id| g.regions.contains_key(&id));
+            let handles = Arc::make_mut(&mut g.maps.handles);
+            handles.prune(oldest);
+            buf.set_region_handles(Arc::clone(&g.maps.handles));
+        } else if let Some(g) = self.grid.as_deref_mut() {
+            Arc::make_mut(&mut g.maps.handles).prune(tick + 1);
+        }
+        out
+    }
+
+    /// The grid world's query: each region's own query as a part. Kept while every region's
+    /// query and the handle maps are the ones it was built from.
+    pub(super) fn grid_query(&self) -> Arc<SceneQuery> {
+        let g = self.g();
+        let mut published = lock(&self.published);
+        if let Some(q) = &published.query
+            && let Some(parts) = &q.regions
+            && q.tick == self.state.tick
+            && Arc::ptr_eq(&parts.maps, &g.maps.handles)
+            && parts.parts.len() == g.regions.len()
+            && parts
+                .parts
+                .iter()
+                .zip(&g.regions)
+                .all(|(p, (id, w))| p.id == *id && w.query_is(&p.query))
+        {
+            return Arc::clone(q);
+        }
+        let parts = g
+            .regions
+            .iter()
+            .map(|(id, w)| RegionPart::new(*id, w.query()))
+            .collect();
+        let mut q = SceneQuery::empty(
+            self.desc.origin,
+            self.state.tick,
+            self.desc.batch_ray_bucket as usize,
+        );
+        q.regions = Some(Arc::new(RegionParts {
+            grid: g.grid,
+            parts,
+            maps: Arc::clone(&g.maps.handles),
+        }));
+        let q = Arc::new(q);
+        published.query = Some(Arc::clone(&q));
+        q
+    }
+
+    /// Whether `q` is this world's current query.
+    fn query_is(&self, q: &Arc<SceneQuery>) -> bool {
+        lock(&self.published)
+            .query
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(p, q))
     }
 
     pub(super) fn grid_create_body(&mut self, desc: &BodyDesc) -> Result<BodyHandle, PhysicsError> {
@@ -333,14 +433,15 @@ impl PhysicsWorld {
         let g = self.grid.as_deref_mut().expect("grid world");
         let id = g.grid.region_of(desc.position);
         let grid = g.grid;
+        let handles = &mut g.maps.handles;
         let world = g
             .regions
             .entry(id)
-            .or_insert_with(|| region_world(desc_world, &grid, id, tick));
+            .or_insert_with(|| region_world(desc_world, &grid, handles, id, tick));
         let inner = world.create_body(desc)?;
         let (i, gn) = g.maps.bodies.insert(BodyRoute { region: id, inner });
         let handle = BodyHandle::new(i, gn);
-        g.maps.inner_bodies.insert((id, inner), handle);
+        Arc::make_mut(&mut g.maps.handles).add_body(id, inner, handle);
         if let Some(e) = desc.entity {
             g.maps.entity_bodies.insert(e.to_bits(), handle);
         }
@@ -349,11 +450,12 @@ impl PhysicsWorld {
     }
 
     pub(super) fn grid_destroy_body(&mut self, body: BodyHandle) -> Result<(), PhysicsError> {
+        let tick = self.state.tick;
         let g = self.grid.as_deref_mut().expect("grid world");
         let route = route_of(&g.maps, body)?;
         g.region_mut(route.region).destroy_body(route.inner)?;
         g.maps.bodies.remove(body.index(), body.generation());
-        g.maps.inner_bodies.remove(&(route.region, route.inner));
+        Arc::make_mut(&mut g.maps.handles).retire_body(body, tick);
         g.maps.body_descs.remove(&body);
         g.maps.entity_bodies.retain(|_, h| *h != body);
         let colliders: Vec<(u32, u32)> = g
@@ -366,6 +468,7 @@ impl PhysicsWorld {
         for (i, gn) in colliders {
             g.maps.colliders.remove(i, gn);
             g.maps.collider_descs.remove(&ColliderHandle::new(i, gn));
+            Arc::make_mut(&mut g.maps.handles).retire_collider(ColliderHandle::new(i, gn), tick);
         }
         let joints: Vec<(u32, u32)> = g
             .maps
@@ -397,6 +500,7 @@ impl PhysicsWorld {
         });
         let handle = ColliderHandle::new(i, gn);
         g.maps.collider_descs.insert(handle, desc.clone());
+        Arc::make_mut(&mut g.maps.handles).add_collider(route.region, inner, handle);
         Ok(handle)
     }
 
@@ -404,6 +508,7 @@ impl PhysicsWorld {
         &mut self,
         collider: ColliderHandle,
     ) -> Result<(), PhysicsError> {
+        let tick = self.state.tick;
         let g = self.grid.as_deref_mut().expect("grid world");
         let route = g
             .maps
@@ -415,6 +520,7 @@ impl PhysicsWorld {
             .colliders
             .remove(collider.index(), collider.generation());
         g.maps.collider_descs.remove(&collider);
+        Arc::make_mut(&mut g.maps.handles).retire_collider(collider, tick);
         Ok(())
     }
 
@@ -521,10 +627,11 @@ impl PhysicsWorld {
             })
             .collect();
         let grid = g.grid;
+        let handles = &mut g.maps.handles;
         let world = g
             .regions
             .entry(to)
-            .or_insert_with(|| region_world(desc_world, &grid, to, tick));
+            .or_insert_with(|| region_world(desc_world, &grid, handles, to, tick));
         let inner = world.create_body(&desc)?;
         let mut made = Vec::with_capacity(colliders.len());
         for (h, cdesc) in &colliders {
@@ -537,12 +644,17 @@ impl PhysicsWorld {
             }
         }
         g.region_mut(route.region).destroy_body(route.inner)?;
-        g.maps.inner_bodies.remove(&(route.region, route.inner));
-        g.maps.inner_bodies.insert((to, inner), body);
+        // The old region's handles stay retired for the rewind window: its buffer still holds
+        // the body's past poses there.
+        let handles = Arc::make_mut(&mut g.maps.handles);
+        handles.retire_body(body, tick);
+        handles.add_body(to, inner, body);
         if let Some(r) = g.maps.bodies.get_mut(body.index(), body.generation()) {
             *r = BodyRoute { region: to, inner };
         }
         for (h, c) in made {
+            handles.retire_collider(h, tick);
+            handles.add_collider(to, c, h);
             if let Some(r) = g.maps.colliders.get_mut(h.index(), h.generation()) {
                 r.region = to;
                 r.inner = c;
@@ -606,9 +718,16 @@ impl PhysicsWorld {
         for id in empty {
             if let Some(mut w) = g.regions.remove(&id) {
                 self.geometry_changes.append(&mut w.geometry_changes);
+                // A dropped region's buffer stays for its window: its past bodies and removed
+                // cover are still in rewound views.
+                if let (Some(buf), Some(sub)) = (self.rewind.as_mut(), w.rewind.take()) {
+                    buf.keep_dropped_region(id, sub);
+                }
             }
         }
         self.invalidate(false);
+        // The world's own slot: no colliders, the window's tick.
+        self.record_rewind();
     }
 
     pub(super) fn grid_take_geometry_changes(&mut self) -> Vec<GeometryChanged> {
@@ -747,8 +866,15 @@ impl PhysicsWorld {
                     w.restore(&snap)?;
                 }
                 None => {
+                    // No body here is restored: the region's buffer drops its newer slots and
+                    // records the tick again, as a restore that changes nothing would.
                     w.state.tick = tick;
                     w.events.clear();
+                    if let Some(buf) = w.rewind.as_mut() {
+                        buf.restore(tick, |_| false, |_, _, _| false);
+                    }
+                    w.invalidate(false);
+                    w.record_rewind();
                 }
             }
         }
@@ -764,7 +890,7 @@ impl PhysicsWorld {
         for (id, s) in &snap.regions {
             let mut w = match g.regions.remove(id) {
                 Some(w) => w,
-                None => region_world(desc_world, &grid, *id, s.tick),
+                None => region_world(desc_world, &grid, &mut g.maps.handles, *id, s.tick),
             };
             w.restore(s)?;
             regions.insert(*id, w);
@@ -825,5 +951,6 @@ impl PhysicsWorld {
         self.state.tick += 1;
         self.state.moves.clear();
         self.finish_step(None);
+        self.record_rewind();
     }
 }

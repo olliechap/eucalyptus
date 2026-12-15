@@ -950,6 +950,16 @@ impl QueryTree {
         }
     }
 
+    /// The box around every entry; `None` when the tree is empty. A masked tree gives its base's
+    /// box and a rewound one the box of its whole interval and cover, both at least as large.
+    pub(crate) fn bounds(&self) -> Option<Aabb> {
+        match (&self.rewound, &self.masked) {
+            (Some(r), _) => r.bounds(),
+            (None, Some((base, _))) => base.bounds(),
+            (None, None) => self.bvh.as_ref().map(|b| b.root_aabb()),
+        }
+    }
+
     /// Whether this tree hides `collider` from the tree it masks.
     fn hides(hidden: &[ColliderHandle], collider: ColliderHandle) -> bool {
         hidden.binary_search(&collider).is_ok()
@@ -1147,7 +1157,7 @@ impl BodyMove {
 }
 
 /// A projectile's start as a Morton key of 1 m cells, for the batch order.
-fn projectile_cell(local: Vec3) -> u64 {
+pub(crate) fn projectile_cell(local: Vec3) -> u64 {
     let cell = |v: f32| {
         if v.is_finite() {
             (v.clamp(-1_048_576.0, 1_048_575.0) + 1_048_576.0) as u32
@@ -1208,6 +1218,10 @@ pub struct SceneQuery {
     /// Kinematic bodies that moved in the step this snapshot follows.
     pub(crate) moves: Arc<BTreeMap<BodyHandle, BodyMove>>,
     pub(crate) batch_bucket: usize,
+    /// A grid world's query (PHYS-06d): one part per region, each in its region's frame and
+    /// with the region's own handles. The trees above are then empty, and every query runs on
+    /// the parts and translates handles at its edges.
+    pub(crate) regions: Option<Arc<crate::query_regions::RegionParts>>,
 }
 
 /// A shape built once for repeated sweeps ([`SceneQuery::sweep_statics`]).
@@ -1267,10 +1281,16 @@ impl SceneQuery {
     /// How `body` moved in the step this snapshot follows, when it is a kinematic body that
     /// moved. Static bodies, dynamic bodies and kinematic bodies that kept still give `None`.
     pub fn body_move(&self, body: BodyHandle) -> Option<BodyMove> {
+        if let Some(r) = &self.regions {
+            return r.body_move(body);
+        }
         self.moves.get(&body).copied()
     }
 
     pub fn collider_count(&self) -> usize {
+        if let Some(r) = &self.regions {
+            return r.collider_count();
+        }
         self.statics.len() + self.dynamics.len()
     }
 
@@ -1292,6 +1312,9 @@ impl SceneQuery {
 
     /// Body, layer, tag and pose of a collider in this snapshot.
     pub fn collider_info(&self, collider: ColliderHandle) -> Option<ColliderInfo> {
+        if let Some(r) = &self.regions {
+            return r.collider_info(collider);
+        }
         self.entry(collider).map(|e| ColliderInfo {
             body: e.body,
             body_kind: e.kind,
@@ -1346,6 +1369,9 @@ impl SceneQuery {
 
     /// The closest hit along the ray. Ties go to the lower collider handle.
     pub fn raycast(&self, ray: &Ray, filter: &QueryFilter) -> Option<RayHit> {
+        if let Some(parts) = &self.regions {
+            return parts.raycast(ray, filter);
+        }
         let (r, max) = self.local_ray(ray)?;
         let mut best: Option<RayHit> = None;
         let consider = |e: &QueryEntry, best: &mut Option<RayHit>| {
@@ -1425,6 +1451,9 @@ impl SceneQuery {
     /// Every hit along the ray, nearest first.
     pub fn raycast_all(&self, ray: &Ray, filter: &QueryFilter, out: &mut Vec<RayHit>) {
         out.clear();
+        if let Some(parts) = &self.regions {
+            return parts.raycast_all(ray, filter, out);
+        }
         let Some((r, max)) = self.local_ray(ray) else {
             return;
         };
@@ -1500,7 +1529,7 @@ impl SceneQuery {
             let mut order = order.borrow_mut();
             order.clear();
             for (i, p) in batch.iter().enumerate() {
-                order.push((projectile_cell(p.from.relative_to(self.origin)), i as u32));
+                order.push((self.projectile_key(p.from), i as u32));
             }
             order.sort_unstable();
             for &(_, i) in order.iter() {
@@ -1532,7 +1561,7 @@ impl SceneQuery {
         let mut sorted = PROJECTILE_SORTED.with(|s| std::mem::take(&mut *s.borrow_mut()));
         order.clear();
         for (i, p) in batch.iter().enumerate() {
-            order.push((projectile_cell(p.from.relative_to(self.origin)), i as u32));
+            order.push((self.projectile_key(p.from), i as u32));
         }
         order.sort_unstable();
         sorted.clear();
@@ -1565,6 +1594,37 @@ impl SceneQuery {
         });
     }
 
+    /// The Morton key a projectile batch is ordered by: its start's cell in the frame of the
+    /// region it starts in, after that region's own key on a grid world.
+    fn projectile_key(&self, from: WorldPos) -> u64 {
+        match &self.regions {
+            Some(parts) => parts.projectile_key(from),
+            None => projectile_cell(from.relative_to(self.origin)),
+        }
+    }
+
+    /// An empty query at `origin`: no colliders.
+    pub(crate) fn empty(origin: WorldPos, tick: u64, batch_bucket: usize) -> Self {
+        let none = Arc::new(QueryTree::new(Vec::new()));
+        SceneQuery {
+            origin,
+            tick,
+            statics: Arc::clone(&none),
+            dynamics: none,
+            moves: Arc::new(BTreeMap::new()),
+            batch_bucket,
+            regions: None,
+        }
+    }
+
+    /// The box around every collider in this query, in its frame; `None` when it holds none.
+    pub(crate) fn bounds(&self) -> Option<Aabb> {
+        match (self.statics.bounds(), self.dynamics.bounds()) {
+            (Some(a), Some(b)) => Some(a.merged(&b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     /// One projectile of [`Self::sweep_projectiles`].
     pub fn sweep_projectile(&self, p: &Projectile, filter: &QueryFilter) -> Option<SweepHit> {
         let step = p.velocity * p.dt;
@@ -1593,18 +1653,15 @@ impl SceneQuery {
             });
         }
         let ball = rapier3d::parry::shape::Ball::new(p.radius);
+        let options = SweepOptions {
+            exact_ball: true,
+            ..SweepOptions::default()
+        };
+        if let Some(parts) = &self.regions {
+            return parts.sweep(&ball, p.from, Quat::IDENTITY, dir, dist, filter, options);
+        }
         let start = pose(p.from.relative_to(self.origin), Quat::IDENTITY);
-        self.sweep_local(
-            &ball,
-            &start,
-            v3(dir),
-            dist,
-            filter,
-            SweepOptions {
-                exact_ball: true,
-                ..SweepOptions::default()
-            },
-        )
+        self.sweep_local(&ball, &start, v3(dir), dist, filter, options)
     }
 
     /// Moves `shape` from `from` along `dir` up to `dist` and reports the first hit. A sphere
@@ -1687,6 +1744,9 @@ impl SceneQuery {
         filter: &QueryFilter,
         options: SweepOptions,
     ) -> Result<Option<SweepHit>, PhysicsError> {
+        if let Some(parts) = &self.regions {
+            return Ok(parts.sweep(shape, from, rotation, dir, dist, filter, options));
+        }
         let start = pose(from.relative_to(self.origin), rotation);
         Ok(self.sweep_local(shape, &start, v3(dir), dist, filter, options))
     }
@@ -1859,6 +1919,9 @@ impl SceneQuery {
         let Ok(shape) = crate::convert::shared_shape(shape) else {
             return;
         };
+        if let Some(parts) = &self.regions {
+            return parts.overlap(&*shape, at, rot, filter, out);
+        }
         let p = pose(at.relative_to(self.origin), rot);
         self.overlap_local(&*shape, &p, filter, out);
     }
@@ -1938,6 +2001,9 @@ impl SceneQuery {
         out: &mut Vec<ColliderTriangle>,
     ) {
         out.clear();
+        if let Some(parts) = &self.regions {
+            return parts.triangles(min, max, origin, filter, out);
+        }
         let bounds = Aabb::new(self.local(min), self.local(max));
         let mut entries: Vec<&QueryEntry> = self
             .trees()
@@ -1977,6 +2043,9 @@ impl SceneQuery {
     ) -> Option<PointHit> {
         if !max_dist.is_finite() || max_dist < 0.0 {
             return None;
+        }
+        if let Some(parts) = &self.regions {
+            return parts.closest_point(at, max_dist, filter);
         }
         let p = self.local(at);
         if !p.is_finite() {

@@ -34,6 +34,7 @@ pub mod faults;
 mod local_frame;
 pub mod planar;
 mod query;
+mod query_regions;
 mod ragdoll;
 mod region;
 mod rewind;

@@ -75,3 +75,8 @@ harness = false
 [[test]]
 name = "mover_alloc"
 harness = false
+
+# PHYS-06d: warm queries, the mover and a rewound view on two regions allocate nothing.
+[[test]]
+name = "region_alloc"
+harness = false
