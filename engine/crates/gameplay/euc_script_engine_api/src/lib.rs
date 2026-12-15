@@ -62,6 +62,59 @@ pub fn engine_registry() -> TypeRegistry {
     registry
 }
 
+/// One adopting crate's script API alone, as its `register_script_api` writes it: `None` for a
+/// crate that is not in [`ADOPTERS`]. A crate whose registration fails panics, as in
+/// [`engine_registry`].
+pub fn crate_registry(name: &str) -> Option<TypeRegistry> {
+    let (name, register) = ADOPTERS.iter().find(|(n, _)| *n == name)?;
+    let mut registry = TypeRegistry::new();
+    if let Err(e) = register(&mut registry) {
+        panic!("{name}'s script API does not register: {e}");
+    }
+    Some(registry)
+}
+
+/// The cvar export's file, written by `euc-cvar-export` (REFL-23).
+pub const CVARS_FILE: &str = "cvars.json";
+
+/// The merged registry's file in [`schema_files`].
+pub const MERGED_REGISTRY_FILE: &str = "registry.json";
+
+/// The schema export's files (REFL-23, reflection item 14), as `(file name, text)` in name
+/// order: `<crate>.registry.json` for each adopter's registry alone, and
+/// [`MERGED_REGISTRY_FILE`] for [`engine_registry`]. Each is REFL-18's
+/// [`euc_reflect::SchemaExport`] document, the same bytes on every run.
+pub fn schema_files() -> Vec<(String, String)> {
+    let mut files: Vec<(String, String)> = ADOPTERS
+        .iter()
+        .filter_map(|(name, _)| {
+            let registry = crate_registry(name)?;
+            Some((
+                format!("{name}.registry.json"),
+                registry.schema_export().to_json(),
+            ))
+        })
+        .collect();
+    files.push((
+        MERGED_REGISTRY_FILE.to_string(),
+        engine_registry().schema_export().to_json(),
+    ));
+    files.sort();
+    files
+}
+
+/// Writes `files` under `dir`, making it first; a file already holding the bytes is left alone.
+pub fn write_files(dir: &Path, files: &[(String, String)]) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (name, text) in files {
+        let path = dir.join(name);
+        if std::fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+            std::fs::write(&path, text)?;
+        }
+    }
+    Ok(())
+}
+
 /// Bindgen's files for [`engine_registry`]: schemas, the Markdown reference and the graph node
 /// descriptors.
 pub fn generate() -> Generated {

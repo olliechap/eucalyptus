@@ -119,6 +119,8 @@ fn commands_changes_conflicts_and_snapshots() {
         |_| {},
     );
     assert_eq!(world.conflicts(), vec![("spawn", "read")]);
+    // The reader sees what the spawner wrote this tick (ECS-12e).
+    world.chain(ScheduleLabel::Tick, &["spawn", "read"]);
     world.run_schedule();
     assert_eq!(world.entities_with::<Hit>().len(), 1);
     let column = world.snapshot_column::<Hit>("Hit").unwrap();
@@ -1600,6 +1602,8 @@ fn a_cached_plan_equals_a_fresh_replan() {
     world.add_fn_system(plan_vel).unwrap();
     check(&mut world);
     world.add_fn_system(plan_read_pos).unwrap();
+    // A Deterministic world refuses the pair unordered (ECS-12e); the reader only looks.
+    world.allow_ambiguity("plan_pos", "plan_read_pos");
     world
         .add_fn_system_to(ScheduleLabel::Frame, plan_frame)
         .unwrap();
@@ -1700,7 +1704,13 @@ fn plan_cache_moves_on_set_changes() {
     world.add_fn_system(plan_read_pos).unwrap();
     let check = |world: &mut World| -> Vec<Vec<&'static str>> {
         let mut plans = Vec::new();
-        for mode in [ExecutorMode::Parallel, ExecutorMode::Deterministic] {
+        // A Deterministic world refuses a cycle (ECS-12e): only Parallel runs one.
+        let modes: &[ExecutorMode] = if world.check_schedule(ScheduleLabel::Tick).is_ok() {
+            &[ExecutorMode::Parallel, ExecutorMode::Deterministic]
+        } else {
+            &[ExecutorMode::Parallel]
+        };
+        for &mode in modes {
             world.set_executor(mode);
             world.run_schedule();
             assert_eq!(world.plans_held(ScheduleLabel::Tick, mode), 1, "{mode:?}");
@@ -1710,13 +1720,17 @@ fn plan_cache_moves_on_set_changes() {
         }
         plans
     };
-    let before = check(&mut world);
-    assert_eq!(before[1], vec!["plan_pos", "plan_vel", "plan_read_pos"]);
     let mut version = world.schedule_version;
     let mut moved = |world: &World| {
         assert!(world.schedule_version > version, "the version moved on");
         version = world.schedule_version;
     };
+    // The reader only looks, so either order will do; a Deterministic world refuses the pair
+    // otherwise (ECS-12e).
+    world.allow_ambiguity("plan_pos", "plan_read_pos");
+    moved(&world);
+    let before = check(&mut world);
+    assert_eq!(before[1], vec!["plan_pos", "plan_vel", "plan_read_pos"]);
     world.add_to_set(ScheduleLabel::Tick, "plan_vel", FIRST);
     moved(&world);
     world
@@ -1730,11 +1744,12 @@ fn plan_cache_moves_on_set_changes() {
         .configure_set(ScheduleLabel::Tick, SECOND)
         .in_set(FIRST);
     moved(&world);
-    // A cycle now (SECOND inside FIRST, FIRST before SECOND): the plan still equals a fresh one.
+    // A cycle now (SECOND inside FIRST, FIRST before SECOND): the plan still equals a fresh one,
+    // and a Deterministic run is refused.
     check(&mut world);
-    world.allow_ambiguity("plan_pos", "plan_read_pos");
-    moved(&world);
-    check(&mut world);
+    world.set_executor(ExecutorMode::Deterministic);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| world.run_schedule()));
+    assert!(refused.is_err(), "a Deterministic world refuses the cycle");
 }
 
 /// A world whose slot 0 is dead one generation before the last, so its next spawn takes the

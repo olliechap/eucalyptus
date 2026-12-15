@@ -2476,6 +2476,7 @@ Still open:
 - Person check: ISO-26, ISO-30, ISO-31, ISO-32, ISO-33, ISO-35, ISO-36, ISO-40, ISO-43, ISO-45: on real GPU hardware (at least one of Vulkan or DX12 on Windows or Linux, and Metal on an Apple GPU), from `engine/`, run `EUC_REQUIRE_GPU=1 cargo test -p euc_iso --lib gpu::`; the log's "GPU tests run on adapter" line must name the hardware GPU, not llvmpipe, and every test must pass (the round 2 parity tests ran on llvmpipe only; `gpu::tufts_tests` and `dither_amounts_and_ramp_finishes_match_the_cpu_exactly` assert exact equality). A failure goes to a WP. Then, in a game that draws through `IsoGpuPasses` and `GpuChunkCache`, look at a lit scene with a shadow tint, contact marks, gloss and bounce, tinted edges, the night grade with pools of light, a cool ground shadow tint (`ShadowTint::with_ground`) beside warm walls and trunks, the same night grade with no lights (`IsoFrame::grade` or `IsoGpuPasses::grade`), and tufts and bending canopies in a gust, natively and in its web build in desktop Chrome on WebGPU; no golden judges the look. (reviews/done-sweep/sweep2-c-ruling.md C3; reviews/done-sweep/sweep2-d-ruling.md rows 10 and 12)
 - Person check: TRAN-42, TRAN-43: in desktop Chrome on a real network path (not loopback), join a dedicated server's session through `euc-webtransport-gw` at the default `net.mtu_floor` (1,200): the page logs `euc: net open max_datagram=` at 1,200 or more, the session connects and syncs, and the gateway's stats line shows `refused_datagram_size=0`. Then, if a VPN or an IPv6 path limited to 1,280 bytes is at hand, the same join over it: record whether the session opens, or is refused at open with the gateway's log line naming both sizes and counted in `refused_datagram_size`. Record the Chrome version, the OS and each path. A refusal on an ordinary path files a TRAN WP; the 1,280 case is the #1057 review's F1, which TRAN-45 builds. Fold it into the P4w web soak when one runs. (`reviews/p4w-pr1057-review.md`, "Needs hardware or a person"; `reviews/done-sweep/sweep4-ruling.md` row 6) TRAN-43: the same join through the gateway beside an Agones-allocated server, on a cluster reached over a real network (not the local kind cluster on the same host), the page opening the allocation's `web_gateway` as `cargo run -p xtask -- web-net --cluster` does: the session connects, the fixture admits it relayed from `127.0.0.13` with `relay_untrusted`, `relay_malformed` and `relay_peer_changed` at 0, and the gateway's stats line shows `refused_datagram_size=0`, `datagrams_dropped=0` and `datagrams_shed=0`; record the cluster, its container runtime and the page's `max_datagram`. A deployed gateway's URL needs a host name a web-PKI certificate covers, which waits on the online-services spec's Open question on how a deployment names its gateways (a person's decision); until then the 13-day leaf pinned by hash, as on the local cluster, serves. (`reviews/p4w-pr1065-review.md`, "Person or hardware checks"; `reviews/done-sweep/sweep6-ruling.md` row 1)
 - Person check: VER-49, GEOM-30: on a machine with a display and a real GPU, open the 3D web fixture's page (`cargo run -p xtask -- web --manifest-path engine/xtask/fixtures/web_3d/Cargo.toml --out target/web-3d --serve 8080`) in desktop Chrome: the sunlit surfaces and the shadows look right at the preset the page picks; record the adapter, the preset (the page's `euc: first frame quality` line) and the Chrome version. (`reviews/p4w-pr1062-review.md`, "Hardware and person checks") GEOM-30: the same page on the same GPU draws through the cull's per-view lists sized by draws, on WebGPU's path without indirect count (each bin's draws issued, the unused ones empty): no object is missing or doubled against the native frame, and the console shows no WebGPU validation error; one files a GEOM WP. (`reviews/p4w-pr1067-review.md`, "Person and hardware checks"; `reviews/done-sweep/sweep7-ruling.md` row 3)
+- Person check: PKG-32: on Windows, from `engine/`, run `cargo test -p euc_package --lib apply::` natively (the applicator's tests, `a_swap_whose_first_rename_failed_is_not_finished` among them); and once a launcher uses the applicator, apply an update while another process holds a file of the install open, so the first rename fails: the launcher must not report the update installed, the install must still run the old build, and after the file is closed the next apply must swap without downloading again. A failure files a PKG WP. (sweep8-ruling.md row 16)
 
 ### VER-25 Explorer bot and session restore follow-ups from the VER-11 review
 
@@ -4126,7 +4127,7 @@ refuses; the same base resumes; `cargo test -p euc_build`; `cargo run -p xtask -
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | VER-45 | todo |
+| P4 | S | VER-45 | done |
 
 **Goal.** Filed by `reviews/p4-batch957-965-architect.md` (VER-45's review). `ci/nightly.ron`'s
 "nightly gates" step runs every Nightly gate under one 240-minute limit, but the gates' own
@@ -4135,7 +4136,13 @@ refuses; the same base resumes; `cargo test -p euc_build`; `cargo run -p xtask -
 gate runs long, the step is cut off and the gates after it never run, so their findings are lost
 quietly.
 
-**Scope.**
+**Read first.** VER-45's Built paragraph and its review (`reviews/p4-batch957-965-architect.md`); `engine/ci/nightly.ron`; `verify/gates/engine.ron` (each gate's `triggers` and `timeout_s`); `euc_verify/src/bin/euc-verify.rs` (`suite`, `--only`); `euc_build/src/ci.rs` (`CiPipeline`, `PipelineStep::time_limit`); `xtask/src/main.rs` (`check_plan`).
+
+**Change.** `engine/ci/nightly.ron` (protected); `euc_verify/src/bin/euc-verify.rs`; `euc_build/src/ci.rs` and `lib.rs`; `xtask/src/main.rs` (`check_plan`).
+
+**API.** `euc-verify suite|run --except GATE` (repeatable). `euc_build::GateTime { id, triggers, timeout_s }` with `GateTime::load(project)`, `euc_build::step_limit_problems(&CiPipeline, &[GateTime], &CiSettings) -> Vec<String>` and `GATE_STEP_MARGIN_MIN` (30 minutes).
+
+**Steps.**
 - Give the long gates (`gate.fuzz`, `gate.mutation`, `gate.cargo_fuzz`) a `ci/nightly.ron` step
   each, `Verify(["run", "--trigger", "nightly", "--only", <id>])`, with `timeout_min` equal to
   the gate's `timeout_s` plus a build margin.
@@ -4146,10 +4153,20 @@ quietly.
 - Both files are protected, so a person or the delegated qa-lead signs the change. Until it
   lands, whoever runs the nightly by hand reruns the gates a cut-off step left with `--only`.
 
+**Tests.** `euc_verify/tests/nightly_gates.rs` `except_leaves_the_named_gates_out` (the binary's suite without the named gates; an unknown gate refused). `euc_build` `a_step_whose_limit_is_below_its_gates_sum_is_a_problem` (one minute short fails, exact passes, split steps, a verify step with the default limit, an unknown gate, a by-change step unchecked) and the nightly pipeline test, which asserts the real pipeline and gate files have no problem.
+
+**Settings.** None.
+
 **Done when.** A nightly run gives each long gate its own step and limit, `--except` leaves the
 named gates out, and the check fails on a step whose limit is below its gates' sum.
 
+**Review.** The gate file is read for `id`, `triggers` and `timeout_s` only, the rest left to euc_verify; the margin is a check constant, not a setting; both changed files are protected, so the qa-lead or a person signs.
+
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md).
+
+**Built (review).** The long gates have steps of their own in `engine/ci/nightly.ron`: `gate.fuzz` 210 minutes, `gate.mutation` 240 and `gate.cargo_fuzz` 90 (each `timeout_s` plus 30), and "nightly gates" runs the rest with `--except` under 540 minutes, their sum (510) plus 30. `euc-verify` takes `--except`; `xtask check-plan` checks every `run --all` and `run --only` step of both pipelines against the gate files and fails when a limit is short (checked: 539 fails). Still open: a failing step stops the steps after it, as before, so a red "nightly gates" step leaves the long gates unrun; the qa-lead signs `nightly.ron`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 10: MARK; built in #1071 (`35b42a676`). Retro read, with the delegated qa-lead sign-off on `ci/nightly.ron`, the one protected file it changes (no gate file changed). The long gates have a step and limit each (`gate.fuzz` 210, `gate.mutation` 240, `gate.cargo_fuzz` 90 minutes) and the rest run with `--except` under 540; `except_leaves_the_named_gates_out`, `a_step_whose_limit_is_below_its_gates_sum_is_a_problem` and `the_nightly_pipeline_runs_every_nightly_gate_the_starter_check_and_the_web_steps` pass, and main's build plan check holds the real files. No host runs the nightly on a schedule yet. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
 
 ### VER-49 The 3D web smoke's golden
 
@@ -4577,7 +4594,7 @@ no-browser smoke, and a second run (with `--page` on a page beside it) rebuilt i
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P4m | XS | — | review |
 
 **Goal.** Filed by the #1033 gate (`reviews/p4m-pr1053-review.md` C2). When a test binary dies on a
 signal, cargo prints only the binary (`process didn't exit successfully: … (signal: 11,
@@ -4599,6 +4616,53 @@ and one in an `#[euc_test]` fixture each print that test's name under `cargo tes
 `euc_platform`'s crash report still follows; `cargo run -p xtask -- ci`.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test harness).
+
+**Built.** The table lives in `euc_platform::running_test`, beside the crash handler it works
+with, since `euc_rhi` already links platform and nothing below it needs the record:
+- **The table.** `RUNNING_TEST_SLOTS` (64) fixed slots of `RUNNING_TEST_NAME_BYTES` (192), all
+  atomics, claimed and freed without allocating. `enter(name)` records a name until its guard
+  drops; a test past the 64th is counted in `dropped()`. `enter_this_thread()` records the
+  calling thread's name until the thread ends, once per thread (a thread-local guard), and
+  nothing for an unnamed or `main` thread. `running_tests()` lists them (it allocates; for tests).
+- **The plain `#[test]` GPU tests.** `Device::headless_for_test` calls `enter_this_thread()`
+  before it makes the device, and `Device::for_test` (for a device a test made its own way) calls
+  it first, so a GPU test that takes its device through either is named by its libtest thread.
+  `Client::headless` makes its device with `Device::headless_with`, so it does not record:
+  euc_client's tests make their clients with the new `Client::headless_for_test`, which records
+  and then calls it, and `client_2d`'s offscreen `run` test records itself first. A test elsewhere
+  that calls `Device::headless_with` or `Client::headless` directly is not named.
+- **`#[euc_test]`.** `run_test_logged` and `run_deterministic` hold `enter(meta.name)` (the
+  module path and name) for the body, through `euc_verify_harness`'s new default feature
+  `watch` (an optional, default-features-off `euc_platform`). Crates below platform already take
+  the harness with `default-features = false`, which leaves `watch` out with the fixtures.
+- **The hook (Unix).** The first record installs, once, a handler for `SIGSEGV`, `SIGBUS`,
+  `SIGILL`, `SIGFPE` and `SIGABRT` (`SA_SIGINFO | SA_ONSTACK`, so it runs on the thread's
+  alternate stack, PLAT-20, with all five signals blocked while it runs, as `CrashHook`; not
+  under Miri) that writes `euc: the process died of a fatal signal while this test
+  was running: <name>` for each live slot with a stack buffer and `write(2)`, then chains to the
+  action it replaced: the default (put back and raised again), or a handler, called with the
+  shape its flags declare (std's stack-overflow handler, or `CrashHook`'s when that was installed
+  first); if that handler put the default back and returned, the signal is raised again so a
+  raised (not faulting) signal still ends the process. `CrashHook`'s own handler writes the same
+  lines before its report, for a hook installed after the first record, and the lines are
+  written once per process whichever runs first. On Windows the table is kept and nothing is
+  written.
+
+Tests: `euc_platform` `tests/crash.rs`: `a_plain_test_that_segfaults_is_named` (a plain test's
+thread recorded, `SIGSEGV`, its name printed once), `an_euc_test_that_segfaults_is_named` (an
+`#[euc_test]` fixture: `crash::child_segfaults_in_an_euc_test`), and
+`a_crash_report_follows_the_running_test_line` (with `CrashHook` installed before and after the
+record: the line once, then the report with `Signal(SIGSEGV)` on the crashing thread); the unit
+tests `a_test_is_recorded_while_its_guard_lives` and `a_long_name_is_cut_and_a_thread_records_once`.
+`euc_rhi` `tests/crash_names_test.rs`: `a_crashing_gpu_test_is_named` (a `SIGSEGV` after
+`Device::headless_for_test` in a child test, its name printed). `euc_client` `tests/client.rs`:
+`a_headless_test_client_records_its_test` and `every_headless_test_client_is_recorded` (no test
+file calls `Client::headless` itself, and one that runs a game offscreen records first). Mutation: with the writer
+disabled, all four child-process tests fail (`ci-logs/p4m/ver59/mutation-no-writer.txt`). The
+existing crash tests (43 in `tests/crash.rs`) pass unchanged.
+
+Still open, carried to VER-68: the lines do not say which thread faulted, the hook's read-then-set
+install can race `CrashHook`'s, and Windows writes nothing.
 
 ### VER-60 A touch page for the phone checks
 
@@ -4867,3 +4931,29 @@ KERN-48's entry. It can run with the P4w web soak.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (hardware runs);
 [web-play.md](../../web-play.md).
+
+### VER-68 The running-test lines name the faulting thread, on every platform
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | VER-59 | todo |
+
+**Goal.** Filed by `reviews/p4m-pr1091-review.md`, from VER-59's Still open. VER-59's hook prints
+every test recorded as running when the process dies of a fatal signal, which names the crashing
+test but not which of them faulted when several run at once, and only on Unix.
+
+**Scope.**
+- **The faulting thread.** Record the thread id beside each name (`gettid` on Linux,
+  `pthread_threadid_np` on macOS, written without allocating), and mark the line whose thread
+  took the signal, for example `<name> (this thread faulted)`.
+- **The install race.** The hook reads the old action and then sets its own as two
+  `sigaction` calls; `CrashHook::install` does the same, so if both run at once on two threads one
+  may chain to itself or lose the other. Make the two installs agree: one lock both take, or one
+  `sigaction(signal, &new, &old)` call each, with a test that installs both from two threads.
+- **Windows.** Write the same lines from `CrashHook`'s Windows handler and from a hook for a
+  test with no `CrashHook`, with the existing child-process tests run there.
+
+**Done when.** With two tests running and one faulting, the faulting one is marked, on Linux,
+macOS and Windows; the install test passes; `cargo run -p xtask -- ci`.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test harness).

@@ -109,6 +109,9 @@ enum StopAt {
     AfterFiles(u32),
     #[cfg(test)]
     MidSwap,
+    /// The first rename fails, as a file held open makes it on Windows (PKG-32).
+    #[cfg(test)]
+    FirstRenameFails,
 }
 
 /// Patches one install folder. Opening one first finishes any swap an earlier run left halfway.
@@ -319,6 +322,11 @@ impl Patcher {
                 .filter(|was| was.hash == file.hash && was.size == file.size);
             if target.is_file() && crate::Digest::of_file(&target)? == (file.hash, file.size) {
                 report.files_resumed += 1;
+                // A file an earlier run linked from the install keeps the old file's mode: a
+                // chmod here would change the installed file too (PKG-32).
+                if same_file(&target, &self.install.join(&file.path)) {
+                    continue;
+                }
             } else if let Some(was) = was {
                 // Unchanged: the final verify checks its bytes. A link shares the old file's
                 // mode, so a file whose execute bit changes is copied instead.
@@ -363,6 +371,13 @@ impl Patcher {
         )?;
         let old_dir = self.work.join(OLD_DIR);
         remove_dir(&old_dir)?;
+        #[cfg(test)]
+        if stop == StopAt::FirstRenameFails {
+            return Err(PackageError::io(
+                &self.install,
+                std::io::Error::other("the install is in use"),
+            ));
+        }
         std::fs::rename(&self.install, &old_dir)
             .map_err(|err| PackageError::io(&self.install, err))?;
         #[cfg(test)]
@@ -450,9 +465,25 @@ pub fn recover(install: &Path) -> Result<Recovery, PackageError> {
     let staging = work.join(STAGING_DIR);
     let old = work.join(OLD_DIR);
     if install.exists() {
-        // The second rename happened; only the clean-up was lost.
-        remove_dir(&work)?;
-        return Ok(Recovery::Finished);
+        // The second rename happened, so only the clean-up was lost, when the install is the
+        // new build or the old one is aside in `old/`. Otherwise the first rename failed (a
+        // file held open, on Windows) and the install was never moved: the swap is not
+        // finished, so the staging and the downloads stay for the next apply, which resumes
+        // from them (PKG-32).
+        let swapped =
+            installed_hash(install) == Some(journal.to) || old.join(MANIFEST_FILE).is_file();
+        if swapped {
+            remove_dir(&work)?;
+            return Ok(Recovery::Finished);
+        }
+        write_journal(
+            &work.join(JOURNAL_FILE),
+            &Journal {
+                to: journal.to,
+                step: Step::Staging,
+            },
+        )?;
+        return Ok(Recovery::Nothing);
     }
     if staging.join(MANIFEST_FILE).is_file() {
         std::fs::rename(&staging, install).map_err(|err| PackageError::io(install, err))?;
@@ -469,6 +500,33 @@ pub fn recover(install: &Path) -> Result<Recovery, PackageError> {
         "{}: a patch stopped mid-swap and neither build is left",
         install.display()
     )))
+}
+
+/// The manifest hash of the build installed at `install`, if its manifest reads and matches
+/// its own hash.
+fn installed_hash(install: &Path) -> Option<Digest> {
+    let bytes = std::fs::read(install.join(MANIFEST_FILE)).ok()?;
+    PackageManifest::from_bytes(&bytes)
+        .ok()
+        .map(|manifest| manifest.manifest_hash)
+}
+
+/// Whether `a` and `b` name one file (a hard link of the other). Always false off unix, where
+/// the check is not made.
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
+    }
 }
 
 /// Reads and checks a signed manifest in `dir`: its signature with a trusted key, its hash and
@@ -1001,6 +1059,84 @@ mod tests {
         let patcher = fx.patcher();
         fx.assert_installed(&fx.old);
         assert!(!patcher.work_dir().join(OLD_DIR).exists());
+    }
+
+    /// PKG-32: the swap's first rename fails, so the install is never moved. Recovery does not
+    /// call that finished, keeps the staging and the downloads, and the next apply swaps
+    /// without downloading again.
+    #[test]
+    fn a_swap_whose_first_rename_failed_is_not_finished() {
+        let fx = Fixture::new("apply-first-rename", &cells(100), &cells(110), false);
+        let plan = fx.plan();
+        let patcher = fx.patcher();
+        fx.download_all(&patcher, &plan);
+        assert!(patcher
+            .apply_until(
+                &fx.new_build(),
+                &trusted(),
+                VerifyPolicy::DEV,
+                StopAt::FirstRenameFails
+            )
+            .is_err());
+        fx.assert_installed(&fx.old);
+        assert_eq!(recover(&fx.install).unwrap(), Recovery::Nothing);
+        fx.assert_installed(&fx.old);
+        assert!(patcher.work_dir().join(STAGING_DIR).is_dir());
+        assert!(plan
+            .download
+            .iter()
+            .all(|chunk| patcher.cache().has(&chunk.hash)));
+        // Opening recovers again, and the apply needs no download: nothing is fetched.
+        let patcher = fx.patcher();
+        let report = patcher
+            .apply(&fx.new_build(), &trusted(), VerifyPolicy::DEV)
+            .unwrap();
+        assert!(report.files_resumed > 0, "{report:?}");
+        assert_eq!(report.files_rebuilt, 0, "{report:?}");
+        fx.assert_installed(&fx.new);
+        assert_eq!(recover(&fx.install).unwrap(), Recovery::Nothing);
+    }
+
+    /// PKG-32: a resumed apply does not chmod a staged file that an earlier run linked from the
+    /// install, so the installed file keeps its mode.
+    #[cfg(unix)]
+    #[test]
+    fn a_resumed_apply_leaves_a_linked_files_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fixture::new("apply-link-mode", &cells(120), &cells(130), false);
+        let plan = fx.plan();
+        let patcher = fx.patcher();
+        fx.download_all(&patcher, &plan);
+        let files = fx.new.manifest.files.len() as u32;
+        assert!(patcher
+            .apply_until(
+                &fx.new_build(),
+                &trusted(),
+                VerifyPolicy::DEV,
+                StopAt::AfterFiles(files - 1)
+            )
+            .is_err());
+        // A file the run linked from the install: same hash and mode in both builds.
+        let staging = patcher.work_dir().join(STAGING_DIR);
+        let linked = fx
+            .new
+            .manifest
+            .files
+            .iter()
+            .find(|file| same_file(&staging.join(&file.path), &fx.install.join(&file.path)))
+            .expect("a file linked from the install")
+            .path
+            .clone();
+        let installed = fx.install.join(&linked);
+        std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o600)).unwrap();
+        patcher
+            .apply(&fx.new_build(), &trusted(), VerifyPolicy::DEV)
+            .unwrap();
+        let mode = std::fs::metadata(fx.install.join(&linked))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{linked} was chmodded");
     }
 
     #[test]

@@ -19,11 +19,26 @@
 //!    (`postgres://app:Xy/9+k=@db`) goes, while `http://h:8080/a@b`, `http://[::1]/a@b` and
 //!    `https://x.test/@me` (no `:`) are kept.
 //! 3. **No scheme.** A token with no `://` before its first `@`, whose first `:` comes before
-//!    that `@` with text between them, is `x:y@host`: everything up to its last `@` goes
+//!    that `@` with text between them, is `x:y@host`: its userinfo goes, up to its last `@`
 //!    (`app:pw@tcp(127.0.0.1:3306)/db`, `user:pw@db`, `:pw@cache`, and
-//!    `app:pw@db?next=https://h`, where the URL is later text). `user@host:path` (the `@`
-//!    first) and `user:@host` (no password) are kept, and so is `mailto:`, whose part before
-//!    the `@` is an email's local part for an email pass to take.
+//!    `app:pw@db?next=https://h`, where the URL is later text). The userinfo starts after the
+//!    last `=`, `;`, `,` or `(` before that first `:`, so a key name stays (`key=<redacted>@host`,
+//!    `DSN=<redacted>@db;…`). `user@host:path` (the `@` first) and `user:@host` (no password)
+//!    are kept, and so is `mailto:jo@host`, whose part before the `@` is an email's local part
+//!    for an email pass to take. Two shapes are not userinfo (DIAG-18):
+//!    - a userinfo that starts with a drive letter, `:\` or `:/`, and has another `\` or `/`
+//!      before the last `@` (`D:\game\ui\button@2x.png`) is a Windows path. `u:/pw@db` has
+//!      no second separator and goes; `u:/p/w@db` reads as a path and is kept, the price of the
+//!      exception;
+//!    - an image digest at the token's last `@`, `@sha256:` and 64 hex digits or `@sha512:` and
+//!      128, then the token's end or a byte that is not alphanumeric, is the reference's own, so
+//!      `nginx:1.25@sha256:…` is kept while `u:pw@registry/nginx@sha256:…` still loses
+//!      `u:pw`. The form tells a digest from a password; no list of registries is needed.
+//!
+//!    The `mailto:` and drive-path exceptions hold only when their `:` is the token's one `:`
+//!    before its last `@`, so a credential later in the token still goes
+//!    (`path=C:\x\y.log,dsn=app:pw@db` is `path=<redacted>@db`, `mailto:u:pw@x` is
+//!    `<redacted>@x`).
 //!
 //! Each byte is scanned a fixed number of times, so the pass is linear in the text's length.
 //! It errs toward hiding: a broken URL or an `x:y@` token whose last `@` belongs to later text
@@ -141,8 +156,8 @@ fn redact_schemeless(text: &str, marker: &str) -> Option<String> {
         while i < b.len() && !token_end(b[i]) {
             i += 1;
         }
-        if let Some(last_at) = schemeless_userinfo(&b[start..i]) {
-            out.push_str(&text[copied..start]);
+        if let Some((from, last_at)) = schemeless_userinfo(&b[start..i]) {
+            out.push_str(&text[copied..start + from]);
             out.push_str(marker);
             copied = start + last_at;
         }
@@ -153,8 +168,10 @@ fn redact_schemeless(text: &str, marker: &str) -> Option<String> {
     })
 }
 
-/// Rule 3 for one token: where its userinfo ends (its last `@`), if it is `x:y@host`.
-fn schemeless_userinfo(token: &[u8]) -> Option<usize> {
+/// Rule 3 for one token: where its userinfo starts and ends (its last `@`), if it is
+/// `x:y@host`.
+fn schemeless_userinfo(token: &[u8]) -> Option<(usize, usize)> {
+    let token = without_digest(token);
     let first_at = token.iter().position(|&c| c == b'@')?;
     // A `://` before the first `@` makes the token a URL, which rules 1 and 2 own; one after it
     // belongs to later text (`app:pw@db?next=https://h`) and keeps the token `x:y@host`.
@@ -162,10 +179,61 @@ fn schemeless_userinfo(token: &[u8]) -> Option<usize> {
         return None;
     }
     let colon = token[..first_at].iter().position(|&c| c == b':')?;
-    if colon + 1 == first_at || token[..colon].eq_ignore_ascii_case(b"mailto") {
+    // A key name before the user stays: `key=user:pw@host`, `DSN=app:pw@db`.
+    let from = token[..colon]
+        .iter()
+        .rposition(|&c| matches!(c, b'=' | b';' | b',' | b'('))
+        .map_or(0, |p| p + 1);
+    if colon + 1 == first_at {
         return None;
     }
-    token.iter().rposition(|&c| c == b'@')
+    let last_at = token.iter().rposition(|&c| c == b'@')?;
+    // The two exceptions below hold only for a token whose one `:` before its last `@` is
+    // theirs, so a credential later in the token is still found (#1090 review, C1).
+    let one_colon = token[..last_at].iter().filter(|&&c| c == b':').count() == 1;
+    if one_colon && token[from..colon].eq_ignore_ascii_case(b"mailto") {
+        return None;
+    }
+    // `X:\…\…@` or `X:/…/…@`: a Windows path, with another separator after the drive's (C2),
+    // not a one-letter user whose password starts with one.
+    if one_colon
+        && colon == from + 1
+        && token[from].is_ascii_alphabetic()
+        && matches!(token[colon + 1], b'\\' | b'/')
+        && token[colon + 2..last_at]
+            .iter()
+            .any(|&c| matches!(c, b'\\' | b'/'))
+    {
+        return None;
+    }
+    Some((from, last_at))
+}
+
+/// `token` without an image digest that ends it: `@sha256:` and 64 hex digits, or `@sha512:`
+/// and 128, at its last `@`, then its end or a byte that is not alphanumeric (a digest at the
+/// end of a sentence or a list). The digest's `@` is the reference's own, never a userinfo's.
+fn without_digest(token: &[u8]) -> &[u8] {
+    let Some(at) = token.iter().rposition(|&c| c == b'@') else {
+        return token;
+    };
+    let rest = &token[at + 1..];
+    let hex = if rest.starts_with(b"sha256:") {
+        64
+    } else if rest.starts_with(b"sha512:") {
+        128
+    } else {
+        return token;
+    };
+    let digits = &rest[7..];
+    let run = digits.iter().take_while(|c| c.is_ascii_hexdigit()).count();
+    let tail_ok = digits[run..]
+        .first()
+        .is_none_or(|c| !c.is_ascii_alphanumeric());
+    if run == hex && tail_ok {
+        &token[..at]
+    } else {
+        token
+    }
 }
 
 #[cfg(test)]
@@ -334,7 +402,7 @@ mod tests {
             ("u:p@h,https://x", "<redacted>@h,https://x"),
             (
                 "DSN=app:pw@db;CB=https://cb.test/x",
-                "<redacted>@db;CB=https://cb.test/x",
+                "DSN=<redacted>@db;CB=https://cb.test/x",
             ),
         ] {
             assert_eq!(redact(text), shown, "{text}");
@@ -342,6 +410,106 @@ mod tests {
                 !redact(text).contains("pw") && !redact(text).contains("u:p"),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn a_schemeless_rule_keeps_paths_key_names_and_digests() {
+        // DIAG-18 (reviews/p4m-pr1033-review.md N3): the three shapes rule 3 used to hide.
+        let digest = "a".repeat(64);
+        let image = format!("pulled nginx:1.25@sha256:{digest}");
+        assert_eq!(redact(&image), image);
+        let long = format!("x:y@sha512:{}", "0f".repeat(64));
+        assert_eq!(redact(&long), long);
+        // The price of reading a digest by its form: a "host" named `sha256` with a 64-hex-digit
+        // "port" is kept (the Built text says so).
+        let lookalike = format!("u:pw@sha256:{digest}");
+        assert_eq!(redact(&lookalike), lookalike);
+        for text in [
+            r"open D:\game\ui\button@2x.png failed",
+            "open C:/game/ui/button@2x.png failed",
+            r"path=E:\x\y@z",
+            r"node_modules\@types",
+            // A one-letter user whose password has a second separator reads as a drive path and
+            // is kept: the price of the exception (the Built text says so).
+            "u:/p/w@db",
+        ] {
+            assert_eq!(redact(text), text, "{text}");
+        }
+        // The #1090 review's C1 to C3: one separator is no path, and a credential later in a
+        // token with a drive path or a `mailto:` still goes.
+        for (text, shown) in [
+            ("u:/pw@db", "<redacted>@db"),
+            (r"u:\pw@db", "<redacted>@db"),
+            ("a:/secret@host", "<redacted>@host"),
+            (r"x:\pass@h", "<redacted>@h"),
+            (r"path=E:\x@y", "path=<redacted>@y"),
+            (r"path=C:\x\y.log,dsn=app:secret@db", "path=<redacted>@db"),
+            ("C:/logs/a.txt,u:secret@db", "<redacted>@db"),
+            (r"D:\ui\b@2x.png,u:secret@db", "<redacted>@db"),
+            ("href=mailto:jo@x;db=u:secret@h", "href=<redacted>@h"),
+            ("a=mailto:x,dsn=u:secret@db", "a=<redacted>@db"),
+            ("href=mailto:u:secret@x", "href=<redacted>@x"),
+            ("mailto:u:pw@x", "<redacted>@x"),
+        ] {
+            assert_eq!(redact(text), shown, "{text}");
+            assert!(
+                !redact(text).contains("secret") && !redact(text).contains("pw"),
+                "{text}"
+            );
+        }
+        for (text, shown) in [
+            ("key=user:pw@host", "key=<redacted>@host"),
+            ("a=1;key=user:pw@host", "a=1;key=<redacted>@host"),
+            ("Db(user:pw@h)", "Db(<redacted>@h)"),
+            ("x,user:pw@h", "x,<redacted>@h"),
+            ("key=:pw@cache", "key=<redacted>@cache"),
+            ("href=mailto:jo@example.com", "href=mailto:jo@example.com"),
+            // A drive letter only counts right after the key name: these are users.
+            ("ab:/pw@db", "<redacted>@db"),
+            ("u:pw/x@db", "<redacted>@db"),
+            ("1:/pw@db", "<redacted>@db"),
+        ] {
+            assert_eq!(redact(text), shown, "{text}");
+        }
+        // A digest's `@` is never the userinfo's: credentials before an earlier `@` still go.
+        let pull = format!("u:pw@registry.test/nginx@sha256:{digest}");
+        assert_eq!(
+            redact(&pull),
+            format!("<redacted>@registry.test/nginx@sha256:{digest}")
+        );
+        assert_eq!(redact(&format!("{image}, done")), format!("{image}, done"));
+        // Not a digest: the wrong length, a non-hex or alphanumeric tail, another algorithm.
+        for tail in [
+            format!("sha256:{}", "a".repeat(63)),
+            format!("sha256:{}", "a".repeat(65)),
+            format!("sha256:{digest}g"),
+            format!("sha256:{digest}x1"),
+            format!("sha384:{digest}"),
+            "sha256:".to_owned(),
+        ] {
+            let text = format!("u:pw@{tail}");
+            assert_eq!(redact(&text), format!("<redacted>@{tail}"), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_diag16_shape_is_still_redacted() {
+        // The DIAG-16 probes rule 3 owns, each still losing its password (DIAG-18's Done when).
+        for (text, shown) in [
+            (
+                "app:pw@tcp(127.0.0.1:3306)/db",
+                "<redacted>@tcp(127.0.0.1:3306)/db",
+            ),
+            ("user:pw@db", "<redacted>@db"),
+            (":pw@cache", "<redacted>@cache"),
+            ("app:pw@db?next=https://h", "<redacted>@db?next=https://h"),
+            ("DSN=app:pw@db;Server=x", "DSN=<redacted>@db;Server=x"),
+            ("dsn=\"app:Xy/9+k=@db\"", "dsn=\"<redacted>@db\""),
+            ("smtp:u:p@mail", "<redacted>@mail"),
+        ] {
+            assert_eq!(redact(text), shown, "{text}");
+            assert!(!redact(text).contains("pw"), "{text}");
         }
     }
 
@@ -383,6 +551,10 @@ mod tests {
             format!("a:{}", "@".repeat(mib)),
             "a://b://".repeat(mib / 8),
             ":/".repeat(mib / 2),
+            // DIAG-18: key names and digest look-alikes.
+            "=a:b@".repeat(mib / 5),
+            format!("a:b@sha256:{}", "a".repeat(mib)),
+            "a:b@sha256:".repeat(mib / 11),
         ];
         for value in values {
             let out = redact_url_userinfo(&value, M);

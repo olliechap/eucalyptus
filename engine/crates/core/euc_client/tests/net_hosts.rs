@@ -163,7 +163,7 @@ fn server_on(
         telemetry: ServerTelemetryDesc {
             registry: EventRegistry::engine().unwrap(),
             settings,
-            build: BuildId(0xb1),
+            build: Some(BuildId(0xb1)),
         },
     })
     .unwrap()

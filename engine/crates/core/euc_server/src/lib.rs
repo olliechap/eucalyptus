@@ -64,7 +64,24 @@ pub struct ServerTelemetryDesc {
     pub registry: EventRegistry,
     /// `telemetry.*` as the operator configured this server.
     pub settings: TelemetrySettings,
-    pub build: BuildId,
+    /// The release id its events carry. `None`, as a shipped server gives it, reads
+    /// [`running_release`]: the image's [`euc_telemetry::RELEASE_ENV`], or 0 (`dev`) for a
+    /// development run (TELE-26). `Some` is for tests and tools.
+    pub build: Option<BuildId>,
+}
+
+/// This server's release id (TELE-26): [`euc_telemetry::RELEASE_ENV`] as its image sets it, read
+/// once; 0, reported as `dev`, for a development run without it. A value that is not a release
+/// id is reported once and treated as a development run.
+pub fn running_release() -> BuildId {
+    static RELEASE: std::sync::OnceLock<BuildId> = std::sync::OnceLock::new();
+    *RELEASE.get_or_init(|| {
+        let value = std::env::var(euc_telemetry::RELEASE_ENV).ok();
+        BuildId::from_release_env(value.as_deref()).unwrap_or_else(|e| {
+            eprintln!("euc_server: {e}; reporting a development build");
+            BuildId(0)
+        })
+    })
 }
 
 /// What a [`DedicatedServerHost`] is made from.
@@ -225,7 +242,7 @@ impl DedicatedServerHost {
         let telemetry = Arc::new(Mutex::new(TelemetryClient::new(
             t.registry,
             t.settings,
-            t.build,
+            t.build.unwrap_or_else(running_release),
             SessionId::for_this_run(),
         )));
         let net_telemetry = Arc::new(Mutex::new(ServerNetTelemetry::new()));

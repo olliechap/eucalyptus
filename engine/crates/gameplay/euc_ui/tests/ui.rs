@@ -5,11 +5,11 @@ use std::path::Path;
 use euc_input::{
     ActionMap, Binding, Control, InputAction, InputContext, PlayerSlot, StickPreview, Trigger,
 };
-use euc_platform::{DeviceId, PadAxis, PadButton, RawInputEvent, RawInputKind, Side};
+use euc_platform::{DeviceId, MouseButton, PadAxis, PadButton, RawInputEvent, RawInputKind, Side};
 use euc_ui::{
     ui_actions, Button, Canvas, Color, Dir, LocKey, Panel, ProgressBar, PropValue, ReactiveCx,
     Rect, ScreenLayer, Slider, StickView, StringTable, Text, TextSource, Toggle, UiAction,
-    UiFrameInput, UiInputBridge, UiNodeId, UiRootDesc, UiTree,
+    UiCommand, UiFrameInput, UiInputBridge, UiNodeId, UiRootDesc, UiTree,
 };
 
 const P0: PlayerSlot = PlayerSlot(0);
@@ -502,6 +502,172 @@ fn stick_view_draws_raw_and_processed_positions() {
     ui.set_prop(view, "stick", PropValue::Stick(moved));
     frame(&mut ui, &mut cx);
     assert!(ui.widget_as::<StickView>(view).unwrap().preview.processed.x > 0.8);
+}
+
+const BUILD_PLACE: InputAction = InputAction::button("build.place");
+
+/// One play frame: the bridge follows the tree, the map takes the mouse events, the tree
+/// updates.
+fn play_frame(
+    map: &mut ActionMap,
+    bridge: &mut UiInputBridge,
+    ui: &mut UiTree,
+    cx: &mut ReactiveCx,
+    t: &mut u64,
+    events: &[RawInputKind],
+) -> Vec<UiCommand> {
+    bridge.sync(map, ui.wants_input());
+    *t += 16_000_000;
+    let events: Vec<_> = events
+        .iter()
+        .map(|kind| RawInputEvent {
+            device: DeviceId::MOUSE,
+            t_ns: *t,
+            kind: *kind,
+        })
+        .collect();
+    map.process(P0, &events, *t + 1);
+    let input = bridge.frame(map, 0.016);
+    ui.update(cx, &input).commands
+}
+
+/// UI-21: a HUD button is clicked during play with no menu open; the game's own action on the
+/// same mouse button still fires, and `pointer_over` tells the game the click was the UI's; a
+/// menu opened over the HUD still takes everything.
+#[test]
+fn a_hud_button_takes_a_click_while_the_game_keeps_its_input() {
+    let mut actions = vec![BUILD_PLACE];
+    actions.extend(ui_actions());
+    let mut map = ActionMap::new(&actions);
+    map.push_context(InputContext::new("play", 10).bind(Binding::new(
+        BUILD_PLACE.id,
+        Control::MouseButton(MouseButton::Left),
+        Trigger::Down,
+    )));
+    let mut bridge = UiInputBridge::new(P0);
+    let mut ui = tree(400.0, 300.0);
+    let mut cx = ReactiveCx::new();
+    let (_, hud) = ui.push_screen(ScreenLayer::Hud);
+    let tool = ui
+        .insert(hud, Button::new(TextSource::Raw("Wall".into())))
+        .unwrap();
+    ui.set_style(tool, "width", "100");
+    ui.set_style(tool, "height", "40");
+    let mut t = 0;
+    play_frame(&mut map, &mut bridge, &mut ui, &mut cx, &mut t, &[]);
+    let r = ui.layout_rect(tool).unwrap();
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let world = (390.0, 290.0);
+    assert!(!r.contains(world.0, world.1));
+    assert!(ui.pointer_over(x, y) && ui.widget_under(x, y) == Some(tool));
+    assert!(!ui.pointer_over(world.0, world.1) && ui.widget_under(world.0, world.1).is_none());
+
+    let at = |x: f32, y: f32| RawInputKind::MousePosition { x, y };
+    let button = |pressed| RawInputKind::MouseButton {
+        button: MouseButton::Left,
+        pressed,
+    };
+    // Press and release over the button: it activates, and the game's action fired too.
+    let pressed = play_frame(
+        &mut map,
+        &mut bridge,
+        &mut ui,
+        &mut cx,
+        &mut t,
+        &[at(x, y), button(true)],
+    );
+    assert!(pressed.is_empty());
+    assert!(map.pressed(P0, BUILD_PLACE.id), "the game keeps its action");
+    assert_eq!(ui.focused(), None, "a HUD press takes no focus");
+    let released = play_frame(
+        &mut map,
+        &mut bridge,
+        &mut ui,
+        &mut cx,
+        &mut t,
+        &[button(false)],
+    );
+    assert_eq!(released.len(), 1, "{released:?}");
+    assert_eq!(released[0].node, tool);
+    assert_eq!(released[0].action, UiAction::Activated);
+
+    // A click on the world is the game's alone.
+    play_frame(
+        &mut map,
+        &mut bridge,
+        &mut ui,
+        &mut cx,
+        &mut t,
+        &[at(world.0, world.1), button(true)],
+    );
+    assert!(map.pressed(P0, BUILD_PLACE.id));
+    let none = play_frame(
+        &mut map,
+        &mut bridge,
+        &mut ui,
+        &mut cx,
+        &mut t,
+        &[button(false)],
+    );
+    assert!(none.is_empty());
+
+    // A menu over the HUD traps input: the HUD button is out of reach and the game's action
+    // does not fire.
+    let (menu, page) = ui.push_screen(ScreenLayer::Menu);
+    let spacer = ui.insert(page, Panel).unwrap();
+    ui.set_style(spacer, "height", "200");
+    let resume = ui
+        .insert(page, Button::new(TextSource::Raw("Resume".into())))
+        .unwrap();
+    play_frame(&mut map, &mut bridge, &mut ui, &mut cx, &mut t, &[]);
+    assert!(!ui.layout_rect(resume).unwrap().contains(x, y));
+    assert!(
+        ui.pointer_over(world.0, world.1),
+        "an open menu takes every click"
+    );
+    assert_ne!(ui.widget_under(x, y), Some(tool));
+    play_frame(
+        &mut map,
+        &mut bridge,
+        &mut ui,
+        &mut cx,
+        &mut t,
+        &[at(x, y), button(true)],
+    );
+    assert!(
+        !map.pressed(P0, BUILD_PLACE.id),
+        "the menu consumes the button"
+    );
+    let trapped = play_frame(
+        &mut map,
+        &mut bridge,
+        &mut ui,
+        &mut cx,
+        &mut t,
+        &[button(false)],
+    );
+    assert!(trapped.iter().all(|c| c.node != tool), "{trapped:?}");
+
+    // Closed again, the HUD takes the pointer back.
+    ui.pop_screen(menu);
+    play_frame(
+        &mut map,
+        &mut bridge,
+        &mut ui,
+        &mut cx,
+        &mut t,
+        &[button(true)],
+    );
+    let again = play_frame(
+        &mut map,
+        &mut bridge,
+        &mut ui,
+        &mut cx,
+        &mut t,
+        &[button(false)],
+    );
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].node, tool);
 }
 
 const CLIMB_MOVE: InputAction = InputAction::axis2d("climb.move");

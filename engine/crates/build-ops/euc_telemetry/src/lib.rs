@@ -69,7 +69,7 @@ pub use event::AccountId;
 pub use event::{
     looks_personal_name, looks_personal_value, BuildId, EventClass, EventId, EventRegistry,
     EventSchema, Prop, PropKind, SessionId, TelemetryAccount, TelemetryEvent, ENGINE_EVENTS,
-    EVENTS_ASSET, MAX_PROPS, MAX_STR,
+    EVENTS_ASSET, MAX_PROPS, MAX_STR, RELEASE_ENV,
 };
 pub use ingest::{
     IngestClock, IngestConfig, IngestServer, IngestStore, RegionStore, StoredCrash, StoredEvent,

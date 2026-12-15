@@ -19,7 +19,7 @@ fn client() -> Client {
     let mut desc = ClientDesc::new("Look", "look");
     desc.width = W;
     desc.height = H;
-    Client::headless(desc).unwrap()
+    Client::headless_for_test(desc).unwrap()
 }
 
 fn geometry(client: &mut Client, mesh: &MeshData) -> GeometryId {
@@ -395,12 +395,12 @@ fn offscreen_shots_draw_at_full_resolution() {
     let (args, _) =
         euc_client::ClientArgs::take(["--shot-scale".to_string(), "0.5".into()]).unwrap();
     args.apply(&mut desc);
-    let client = Client::headless(desc).unwrap();
+    let client = Client::headless_for_test(desc).unwrap();
     assert_eq!(client.features.world().unwrap().post.render_scale(), 0.5);
     // `None` keeps the settings.
     let mut desc = ClientDesc::new("Look", "look");
     desc.shot_scale = None;
-    let client = Client::headless(desc).unwrap();
+    let client = Client::headless_for_test(desc).unwrap();
     let post = client.features.world().unwrap().post.clone();
     post.update(|stack| stack.upscale.scale = 0.75);
     assert_eq!(post.render_scale(), 0.75);

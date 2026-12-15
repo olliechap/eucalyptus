@@ -56,6 +56,7 @@ mod raw_mouse;
 mod raw_mouse_evdev;
 #[cfg(windows)]
 mod raw_mouse_windows;
+pub mod running_test;
 // Batched file reads under io-streaming (IO-07): portable everywhere, io_uring on Linux.
 mod reads;
 #[cfg(all(

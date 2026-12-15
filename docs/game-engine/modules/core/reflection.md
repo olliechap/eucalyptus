@@ -66,7 +66,9 @@
 
 **Done (`xtask codegen` passes without the reflection tools, REFL-22, done).** The codegen driver's schema and cvar export steps named tools this crate does not have (`euc-schema`, `euc-cvar-export`), so `cargo run -p xtask -- codegen` always exited 1. The two steps moved from `euc_build::codegen::CODEGEN_STEPS` to `PLANNED_STEPS`, so `xtask codegen` runs script bindgen alone, writes its stamp and exits 0, leaving the tree clean; `xtask schema` still runs the planned schema step and names the missing tool. Each step goes back at the front of `CODEGEN_STEPS` in the change that builds its tool. The tools are not built: a tool inside `euc_reflect` would see only the types linked into it, so where the whole engine's registry is assembled for them is open.
 
-**Still to do.** Map `TypeInfo` names neither key nor value type (there is no map impl yet). The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, `xtask schema` and its `registry.json` files, the schema hash in the export, and the rest of this spec.
+**Done (the schema and cvar export tools, REFL-23, done).** `cargo run -p xtask -- schema` runs `euc-schema`, which writes REFL-18's export for the engine registry into `target/codegen/schema/`: `registry.json` merged, and `<crate>.registry.json` for each crate that registers script API items (item 14). `xtask codegen` runs it, then `euc-cvar-export`, which writes `target/codegen/cvars/cvars.json` (`Catalogue::cvar_export`: name, type, default, range, choices, unit, doc, module, group, scope, restart and live, in name order), then script bindgen. Both tools are in `euc_script_engine_api`, the crate that assembles the engine's registry, as SCRIPT-22 set for bindgen. The engine has no `#[cvar]` statics; every module declares its settings once and a setting's key is its cvar name, so the cvar export reads the settings catalogue until `#[cvar]` exists. Both outputs are canonical and sorted: two runs give the same bytes.
+
+**Still to do.** Map `TypeInfo` names neither key nor value type (there is no map impl yet). The sketch's `TypeInfo` (version, schema hash, field ids, nested kinds) and the global sealed registry, migrations, the schema hash in the export, and the rest of this spec.
 
 
 ## Purpose and scope
@@ -678,6 +680,7 @@ attributes at P3 (opaque `Attr`s, not a second parser), v2 at P4, v3 at P7.
 - **Hash stability vs rustfmt.** The canonical description is generated, not hand-formatted. Mitigation: the golden `registry.json` is what CI diffs, and the hash input is a single function with a unit test.
 - **`f64` in JSON.** Agents and JSON both mishandle large integer ids. Mitigation: `AssetId` and `Entity` are strings in JSON, documented in the schema `x-euc-hint`.
 - **Note (REFL-04):** the canonical type description for the schema hash includes `attr_name=value`. When the schema hash is built, a person should decide whether dotted (foreign) keys are part of it. Lean: exclude them, so a quantisation change does not alter save or snapshot hashes; replication hashes its own parsed registry.
+- **Two declarations of a cvar.** Today the settings catalogue is the cvar registry (REFL-23). If `#[cvar]` statics are built, each must name a catalogue key with the same kind, default and range, and the export must check that. Whether `#[cvar]` stays in the design is open (`reviews/p4-other-ai-prs-ruling.md` §3).
 - **Open question**: should `#[reflect(plain)]` types skip the per-field presence bitset forever, or only in v1? Current lean: plain means "no migration other than a version bump that rejects old bytes". Anything that needs a defaulted new field cannot be plain.
 
 ## Design decisions

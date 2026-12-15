@@ -30,7 +30,7 @@ fn the_first_client_to_end_a_frame_owns_the_memory_frame() {
         picked.to_string(),
         format!(r#"BudgetProfile(base: "{picked}", tags: {{"Ai": (soft_mb: 1, hard_mb: 7)}})"#),
     )];
-    let mut a = Client::headless(first).unwrap();
+    let mut a = Client::headless_for_test(first).unwrap();
     let ai = MemorySystem::report()
         .tags
         .into_iter()
@@ -39,7 +39,7 @@ fn the_first_client_to_end_a_frame_owns_the_memory_frame() {
     assert_eq!(ai.hard_bytes, 7 << 20);
     assert!(MemorySystem::report().platform_limit_bytes > 0);
 
-    let mut b = Client::headless(desc()).unwrap();
+    let mut b = Client::headless_for_test(desc()).unwrap();
     let start = MemorySystem::frame();
     frame(&mut a, &mut Idle).unwrap();
     frame(&mut b, &mut Idle).unwrap();

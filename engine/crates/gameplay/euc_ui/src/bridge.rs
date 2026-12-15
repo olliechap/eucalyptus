@@ -19,6 +19,13 @@ pub const UI_POINT: InputAction = InputAction::button("ui.point").local();
 pub const MENU_CONTEXT: &str = "menu";
 pub const MENU_PRIORITY: i16 = 100;
 
+/// The pointer context: the left mouse button points at the UI whether or not a menu is open
+/// (UI-21), so HUD widgets can be clicked during play. It sits just under the menu context and
+/// consumes nothing, so the game's own actions on the same button still fire; the game asks
+/// [`crate::UiTree::pointer_over`] when a click should be the UI's alone.
+pub const POINTER_CONTEXT: &str = "ui.pointer";
+pub const POINTER_PRIORITY: i16 = MENU_PRIORITY - 1;
+
 /// Stick deflection that counts as a navigation step.
 const NAV_THRESHOLD: f32 = 0.5;
 /// Delay before a held direction repeats, then the repeat interval, then the fast interval
@@ -105,6 +112,17 @@ pub fn menu_context() -> InputContext {
         ))
 }
 
+/// The default pointer context: the left mouse button points, consuming nothing (UI-21).
+pub fn pointer_context() -> InputContext {
+    InputContext::new(POINTER_CONTEXT, POINTER_PRIORITY)
+        .consuming(ConsumePolicy::None)
+        .bind(Binding::new(
+            UI_POINT.id,
+            Control::MouseButton(MouseButton::Left),
+            Trigger::Down,
+        ))
+}
+
 /// Turns one player's menu actions into UI frames.
 #[derive(Clone, Debug)]
 pub struct UiInputBridge {
@@ -131,10 +149,16 @@ impl UiInputBridge {
         }
     }
 
-    /// Pushes the menu context while a menu or modal is open and removes it when not.
+    /// Pushes the menu context while a menu or modal is open and removes it when not, and
+    /// keeps the pointer context ([`pointer_context`]) pushed, so the HUD's widgets take the
+    /// pointer during play (UI-21).
     pub fn sync(&mut self, map: &mut ActionMap, menu_open: bool) {
         let name = self.context.name.to_string();
-        let active = map.context_names(self.player).contains(&name);
+        let names = map.context_names(self.player);
+        if !names.iter().any(|n| n == POINTER_CONTEXT) {
+            map.push_player_context(self.player, pointer_context());
+        }
+        let active = names.contains(&name);
         if menu_open && !active {
             map.push_player_context(self.player, self.context.clone());
         } else if !menu_open && active {

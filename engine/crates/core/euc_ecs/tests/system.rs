@@ -88,6 +88,8 @@ fn function_system_reads_and_writes() {
     world.add_fn_system(integrate).unwrap();
     world.add_fn_system(hurt_the_far).unwrap();
     world.add_fn_system(apply_hurt).unwrap();
+    // The far ones are hurt where this tick moved them (ECS-12e).
+    world.chain(euc_ecs::ScheduleLabel::Tick, &["integrate", "hurt_the_far"]);
     assert_eq!(
         world.system_names().collect::<Vec<_>>(),
         ["integrate", "hurt_the_far", "apply_hurt"]
@@ -218,6 +220,8 @@ fn commands_apply_in_system_then_submission_order() {
     let mut world = world();
     world.add_fn_system(first).unwrap();
     world.add_fn_system(second).unwrap();
+    // Commands apply in system order: first's before second's (ECS-12e).
+    world.chain(euc_ecs::ScheduleLabel::Tick, &["first", "second"]);
     world.add_system("old", |world| {
         world.defer(|world| world.resource_mut::<Log>().unwrap().0.push("old 1".into()));
     });
@@ -288,6 +292,11 @@ fn systems_see_changes_from_earlier_systems() {
     world.insert(e, Pos(0.0)).unwrap();
     world.add_fn_system(count_changed).unwrap();
     world.add_fn_system(mark_changed).unwrap();
+    // The counter sees the last run's mark, not this run's (ECS-12e).
+    world.chain(
+        euc_ecs::ScheduleLabel::Tick,
+        &["count_changed", "mark_changed"],
+    );
     world.run_schedule();
     world.run_schedule();
     // The first run sees the insert; every later run sees the last run's write.

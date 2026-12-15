@@ -402,6 +402,11 @@ fn walk_into_each_other(order: [usize; 2]) -> Vec<[WorldPos; 2]> {
             },
             walk,
         );
+        // The walk follows the pawns' moves, before the bots' frames (ECS-12e).
+        w.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[euc_gameplay_net::PUBLISH_RIGS, "test.walk"],
+        );
     }
     let mut out = Vec::new();
     for _ in 0..120 {

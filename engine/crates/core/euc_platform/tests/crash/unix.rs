@@ -1016,3 +1016,126 @@ fn hang_reports_name_each_zone_and_never_take_a_crash_reports_slot() {
     assert_eq!(crashes[0].1.kind, CrashKind::Panic);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------- VER-59: a crash names the tests running ----------
+
+const RUNNING_LINE: &str = "euc: the process died of a fatal signal while this test was running: ";
+
+/// Runs `child` (no crash handler unless the child installs one) and returns its exit status and
+/// standard error.
+fn run_child_output(child: &str, dir: &Path) -> (std::process::ExitStatus, String) {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", child, "--nocapture", "--test-threads", "1"])
+        .env(CHILD_ENV, child)
+        .env(DIR_ENV, dir)
+        .output()
+        .unwrap();
+    (out.status, String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// The lines naming running tests in `stderr`.
+fn running_lines(stderr: &str) -> Vec<&str> {
+    stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix(RUNNING_LINE))
+        .collect()
+}
+
+#[test]
+fn child_segfaults_in_a_plain_test() {
+    if std::env::var(CHILD_ENV).as_deref() != Ok("child_segfaults_in_a_plain_test") {
+        return;
+    }
+    // libtest names this thread after the test.
+    euc_platform::running_test::enter_this_thread();
+    // SAFETY: raising a signal is how the test crashes on purpose.
+    unsafe { libc::raise(libc::SIGSEGV) };
+}
+
+#[test]
+fn a_plain_test_that_segfaults_is_named() {
+    let dir = temp("running_plain");
+    let (status, stderr) = run_child_output("child_segfaults_in_a_plain_test", &dir);
+    assert_eq!(status.signal(), Some(libc::SIGSEGV), "{status}: {stderr}");
+    assert_eq!(
+        running_lines(&stderr),
+        ["child_segfaults_in_a_plain_test"],
+        "{stderr}"
+    );
+}
+
+#[euc_verify_harness::euc_test]
+fn child_segfaults_in_an_euc_test() {
+    if std::env::var(CHILD_ENV).as_deref() != Ok("child_segfaults_in_an_euc_test") {
+        return;
+    }
+    // SAFETY: raising a signal is how the test crashes on purpose.
+    unsafe { libc::raise(libc::SIGSEGV) };
+}
+
+#[test]
+fn an_euc_test_that_segfaults_is_named() {
+    let dir = temp("running_euc");
+    let (status, stderr) = run_child_output("child_segfaults_in_an_euc_test", &dir);
+    assert_eq!(status.signal(), Some(libc::SIGSEGV), "{status}: {stderr}");
+    // `#[euc_test]` names a test by its module path.
+    assert_eq!(
+        running_lines(&stderr),
+        ["crash::child_segfaults_in_an_euc_test"],
+        "{stderr}"
+    );
+}
+
+#[test]
+fn child_segfaults_with_a_hook_while_a_test_runs() {
+    as_child("child_segfaults_with_a_hook_while_a_test_runs", || {
+        let _running = euc_platform::running_test::enter("ver59::after_the_hook");
+        // SAFETY: raising a signal is how the test crashes on purpose.
+        unsafe { libc::raise(libc::SIGSEGV) };
+    });
+}
+
+#[test]
+fn child_segfaults_with_a_hook_installed_after_the_test() {
+    if std::env::var(CHILD_ENV).as_deref() != Ok("child_segfaults_with_a_hook_installed_after_the_test")
+    {
+        return;
+    }
+    let _running = euc_platform::running_test::enter("ver59::before_the_hook");
+    let dir = PathBuf::from(std::env::var(DIR_ENV).unwrap());
+    let _hook = CrashHook::install(dir, "00000000000000b1").unwrap();
+    std::thread::Builder::new()
+        .name("crashing".into())
+        .spawn(|| {
+            // SAFETY: raising a signal is how the test crashes on purpose.
+            unsafe { libc::raise(libc::SIGSEGV) };
+        })
+        .unwrap()
+        .join()
+        .ok();
+}
+
+/// The crash handler's report still follows the line, whichever was installed first, and the
+/// line is written once.
+#[test]
+fn a_crash_report_follows_the_running_test_line() {
+    for (child, name) in [
+        (
+            "child_segfaults_with_a_hook_while_a_test_runs",
+            "ver59::after_the_hook",
+        ),
+        (
+            "child_segfaults_with_a_hook_installed_after_the_test",
+            "ver59::before_the_hook",
+        ),
+    ] {
+        let dir = temp(child);
+        let (status, stderr) = run_child_output(child, &dir);
+        assert_eq!(status.signal(), Some(libc::SIGSEGV), "{child}: {status}: {stderr}");
+        assert_eq!(running_lines(&stderr), [name], "{child}: {stderr}");
+        let report = only_report(&dir);
+        assert_eq!(report.kind, CrashKind::Signal(libc::SIGSEGV), "{child}");
+        assert_eq!(report.thread, "crashing", "{child}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

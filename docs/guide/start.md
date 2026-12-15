@@ -40,6 +40,15 @@ Draw between ticks: keep the position before the last tick and lerp by `TickCloc
 starter's `Sim::presented` does. Read time from `client.time` or the tick, never the wall clock,
 or `--replay` and screenshots stop repeating.
 
+A game that keeps its state in an `euc_ecs::World` gives every system it adds a place in the
+order: a world runs Deterministic by default, and it refuses to run a schedule where two systems
+write the same thing (or one writes what the other reads) with nothing ordering them, naming
+each pair. Order a system with `add_system_before`, `add_system_after` or `add_system_between`,
+or pin several with `world.chain(ScheduleLabel::Tick, &[..])` (names a world lacks are skipped).
+Use `world.allow_ambiguity(a, b)` only where the order really does not matter.
+`world.check_schedule(label)` gives the same error without running. The engine's own gameplay
+systems run in the order in `euc_gameplay`'s plugin doc.
+
 ## Test without a window
 
 `Client::headless` with `desc.offscreen = true` gives a client with a GPU device and no window

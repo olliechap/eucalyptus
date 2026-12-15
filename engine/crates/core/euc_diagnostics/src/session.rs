@@ -1691,13 +1691,17 @@ pub(crate) mod tests {
         // A crash message leaves the device (PLAT-30, TELE-14): the shapes DIAG-16 widened the
         // rule for go there too.
         let text = redact_text(
-            "panicked: connect -https://u:pw1@db failed; pg://app:Xy/9+k=@db; app:pw2@tcp(db)/x",
+            "panicked: connect -https://u:pw1@db failed; pg://app:Xy/9+k=@db; app:pw2@tcp(db)/x; \
+             app:pw3@db?next=https://h",
             &[],
         );
         assert_eq!(
             text,
-            "panicked: connect -https://<redacted>@db failed; pg://<redacted>@db; <redacted>@tcp(db)/x"
+            "panicked: connect -https://<redacted>@db failed; pg://<redacted>@db; <redacted>@tcp(db)/x; \
+             <redacted>@db?next=https://h"
         );
+        // reviews/p4m-pr1033-review.md C2's shape, which #1033 left out (DIAG-18).
+        assert!(!text.contains("pw3"));
     }
 
     #[test]

@@ -23,11 +23,20 @@ use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use euc_agent_surface::{CallContext, Registry, ResourceInfo, Resources, ToolError, ToolOutput};
+use euc_agent_surface::{
+    AuditEntry, CallContext, Outcome, Permission, Registry, ResourceInfo, Resources, ToolError,
+    ToolOutput,
+};
 use euc_agents::{ContentAgent, CONTENT_AGENTS};
 use serde_json::{json, Value};
 
 use crate::subscriptions::Subscriptions;
+
+/// What a live task resource needs: the permission `tasks_get` needs (MCP-42).
+const LIVE_TASK_PERMISSION: Permission = Permission::CatalogueRead;
+/// The JSON-RPC error code of a live resource the connection may not read (MCP-42), in the
+/// range JSON-RPC leaves to servers.
+const PERMISSION_DENIED: i64 = -32003;
 
 /// Protocol revisions this server speaks, newest first.
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -107,6 +116,10 @@ impl McpServer {
     /// The `notifications/resources/updated` lines for subscribed resources that changed
     /// since the last poll ([`Subscriptions::poll`]).
     pub fn poll_updates(&self) -> Vec<String> {
+        // A connection that may not read tasks hears of none (MCP-42).
+        if !self.registry.permits(LIVE_TASK_PERMISSION) {
+            return Vec::new();
+        }
         self.subscriptions
             .as_ref()
             .map(|subs| subs.poll().iter().map(Value::to_string).collect())
@@ -273,7 +286,11 @@ impl McpServer {
             "resources/list" => Ok(self.resources_list(&params)),
             "resources/read" => self.resources_read(&params),
             "resources/templates/list" => Ok(json!({
-                "resourceTemplates": if self.subscriptions.is_some() { Subscriptions::templates() } else { json!([]) }
+                "resourceTemplates": if self.subscriptions.is_some() && self.registry.permits(LIVE_TASK_PERMISSION) {
+                    Subscriptions::templates()
+                } else {
+                    json!([])
+                }
             })),
             "resources/subscribe" => self.resources_subscribe(&params, true),
             "resources/unsubscribe" => self.resources_subscribe(&params, false),
@@ -491,11 +508,42 @@ impl McpServer {
             ));
         };
         if on {
+            self.admit_live("resources/subscribe", uri)?;
             subs.subscribe(uri)?;
         } else {
             subs.unsubscribe(uri);
         }
         Ok(json!({}))
+    }
+
+    /// Lets a live task read or subscription through when the connection's grants and token
+    /// allow what `tasks_get` needs, and writes it to the audit log as a call is written
+    /// (MCP-42).
+    fn admit_live(&self, method: &str, uri: &str) -> Result<(), (i64, String)> {
+        let allowed = self.registry.permits(LIVE_TASK_PERMISSION);
+        let refusal = format!(
+            "{method} of {uri} needs the `{}` permission, which this connection is not granted",
+            LIVE_TASK_PERMISSION.as_str()
+        );
+        if let Some(audit) = self.registry.audit() {
+            let mut entry = AuditEntry::new(&self.client, method, &json!({ "uri": uri }));
+            entry.token = self.registry.token().map(|claims| claims.id_hex());
+            if !allowed {
+                entry.outcome = Outcome::Denied;
+                entry.error = Some(refusal.clone());
+            }
+            if let Err(error) = audit.append(&entry) {
+                eprintln!(
+                    "eucalyptus-mcp: audit log {} not written: {error}",
+                    audit.path().display()
+                );
+            }
+        }
+        if allowed {
+            Ok(())
+        } else {
+            Err((PERMISSION_DENIED, refusal))
+        }
     }
 
     fn resources_read(&self, params: &Value) -> Result<Value, (i64, String)> {
@@ -506,6 +554,7 @@ impl McpServer {
         if let Some(subs) = self.subscriptions.as_ref()
             && Subscriptions::is_live(uri)
         {
+            self.admit_live("resources/read", uri)?;
             let text = subs
                 .read(uri)
                 .ok_or_else(|| (-32002, format!("resource not found: {uri}")))?;
@@ -1226,6 +1275,77 @@ mod tests {
         assert_eq!(client_name("studio-helper"), "studio-helper");
         assert_eq!(client_name(" Replay "), "agent");
         assert_eq!(client_name("!!"), "unknown");
+    }
+
+    /// MCP-42: live task reads and subscriptions need what `tasks_get` needs, checked against
+    /// the connection's grants, and each is audited like a call.
+    #[test]
+    fn live_task_resources_answer_to_the_grants() {
+        use euc_agent_surface::{AuditLog, Outcome};
+        use euc_agents::TaskStore;
+        let root = std::env::temp_dir().join(format!("euc_mcp_grants_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let task = TaskStore::for_project(&root)
+            .create("Secret plan", "", Default::default(), "Ollie")
+            .unwrap();
+        let uri = format!("euc://tasks/{}", task.id);
+        let connect = |grants: Grants, log: &str| {
+            let audit = AuditLog::at(root.join(log));
+            let mut registry = Registry::new(grants).with_audit(audit.clone());
+            registry.register(Probe).unwrap();
+            (McpServer::new(registry).with_live_resources(&root), audit)
+        };
+
+        let (mut capture, audit) = connect(Grants::only([Permission::Capture]), "capture.log");
+        let read = call(
+            &mut capture,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": { "uri": uri } }),
+        );
+        assert_eq!(read["error"]["code"], -32003, "{read}");
+        let message = read["error"]["message"].as_str().unwrap();
+        assert!(message.contains("catalogue.read"), "{message}");
+        assert!(!read.to_string().contains("Secret plan"));
+        let sub = call(
+            &mut capture,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/subscribe", "params": { "uri": uri } }),
+        );
+        assert_eq!(sub["error"]["code"], -32003, "{sub}");
+        let templates = call(
+            &mut capture,
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/templates/list" }),
+        );
+        assert_eq!(templates["result"]["resourceTemplates"], json!([]));
+        let lines = audit.tail(10);
+        let tools: Vec<&str> = lines.iter().map(|e| e.tool.as_str()).collect();
+        assert_eq!(tools, ["resources/read", "resources/subscribe"]);
+        assert!(lines.iter().all(|e| e.outcome == Outcome::Denied));
+
+        let (mut reader, audit) = connect(Grants::only([Permission::CatalogueRead]), "reader.log");
+        let read = call(
+            &mut reader,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": { "uri": uri } }),
+        );
+        assert!(read.to_string().contains("Secret plan"), "{read}");
+        let sub = call(
+            &mut reader,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/subscribe", "params": { "uri": uri } }),
+        );
+        assert_eq!(sub["result"], json!({}), "{sub}");
+        let templates = call(
+            &mut reader,
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/templates/list" }),
+        );
+        assert_eq!(
+            templates["result"]["resourceTemplates"][0]["uriTemplate"],
+            "euc://tasks/{id}"
+        );
+        let lines = audit.tail(10);
+        let tools: Vec<&str> = lines.iter().map(|e| e.tool.as_str()).collect();
+        assert_eq!(tools, ["resources/read", "resources/subscribe"]);
+        assert!(lines.iter().all(|e| e.outcome == Outcome::Ok));
+        assert!(lines.iter().all(|e| e.args["uri"] == uri.as_str()));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// MCP-12: a server with live resources serves tasks as `euc://tasks/<id>`, takes

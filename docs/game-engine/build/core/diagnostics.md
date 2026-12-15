@@ -826,7 +826,7 @@ reloads succeed. After a swap, the new build's code runs. `plugin_reload` keeps 
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | DIAG-16 | todo |
+| P4m | XS | DIAG-16 | review |
 
 **Goal.** Filed by the #1033 review's N3 (`reviews/p4m-pr1033-review.md`). DIAG-16's rule 3
 redacts an `x:y@` token up to its last `@`, which hides text crash reports need:
@@ -845,6 +845,68 @@ redacted, and for `u:/pw@db`: a one-letter user whose password starts with `/` o
 drive-letter exception, DIAG-16's raw-`/` class, and the Built text says which way it goes (for
 the security review); `cargo test -p euc_diagnostics` and `-p euc_agent_surface --features host`;
 `cargo run -p xtask -- ci`.
+
+**Review.** Security (credentials leaving the device).
+
+**Spec.** [diagnostics.md](../../modules/core/diagnostics.md) (capture log, redaction).
+
+**Built.** In `euc_redact`'s rule 3 (`schemeless_userinfo`), the userinfo now starts after the
+last `=`, `;`, `,` or `(` before the token's first `:`, so `key=user:pw@host` is written
+`key=<redacted>@host` and `DSN=app:pw@db;…` keeps `DSN=`. **Windows paths are kept, narrowly**
+(the #1090 review's ruling (a)): a userinfo that starts with an ASCII letter, `:` and `\` or `/`
+is a path only when that `:` is the token's one `:` before its last `@` (C1) and another `\` or
+`/` follows the drive's before that `@` (C2). So `open D:\game\ui\button@2x.png failed`,
+`C:/game/ui/button@2x.png` and `node_modules\@types` are untouched, while `u:/pw@db`,
+`u:\pw@db`, `a:/secret@host`, `x:\pass@h` and `path=E:\x@y` (one separator) go. **The
+residual case: `u:/p/w@db` is kept**, a one-letter user whose password holds a second separator,
+indistinguishable from a drive path without a list of hosts. **`mailto:` is kept under the same
+`:` guard** (ruling (c)): it is checked on the part after the key name, so `href=mailto:jo@x` is
+kept, and only when its `:` is the token's one `:` before the last `@`, so `mailto:u:pw@x`, which
+main kept, now goes. Because both exceptions need the token's only `:`, a credential later in a
+token that holds a path or a `mailto:` is still found (`path=C:\x\y.log,dsn=app:secret@db` is
+`path=<redacted>@db`; the review's six shapes are each test rows). **Image digests are kept, by
+their form** (ruling (b)): when the token's last `@` is followed by `sha256:` and exactly 64 hex
+digits, or `sha512:` and 128, then the token's end or a byte that is not alphanumeric, that `@`
+is the reference's digest and rule 3 reads the token without it, so `nginx:1.25@sha256:…` is
+kept and `u:pw@registry.test/nginx@sha256:…` still loses `u:pw`. No list of registries is
+needed; the price is that a password-bearing `u:pw@sha256:<64 hex>`, whose "host" would be
+`sha256` with a 64-hex-digit port, is kept. Rules 1 and 2 are unchanged, and **a URL is theirs,
+not this rule's: `postgres://user:/pw@h` leaks on main and here**, because rule 2 reads the
+authority `user:` as a host with an empty port; that, and two shapes rule 3 has kept since
+DIAG-16 (`user@host,u:pw@h`, whose first `@` comes before its first `:`, and `user:@host,u:pw@db`,
+whose first `:` has no password), are filed as DIAG-19. Markers and the single scan are
+unchanged; `without_digest` adds one backward scan to the token's last `@` and the `:` guard one
+forward count to it, so the pass stays linear. Tests (`euc_redact`):
+`a_schemeless_rule_keeps_paths_key_names_and_digests` (the three shapes, the review's C1 to C3
+rows with no `secret` or `pw` left, the residual `u:/p/w@db`, a digest after credentials, and six
+digest near-misses that still go), `every_diag16_shape_is_still_redacted` (each rule 3 probe, none
+showing `pw`), the C2 test's `DSN=` row now keeping its key, and three more linear-pass shapes.
+`euc_diagnostics`' `a_crash_message_writes_no_dsn_credentials` gains `app:pw3@db?next=https://h`,
+written `<redacted>@db?next=https://h`.
+
+### DIAG-19 Userinfo shapes the redaction still keeps: an empty port, an early `@`, an empty password
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | XS | DIAG-18 | todo |
+
+**Goal.** Filed by the #1090 review (`reviews/p4m-pr1090-review.md`, C5). Three shapes keep a
+password on main and after DIAG-18, each checked by running `redact_url_userinfo`:
+`postgres://user:/pw@h` (rule 2 reads the authority `user:` as a host with an empty port, so
+its `@` past the `/` is taken for a path's), `user@host,u:pw@h` (rule 3 sees the first `@`
+before the first `:` and reads `user@host:path`), and `user:@host,u:pw@db` (rule 3 sees an empty
+password at the first `:` and keeps the whole token).
+
+**Scope.** In rule 2, an empty port (`host:` followed by `/`, `?` or `#`) is a port only when no
+`@` follows in the token; otherwise the userinfo runs to the token's last `@`, as for a broken
+URL. In rule 3, the `user@host:path` and `user:@host` exceptions keep only their own part of the
+token, so a later `x:y@` in the same token is still found, as DIAG-18 made the drive-path and
+`mailto:` exceptions do. Every shape DIAG-16 and DIAG-18 keep or redact stays as it is
+(`http://h:/a@b` is the open question: say which way it goes).
+
+**Done when.** `euc_redact` tests for the three shapes and for each DIAG-16 and DIAG-18 row;
+the linear-pass test; `cargo test -p euc_diagnostics` and `-p euc_agent_surface --features
+host`; `cargo run -p xtask -- ci`.
 
 **Review.** Security (credentials leaving the device).
 

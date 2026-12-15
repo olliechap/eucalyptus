@@ -70,6 +70,15 @@ fn client(world: &mut World) {
         },
         give_graphs,
     );
+    // Graphs land after the LOD pins, last before the evaluation (ECS-12e).
+    world.chain(
+        euc_ecs::ScheduleLabel::Tick,
+        &[
+            euc_gameplay::ANIM_LOD_PIN,
+            euc_gameplay_net::ANIM_LOD_PIN,
+            "test.give_graphs",
+        ],
+    );
 }
 
 fn still(_: u64) -> &'static [&'static str] {
