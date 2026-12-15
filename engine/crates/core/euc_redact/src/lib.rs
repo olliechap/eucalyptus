@@ -24,15 +24,21 @@
 //!    `app:pw@db?next=https://h`, where the URL is later text). The userinfo starts after the
 //!    last `=`, `;`, `,` or `(` before that first `:`, so a key name stays (`key=<redacted>@host`,
 //!    `DSN=<redacted>@db;…`). `user@host:path` (the `@` first) and `user:@host` (no password)
-//!    are kept, and so is `mailto:`, whose part before the `@` is an email's local part for an
-//!    email pass to take. Two shapes are not userinfo (DIAG-18):
-//!    - a userinfo that starts with a drive letter and `:\` or `:/` (`D:\ui\button@2x.png`,
-//!      `C:/a@b`) is a Windows path, so a one-letter user whose password starts with `/` or `\`
-//!      (`u:/pw@db`) is kept too;
+//!    are kept, and so is `mailto:jo@host`, whose part before the `@` is an email's local part
+//!    for an email pass to take. Two shapes are not userinfo (DIAG-18):
+//!    - a userinfo that starts with a drive letter, `:\` or `:/`, and has another `\` or `/`
+//!      before the last `@` (`D:\game\ui\button@2x.png`) is a Windows path. `u:/pw@db` has
+//!      no second separator and goes; `u:/p/w@db` reads as a path and is kept, the price of the
+//!      exception;
 //!    - an image digest at the token's last `@`, `@sha256:` and 64 hex digits or `@sha512:` and
 //!      128, then the token's end or a byte that is not alphanumeric, is the reference's own, so
 //!      `nginx:1.25@sha256:…` is kept while `u:pw@registry/nginx@sha256:…` still loses
 //!      `u:pw`. The form tells a digest from a password; no list of registries is needed.
+//!
+//!    The `mailto:` and drive-path exceptions hold only when their `:` is the token's one `:`
+//!    before its last `@`, so a credential later in the token still goes
+//!    (`path=C:\x\y.log,dsn=app:pw@db` is `path=<redacted>@db`, `mailto:u:pw@x` is
+//!    `<redacted>@x`).
 //!
 //! Each byte is scanned a fixed number of times, so the pass is linear in the text's length.
 //! It errs toward hiding: a broken URL or an `x:y@` token whose last `@` belongs to later text
@@ -178,17 +184,28 @@ fn schemeless_userinfo(token: &[u8]) -> Option<(usize, usize)> {
         .iter()
         .rposition(|&c| matches!(c, b'=' | b';' | b',' | b'('))
         .map_or(0, |p| p + 1);
-    if colon + 1 == first_at || token[from..colon].eq_ignore_ascii_case(b"mailto") {
-        return None;
-    }
-    // `X:\` or `X:/`: a Windows path, not a one-letter user.
-    if colon == from + 1
-        && token[from].is_ascii_alphabetic()
-        && matches!(token[colon + 1], b'\\' | b'/')
-    {
+    if colon + 1 == first_at {
         return None;
     }
     let last_at = token.iter().rposition(|&c| c == b'@')?;
+    // The two exceptions below hold only for a token whose one `:` before its last `@` is
+    // theirs, so a credential later in the token is still found (#1090 review, C1).
+    let one_colon = token[..last_at].iter().filter(|&&c| c == b':').count() == 1;
+    if one_colon && token[from..colon].eq_ignore_ascii_case(b"mailto") {
+        return None;
+    }
+    // `X:\…\…@` or `X:/…/…@`: a Windows path, with another separator after the drive's (C2),
+    // not a one-letter user whose password starts with one.
+    if one_colon
+        && colon == from + 1
+        && token[from].is_ascii_alphabetic()
+        && matches!(token[colon + 1], b'\\' | b'/')
+        && token[colon + 2..last_at]
+            .iter()
+            .any(|&c| matches!(c, b'\\' | b'/'))
+    {
+        return None;
+    }
     Some((from, last_at))
 }
 
@@ -411,13 +428,35 @@ mod tests {
         for text in [
             r"open D:\game\ui\button@2x.png failed",
             "open C:/game/ui/button@2x.png failed",
-            r"path=E:\x@y",
-            // A one-letter user whose password starts with `/` or `\` reads as a drive path and
+            r"path=E:\x\y@z",
+            r"node_modules\@types",
+            // A one-letter user whose password has a second separator reads as a drive path and
             // is kept: the price of the exception (the Built text says so).
-            "u:/pw@db",
-            r"u:\pw@db",
+            "u:/p/w@db",
         ] {
             assert_eq!(redact(text), text, "{text}");
+        }
+        // The #1090 review's C1 to C3: one separator is no path, and a credential later in a
+        // token with a drive path or a `mailto:` still goes.
+        for (text, shown) in [
+            ("u:/pw@db", "<redacted>@db"),
+            (r"u:\pw@db", "<redacted>@db"),
+            ("a:/secret@host", "<redacted>@host"),
+            (r"x:\pass@h", "<redacted>@h"),
+            (r"path=E:\x@y", "path=<redacted>@y"),
+            (r"path=C:\x\y.log,dsn=app:secret@db", "path=<redacted>@db"),
+            ("C:/logs/a.txt,u:secret@db", "<redacted>@db"),
+            (r"D:\ui\b@2x.png,u:secret@db", "<redacted>@db"),
+            ("href=mailto:jo@x;db=u:secret@h", "href=<redacted>@h"),
+            ("a=mailto:x,dsn=u:secret@db", "a=<redacted>@db"),
+            ("href=mailto:u:secret@x", "href=<redacted>@x"),
+            ("mailto:u:pw@x", "<redacted>@x"),
+        ] {
+            assert_eq!(redact(text), shown, "{text}");
+            assert!(
+                !redact(text).contains("secret") && !redact(text).contains("pw"),
+                "{text}"
+            );
         }
         for (text, shown) in [
             ("key=user:pw@host", "key=<redacted>@host"),
