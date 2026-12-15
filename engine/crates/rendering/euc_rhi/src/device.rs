@@ -1287,8 +1287,12 @@ impl Device {
     }
 
     /// [`headless_for_test`](Self::headless_for_test) for a device a test made its own way,
-    /// such as with [`headless_with`](Self::headless_with).
+    /// such as with [`headless_with`](Self::headless_with). Records the calling thread's name
+    /// (libtest's test name) as a running test, so a fatal signal from here on names the test
+    /// (VER-59, `euc_platform::running_test`).
     pub fn for_test(made: Result<Device, RhiError>) -> Option<Device> {
+        // The test's thread is named after the test: a crash from here on names it (VER-59).
+        euc_platform::running_test::enter_this_thread();
         device_for_test(made, gpu_required())
     }
 

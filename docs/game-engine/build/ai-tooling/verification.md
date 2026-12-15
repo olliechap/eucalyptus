@@ -4594,7 +4594,7 @@ no-browser smoke, and a second run (with `--page` on a page beside it) rebuilt i
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P4m | XS | — | review |
 
 **Goal.** Filed by the #1033 gate (`reviews/p4m-pr1053-review.md` C2). When a test binary dies on a
 signal, cargo prints only the binary (`process didn't exit successfully: … (signal: 11,
@@ -4616,6 +4616,42 @@ and one in an `#[euc_test]` fixture each print that test's name under `cargo tes
 `euc_platform`'s crash report still follows; `cargo run -p xtask -- ci`.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test harness).
+
+**Built.** The table lives in `euc_platform::running_test`, beside the crash handler it works
+with, since `euc_rhi` already links platform and nothing below it needs the record:
+- **The table.** `RUNNING_TEST_SLOTS` (64) fixed slots of `RUNNING_TEST_NAME_BYTES` (192), all
+  atomics, claimed and freed without allocating. `enter(name)` records a name until its guard
+  drops; a test past the 64th is counted in `dropped()`. `enter_this_thread()` records the
+  calling thread's name until the thread ends, once per thread (a thread-local guard), and
+  nothing for an unnamed or `main` thread. `running_tests()` lists them (it allocates; for tests).
+- **The plain `#[test]` GPU tests.** `Device::for_test`, which `headless_for_test` calls,
+  calls `enter_this_thread()` first, so every GPU test is named by its libtest thread.
+- **`#[euc_test]`.** `run_test_logged` and `run_deterministic` hold `enter(meta.name)` (the
+  module path and name) for the body, through `euc_verify_harness`'s new default feature
+  `watch` (an optional, default-features-off `euc_platform`). Crates below platform already take
+  the harness with `default-features = false`, which leaves `watch` out with the fixtures.
+- **The hook (Unix).** The first record installs, once, a handler for `SIGSEGV`, `SIGBUS`,
+  `SIGILL`, `SIGFPE` and `SIGABRT` (`SA_SIGINFO | SA_ONSTACK`, so it runs on the thread's
+  alternate stack, PLAT-20) that writes `euc: the process died of a fatal signal while this test
+  was running: <name>` for each live slot with a stack buffer and `write(2)`, then chains to the
+  action it replaced: the default (put back and raised again), or a handler, called with the
+  shape its flags declare (std's stack-overflow handler, or `CrashHook`'s when that was installed
+  first); if that handler put the default back and returned, the signal is raised again so a
+  raised (not faulting) signal still ends the process. `CrashHook`'s own handler writes the same
+  lines before its report, for a hook installed after the first record, and the lines are
+  written once per process whichever runs first. On Windows the table is kept and nothing is
+  written.
+
+Tests: `euc_platform` `tests/crash.rs`: `a_plain_test_that_segfaults_is_named` (a plain test's
+thread recorded, `SIGSEGV`, its name printed once), `an_euc_test_that_segfaults_is_named` (an
+`#[euc_test]` fixture: `crash::child_segfaults_in_an_euc_test`), and
+`a_crash_report_follows_the_running_test_line` (with `CrashHook` installed before and after the
+record: the line once, then the report with `Signal(SIGSEGV)` on the crashing thread); the unit
+tests `a_test_is_recorded_while_its_guard_lives` and `a_long_name_is_cut_and_a_thread_records_once`.
+`euc_rhi` `tests/crash_names_test.rs`: `a_crashing_gpu_test_is_named` (a `SIGSEGV` after
+`Device::headless_for_test` in a child test, its name printed). Mutation: with the writer
+disabled, all four child-process tests fail (`ci-logs/p4m/ver59/mutation-no-writer.txt`). The
+existing crash tests (43 in `tests/crash.rs`) pass unchanged.
 
 ### VER-60 A touch page for the phone checks
 
