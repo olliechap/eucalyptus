@@ -7809,7 +7809,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-46, LGT-47 | review |
+| P4 | M | LGT-46, LGT-47 | done |
 
 **Goal.** Filed by `reviews/pr1009-lgt47-ruling.md` (condition 3), so the spec targets that
 batch51, batch52 and batch53 held "until LGT-46 and LGT-47" keep an owner, and the interim
@@ -7830,11 +7830,13 @@ criteria"; LGT-46's and LGT-47's Built paragraphs.
 
 **Built (review).** The temporal row moved; the lamp and High's golden did not reach the spec, and are brought to a person with the figures (lavapipe, `tests/sdf_gi_gates.rs`). **Found.** The flicker is the screen probes' ray noise passing the tiles' change test: a probe's irradiance often lands more than half off its tile's mean in one frame (a tile's probe moving onto another surface, or its rays finding the window), which restarted the tile's count, so the pixels it serves averaged a few frames rather than 16. Measured at High over 100 frames: direct light alone 100% steady (the noise is the GI's); four times the rays 95.1%; each pixel's history uncapped by its tiles 97.2%; the drift hold off 64.3%; the change test off 83.9%; a 64-frame history alone changed nothing (59.8%). **Change.** The change test now asks for the light to move by a ratio, `SP_CHANGE_RATIO` = 2.5 either way (|ln(x / mean)| > ln 2.5), beside the 3σ test, in place of `SP_CHANGE_FLOOR` (x off the mean by half of it); a dimmed light now restarts the count, which the old floor could not see below half. The WGSL and the CPU twin change together; `a_noisy_frame_is_not_a_change_and_a_dimmed_light_is` tests both cases (it fails on the old floor). **Figures** (before, LGT-46, in brackets): pixels with σ²/μ² within 1% 77.1% Medium and 76.6% High (58.2%, 58.9%) against 99%; per-pixel σ/μ 6.82% and 6.31% (8.39%, 7.75%); the view's 0.89% and 0.86% (1.17%, 1.10%); High's golden FLIP 0.0704 (0.0697) against 0.05, Medium 0.0746 (0.0739); the door 4 and 4 frames; the lamp 5 and 6 frames (5, 6) against 4; furnace and sealed room unchanged and passing. **Gates moved** by POST-03's rule: per-pixel σ/μ 0.110 and 0.101 to 0.089 and 0.083, the view's 0.016 to 0.012, and a new floor of 70% steady pixels; High's golden stays at 0.091 and the lamp at 6. `sdf_gi_medium.png` and `sdf_gi_high.png` are reblessed (FLIP 0.012 against the old Medium golden). Still open, for a person: (1) the temporal row's last 22%: the probes' ray noise where a tile's probe changes surface. Four times the rays reached 95% at four times the trace cost, so the next lever is a tile's probe kept on its surface across frames, or more rays only where the variance is high. (2) The lamp: a bounce a frame through the lit image (LGT-46's Choices) is unchanged; 4 frames needs more than one bounce a frame, for example the cards relit twice in a light's first frames. (3) High's golden at 0.05: this change moved it by 0.0007; the gap is bias, not noise. Person check: the reblessed goldens and the tightened bounds (qa-lead), as for LGT-46.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 7: MARK WITH FILING (LGT-53, LGT-54, LGT-55); built in #1073 (`05d5d4dfc`). `reviews/p4-other-ai-prs-ruling.md` §4: ACCEPT AS DONE, WITH THREE FOLLOW-UP WPs. The WP's own rule (a bound that cannot be met goes to a person with the figures) is met; the reblessed goldens are accepted as the qa-lead check. The spec's targets stand, each with an owner and its `sdf_gi_gates.rs` bound: the temporal row at 99% (LGT-53), the lamp in 4 frames (LGT-54) and High's golden at FLIP 0.05 (LGT-55). `a_noisy_frame_is_not_a_change_and_a_dimmed_light_is` and `sdf_gi_gates` pass on lavapipe. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
+
 ### LGT-52 A cooked GI mesh's capture shares the scene's mesh upload
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-50 | review |
+| P4 | S | LGT-50 | done |
 
 **Goal.** Filed by the LGT-50 done ruling (`reviews/done-sweep/sweep-all-d-ruling.md` row 7).
 `Client::spawn_scene` draws a cooked scene mesh's parts as separate renderer meshes, so LGT-50
@@ -7871,3 +7873,79 @@ mesh uploads no mesh of its own (the device's labelled bytes, or the mesh pool's
 item 3); LGT-50's Built paragraph (Deviations).
 
 **Built (review).** The capture names the parts' own meshes (the Scope's first option), for the renderer and lighting owners: card capture already draws one part at a time from the mesh pool's shared vertex and index buffers, so several meshes into one card cost nothing, and the renderer's part drawing needs no change. `GiMeshGpu` is now `{ parts: Vec<GiMeshPart> }`, each part a mesh, a range of its indices and a material; `GiMeshGpu::one_mesh(mesh, parts)` builds the earlier shape (the material system's `card_capture` test uses it). `Client::spawn_scene` names each part's LOD 0 mesh, the one `MeshPool::upload_parts` made for drawing, and the second upload and its clean-up are gone. A part whose mesh is gone or skinned leaves the card on its CPU capture, as a missing mesh did; a part range past its mesh draws nothing, as before. GPU memory: `gi_scene`'s crate grows the mesh pool by 24 vertices and 36 indices (1,584 bytes at 60 bytes a static vertex and 4 an index), where it grew by twice that (3,168 bytes) before; a scene of many static meshes saves each cooked GI mesh's whole vertex and index size in the same way (computed from the pool's strides, not measured on a separate scene). `gi_scene` asserts the growth, keeps its results (cards captured on the GPU with none pending, green over most texels and red over the rest) and passes on lavapipe; `card_capture` passes; clippy is clean. No cooked payload changes; GI instance lifetimes are unchanged.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 15: MARK; built in #1071 (`35b42a676`). Retro read. The capture naming the parts' own meshes is confirmed for the renderer and lighting owners; `gi_scene` (the mesh pool grows by 1,584 bytes, not 3,168) and `card_capture` pass on lavapipe. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
+
+### LGT-53 SDF GI's temporal row at 99%
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-51 | todo |
+
+**Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §4 (LGT-51, follow-up 1), at done sweep 8
+(`reviews/done-sweep/sweep8-ruling.md`). LGT-51 moved the screen probes' steady pixels (σ²/μ²
+within 1% before TAA) from 58% to 77% at Medium and High on lavapipe, against the spec's 99%; four
+times the rays reached 95% at four times the trace cost. The target stands. This WP owns the
+steady-pixel floor in `tests/sdf_gi_gates.rs` (70% since LGT-51) and moves it to 99% when met.
+
+**Scope.**
+- Keep a tile's probe on its surface across frames (stable placement or reprojection).
+- Spend extra rays only where a tile's variance is high, not everywhere.
+- Report the steady-pixel share against trace cost. If 99% before TAA cannot be reached within
+  the lighting GI budget, bring the cost curve to a person rather than lowering the target.
+- Add rows for moderate light changes, a lamp from 50% to 100% and from 100% to 60%, with the
+  frames each takes to settle: the 2.5 times ratio test does not restart history for them, so
+  their response must be measured.
+
+**Done when.** The steady-pixel row at 99%, or the cost curve brought to a person and the ruling
+recorded here; the moderate-change rows gated; `cargo test -p euc_lighting --test sdf_gi_gates`
+on lavapipe; `cargo run -p xtask -- ci`.
+
+**Review.** Rendering: the WGSL and the CPU twin change together; no gate is loosened.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (SDF GI); LGT-51.
+
+### LGT-54 SDF GI's lamp in 4 frames
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-51 | todo |
+
+**Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §4 (LGT-51, follow-up 2), at done sweep 8.
+A lamp switched on settles in 5 frames at Medium and 6 at High (LGT-46, unchanged by LGT-51),
+against the spec's 4; the door already settles in 4. This WP owns the lamp's bound in
+`tests/sdf_gi_gates.rs`.
+
+**Scope.** More than one bounce per frame in a light's first frames (for example the cards relit
+twice on a light event), within the frame budget.
+
+**Done when.** The lamp at 4 frames or fewer at Medium and High, the door still at 4, and the GI's
+frame cost within its budget row; `cargo test -p euc_lighting --test sdf_gi_gates` on lavapipe;
+`cargo run -p xtask -- ci`.
+
+**Review.** Rendering: the extra bounces run only on a light event; no gate is loosened.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (SDF GI); LGT-51.
+
+### LGT-55 SDF GI's High golden at FLIP 0.05
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | LGT-51 | todo |
+
+**Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §4 (LGT-51, follow-up 3), at done sweep 8.
+High's golden is at FLIP 0.0704 against the 65,536-sample reference (0.0697 before LGT-51), against
+the spec's 0.05. The gap is bias, not noise. This WP owns High's golden bound in
+`tests/sdf_gi_gates.rs`.
+
+**Scope.** Investigation first: split the error by term against the reference (card resolution,
+SDF trace bias, irradiance leak, the probes' interpolation), name the largest, and fix it, or bring
+the split to a person.
+
+**Done when.** High at FLIP 0.05 or under against the reference, or the split brought to a person
+and the ruling recorded here; `cargo test -p euc_lighting --test sdf_gi_gates` on lavapipe;
+`cargo run -p xtask -- ci`.
+
+**Review.** Rendering: a reblessed golden is the qa-lead's, as for LGT-46.
+
+**Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) (SDF GI); LGT-51.

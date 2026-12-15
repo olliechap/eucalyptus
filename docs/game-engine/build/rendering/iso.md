@@ -3286,7 +3286,7 @@ output unchanged (an empty frame is still one pixel of paper).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-37, ISO-42, ISO-46 | review |
+| P4 | XS | ISO-37, ISO-42, ISO-46 | done |
 
 **Goal.** Filed by `reviews/done-sweep/sweep2-c-ruling.md` (rows 12 and 17), as ISO-43 there,
 widened by `reviews/done-sweep/sweep2-d-ruling.md` (row 13); renumbered at marking, since #1052
@@ -3337,3 +3337,5 @@ table: a `pre-merge.ron` change runs `cargo test -p euc_build`.
 **Spec.** [rendering/iso.md](../../modules/rendering/iso.md).
 
 **Built (review).** `engine/ci/pre-merge.ron` gains `clippy iso png` (after the mono-font clippy steps) and `test iso png` (after the panel sample test), both pinned in `the_pre_merge_pipeline_reads`. The test step runs 12 CPU tests in 0.1 s (`round5_tests::a_png_round_trips_the_frame_and_scaling_repeats_pixels` and the eleven `round6_tests`, the four PNG tests among them) and no GPU test. `shade_baked`'s doc now says a changed palette reshades every baked chunk by itself and `unshade_baked` is for a changed `shade_baked_with` offset. `pre-merge.ron` is a qa-lead path.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 19: MARK; built in #1078 (`29934cdd2`). Retro read, with the delegated qa-lead sign-off on `ci/pre-merge.ron`: its two steps are the WP's text. Main's ci ran `clippy iso png` and `test iso png` (12 CPU tests, the four PNG tests among them, no GPU test) and its rustdoc step; `the_pre_merge_pipeline_reads` passes. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
