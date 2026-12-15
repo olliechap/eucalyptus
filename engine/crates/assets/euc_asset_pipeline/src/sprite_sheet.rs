@@ -46,7 +46,7 @@ pub const MAX_SHEET_SIDE: u32 = 8192;
 /// The `meta.app` Aseprite writes.
 const ASEPRITE_APP: &str = "https://www.aseprite.org/";
 /// Directions a sheet may have, as the renderer's `SpriteSheet` accepts.
-const DIRECTIONS: [u32; 5] = [1, 2, 4, 8, 16];
+pub(crate) const DIRECTIONS: [u32; 5] = [1, 2, 4, 8, 16];
 /// One past the largest direction row a tag may name.
 const MAX_DIRECTIONS: u32 = 16;
 
@@ -111,7 +111,7 @@ fn parse_point(text: &str) -> Option<[i32; 2]> {
     Some([x.trim().parse().ok()?, y.trim().parse().ok()?])
 }
 
-fn sheet_error(path: &str, why: impl fmt::Display) -> AssetError {
+pub(crate) fn sheet_error(path: &str, why: impl fmt::Display) -> AssetError {
     AssetError::Format(format!("sprite sheet {path}: {why}"))
 }
 
@@ -146,7 +146,11 @@ struct Meta {
 /// list is refused before a vector grows to hold it. Nothing in a description is collected
 /// without such a bound: JSON gives no length up front, and a vector that doubles as it
 /// grows can ask for far more than the file's own size in one allocation.
-fn capped<'de, D, T>(deserializer: D, max: usize, what: &'static str) -> Result<Vec<T>, D::Error>
+pub(crate) fn capped<'de, D, T>(
+    deserializer: D,
+    max: usize,
+    what: &'static str,
+) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
@@ -388,9 +392,32 @@ impl<'de> Deserialize<'de> for Frames {
     }
 }
 
-/// The image `meta.image` names, relative to the content root: a file in the description's
-/// folder or below.
-fn image_path(path: &str, image: &str) -> Result<String, AssetError> {
+/// A sheet's PNG, read through `read` and decoded with the image importer's decoder and
+/// limits: its RGBA8 texels and size, at most [`MAX_SHEET_SIDE`] a side. Shared by every sheet
+/// importer, so they refuse the same images with the same messages.
+pub(crate) fn read_sheet_image(
+    path: &str,
+    image: &str,
+    read: &mut dyn FnMut(&str) -> Result<Vec<u8>, AssetError>,
+) -> Result<(Vec<u8>, [u32; 2]), AssetError> {
+    let png = read(image)?;
+    let texture = decode_texture(&png).map_err(|e| sheet_error(path, format!("{image}: {e}")))?;
+    let (tw, th) = (texture.width, texture.height);
+    if tw > MAX_SHEET_SIDE || th > MAX_SHEET_SIDE {
+        return Err(sheet_error(
+            path,
+            format!("{image} is {tw}x{th}, larger than {MAX_SHEET_SIDE} a side"),
+        ));
+    }
+    let Pixels::Rgba8(rgba) = texture.pixels else {
+        return Err(sheet_error(path, format!("{image} is not an 8-bit image")));
+    };
+    Ok((rgba, [tw, th]))
+}
+
+/// The image a description's `field` names, relative to the content root: a file in the
+/// description's folder or below. Every sheet importer shares the rule and its messages.
+pub(crate) fn image_path(path: &str, field: &str, image: &str) -> Result<String, AssetError> {
     let rel = Path::new(image);
     let safe = !image.is_empty()
         && !image.contains('\\')
@@ -400,13 +427,13 @@ fn image_path(path: &str, image: &str) -> Result<String, AssetError> {
     if !safe {
         return Err(sheet_error(
             path,
-            format!("meta.image {image:?} must be a file in the sheet's folder or below"),
+            format!("{field} {image:?} must be a file in the sheet's folder or below"),
         ));
     }
     if !image.to_ascii_lowercase().ends_with(".png") {
         return Err(sheet_error(
             path,
-            format!("meta.image {image:?} is not a PNG; export the sheet as PNG"),
+            format!("{field} {image:?} is not a PNG; export the sheet as PNG"),
         ));
     }
     let dir = Path::new(path).parent().unwrap_or(Path::new(""));
@@ -638,19 +665,8 @@ pub fn import_sprite_sheet(
         .transpose()?
         .or(settings.anchor)
         .unwrap_or([(fw / 2) as i32, fh as i32]);
-    let image = image_path(path, &doc.meta.image)?;
-    let png = read(&image)?;
-    let texture = decode_texture(&png).map_err(|e| sheet_error(path, format!("{image}: {e}")))?;
-    let (tw, th) = (texture.width, texture.height);
-    if tw > MAX_SHEET_SIDE || th > MAX_SHEET_SIDE {
-        return Err(sheet_error(
-            path,
-            format!("{image} is {tw}x{th}, larger than {MAX_SHEET_SIDE} a side"),
-        ));
-    }
-    let Pixels::Rgba8(rgba) = texture.pixels else {
-        return Err(sheet_error(path, format!("{image} is not an 8-bit image")));
-    };
+    let image = image_path(path, "meta.image", &doc.meta.image)?;
+    let (rgba, [tw, th]) = read_sheet_image(path, &image, read)?;
     for (i, frame) in frames.iter().enumerate() {
         let r = frame.frame;
         if u64::from(r.x) + u64::from(r.w) > u64::from(tw)

@@ -1488,6 +1488,119 @@ fn large_textures_cook_into_mip_levels_that_stream() {
     );
 }
 
+/// A one-metre quad facing +Z drawn with an embedded `side`-pixel PNG as its base colour.
+#[cfg(mesh)]
+fn textured_quad_glb(side: u32) -> Vec<u8> {
+    let texels: Vec<u8> = (0..side * side)
+        .flat_map(|i| [(i * 5) as u8, 255 - (i / 7) as u8, (i * 3) as u8, 255])
+        .collect();
+    let positions: [[f32; 3]; 4] = [
+        [-0.5, -0.5, 0.0],
+        [0.5, -0.5, 0.0],
+        [0.5, 0.5, 0.0],
+        [-0.5, 0.5, 0.0],
+    ];
+    let uvs: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let indices: [u32; 6] = [0, 1, 2, 0, 2, 3];
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views = Vec::new();
+    let mut view = |bin: &mut Vec<u8>, bytes: Vec<u8>| {
+        let offset = bin.len();
+        bin.extend_from_slice(&bytes);
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        views.push(format!(
+            r#"{{"buffer":0,"byteOffset":{offset},"byteLength":{}}}"#,
+            bytes.len()
+        ));
+        views.len() - 1
+    };
+    let p = view(
+        &mut bin,
+        positions
+            .iter()
+            .flatten()
+            .flat_map(|x| x.to_le_bytes())
+            .collect(),
+    );
+    let t = view(
+        &mut bin,
+        uvs.iter().flatten().flat_map(|x| x.to_le_bytes()).collect(),
+    );
+    let i = view(
+        &mut bin,
+        indices.iter().flat_map(|i| i.to_le_bytes()).collect(),
+    );
+    let png = view(&mut bin, encode_png(side, side, &texels).unwrap());
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0]}}],
+"nodes":[{{"name":"panel","mesh":0}}],
+"meshes":[{{"name":"panel","primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1}},"indices":2,"material":0}}]}}],
+"materials":[{{"name":"painted","pbrMetallicRoughness":{{"baseColorTexture":{{"index":0}},"metallicFactor":0.0}}}}],
+"textures":[{{"source":0}}],
+"images":[{{"bufferView":{png},"mimeType":"image/png"}}],
+"accessors":[
+  {{"bufferView":{p},"componentType":5126,"count":4,"type":"VEC3","min":[-0.5,-0.5,0.0],"max":[0.5,0.5,0.0]}},
+  {{"bufferView":{t},"componentType":5126,"count":4,"type":"VEC2"}},
+  {{"bufferView":{i},"componentType":5125,"count":6,"type":"SCALAR"}}],
+"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
+        views.join(","),
+        bin.len()
+    );
+    crate::make_glb(json.as_bytes(), &bin)
+}
+
+/// IO-27: a cooked scene's embedded texture the release cook split into mip levels reads
+/// whole through `Content::scene` (before, it came back as its mip tail), and as its tail with
+/// its streaming record through `Content::streamed_scene`.
+#[cfg(mesh)]
+#[test]
+fn a_scene_reads_its_split_textures_whole_or_streamed() {
+    use crate::content::{Content, ContentSource};
+    use crate::ir::{Pixels, TextureSource};
+    let project = Project::new("scene-mip-levels");
+    project.write("props/panel.glb", &textured_quad_glb(256));
+    let settings = PipelineSettings {
+        local_parallelism: 2,
+        hot_reload_debounce_ms: 0,
+        ddc_local_max_gb: 1,
+        stream_tail_px: 128,
+        ..PipelineSettings::default()
+    };
+    let cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+    let out = project.0.join("split");
+    cooker
+        .cook(
+            &mut project.db(),
+            &CookTarget::pc_client(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    let content = Content::open(ContentSource::at(out.join("pc-client"))).unwrap();
+    let embedded = |source: &TextureSource| match source {
+        TextureSource::Embedded(image) => image.clone(),
+        TextureSource::External(path) => panic!("external {path}"),
+    };
+
+    let whole = content.scene("props/panel.glb").unwrap();
+    let image = embedded(&whole.textures[0].source);
+    assert_eq!((image.width, image.height), (256, 256));
+    assert!(matches!(image.pixels, Pixels::Rgba8(_)));
+
+    let streamed = content.streamed_scene("props/panel.glb").unwrap();
+    let tail = embedded(&streamed.scene.textures[0].source);
+    assert_eq!((tail.width, tail.height), (128, 128));
+    let record = streamed.textures[0].as_ref().expect("the texture streams");
+    assert_eq!(record.level_sides, [128, 256]);
+    assert_eq!((record.tail.width, record.tail.height), (128, 128));
+    assert!(record.asset([0.0; 3], 1.0, 1.0).is_some());
+    // Everything else is the scene `Content::scene` reads.
+    assert_eq!(streamed.scene.meshes, whole.meshes);
+    assert_eq!(streamed.scene.materials, whole.materials);
+}
+
 /// A 16-bit WAV of a tone mix, `frames` long at `rate`, with the channels apart unless `same`.
 fn tone_wav(frames: usize, rate: u32, channels: u16, same: bool) -> Vec<u8> {
     let mut data = Vec::with_capacity(frames * usize::from(channels) * 2);
@@ -3212,6 +3325,220 @@ fn a_png_key_is_pinned_and_sheets_key_on_their_own_input() {
     );
 }
 
+/// An Aseprite export with trimmed frames, a merged duplicate, two directions, a ping-pong
+/// with `repeat` and an event, at `chars/hero.sheet.json`, and its PNG with every texel
+/// distinct. Returns the export's sheet.
+#[cfg(import)]
+fn write_rich_sheet(project: &Project) -> crate::SpriteSheetIr {
+    use crate::sprite_sheet::tests::{aseprite, frame};
+    let rgba: Vec<u8> = (0..8 * 4u32)
+        .flat_map(|i| [(i % 8 * 30) as u8, (i / 8 * 60) as u8, 9, 255])
+        .collect();
+    let png = encode_png(8, 4, &rgba).unwrap();
+    project.write("chars/hero.png", &png);
+    let mut hop = serde_json::json!({ "name": "hop/0", "from": 0, "to": 1, "direction": "pingpong",
+        "repeat": "2", "data": "event: land@1" });
+    let doc = aseprite(
+        vec![
+            frame([0, 0, 4, 4], [0, 0], [4, 4], 100),
+            frame([4, 0, 2, 3], [1, 1], [4, 4], 120),
+            frame([0, 0, 4, 4], [0, 0], [4, 4], 100),
+            frame([6, 0, 2, 2], [2, 2], [4, 4], 120),
+        ],
+        serde_json::json!({ "frameTags": [hop.take(), {
+            "name": "hop/1", "from": 2, "to": 3, "direction": "pingpong", "repeat": "2"
+        }] }),
+    );
+    let json = serde_json::to_vec_pretty(&doc).unwrap();
+    project.write("chars/hero.sheet.json", &json);
+    crate::import_sprite_sheet("chars/hero.sheet.json", &json, None, &mut |_| {
+        Ok(png.clone())
+    })
+    .unwrap()
+    .0
+}
+
+/// A manifest at `chars/hero.msheet` describing what [`write_sheet`] writes.
+#[cfg(import)]
+fn write_msheet(project: &Project, grey_scale: u32) {
+    write_sheet(project, grey_scale);
+    std::fs::remove_file(project.content().join("chars/hero.sheet.json")).unwrap();
+    project.write(
+        "chars/hero.msheet",
+        br#"(
+    format: 1,
+    image: "hero.png",
+    layout: Grid(
+        frame: (2, 2),
+    ),
+    clips: [
+        (
+            name: "idle",
+            durations_ms: [100, 150],
+            mode: PingPong,
+            events: [(name: "blink", frame: 1)],
+        ),
+    ],
+)
+"#,
+    );
+}
+
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
+#[test]
+fn msheet_and_aseprite_cook_the_same_record() {
+    let project = Project::new("msheet-same");
+    let ir = write_rich_sheet(&project);
+    assert_eq!(ir.directions, 2);
+    let crate::SheetLayout::Table { frames, .. } = &ir.layout else {
+        panic!("a table");
+    };
+    // The duplicate frame was merged.
+    assert_eq!(frames.len(), 3);
+    let manifest = crate::SheetManifest::from_ir(&ir, "hero.png");
+    project.write("chars/hero.msheet", manifest.to_ron().as_bytes());
+    let report = dev_cook(&project, &project.cooker());
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let aseprite = artifact(&report, "chars/hero.sheet.json").bytes.clone();
+    let msheet = artifact(&report, "chars/hero.msheet").bytes.clone();
+    assert_eq!(msheet, aseprite);
+    assert_eq!(crate::SpriteSheetIr::decode(&msheet).unwrap(), ir);
+}
+
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
+#[test]
+fn msheet_cook_twice_identical() {
+    let cook = |name: &str| {
+        let project = Project::new(name);
+        write_msheet(&project, 60);
+        let report = dev_cook(&project, &project.cooker());
+        assert!(report.errors().is_empty(), "{:?}", report.errors());
+        artifact(&report, "chars/hero.msheet").bytes.clone()
+    };
+    let first = cook("msheet-twice-a");
+    assert_eq!(first, cook("msheet-twice-b"));
+    let sheet = crate::SpriteSheetIr::decode(&first).unwrap();
+    assert_eq!(sheet.texture_size, [4, 2]);
+    assert_eq!(sheet.clips[0].events[0].name, "blink");
+}
+
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
+#[test]
+fn msheet_png_is_a_build_reference() {
+    use crate::hot_reload::HotReload;
+    use euc_io::Vfs;
+    use std::time::Instant;
+    let project = Project::new("msheet-edges");
+    write_msheet(&project, 60);
+    let cooker = project.cooker();
+    let mut db = project.db();
+    let target = CookTarget::editor();
+    let report = cooker
+        .cook(&mut db, &target, CookMode::Development, None)
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let sheet = db.by_path("chars/hero.msheet").unwrap();
+    let png = db.by_path("chars/hero.png").unwrap();
+    assert_eq!(db.get(sheet).unwrap().type_id, types::SPRITE_SHEET);
+    assert_eq!(
+        db.get(sheet).unwrap().importer.as_ref().unwrap().name,
+        "msheet"
+    );
+    assert_eq!(
+        db.graph().edges(sheet),
+        [(png, euc_asset_db::EdgeKind::Build)]
+    );
+    let vfs = Vfs::new();
+    let mut hot = HotReload::new(&cooker, target);
+    assert!(hot
+        .poll(&cooker, &mut db, Some(&vfs), Instant::now())
+        .unwrap()
+        .is_empty());
+    let before = db.get(sheet).unwrap().cooked[0].hash;
+    write_sheet(&project, 70);
+    let changes = hot
+        .poll(&cooker, &mut db, Some(&vfs), Instant::now())
+        .unwrap();
+    let change = changes.iter().find(|c| c.path == "chars/hero.png").unwrap();
+    assert!(change.recooked.contains(&sheet), "{changes:?}");
+    assert_ne!(db.get(sheet).unwrap().cooked[0].hash, before);
+}
+
+/// An `.msheet` keys on its own `msheet` input as well as the sheets' `sprite-sheet` one; an
+/// Aseprite sheet's key is the one it had before APIPE-18.
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
+#[test]
+fn msheet_keys_on_its_own_input() {
+    let project = Project::new("msheet-key");
+    write_sheet(&project, 60);
+    project.write(
+        "chars/hero.msheet",
+        &std::fs::read(project.content().join("chars/hero.sheet.json")).unwrap(),
+    );
+    let cooker = project.cooker();
+    // The `.msheet` holds JSON, so it fails to cook; its key does not need it to cook.
+    let _ = dev_cook(&project, &cooker);
+    for (path, id) in [
+        (
+            "chars/hero.sheet.json",
+            0x0190_0000_0000_7000_8000_0000_0000_0002u128,
+        ),
+        (
+            "chars/hero.msheet",
+            0x0190_0000_0000_7000_8000_0000_0000_0003,
+        ),
+    ] {
+        let meta_path = project.content().join(format!("{path}.meta"));
+        let text = std::fs::read_to_string(&meta_path).unwrap();
+        let mut meta = euc_asset_db::MetaFile::parse(&text, path).unwrap();
+        meta.id = AssetId(id);
+        meta.write(&meta_path).unwrap();
+    }
+    let db = project.db();
+    let target = CookTarget::editor();
+    let json = cooker.source_key_hex(&db, &target, "chars/hero.sheet.json");
+    let msheet = cooker.source_key_hex(&db, &target, "chars/hero.msheet");
+    // The key this test gives on `main` before APIPE-18 (at `178b609e`).
+    assert_eq!(
+        json,
+        "e76e688f73698a5e54c64e1693c9439385fd8834022147dba338aff0869eab46"
+    );
+    assert_ne!(msheet, json);
+}
+
+// Needs the source importers (APIPE-41).
+#[cfg(import)]
+#[test]
+fn content_msheet_folder_matches_package() {
+    use crate::content::{Content, ContentSource};
+    let project = Project::new("msheet-content");
+    write_msheet(&project, 60);
+    let out = project.0.join("out");
+    let report = project
+        .cooker()
+        .cook(
+            &mut project.db(),
+            &CookTarget::editor(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    let package = Content::open(ContentSource::at(out.join("editor"))).unwrap();
+    let loose = folder.sprite_sheet("chars/hero.msheet").unwrap();
+    assert_eq!(package.sprite_sheet("chars/hero.msheet").unwrap(), loose);
+    assert_eq!(loose.clips[0].mode, crate::ClipMode::PingPong);
+    for content in [&folder, &package] {
+        let err = content.read("chars/hero.msheet").unwrap_err().to_string();
+        assert!(err.contains("Content::sprite_sheet"), "{err}");
+    }
+}
+
 /// A cooker for `project` with the shared cache at `share` (APIPE-09).
 #[cfg(mesh)]
 fn shared_cooker(project: &Project, share: &str, write: bool) -> Result<Cooker, crate::AssetError> {
@@ -4699,4 +5026,187 @@ fn a_web_client_start_set_is_its_paths_with_everything_they_need() {
     };
     assert!(refused.contains("io.web_chunk_budget_mb"), "{refused}");
     assert!(refused.contains("MB"), "{refused}");
+}
+
+/// A 32 x 32 quad sheet, 2 m across, bent in a gentle wave: 2,048 triangles that simplify.
+#[cfg(mesh)]
+fn wavy_sheet_glb() -> Vec<u8> {
+    const N: u32 = 32;
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    for j in 0..=N {
+        for i in 0..=N {
+            let (x, z) = (
+                2.0 * i as f32 / N as f32 - 1.0,
+                2.0 * j as f32 / N as f32 - 1.0,
+            );
+            positions.push([x, 0.1 * (3.0 * x).sin() * (2.0 * z).cos(), z]);
+        }
+    }
+    let mut indices: Vec<u16> = Vec::new();
+    for j in 0..N {
+        for i in 0..N {
+            let a = (j * (N + 1) + i) as u16;
+            let b = a + 1;
+            let c = a + (N + 1) as u16;
+            let d = c + 1;
+            indices.extend([a, c, b, b, c, d]);
+        }
+    }
+    let mut bin: Vec<u8> = positions
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let pos_len = bin.len();
+    bin.extend(indices.iter().flat_map(|i| i.to_le_bytes()));
+    let idx_len = bin.len() - pos_len;
+    let json = format!(
+        r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":{total}}}],
+"bufferViews":[{{"buffer":0,"byteLength":{pos_len}}},{{"buffer":0,"byteOffset":{pos_len},"byteLength":{idx_len}}}],
+"accessors":[{{"bufferView":0,"componentType":5126,"count":{count},"type":"VEC3","min":[-1,-0.1,-1],"max":[1,0.1,1]}},
+{{"bufferView":1,"componentType":5123,"count":{icount},"type":"SCALAR"}}],
+"meshes":[{{"name":"sheet","primitives":[{{"attributes":{{"POSITION":0}},"indices":1}}]}}],
+"nodes":[{{"name":"sheet","mesh":0}}]}}"#,
+        total = bin.len(),
+        count = positions.len(),
+        icount = indices.len(),
+    );
+    crate::make_glb(json.as_bytes(), &bin)
+}
+
+/// IO-26: a mesh whose `.meta` asks for LODs cooks a LOD set, which a release package stores
+/// as one level a LOD, coarsest first; a scene read whole gets the finest mesh, and a level
+/// streamer brings the finer LODs in up close and drops them far away. A mesh without the
+/// option keeps its bytes and one level.
+#[cfg(mesh)]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn meshes_with_lods_cook_into_levels_that_stream() {
+    use crate::content::{Content, ContentSource};
+    use euc_io::package::PackageReader;
+    use euc_io::{LevelEvent, LevelStreamer, StreamSettings, StreamSource, StreamView};
+    let cook = |name: &str, lods: Option<i64>| {
+        let project = Project::new(name);
+        project.write("props/sheet.glb", &wavy_sheet_glb());
+        let settings: Vec<_> = lods
+            .map(|n| ("lods", euc_reflect::settings::SettingValue::Int(n)))
+            .into_iter()
+            .collect();
+        scene_meta(
+            &project,
+            "props/sheet.glb",
+            Some(AssetId(0x0190_0000_0000_7000_8000_0000_0000_0026)),
+            &settings,
+        );
+        let out = project.0.join("out");
+        let report = project
+            .cooker()
+            .cook(
+                &mut project.db(),
+                &CookTarget::pc_client(),
+                CookMode::Playtest,
+                Some(&out),
+            )
+            .unwrap();
+        let mesh = report
+            .artifacts()
+            .find(|a| a.type_id == types::MESH)
+            .unwrap()
+            .bytes
+            .clone();
+        (project, mesh, out.join("pc-client"))
+    };
+    let (_plain_project, plain, plain_dir) = cook("mesh-lods-none", None);
+    let (_project, set, dir) = cook("mesh-lods-two", Some(2));
+    assert!(!crate::is_mesh_lod_record(&plain));
+    assert!(crate::is_mesh_lod_record(&set));
+    // The set reads as the finest mesh, the one a cook without LODs makes.
+    let finest = decode_cooked_mesh(&plain).unwrap();
+    assert_eq!(decode_cooked_mesh(&set).unwrap(), finest);
+    assert_eq!(finest.triangle_count(), 2048);
+    let errors = crate::mesh_level_errors(&set).unwrap();
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    assert!(
+        errors[0] >= errors[1] && errors[1] > 0.0 && errors[2] == 0.0,
+        "{errors:?}"
+    );
+
+    // The package holds three levels, coarsest first, each a whole mesh.
+    let reader = PackageReader::open(&dir.join(crate::PACKAGE_FILE), VerifyMode::Always).unwrap();
+    let plain_reader =
+        PackageReader::open(&plain_dir.join(crate::PACKAGE_FILE), VerifyMode::Always).unwrap();
+    let id = AssetId::derive(
+        AssetId(0x0190_0000_0000_7000_8000_0000_0000_0026),
+        "mesh/sheet",
+    );
+    assert_eq!(plain_reader.levels(id).unwrap().len(), 1);
+    assert_eq!(plain_reader.read_level(id, 0).unwrap(), plain);
+    assert_eq!(reader.levels(id).unwrap().len(), 3);
+    let triangles: Vec<usize> = (0..3)
+        .map(|level| {
+            decode_cooked_mesh(&reader.read_level(id, level).unwrap())
+                .unwrap()
+                .triangle_count()
+        })
+        .collect();
+    assert!(
+        triangles[0] < triangles[1] && triangles[1] < triangles[2] && triangles[2] == 2048,
+        "{triangles:?}"
+    );
+    assert!(triangles[1] <= 1024 && triangles[0] <= 512, "{triangles:?}");
+
+    // Read whole, the scene has the finest mesh; read for streaming, the coarsest and the
+    // errors.
+    let content = Content::open(ContentSource::at(&dir)).unwrap();
+    assert_eq!(content.scene("props/sheet.glb").unwrap().meshes[0], finest);
+    let streamed = content.streamed_scene_meshes("props/sheet.glb").unwrap();
+    assert_eq!(streamed.len(), 1);
+    assert_eq!(streamed[0].id, Some(id));
+    assert_eq!(streamed[0].errors_m, errors);
+    assert_eq!(streamed[0].coarsest.triangle_count(), triangles[0]);
+    let plain_content = Content::open(ContentSource::at(&plain_dir)).unwrap();
+    let plain_streamed = plain_content
+        .streamed_scene_meshes("props/sheet.glb")
+        .unwrap();
+    assert_eq!(plain_streamed[0].levels(), 1);
+    assert!(plain_streamed[0].asset([0.0; 3], 1.5, 1.0).is_none());
+
+    // A streamer brings every LOD in up close and drops to the coarsest far away.
+    let mut streamer = LevelStreamer::new(StreamSettings::default());
+    streamer.set_view(StreamView::default());
+    streamer
+        .add(content.io(), streamed[0].asset([0.0; 3], 1.5, 1.0).unwrap())
+        .unwrap();
+    let mut levels: Vec<Vec<u8>> = Vec::new();
+    let run = |streamer: &mut LevelStreamer, x: f64, levels: &mut Vec<Vec<u8>>| {
+        streamer.set_sources(&[StreamSource::at([x, 0.0, 0.0])]);
+        for _ in 0..1000 {
+            streamer.tick(content.io());
+            for event in streamer.drain_events() {
+                match event {
+                    LevelEvent::Ready { level, bytes, .. } => {
+                        assert_eq!(usize::from(level), levels.len());
+                        levels.push(bytes);
+                    }
+                    LevelEvent::Dropped { level, .. } => levels.truncate(usize::from(level)),
+                    LevelEvent::Failed { error, .. } => panic!("{error}"),
+                }
+            }
+            if streamer.stats().in_flight == 0 {
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!("reads did not finish");
+    };
+    run(&mut streamer, 100_000.0, &mut levels);
+    assert_eq!(levels.len(), 1);
+    run(&mut streamer, 2.0, &mut levels);
+    assert_eq!(levels.len(), 3);
+    assert_eq!(decode_cooked_mesh(levels.last().unwrap()).unwrap(), finest);
+    run(&mut streamer, 100_000.0, &mut levels);
+    assert_eq!(levels.len(), 1);
+
+    // The two packages differ in build id.
+    assert_ne!(reader.header().build_id, plain_reader.header().build_id);
 }

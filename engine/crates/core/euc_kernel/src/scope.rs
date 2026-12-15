@@ -638,7 +638,11 @@ impl JobSystem {
         while self.shared.started.load(Ordering::Acquire) < self.workers.len() {
             std::thread::yield_now();
         }
-        {
+        if let Some(steal) = &self.shared.steal {
+            // The arena holds the records and the injector the tokens; each worker's deques are
+            // fixed (KERN-11b).
+            steal.reserve(granted.queue_depth);
+        } else {
             let mut queue = lock(&self.shared.queue);
             let lane = &mut queue.lanes[TaskPriority::Normal as usize];
             lane.reserve(granted.queue_depth.saturating_sub(lane.len()));

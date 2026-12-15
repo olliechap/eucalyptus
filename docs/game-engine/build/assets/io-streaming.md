@@ -1519,32 +1519,64 @@ code in `euc_platform`: a person reads it (module spec, Human review required).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | IO-06 | todo |
+| P4 | M | IO-06 | review |
 
-**Scope.** Filed by IO-06. A mesh whose `.meta` asks for LODs cooks them with the pipeline's
+**Read first.** IO-06's Built paragraph (`LevelStreamer`, `StreamedAsset::detail_m`, the texture split in `write_release`); `euc_asset_format/src/texture_stream.rs`; `euc_asset_pipeline/src/mesh.rs` (`simplify_mesh`, `encode_cooked_mesh`, `decode_cooked_mesh_with_meshlets`); `cook.rs` (the scene cook's mesh loop, `texture_levels`, `write_release`); `content.rs` (`cooked_scene`, `streamed_texture`); `collider.rs` (`ColliderAssetSettings::from_importer`, how importer settings read).
+
+**Change.** New `euc_asset_pipeline/src/mesh_lod.rs` (the settings, the LOD set and level records, the split); `mesh.rs` (a cooked mesh's bytes may be a LOD set or a level: the decoders read the mesh inside); `cook.rs` (the scene cook makes LODs where the `.meta` asks; `write_release` splits a LOD set into package levels; the build id names it); `content.rs` (`cooked_scene` reads a split mesh's finest level; `Content::streamed_mesh` and `StreamedMesh`); `lib.rs` exports; the asset-pipeline guide page if it lists importer options.
+
+**API.** Decided here (the Scope's three questions, under the standing instruction; a person confirms): **Importer option**: `lods` (Int 0 to 6, default 0) and `lod_ratio` (Float 0.1 to 0.9, default 0.5) in a mesh source's `.meta`: LOD k keeps `ratio^k` of the triangles. **Error record**: each LOD's geometric error in metres in the mesh's space (`simplify_mesh`'s error times the mesh's extent), carried by every level so level 0 alone tells the streamer each level's detail; the finest level's error is 0. **Collider and meshlets**: the collider is cooked from the finest mesh only (physics wants the exact shape, and a collider does not stream); each LOD is a whole cooked mesh with meshlets of its own, so the meshlet path draws any level. Records: `MLDS` (the cook's artifact: every LOD with its error, coarsest first, the finest last) and `MLOD` (one package level: its index, every level's error, its mesh). `MeshLodSettings::from_importer`, `cook_mesh_lods(mesh, finest_bytes, settings) -> Vec<u8>`, `split_mesh_levels(bytes) -> Option<Vec<Vec<u8>>>`, `MeshLevel::{encode, decode}`, `mesh_level_errors(bytes)`; `Content::streamed_mesh(path) -> StreamedMesh { id, coarsest: MeshIr, errors_m }` with `StreamedMesh::asset(center, radius) -> Option<StreamedAsset>`.
+
+**Steps.** Filed by IO-06. A mesh whose `.meta` asks for LODs cooks them with the pipeline's
 `simplify_mesh` and stores them as package levels, coarsest first, each a whole cooked mesh with
 its geometric error, so `LevelStreamer` streams them as it streams texture mips and
 `Content` reads the finest whole. Decide the importer option, the error record and whether a
 mesh's collider and meshlets follow its LODs.
 
+**Tests.** `cook_tests.rs` `meshes_with_lods_cook_into_levels_that_stream`: a mesh with `lods: 2` cooks an `MLDS` whose decode is the finest mesh, and a release package of three levels, coarsest first with fewer triangles and falling errors; `Content::scene` reads the finest whole (the same mesh as a cook without LODs); `Content::streamed_mesh` gives level 0 and the errors, and a `LevelStreamer` brings the finer levels up close and drops them far away; a mesh without `lods` keeps its bytes and one level. `mesh_lod.rs` unit tests: the records round-trip and refuse hostile counts and truncation; bad `lods` and `lod_ratio` values are refused naming the key.
+
+**Settings.** None: the LODs are a per-asset `.meta` option, not a module setting.
+
+**Done when.** The tests above; `cargo test -p euc_asset_pipeline` and `-p euc_io`; `cargo run -p xtask -- check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** A package without LOD meshes keeps its bytes and build id; hostile level records error before allocating (module rule 1); the collider comes from the finest mesh; `MSH2` readers see a mesh whatever record holds it.
+
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-06;
 [asset-pipeline.md](../../modules/assets/asset-pipeline.md).
+
+**Built (review).** Decided under the standing instruction (a person confirms): the importer option is `lods` (0 to 6) with `lod_ratio` (0.1 to 0.9, default 0.5), LOD k keeping ratio^k of the triangles through `simplify_mesh` (`max_error` 1.0 and the count forced, so a LOD reaches its count); the error record is each level's geometric error in metres in the mesh's space (`simplify_mesh`'s error times the mesh's largest side), carried by every package level so level 0 alone gives the streamer every level's detail, the finest 0; the collider follows the finest mesh only, and each LOD is a whole cooked mesh with meshlets of its own. New `euc_asset_pipeline::mesh_lod` (`MeshLodSettings`, `cook_mesh_lods`, `MeshLevel`, `split_mesh_levels`, `mesh_level_errors`, `is_mesh_lod_record`); the cook's mesh artifact is an `MLDS` set when LODs were asked; `write_release` splits it into `MLOD` levels and names `mesh lods` in the build id only when a mesh splits; `decode_cooked_mesh` reads the mesh inside either record, so the impostor, cluster, HLOD and lighting cooks are unchanged; `Content::scene` asks for a split mesh's finest level (`request_finest`); `Content::streamed_scene_meshes` and `StreamedMesh::asset(center, radius, scale)`. Tests: `meshes_with_lods_cook_into_levels_that_stream` (the 2,048-triangle sheet with `lods: 2`: three levels coarsest first, at most 512 and 1,024 triangles below the finest, falling errors, the scene read whole is the finest and equal to a cook without LODs, a `LevelStreamer` brings all three in at 2 m and drops to one at 100 km, the plain package keeps one level and its bytes), `mesh_lod`'s `the_settings_read_and_refuse_bad_values` and `the_records_round_trip_and_refuse_hostile_bytes`; `cargo test -p euc_asset_pipeline` passes, clippy clean. Not in scope: the renderer drawing streamed LODs (IO-27's consumer), LODs for skinned meshes beyond what `simplify_mesh` keeps.
 
 ### IO-27 The client and renderer stream textures through the level streamer
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | IO-06 | todo |
+| P4 | M | IO-06 | review |
 
-**Scope.** Filed by IO-06. The client keeps a `LevelStreamer` over its content's IO service,
+**Read first.** IO-06's Built paragraph (`LevelStreamer`, `StreamedTexture`, `texel_sizes`); IO-26's (`streamed_scene_meshes`, the LOD levels); `euc_io/src/streaming.rs` (the events, `add` replacing an asset, `remove`); `euc_asset_pipeline/src/content.rs` (`cooked_scene`, `fetch_texture`, `streamed_texture`); `euc_client/src/scene_spawn.rs` (`load_scene`, `spawn_scene`, `SceneInstance::despawn`, `rgba8`); `client.rs` (`render`, `draw`, the content `Client::new` opens); `euc_materials` (`MaterialRuntime::upload_texture_with` replacing a texture of the same name).
+
+**Change.** `content.rs`: `cooked_scene` reads a split embedded texture whole (before, a cooked scene's large embedded textures came back as their mip tails), and a new `Content::streamed_scene(path) -> StreamedScene { scene, textures }` reads the same scene with each split texture's tail in place of the whole and its `StreamedTexture` beside it. New `euc_client/src/texture_stream.rs`: the client's `TextureStreaming` (a `LevelStreamer` over the content's IO service, each streamed texture's name, upload options, tail and held levels, and the bounds of the instances that draw it). `scene_spawn.rs`: `load_scene` reads `streamed_scene`, uploads a streamed texture's tail and records which nodes draw it; `spawn_scene` adds its textures to the streamer with the bounds of what it spawned; `SceneInstance::despawn` takes them back out. `client.rs`: `render` steps the streamer from the camera before it draws and uploads each texture again from the levels it holds. `lib.rs` exports; io-streaming spec, progress, the guide page on scenes if it names texture loading.
+
+**API.** Decided here (under the standing instruction; a person confirms): **Where it lives**: the client owns one `LevelStreamer` (with the content's `io.stream_*` settings) and ticks it once a frame in `Client::render`, before drawing, with the camera as the one source (its position, its velocity from the last frame) and the view's height and `1 / tan(fov_y / 2)`. **Which textures**: a cooked scene's textures the release cook split (embedded or external); a folder's scene and one-level textures load whole as before. **Bounds and size**: a texture streams over the union of the bounding spheres of the spawned nodes whose materials sample it, with its world size the diameter of the largest one (one texture across one mesh); spawning the same scene again widens the sphere, despawning shrinks it, and the last despawn removes it from the streamer. **Upload**: a level arriving or dropping uploads the texture again under the same material name from `CookedTexture::from_stream_levels` of the levels held (RGBA8 formats; a float texture stays at its tail), so materials never rebind. `Client::texture_streaming() -> TextureStreamStats { textures, resident_levels, uploads, ... }` and `Client::streamed_texture_level(path, texture) -> Option<LevelState>` for tools and tests. **Feedback**: this WP feeds the streamer by distance only; the renderer's per-draw mip report (`report_feedback`), assets leaving with world-partition cells, and the simulator soak need the renderer's feedback pass and the cell streamer, and are left Still open for a person to file.
+
+**Steps.** Filed by IO-06. The client keeps a `LevelStreamer` over its content's IO service,
 fed by the camera and world partition's sources; a material's texture loads from
 `Content::streamed_texture`, uploads again from `CookedTexture::from_stream_levels` as levels
 arrive and drop, and reports the level its draws sampled (a mip computed per draw, or sampler
 feedback where the adapter has it) through `report_feedback`. Streamed assets leave with their
 cells. Measure the drive soak on the simulator.
 
+**Tests.** `content.rs` / `cook_tests.rs`: a cooked scene with a 256px embedded texture split at `stream_tail_px` 128 reads whole through `Content::scene` (256 wide, every mip) and as its tail through `Content::streamed_scene`, with the texture's `StreamedTexture`. `euc_client/tests/texture_streaming.rs` (GPU, skips without an adapter): a client on that package spawns the scene; far away the texture holds one level, close up it brings the 256 mip in and uploads it again, far again it drops back to the tail; a despawn removes it from the streamer; a folder scene streams nothing. Unit tests in `texture_stream.rs`: the union sphere of several instances, and the world size.
+
+**Settings.** None new: the streamer reads the existing `io.stream_*` settings through the content's `IoSettings`.
+
+**Done when.** The tests above; `cargo test -p euc_asset_pipeline` and `-p euc_client --features world`; `cargo run -p xtask -- check-plan`; `cargo run -p xtask -- ci`.
+
+**Review.** A package with no split textures loads and draws as before; no read blocks the frame (the streamer only polls); the material keeps its texture name through every upload; a despawned scene leaves nothing in the streamer.
+
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-06;
 [renderer.md](../../modules/rendering/renderer.md).
+
+**Built (review).** `Content::scene` now reads a cooked scene's split embedded textures whole (before, a large embedded texture came back as only its mip tail), and `Content::streamed_scene` reads the scene with each split texture as its tail and its `StreamedTexture` beside it. `euc_client`'s texture streaming (`texture_stream.rs`) keeps one `LevelStreamer` over the content's IO service with the `io.stream_*` defaults. `Client::spawn_scene` loads a scene's split textures (embedded, or external through `Content::streamed_texture`) at their tail, and each spawn registers, for each such texture, the bounding sphere of every node whose materials sample it; the texture streams over the union of those spheres, laid across the largest one's diameter, and moving or despawning the scene updates or releases them. `Client::render` steps the streamer from the camera (its position, and its velocity since the last frame) before it draws, and uploads a texture again under the same material name from `CookedTexture::from_stream_levels` whenever the levels it holds change, so materials never rebind; a texture no spawn draws leaves the streamer and goes back to its tail. `Client::texture_streaming` and `Client::streamed_texture_level` report it. A folder's scene and one-level textures load whole as before. Tests: `a_scene_reads_its_split_textures_whole_or_streamed`; `euc_client` `texture_streaming.rs` (far holds the tail and uploads nothing, 1.2 m brings the 256 mip in with one upload, far again drops it, a despawn removes it, a folder scene streams nothing) and the sphere unit tests. Still open for a person to file: the renderer's report of the mip each draw sampled (`report_feedback`, which needs a feedback pass), textures leaving with world-partition cells, mesh LODs drawn through the streamer, the client building `io.stream_*` from the game's saved settings, and the drive soak on the simulator.
 
 ## Module rules for implementers
 

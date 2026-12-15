@@ -55,9 +55,9 @@ use crate::vt_cook::{
 };
 use crate::Bc7Quality;
 use crate::{
-    decode_data_texture, decode_ktx2, decode_pixel_texture, decode_texture, decode_wav,
-    import_sprite_sheet, is_ktx2, scan_assets, AssetError, AssetFormat, FBX_IMPORTER_VERSION,
-    GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION, SPRITE_SHEET_IMPORTER_VERSION,
+    decode_data_texture, decode_ktx2, decode_pixel_texture, decode_texture, decode_wav, is_ktx2,
+    scan_assets, AssetError, AssetFormat, FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION,
+    MSHEET_IMPORTER_VERSION, OBJ_IMPORTER_VERSION, SPRITE_SHEET_IMPORTER_VERSION,
 };
 #[cfg(mesh)]
 use crate::{gltf_import, FbxWorker};
@@ -493,6 +493,9 @@ pub fn importer_for(path: &str) -> Option<(&'static str, &'static str, u32)> {
             "sprite_sheet",
             SPRITE_SHEET_IMPORTER_VERSION,
         )),
+        AssetFormat::SheetManifest => {
+            Some((types::SPRITE_SHEET, "msheet", MSHEET_IMPORTER_VERSION))
+        }
         AssetFormat::VoxelBaked => {
             Some((types::VOXEL_BAKED, "voxbaked", VOXEL_BAKED_IMPORTER_VERSION))
         }
@@ -1645,6 +1648,11 @@ fn source_key_at(ctx: &Ctx, job: &Job, anim_version: u32) -> CacheKey {
             SPRITE_SHEET_IMPORTER_VERSION.to_string().as_bytes(),
         );
     }
+    // An `.msheet` also keys on the manifest importer's version, so a bump recooks manifests
+    // and nothing else, and every `.sheet.json` key stays as it was (APIPE-18).
+    if AssetFormat::of(Path::new(&job.path)) == Some(AssetFormat::SheetManifest) {
+        key = key.input("msheet", MSHEET_IMPORTER_VERSION.to_string().as_bytes());
+    }
     // Only a pixel image, and a name-rule normal map in an exact project (whose cook warns),
     // add an input, so every key of a filtered project stays as it was (APIPE-19). A KTX2 keeps
     // its own levels whatever the project default, so the default never changes its key.
@@ -2043,7 +2051,8 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                 job.bytes.clone(),
             ));
         }
-        // A sprite sheet's PNG is read here, so it is a reference of the sheet. The texture is
+        // A sprite sheet's PNG (an Aseprite export's or an `.msheet`'s) is read here, so it is a
+        // reference of the sheet. The texture is
         // never block-compressed: pixel art keeps its exact texels.
         types::SPRITE_SHEET => {
             let mut read = |rel: &str| -> Result<Vec<u8>, AssetError> {
@@ -2053,8 +2062,12 @@ fn cook_job(ctx: &Ctx, job: &Job, out: &mut SourceCook) -> Result<(), AssetError
                 read_files.push((rel.to_string(), ContentHash::of(&bytes)));
                 Ok(bytes)
             };
-            let (sheet, warnings) =
-                import_sprite_sheet(&job.path, &job.bytes, Some(&job.importer), &mut read)?;
+            let (sheet, warnings) = crate::sheet_manifest::import_sheet(
+                &job.path,
+                &job.bytes,
+                Some(&job.importer),
+                &mut read,
+            )?;
             out.warnings.extend(warnings);
             let [w, h] = sheet.texture_size;
             metrics.push((metrics::TEXTURE_PX.into(), f64::from(w.max(h))));
@@ -2236,6 +2249,8 @@ fn process_scene(
         scene.animations.iter().map(|a| a.name.as_str()).collect(),
     );
     let collider = ColliderAssetSettings::from_importer(Some(importer))?;
+    // Mesh LODs the `.meta` asks for (IO-26).
+    let lods = crate::mesh_lod::MeshLodSettings::from_importer(Some(importer))?;
     let collider_ids = if collider.mode == CollisionMode::None {
         Vec::new()
     } else {
@@ -2295,7 +2310,7 @@ fn process_scene(
             type_id: types::MESH,
             name: mesh.name.clone(),
             sub_path: Some(mesh_ids[i].0.clone()),
-            bytes: encode_cooked_mesh(&cooked)?,
+            bytes: crate::mesh_lod::cook_mesh_lods(&cooked, encode_cooked_mesh(&cooked)?, &lods)?,
         });
         // The mesh's collider, beside it at `collider/<name>` (APIPE-15).
         if let Some(bytes) = cook_collider(mesh, &collider, &ctx.colliders)? {
@@ -2822,6 +2837,14 @@ fn texture_levels(type_id: &str, bytes: &[u8], tail_px: u32) -> Option<Vec<Vec<u
     (levels.len() > 1).then_some(levels)
 }
 
+/// A mesh's package levels when it cooked LODs (IO-26): one `MLOD` record a LOD, coarsest
+/// first ([`crate::mesh_lod::split_mesh_levels`]). `None` keeps the asset as one level.
+fn mesh_levels(type_id: &str, bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    (type_id == types::MESH)
+        .then(|| crate::mesh_lod::split_mesh_levels(bytes))
+        .flatten()
+}
+
 fn write_release(
     report: &CookReport,
     target: &CookTarget,
@@ -2872,6 +2895,18 @@ fn write_release(
     if !split.is_empty() {
         build.field(b"stream tail");
         build.field(&stream_tail_px.to_le_bytes());
+    }
+    // Meshes with LODs are split into one level a LOD (IO-26); their artifact bytes are already
+    // in the build id below, so only packages that split one name it.
+    let mut lods_split = false;
+    for artifact in report.artifacts() {
+        if let Some(levels) = mesh_levels(artifact.type_id.as_str(), &artifact.bytes) {
+            split.insert(artifact.id, levels);
+            lods_split = true;
+        }
+    }
+    if lods_split {
+        build.field(b"mesh lods");
     }
     // The id and type too: an asset that changes either keeps its bytes but not its build.
     for artifact in report.artifacts() {

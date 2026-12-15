@@ -2166,7 +2166,7 @@ toolchain lines (add the browser-threads line from the ruling when this lands).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | BUILD-40 | review |
+| P4 | XS | BUILD-40 | done |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 7 (BUILD-40), as BUILD-43 there;
 renumbered at marking, since `reviews/kern33-threads-ruling.md` took BUILD-43. BUILD-40 requires
@@ -2187,6 +2187,8 @@ prints the CTS line ending "validation layer on" and ends `ci ok`.
 **Built (review, with RHI-40).** `gpu::validation` requires the layer wherever a Vulkan driver is installed and GPU tests are required: by ci, or by the caller's `EUC_REQUIRE_GPU=1`. It refuses with the same line, and `--allow-missing vk-validation` lets the run go ahead and names it. A caller's `EUC_REQUIRE_GPU=0` requires nothing. The function now also reads the layer's version for RHI-40 (`reviews/rhi40-fix-ruling.md` Scope 4), so both land as one runner change. The manifest search now follows the loader's own order (`layer_search_dirs`; the #1070 review's C1), so xtask reads the manifest the loader loads and agrees with the CTS, and the `ci:` line names the layer's library (C2). Tests: `a_driver_needs_the_validation_layer_unless_allowed` covers the caller-set cases (refused, allowed with the flag, on with the layer, nothing with `0`). One of RHI-40's three serial ci passes runs with the caller's `EUC_REQUIRE_GPU=1` and prints the CTS line ending "validation layer on"; the PR names it.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-14): `reviews/done-sweep/sweep7-ruling.md` row 2: MARK; built in #1070 with RHI-40 (`d446d36a0`, the squash of PR head `5c8d44b25`), reviewed in `reviews/p4m-pr1070-review.md` (APPROVE at `571a5629`). The caller-set cases are `a_driver_needs_the_validation_layer_unless_allowed` (refused, allowed with the flag, on with the layer, nothing with `0`); a caller-set run, `ci-logs/p4m/rhi40/serialci-1-f69ce286.log`, prints "EUC_REQUIRE_GPU=1 was set by the caller" and the CTS line ending "validation layer on", and ends `ci ok (tests serial: …)`, a mode note, not a skip. Since the review's C1, xtask reads the manifest the loader loads, so it agrees with the CTS (`ci-logs/p4m/rhi40/gate-571a5629-parallel-ok.log`). Base: main `d446d36a0`'s full ci (`ci-logs/dm/main-d446d36a-full-ci.log`: every pre-merge step, resumed twice at the same commit and tree after the container's 2-hour limit, parallel on the 1.4.304 layer with 0 SIGSEGV, `ci ok`, exit 0; Miri not installed and not required).
 
 ### BUILD-45 Browser tools as step data, not runner code
 
