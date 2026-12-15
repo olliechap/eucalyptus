@@ -1283,6 +1283,9 @@ impl Device {
     /// exercise the GPU cannot pass by skipping; and the first device a test process makes
     /// prints its adapter's name once, so the log names it. Any other error panics.
     pub fn headless_for_test() -> Option<Device> {
+        // Record the test before the device is made, so a crash while making it names the
+        // test too (VER-59); `for_test` records it again for devices made another way.
+        euc_platform::running_test::enter_this_thread();
         Self::for_test(Self::headless_with(&DeviceDesc::for_test()))
     }
 

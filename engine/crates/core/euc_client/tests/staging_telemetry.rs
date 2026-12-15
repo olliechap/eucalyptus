@@ -49,7 +49,7 @@ fn staging_gauges_are_published_each_frame() {
     desc.width = 64;
     desc.height = 36;
     desc.silent = true;
-    let mut client = Client::headless(desc).unwrap();
+    let mut client = Client::headless_for_test(desc).unwrap();
     let registry = client.metric_registry();
     for metric in STAGING_METRICS
         .iter()

@@ -4,7 +4,9 @@
 //! names the tests that finished, not the ones running. A test that may crash records itself
 //! here: [`enter`] for a test that knows its name (`euc_verify_harness`'s `#[euc_test]`), and
 //! [`enter_this_thread`] for a plain `#[test]`, keyed by the thread's name, which libtest
-//! gives each test's thread (`euc_rhi`'s test devices call it, so every GPU test is covered).
+//! gives each test's thread (`euc_rhi`'s `Device::headless_for_test` and `for_test`, and
+//! `euc_client`'s `Client::headless_for_test`, call it; a test that makes its device another
+//! way is not named).
 //!
 //! The table is a fixed static, written without allocating. On Unix the first record installs
 //! a fatal-signal hook (`SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGABRT`) that writes one
@@ -63,7 +65,7 @@ impl Drop for RunningTest {
 /// Records `name` as running until the returned guard drops, and on Unix installs the hook
 /// that names it if the process dies of a fatal signal. Allocates nothing.
 pub fn enter(name: &str) -> RunningTest {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(miri)))]
     hook::install();
     for (i, slot) in TABLE.iter().enumerate() {
         if slot
@@ -162,6 +164,7 @@ mod hook {
     static INSTALL: Once = Once::new();
     static WRITTEN: AtomicBool = AtomicBool::new(false);
 
+    #[cfg_attr(miri, allow(dead_code))]
     pub(super) fn install() {
         INSTALL.call_once(|| {
             for (i, &signal) in SIGNALS.iter().enumerate() {
@@ -175,7 +178,12 @@ mod hook {
                         as extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void)
                         as *const () as usize;
                     action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+                    // Block every crash signal while the handler runs, as `CrashHook` does, so a
+                    // second fault on another thread waits rather than interleaving its output.
                     libc::sigemptyset(&mut action.sa_mask);
+                    for &blocked in &SIGNALS {
+                        libc::sigaddset(&mut action.sa_mask, blocked);
+                    }
                     let mut old: libc::sigaction = std::mem::zeroed();
                     libc::sigaction(signal, std::ptr::null(), &mut old);
                     previous.write(old);

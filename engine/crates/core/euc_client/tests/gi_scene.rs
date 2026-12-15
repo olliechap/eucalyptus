@@ -179,7 +179,7 @@ fn client(content: ContentSource) -> Client {
     desc.width = 64;
     desc.height = 48;
     desc.content = Some(content);
-    let client = Client::headless(desc).unwrap();
+    let client = Client::headless_for_test(desc).unwrap();
     let lighting = &client.features.world().unwrap().lighting;
     lighting.set_settings(LightingSettings {
         ao: AoMethod::Off,

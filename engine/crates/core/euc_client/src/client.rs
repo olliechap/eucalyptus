@@ -728,6 +728,15 @@ impl Client {
         })
     }
 
+    /// [`headless`](Self::headless) for a test: first records the calling thread's name
+    /// (libtest's test name) as a running test, so a fatal signal from device creation on names
+    /// the test (VER-59, `euc_platform::running_test`). Every test of this crate makes its
+    /// client with it (`tests/client.rs`'s `every_headless_test_client_is_recorded` checks).
+    pub fn headless_for_test(desc: ClientDesc) -> Result<Self, String> {
+        euc_platform::running_test::enter_this_thread();
+        Self::headless(desc)
+    }
+
     /// A client with no window on a headless GPU device, for tests and tools: it always draws
     /// offscreen, at `width` by `height`, with the player's settings at their defaults in
     /// memory, no gamepads and no sound device.
