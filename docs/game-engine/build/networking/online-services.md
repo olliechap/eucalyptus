@@ -1512,7 +1512,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | ONLN-30 | todo |
+| P4m | S | ONLN-30 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep5-ruling.md` row 7 (ONLN-30's networking review).
 ONLN-30 wipes the client's copies of the account token: the stored token, the Login request and
@@ -1532,5 +1532,22 @@ its token watched, wipes the HTTP reader's buffer and the frame buffer, and a re
 mid-frame wipes them too.
 
 **Done when.** The tests pass; `cargo test -p euc_online --all-features` passes.
+
+**Built.** Every reply, not only `Method::Login`'s, which was the simpler code: `grpc_web::ResponseReader`
+builds its HTTP reader with `http1::ResponseReader::wiping` (the buffer wiped as it grows and on
+drop) and wipes each body chunk it takes from it once handed on. `Frames` grows its buffer by
+hand, wiping the old allocation; wipes a payload where it lay before taking it out, so no part is
+left in the spare capacity; and on drop wipes its whole capacity and any payload it still holds
+(a reply cut short mid-frame, or one that ended without trailers). A data payload a failed reply
+never hands on (an error status, a missing or bad `grpc-status`) is wiped too. The driver's stack
+read buffer (`read_some`) is a `Zeroizing` array, wiped when the read ends. Still unwiped on this
+path: rustls's plaintext and record buffers inside the TLS stream, and the reply message itself
+until the client decodes it (ONLN-30 wipes it then). Tests (`grpc_web_transport.rs`, with the
+ONLN-20 wipe hook watching a fake token in a scripted Login reply):
+`a_login_reply_s_buffers_are_wiped_once_read` (in one read the HTTP reader, the body chunk and
+the frame buffer each held the token and wiped it; cut inside the token over two reads, only the
+frame buffer ever held it whole) and `a_login_reply_cut_short_mid_frame_is_wiped` (the peer closes
+mid-frame: the frame buffer and the HTTP reader are wiped on drop). Mutation: the HTTP reader
+built with `new`, or `Frames` not wiped on drop, fails them (`ci-logs/p4m/onln32/mutation.txt`).
 
 **Spec.** [online-services.md](../../modules/networking/online-services.md).
