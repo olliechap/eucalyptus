@@ -1050,7 +1050,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | review |
+| P4 | S | — | done |
 
 **Goal.** A game can put a button on a HUD screen (a toolbar, a build palette, an inventory slot)
 and click it during play, while the game's own actions stay live, and can ask whether the pointer
@@ -1085,6 +1085,8 @@ the game's own action bound to the same mouse button still fires unless the game
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (screens, pointer input).
 
 **Built (review).** HUD widgets take the pointer with no menu or modal open (hover, press, activate, no focus); `UiInputBridge::sync` keeps a non-consuming `ui.pointer` context binding `UI_POINT` to the left button; `UiTree::pointer_over` and `widget_under` added; `docs/guide/ui.md` updated. `cargo test -p euc_ui -p euc_ui_core` passes. Choice: panels and text take no pointer, so `pointer_over` is false over a toolbar's background; a game that wants that checks the panel's `layout_rect`.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 11: MARK; built in #1071 (`35b42a676`). Retro read. `a_hud_button_takes_a_click_while_the_game_keeps_its_input` passes; `docs/guide/ui.md` describes HUD buttons and `pointer_over`, and its "Not built yet" line is gone. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
 
 ### UI-22 A bundled monospace font
 

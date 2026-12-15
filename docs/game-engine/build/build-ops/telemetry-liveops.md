@@ -1139,7 +1139,7 @@ and open questions"); KERN-40.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | review |
+| P4 | XS | — | done |
 
 **Goal.** Filed by the KERN-40 ruling (`reviews/kern40-consent-ruling.md` F1, condition 7). The
 `full` option of `telemetry.consent` is named "Crash reports and performance"
@@ -1175,11 +1175,13 @@ included. The game's privacy notice says what, if anything, is sent before you c
 
 **Built (review).** The suggested wording is in `telemetry-liveops.settings.ron`: the `full` option is named "Crash reports, performance and usage", and the help says "crash reports with performance, session, gameplay and in-game economy data, which may be linked to your account". `Consent::Full`'s doc comment lists economy events, and the spec says a game gives the three options equal prominence and pre-selects none. No behaviour changes. The engine's wording was approved by delegated review (project files, reviews/p4-other-ai-prs-ruling.md, section 8a); each game's own consent screen and privacy notice still need their own sign-off.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 20: MARK; built in #1078 (`29934cdd2`). `reviews/p4-other-ai-prs-ruling.md` §8a approved the engine's wording, the person approval Done when asks for; its conditions 1 and 3 are met on main (the approved help text word for word, `Consent::Full`'s doc comment naming economy events, the equal-prominence sentence in the spec's consent paragraph). Main's settings check passes. Each game's own consent screen and privacy notice still need their own sign-off. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
+
 ### TELE-26 Release ids have no order: remote config's `build_min`, and the server's id
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PKG-14 | review |
+| P4 | S | PKG-14 | done |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 11 (PKG-14), from its Built
 notes "for the telemetry owner". A release id is packaging's content-derived 128-bit `build_id`,
@@ -1213,6 +1215,97 @@ an entry for a later release does not apply to an earlier one; `cargo run -p xta
 [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (the manifest); PKG-14.
 
 **Built (review).** Decision (taken under Ollie's standing instruction for this batch to go with the recommended option; a person confirms in review): an entry names its releases in `builds`, a list of release ids, not an ordered sequence. Release ids are content-derived and nothing assigns releases an order today (no channel or publish counter exists), so a list is exact and needs no manifest change; the config tool expands "this release and later" from the publish records. Migration: `build_min` stays readable and an entry carrying it is ignored with a reason naming `builds`; builds before TELE-26 refuse a document with `builds`. Deviation: a server image has no installed manifest, so the server cannot use `installed_release`; the image config's `Env` sets `EUC_RELEASE` to its `build_id` and `euc_server::running_release` reads it, 0 (`dev`) without it. `cargo test -p euc_telemetry -p euc_server` and `euc_package --features tools` (`server_image`, `integrity`) pass. Not done: the server does not yet stamp its crash reports' release (`euc_diagnostics`), which the client does.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 12: MARK WITH FILING (TELE-27, TELE-28, TELE-29); built in #1071 (`35b42a676`). `reviews/p4-other-ai-prs-ruling.md` §2: CONFIRM WITH CONDITIONS (release lists in `builds`, not an order). Its follow-ups are filed: remote config that ignores an unknown field entry by entry, before the first public build (TELE-27); "this release and later" from the publish records (TELE-28); the server's crash reports stamped with its release id (TELE-29). `an_entry_for_a_later_release_does_not_reach_an_earlier_one`, `the_release_env_reads_a_release_id` and `the_image_carries_its_release_id_for_the_server` pass. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
+
+### TELE-27 Remote config ignores an unknown field entry by entry
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TELE-26 | todo |
+
+**Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §2 (TELE-26, condition 1), at done sweep 8
+(`reviews/done-sweep/sweep8-ruling.md`). `ConfigEntry` is `deny_unknown_fields`, so a build
+refuses the whole signed remote config document once any entry carries a field it does not know:
+every build before TELE-26 refuses a document with `builds`, and with it the `telemetry.upload`
+kill switch and every other entry. That is acceptable only while no public build is live. It must
+land before the first public build, so that the kill switch reaches every older build.
+
+**Scope.**
+- An entry with a field this build does not know is ignored with a reason naming the field; the
+  rest of the document still applies. An unknown top-level field keeps the document and is
+  reported.
+- The signature check is unchanged and still covers the whole document, so the tolerance adds no
+  attack surface.
+- Optional (the ruling's condition 4): parse each `builds` id to `u128` once in `accept`, not on
+  every `values` call.
+
+**Tests.** A signed document whose one entry has an unknown field still applies
+`telemetry.upload = false` from another entry and reports the unknown one; an unknown top-level
+field keeps the document and is reported; a document altered after signing is still refused.
+
+**Done when.** The tests above; `cargo test -p euc_telemetry`; `cargo run -p xtask -- ci`.
+
+**Review.** Security: the signature covers every byte of the document, and an entry a build does
+not understand changes no cvar.
+
+**Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (remote config);
+TELE-26.
+
+### TELE-28 "This release and later" from the publish records
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | TELE-26 | todo |
+
+**Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §2 (TELE-26, condition 2), at done sweep 8.
+Since TELE-26 a remote config entry names its releases in `builds`, a list of release ids, and the
+telemetry spec says the config tool expands "this release and later" from the publish records. No
+such tool exists, so whoever writes a config document writes the list by hand, and an entry meant
+for later releases misses every release published after it was written.
+
+**Scope.**
+- The config authoring tool (telemetry, with packaging's publish records,
+  `builds/<release id>.json`) takes an entry marked "this release and later" and writes its
+  `builds` from the records, in publish order within the entry's channel.
+- When a release is published, the publish step adds its id to every entry marked "and later" for
+  its channel and signs the document again.
+- "Later" is publish order within a channel, so branches and hotfix lines are their own channels.
+
+**Tests.** Three releases published in order on one channel: an entry marked from the second gets
+the second and third; publishing a fourth adds it and the new signature verifies; a release on
+another channel is not added.
+
+**Done when.** The tests above; `cargo test -p euc_telemetry -p euc_package`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Packaging and telemetry: the tool signs with the same key and format as today; no
+manifest field changes.
+
+**Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (remote config);
+[packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (publishing); TELE-26.
+
+### TELE-29 The dedicated server stamps its crash reports with its release id
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | TELE-26 | todo |
+
+**Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §2 (TELE-26, condition 3), from TELE-26's
+Built paragraph ("Not done"), at done sweep 8. The client stamps its crash reports with its
+release id. The dedicated server reads its id from `EUC_RELEASE` (TELE-26), but its crash reports
+(`euc_diagnostics`) do not carry it, so a server crash is not matched to its release.
+
+**Scope.** The server host passes `euc_server::running_release()` to the crash handler as the
+client passes its installed release; a development server's reports say 0 (`dev`).
+
+**Tests.** A server crash report written with `EUC_RELEASE` set carries that id; without it, 0.
+
+**Done when.** The test above; `cargo test -p euc_server -p euc_diagnostics`;
+`cargo run -p xtask -- ci`.
+
+**Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (crash reports);
+TELE-26.
 
 ## Module rules for implementers
 

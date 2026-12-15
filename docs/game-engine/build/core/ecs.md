@@ -1173,7 +1173,7 @@ given-back claim from being used by the system that gave it back.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ECS-12a, ECS-12c | review |
+| P4 | L | ECS-12a, ECS-12c | done |
 
 **Goal.** In `ExecutorMode::Parallel` a function system starts as soon as every system it must
 follow has finished (its ordering predecessors and the earlier systems it conflicts with, the
@@ -1277,11 +1277,13 @@ fixture's Deterministic-against-Parallel comparison is `tests/headless.rs`' `det
 pool mode and none) pass unchanged. `bench_schedule_500_systems` (release, whole-world empty
 systems): 302 to 304 ns a system after, 303 to 307 before, 0.15 ms for 500.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 21: MARK WITH FILING (ECS-39); built in #1082 (`2b25b29c7`). Retro read in the ruling, with the whole executor read (`src/executor.rs`). `a_ready_system_starts_before_its_wave_mates_finish`, `ready_queue_matches_deterministic`, `priorities_reach_the_kernel`, `wave_alloc.rs`, the ECS-26 panic tests and the determinism step's headless comparison pass. One gap on the panic path is filed as ECS-39: a system handed to the kernel before a panic, and not started yet, still runs. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
+
 ### ECS-12e Ambiguities and cycles are errors in Deterministic mode
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-12a | review |
+| P4 | M | ECS-12a | done |
 
 **Goal.** As the module spec's Scheduling section and the `ecs.deterministic` setting say, a world
 in `ExecutorMode::Deterministic` refuses to run a schedule with an unallowed ambiguity or an order
@@ -1360,6 +1362,34 @@ golden moves; a moved golden is a finding.
   Deterministic.
 - **Guide.** `docs/guide/start.md` says a game orders its systems and how.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 9: MARK; built in #1075 (`e1e4f0d1a`). Retro read in the ruling. The one documented tick order replaces 293 engine pairs that ran in opposite orders by plugin install order, so the Review's rule (each resolved order is the insertion order it replaced) could not hold for them; delegated review confirms the order, and no determinism golden or test expectation moved. `deterministic_refuses_an_ambiguity`, `deterministic_refuses_a_cycle`, `parallel_still_runs_an_ambiguity`, `engine_worlds_have_no_ambiguity` and `chaining_in_planned_order_keeps_the_plan` pass, and so does the determinism step. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
+
+### ECS-39 A system handed to the kernel before a panic does not start
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ECS-12d | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep8-ruling.md` (ECS-12d's read of the executor), at done
+sweep 8. The module spec says that after a panic Parallel mode "finishes the systems already
+running, whose commands are kept, and starts no more" (ECS-12d). The ready queue stops spawning
+once a system panics (`State::stopped`, read in `drain`), but a system that `drain` handed to the
+kernel before the panic, and that no thread has started yet, still runs: `run_one` takes its slot
+and runs it without reading `stopped`.
+
+**Scope.** `run_one` reads `stopped` when it takes the slot. A job of a stopped segment gives its
+claim back, puts its body and prepared run back, and returns without running its system.
+
+**Tests.** In `tests/ready.rs`: two systems with no order between them, both spawned; the first
+panics while the second has not started (held behind a gate): the second never runs, its claim is
+given back, every body is back, and the panic reaches the caller.
+
+**Done when.** The test above; `cargo test -p euc_ecs --all-features` 20 times in a row;
+`cargo run -p xtask -- ci`.
+
+**Review.** No lock held while a system runs; a warm run still allocates nothing (`wave_alloc.rs`).
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (scheduling, panics); ECS-12d, ECS-26.
 
 ### ECS-13 `Relation<R>` and hierarchy v2
 

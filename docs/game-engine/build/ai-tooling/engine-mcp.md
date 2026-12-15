@@ -1940,7 +1940,7 @@ registry grows past the cap, and lowering `MAX_LIMIT` then is a schema change un
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | MCP-12 | review |
+| P4 | XS | MCP-12 | done |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 4 (MCP-12). `resources/read`
 and `resources/subscribe` of `euc://tasks/<id>` read the board directly (`McpServer::
@@ -1972,6 +1972,8 @@ subscription, and one granted `catalogue.read` gets both, with audit lines;
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (permissions, resources).
 
 **Built (review).** `McpServer` (`euc_engine_mcp/src/mcp.rs`) admits a live task read (`resources/read` of `euc://tasks/<id>`) and a `resources/subscribe` only when `Registry::permits(catalogue.read)`, the permission `tasks_get` needs, against the connection's grants and token. A refusal is JSON-RPC error `-32003` naming the permission. Each read and subscribe, allowed or refused, is an audit line (tool `resources/read` or `resources/subscribe`, args `{uri}`, the token id, `Denied` with the message when refused). `poll_updates` sends nothing to a connection without the permission, and `resources/templates/list` lists the task template only when it is granted; unsubscribing needs nothing. Stored results (`euc://result/…`) are unchanged. Test: `live_task_resources_answer_to_the_grants` (a `capture`-only connection is refused both and sees no template, with two `Denied` lines; a `catalogue.read` connection gets both, with two `Ok` lines). The permission model is the module's human review.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 17: MARK; built in #1078 (`29934cdd2`). `reviews/p4-other-ai-prs-ruling.md` §8b: CONFIRM (live task reads on `catalogue.read`, the module's human review of the permission model). `live_task_resources_answer_to_the_grants` passes. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
 
 ### MCP-43 A new game's repository points agents at the game guide
 

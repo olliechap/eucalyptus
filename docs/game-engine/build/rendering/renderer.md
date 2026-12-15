@@ -5090,7 +5090,7 @@ cull (by slot); the author may bound it while here.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | REND-52 | review |
+| P4 | S | REND-52 | done |
 
 **Goal.** Filed by the REND-52 done ruling (`reviews/done-sweep/sweep-all-d-ruling.md` row 13).
 REND-52 made `Renderer`, `GpuScene`, `ResourcePool` and `euc_renderer`'s own features free what
@@ -5130,6 +5130,8 @@ N `render_*` tool calls leave the device's labelled bytes where the first call l
 **Spec.** [renderer.md](../../modules/rendering/renderer.md); REND-52's Built paragraph (Choices).
 
 **Built (review).** Every shipped feature crate now answers `RenderFeature::destroy`, so a renderer dropped on a shared device gives back every buffer, texture, view, sampler and bind group its features made: materials (and `Drop` for `MaterialRuntime`: instance, terrain, foliage, volume and particle-fallback groups, decal and virtual-texture placeholders, built-in textures, samplers, the parameter buffer), lighting (probe pages, the temporal denoiser, light and probe buffers, the capture array and pool, lightmaps, surface cache and screen probes), environment (wind, atmosphere, fog and cloud GPU parts), post and its upscalers (`Upscaler::destroy`, default nothing; FSR's parameters), VFX (heap, field texture, GPU jobs and dummies), terrain and ground cover, geometry (culling's meshlet path, impostor atlases and pool, skinning), characters, HLOD proxies and virtual texturing (`VtGpu::destroy`: atlas, sampler, tables, parameters and groups; the feedback buffer and retired ones). Shared handles a clone can hold (the material bindings, the VT binding table, the ground cover handle) are cleared. The `render_*` agent tools draw on one device for the surface's life (`RenderSurface::device()`, replaced if lost; `RenderSurface` is `Clone` and a clone shares it). Tests: `euc_terrain_render/tests/feature_drop.rs` (the shipped 3D set, three rounds on one device: labelled bytes and every count back to the start; about 234 MB a round leaked before), `euc_renderer_vt` `the_feature_frees_its_atlas_and_tables_when_the_renderer_drops` (fails without the destroy), `euc_engine_mcp` `rendering_calls_share_one_device_and_leave_nothing_behind` (five rounds of capture, dump and timings). Geometry, characters and HLOD have no drop test of their own: no shipped test builds them together on one device, and they are noted for review. No `euc_rhi` change; the size was larger than S (eleven crates).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 14: MARK; built in #1071 (`35b42a676`). Retro read. `the_shipped_features_free_what_they_made_when_the_renderer_drops` (three rounds on one device, back to the start), `the_feature_frees_its_atlas_and_tables_when_the_renderer_drops` and `rendering_calls_share_one_device_and_leave_nothing_behind` pass on lavapipe. Geometry, characters and HLOD free their resources with no drop test of their own, as the Built paragraph says. No `euc_rhi` change. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
 
 ### REND-56 The steady frame's last allocations
 
