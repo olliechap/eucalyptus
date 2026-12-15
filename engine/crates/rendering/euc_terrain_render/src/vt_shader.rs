@@ -49,7 +49,11 @@ fn compose_surface(in: ComposeVsOut) -> MatTerrainSurface {
     let t = clamp(in.page.zw + local, vec2<i32>(0), size - vec2<i32>(1));
     let metres = vec2<f32>(u_terrain.eye.x) / vec2<f32>(size);
     var ground: TerrainGround;
-    ground.at = u_terrain.anchor.xz + (vec2<f32>(t) + 0.5) * metres;
+    // The textures wrap every side: texel `t` holds the ground whose distance from the area's
+    // start, less the start's own place in the texture (`eye.yz`), is `t`, modulo the side.
+    let side = u_terrain.eye.x;
+    let d = (vec2<f32>(t) + 0.5) * metres - u_terrain.eye.yz;
+    ground.at = u_terrain.anchor.xz + d - floor(d / side) * side;
     ground.at_dx = vec2<f32>(metres.x, 0.0);
     ground.at_dy = vec2<f32>(0.0, metres.y);
     let texel = tile_under(ground.at / u_terrain.anchor.w);
