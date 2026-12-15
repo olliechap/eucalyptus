@@ -184,6 +184,7 @@ impl Scene {
                 lod,
                 debug_view: TerrainDebugView::Off,
                 layer_map_size: MAP_SIZE,
+                ..TerrainRenderConfig::default()
             },
         );
         feature.sync(terrain);

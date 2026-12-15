@@ -6,7 +6,9 @@
 //! the depth-only fragment need nothing of the material; [`TERRAIN_DEPTH_WGSL`] puts the same
 //! vertex text behind the renderer's view prelude for the shadow pipeline. The G-buffer
 //! fragment finds the tile and its weights, has the material shade each layer that has
-//! weight there (`mat_terrain_layer`), and blends them by the material's shares.
+//! weight there (`mat_terrain_layer`), and blends them by the material's shares
+//! (`blend_ground` in [`TERRAIN_LAYERS_WGSL`], which the virtual texture's compose stages call
+//! too, TERR-06).
 //!
 //! A patch is drawn without a vertex buffer: vertex `n` of an instance is corner `n % 6` of
 //! quad `n / 6` of the 16 × 16 grid, and the instance's entry in `patches` places the grid.
@@ -27,11 +29,15 @@ struct TerrainParams {
     // fraction of each level's band spent blending.
     eye: vec4<f32>,
     ranges: array<vec4<f32>, 2>,
-    // x: levels; y: window cells per side; z: debug view (1 levels, 2 weights).
+    // x: levels; y: window cells per side; z: debug view (1 levels, 2 weights); w: 1 where
+    // the ground is read from the virtual textures (TERR-06).
     info: vec4<u32>,
     // xy: where the window's anchor is on the ground, in metres, wrapped every
     // GROUND_WRAP_M so it stays exact far from the world's origin.
     ground: vec4<f32>,
+    // The virtual textures (TERR-06): xy the window's anchor in their texture coordinates,
+    // z one over their side in metres. Read only where `info.w` is 1.
+    vt: vec4<f32>,
 };
 @group(1) @binding(0) var<uniform> u_terrain: TerrainParams;
 // x, z: the patch's first sample in the window; y: its level.
@@ -214,9 +220,10 @@ fn fs_terrain_depth(in: TerrainVsOut) {
 }
 "#;
 
-/// The G-buffer fragment and the layers at group 2. It follows a Terrain material's module
-/// and [`TERRAIN_GEOMETRY_WGSL`].
-pub const TERRAIN_SURFACE_WGSL: &str = r#"
+/// The layers at group 2 and the blend of a tile's layers at a point (`blend_ground`), which
+/// the per-pixel fragment and the virtual texture composer (TERR-06) share, so the two cannot
+/// drift. It follows a Terrain material's module and [`TERRAIN_GEOMETRY_WGSL`].
+pub const TERRAIN_LAYERS_WGSL: &str = r#"
 // Three rows a world layer: (colour, roughness); (blend contrast, tiling in metres, the
 // window anchor's place in the layer's tiling, in repeats); (as bits: which maps the layer
 // has in bits 0 to 2 and their array layer in bits 8 to 15, -, -, -).
@@ -330,6 +337,24 @@ fn shade_layers(weights: vec4<f32>, ids: u32, ground: TerrainGround, blend: ptr<
     }
 }
 
+// The layers of the tile under `texel` blended at `ground`: every layer with weight there
+// shaded by the material and averaged by its share.
+fn blend_ground(texel: TileTexel, ground: TerrainGround) -> MatTerrainSurface {
+    let params = slot_params[texel.slot];
+    let ids_a = bitcast<u32>(params.z);
+    let ids_b = bitcast<u32>(params.w);
+    var blend: MatTerrainBlend;
+    shade_layers(plane_weights(tile_weights_a, texel), ids_a, ground, &blend);
+    // Most tiles have four layers or fewer: the second plane is read only when used.
+    if (ids_b != 0xffffffffu) {
+        shade_layers(plane_weights(tile_weights_b, texel), ids_b, ground, &blend);
+    }
+    return mat_terrain_finish(blend);
+}
+"#;
+
+/// The per-pixel G-buffer fragment, `fs_terrain`. It follows [`TERRAIN_LAYERS_WGSL`].
+pub const TERRAIN_SURFACE_WGSL: &str = r#"
 @fragment
 fn fs_terrain(in: TerrainVsOut) -> MatTerrainOut {
     // Screen differences first: they may not be taken after a branch.
@@ -360,16 +385,7 @@ fn fs_terrain(in: TerrainVsOut) -> MatTerrainOut {
     ground.s.particle = vec4<f32>(0.0);
     ground.s.frame_size = vec2<f32>(1.0);
 
-    let params = slot_params[texel.slot];
-    let ids_a = bitcast<u32>(params.z);
-    let ids_b = bitcast<u32>(params.w);
-    var blend: MatTerrainBlend;
-    shade_layers(plane_weights(tile_weights_a, texel), ids_a, ground, &blend);
-    // Most tiles have four layers or fewer: the second plane is read only when used.
-    if (ids_b != 0xffffffffu) {
-        shade_layers(plane_weights(tile_weights_b, texel), ids_b, ground, &blend);
-    }
-    var surface = mat_terrain_finish(blend);
+    var surface = blend_ground(texel, ground);
     if (u_terrain.info.z == 1u) {
         surface.base_color = level_colour(in.level);
     } else if (u_terrain.info.z == 2u) {
@@ -379,7 +395,8 @@ fn fs_terrain(in: TerrainVsOut) -> MatTerrainOut {
 }
 "#;
 
-/// The stage's text after a Terrain material's module: the tiles, then the surface.
+/// The stage's text after a Terrain material's module: the tiles, the layers, then the
+/// per-pixel surface.
 pub fn terrain_wgsl() -> String {
-    format!("{TERRAIN_GEOMETRY_WGSL}{TERRAIN_SURFACE_WGSL}")
+    format!("{TERRAIN_GEOMETRY_WGSL}{TERRAIN_LAYERS_WGSL}{TERRAIN_SURFACE_WGSL}")
 }

@@ -867,7 +867,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-05, REND-04, REND-44 | todo |
+| P4 | L | TERR-05, REND-04, REND-44 | review |
 
 **Goal.** Terrain shading reads its blended layers from runtime virtual textures instead of
 blending up to eight layers per pixel every frame. Terrain is a producer on the renderer's
@@ -963,6 +963,48 @@ the 3% limit; `cargo run -p xtask -- ci`.
 **Review.** The composed and per-pixel paths share one blend source. No per-frame CPU allocation
 in the composer (invariant 5). `terrain.vt_compose` on reference hardware is REND-43's run, not
 this WP's.
+
+**Built.** As the steps say, with these changes, each for a reason found in the build:
+- Step 1's area. A texture of 2^20 texels a side (8 km at 128 texels a metre) has a page table
+  of 8,192² entries, 256 MB on the GPU and twice that on the CPU for each of the three, so each
+  texture is 2^17 texels (`VT_TEXELS`, 1,024 pages, about 5 MB of table) and covers 1,024 m at
+  the default. Remaking all three at every recentre would blank the ground every 3 s at
+  300 km/h, so the textures wrap (`VtAddress::Wrap`) and the area moves in steps of an eighth of
+  its side (`VtArea`): only the strips that came in are composed again, counted in
+  `terrain.vt_recentres`. Ground outside the area, and a band of `VT_EDGE` (1/32 of the side)
+  along its edge where the wrap puts the far side beside the near, blends per pixel.
+- Step 3's feedback. Each texture's pages are asked for only by its own feedback, so the three
+  write it in turn, frame by frame (as a material with several virtual textures does), not the
+  albedo alone.
+- Step 2's cap. The renderer had only its own cap, so `VirtualTextureDesc` gains
+  `max_composed_per_frame` (`with_compose_cap`), which `terrain.vt_pages_per_frame` sets;
+  changing it makes the textures again at the next frame.
+- The normal texture holds the blend's tangent-space normal as xyz, not xy, so the G-buffer
+  normalises the same vector the per-pixel path does.
+- Composed pages see the ground from straight above at time 0 (`compose_surface`): a Terrain
+  material that reads the view direction, the time or the world position other than through
+  the ground's uv shades differently in the two paths.
+- Stages: `cdlod_vt` (the G-buffer read, both paths, `info.w` choosing) and `vt_albedo`,
+  `vt_normal`, `vt_orm` (the compose stages, the material runtime's new `TerrainStage::targets`
+  for their one colour target and no depth). With `terrain.vt` off the feature registers
+  `cdlod` as before. `terrain_vt_stages()` gives a cook the four.
+- The two `tests/vt.rs` files the steps name are one, `tests/vt.rs`, on the GPU: the composer
+  runs only in a renderer. It holds `composed_pages_match_the_per_pixel_blend` (named in the
+  tests list as the `vt_gpu.rs` test), compose-once and a paint edit, a tile arriving, moving a
+  step, and `vt_off_creates_nothing`; `recentring_makes_every_page_stale` became
+  `moving_the_eye_a_step_recomposes_only_the_strip_that_came_in`. The composed atlas is checked
+  through the G-buffer against the per-pixel blend (albedo within 2 codes on flat colour, 12 on
+  the ramp; roughness within 0.02), not texel by texel against a CPU blend.
+
+**Measured.** `tests/vt_drive.rs` (CPU twin, 1080p, resolve feedback read 2 frames late,
+64 pages a frame, 90 s at 300 km/h on a weaving road): `terrain.vt_miss_ratio` 0.58% (row 1%,
+limit 3%); the area moved 77 times; 98,121 pages composed, 179 composed again. The worst single
+frame is 35%, at a step of the area. The test takes about 90 s in a debug build.
+
+**Still open.** `terrain.vt_compose` on reference hardware (REND-43). `terrain.vt_cache_size`
+stays unread: a person decides whether to retire it or read it as terrain's share of the
+renderer's atlas. Persistent marks (TERR-38). The far terrain past the area blends per pixel;
+a clipmap of coarser textures past it is not planned yet.
 
 ### TERR-38 Persistent marks in the terrain virtual texture
 

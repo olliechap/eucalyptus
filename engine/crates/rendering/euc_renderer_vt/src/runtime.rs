@@ -52,6 +52,10 @@ pub struct VirtualTextureDesc {
     pub fallback: [u8; 8],
     /// The ground the texture covers. `None`: no stamps land on it.
     pub area: Option<VtWorldArea>,
+    /// The most pages its producer is asked for in a frame, below
+    /// `r.vt.max_composed_per_frame`: the owner's own cap (terrain's
+    /// `terrain.vt_pages_per_frame`). `None`: the renderer's cap alone.
+    pub max_composed_per_frame: Option<u32>,
 }
 
 impl VirtualTextureDesc {
@@ -65,6 +69,7 @@ impl VirtualTextureDesc {
             address: VtAddress::Clamp,
             fallback: [0, 0, 0, 255, 0, 0, 0, 0],
             area: None,
+            max_composed_per_frame: None,
         }
     }
 
@@ -77,6 +82,14 @@ impl VirtualTextureDesc {
 
     pub fn with_address(self, address: VtAddress) -> Self {
         Self { address, ..self }
+    }
+
+    /// The texture with its own cap on pages composed a frame (at least one).
+    pub fn with_compose_cap(self, pages: u32) -> Self {
+        Self {
+            max_composed_per_frame: Some(pages.max(1)),
+            ..self
+        }
     }
 
     /// The header the system and the GPU keep for it: the layout at `page_texels`, and no file.

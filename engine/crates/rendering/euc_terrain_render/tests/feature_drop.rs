@@ -170,6 +170,7 @@ fn round(device: &Device) {
             lod: LodConfig::new(&[300.0, 600.0], 0.3).unwrap(),
             debug_view: TerrainDebugView::Off,
             layer_map_size: 64,
+            ..TerrainRenderConfig::default()
         },
     )))
     .expect("terrain");
