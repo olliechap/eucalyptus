@@ -71,6 +71,11 @@ harness = false
 name = "precise_alloc"
 harness = false
 
+# PHYS-48: a warm band answer allocates nothing, counted alone.
+[[test]]
+name = "band_alloc"
+harness = false
+
 # PHYS-25 PR B's R84(1): a warm move with the mover allocates nothing, counted alone.
 [[test]]
 name = "mover_alloc"

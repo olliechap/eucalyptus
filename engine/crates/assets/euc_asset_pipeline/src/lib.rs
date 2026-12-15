@@ -38,6 +38,7 @@ mod image_import;
 pub mod impostor_cook;
 pub mod ir;
 mod mesh;
+pub mod mesh_lod;
 pub mod mesh_processor;
 #[cfg(mesh)]
 mod obj_import;
@@ -45,6 +46,7 @@ pub mod placeholder;
 mod raster;
 mod scene_import;
 mod settings;
+pub mod sheet_manifest;
 pub mod sprite_sheet;
 mod texture;
 mod vt_cook;
@@ -60,7 +62,9 @@ pub use vt_cook::{
     VIRTUAL_TEXTURE_SUB_PATH, VT_COOK_VERSION,
 };
 // The virtual-texture layout and `MVTX` format the cook writes (APIPE-43).
-pub use content::{Content, ContentSource, SoundMedia, StreamedTexture};
+pub use content::{
+    Content, ContentSource, SoundMedia, StreamedMesh, StreamedScene, StreamedTexture,
+};
 pub use cook::{
     check_texture_usage, cook_memory_estimate, decode_audio, decode_material, decode_skeleton,
     importer_for, is_notice_file, texture_preview, texture_usage, texture_usage_in, Artifact,
@@ -104,6 +108,12 @@ pub use mesh::{
     SimplifyStats, MESHLET_CONE_WEIGHT, MESHLET_MAX_TRIANGLES, MESHLET_MAX_VERTICES,
     MESH_PROCESSOR_VERSION,
 };
+#[cfg(mesh)]
+pub use mesh_lod::cook_mesh_lods;
+pub use mesh_lod::{
+    is_mesh_lod_record, mesh_level_errors, split_mesh_levels, MeshLevel, MeshLodSettings,
+    MAX_MESH_LODS,
+};
 pub use mesh_processor::{
     MeshProcessor, MeshProcessorCtx, MeshProcessorInput, MeshProcessorOutput,
 };
@@ -121,6 +131,11 @@ pub use raster::{
 };
 pub use scene_import::{FBX_IMPORTER_VERSION, GLTF_IMPORTER_VERSION, OBJ_IMPORTER_VERSION};
 pub use settings::{ColorImages, CookExecution, PipelineSettings, FARM_BATCH_MISSES};
+pub use sheet_manifest::{
+    import_sheet_manifest, Facing, FirstFacing, ManifestClip, ManifestEvent, ManifestFrame,
+    ManifestLayout, ManifestMode, SheetManifest, MAX_SHEET_MANIFEST_BYTES, MSHEET_IMPORTER_VERSION,
+    SHEET_MANIFEST_FORMAT,
+};
 pub use sprite_sheet::{
     import_sprite_sheet, ClipEvent, ClipIr, ClipMode, SheetClip, SheetFrame, SheetLayout,
     SpriteSheetIr, MAX_SHEET_FRAMES, MAX_SHEET_JSON_BYTES, MAX_SHEET_RUN_ENTRIES, MAX_SHEET_SIDE,
@@ -552,12 +567,15 @@ pub enum AssetFormat {
     Json,
     /// `.sheet.json`: a sprite sheet description, read by the sprite sheet importer (APIPE-17).
     SpriteSheet,
+    /// `.msheet`: the engine's own sprite sheet manifest in RON, read by the manifest importer
+    /// (APIPE-18).
+    SheetManifest,
     /// `.voxbaked`: a baked voxel field (`MVXB`, voxel), packed as it is (APIPE-49).
     VoxelBaked,
 }
 
 impl AssetFormat {
-    pub const ALL: [AssetFormat; 24] = [
+    pub const ALL: [AssetFormat; 25] = [
         AssetFormat::Png,
         AssetFormat::Wav,
         AssetFormat::Gltf,
@@ -581,6 +599,7 @@ impl AssetFormat {
         AssetFormat::UiTemplate,
         AssetFormat::Json,
         AssetFormat::SpriteSheet,
+        AssetFormat::SheetManifest,
         AssetFormat::VoxelBaked,
     ];
 
@@ -630,6 +649,7 @@ impl AssetFormat {
             AssetFormat::UiTemplate => "mui",
             AssetFormat::Json => "json",
             AssetFormat::SpriteSheet => "sheet.json",
+            AssetFormat::SheetManifest => "msheet",
             AssetFormat::VoxelBaked => "voxbaked",
         }
     }
@@ -663,6 +683,7 @@ impl AssetFormat {
                 | AssetFormat::Ktx2
                 | AssetFormat::Obj
                 | AssetFormat::SpriteSheet
+                | AssetFormat::SheetManifest
         )
     }
 
@@ -706,6 +727,7 @@ impl AssetFormat {
             AssetFormat::UiTemplate => "UI template",
             AssetFormat::Json => "JSON data",
             AssetFormat::SpriteSheet => "Sprite sheet",
+            AssetFormat::SheetManifest => "Sprite sheet manifest",
             AssetFormat::VoxelBaked => "Baked voxel field",
         }
     }
