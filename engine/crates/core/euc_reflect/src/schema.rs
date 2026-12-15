@@ -388,7 +388,7 @@ fn function_entry(info: &'static FnInfo) -> Json {
 
 /// Canonical JSON text: object keys in byte order, arrays and objects one item per line with
 /// two-space indents, empty ones as `[]` and `{}`. Strings and numbers are `serde_json`'s.
-fn write_canonical(value: &Json, depth: usize, out: &mut String) {
+pub(crate) fn write_canonical(value: &Json, depth: usize, out: &mut String) {
     let indent = |out: &mut String, depth: usize| {
         out.push('\n');
         for _ in 0..depth {

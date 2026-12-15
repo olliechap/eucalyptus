@@ -2838,7 +2838,7 @@ fallback for app-less worlds only. Until then (a) holds.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | PHYS-31 | todo |
+| P4 | M | PHYS-31 | blocked: the seam plan (API) waits for review before its code |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-c-ruling.md` (PHYS-31). PHYS-31's Scope named
 D31's rows (two separate cuboid colliders flush at a seam and entered there,
@@ -2848,7 +2848,13 @@ nearest face, which at the seam can be sideways into the neighbour. PHYS-31's ba
 its part lists on the query path (`local_frame/band.rs`), so a band answer is outside the warm
 allocation-free guarantee.
 
-**Scope.**
+**Read first.** PHYS-31's Built note (the band, its `Not done here`); `euc_physics/src/local_frame/band.rs` (`solid_push`, `Solid`, `JOIN_TOL`); `query.rs` (`core_contact`, the handover and `hands_over`, `SceneQuery::contacts_local`); `character.rs` (`depenetrate`, its two phases and `StaticPushes`); `tests/composite_alloc.rs` and `faults::composite_queries` (how a no-allocation test is counted); D31's log `ci-logs/phys29-d31-entered-flush-pair.log` where it is kept.
+
+**Change.** `band.rs` (its lists on a thread scratch; the union across colliders below); `query.rs` (`contacts_local` merges the inside-band answers of separate static colliders); `faults.rs` (`band_queries`, and a D31 row builder); `tests/band_alloc.rs`; `Cargo.toml` (the test binary); the physics spec's Implementation status and progress.
+
+**API.** **Plan for review (the Scope asks for it before the code).** Where it lives: a scene-level union in `SceneQuery::contacts_local`, not the mover's loop. Every caller of the contact list (the mover's two depenetration phases today, any later one) then sees one push that clears the seam, and the mover keeps its one-contact-a-push loop and its crediting. How: while it gathers contacts, `contacts_local` keeps, for each static collider (not a character, not a kinematic mover) whose band answer found the capsule's core inside a solid (a cuboid, hull, their round forms, or a compound of them), that collider's pose and shape. When two or more did, it builds every such collider's solids in one query frame (world axes, the capsule's centre as origin, `f64`, as the band's frame), adds any other static solid within `JOIN_TOL` of the segment, and runs the band's `solid_push` over all of them: the axis that clears every one by the least travel, a collider the push would move the segment into joining the set. Their entries in the list become one entry with that push and depth, credited to the deepest collider (the lower handle on a tie), so sorting and the mover's crediting are unchanged. One collider inside, or a collider the band does not cover, keeps today's answer. Sheets (meshes and height fields) are left out of the union in this WP: their front-only rule is per sheet, and D31's rows are solids. Cost: nothing unless two band answers came back inside, which PHYS-29's M3 never saw in play; the colliders' solids come from the band's scratch, so it allocates nothing when warm. Determinism: the colliders are taken in handle order and every value is `f64` from the `f32` inputs with `+ − × ÷ sqrt`, as the band. **Allocations**: the band keeps its solids (their point, face and edge lists), sheets, axes and index lists on a per-thread scratch taken and put back around each answer, so a warm band answer allocates nothing; the whole-capsule query `core_contact` runs before it hands over is parry's and still allocates (665 allocations over the test's 15 queries), which is outside the band and left open.
+
+**Steps.**
 - A depenetration across colliders: a capsule entered at a seam between separate colliders gets
   the push that clears every overlapping collider at once, never into a neighbour, as PHYS-31's
   band does for one compound's parts. The plan says where it lives (the mover's depenetration
@@ -2860,9 +2866,15 @@ allocation-free guarantee.
 never into the neighbour, finite and deterministic. The allocation test reads 0 for a warm band
 answer. PHYS-31's rows and pins are unchanged.
 
+**Settings.** None.
+
 **Done when.** The tests above; `cargo test -p euc_physics`; `cargo run -p xtask -- ci`.
 
+**Review.** Every PHYS-31 row and pin holds bit for bit; the union runs only with two or more inside answers; the band's scratch is taken and put back on every path (no early return keeps it); no allocation on a warm band answer.
+
 **Spec.** [physics.md](../../modules/simulation/physics.md) (the core contact query); PHYS-31.
+
+**Built so far (in progress).** The band's lists are on a per-thread scratch (`band.rs`: `Scratch`, `solid_of` writing over a kept `Solid`, `solid_push` and `sheet_push` on index lists), so a warm band answer allocates nothing: `tests/band_alloc.rs` (15 answers over a cuboid, a hull, a two-cuboid compound at its seam, a mesh and a height field, sunk 1e-5 m, 1 cm and r/2, 1 km out; `faults::band_queries`). `cargo test -p euc_physics --features test-faults` passes with every PHYS-31 row and pin unchanged. The whole-capsule query `core_contact` runs before handing over is parry's and still allocates (665 allocations over those 15 queries through `core_contact`); skipping it when the band will answer changes PHYS-24's and PHYS-30's paths, so it is left for a person to file. The seam between separate colliders waits on the plan's review (API above); D31's rows come with it.
 
 ## Module rules for implementers
 

@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use euc_asset_pipeline::{
     cook_texture, decode_exr, decode_jpeg_texture, decode_ktx2, decode_png, decode_texture,
     decode_wav, encode_base64, encode_exr, encode_jpeg, encode_ktx2, encode_png, import_gltf_scene,
-    import_obj, import_sprite_sheet, make_glb, AssetError, Compression, CookedTexture, FbxWorker,
-    Pixels, SceneIr, SheetFrame, SpriteSheetIr, TextureIr, TextureUsage,
+    import_obj, import_sheet_manifest, import_sprite_sheet, make_glb, AssetError, Compression,
+    CookedTexture, FbxWorker, Pixels, SceneIr, SheetFrame, SpriteSheetIr, TextureIr, TextureUsage,
 };
 use euc_memory::CountingAllocator;
 
@@ -253,6 +253,32 @@ Connections:  {
 
 /// An Aseprite description of two 4x4 frames, one trimmed, in two direction rows, over
 /// `png_fixture`'s 8x8 image.
+/// An `.msheet` over [`png_fixture`]: a table with an offset frame and two directions.
+const MSHEET_FIXTURE: &str = r#"(
+    format: 1,
+    image: "hero.png",
+    directions: 2,
+    layout: Table(
+        anchor: (2, 4),
+        frames: [
+            (rect: (0, 0, 4, 4)),
+            (rect: (4, 0, 2, 3), offset: (1, 1)),
+            (rect: (0, 4, 8, 4), anchor: (4, 4)),
+        ],
+    ),
+    clips: [
+        (
+            name: "hop",
+            durations_ms: [100, 120],
+            mode: PingPong,
+            repeat: 2,
+            runs: [[0, 1], [1, 2]],
+            events: [(name: "land", frame: 1)],
+        ),
+    ],
+)
+"#;
+
 const SHEET_FIXTURE: &str = r##"{ "frames": {
   "hero 0": { "frame": { "x": 0, "y": 0, "w": 4, "h": 4 }, "rotated": false, "trimmed": false,
     "spriteSourceSize": { "x": 0, "y": 0, "w": 4, "h": 4 }, "sourceSize": { "w": 4, "h": 4 },
@@ -313,6 +339,16 @@ fn every_importer(scale: usize, fbx: usize) {
         SHEET_FIXTURE.as_bytes(),
         |b| {
             let _ = import_sprite_sheet("chars/hero.sheet.json", b, None, &mut |_| Ok(png.clone()));
+        },
+    );
+    // The manifest importer: its RON mutated over a valid image.
+    run(
+        "sprite sheet manifest",
+        0x4d53_4854,
+        scale,
+        MSHEET_FIXTURE.as_bytes(),
+        |b| {
+            let _ = import_sheet_manifest("chars/hero.msheet", b, None, &mut |_| Ok(png.clone()));
         },
     );
     run(
@@ -418,6 +454,18 @@ fn every_importer(scale: usize, fbx: usize) {
             let _ = SceneIr::decode(b);
         },
     );
+    let (sheet, warnings) = import_sheet_manifest(
+        "chars/hero.msheet",
+        MSHEET_FIXTURE.as_bytes(),
+        None,
+        &mut |path| {
+            assert_eq!(path, "chars/hero.png");
+            Ok(png_fixture())
+        },
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!((sheet.texture_size, sheet.directions), ([8, 8], 2));
     let worker = FbxWorker::with_program(env!("CARGO_BIN_EXE_eucalyptus-cook"));
     run(
         "fbx worker input",
@@ -577,6 +625,83 @@ fn long_lists_in_a_description_stay_within_the_allocation_bound() {
         assert!(largest <= MAX_ALLOCATION, "{what}: {largest} bytes at once");
         // Nothing near the size of the file is asked for either: the lists stop at their
         // limits, long before the file's 16 MiB of items.
+        assert!(largest <= 16 << 20, "{what}: {largest} bytes at once");
+    }
+}
+
+/// A manifest just under the 16 MiB limit with `body` in place of its clips, padded by `fill`.
+fn manifest_with(body: &str, fill: impl Fn(&mut String, usize)) -> String {
+    const LIMIT: usize = 16 << 20;
+    let mut text = String::with_capacity(LIMIT);
+    text.push_str(r#"(format: 1, image: "hero.png", "#);
+    let (head, tail) = body.split_once("...").expect("where the list goes");
+    text.push_str(head);
+    let room = LIMIT - text.len() - tail.len() - 1;
+    fill(&mut text, room);
+    text.push_str(tail);
+    text.push(')');
+    assert!(
+        text.len() <= LIMIT && text.len() > LIMIT - 64,
+        "{}",
+        text.len()
+    );
+    text
+}
+
+/// Every list a manifest holds is refused as it is read: frames, durations, runs and events,
+/// each filling the file at the 16 MiB limit with the smallest items it accepts.
+#[test]
+fn long_lists_in_a_manifest_stay_within_the_allocation_bound() {
+    let grid = r#"layout: Grid(frame: (1, 1)), "#;
+    let table = r#"layout: Table(frames: [(rect: (0, 0, 1, 1))]), "#;
+    let cases: [(&str, String, &'static str, &str); 6] = [
+        (
+            "many frames",
+            r#"layout: Table(frames: [...]), clips: []"#.to_string(),
+            "(rect:(0,0,1,1))",
+            "more than 65536 frames",
+        ),
+        (
+            "many clips",
+            format!("{grid}clips: [...]"),
+            r#"(name:"",durations_ms:[1])"#,
+            "more than 65536 clips",
+        ),
+        (
+            "many durations",
+            format!(r#"{grid}clips: [(name: "a", durations_ms: [...])]"#),
+            "1",
+            "more than 131072 durations in a clip",
+        ),
+        (
+            "many runs",
+            format!(r#"{table}clips: [(name: "a", durations_ms: [1], runs: [...])]"#),
+            "[]",
+            "more than 16 runs in a clip",
+        ),
+        (
+            "a long run",
+            format!(r#"{table}clips: [(name: "a", durations_ms: [1], runs: [[...]])]"#),
+            "0",
+            "more than 131072 frames in a run",
+        ),
+        (
+            "many events",
+            format!(r#"{grid}clips: [(name: "a", durations_ms: [1], events: [...])]"#),
+            r#"(name:"",frame:0)"#,
+            "more than 65536 events in a clip",
+        ),
+    ];
+    let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+    for (what, body, item, want) in cases {
+        let text = manifest_with(&body, repeated(item));
+        GLOBAL.reset_largest();
+        let result = import_sheet_manifest("chars/hero.msheet", text.as_bytes(), None, &mut |_| {
+            panic!("{what}: the image was read")
+        });
+        let largest = GLOBAL.largest_allocation();
+        let error = result.expect_err(what).to_string();
+        assert!(error.contains(want), "{what}: {error}");
         assert!(largest <= 16 << 20, "{what}: {largest} bytes at once");
     }
 }

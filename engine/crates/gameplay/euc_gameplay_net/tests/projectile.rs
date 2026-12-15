@@ -14,14 +14,14 @@ use euc_gameplay_net::{
     NetWeaponError, PredictedFireCancelled,
 };
 use euc_gameplay_weapons::{
-    ActiveWeapon, ProjectileShot, ShotImpact, Weapon, WeaponDef, WeaponId, WeaponLibrary,
-    WeaponsPlugin,
+    ActiveWeapon, ProjectileShot, ShotImpact, Weapon, WeaponDef, WeaponFired, WeaponId,
+    WeaponLibrary, WeaponsPlugin,
 };
-use euc_math::DVec3;
+use euc_math::{DVec3, Vec3};
 use euc_netcode::{
     InterpolationBuffer, InterpolationClock, Predicted, PredictedComponent, SpawnKey,
 };
-use euc_physics::drawn_transform;
+use euc_physics::{drawn_transform, Collider, RigidBody, ShapeRef, WorldTransform};
 use euc_replication::{Replicated, ReplicationRegistry};
 
 /// A three-rocket burst, flying straight.
@@ -828,4 +828,101 @@ fn a_replayed_duel_binds_weapons_and_projectiles_to_the_same_entities() {
         "the new weapon's projectiles named another weapon"
     );
     assert!(bindings > 1_000 && shots > 0);
+}
+
+/// ACHT-20: how far along the shot from the shooter's eye a long barrel's tip would be, and the
+/// thin wall ahead of the feet: past the capsule (radius 0.35 m), short of that muzzle.
+const MUZZLE_AHEAD: f32 = 0.9;
+const WALL_AHEAD: f32 = 0.45;
+
+/// The slug in slot 0, and a zero-thickness trimesh wall (no inside) `WALL_AHEAD`
+/// metres in front of the shooter's feet, across its line of fire, on the server only.
+fn arm_server_slug_at_wall(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
+    arm_server_slug(world, reg, pawns);
+    let feet = world.get::<WorldTransform>(pawns[0]).unwrap().position;
+    let wall = world.spawn();
+    world
+        .insert(
+            wall,
+            WorldTransform::at(feet.offset(Vec3::new(WALL_AHEAD, 0.0, 0.0))),
+        )
+        .unwrap();
+    world.insert(wall, RigidBody::fixed()).unwrap();
+    world
+        .insert(
+            wall,
+            Collider::new(ShapeRef::TriMesh {
+                vertices: vec![
+                    Vec3::new(0.0, 0.0, -2.0),
+                    Vec3::new(0.0, 3.0, -2.0),
+                    Vec3::new(0.0, 3.0, 2.0),
+                    Vec3::new(0.0, 0.0, 2.0),
+                ],
+                indices: vec![[0, 1, 2], [0, 2, 3]],
+            }),
+        )
+        .unwrap();
+    world.insert_resource(Wall(wall, feet.0.x + f64::from(WALL_AHEAD)));
+}
+
+/// The server's thin wall and its x.
+#[derive(Clone, Copy)]
+struct Wall(Entity, f64);
+
+impl euc_ecs::Resource for Wall {}
+
+/// ACHT-20: the server launches a projectile from the shooter's eye, never from a muzzle, so a
+/// barrel clipped through a thin wall cannot put the spawn point past it: the slug, 3.3 m a
+/// tick, is stopped at the wall on the server, which no sweep would catch from the muzzle.
+#[test]
+fn a_projectile_from_a_muzzle_through_a_thin_wall_is_stopped_at_the_wall() {
+    let mut scene = armed(one_burst, arm_server_slug_at_wall);
+    scene.connect_and_own();
+    let fire = script_start(&scene) + 30;
+    until_server_before(&mut scene, fire);
+    let (wall, wall_x, feet_x) = {
+        let w = scene.server_world.lock().unwrap();
+        let feet = w.get::<WorldTransform>(scene.pawns[0]).unwrap().position;
+        let Wall(wall, x) = *w.resource::<Wall>().unwrap();
+        (wall, x, feet.0.x)
+    };
+    let mut impacts = Vec::new();
+    let mut fired = Vec::new();
+    for _ in 0..60 {
+        scene.frame();
+        let mut w = scene.server_world.lock().unwrap();
+        impacts.extend(w.read_events::<ShotImpact>());
+        fired.extend(w.read_events::<WeaponFired>());
+        for s in w.query::<&ProjectileShot>().iter(&w) {
+            assert!(
+                s.position.0.x <= wall_x,
+                "a server projectile at x {} is past the wall at {wall_x}",
+                s.position.0.x
+            );
+        }
+    }
+    // The server launched it from the eye (the over-the-shoulder aim turns the line toward
+    // what the camera sees on the wall), with the would-be muzzle on that line past the wall.
+    assert_eq!(fired.len(), 1, "one shot on the server: {fired:?}");
+    let (origin, dir) = (fired[0].origin.0, fired[0].dir);
+    assert!((origin.x - feet_x).abs() < 1e-3, "from the eye: {origin:?}");
+    let muzzle_x = origin.x + f64::from(dir.x * MUZZLE_AHEAD);
+    assert!(
+        origin.x < wall_x && muzzle_x > wall_x,
+        "the wall ({wall_x}) is between the eye ({}) and the would-be muzzle ({muzzle_x})",
+        origin.x
+    );
+    assert_eq!(impacts.len(), 1, "one impact on the server: {impacts:?}");
+    assert_eq!(impacts[0].hit.entity, Some(wall), "the slug hit the wall");
+    let at = impacts[0].hit.position.0.x;
+    assert!(
+        (at - wall_x).abs() < 0.1,
+        "the slug stopped at the wall ({wall_x}), not at {at}"
+    );
+    let mut w = scene.server_world.lock().unwrap();
+    assert_eq!(
+        w.query::<&ProjectileShot>().iter(&w).count(),
+        0,
+        "spent on the wall"
+    );
 }
