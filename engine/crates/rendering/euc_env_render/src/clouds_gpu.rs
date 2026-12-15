@@ -1216,6 +1216,28 @@ pub(crate) struct CloudGpu {
     pub no_history: [Texture; 4],
 }
 
+impl CloudGpu {
+    /// Frees its noises, cover and shadow maps, history stand-ins, buffers and sampler
+    /// (REND-55).
+    pub(crate) fn destroy(self, device: &Device) {
+        let maps = [
+            self.cover_map.map(|(texture, _)| texture),
+            self.shadow.map(|(texture, _)| texture),
+        ];
+        for texture in [self.shape, self.detail, self.cover_noise]
+            .into_iter()
+            .chain(maps.into_iter().flatten())
+            .chain(self.no_history)
+        {
+            device.destroy_texture(texture);
+        }
+        for buffer in [self.uniform, self.sky_pick, self.shadow_pick] {
+            device.destroy_buffer(buffer);
+        }
+        device.destroy_sampler(self.noise_sampler);
+    }
+}
+
 fn layout(
     device: &Device,
     label: &str,

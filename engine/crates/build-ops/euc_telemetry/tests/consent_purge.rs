@@ -160,6 +160,7 @@ fn the_kill_switch_purges_the_spool() {
                 rollout_percent: 100,
                 region: None,
                 build_min: None,
+                builds: Vec::new(),
             }],
         };
         SignedConfig::sign(&doc, &seed).unwrap().to_bytes().unwrap()

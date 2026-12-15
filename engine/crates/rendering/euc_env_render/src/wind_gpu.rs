@@ -272,6 +272,15 @@ fn pair(value: f64) -> (f32, f32) {
 }
 
 impl WindGpu {
+    /// Frees its buffers (REND-55).
+    pub(crate) fn destroy(self, device: &Device) {
+        for buffer in [self.uniform, self.heights.0, self.factors.0] {
+            device.destroy_buffer(buffer);
+        }
+    }
+}
+
+impl WindGpu {
     pub fn new(ctx: &PrepareContext<'_>) -> Result<Self, RenderError> {
         let device = ctx.device;
         let comp = ShaderStages::COMPUTE;

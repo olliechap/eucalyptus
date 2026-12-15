@@ -242,6 +242,25 @@ fn the_closure_comes_from_cargo_tree_and_metadata() {
     assert!(prove_features(&crates, &features).is_err());
 }
 
+/// TELE-26: the image's environment carries its release id under the name the server host
+/// reads, so a shipped server's telemetry names its release and not `dev`.
+#[test]
+fn the_image_carries_its_release_id_for_the_server() {
+    use euc_package::server_image::RELEASE_ENV;
+    assert_eq!(RELEASE_ENV, euc_telemetry::RELEASE_ENV);
+    let layout = static_image();
+    let config = layout.config().unwrap();
+    let want = format!("{RELEASE_ENV}={}", layout.image.build_id.to_hex());
+    assert_eq!(config["config"]["Env"], serde_json::json!([want]));
+    let value = want.split_once('=').unwrap().1;
+    assert_eq!(
+        euc_telemetry::BuildId::from_release_env(Some(value))
+            .unwrap()
+            .0,
+        layout.image.build_id.0
+    );
+}
+
 #[test]
 fn runs_as_non_root() {
     let config = static_image().config().unwrap();

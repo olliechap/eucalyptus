@@ -227,6 +227,16 @@ impl VisReader {
         Some(frame)
     }
 
+    /// The views that hold record space.
+    pub(crate) fn views(&self) -> Vec<ViewId> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect()
+    }
+
     /// Frees `view`'s record space: the view is gone (REND-46).
     pub(crate) fn forget(&self, device: &Device, view: ViewId) {
         let mut views = self.0.lock().unwrap_or_else(PoisonError::into_inner);

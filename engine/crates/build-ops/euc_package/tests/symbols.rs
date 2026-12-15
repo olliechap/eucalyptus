@@ -1267,3 +1267,145 @@ fn a_shipped_binary_names_no_build_machine_folder() {
     assert!(holds("/build/src/main.rs"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A program built as a shipping profile builds (line tables, a GNU build-id), which prints
+/// where its own `crash_here` sits. `crash_here` spans lines 4 to 7 of `fixture.rs`.
+const LINE_FIXTURE: &str = r#"use std::io::Write;
+
+#[inline(never)]
+fn crash_here(x: u64) -> u64 {
+    let y = (x * 3) ^ (x >> 7);
+    y + 1
+}
+
+fn bias() -> usize {
+    let exe = std::env::current_exe().unwrap();
+    let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+    for line in maps.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() >= 6 && fields[2] == "00000000" && std::path::Path::new(fields[5]) == exe {
+            let start = fields[0].split('-').next().unwrap();
+            return usize::from_str_radix(start, 16).unwrap();
+        }
+    }
+    panic!("the executable is not in /proc/self/maps");
+}
+
+fn main() {
+    let f = crash_here as fn(u64) -> u64 as usize;
+    writeln!(std::io::stdout(), "{:x} {}", f - bias(), crash_here(std::hint::black_box(4))).unwrap();
+}
+"#;
+
+/// PKG-30: `euc-package symbolicate` (through `symbolicate_report`) gives file and line from the
+/// store's debuginfo, as ingest does, and names without lines when the store has none.
+#[test]
+fn symbolicate_shows_file_and_line_from_the_stored_debuginfo() {
+    let dir = temp("lines");
+    std::fs::write(dir.join("fixture.rs"), LINE_FIXTURE).unwrap();
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let remap = format!("--remap-path-prefix={}=/build", dir.display());
+    let status = Command::new(rustc)
+        .current_dir(&dir)
+        .args([
+            "--edition",
+            "2021",
+            "-C",
+            "opt-level=2",
+            "-C",
+            "debuginfo=line-tables-only",
+            "-C",
+            "link-arg=-Wl,--build-id=sha1",
+            &remap,
+            "fixture.rs",
+            "-o",
+            "fixture",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success(), "the fixture did not compile");
+    let out = Command::new(dir.join("fixture")).output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let offset = u64::from_str_radix(text.split_whitespace().next().unwrap(), 16).unwrap();
+    let binary = std::fs::read(dir.join("fixture")).unwrap();
+
+    // A report whose innermost frame returns into `crash_here`, loaded at some base.
+    let base = 0x5555_0000_0000_u64;
+    let report = |id: ModuleId| CrashReport {
+        build_id: "dev".into(),
+        session: "1".into(),
+        kind: CrashKind::Panic,
+        message: "boom".into(),
+        thread: "main".into(),
+        frames: vec![format!("0x{:x}", base + offset + 4)],
+        tail: Vec::new(),
+        time_unix_ms: 0,
+        modules: vec![euc_diagnostics::symbols::CrashModule {
+            name: "fixture".into(),
+            id,
+            base,
+            start: 0,
+            size: binary.len() as u64,
+        }],
+        attachments: Vec::new(),
+    };
+
+    let names_only = dir.join("names");
+    let id = publish_symbols(&names_only, &binary, false)
+        .unwrap()
+        .module()
+        .clone();
+    let (frames, named) = symbolicate_report(&names_only, &report(id.clone())).unwrap();
+    assert_eq!(named, 1);
+    assert!(
+        frames[0].starts_with("fixture::crash_here+0x"),
+        "{frames:?}"
+    );
+    assert!(
+        !frames[0].contains(" at "),
+        "no debuginfo, no line: {frames:?}"
+    );
+
+    let with_lines = dir.join("lines");
+    publish_symbols(&with_lines, &binary, true).unwrap();
+    let (frames, named) = symbolicate_report(&with_lines, &report(id)).unwrap();
+    assert_eq!(named, 1);
+    let (name, location) = frames[0].split_once(" at ").expect("a file and line");
+    assert!(name.starts_with("fixture::crash_here+0x"), "{frames:?}");
+    let (file, line) = location.rsplit_once(':').unwrap();
+    assert!(file.ends_with("fixture.rs"), "{location}");
+    let line: u32 = line.parse().unwrap();
+    assert!((4..=7).contains(&line), "{location}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// PKG-30: a shipping pack's `--symbols` keeps the unstripped file by default; a dev pack only
+/// when asked.
+#[test]
+fn a_shipping_pack_stores_debuginfo_by_default() {
+    let store = PathBuf::from("store");
+    let debuginfo = |policy| match policy {
+        SymbolsPolicy::Publish { debuginfo, .. } => debuginfo,
+        other => panic!("{other:?}"),
+    };
+    assert!(debuginfo(SymbolsPolicy::publish(
+        store.clone(),
+        true,
+        false,
+        false
+    )));
+    assert!(!debuginfo(SymbolsPolicy::publish(
+        store.clone(),
+        true,
+        false,
+        true
+    )));
+    assert!(!debuginfo(SymbolsPolicy::publish(
+        store.clone(),
+        false,
+        false,
+        false
+    )));
+    assert!(debuginfo(SymbolsPolicy::publish(store, false, true, false)));
+}

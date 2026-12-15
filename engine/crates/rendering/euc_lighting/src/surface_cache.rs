@@ -651,14 +651,42 @@ pub struct GiMeshDesc {
     pub gpu: Option<GiMeshGpu>,
 }
 
-/// A GI mesh's renderer mesh and its materials (LGT-43): the static mesh in the renderer's
-/// [`euc_renderer::MeshPool`], and each range of its indices with the renderer material (an
-/// instance of the material system) that shades it. The mesh must be the one the cards and the
-/// field were cooked from, in the same space.
+/// A GI mesh as the renderer draws it (LGT-43): each part, a range of a static mesh's indices
+/// in the renderer's [`euc_renderer::MeshPool`] with the renderer material (an instance of the
+/// material system) that shades it. The parts may share one mesh or each name a mesh of its own
+/// (LGT-52: a cooked scene mesh's parts, as the client already draws them, so the capture needs
+/// no second upload). Together they must be the mesh the cards and the field were cooked from,
+/// in the same space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GiMeshGpu {
+    pub parts: Vec<GiMeshPart>,
+}
+
+/// One part of a [`GiMeshGpu`]: `indices` of `mesh`'s own index range, shaded by `material`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GiMeshPart {
     pub mesh: MeshHandle,
-    pub parts: Vec<(Range<u32>, MaterialId)>,
+    pub indices: Range<u32>,
+    pub material: MaterialId,
+}
+
+impl GiMeshGpu {
+    /// Parts that are ranges of one mesh's indices.
+    pub fn one_mesh(
+        mesh: MeshHandle,
+        parts: impl IntoIterator<Item = (Range<u32>, MaterialId)>,
+    ) -> Self {
+        Self {
+            parts: parts
+                .into_iter()
+                .map(|(indices, material)| GiMeshPart {
+                    mesh,
+                    indices,
+                    material,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// A material's flat outputs, for [`capture_cards_flat`]: what a material graph with constant
@@ -1247,7 +1275,7 @@ impl SurfaceCache {
         let mut used = BTreeSet::new();
         for p in self.instances.values() {
             if let Some(gpu) = &self.meshes[&p.instance.mesh.0].gpu {
-                used.extend(gpu.parts.iter().map(|(_, m)| *m));
+                used.extend(gpu.parts.iter().map(|p| p.material));
             }
         }
         used

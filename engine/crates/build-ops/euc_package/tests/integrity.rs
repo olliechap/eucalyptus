@@ -350,7 +350,9 @@ fn a_tampered_sidecar_an_untrusted_package_or_a_loose_file_is_refused() {
     assert!(server_image(&[manifest.clone(), manifest], false, false).is_err());
     let layout = server_image(&[], false, false).unwrap();
     let config = layout.config().unwrap();
-    assert_eq!(config["config"]["Env"], serde_json::json!([]));
+    let env = config["config"]["Env"].as_array().unwrap();
+    assert_eq!(env.len(), 1, "only the release id (TELE-26): {env:?}");
+    assert!(env[0].as_str().unwrap().starts_with("EUC_RELEASE="));
     assert_eq!(
         config["config"]["Labels"]["org.eucalyptus.accepted-manifests"],
         ""

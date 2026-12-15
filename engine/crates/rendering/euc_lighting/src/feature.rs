@@ -2544,6 +2544,64 @@ impl RenderFeature for LightingFeature {
         s.view_captures.remove(&view);
     }
 
+    /// Frees every view's state, then the feature-wide resources: the light and probe
+    /// buffers, the capture array and its views, the probe pages, the denoiser's parameters,
+    /// the fallbacks, look-up tables and samplers, and the shared GI caches and captures
+    /// (REND-55).
+    fn destroy(&mut self, device: &Device) {
+        let views: Vec<ViewId> = self.views.keys().copied().collect();
+        for view in views {
+            self.forget_view(device, view);
+        }
+        self.denoiser.destroy(device);
+        for grown in [self.light_buffer.take(), self.probe_buffer.take()]
+            .into_iter()
+            .flatten()
+        {
+            device.destroy_buffer(grown.buffer);
+        }
+        for view in self.pool_views.drain(..) {
+            device.destroy_texture_view(view);
+        }
+        if let Some(array) = self.capture_array.take() {
+            device.destroy_texture(array.texture);
+        }
+        self.probe_pages.destroy(device);
+        if let Some(gpu) = self.gpu.take() {
+            for texture in gpu.ltc.into_iter().chain([
+                gpu.dummy_color,
+                gpu.model_fallback,
+                gpu.occlusion_fallback,
+                gpu.cube_fallback,
+                gpu.capture_fallback,
+                gpu.lightmap.no_target,
+            ]) {
+                device.destroy_texture(texture);
+            }
+            device.destroy_texture_view(gpu.dummy_shadow.view);
+            device.destroy_texture(gpu.dummy_shadow.texture);
+            for sampler in [gpu.ltc_sampler, gpu.sampler, gpu.lightmap.sampler] {
+                device.destroy_sampler(sampler);
+            }
+        }
+        let mut s = self.shared.lock();
+        for (_, (texture, _)) in s.captured.drain() {
+            device.destroy_texture(texture);
+        }
+        if let Some((array, _)) = s.capture_pool.take() {
+            device.destroy_texture(array.texture);
+        }
+        if let Some(gpu) = s.surface_cache_gpu.take() {
+            gpu.destroy(device);
+        }
+        if let Some(gpu) = s.radiance_cache_gpu.take() {
+            gpu.destroy(device);
+        }
+        if let Some(gpu) = s.screen_probes_gpu.take() {
+            gpu.destroy(device);
+        }
+    }
+
     fn rebuilding(&self) -> bool {
         self.replacing.is_some()
     }

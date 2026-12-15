@@ -985,7 +985,7 @@ loopback ingest, and `without_a_usable_debuginfo_file_a_frame_keeps_its_name_alo
 `euc_build` plan goldens and pre-merge step names.
 
 Still open:
-- Packer hook (`euc_package`, owned elsewhere): `euc-package symbolicate` turns on
+- Packer hooks, all three built by PKG-30 (review). Packer hook (`euc_package`, owned elsewhere): `euc-package symbolicate` turns on
   `euc_diagnostics/debuginfo` and calls `symbols::symbolicate_located` with
   `LineTables::locate_return_addresses` over the store's `debuginfo`, so the command line shows
   lines as ingest does.
@@ -1163,7 +1163,7 @@ included. The game's privacy notice says what, if anything, is sent before you c
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | PKG-14 | todo |
+| P4 | S | PKG-14 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 11 (PKG-14), from its Built
 notes "for the telemetry owner". A release id is packaging's content-derived 128-bit `build_id`,
@@ -1172,17 +1172,31 @@ which has no order, but remote config compares `build.0 >= u128::from(build_min)
 release and later" reaches older builds too. And the dedicated server host still takes its
 `BuildId` from its caller, not from its installed manifest.
 
-**Scope.** Propose how a config entry names the builds it applies to (for example a release
+**Read first.** PKG-14's Built paragraph and `reviews/done-sweep/sweep-all-a1-ruling.md` row 11; `euc_telemetry/src/config.rs` (`ConfigEntry`, `ConfigCache::apply`, `values`); `euc_telemetry/src/event.rs` (`BuildId`); `euc_server/src/lib.rs` (`ServerTelemetryDesc`, the host's `TelemetryClient`); `euc_package/src/server_image.rs` (the image config) and `verify.rs` (`installed_release`); `euc_client/src/client.rs` (`running_release`).
+
+**Change.** `euc_telemetry/src/config.rs`, `event.rs`, `lib.rs` and the tests that build entries; `euc_server/src/lib.rs` and its test; `euc_package/src/server_image.rs` and its `server_image` and `integrity` tests; `euc_client/tests/net_hosts.rs`; the `web_net_server` fixture.
+
+**API.** `ConfigEntry::builds: Vec<String>` (release ids; `build_min` kept readable but retired) and `MAX_ENTRY_BUILDS`; `euc_telemetry::RELEASE_ENV` and `BuildId::from_release_env`; `euc_server::running_release()`; `ServerTelemetryDesc::build` becomes `Option<BuildId>`; `euc_package::server_image::RELEASE_ENV`.
+
+**Steps.** Propose how a config entry names the builds it applies to (for example a release
 sequence number recorded in the manifest, or a list of release ids from the publish record), with
 its migration for documents that carry `build_min`; a person decides, then build it with a test
 that an older release is not matched. The server host reads its release id with
 `euc_package::installed_release` as the client does, and a dev server reports `dev`.
 
+**Tests.** `euc_telemetry` `an_entry_for_a_later_release_does_not_reach_an_earlier_one` (a later release with a numerically smaller id is matched and the earlier one is not; a dev build never; `build_min` and a malformed id ignored with reasons) and `the_release_env_reads_a_release_id`; `euc_package` `the_image_carries_its_release_id_for_the_server`, with `integrity`'s empty-set case now holding only the release id.
+
+**Settings.** None.
+
 **Done when.** The decision recorded; `cargo test -p euc_telemetry -p euc_package`; a test that
 an entry for a later release does not apply to an earlier one; `cargo run -p xtask -- ci`.
 
+**Review.** The choice between a release list and an ordered sequence is recorded in the Built paragraph; old builds refuse a document with `builds` (deny_unknown_fields), as with TELE-14's field; no setting changes.
+
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (remote config);
 [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (the manifest); PKG-14.
+
+**Built (review).** Decision (taken under Ollie's standing instruction for this batch to go with the recommended option; a person confirms in review): an entry names its releases in `builds`, a list of release ids, not an ordered sequence. Release ids are content-derived and nothing assigns releases an order today (no channel or publish counter exists), so a list is exact and needs no manifest change; the config tool expands "this release and later" from the publish records. Migration: `build_min` stays readable and an entry carrying it is ignored with a reason naming `builds`; builds before TELE-26 refuse a document with `builds`. Deviation: a server image has no installed manifest, so the server cannot use `installed_release`; the image config's `Env` sets `EUC_RELEASE` to its `build_id` and `euc_server::running_release` reads it, 0 (`dev`) without it. `cargo test -p euc_telemetry -p euc_server` and `euc_package --features tools` (`server_image`, `integrity`) pass. Not done: the server does not yet stamp its crash reports' release (`euc_diagnostics`), which the client does.
 
 ## Module rules for implementers
 

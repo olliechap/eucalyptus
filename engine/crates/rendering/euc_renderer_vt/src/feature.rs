@@ -1263,6 +1263,19 @@ impl RenderFeature for VirtualTextureFeature {
         ]
     }
 
+    fn destroy(&mut self, device: &Device) {
+        for (_, gpu) in std::mem::take(&mut self.gpus) {
+            gpu.destroy(device);
+        }
+        if let Some(feedback) = self.feedback.take() {
+            device.destroy_buffer(feedback.buffer);
+        }
+        for (_, buffer) in self.retired.drain(..) {
+            device.destroy_buffer(buffer);
+        }
+        *self.bindings.lock().unwrap_or_else(|e| e.into_inner()) = VtBindingTable::default();
+    }
+
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         if self.error.is_some() {
             return Ok(());

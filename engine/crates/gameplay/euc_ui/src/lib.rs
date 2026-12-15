@@ -103,8 +103,8 @@ pub use agent_surface::{UiSurface, UI_SCREENS};
 pub use euc_ui_core::UiError;
 
 pub use bridge::{
-    menu_context, ui_actions, UiInputBridge, MENU_CONTEXT, MENU_PRIORITY, UI_ACCEPT, UI_BACK,
-    UI_NAVIGATE, UI_POINT,
+    menu_context, pointer_context, ui_actions, UiInputBridge, MENU_CONTEXT, MENU_PRIORITY,
+    POINTER_CONTEXT, POINTER_PRIORITY, UI_ACCEPT, UI_BACK, UI_NAVIGATE, UI_POINT,
 };
 pub use draw::{turn, DrawCmd, DrawList, ImageId, ImageStore, Occluder, Placement, UiImage};
 pub use driver::{UiDriver, UiKey, UiNodeInfo};

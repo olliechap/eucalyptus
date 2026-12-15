@@ -92,6 +92,8 @@ package options:
                                    then strip it (a shipping Linux package needs this or
                                    --no-symbols)
   --debuginfo                      with --symbols: also keep the unstripped binary in the store
+                                   (the default for --shipping and server images, so crash
+                                   reports get file and line; --no-debuginfo leaves it out)
   --no-symbols                     strip without publishing; crashes cannot be read
 
 package --target linux-server (the dedicated server's OCI image; no signing key):
@@ -172,6 +174,7 @@ const SWITCHES: &[&str] = &[
     "dev",
     "release",
     "debuginfo",
+    "no-debuginfo",
     "no-symbols",
     "no-wasm-opt",
 ];
@@ -394,9 +397,10 @@ fn package(args: &Args) -> Result<(), String> {
         "engine",
         "symbols",
         "debuginfo",
+        "no-debuginfo",
         "no-symbols",
     ])?;
-    let symbols = symbols_policy(args)?;
+    let symbols = symbols_policy(args, args.switch("shipping"))?;
     let store = match args.get("store") {
         Some(text) => PcStore::parse(text).ok_or_else(|| format!("unknown store {text:?}"))?,
         None => PcStore::Sideload,
@@ -635,13 +639,15 @@ fn server_image(args: &Args, target: &str) -> Result<(), String> {
         "engine",
         "symbols",
         "debuginfo",
+        "no-debuginfo",
         "no-symbols",
         "accepted",
         "accepted-unsigned",
         "trust",
         "dev",
     ])?;
-    let symbols = symbols_policy(args)?;
+    // A server image is a shipped build (server-ship), so it keeps its debuginfo by default.
+    let symbols = symbols_policy(args, true)?;
     let (accepted, accepted_unsigned, accepted_dev) = accepted_clients(args)?;
     let target = PlatformTarget::parse_server(target).ok_or_else(|| {
         format!(
@@ -840,15 +846,17 @@ fn web_game(metadata: &str, manifest: &Path) -> Result<(String, PathBuf), String
     Ok((name.to_string(), workspace))
 }
 
-/// `--symbols <dir>`, `--no-symbols` or neither.
-fn symbols_policy(args: &Args) -> Result<SymbolsPolicy, String> {
+/// `--symbols <dir>`, `--no-symbols` or neither. A `shipping` pack keeps the unstripped file
+/// in the store unless `--no-debuginfo` (PKG-30); another only with `--debuginfo`.
+fn symbols_policy(args: &Args, shipping: bool) -> Result<SymbolsPolicy, String> {
+    let (on, off) = (args.switch("debuginfo"), args.switch("no-debuginfo"));
+    if on && off {
+        return Err("give --debuginfo or --no-debuginfo, not both".into());
+    }
     match (args.path("symbols"), args.switch("no-symbols")) {
         (Some(_), true) => Err("give --symbols or --no-symbols, not both".into()),
-        (Some(store), false) => Ok(SymbolsPolicy::Publish {
-            store,
-            debuginfo: args.switch("debuginfo"),
-        }),
-        (None, _) if args.switch("debuginfo") => Err("--debuginfo needs --symbols".into()),
+        (Some(store), false) => Ok(SymbolsPolicy::publish(store, shipping, on, off)),
+        (None, _) if on || off => Err("--debuginfo and --no-debuginfo need --symbols".into()),
         (None, true) => Ok(SymbolsPolicy::Declined),
         (None, false) => Ok(SymbolsPolicy::Unset),
     }
@@ -892,18 +900,27 @@ fn build_release(args: &Args, game: &Game) -> Result<PathBuf, String> {
     let host = PlatformTarget::host(PcStore::Sideload).ok_or("unknown host")?;
     let cross = host.triple() != game.target.triple();
     let bin = args.get("bin").unwrap_or(&game.name).to_string();
-    let mut command = std::process::Command::new(cargo());
-    command
+    // The shipping profile through build-system's plan (PKG-30): line tables, the folder
+    // remap the pack's path check wants, and the profile's codegen options.
+    use euc_package::release_build::{release_build_plan, RELEASE_PROFILE};
+    let profile = euc_build::BuildProfile::get_or_engine(&game.engine, RELEASE_PROFILE)?;
+    let plan = release_build_plan(
+        &profile,
+        &game.name,
+        &bin,
+        cross.then(|| game.target.triple()),
+        &game.features,
+        &euc_build::BuildSettings::load(&game.engine.join("..")),
+        &euc_build::BuildHost::detect(&game.engine),
+    );
+    println!(
+        "build: cargo {} (profile {RELEASE_PROFILE})",
+        plan.args.join(" ")
+    );
+    let status = std::process::Command::new(cargo())
         .current_dir(&game.engine)
-        .args(["build", "--release", "-p", &game.name, "--bin", &bin]);
-    if cross {
-        command.args(["--target", game.target.triple()]);
-    }
-    if !game.features.is_empty() {
-        command.args(["--features", &game.features.join(",")]);
-    }
-    println!("build: cargo build --release -p {} --bin {bin}", game.name);
-    let status = command
+        .args(&plan.args)
+        .envs(plan.env.iter().map(|(k, v)| (k, v)))
         .status()
         .map_err(|err| format!("cargo build: {err}"))?;
     if !status.success() {

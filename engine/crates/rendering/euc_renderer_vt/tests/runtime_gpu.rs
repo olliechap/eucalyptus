@@ -375,3 +375,69 @@ fn a_producer_composes_every_page_where_the_table_says() {
     rig.check_page(&atlas, PageKey::new(id, 0, 6, 5), 1);
     rig.check_page(&atlas, PageKey::new(id, 0, 1, 2), 2);
 }
+
+/// A producer that draws nothing, so the test owns no GPU resources of its own.
+struct Blank;
+
+impl VtPageProducer for Blank {
+    fn compose_pages(
+        &mut self,
+        _pages: &[VtPageRequest],
+        _graph: &mut RenderGraph,
+        _ctx: &VtComposeContext<'_>,
+    ) {
+    }
+}
+
+/// REND-55: a renderer with the feature, drawn and dropped, gives back every texture, buffer
+/// and bind group the feature made (its atlas, indirection tables, parameters and feedback).
+#[test]
+fn the_feature_frees_its_atlas_and_tables_when_the_renderer_drops() {
+    let Some(device) = Device::headless_for_test() else {
+        return;
+    };
+    let held = |device: &Device| {
+        device.wait_idle().expect("idle");
+        device.collect_garbage();
+        let m = device.memory_report();
+        (m.textures, m.buffers, m.views, m.samplers, m.bind_groups)
+    };
+    let mut start = None;
+    for round in 0..3 {
+        let mut r = Renderer::new(&device, RendererDesc::default()).expect("renderer");
+        let feature = VirtualTextureFeature::new(
+            VtSettings {
+                atlas_size: 2048,
+                ..VtSettings::default()
+            },
+            VtPageFormat::Rgba8Unorm,
+            VtPages::Custom(Box::new(NoPages)),
+        );
+        let vt = feature.handle();
+        r.add_feature(Box::new(feature)).expect("vt feature");
+        let desc = VirtualTextureDesc::new(TEXELS, TEXELS, VtPageFormat::Rgba8Unorm)
+            .with_area(VtWorldArea::new(WorldPos::ORIGIN, [AREA_M, AREA_M]));
+        vt.add_runtime(NAME, &desc, Box::new(Blank))
+            .expect("runtime texture");
+        let view = View::perspective(ViewId(0), WorldPos(DVec3::new(0.0, 2.0, 8.0)), 1.0, 64, 64);
+        for _ in 0..3 {
+            r.render(&FrameInput {
+                views: std::slice::from_ref(&view),
+                time: 0.0,
+            })
+            .expect("frame");
+        }
+        assert!(
+            vt.bindings().lock().unwrap().textures.contains_key(NAME),
+            "the texture has its atlas"
+        );
+        drop(r);
+        drop(vt);
+        let now = held(&device);
+        // The first round's renderer makes the device's interned and shared objects.
+        match start {
+            None => start = Some(now),
+            Some(s) => assert_eq!(now, s, "round {round} left GPU objects behind"),
+        }
+    }
+}
