@@ -395,9 +395,11 @@ pub struct ColorTargetDecl {
 /// them from the compiled graph into the pass's context allocates nothing (REND-56). A pass
 /// that declares more keeps them in a list, and the RHI refuses its render pass as before.
 #[derive(Clone, Debug)]
-enum ColorTargets {
-    Inline([ColorTargetDecl; COLOR_TARGETS_INLINE], usize),
-    Listed(Vec<ColorTargetDecl>),
+struct ColorTargets {
+    inline: [ColorTargetDecl; COLOR_TARGETS_INLINE],
+    len: usize,
+    /// Every target, when there are more than fit inline; empty (and unallocated) otherwise.
+    listed: Vec<ColorTargetDecl>,
 }
 
 /// The RHI's colour attachment limit.
@@ -413,33 +415,40 @@ impl ColorTargets {
     };
 
     fn new(decls: &[ColorTargetDecl]) -> Self {
+        let mut targets = Self::default();
         if decls.len() <= COLOR_TARGETS_INLINE {
-            let mut inline = [Self::UNUSED; COLOR_TARGETS_INLINE];
-            inline[..decls.len()].copy_from_slice(decls);
-            Self::Inline(inline, decls.len())
+            targets.inline[..decls.len()].copy_from_slice(decls);
+            targets.len = decls.len();
         } else {
-            Self::Listed(decls.to_vec())
+            targets.listed = decls.to_vec();
         }
+        targets
     }
 
     fn as_slice(&self) -> &[ColorTargetDecl] {
-        match self {
-            Self::Inline(inline, len) => &inline[..*len],
-            Self::Listed(list) => list,
+        if self.listed.is_empty() {
+            &self.inline[..self.len]
+        } else {
+            &self.listed
         }
     }
 
     fn as_mut_slice(&mut self) -> &mut [ColorTargetDecl] {
-        match self {
-            Self::Inline(inline, len) => &mut inline[..*len],
-            Self::Listed(list) => list,
+        if self.listed.is_empty() {
+            &mut self.inline[..self.len]
+        } else {
+            &mut self.listed
         }
     }
 }
 
 impl Default for ColorTargets {
     fn default() -> Self {
-        Self::Inline([Self::UNUSED; COLOR_TARGETS_INLINE], 0)
+        Self {
+            inline: [Self::UNUSED; COLOR_TARGETS_INLINE],
+            len: 0,
+            listed: Vec::new(),
+        }
     }
 }
 
@@ -836,7 +845,9 @@ impl RenderGraph {
             .and_then(|cache| cache.lists.take())
             .unwrap_or_default();
         lists.origins.clear();
-        lists.origins.extend(self.resources.iter().map(|r| r.origin));
+        lists
+            .origins
+            .extend(self.resources.iter().map(|r| r.origin));
         let compiled = CompiledGraph::assemble(schedule, lists, &mut infos, hit);
         if let Some(cache) = cache {
             // What is left of this frame's graph starts the next one (REND-53).
@@ -3112,10 +3123,7 @@ impl ResourcePool {
         frame: u64,
     ) -> Result<HistoryView, RenderError> {
         let desc = &desc.physical();
-        let stale = self
-            .history
-            .get(key)
-            .is_some_and(|pair| pair.desc != *desc);
+        let stale = self.history.get(key).is_some_and(|pair| pair.desc != *desc);
         if stale && let Some(pair) = self.history.remove(key) {
             device.destroy_texture(pair.a);
             device.destroy_texture(pair.b);

@@ -450,7 +450,7 @@ impl DirectionalLight {
             1.0,
         ];
         let mut out = [0; 64];
-        for (bytes, v) in out.chunks_exact_mut(4).zip(values) {
+        for (bytes, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(values) {
             bytes.copy_from_slice(&v.to_le_bytes());
         }
         out
@@ -1581,8 +1581,7 @@ impl RenderFeature for DeferredFeature {
 
     fn prepare(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         // Forward passes' stand-in light; a lighting feature later in the order replaces it.
-        self.light
-            .set_forward_light(ctx.scene.forward_light_mut());
+        self.light.set_forward_light(ctx.scene.forward_light_mut());
         if let Some(gpu) = &mut self.gpu {
             gpu.refresh_models(
                 ctx.device,
