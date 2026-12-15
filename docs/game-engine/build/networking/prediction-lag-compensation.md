@@ -1345,6 +1345,151 @@ checksum test; a person reviews the determinism requirement.
 
 **Spec.** Task slicing step 8.
 
+**Goal.** A game whose whole simulation is small and deterministic (fighting, arcade, sports, the
+P1 game if it adds online play) runs 2 to 8 players in GGPO-style rollback: every player
+simulates every frame with the others' inputs predicted as their last, keeps a whole-world
+snapshot a frame, and on a late real input restores and re-simulates up to
+`netcode.rollback.max_frames`. Checksums of confirmed frames, exchanged every
+`netcode.rollback.checksum_interval` frames, catch a desync within one interval. Nothing in the
+shooter path (prediction, reconcile, lag compensation) changes or is used. Expanded from the
+outline against `main` at `2b25b29c7`.
+
+**Read first.** Module spec: Rollback mode, What to build item 19, the Rust API's rollback block
+and `NetcodeError`, the settings table (`netcode.rollback.*`), the budget row `bench_rollback_8`,
+Acceptance and Test plan rows for rollback, and the GGPO and `backroll` rows of the third-party
+table (reference only, never a dependency). `euc_ecs`: `world_rollback.rs` (`WorldRollbackSet`,
+`capture_world_into`, `restore_world`, `WorldRestore`, `timeline`), `World::state_view_ron` and
+`state_hash`, `ExecutorMode`, `run_schedule`. `euc_math::det` (`set_strict`, `is_strict`).
+`euc_input::frame` (`InputFrame`, `write_redundant`, `read_redundant`, the schema hash).
+`euc_transport` (`Endpoint`, `loopback_pair`, `LoopbackNet`, channels). In `euc_netcode`:
+`faults.rs` (the loopback fault model the prediction tests use) and `channels.rs`.
+
+**Change.**
+- `euc_netcode`: new `rollback/` module (`session.rs`, `link.rs`, `relay.rs`, `wire.rs`), behind
+  no feature; it links nothing the shooter path does not already link (`euc_ecs`, `euc_input`,
+  `euc_math`, `euc_transport`), and no async runtime.
+- **Session.** `RollbackSession::new` refuses `NotDeterministic` unless the world's executor is
+  `ExecutorMode::Deterministic` and `euc_math::det::is_strict()` is true; this is the
+  determinism requirement a person reviews. It takes the game's `WorldRollbackSet` (the spec's
+  signature has none; the set is what makes the snapshot whole) and preallocates a ring of
+  `max_rollback_frames + 1` `WorldSnapshot`s, filled by `capture_world_into` before each frame is
+  stepped, so the steady state allocates nothing.
+- **Inputs.** Local input for frame `f` is added with `add_local_input` and scheduled for
+  `f + input_delay_frames`. Each frame's inputs reach the world as the `RollbackInputs` resource
+  (frame, one `InputFrame` a player, a predicted mask), written by the session before every step
+  and re-simulated step; the game's systems read it and never the device. A missing remote input
+  is predicted as that player's last real one (none: the default frame). When a real input
+  differs from the prediction, the next `advance` restores the earliest differing frame's snapshot
+  and re-steps to the present with `world.run_schedule()`. A real input that matches changes
+  nothing.
+- **Stall and pacing.** If the oldest unconfirmed frame is `max_rollback_frames` behind, `advance`
+  steps nothing and reports `stalled`. Each input message carries its sender's newest frame, and
+  `RollbackReport::frame_advantage` (local frame less the average of the remotes', over the last
+  second) tells the game to wait a frame when it is ahead by more than one; the session never
+  sleeps or owns the loop.
+- **Checksums.** A frame is confirmed when every player's real input for it has arrived and it
+  was stepped with them. When a confirmed frame is a multiple of `checksum_interval`, the session
+  hashes its state (`World::state_view_ron` and FNV-1a 64, the hash every determinism check in
+  the engine reads) and sends `(frame, hash)`. The text is kept until every remote's hash for that
+  frame has arrived (at most two intervals' texts). A different hash stops the session:
+  `advance` returns `Desync { frame, local, remote }`, and `desync()` gives a `DesyncInfo` with the
+  frame, the player, both hashes and the local state text, which `write_dump(dir)` writes as
+  `rollback-desync-<frame>-p<player>.ron`; each player writes its own, and an agent diffs them.
+- **Link.** `RollbackLink` is the session's only view of the network: `send(to, bytes)` and
+  `recv`. `LoopbackRollbackNet::new(players, faults)` links N sessions in one process with the
+  loopback fault model (delay, jitter, loss, reorder). `RelayedLink` runs over one
+  `euc_transport` client connection to a `RollbackRelay`, a small server type that forwards each
+  input message to the other players and checks every checksum it forwards (it never simulates);
+  it is `RollbackTopology::Relayed`, the settings default. `RollbackTopology::PeerToPeer` is the
+  same relay run inside one player's process with the others connecting to it, limited to 2
+  players here (the host's own link is loopback); direct mesh links and NAT traversal are not
+  built.
+- **Wire.** One unreliable message per frame a player: version, frame, ack (newest frame received
+  from each player), the last `input_delay_frames + 3` input frames through
+  `InputFrame::write_redundant`, and any pending `(frame, hash)` pairs. The input schema hash is
+  checked at session start (`RollbackHello`, reliable); a mismatch refuses the session.
+- Settings already exist and stay as declared; this WP reads `netcode.rollback.input_delay`,
+  `max_frames`, `checksum_interval` and `topology` through `RollbackConfig::from_settings` and
+  makes them `live: true` (read at session start, never mid-session). No new setting.
+- No new crate and no third-party dependency.
+
+**API.**
+
+```rust
+// euc_netcode::rollback
+pub struct RollbackConfig {
+    pub players: u8,                 // 2..=8
+    pub input_delay_frames: u8,      // 0..=3
+    pub max_rollback_frames: u8,     // 1..=8
+    pub checksum_interval: u16,      // frames, 1..
+    pub topology: RollbackTopology,
+}
+pub enum RollbackTopology { PeerToPeer, Relayed }
+pub struct RollbackInputs { pub frame: u64, pub inputs: Vec<InputFrame>, pub predicted: u8 }
+pub struct RollbackReport {
+    pub frame: u64, pub stepped: u32, pub rolled_back: u32, pub stalled: bool,
+    pub confirmed: u64, pub frame_advantage: f32,
+}
+pub struct DesyncInfo { pub frame: u64, pub player: u8, pub local: u64, pub remote: u64, pub local_state: String }
+pub trait RollbackLink { fn send(&mut self, to: Option<u8>, bytes: &[u8]); fn recv(&mut self) -> Option<(u8, Vec<u8>)>; }
+
+impl RollbackSession {
+    pub fn new(cfg: RollbackConfig, local: u8, world: &World, set: WorldRollbackSet,
+               link: Box<dyn RollbackLink>) -> Result<RollbackSession, NetcodeError>;
+    pub fn add_local_input(&mut self, player: u8, frame: InputFrame) -> Result<(), NetcodeError>;
+    pub fn advance(&mut self, world: &mut World) -> Result<RollbackReport, NetcodeError>;
+    pub fn desync(&self) -> Option<&DesyncInfo>;
+    pub fn stats(&self) -> RollbackStats; // frames, rollbacks, frames re-simulated, longest rollback, stalls, checksums compared
+}
+```
+
+`advance` drops the spec's `tick_schedule` argument: the world owns its `Tick` schedule
+(`World::run_schedule`). Both deviations from the spec's signatures are recorded in the spec's
+Implementation status.
+
+**Steps.**
+1. `wire.rs`: the message and hello, with round-trip and malformed-input unit tests (no panic on
+   any byte string; a fuzz target beside the input frame's).
+2. `session.rs` on a `LoopbackRollbackNet`: inputs, prediction, restore and re-step, stall,
+   confirmation, checksums, desync.
+3. `relay.rs` and `RelayedLink` over `euc_transport`'s loopback pair, then `PeerToPeer` as the
+   in-process relay.
+4. The P1-scale fixture and `bench_rollback_8`; docs.
+
+**Tests** (`euc_netcode/tests/rollback.rs`, on the P1-scale world ECS-23's `bench_world_rollback_8`
+builds, its systems reading `RollbackInputs`):
+- `two_players_on_a_clean_link_never_roll_back` with input delay 2 and one-frame latency.
+- `a_late_input_rolls_back_and_matches_a_run_that_had_it_on_time`: every player's state hash at
+  every confirmed frame equals a single-process reference run fed all inputs on time, over 600
+  frames at 5 % loss with jitter, for 2, 4 and 8 players.
+- `a_rollback_past_the_window_stalls_and_resumes`.
+- `a_divergent_system_is_caught_within_one_checksum_interval` (the spec's Test plan row): one
+  player's world runs one extra system that nudges one component from frame 100; both sessions
+  report `Desync` at the first checksummed frame at or after 100, and the dumps differ in that
+  component only. A clean run of the same length reports none.
+- `a_world_not_in_deterministic_mode_is_refused` (parallel executor; strict maths off).
+- `mismatched_input_schemas_refuse_the_session`.
+- `the_relay_forwards_and_checks_and_never_simulates` and the 2-player `PeerToPeer` run over
+  `euc_transport` loopback.
+- `tests/alloc.rs`: 600 frames with rollbacks allocate nothing in `advance` outside the checksum
+  frames.
+- Bench `bench_rollback_8` (one restore and eight re-stepped frames with captures, the P1-scale
+  world): budget 2 ms, limit 4 ms, measured in release and written in the Implementation status.
+
+**Settings.** `netcode.rollback.input_delay`, `netcode.rollback.max_frames`,
+`netcode.rollback.checksum_interval` and `netcode.rollback.topology` become `live: true`.
+
+**Done when.** `cargo test -p euc_netcode`; `cargo bench -p euc_netcode --bench rollback` inside
+budget; `cargo run -p xtask -- ci`.
+
+**Review.** Networking code: a person reviews it. A person reviews the determinism requirement
+(the deterministic executor and strict maths, refused otherwise), and whether `PeerToPeer` as a
+relay inside one player's process is the right first meaning of that topology.
+
+**Follow-ups to add on review.** Direct peer links with NAT traversal for more than 2
+`PeerToPeer` players; a `netcode_rollback` agent tool (stats and the desync dump); spectators
+fed confirmed inputs.
+
 ### NETC-10 150-player benches and owned vehicles
 
 | Milestone | Size | Depends on | Status |
