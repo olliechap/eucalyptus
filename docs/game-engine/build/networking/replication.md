@@ -2331,7 +2331,7 @@ spec's two-argument form is recorded as a deviation.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REPL-04 | todo |
+| P4 | M | REPL-04, ECS-38 | todo |
 
 **Scope.**
 - `Spawn` names a template and carries its state as a delta against the template's defaults.
@@ -2353,6 +2353,63 @@ spec's two-argument form is recorded as a deviation.
   its `docs/engine-improvements.md`, and this WP moves to P3b.
 
 **Spec.** What to build items 3 and 6; Data formats (Event message, Spawn); "Baseline resolution".
+
+**Goal.** A `Spawn` names a registered template by a 16-bit id and carries only the replicated
+values that differ from the template's defaults; the client spawns from its own copy, and the
+`Spawn` is the entity's first baseline, so the first snapshot after it is a delta and every
+entity's first send is about half what it is now. Expanded from the outline against `main` at
+`2b25b29c7`; it waits on ECS-38 (entity templates), added to Depends on by this expansion.
+
+**Read first.** Module spec: What to build items 3 and 6, Data formats (Event message, Spawn),
+"Baseline resolution", the `NetReplicate` API. ECS-38 (the template runtime and its encoded
+defaults). `euc_replication`: `wire.rs` (Spawn, `SpawnBatch`, `WIRE_VERSION`, `hello_version`),
+`registry.rs` (hashes, `register_class`), `server.rs` and `client.rs` (spawn path, REPL-10's
+join and its `EUC_REPL10_BURST_JOIN` hook), the ring and baselines (REPL-04).
+
+**Decisions taken here** (recorded in the spec's Implementation status):
+- **Registration and hash.** A game registers the templates it replicates with
+  `ReplicationRegistryBuilder::template(asset)` on both ends. `finish` sorts them by `AssetId`,
+  numbers them (`NetTemplateId`, u16, at most 65,535), and computes `template_table_hash`: blake3
+  over each template's id and the encoded defaults of its replicated components only (cosmetic
+  and unreplicated values do not change the hash). The `Hello` carries it beside the schema and
+  class-table hashes, and a mismatch refuses the connection (`TemplateTableMismatch`). Folding it
+  into the class-table hash was rejected: the two change for different reasons, and a separate
+  value names the cause.
+- **A template the client does not hold** cannot reach it once the hashes agree. A server entity
+  whose `NetReplicate::template` is not registered spawns as today (full state, template id
+  none), counted in `SendReport::unregistered_templates` with one warning a template.
+- **The `Spawn` is a baseline.** A reliable `Spawn` at tick `t` holds the entity's full
+  replicated state at `t` as a delta against the template; once transport acks it, `t` is the
+  client's baseline for that entity, so the next snapshot deltas against it instead of sending
+  full state. A baseline that leaves the ring falls back to the template's defaults, not to full
+  state, which closes "Baseline resolution"'s REPL-19 note.
+- **Authored classes.** `NetReplicate` in authored data (a template or a level payload) names its
+  class by `NetClassDesc::name`; `NetClass` is resolved at registry finish and at template load,
+  and an unknown name is refused there.
+- `WIRE_VERSION` 8 (after REPL-18's 7; whichever lands first takes 7). `SpawnBatch` entries are
+  written by the same function and re-pinned with it. REPL-10's test-only burst hook
+  (`EUC_REPL10_BURST_JOIN`, `wire::hello_version`) is removed.
+
+**Change.** `euc_replication`: `NetTemplateId`, the builder's `template`, the template table and
+its hash, the `Hello` field, the `Spawn` body (template id, then a changed-component mask and the
+changed values, each by the component's existing delta codec against the default), the client's
+spawn from template, baseline on ack, the template floor in the ring, class names in authored
+`NetReplicate`, and the hook's removal. No new setting, crate or dependency.
+
+**Tests.**
+- A spawned pawn from a template with two changed components: the `Spawn` holds those two only;
+  the client's entity equals the server's (the oracle comparison, every tick, at 5 % loss).
+- The first snapshot after an acked `Spawn` is a delta: bytes for the first second of 200
+  template spawns are at most 0.6 of the main-branch figure, measured and written down.
+- A baseline out of the ring deltas against the template.
+- Mismatched template tables refuse the connection; an unregistered template spawns full state
+  and counts.
+- A template naming an unknown class is refused at load.
+- REPL-10's join tests pass without the hook; wire and batch goldens re-pinned.
+
+**Done when.** `cargo test -p euc_replication -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
+
+**Review.** Networking code: a person reviews it, and the four decisions above.
 
 ### REPL-20 Change-driven reliable sends
 
