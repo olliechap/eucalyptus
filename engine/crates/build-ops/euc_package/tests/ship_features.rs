@@ -115,9 +115,12 @@ fn a_clean_game_passes_the_check_and_is_built() {
         text.contains("ship features ok: fixture_game turns on no dev-only or test-only"),
         "{text}"
     );
+    // Through the shipping profile's plan (PKG-30): line tables, and the game's package.
+    assert!(text.contains("build: cargo build --release"), "{text}");
     assert!(
-        text.contains("build: cargo build --release -p fixture_game"),
+        text.contains("-p fixture_game --bin fixture_game (profile client-ship)"),
         "{text}"
     );
+    assert!(text.contains("debug=\"line-tables-only\""), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }

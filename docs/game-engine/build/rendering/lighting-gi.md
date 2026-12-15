@@ -7834,7 +7834,7 @@ criteria"; LGT-46's and LGT-47's Built paragraphs.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-50 | todo |
+| P4 | S | LGT-50 | review |
 
 **Goal.** Filed by the LGT-50 done ruling (`reviews/done-sweep/sweep-all-d-ruling.md` row 7).
 `Client::spawn_scene` draws a cooked scene mesh's parts as separate renderer meshes, so LGT-50
@@ -7843,7 +7843,13 @@ that second upload): every cooked GI mesh's geometry is on the GPU twice, a cost
 the world. Afterwards the capture reads geometry the client has already uploaded, and a cooked
 GI mesh costs no second copy.
 
-**Scope.** Either the capture names the parts' own meshes (a mesh and its material ranges per
+**Read first.** LGT-50's Built paragraph (Deviations); LGT-43's `GiMeshGpu` and `card_capture_gpu.rs` (how a job draws a mesh's index ranges from the pool's one vertex and index buffer); `euc_client/src/scene_spawn.rs` (`load_gi_meshes`, the parts `MeshPool::upload_parts` makes).
+
+**Change.** `euc_lighting/src/surface_cache.rs` (`GiMeshGpu` as parts, `GiMeshPart`, `GiMeshGpu::one_mesh`), `card_capture_gpu.rs` (each part's range from its own mesh), `lib.rs` (export); `euc_client/src/scene_spawn.rs` (the capture names the parts' meshes; the second upload and its clean-up go); `euc_materials/tests/card_capture.rs` (`one_mesh`).
+
+**API.** `GiMeshGpu { parts: Vec<GiMeshPart> }` and `GiMeshPart { mesh: MeshHandle, indices: Range<u32>, material: MaterialId }`, replacing `GiMeshGpu { mesh, parts: Vec<(Range<u32>, MaterialId)> }`; `GiMeshGpu::one_mesh(mesh, parts)` builds the old shape. The capture names the parts' own meshes (the Scope's first option): card capture already draws a part at a time from the pool's shared buffers, so several meshes into one card cost nothing, and the renderer keeps drawing parts as it does.
+
+**Steps.** Either the capture names the parts' own meshes (a mesh and its material ranges per
 part, if card capture can draw several meshes into one card), or the client uploads a cooked
 scene mesh once with its index ranges and draws its parts from it; the PR says which and why,
 for the renderer and lighting owners. GI instance lifetimes are unchanged. Report GPU memory
@@ -7854,8 +7860,14 @@ changes; if one must, its version moves.
 pending, green over most texels and red over the rest), and asserts that registering the GI
 mesh uploads no mesh of its own (the device's labelled bytes, or the mesh pool's count).
 
+**Settings.** None.
+
 **Done when.** `cargo test -p euc_client --features world --test gi_scene` on lavapipe;
 `cargo run -p xtask -- check-plan`; `cargo run -p xtask -- ci`.
 
+**Review.** A part whose mesh is gone or skinned leaves the card on its CPU capture, as a missing mesh did; a part range past its mesh draws nothing, as before. GI instance lifetimes and cooked payloads are unchanged.
+
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Global illumination"
 item 3); LGT-50's Built paragraph (Deviations).
+
+**Built (review).** The capture names the parts' own meshes (the Scope's first option), for the renderer and lighting owners: card capture already draws one part at a time from the mesh pool's shared vertex and index buffers, so several meshes into one card cost nothing, and the renderer's part drawing needs no change. `GiMeshGpu` is now `{ parts: Vec<GiMeshPart> }`, each part a mesh, a range of its indices and a material; `GiMeshGpu::one_mesh(mesh, parts)` builds the earlier shape (the material system's `card_capture` test uses it). `Client::spawn_scene` names each part's LOD 0 mesh, the one `MeshPool::upload_parts` made for drawing, and the second upload and its clean-up are gone. A part whose mesh is gone or skinned leaves the card on its CPU capture, as a missing mesh did; a part range past its mesh draws nothing, as before. GPU memory: `gi_scene`'s crate grows the mesh pool by 24 vertices and 36 indices (1,584 bytes at 60 bytes a static vertex and 4 an index), where it grew by twice that (3,168 bytes) before; a scene of many static meshes saves each cooked GI mesh's whole vertex and index size in the same way (computed from the pool's strides, not measured on a separate scene). `gi_scene` asserts the growth, keeps its results (cards captured on the GPU with none pending, green over most texels and red over the rest) and passes on lavapipe; `card_capture` passes; clippy is clean. No cooked payload changes; GI instance lifetimes are unchanged.

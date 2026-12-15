@@ -441,7 +441,7 @@ the dedicated server host still takes its `BuildId` from its caller, and remote 
 no order (both noted for the telemetry owner); `EUC_BUILD_IDENTITY`, the soak's source-tree
 identity, is a different thing and stays.
 
-Still open, filed as TELE-26 (sweep-all-a1-ruling row 11): remote config's `build_min` against an id with no order, and the dedicated server's id from its manifest.
+Still open, filed as TELE-26 (sweep-all-a1-ruling row 11): remote config's `build_min` against an id with no order, and the dedicated server's id from its manifest. TELE-26 (review) answered both: entries name releases in `builds`, and the server image sets `EUC_RELEASE`.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a1-ruling.md` row 11: MARK WITH FILING (TELE-26); built in #988 (`c048aecb2`); on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
@@ -1202,7 +1202,7 @@ Person check, met: the architect (delegated) approved the `("euc_package", "euc_
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TELE-20, PKG-29 | todo |
+| P4 | S | TELE-20, PKG-29 | review |
 
 **Goal.** Filed by the TELE-20 done ruling (`reviews/done-sweep/batch44-ruling-a.md` TELE-20). TELE-20 gave symbolicated crashes a file and line at ingest, and named three packer hooks it left
 unbuilt. After this WP:
@@ -1218,10 +1218,22 @@ unbuilt. After this WP:
 **Read first.** TELE-20's Built paragraph and Still open; PKG-29; `euc_package` `symbols.rs`
 and `build_release`; `euc_build::BuildProfile::plan`.
 
+**Change.** `euc_package`: `src/symbols.rs`, new `src/release_build.rs`, `src/lib.rs`, `src/bin/euc-package.rs`, `Cargo.toml` (`tools` turns on `euc_diagnostics/debuginfo`), `tests/symbols.rs`, `tests/ship_features.rs`. `euc_build/src/profile.rs` (`BuildHost::detect`, `BuildPaths::detect`, `BuildProfile::get_or_engine`); `xtask/src/build.rs` uses them.
+
+**API.** `symbols::MAX_DEBUGINFO_BYTES`; `SymbolsPolicy::publish(store, shipping, debuginfo, no_debuginfo)`; `release_build::{RELEASE_PROFILE, release_build_plan}`; `euc_build::BuildHost::detect`, `BuildPaths::detect`, `BuildProfile::get_or_engine`. The command gains `--no-debuginfo`.
+
+**Tests.** `tests/symbols.rs` `symbolicate_shows_file_and_line_from_the_stored_debuginfo` (a fixture built with line tables: names only without debuginfo, `fixture.rs` and a line in `crash_here` with it) and `a_shipping_pack_stores_debuginfo_by_default`; `release_build` `the_pack_build_is_the_shipping_profile_with_line_tables_and_the_remap`; `ship_features` `a_clean_game_passes_the_check_and_is_built` now sees the profile's build line.
+
+**Settings.** None.
+
 **Done when.** `cargo test -p euc_package` with a test for each, and `cargo run -p xtask -- ci`.
+
+**Review.** No shipping build links gimli (only the packer's `tools`); the server image keeps debuginfo by default as a shipped build; a game workspace with no `ci/profiles.ron` uses the engine's.
 
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md),
 [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (crash symbolication).
+
+**Built (review).** All three hooks. (1) `symbolicate_report` reads the store's debuginfo for file and line, as ingest does; the packer's `tools` turns on `euc_diagnostics/debuginfo`. (2) `--symbols` on a shipping pack and on every server image keeps the unstripped file by default; `--no-debuginfo` opts out. Chosen over a compact line table beside the symbol table: ingest and the command already read the file, and a new store format can come with TELE-11's production ingest. (3) A pack without `--binary` builds through `BuildProfile::plan` with `client-ship` (the workspace's profiles, else the engine's built in), so it gets line tables and PKG-15's remap; the machine detection moved from xtask into euc_build. `cargo test -p euc_package --features tools` and `-p euc_build` pass, and `xtask`'s build tests.
 
 ### PKG-31 A web release with a threaded variant, its headers and its loader
 

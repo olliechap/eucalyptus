@@ -43,9 +43,42 @@ pub struct ConfigEntry {
     /// Only sessions in this region, when set.
     #[serde(default)]
     pub region: Option<String>,
-    /// Only builds with at least this id, when set.
-    #[serde(default)]
+    /// Retired (TELE-26): a release id is content-derived and has no order, so "at least this
+    /// id" matched almost every build. An entry that still carries it is ignored, with a reason
+    /// naming [`ConfigEntry::builds`]; the field stays readable so a document written for older
+    /// builds is not refused whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_min: Option<u64>,
+    /// Only these releases, when not empty: release ids as 32 hex digits, the installed
+    /// manifest's `build_id` (`euc_package::BuildId::to_hex`), from the publish records. "This
+    /// release and later" is the list of releases shipped since, which the config tool keeps.
+    /// A development build (release id 0, `dev`) is never named, so it gets no such entry.
+    /// Builds before TELE-26 refuse a document that carries it, so a game names releases only
+    /// once no live build predates TELE-26.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub builds: Vec<String>,
+}
+
+/// The most releases one entry may name.
+pub const MAX_ENTRY_BUILDS: usize = 256;
+
+/// Why an entry's release list is unusable, or `None` when it is fine.
+fn builds_problem(entry: &ConfigEntry) -> Option<String> {
+    if entry.build_min.is_some() {
+        return Some(
+            "build_min has no order (release ids are content-derived): name the releases in \
+             `builds`"
+                .into(),
+        );
+    }
+    if entry.builds.len() > MAX_ENTRY_BUILDS {
+        return Some(format!("more than {MAX_ENTRY_BUILDS} builds"));
+    }
+    entry
+        .builds
+        .iter()
+        .find(|b| b.len() != 32 || !b.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+        .map(|b| format!("build {b:?} is not a release id (32 lowercase hex digits)"))
 }
 
 fn hundred() -> u8 {
@@ -288,6 +321,8 @@ impl ConfigCache {
                 Some("locked: live ops may not change it".to_string())
             } else if e.rollout_percent > 100 {
                 Some("rollout above 100%".to_string())
+            } else if let Some(why) = builds_problem(e) {
+                Some(why)
             } else {
                 validate(&e.cvar, &e.value).err()
             };
@@ -320,7 +355,10 @@ impl ConfigCache {
         doc.entries
             .iter()
             .filter(|e| e.region.as_deref().is_none_or(|r| r == region))
-            .filter(|e| e.build_min.is_none_or(|b| build.0 >= u128::from(b)))
+            .filter(|e| {
+                e.builds.is_empty()
+                    || (build.0 != 0 && e.builds.iter().any(|b| *b == format!("{:032x}", build.0)))
+            })
             .filter(|e| {
                 e.rollout_percent >= 100
                     || account.is_some_and(|a| rollout_bucket(a, &e.cvar) < e.rollout_percent)
@@ -363,6 +401,7 @@ mod tests {
                     rollout_percent: 100,
                     region: None,
                     build_min: None,
+                    builds: Vec::new(),
                 },
                 ConfigEntry {
                     cvar: "netcode.max_rewind_ms".into(),
@@ -370,13 +409,15 @@ mod tests {
                     rollout_percent: 100,
                     region: None,
                     build_min: None,
+                    builds: Vec::new(),
                 },
                 ConfigEntry {
                     cvar: "r.rollout".into(),
                     value: SettingValue::Bool(true),
                     rollout_percent: 10,
                     region: Some("oce".into()),
-                    build_min: Some(5),
+                    build_min: None,
+                    builds: Vec::new(),
                 },
             ],
         }
@@ -459,5 +500,59 @@ mod tests {
         assert_eq!(elsewhere.len(), 1, "region filter");
         let old = cache.values(None, "oce", BuildId(1));
         assert_eq!(old.len(), 1, "build filter and no account");
+    }
+
+    /// TELE-26: an entry names the releases it is for. One written for a later release reaches
+    /// that release and not an earlier one, whatever their ids' order; a development build gets
+    /// none; `build_min` and a malformed id leave the entry out, with a reason.
+    #[test]
+    fn an_entry_for_a_later_release_does_not_reach_an_earlier_one() {
+        // A later release whose content-derived id is numerically smaller than the earlier
+        // one's: `build_min` would have matched both.
+        let earlier = BuildId(0xf0e1_d2c3_0000_0000_0000_0000_0000_0001);
+        let later = BuildId(0x0123_4567_0000_0000_0000_0000_0000_0002);
+        let entry = |cvar: &str, builds: Vec<String>, build_min: Option<u64>| ConfigEntry {
+            cvar: cvar.into(),
+            value: SettingValue::Int(1),
+            rollout_percent: 100,
+            region: None,
+            build_min,
+            builds,
+        };
+        let doc = RemoteConfig {
+            generation: 1,
+            crashes_without_consent: Vec::new(),
+            entries: vec![
+                entry("r.later", vec![format!("{:032x}", later.0)], None),
+                entry("r.everyone", Vec::new(), None),
+                entry("r.old_style", Vec::new(), Some(5)),
+                entry("r.bad_id", vec!["ABC".into()], None),
+            ],
+        };
+        let signed = SignedConfig::sign(&doc, &SEED).unwrap();
+        let mut cache = ConfigCache::new(public_key(&SEED), None);
+        let report = cache.accept(&signed.to_bytes().unwrap(), ok).unwrap();
+        assert_eq!(report.kept, ["r.later", "r.everyone"]);
+        assert_eq!(report.ignored.len(), 2);
+        assert!(report.ignored[0].1.contains("build_min has no order"));
+        assert!(report.ignored[1].1.contains("not a release id"));
+        let names = |build| -> Vec<String> {
+            cache
+                .values(None, "oce", build)
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect()
+        };
+        assert_eq!(names(later), ["r.later", "r.everyone"]);
+        assert_eq!(names(earlier), ["r.everyone"], "no order between releases");
+        assert_eq!(
+            names(BuildId(0)),
+            ["r.everyone"],
+            "a dev build is never named"
+        );
+        // The list round-trips, and a document without it writes no `builds` field.
+        let text = ron::to_string(&doc.entries[0]).unwrap();
+        assert!(text.contains("builds"));
+        assert!(!ron::to_string(&doc.entries[1]).unwrap().contains("build"));
     }
 }

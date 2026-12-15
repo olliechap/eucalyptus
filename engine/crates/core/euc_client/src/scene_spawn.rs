@@ -22,8 +22,8 @@ use euc_asset_pipeline::ir::{
     TextureUsage, Transform as IrTransform,
 };
 use euc_lighting::{
-    capture_cards_flat, CardMaterial, GiInstance, GiMeshDesc, GiMeshGpu, GiMeshId, LightingHandle,
-    MeshCards, MeshSdf,
+    capture_cards_flat, CardMaterial, GiInstance, GiMeshDesc, GiMeshGpu, GiMeshId, GiMeshPart,
+    LightingHandle, MeshCards, MeshSdf,
 };
 use euc_materials::{PbrAlphaMode, PbrMaterialData, TextureOptions};
 use euc_math::{Quat, Vec3, WorldPos};
@@ -715,7 +715,6 @@ impl Client {
         ) else {
             return out;
         };
-        let device = self.renderer.device().clone();
         for (i, mesh) in ir.meshes.iter().enumerate() {
             let (Some(Some(parts)), Some(Some(sdf)), Some(Some(cards))) =
                 (meshes.get(i), fields.get(i), cards.get(i))
@@ -776,33 +775,28 @@ impl Client {
                 }
             };
             // A mesh whose every part has a material of its own is captured through them on the
-            // GPU; the whole mesh is uploaded once more for it, as the capture draws one mesh.
+            // GPU, drawing the parts' own meshes, which the scene already uploaded (LGT-52): a
+            // part's mesh holds that part's indices alone, in the mesh's space.
             let all_materials = ranges.len() == parts.len()
                 && (0..ranges.len()).all(|k| scene_material(k).is_some());
-            let gpu = if all_materials {
-                match self
-                    .renderer
-                    .scene_mut()
-                    .meshes_mut()
-                    .upload(&device, &mesh_data_from_ir(mesh))
-                {
-                    Ok(handle) => Some(GiMeshGpu {
-                        mesh: handle,
-                        parts: ranges
-                            .iter()
-                            .cloned()
-                            .zip(parts.iter().map(|p| p.material))
-                            .collect(),
-                    }),
-                    Err(e) => {
-                        skipped.push(format!("GI mesh {} (GPU capture): {e}", mesh.name));
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            let uploaded = gpu.as_ref().map(|g| g.mesh);
+            let pool = self.renderer.scene_mut().meshes_mut();
+            let gpu = all_materials
+                .then(|| {
+                    ranges
+                        .iter()
+                        .zip(parts)
+                        .map(|(range, part)| {
+                            let mesh = pool.geometry(part.geometry)?.lods.first()?.0;
+                            Some(GiMeshPart {
+                                mesh,
+                                indices: 0..range.end - range.start,
+                                material: part.material,
+                            })
+                        })
+                        .collect::<Option<Vec<_>>>()
+                        .map(|parts| GiMeshGpu { parts })
+                })
+                .flatten();
             match lighting.add_gi_mesh(GiMeshDesc {
                 cards,
                 sdf,
@@ -810,12 +804,7 @@ impl Client {
                 gpu,
             }) {
                 Ok(id) => out[i] = Some(id),
-                Err(e) => {
-                    if let Some(handle) = uploaded {
-                        self.renderer.scene_mut().meshes_mut().remove(handle);
-                    }
-                    skipped.push(format!("GI mesh {}: {e}", mesh.name));
-                }
+                Err(e) => skipped.push(format!("GI mesh {}: {e}", mesh.name)),
             }
         }
         out

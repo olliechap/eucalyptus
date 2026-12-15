@@ -85,6 +85,15 @@ fn local_client(world: &mut World) {
         },
         local_graphs,
     );
+    // Graphs land after the LOD pins, last before the evaluation (ECS-12e).
+    world.chain(
+        euc_ecs::ScheduleLabel::Tick,
+        &[
+            euc_gameplay::ANIM_LOD_PIN,
+            euc_gameplay_net::ANIM_LOD_PIN,
+            "test.local_graphs",
+        ],
+    );
 }
 
 /// A camera 20 m above `pawn`: past `anim.lod_distances_m.full` (8 m), within `half` (25 m).
@@ -188,6 +197,18 @@ fn net_client(world: &mut World) {
             writes: &[euc_animation::ANIM_ACCESS],
         },
         pin_half,
+    );
+    // The game's pin is the last word before the evaluation (ECS-12e).
+    world.chain(
+        euc_ecs::ScheduleLabel::Tick,
+        &[
+            euc_gameplay_net::ANIM_LOD_PIN,
+            euc_gameplay_net::ANIM_FROM_MIRRORS,
+            euc_gameplay_net::ANIM_RELEASE,
+            euc_gameplay_net::FOLLOW_ANIM,
+            euc_gameplay_net::FOLLOW_SEATS,
+            "test.pin_half",
+        ],
     );
 }
 

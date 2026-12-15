@@ -358,6 +358,13 @@ pub(crate) struct ProbePages {
 }
 
 impl ProbePages {
+    /// Frees every page's GPU keys and parameters (REND-55).
+    pub(crate) fn destroy(&mut self, device: &Device) {
+        for page in self.pages.values_mut() {
+            page.free_gpu(device);
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.pages.is_empty()
     }

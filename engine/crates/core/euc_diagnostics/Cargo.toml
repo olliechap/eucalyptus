@@ -64,7 +64,7 @@ disallowed_methods = "allow"
 disallowed_types = "deny"
 
 # File and line from a fixture compiled at test time (TELE-20); run by the `test diagnostics
-# debuginfo` pre-merge step, since no workspace crate turns the feature on.
+# debuginfo` pre-merge step. Only the packer's `tools` build turns the feature on (PKG-30).
 [[test]]
 name = "debuginfo"
 required-features = ["debuginfo"]

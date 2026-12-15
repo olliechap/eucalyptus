@@ -39,6 +39,9 @@ use euc_build::is_test_only_feature;
 
 use crate::{Arch, BuildId, Digest, PackageError};
 
+/// The environment variable the image sets to its release id, `euc_telemetry::RELEASE_ENV`
+/// (TELE-26).
+pub const RELEASE_ENV: &str = "EUC_RELEASE";
 /// The user and group the server runs as: distroless's `nonroot`, never 0.
 pub const SERVER_USER: &str = "65532:65532";
 /// The folder inside the image that holds the binary and its notices.
@@ -372,11 +375,15 @@ pub fn build_server_image(input: &ServerImageInput<'_>) -> Result<ServerImageLay
         "org.eucalyptus.test-only": "false",
         "org.eucalyptus.tools": "false",
     });
-    let env: Vec<String> = if accepted.is_empty() {
-        Vec::new()
-    } else {
-        vec![format!("{ACCEPTED_MANIFESTS_ENV}={ACCEPTED_MANIFESTS_DIR}")]
-    };
+    // The server's release id (TELE-26): it has no installed manifest, so `euc_server` reads
+    // it from `euc_telemetry::RELEASE_ENV`, which a test pins to this name. Env is sorted.
+    let mut env = vec![format!("{RELEASE_ENV}={}", input.build_id.to_hex())];
+    if !accepted.is_empty() {
+        env.insert(
+            0,
+            format!("{ACCEPTED_MANIFESTS_ENV}={ACCEPTED_MANIFESTS_DIR}"),
+        );
+    }
     let config = canonical(&json!({
         "architecture": arch,
         "os": "linux",

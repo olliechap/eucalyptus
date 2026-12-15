@@ -82,7 +82,7 @@ fn server(net: &LoopbackNet) -> DedicatedServerHost {
                 perf_hz: 1,
                 ..TelemetrySettings::default()
             },
-            build: BuildId(0xb1),
+            build: Some(BuildId(0xb1)),
         },
     })
     .unwrap()
