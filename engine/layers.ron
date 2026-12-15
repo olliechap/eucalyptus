@@ -434,6 +434,11 @@
         // impostors past the impostor distance (terrain spec, Integration points; geometry spec,
         // Used by; TERR-18). Geometry never depends on a terrain crate.
         ("euc_terrain_render", "euc_geometry"),
+        // The ground's blended layers are composed into runtime virtual textures: terrain is a
+        // producer on the renderer's virtual texture feature and the G-buffer pass reads them
+        // (terrain spec, Terrain virtual texture; renderer spec, REND-44; TERR-06). The
+        // renderer's virtual textures never depend on a terrain crate.
+        ("euc_terrain_render", "euc_renderer_vt"),
         // The HLOD feature draws euc_world's shown proxies: their meshes in a G-buffer pass of
         // euc_renderer and their impostors through geometry's Impostors (world partition spec,
         // HLOD; geometry spec, Used by; WPART-27). None of the three depends on it.

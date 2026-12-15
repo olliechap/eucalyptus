@@ -15,7 +15,11 @@
 //! `FoliageInstances` as one geometry instance batch a type, switching each type that has an
 //! impostor to it past `foliage.impostor_distance_m` ([`foliage_cull`], GEOM-24). Debug
 //! views as pictures (TERR-24): [`capture_debug_view`] draws a terrain offscreen with a
-//! [`TerrainDebugView`] and reads the pixels back.
+//! [`TerrainDebugView`] and reads the pixels back. The virtual texture composer (TERR-06):
+//! with `terrain.vt` on, the ground is read from three runtime virtual textures
+//! ([`TERRAIN_VT_NAMES`]) on the renderer's `VirtualTextureFeature`, whose pages terrain
+//! composes on the GPU with the same blend ([`terrain_vt_stages`], [`VtArea`],
+//! [`TerrainFeature::set_virtual_textures`]).
 
 #![forbid(unsafe_code)]
 
@@ -29,6 +33,8 @@ mod layers;
 mod maps;
 mod select;
 mod shader;
+mod vt;
+mod vt_shader;
 
 pub use capture::{
     capture_debug_view, CaptureError, DebugCapture, CAPTURE_POOL_SLOTS, CAPTURE_SIZE,
@@ -65,4 +71,11 @@ pub use select::{
     morphed_vertex, select_patches, LodConfig, Patch, PatchSource, LEAF_NODE_SAMPLES,
     MAX_LOD_LEVELS, PATCH_QUADS,
 };
-pub use shader::{terrain_wgsl, PATCH_VERTICES, TERRAIN_GEOMETRY_WGSL, TERRAIN_SURFACE_WGSL};
+pub use shader::{
+    terrain_wgsl, PATCH_VERTICES, TERRAIN_GEOMETRY_WGSL, TERRAIN_LAYERS_WGSL, TERRAIN_SURFACE_WGSL,
+};
+pub use vt::{
+    terrain_vt_stages, TerrainVtStats, VtArea, TERRAIN_COMPOSE_STAGES, TERRAIN_VT_COMPOSE_PASS,
+    TERRAIN_VT_FORMATS, TERRAIN_VT_NAMES, TERRAIN_VT_STAGE, VT_TEXELS,
+};
+pub use vt_shader::{TERRAIN_COMPOSE_WGSL, TERRAIN_VT_SURFACE_WGSL, VT_EDGE};
