@@ -5123,7 +5123,7 @@ N `render_*` tool calls leave the device's labelled bytes where the first call l
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | REND-53 | todo |
+| P4 | L | REND-53 | review |
 
 **Goal.** Filed by the REND-53 done ruling (`reviews/done-sweep/sweep-all-d-ruling.md` row 14),
 so the module spec's gate (Known traps: "zero heap allocations in `bench_frame_steady_state`")
@@ -5155,6 +5155,81 @@ measured figures, debug and release.
 
 **Spec.** [renderer.md](../../modules/rendering/renderer.md) (Invariants item 8, Known traps);
 REND-53's Built paragraph and Still open.
+
+**Ruling.** The architect approved the `euc_rhi` part as option A with one change (`Cow<'a, str>`
+labels with a lifetime on the pass descriptions, not `Cow<'static, str>`), and seven conditions:
+every label reaches `wgpu`, breadcrumbs, crash reports and validation messages unchanged, with a
+CTS test; no per-frame `to_string` or `format!` label left; the PR lists the public API changes;
+the Vulkan backend gets the same retire fix or a WP; new allocation tests for labels and
+retiring; both benches' limits lowered, none raised; the spec, `progress.md` and this text
+updated and the full CI run.
+
+**Built.** In `euc_rhi`: `RenderPassDesc<'a>` and `ComputePassDesc<'a>` take `Cow<'a, str>`
+labels, so the renderer's pass descriptions borrow the graph's pass name
+(`PassContext::pass_name` now returns `&'a str`) and lighting's nine per-frame
+`ctx.pass_name().to_string()` labels, its other per-frame `to_string` labels and the visibility
+buffer's `format!` classify labels are gone; `tests/cts/labels.rs` checks that a borrowed label
+names the pass's breadcrumb, the crash report and its validation error. The device's
+`collect_garbage` fills a list it keeps (in place of a partition each frame); the staging and
+readback rings' `retire`, and the staging core's `begin_submit` and `end_submit`, fill lists their
+callers keep; `euc_rhi_vulkan`'s resources and staging do the same (condition 4).
+`tests/label_retire_alloc.rs`: recording 16 compute passes costs the same with borrowed run-time
+labels as with literals, and a warm `collect_garbage` that frees a sampler allocates 0 times
+(freeing a buffer adds `wgpu`'s own destroy, 3 allocations, printed). In `euc_renderer`:
+`Renderer::render` returns `&FrameReport`, the report filled in place over the one before last
+(`last_report` is the same report); `CompiledGraph::execute` keeps its resolved handle maps,
+each pass's barrier list and the final barriers with the pool, and an `ExecutedGraph` given back
+through `ResourcePool::recycle` is filled in place (recorded names, and the exported map, whose
+keys are kept); the compiled graph's per-pass lists (origins, executors, attachments) come back
+through `GraphCache::recycle`; colour targets move into a pass's context held inline, so the pass
+info keeps its list; history lookups reuse one key string; the view uniforms are written into a
+kept list (`ViewUniforms::write_bytes`), the deferred light and tonemap blocks are arrays, and
+the forward light is set in place (`DirectionalLight::set_forward_light`,
+`GpuScene::forward_light_mut`). `bench_frame_steady_state` (debug, lavapipe) went from 224..234
+allocations a frame to 175..185, its limits lowered from 85, 14, 22, 138, 33, 95 to 7, 6, 5, 111,
+33, 56: prepare's 7 are `wgpu`'s staging writes, build's 6 and compile's 5 the graph's boxed
+setups and executors, record's 33 and execute's other 78 `wgpu`'s recording and
+`CommandEncoder::finish` (traced), and submit's `wgpu`'s submit and retiring plus the RHI's
+breadcrumb ring until it has seen 64 submits. `bench_frame_features` had no limits; it now has
+them at its measured figures (debug: prepare 20, build 268, compile 67, execute 1,222, record
+636, submit 121), 1,634..1,705 a frame.
+
+**Still open (REND-57).** The literal zero is out of reach in this WP for reasons that are not all
+`wgpu`'s, so a person rules. Left, and filed as REND-57: the graph's closure shape (a boxed setup
+and executor per pass per frame: 11 of the base frame's allocations, most of the features
+bench's build and compile); feature executors building `BindGroupDesc`s each frame (102 in the
+features bench, in `BindGroupDesc::sequential`'s label and entries) and uniform bytes in new
+lists (lighting's `f32_bytes`, VFX's `bytes_of`, about 120); lighting's and post's GPU timers'
+labels (25). `wgpu`'s own share (recording, `finish`, submit) needs `wgpu` changes or the native
+backends. The release figures were not re-measured here; the limits are the debug build's, the
+larger.
+
+### REND-57 Feature passes kept across frames
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | L | REND-56 | todo |
+
+**Goal.** Filed by REND-56 (its Still open), so invariant 8 keeps an owner. After REND-56 what a
+steady frame allocates outside `wgpu` is the feature side: every pass's boxed setup and executor
+each frame (the graph's closure shape), executors that build `BindGroupDesc`s and uniform bytes
+each frame, and the features' GPU timers. Afterwards none of these allocates once frames repeat,
+and both benches' limits are lowered to what is reached.
+
+**Scope.** A way to declare a pass whose setup and executor are kept across frames that hit
+REND-11's cache (for example a pass object registered once, or executors held by the feature and
+borrowed by the graph), moved to by every feature crate; executors' bind group descriptions made
+at setup and kept, or bound through a call that takes a borrowed label and entries; uniform bytes
+written into fixed-size arrays or kept lists; timer labels borrowed. Public API changes are listed
+in the PR. No limit is loosened.
+
+**Tests.** `bench_frame_steady_state` and `bench_frame_features` with their limits lowered to the
+measured figures, debug and release.
+
+**Done when.** Both benches (debug and `--release`); `cargo run -p xtask -- ci`.
+
+**Spec.** [renderer.md](../../modules/rendering/renderer.md) (Invariants item 8, Known traps);
+REND-56's Built and Still open.
 
 ## Module rules for implementers
 

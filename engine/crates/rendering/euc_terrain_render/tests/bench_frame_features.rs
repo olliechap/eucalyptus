@@ -17,6 +17,10 @@
 //!   why).
 //! - `euc.render.build`, `euc.render.compile` and `euc.render.record` allocate the same number
 //!   of times on each of the frames: no list grows and nothing is rebuilt from time to time.
+//! - Every zone stays within its figure in [`LIMITS`], measured on lavapipe in debug (REND-56).
+//!   What is left is the features' own: their boxed setups and executors (the graph's closure
+//!   shape), executors building `BindGroupDesc`s and uniform bytes each frame, and their GPU
+//!   timers; and `wgpu`'s recording, `CommandEncoder::finish` and submit. REND-57 owns them.
 //!
 //! The figures each zone allocates are printed. Run it optimised by hand with
 //! `cargo test --release -p euc_terrain_render --test bench_frame_features`.
@@ -64,6 +68,10 @@ const ZONES: [&str; 6] = [
 const BUILD: usize = 1;
 const COMPILE: usize = 2;
 const RECORD: usize = 4;
+/// The most allocations each zone may make in a frame, in [`ZONES`]' order: the figures
+/// measured in debug (REND-56). Submit's range is the RHI's breadcrumb ring filling and
+/// `wgpu`'s retiring, which vary from frame to frame.
+const LIMITS: [u64; ZONES.len()] = [20, 268, 67, 1222, 636, 121];
 
 /// Source files under `crates/` that still call `bind_transient`, and why none of them is a
 /// pass executor of a steady frame. Each is recorded outside a render graph frame.
@@ -400,6 +408,13 @@ fn main() {
             assert_eq!(
                 zones[zone], frames[0][zone],
                 "frame {frame}: {} allocated a different number of times",
+                ZONES[zone]
+            );
+        }
+        for (zone, (&count, &limit)) in zones.iter().zip(&LIMITS).enumerate() {
+            assert!(
+                count <= limit,
+                "frame {frame}: {} allocated {count} times, over its {limit}",
                 ZONES[zone]
             );
         }

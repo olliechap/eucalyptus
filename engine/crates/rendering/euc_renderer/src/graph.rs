@@ -2884,6 +2884,8 @@ pub struct ResourcePool {
     textures: Vec<Pooled<Texture>>,
     buffers: Vec<Pooled<Buffer>>,
     history: HashMap<(ViewId, String), HistoryPair>,
+    /// A history key being looked up, its string kept from call to call (REND-56).
+    history_key: (ViewId, String),
     frame: u64,
     created: u64,
     buffers_created: u64,
@@ -3091,17 +3093,34 @@ impl ResourcePool {
         frame: u64,
     ) -> Result<HistoryView, RenderError> {
         self.remember(device);
-        let key = (view, name.to_string());
+        let mut key = std::mem::take(&mut self.history_key);
+        key.0 = view;
+        key.1.clear();
+        key.1.push_str(name);
+        let result = self.history_keyed(device, &key, name, desc, frame);
+        self.history_key = key;
+        result
+    }
+
+    /// [`Self::history`] with its key made.
+    fn history_keyed(
+        &mut self,
+        device: &Device,
+        key: &(ViewId, String),
+        name: &str,
+        desc: &GraphTextureDesc,
+        frame: u64,
+    ) -> Result<HistoryView, RenderError> {
         let desc = &desc.physical();
         let stale = self
             .history
-            .get(&key)
+            .get(key)
             .is_some_and(|pair| pair.desc != *desc);
-        if stale && let Some(pair) = self.history.remove(&key) {
+        if stale && let Some(pair) = self.history.remove(key) {
             device.destroy_texture(pair.a);
             device.destroy_texture(pair.b);
         }
-        if !self.history.contains_key(&key) {
+        if !self.history.contains_key(key) {
             let target = if desc.format.is_depth() {
                 TextureUsage::DEPTH_STENCIL
             } else {
@@ -3136,7 +3155,7 @@ impl ResourcePool {
                 },
             );
         }
-        let Some(pair) = self.history.get_mut(&key) else {
+        let Some(pair) = self.history.get_mut(key) else {
             return Err(RenderError::GraphInvalid(format!("history {name} missing")));
         };
         pair.last_used = self.frame;
