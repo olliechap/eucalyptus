@@ -25,6 +25,7 @@
 use super::*;
 use crate::query_regions::{RegionPart, RegionParts};
 use crate::region::{HandleMaps, Slots};
+use crate::static_batch::PreparedStaticBatch;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct BodyRoute {
@@ -59,6 +60,10 @@ pub(super) struct GridMaps {
     /// What each body and collider was made from, so a teleport can move it to another region.
     body_descs: BTreeMap<BodyHandle, BodyDesc>,
     collider_descs: BTreeMap<ColliderHandle, ColliderDesc>,
+    /// Each static batch's ids in the regions that hold it: its home region first, then the
+    /// neighbours it is a ghost in (PHYS-06b).
+    batches: BTreeMap<StaticBatchId, Vec<(RegionId, StaticBatchId)>>,
+    batch_slots: Slots<()>,
 }
 
 pub(super) struct Grid {
@@ -175,6 +180,10 @@ impl Grid {
         self.regions
             .get(&id)
             .expect("a routed handle's region exists")
+    }
+
+    pub(super) fn static_batches(&self) -> usize {
+        self.maps.batches.len()
     }
 
     fn region_mut(&mut self, id: RegionId) -> &mut PhysicsWorld {
@@ -483,6 +492,92 @@ impl PhysicsWorld {
         Ok(())
     }
 
+    /// A batch goes into its home region, and as a ghost (backend colliders, no query leaf)
+    /// into each neighbour whose core plus margin its bounds reach, so contacts on either side
+    /// of a seam see it. Queries see it through the home region, whose query bounds hold it.
+    pub(super) fn grid_insert_static_batch(
+        &mut self,
+        batch: &PreparedStaticBatch,
+    ) -> Result<StaticBatchId, PhysicsError> {
+        let tick = self.state.tick;
+        let desc_world = &self.desc;
+        let g = self.grid.as_deref_mut().expect("grid world");
+        if batch.0.grid != Some(g.grid) {
+            return Err(PhysicsError::InvalidDesc(
+                "the static batch was prepared for another region grid, or for none".into(),
+            ));
+        }
+        let home = batch.0.home;
+        let (min, max) = batch.bounds();
+        let mut targets = vec![home];
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                let id = RegionId {
+                    x: home.x.saturating_add(dx),
+                    z: home.z.saturating_add(dz),
+                };
+                if id == home {
+                    continue;
+                }
+                let (lo, hi) = g.grid.bounds(id);
+                let m = crate::region::SEAM_MARGIN_M;
+                let reaches = max.0.x >= lo.0.x - m
+                    && min.0.x < hi.0.x + m
+                    && max.0.z >= lo.0.z - m
+                    && min.0.z < hi.0.z + m;
+                if reaches {
+                    targets.push(id);
+                }
+            }
+        }
+        let grid = g.grid;
+        let mut made: Vec<(RegionId, StaticBatchId)> = Vec::with_capacity(targets.len());
+        for (n, id) in targets.into_iter().enumerate() {
+            let handles = &mut g.maps.handles;
+            let world = g
+                .regions
+                .entry(id)
+                .or_insert_with(|| region_world(desc_world, &grid, handles, id, tick));
+            match world.insert_batch_here(batch, n > 0) {
+                Ok(inner) => made.push((id, inner)),
+                Err(e) => {
+                    for (r, inner) in made {
+                        let _ = g.region_mut(r).remove_batch_here(inner, false);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        let (i, gn) = g.maps.batch_slots.insert(());
+        let id = StaticBatchId::new(i, gn);
+        g.maps.batches.insert(id, made);
+        Arc::make_mut(&mut g.maps.handles).add_batch(home, batch.body(), batch.parts());
+        Ok(id)
+    }
+
+    pub(super) fn grid_remove_static_batch(
+        &mut self,
+        id: StaticBatchId,
+    ) -> Result<(), PhysicsError> {
+        let g = self.grid.as_deref_mut().expect("grid world");
+        let Some(placed) = g.maps.batches.remove(&id) else {
+            return Err(PhysicsError::StaleHandle(id.to_bits()));
+        };
+        g.maps.batch_slots.remove(id.index(), id.generation());
+        let mut body = None;
+        for (n, (r, inner)) in placed.into_iter().enumerate() {
+            let w = g.region_mut(r);
+            if n == 0 {
+                body = w.state.batches.get(&inner).map(|b| b.batch.body());
+            }
+            w.remove_batch_here(inner, n == 0)?;
+        }
+        if let Some(b) = body {
+            Arc::make_mut(&mut g.maps.handles).remove_batch(b);
+        }
+        Ok(())
+    }
+
     pub(super) fn grid_attach_collider(
         &mut self,
         body: BodyHandle,
@@ -712,7 +807,7 @@ impl PhysicsWorld {
         let empty: Vec<RegionId> = g
             .regions
             .iter()
-            .filter(|(_, w)| w.state.body_meta.is_empty())
+            .filter(|(_, w)| w.state.body_meta.is_empty() && w.state.batches.is_empty())
             .map(|(id, _)| *id)
             .collect();
         for id in empty {

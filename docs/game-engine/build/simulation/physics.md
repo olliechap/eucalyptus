@@ -792,7 +792,7 @@ its margin stays and is counted (PHYS-06e); `debug_draw` draws nothing on a grid
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | PHYS-06a, PHYS-16 | todo |
+| P4 | L | PHYS-06a, PHYS-16 | review |
 
 **Goal.** A cell's static colliders arrive as one `StaticColliderBatch` and go into the world in
 one call whose tick-thread cost does not grow with the statics already loaded or with the batch's
@@ -899,6 +899,45 @@ release within 0.5 ms; `cargo run -p xtask -- budgets-sync --check`; `cargo run 
 public API. The tick thread does no work proportional to the batch's part count (read the insert
 path). `budgets-sync` committed with the row; `verify/baselines` is a protected path a person
 approves.
+
+**Built.** `euc_physics_format/src/static_batch.rs` (new): `MPSB` version 1 as step 1, with
+`canonical_static_batch` beside the encoder and decoder. `euc_physics/src/static_batch.rs`
+(new): `PreparedStaticBatch` with `prepare`, `bounds`, `memory_bytes`, `parts`, `body` and
+`part_collider`; batches group primitive and convex parts into one backend compound per layer
+and material (not per layer only: a backend collider has one material, and friction and
+restitution come from it), and a cooked convex decomposition's hulls join that compound. Query
+entries get handles from the batch's content hash (top bit of the index set), so the prebuilt
+tree needs no rewrite on insert and hits are the same on every machine. `src/query.rs`: a
+layered static tree (`QueryTree::layered`) of the loose statics' tree and a `BatchLayer` (one
+leaf per batch, changed in place by insert and remove); `part` on `RayHit`, `SweepHit`,
+`OverlapHit`; `NO_PART`. `src/world/batches.rs` (new): `insert_static_batch`,
+`remove_static_batch`, `static_batches`, the layer kept by batch epoch across queries and
+rebuilt after a restore. `src/world/grid.rs`: home region plus ghosts in the neighbours the
+batch's bounds reach; `src/region.rs`: batch handles pass through `HandleMaps`. `src/debug.rs`:
+`DebugCounts::batches`, one box per batch.
+
+**Measured against the test list.** `tests/static_batch.rs`: 2,000 seeded rays against 400 mixed
+parts (cuboids, capsules, balls, cylinders, hulls) as a batch and attached one by one hit the
+same part within 1e-5 m with the same material, tag and feature, and a layer filter agrees;
+overlaps and `collider_info` name the parts; 200 character moves end within 1e-4 m and sphere
+sweeps hit the same part. The leaves built by an insert and the next query are 1 with 1 batch
+loaded and with 500, and a remove builds none (`faults::tree_leaves_built`). Insert then remove
+gives back the state hash, the same 500 ray answers and one `GeometryChanged` each; the same
+batch twice is refused; a full snapshot and restore bring batches back and take them away. A
+64 × 64 height field batch answers 1,000 rays as the attached height field does and a ball rests
+on it. A wall batch across a region seam stops rays and bodies from both sides; a batch outside
+its region's margin, and a batch prepared without the grid, are refused. Prepare gives the same
+handles, bounds, memory and ray answers on 4 threads; truncated bytes, a wrong hash, a bad shape
+index, a zero rotation, bad shape bytes and a non-finite origin are errors.
+`tests/region_alloc.rs` now has a batch in each of its two regions and still allocates nothing.
+`bench_cell_insert` (`tests/bench_cell_insert.rs`, release, a cloud container): median 0.036 ms
+over 15 samples against the 0.2 ms row; before batch colliders had no density it was 1 ms,
+spent summing the compound's mass properties.
+
+**Still open.** Shapes are shared by content within a batch, not across batches or with a
+world's cooked-shape cache (prepare has no world). A world without a grid whose origin is not
+`(0, 0, 0)` moves the batch's tree on insert, a cost in its parts; grid worlds and worlds at the
+default origin never do. The full gate has not run on this branch yet.
 
 ### PHYS-06c Static colliders stream with their cells
 

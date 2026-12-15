@@ -1,5 +1,6 @@
 //! PHYS-06d: on a world of two regions, once warm, scene queries, the character mover and
-//! queries on a rewound view allocate nothing, as they do in one region. Its own test binary
+//! queries on a rewound view allocate nothing, as they do in one region. PHYS-06b: with a
+//! static batch in each region too. Its own test binary
 //! without libtest's harness, so nothing else allocates while the counting allocator counts.
 
 use euc_kernel::{JobSystem, TickTime};
@@ -19,11 +20,12 @@ fn c(x: f64, y: f64, z: f64) -> WorldPos {
 
 fn main() {
     let jobs = JobSystem::new(0);
+    let grid = RegionGrid::new(WorldPos::ORIGIN, 2048.0).unwrap();
     let mut w = PhysicsWorld::new(PhysicsWorldDesc {
         deterministic: true,
         gravity: Vec3::ZERO,
         rewind_ticks: 16,
-        regions: Some(RegionGrid::new(WorldPos::ORIGIN, 2048.0).unwrap()),
+        regions: Some(grid),
         ..PhysicsWorldDesc::default()
     })
     .unwrap();
@@ -45,6 +47,34 @@ fn main() {
             &ColliderDesc::new(ShapeRef::cuboid(Vec3::new(3.0, 1.0, 0.25))),
         )
         .unwrap();
+    }
+    // A static batch of posts on each side of the seam (PHYS-06b).
+    for side in [-1.0, 1.0] {
+        let at = c(side * 10.0, 1.0, 10.0);
+        let parts = (0..40)
+            .map(|i| StaticBatchPart {
+                shape: if i % 2 == 0 {
+                    PartShape::Cuboid([0.2, 1.0, 0.2])
+                } else {
+                    PartShape::Capsule {
+                        half_height: 0.8,
+                        radius: 0.2,
+                    }
+                },
+                translation: [side as f32 * (i % 8) as f32, 0.0, (i / 8) as f32 * 1.5],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                material: 1,
+                layer: 0,
+                user_tag: i,
+            })
+            .collect();
+        let data = StaticBatchData {
+            origin: [at.0.x, at.0.y, at.0.z],
+            shapes: Vec::new(),
+            parts,
+        };
+        let batch = PreparedStaticBatch::prepare(&data, Some(&grid)).unwrap();
+        w.insert_static_batch(&batch).unwrap();
     }
     let walker = w
         .create_body(&BodyDesc::new(BodyKind::Kinematic, c(-3.0, 1.0, -5.0)))

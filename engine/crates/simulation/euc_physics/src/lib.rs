@@ -40,6 +40,7 @@ mod region;
 mod rewind;
 pub mod serde_math;
 pub mod snapshot;
+mod static_batch;
 mod tick_interp;
 mod types;
 mod world;
@@ -62,10 +63,11 @@ pub use ecs::{
     Velocity, VisualOffset, WorldTransform, PHYSICS_ACCESS, POSE_COLLIDERS, STEP, SYNC_IN,
     SYNC_OUT, TRANSFORM_ACCESS,
 };
+pub use euc_physics_format::{PartShape, StaticBatchData, StaticBatchPart};
 pub use query::query_errors;
 pub use query::{
     BodyMove, ColliderInfo, ColliderTriangle, OverlapHit, PointHit, Projectile, QueryFilter, Ray,
-    RayHit, SceneQuery, SweepHit, SweepShape,
+    RayHit, SceneQuery, SweepHit, SweepShape, NO_PART,
 };
 pub use ragdoll::{Ragdoll, RagdollBone, RagdollDesc, RagdollLimits, MAX_RAGDOLL_BONES};
 pub use region::{RegionGrid, RegionId, SEAM_MARGIN_M};
@@ -74,6 +76,7 @@ pub use snapshot::{
     BodySelection, BodyState, PhysicsSnapshotFilter, MAX_SNAPSHOT_BODIES, SNAPSHOT_MAGIC,
     SNAPSHOT_VERSION,
 };
+pub use static_batch::PreparedStaticBatch;
 pub use tick_interp::{
     drawn_snaps, publish_tick_alpha, record_previous, register_tick_interpolation,
     reset_tick_alpha, DrawnCuts, NoTickInterpolation, PreviousTransform, TickAlpha,
@@ -83,7 +86,8 @@ pub use tick_interp::{
 pub use types::{
     BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc, ColliderHandle, CollisionLayer,
     CollisionMatrix, CombineMode, JointDesc, JointHandle, JointKind, LayerMask, MassProps,
-    MaterialTable, PhysicsError, PhysicsMaterial, PhysicsMaterialId, ShapeRef, SurfaceType,
+    MaterialTable, PhysicsError, PhysicsMaterial, PhysicsMaterialId, ShapeRef, StaticBatchId,
+    SurfaceType,
 };
 pub use world::{
     CollisionEvent, GeometryChanged, PhysicsSnapshot, PhysicsStats, PhysicsWorld, PhysicsWorldDesc,
