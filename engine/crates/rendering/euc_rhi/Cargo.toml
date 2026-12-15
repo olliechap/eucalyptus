@@ -46,6 +46,10 @@ euc_rhi = { path = ".", features = ["test-support"] }
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
 wasm-bindgen-test = { workspace = true }
 
+# VER-59's crash test raises a signal.
+[target.'cfg(unix)'.dev-dependencies]
+libc = { workspace = true }
+
 [[test]]
 name = "record_alloc"
 harness = false

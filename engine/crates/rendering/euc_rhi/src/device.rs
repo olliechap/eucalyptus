@@ -1283,12 +1283,19 @@ impl Device {
     /// exercise the GPU cannot pass by skipping; and the first device a test process makes
     /// prints its adapter's name once, so the log names it. Any other error panics.
     pub fn headless_for_test() -> Option<Device> {
+        // Record the test before the device is made, so a crash while making it names the
+        // test too (VER-59); `for_test` records it again for devices made another way.
+        euc_platform::running_test::enter_this_thread();
         Self::for_test(Self::headless_with(&DeviceDesc::for_test()))
     }
 
     /// [`headless_for_test`](Self::headless_for_test) for a device a test made its own way,
-    /// such as with [`headless_with`](Self::headless_with).
+    /// such as with [`headless_with`](Self::headless_with). Records the calling thread's name
+    /// (libtest's test name) as a running test, so a fatal signal from here on names the test
+    /// (VER-59, `euc_platform::running_test`).
     pub fn for_test(made: Result<Device, RhiError>) -> Option<Device> {
+        // The test's thread is named after the test: a crash from here on names it (VER-59).
+        euc_platform::running_test::enter_this_thread();
         device_for_test(made, gpu_required())
     }
 

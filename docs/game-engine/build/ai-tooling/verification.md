@@ -4594,7 +4594,7 @@ no-browser smoke, and a second run (with `--page` on a page beside it) rebuilt i
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | XS | — | todo |
+| P4m | XS | — | review |
 
 **Goal.** Filed by the #1033 gate (`reviews/p4m-pr1053-review.md` C2). When a test binary dies on a
 signal, cargo prints only the binary (`process didn't exit successfully: … (signal: 11,
@@ -4616,6 +4616,53 @@ and one in an `#[euc_test]` fixture each print that test's name under `cargo tes
 `euc_platform`'s crash report still follows; `cargo run -p xtask -- ci`.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test harness).
+
+**Built.** The table lives in `euc_platform::running_test`, beside the crash handler it works
+with, since `euc_rhi` already links platform and nothing below it needs the record:
+- **The table.** `RUNNING_TEST_SLOTS` (64) fixed slots of `RUNNING_TEST_NAME_BYTES` (192), all
+  atomics, claimed and freed without allocating. `enter(name)` records a name until its guard
+  drops; a test past the 64th is counted in `dropped()`. `enter_this_thread()` records the
+  calling thread's name until the thread ends, once per thread (a thread-local guard), and
+  nothing for an unnamed or `main` thread. `running_tests()` lists them (it allocates; for tests).
+- **The plain `#[test]` GPU tests.** `Device::headless_for_test` calls `enter_this_thread()`
+  before it makes the device, and `Device::for_test` (for a device a test made its own way) calls
+  it first, so a GPU test that takes its device through either is named by its libtest thread.
+  `Client::headless` makes its device with `Device::headless_with`, so it does not record:
+  euc_client's tests make their clients with the new `Client::headless_for_test`, which records
+  and then calls it, and `client_2d`'s offscreen `run` test records itself first. A test elsewhere
+  that calls `Device::headless_with` or `Client::headless` directly is not named.
+- **`#[euc_test]`.** `run_test_logged` and `run_deterministic` hold `enter(meta.name)` (the
+  module path and name) for the body, through `euc_verify_harness`'s new default feature
+  `watch` (an optional, default-features-off `euc_platform`). Crates below platform already take
+  the harness with `default-features = false`, which leaves `watch` out with the fixtures.
+- **The hook (Unix).** The first record installs, once, a handler for `SIGSEGV`, `SIGBUS`,
+  `SIGILL`, `SIGFPE` and `SIGABRT` (`SA_SIGINFO | SA_ONSTACK`, so it runs on the thread's
+  alternate stack, PLAT-20, with all five signals blocked while it runs, as `CrashHook`; not
+  under Miri) that writes `euc: the process died of a fatal signal while this test
+  was running: <name>` for each live slot with a stack buffer and `write(2)`, then chains to the
+  action it replaced: the default (put back and raised again), or a handler, called with the
+  shape its flags declare (std's stack-overflow handler, or `CrashHook`'s when that was installed
+  first); if that handler put the default back and returned, the signal is raised again so a
+  raised (not faulting) signal still ends the process. `CrashHook`'s own handler writes the same
+  lines before its report, for a hook installed after the first record, and the lines are
+  written once per process whichever runs first. On Windows the table is kept and nothing is
+  written.
+
+Tests: `euc_platform` `tests/crash.rs`: `a_plain_test_that_segfaults_is_named` (a plain test's
+thread recorded, `SIGSEGV`, its name printed once), `an_euc_test_that_segfaults_is_named` (an
+`#[euc_test]` fixture: `crash::child_segfaults_in_an_euc_test`), and
+`a_crash_report_follows_the_running_test_line` (with `CrashHook` installed before and after the
+record: the line once, then the report with `Signal(SIGSEGV)` on the crashing thread); the unit
+tests `a_test_is_recorded_while_its_guard_lives` and `a_long_name_is_cut_and_a_thread_records_once`.
+`euc_rhi` `tests/crash_names_test.rs`: `a_crashing_gpu_test_is_named` (a `SIGSEGV` after
+`Device::headless_for_test` in a child test, its name printed). `euc_client` `tests/client.rs`:
+`a_headless_test_client_records_its_test` and `every_headless_test_client_is_recorded` (no test
+file calls `Client::headless` itself, and one that runs a game offscreen records first). Mutation: with the writer
+disabled, all four child-process tests fail (`ci-logs/p4m/ver59/mutation-no-writer.txt`). The
+existing crash tests (43 in `tests/crash.rs`) pass unchanged.
+
+Still open, carried to VER-68: the lines do not say which thread faulted, the hook's read-then-set
+install can race `CrashHook`'s, and Windows writes nothing.
 
 ### VER-60 A touch page for the phone checks
 
@@ -4884,3 +4931,29 @@ KERN-48's entry. It can run with the P4w web soak.
 
 **Spec.** [verification.md](../../modules/ai-tooling/verification.md) (hardware runs);
 [web-play.md](../../web-play.md).
+
+### VER-68 The running-test lines name the faulting thread, on every platform
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | VER-59 | todo |
+
+**Goal.** Filed by `reviews/p4m-pr1091-review.md`, from VER-59's Still open. VER-59's hook prints
+every test recorded as running when the process dies of a fatal signal, which names the crashing
+test but not which of them faulted when several run at once, and only on Unix.
+
+**Scope.**
+- **The faulting thread.** Record the thread id beside each name (`gettid` on Linux,
+  `pthread_threadid_np` on macOS, written without allocating), and mark the line whose thread
+  took the signal, for example `<name> (this thread faulted)`.
+- **The install race.** The hook reads the old action and then sets its own as two
+  `sigaction` calls; `CrashHook::install` does the same, so if both run at once on two threads one
+  may chain to itself or lose the other. Make the two installs agree: one lock both take, or one
+  `sigaction(signal, &new, &old)` call each, with a test that installs both from two threads.
+- **Windows.** Write the same lines from `CrashHook`'s Windows handler and from a hook for a
+  test with no `CrashHook`, with the existing child-process tests run there.
+
+**Done when.** With two tests running and one faulting, the faulting one is marked, on Linux,
+macOS and Windows; the install test passes; `cargo run -p xtask -- ci`.
+
+**Spec.** [verification.md](../../modules/ai-tooling/verification.md) (test harness).

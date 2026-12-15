@@ -67,6 +67,7 @@ pub fn run_test<T>(meta: &TestMeta, body: impl FnOnce() -> T) -> T {
 /// [`run_test`], writing the test's line to `log` instead of the file [`TEST_LOG_ENV`] names,
 /// so a test of the log needs no write to the process environment.
 pub fn run_test_logged<T>(meta: &TestMeta, log: Option<PathBuf>, body: impl FnOnce() -> T) -> T {
+    let _running = running(meta);
     let mut record = Record::start(meta, log);
     let started = Instant::now();
     let out = body();
@@ -79,6 +80,7 @@ pub fn run_test_logged<T>(meta: &TestMeta, log: Option<PathBuf>, body: impl FnOn
 /// Runs a `#[euc_test(deterministic)]` body twice, checks both results are equal and each run
 /// meets its timeout, and records it.
 pub fn run_deterministic<T: PartialEq + Debug>(meta: &TestMeta, body: impl Fn() -> T) -> T {
+    let _running = running(meta);
     let mut record = Record::start(meta, test_log());
     let started = Instant::now();
     let first = body();
@@ -96,6 +98,21 @@ pub fn run_deterministic<T: PartialEq + Debug>(meta: &TestMeta, body: impl Fn() 
     }
     record.finish(started.elapsed());
     first
+}
+
+/// Records the test as running while its body runs, so a fatal signal names it (VER-59).
+#[cfg(feature = "watch")]
+fn running(meta: &TestMeta) -> euc_platform::running_test::RunningTest {
+    euc_platform::running_test::enter(meta.name)
+}
+
+/// Without `watch` nothing is recorded: a guard with nothing to clear.
+#[cfg(not(feature = "watch"))]
+struct NotRecorded;
+
+#[cfg(not(feature = "watch"))]
+fn running(_: &TestMeta) -> NotRecorded {
+    NotRecorded
 }
 
 fn check_timeout(meta: &TestMeta, elapsed: Duration) {

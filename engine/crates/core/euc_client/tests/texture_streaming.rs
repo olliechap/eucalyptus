@@ -131,7 +131,7 @@ fn client(content: ContentSource) -> Client {
     desc.width = 128;
     desc.height = 128;
     desc.content = Some(content);
-    Client::headless(desc).unwrap()
+    Client::headless_for_test(desc).unwrap()
 }
 
 /// Draws from `z` metres in front of the panel until the panel's texture holds `levels`.

@@ -1464,6 +1464,9 @@ mod unix {
         });
         match entry {
             Entry::Won => {
+                // The tests still running, when a test recorded one (VER-59): written once per
+                // process, before the report.
+                crate::running_test::write_running();
                 if let Some(state) = STATE.get() {
                     write_report(state, signal);
                 }
