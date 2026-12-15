@@ -495,14 +495,16 @@ impl ReadbackCore {
     /// Tags the closed chunks with the submit's serial and returns them, to map now. A chunk
     /// with an in-stream copy still unsubmitted waits, pinned, for the submit (or frame end)
     /// after its last copy is settled; this submit maps the waiting ones it now can (RHI-26).
-    pub fn end_submit(&mut self, serial: u64) -> Vec<u32> {
-        let mut map = Vec::new();
-        for id in std::mem::take(&mut self.closing) {
+    /// The chunks to map go in `map`, cleared first, a list the caller keeps (REND-56).
+    pub fn end_submit(&mut self, serial: u64, map: &mut Vec<u32>) {
+        map.clear();
+        for at in 0..self.closing.len() {
+            let id = self.closing[at];
             self.chunks[id as usize].state = ChunkState::ClosedPinned;
             self.pinned.push(id);
         }
-        self.map_settled(serial, &mut map);
-        map
+        self.closing.clear();
+        self.map_settled(serial, map);
     }
 
     /// Moves every closed chunk with no unsubmitted copy in flight at `serial`.
@@ -527,8 +529,11 @@ impl ReadbackCore {
     /// submit take `submitted` (the newest serial) and are returned to map, the frame's stats
     /// are kept, at most one idle chunk is trimmed, and the frame advances. A chunk whose copy
     /// is still unsubmitted stays pinned.
-    pub fn end_frame(&mut self, submitted: u64) -> FrameEnd {
-        let mut out = FrameEnd::default();
+    /// `out` is cleared first and kept by the caller, so a frame's end allocates nothing
+    /// (REND-56).
+    pub fn end_frame(&mut self, submitted: u64, out: &mut FrameEnd) {
+        out.map.clear();
+        out.trimmed = None;
         self.map_settled(submitted, &mut out.map);
         self.last_frame_reads = std::mem::take(&mut self.frame_reads);
         self.last_frame_bytes = std::mem::take(&mut self.frame_bytes);
@@ -550,6 +555,13 @@ impl ReadbackCore {
             out.trimmed = Some(id);
         }
         self.frame += 1;
+    }
+
+    /// [`Self::end_frame`] into a new [`FrameEnd`], for tests.
+    #[cfg(test)]
+    pub(crate) fn end_frame_owned(&mut self, submitted: u64) -> FrameEnd {
+        let mut out = FrameEnd::default();
+        self.end_frame(submitted, &mut out);
         out
     }
 
@@ -676,6 +688,15 @@ struct Inner {
     awaiting: Vec<u32>,
     /// In-stream reads of lists handed out with `CommandList::into_wgpu` (RHI-26).
     handed: Vec<PendingRead>,
+    /// Lists the ring fills and empties each submit and frame, kept so neither allocates once
+    /// warm (REND-56 review): chunk ids from the core, the frame's end, chunks to map, to
+    /// unmap and to destroy. One is taken out while its work runs outside the lock and put
+    /// back empty; a caller that finds it taken (another thread inside) fills a new one.
+    ids: Vec<u32>,
+    frame_end: FrameEnd,
+    mapping: Vec<(u32, Arc<GpuChunk>)>,
+    unmapping: Vec<(u32, Arc<GpuChunk>)>,
+    destroying: Vec<Arc<GpuChunk>>,
 }
 
 /// A [`PendingRead`]'s serial before its list is submitted.
@@ -784,6 +805,11 @@ impl ReadbackRing {
                 pending: None,
                 awaiting: Vec::new(),
                 handed: Vec::new(),
+                ids: Vec::new(),
+                frame_end: FrameEnd::default(),
+                mapping: Vec::new(),
+                unmapping: Vec::new(),
+                destroying: Vec::new(),
             }),
         }
     }
@@ -925,7 +951,8 @@ impl ReadbackRing {
     pub(crate) fn release(&self, chunk: u32, generation: u32) {
         let unmap = {
             let mut inner = self.lock();
-            let mut unmap = Self::sync_maps(&mut inner);
+            let mut unmap = std::mem::take(&mut inner.unmapping);
+            Self::sync_maps(&mut inner, &mut unmap);
             if inner.core.release(chunk, generation)
                 && let Some(gpu) = inner.gpu[chunk as usize].clone()
             {
@@ -936,15 +963,14 @@ impl ReadbackRing {
         self.unmap(unmap);
     }
 
-    /// Hands the core the map callbacks that came back; returns the chunks to unmap.
-    fn sync_maps(inner: &mut Inner) -> Vec<(u32, Arc<GpuChunk>)> {
+    /// Hands the core the map callbacks that came back; adds the chunks to unmap to `unmap`.
+    fn sync_maps(inner: &mut Inner, unmap: &mut Vec<(u32, Arc<GpuChunk>)>) {
         let Inner {
             core,
             gpu,
             awaiting,
             ..
         } = inner;
-        let mut unmap = Vec::new();
         awaiting.retain(|&id| {
             let Some(chunk) = gpu[id as usize].as_ref() else {
                 return false;
@@ -959,12 +985,11 @@ impl ReadbackRing {
                 }
             }
         });
-        unmap
     }
 
-    /// Unmaps outside the ring lock, then tells the core.
-    fn unmap(&self, chunks: Vec<(u32, Arc<GpuChunk>)>) {
-        if chunks.is_empty() {
+    /// Unmaps outside the ring lock, then tells the core and keeps the emptied list.
+    fn unmap(&self, mut chunks: Vec<(u32, Arc<GpuChunk>)>) {
+        if chunks.capacity() == 0 {
             return;
         }
         for (_, chunk) in &chunks {
@@ -975,33 +1000,55 @@ impl ReadbackRing {
         for (id, _) in &chunks {
             inner.core.unmapped(*id);
         }
+        chunks.clear();
+        if chunks.capacity() > inner.unmapping.capacity() {
+            inner.unmapping = chunks;
+        }
+    }
+
+    /// Destroys chunks outside the ring lock and keeps the emptied list.
+    fn destroy_chunks(&self, mut chunks: Vec<Arc<GpuChunk>>) {
+        if chunks.is_empty() {
+            return;
+        }
+        chunks.iter().for_each(|c| c.buffer.destroy());
+        chunks.clear();
+        let mut inner = self.lock();
+        if chunks.capacity() > inner.destroying.capacity() {
+            inner.destroying = chunks;
+        }
     }
 
     /// Returns chunks the GPU has finished with (`completed`) and every read has released to
     /// the free list.
     pub(crate) fn retire(&self, completed: u64) {
-        let unmap = Self::sync_maps(&mut self.lock());
+        let unmap = {
+            let mut inner = self.lock();
+            let mut unmap = std::mem::take(&mut inner.unmapping);
+            Self::sync_maps(&mut inner, &mut unmap);
+            unmap
+        };
         self.unmap(unmap);
         let destroyed = {
             let mut inner = self.lock();
             let mut ids = std::mem::take(&mut inner.retired);
             inner.core.retire(completed, &mut ids);
-            let chunks = Self::take_chunks(&mut inner, &ids);
+            let mut chunks = std::mem::take(&mut inner.destroying);
+            Self::take_chunks(&mut inner, &ids, &mut chunks);
             inner.retired = ids;
             chunks
         };
-        destroyed.iter().for_each(|c| c.buffer.destroy());
+        self.destroy_chunks(destroyed);
     }
 
-    fn take_chunks(inner: &mut Inner, ids: &[u32]) -> Vec<Arc<GpuChunk>> {
-        let mut out = Vec::new();
+    /// Takes the chunks `ids` names out of the ring into `out`.
+    fn take_chunks(inner: &mut Inner, ids: &[u32], out: &mut Vec<Arc<GpuChunk>>) {
         for &id in ids {
             if let Some(chunk) = inner.gpu.get_mut(id as usize).and_then(Option::take) {
                 out.push(chunk);
             }
             inner.awaiting.retain(|&a| a != id);
         }
-        out
     }
 
     // ----- the timeline's hooks -----
@@ -1022,8 +1069,12 @@ impl ReadbackRing {
     pub(crate) fn after_submit(&self, serial: u64) {
         let map = {
             let mut inner = self.lock();
-            let ids = inner.core.end_submit(serial);
-            self.start_maps(&mut inner, &ids)
+            let mut ids = std::mem::take(&mut inner.ids);
+            inner.core.end_submit(serial, &mut ids);
+            let mut map = std::mem::take(&mut inner.mapping);
+            Self::start_maps(&mut inner, &ids, &mut map);
+            inner.ids = ids;
+            map
         };
         self.map(map);
     }
@@ -1033,17 +1084,21 @@ impl ReadbackRing {
     pub(crate) fn end_frame(&self, submitted: u64) {
         let (map, trimmed) = {
             let mut inner = self.lock();
-            let end = inner.core.end_frame(submitted);
-            let map = self.start_maps(&mut inner, &end.map);
-            let trimmed = Self::take_chunks(&mut inner, end.trimmed.as_slice());
+            let mut end = std::mem::take(&mut inner.frame_end);
+            inner.core.end_frame(submitted, &mut end);
+            let mut map = std::mem::take(&mut inner.mapping);
+            Self::start_maps(&mut inner, &end.map, &mut map);
+            let mut trimmed = std::mem::take(&mut inner.destroying);
+            Self::take_chunks(&mut inner, end.trimmed.as_slice(), &mut trimmed);
+            inner.frame_end = end;
             (map, trimmed)
         };
         self.map(map);
-        trimmed.iter().for_each(|c| c.buffer.destroy());
+        self.destroy_chunks(trimmed);
     }
 
-    fn start_maps(&self, inner: &mut Inner, ids: &[u32]) -> Vec<(u32, Arc<GpuChunk>)> {
-        let mut out = Vec::new();
+    /// Marks the chunks `ids` names as mapping and adds them to `out`.
+    fn start_maps(inner: &mut Inner, ids: &[u32], out: &mut Vec<(u32, Arc<GpuChunk>)>) {
         for &id in ids {
             if let Some(chunk) = inner.gpu[id as usize].clone() {
                 chunk.map.store(MAP_PENDING, Ordering::Release);
@@ -1051,13 +1106,16 @@ impl ReadbackRing {
                 out.push((id, chunk));
             }
         }
-        out
     }
 
     /// Maps each chunk whole, outside the ring lock. Its callback runs inside a poll and
     /// takes only the wakers' lock.
-    fn map(&self, chunks: Vec<(u32, Arc<GpuChunk>)>) {
-        for (id, chunk) in chunks {
+    /// Keeps the emptied list.
+    fn map(&self, mut chunks: Vec<(u32, Arc<GpuChunk>)>) {
+        if chunks.is_empty() && chunks.capacity() == 0 {
+            return;
+        }
+        for (id, chunk) in chunks.drain(..) {
             let flag = Arc::clone(&chunk.map);
             let wakers = Arc::clone(&self.wakers);
             chunk
@@ -1069,6 +1127,10 @@ impl ReadbackRing {
                     );
                     wakers.wake_chunk(id);
                 });
+        }
+        let mut inner = self.lock();
+        if chunks.capacity() > inner.mapping.capacity() {
+            inner.mapping = chunks;
         }
     }
 }
@@ -1113,7 +1175,9 @@ mod tests {
         for p in carried {
             core.settle(p.chunk, p.generation);
         }
-        core.end_submit(serial)
+        let mut map = Vec::new();
+        core.end_submit(serial, &mut map);
+        map
     }
 
     #[test]
@@ -1213,7 +1277,10 @@ mod tests {
             submit(&mut core, 3).is_empty(),
             "a submit carrying neither list closes the chunk but does not map it"
         );
-        assert!(core.end_frame(3).map.is_empty(), "nor does the frame's end");
+        assert!(
+            core.end_frame_owned(3).map.is_empty(),
+            "nor does the frame's end"
+        );
         assert!(
             submit_carrying(&mut core, 4, &[&a]).is_empty(),
             "b's copy is still unsubmitted"
@@ -1244,7 +1311,7 @@ mod tests {
         assert!(submit(&mut core, 1).is_empty());
         // Its list is dropped unsubmitted: the frame's end maps the chunk at the newest serial.
         core.settle(a.chunk, a.generation);
-        assert_eq!(core.end_frame(1).map, vec![a.chunk]);
+        assert_eq!(core.end_frame_owned(1).map, vec![a.chunk]);
         assert!(
             !core.mapped(a.chunk, true),
             "the read still holds its slice"
@@ -1294,9 +1361,9 @@ mod tests {
         core.unmapped(slice.chunk);
         core.retire_list(1);
         for frame in 0..READBACK_TRIM_FRAMES {
-            assert_eq!(core.end_frame(1).trimmed, None, "frame {frame}");
+            assert_eq!(core.end_frame_owned(1).trimmed, None, "frame {frame}");
         }
-        assert_eq!(core.end_frame(1).trimmed, Some(slice.chunk));
+        assert_eq!(core.end_frame_owned(1).trimmed, Some(slice.chunk));
         let stats = core.stats();
         assert_eq!((stats.pooled_chunks, stats.trims), (0, 1));
     }
@@ -1385,7 +1452,7 @@ mod tests {
                         }
                     }
                     3 => {
-                        core.end_frame(submitted);
+                        core.end_frame_owned(submitted);
                     }
                     4 => {
                         completed = submitted.min(completed + 1 + u64::from(rng.next_u32() % 3));

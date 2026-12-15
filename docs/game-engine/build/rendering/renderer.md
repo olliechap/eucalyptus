@@ -5208,6 +5208,34 @@ breadcrumb ring until it has seen 64 submits. `bench_frame_features` had no limi
 them at its measured figures (debug: prepare 20, build 268, compile 67, execute 1,222, record
 636, submit 121), 1,634..1,705 a frame.
 
+**Review (PR 1084, `reviews/p4-pr1084-review.md`).** Answered on this branch, on wgpu 31
+(RHI-43, merged in first):
+- `PassRecord` no longer holds the executor: the caller takes it from the compiled graph and
+  passes it to `record_pass`. `GraphLists.executors`, the list kept with the graph cache, has the
+  one new `pending: SCRIPT-32b` row in `ci/code-pins/allow.ron`, with `pending_max` 195 for that
+  row only.
+- `RenderPassDesc::into_owned` and `ComputePassDesc::into_owned` give a `'static` description.
+  `tests/cts/labels.rs` runs each label check with the label borrowed and owned.
+- The readback ring keeps its lists: the chunks `sync_maps` and a released read unmap, the chunks
+  `take_chunks` destroys (retired or trimmed), the chunks a submit or frame end maps, and the
+  core's `end_submit` and frame-end lists. Each is taken out while its work runs outside the
+  ring's lock and put back empty.
+- `tests/label_retire_alloc.rs` adds a frame with one read: taking it allocates its bytes alone
+  (1, was 2), and the `collect_garbage` after it allocates 0. Freeing a buffer is 2 of `wgpu`'s
+  own on wgpu 31.
+- `euc_renderer/tests/pass_labels.rs` reads every crate's sources and fails on a render or
+  compute pass label made with `format!`, `to_string` or `to_owned`. None is left; the
+  `format!` and `to_string` labels that remain are pipeline and bind group labels made at
+  creation.
+- Both benches were re-measured on wgpu 31, in debug and `--release`. The two builds count the
+  same figures, so one set of limits holds both. `bench_frame_steady_state` is 158..168 a frame,
+  with limits lowered from 7, 6, 5, 111, 33, 56 to 7, 6, 5, 95, 29, 55; wgpu 31's submit
+  allocation is inside them. `bench_frame_features` is 1,527..1,598 a frame, with limits 21,
+  272, 67, 1,113, 604, 118. Execute, record and submit are lowered (1,222, 636, 121 before).
+  Prepare and build rise by 1 and 4: main's TERR-06 added the virtual texture composer's passes
+  to that bench's scene after this WP's first measure. A person rules on those two.
+- The RHI spec has the pass descriptions and `into_owned` in its API sketch.
+
 **Still open (REND-57).** The literal zero is out of reach in this WP for reasons that are not all
 `wgpu`'s, so a person rules. Left, and filed as REND-57: the graph's closure shape (a boxed setup
 and executor per pass per frame: 11 of the base frame's allocations, most of the features

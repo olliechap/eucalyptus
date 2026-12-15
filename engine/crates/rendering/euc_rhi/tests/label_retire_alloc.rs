@@ -7,6 +7,10 @@
 //!   literal labels does: the RHI copies no label. What remains is `wgpu`'s own per pass.
 //! - `Device::collect_garbage` allocates nothing once warm, while it retires the staging ring's
 //!   chunks every frame and frees a destroyed buffer: its lists are kept and cleared.
+//! - The readback ring's submit, frame end and retire allocate nothing of its own once warm,
+//!   while a read goes through it every frame: the chunks it maps, unmaps and destroys go
+//!   through kept lists (REND-56 review: `sync_maps`, `take_chunks`). What remains is the read's
+//!   own bytes and `wgpu`'s map callback.
 
 use euc_memory::CountingAllocator;
 use euc_rhi::*;
@@ -120,6 +124,48 @@ fn retiring_frame(device: &Device, upload: Buffer, frame: u64, doomed: Doomed) -
     (allocations() - before, freed)
 }
 
+/// What one frame with a read through the readback ring allocates: (its submit and
+/// `end_frame`, taking the read, the `collect_garbage` after it).
+fn readback_frame(device: &Device, source: Buffer, frame: u64) -> (u64, u64, u64) {
+    let mut read = device.read_buffer_async(source, 0, 256).expect("read");
+    let encoder = device.encoder(QueueKind::Graphics);
+    let lists = vec![encoder.finish()];
+    let submitted = allocations();
+    let serial = device
+        .queue(QueueKind::Graphics)
+        .submit(lists, &[], &[])
+        .expect("submit");
+    device.end_frame(frame);
+    let submit = allocations() - submitted;
+    let mut taken = 0;
+    for _ in 0..10_000 {
+        device.poll();
+        let at = allocations();
+        if let Some(bytes) = read.try_take() {
+            taken = allocations() - at;
+            assert_eq!(bytes.expect("bytes").len(), 256);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    drop(read);
+    // A read can be ready before the device has seen its submit finish.
+    for _ in 0..10_000 {
+        if device.completed_serial() >= serial {
+            break;
+        }
+        device.poll();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(
+        device.completed_serial() >= serial,
+        "the GPU finished the frame"
+    );
+    let at = allocations();
+    device.collect_garbage();
+    (submit, taken, allocations() - at)
+}
+
 fn main() {
     let Some(device) = Device::headless_for_test() else {
         println!("label_retire_alloc: no adapter, skipped");
@@ -169,6 +215,32 @@ fn main() {
     assert!(
         steady.iter().all(|&(allocated, _)| allocated == 0),
         "retiring allocates nothing once warm: {steady:?}"
+    );
+
+    let source = device
+        .create_buffer(&BufferDesc::new(
+            "alloc.read",
+            256,
+            BufferUsage::STORAGE | BufferUsage::COPY_DST | BufferUsage::COPY_SRC,
+        ))
+        .expect("buffer");
+    for frame in 52..84 {
+        readback_frame(&device, source, frame);
+    }
+    let reads: Vec<(u64, u64, u64)> = (84..100)
+        .map(|frame| readback_frame(&device, source, frame))
+        .collect();
+    println!(
+        "label_retire_alloc: a frame with one read (submit and end_frame, try_take, \
+         collect_garbage): {reads:?}"
+    );
+    assert!(
+        reads.iter().all(|&(_, taken, _)| taken == 1),
+        "taking a read allocates its bytes and nothing else (its unmap list is kept): {reads:?}"
+    );
+    assert!(
+        reads.iter().all(|&(_, _, collect)| collect == 0),
+        "retiring the readback ring allocates nothing once warm: {reads:?}"
     );
     let errors = device.take_validation_errors();
     assert!(errors.is_empty(), "{errors:?}");

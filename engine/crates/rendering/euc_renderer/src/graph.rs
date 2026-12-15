@@ -2145,9 +2145,11 @@ impl CompiledGraph {
         let (bind_groups, scratch) = pool.recording(1);
         for (position, &pass) in schedule.executed.iter().enumerate() {
             let item = self.record_item(&schedule, position, pass, resolved, frame, barriers);
+            let executor = self.executors[position].take();
             record_pass(
                 encoder,
                 item,
+                executor,
                 resolved,
                 frame,
                 device,
@@ -2423,9 +2425,9 @@ impl CompiledGraph {
                     color,
                     depth,
                     viewport,
-                    executor,
                     ..
                 } = self.record_item(&schedule, position, pass, resolved, frame, &mut barriers);
+                let executor = self.executors[position].take();
                 RecordItem {
                     barriers,
                     name: name.to_owned(),
@@ -2441,7 +2443,8 @@ impl CompiledGraph {
     }
 
     /// What recording needs of the pass at `position`, its barriers in `barriers` (cleared
-    /// first). Takes the pass's executor and attachment list.
+    /// first). Takes the pass's attachment list; the caller takes its executor, which no
+    /// borrowed record holds (REND-56 review).
     fn record_item<'s, 'f, 'b>(
         &mut self,
         schedule: &'s Schedule,
@@ -2479,7 +2482,6 @@ impl CompiledGraph {
             color,
             depth,
             viewport,
-            executor: self.executors[position].take(),
         }
     }
 
@@ -2560,7 +2562,6 @@ struct PassRecord<'s, 'f, 'b> {
     color: ColorTargets,
     depth: Option<DepthTargetDecl>,
     viewport: Option<[u32; 2]>,
-    executor: Option<PassExecutor>,
 }
 
 /// Records `items` in order into `encoder`; returns their names.
@@ -2595,11 +2596,11 @@ fn record_into(
             color,
             depth,
             viewport,
-            executor,
         };
         record_pass(
             encoder,
             record,
+            executor,
             resolved,
             frame,
             device,
@@ -2617,6 +2618,7 @@ fn record_into(
 fn record_pass(
     encoder: &mut CommandEncoder,
     item: PassRecord<'_, '_, '_>,
+    executor: Option<PassExecutor>,
     resolved: &ResolvedResources,
     frame: &FrameContext,
     device: &Device,
@@ -2630,7 +2632,7 @@ fn record_pass(
         timer.begin(encoder, item.name);
     }
     encoder.begin_marker(item.name);
-    if let Some(executor) = item.executor {
+    if let Some(executor) = executor {
         let mut context = PassContext {
             encoder,
             resources: resolved,

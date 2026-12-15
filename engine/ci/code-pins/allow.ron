@@ -34,7 +34,7 @@
         "euc_online_svc": "the online services, which load no game plugin",
         "euc_verify_bots": "playtest and soak bots, run as their own processes by the gate",
     },
-    pending_max: 194,
+    pending_max: 195,
     rows: [
 
         (file: "crates/ai-tooling/euc_agent_surface/src/audit.rs", item: "AuditLog.clock", class: "host-only", reason: "engine-mcp's own audit log, set up by engine-mcp"),
@@ -681,6 +681,7 @@
         (file: "crates/rendering/euc_renderer/src/deferred.rs", item: "fn recording_pipelines", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/rendering/euc_renderer/src/deferred.rs", item: "fn replacing", class: "call-only", reason: "called during the call; nothing kept"),
         (file: "crates/rendering/euc_renderer/src/graph.rs", item: "CompiledGraph.executors", class: "pending: SCRIPT-32b", reason: "render passes, painters and translucent sources the renderer keeps"),
+        (file: "crates/rendering/euc_renderer/src/graph.rs", item: "GraphLists.executors", class: "pending: SCRIPT-32b", reason: "the compiled graph's executor list, emptied after execution and kept with the graph cache for the next compile (REND-56); the cap's 195th row, approved for this row only (reviews/p4-pr1084-review.md)"),
         (file: "crates/rendering/euc_renderer/src/graph.rs", item: "PassDecl.setup", class: "pending: SCRIPT-32b", reason: "render passes, painters and translucent sources the renderer keeps"),
         (file: "crates/rendering/euc_renderer/src/graph.rs", item: "PassInfo.executor", class: "pending: SCRIPT-32b", reason: "render passes, painters and translucent sources the renderer keeps"),
         (file: "crates/rendering/euc_renderer/src/graph.rs", item: "RecordItem.executor", class: "pending: SCRIPT-32b", reason: "render passes, painters and translucent sources the renderer keeps"),

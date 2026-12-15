@@ -14,8 +14,9 @@
 //!   backend's own retiring of staging and submitted work.)
 //! - No bind group is made during them: every executor binds groups kept across frames
 //!   ([`euc_renderer::BindGroupCache`]), and none falls back to a transient group.
-//! - Every zone stays within its figure in [`LIMITS`], measured on lavapipe in debug, the larger
-//!   build (REND-53, lowered by REND-56). The figures, and what is left in each:
+//! - Every zone stays within its figure in [`LIMITS`], measured on lavapipe (REND-53, lowered by
+//!   REND-56 and re-measured on wgpu 31). Debug and `--release` count the same figures, so one
+//!   set of limits holds both. The figures, and what is left in each:
 //!   - prepare 7: the RHI's staging writes for the scene's uploads (`wgpu`'s
 //!     `write_buffer` and its staging encoder). The view uniforms, the light and tonemap blocks
 //!     and the forward light are written from kept or fixed-size lists (REND-56).
@@ -26,15 +27,15 @@
 //!     filled in place and borrowed ([`euc_renderer::Renderer::render`]); the compiled graph's
 //!     per-pass lists come back through [`euc_renderer::GraphCache::recycle`]; colour targets
 //!     are held inline (REND-56).
-//!   - record 33: all `wgpu`'s, for each render pass: its attachment lists, the boxed pass and
+//!   - record 29: all `wgpu`'s, for each render pass: its attachment lists, the boxed pass and
 //!     the growth of its fresh command list (RHI-32's trace). The label is borrowed through
 //!     `wgpu` (REND-56). Removing the rest needs `wgpu` to keep a pass's lists across passes,
 //!     or the native backends.
-//!   - execute 111, record included: `wgpu`'s `CommandEncoder::finish` (about 70), the
+//!   - execute 95, record included: `wgpu`'s `CommandEncoder::finish` (about 70), the
 //!     encoder's creation and debug groups. The graph's own execution keeps its resolved handle
 //!     maps, barrier lists, recorded names and exported map with the pool
 //!     ([`euc_renderer::ResourcePool::recycle`]) and allocates nothing (REND-56).
-//!   - submit 46..56: `wgpu`'s submit and its retiring of finished work, which varies from
+//!   - submit 45..55: `wgpu`'s submit and its retiring of finished work, which varies from
 //!     frame to frame, and the RHI's breadcrumb ring until its 64 submits have been seen once;
 //!     the RHI's own staging and retire lists are kept (REND-56).
 //!
@@ -71,10 +72,11 @@ const BUILD: usize = 1;
 const COMPILE: usize = 2;
 const RECORD: usize = 4;
 /// The most allocations each zone may make in a frame, in [`ZONES`]' order: the figures
-/// measured in debug (REND-53; the module docs say what is left in each). Record's are all
+/// measured in debug and in `--release`, which agree (REND-53, REND-56 on wgpu 31; the module
+/// docs say what is left in each). Record's are all
 /// `wgpu`'s (RHI-32; 171 before): a `wgpu` upgrade that changes a figure moves it with a new
 /// trace.
-const LIMITS: [u64; ZONES.len()] = [7, 6, 5, 111, 33, 56];
+const LIMITS: [u64; ZONES.len()] = [7, 6, 5, 95, 29, 55];
 
 fn allocations() -> u64 {
     GLOBAL.report().allocations

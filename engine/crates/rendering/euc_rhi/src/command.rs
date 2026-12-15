@@ -148,6 +148,26 @@ impl<'a> ComputePassDesc<'a> {
             timestamps: None,
         }
     }
+
+    /// The same description with its label owned, to keep past the borrow it was made from.
+    pub fn into_owned(self) -> ComputePassDesc<'static> {
+        ComputePassDesc {
+            label: Cow::Owned(self.label.into_owned()),
+            timestamps: self.timestamps,
+        }
+    }
+}
+
+impl RenderPassDesc<'_> {
+    /// The same description with its label owned, to keep past the borrow it was made from.
+    pub fn into_owned(self) -> RenderPassDesc<'static> {
+        RenderPassDesc {
+            label: Cow::Owned(self.label.into_owned()),
+            color: self.color,
+            depth: self.depth,
+            timestamps: self.timestamps,
+        }
+    }
 }
 
 /// Buffer layout of a texture copy.
