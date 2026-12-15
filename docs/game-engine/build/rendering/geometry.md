@@ -626,6 +626,9 @@ Still open:
 |---|---|---|---|
 | P4 | L | GEOM-06, IO-06 | todo |
 
+**PR 1087 ruling (2026-12-15, `reviews/p4-architect-questions-2026-12-15-ruling.md`).** Approved with no conditions.
+
+
 **Goal.** A cooked `ClusterMesh` is stored as a small always-resident root (header, the
 coarsest clusters) and fixed-size streaming pages of finer clusters, with quantised vertices and
 8-bit local indices. At run time a `GeometryPageTable` keeps a GPU pool of page slots and a table

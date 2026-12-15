@@ -1178,17 +1178,20 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | MCP-10 | todo |
+| P4m | S | MCP-10 | todo |
 
 **Goal.** `session_snapshot` and `session_restore` on a networked session, filed by the MCP-10
-plan review (C4, 2026-11-13): every endpoint's transport and reliability state, the
-conditioners' queues and random streams, and each world, restored so that the session continues
-to the same hash on every side as one that was never restored. Until then both tools refuse a
-networked session and point at call-log replay. Socket counters (`SocketInfo`, `net_socket_info`,
-TRAN-27) are not session state: a snapshot neither holds nor restores them, and no state hash
-includes them.
+plan review (C4, 2026-11-13) and rewritten by the 2026-12-15 ruling (`reviews/p4-architect-questions-2026-12-15-ruling.md`): call-log replay
+stays the mechanism, and transport, reliability and conditioner state are never snapshotted. A
+networked snapshot is the session's call-log prefix up to that point plus the state hash of
+every world in it. `session_restore` builds a fresh session, replays the prefix, compares each
+world's hash with the snapshot's, and fails with `restore diverged` (naming the world and both
+hashes) on any mismatch; on a match the session continues from there. Socket counters
+(`SocketInfo`, `net_socket_info`, TRAN-27) are not session state: a snapshot neither holds nor
+restores them, and no state hash includes them.
 
 **Tests.** Snapshot, step, restore, step again: the same hashes as the first pass, on every side.
+A prefix edited to change one call fails with `restore diverged`.
 
 **Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
