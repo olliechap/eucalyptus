@@ -344,5 +344,12 @@ impl BehaviorPlugin {
             },
             run_brains,
         );
+        // Perception on the bodies after the step (when the world has one), then squads, then
+        // brains on this tick's percepts (ECS-12e). A world's bots act on the decisions at the
+        // start of the next tick.
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[euc_physics::SYNC_OUT, PERCEIVE, crate::SQUADS, DECIDE],
+        );
     }
 }

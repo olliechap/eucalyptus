@@ -1929,6 +1929,54 @@ impl RenderFeature for VfxFeature {
         }
     }
 
+    /// Frees the particle heap, every view's buffers, the debug vertices, the scene field's
+    /// texture and the feature-wide job, step, parameter and dummy resources (REND-55).
+    fn destroy(&mut self, device: &Device) {
+        let views: Vec<ViewId> = {
+            let state = self.lock();
+            state
+                .views
+                .keys()
+                .chain(state.smoke_buffers.keys())
+                .chain(state.media_buffers.keys())
+                .copied()
+                .collect()
+        };
+        for view in views {
+            self.forget_view(device, view);
+        }
+        {
+            let mut state = self.lock();
+            if let Some(heap) = state.heap.take() {
+                for buffer in [heap.particles, heap.dead, heap.page_params, heap.counters] {
+                    device.destroy_buffer(buffer);
+                }
+            }
+            if let Some((buffer, _)) = state.debug_vertices.take() {
+                device.destroy_buffer(buffer);
+            }
+            if let Some((texture, _)) = state.field_tex.take() {
+                device.destroy_texture(texture);
+            }
+        }
+        if let Some(gpu) = self.gpu.take() {
+            for buffer in [gpu.jobs, gpu.steps, gpu.draw_jobs] {
+                device.destroy_buffer(buffer);
+            }
+            for (buffer, _) in [gpu.params, gpu.user].into_iter().flatten() {
+                device.destroy_buffer(buffer);
+            }
+            for texture in [
+                gpu.dummy_depth,
+                gpu.dummy_normal,
+                gpu.dummy_wind,
+                gpu.dummy_field,
+            ] {
+                device.destroy_texture(texture);
+            }
+        }
+    }
+
     /// Blends particles over the lit HDR, through the renderer's translucency queue (VFX-26),
     /// so it builds before the queue is drawn.
     fn uses(&self) -> Vec<ResourceUse> {

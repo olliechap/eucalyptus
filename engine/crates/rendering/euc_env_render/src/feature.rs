@@ -3226,6 +3226,45 @@ impl RenderFeature for EnvironmentFeature {
         s.cloud_outputs.remove(&view);
     }
 
+    /// Frees every view's resources, then the sky's buffers, the wind volume and its pass,
+    /// the atmosphere, fog and cloud resources and the cloudy sky tables (REND-55).
+    fn destroy(&mut self, device: &Device) {
+        let views: Vec<ViewId> = self
+            .views
+            .keys()
+            .chain(self.view_luts.keys())
+            .chain(self.cloud_views.keys())
+            .chain(self.fog_views.keys())
+            .copied()
+            .collect();
+        for view in views {
+            self.forget_view(device, view);
+        }
+        if let Some(gpu) = self.gpu.take() {
+            device.destroy_buffer(gpu.params);
+            device.destroy_buffer(gpu.sun);
+        }
+        if let Some(wind) = self.wind.take() {
+            device.destroy_texture(wind.texture());
+        }
+        if let Some(gpu) = self.wind_gpu.take() {
+            gpu.destroy(device);
+        }
+        if let Some(gpu) = self.atmosphere.take() {
+            gpu.destroy(device);
+        }
+        if let Some((a, b)) = self.cloud_sky_table.take() {
+            device.destroy_texture(a);
+            device.destroy_texture(b);
+        }
+        if let Some(gpu) = self.fog_gpu.take() {
+            gpu.destroy(device);
+        }
+        if let Some(gpu) = self.cloud_gpu.take() {
+            gpu.destroy(device);
+        }
+    }
+
     /// Copies the world's wind and game time while the handle follows the world's wind.
     fn extract(&mut self, world: &euc_ecs::World, _out: &mut RenderWorld) {
         self.extract_clouds(world);

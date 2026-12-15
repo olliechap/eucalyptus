@@ -850,6 +850,27 @@ impl RenderFeature for TerrainFeature {
         "terrain"
     }
 
+    /// Frees the tile pool's textures, the layer maps and sampler, and the patch, slot and
+    /// parameter buffers (REND-55). The stage stays with the material runtime.
+    fn destroy(&mut self, device: &Device) {
+        if let Some(gpu) = self.gpu.take() {
+            let textures = gpu
+                .maps
+                .into_iter()
+                .chain([gpu.heights, gpu.normals, gpu.quads])
+                .chain(gpu.weights);
+            for texture in textures {
+                device.destroy_texture(texture);
+            }
+            device.destroy_sampler(gpu.sampler);
+            for buffer in [gpu.layers, gpu.params, gpu.patches, gpu.table, gpu.slots] {
+                device.destroy_buffer(buffer);
+            }
+        }
+        self.pooled.clear();
+        self.seen = None;
+    }
+
     fn uses(&self) -> Vec<ResourceUse> {
         let mut uses = gbuffer_uses(InsertionPoint::VisibilityBuffer, UseKind::Modify);
         uses.push(ResourceUse::new(

@@ -19,6 +19,11 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// The cvar export's `format` ([`Catalogue::cvar_export`]).
+pub const CVAR_EXPORT_FORMAT: &str = "euc.reflect.cvar_export";
+/// The cvar export's `version`: 1 is REFL-23's shape; a new key or a changed meaning bumps it.
+pub const CVAR_EXPORT_VERSION: u32 = 1;
+
 /// The setting that picks the quality preset. Its choices are the [`Tier`] names.
 pub const PRESET_KEY: &str = "settings.preset";
 
@@ -748,6 +753,64 @@ impl Catalogue {
     /// The module that declares `key`.
     pub fn owner(&self, key: &str) -> Option<&ModuleSettings> {
         self.index.get(key).map(|(m, _)| &self.modules[*m])
+    }
+
+    /// The cvar export (REFL-23): every declared setting, whose key is its cvar name, as
+    /// canonical JSON in key order, ending in a newline. `xtask codegen` writes it through
+    /// `euc-cvar-export` for agents and the module catalogue.
+    ///
+    /// ```text
+    /// { "format": "euc.reflect.cvar_export", "version": 1,
+    ///   "cvars": [ { "name", "type", "default", "range", "choices", "unit", "doc",
+    ///                "module", "group", "scope", "restart", "live" } ] }   // name order
+    /// ```
+    ///
+    /// `type` is `bool`, `int`, `float`, `choice` or `text`; `range` is `[min, max]` for a
+    /// number and `null` otherwise; `choices` the saved values of a choice, in declared order.
+    pub fn cvar_export(&self) -> String {
+        let mut cvars: Vec<(&ModuleSettings, &Setting)> = self.settings().collect();
+        cvars.sort_by(|a, b| a.1.key.cmp(&b.1.key));
+        let cvars: Vec<serde_json::Value> = cvars
+            .into_iter()
+            .map(|(module, setting)| {
+                let (kind, range, choices) = match &setting.kind {
+                    Kind::Toggle => ("bool", serde_json::Value::Null, Vec::new()),
+                    Kind::Int { min, max } => ("int", serde_json::json!([min, max]), Vec::new()),
+                    Kind::Float { min, max } => {
+                        ("float", serde_json::json!([min, max]), Vec::new())
+                    }
+                    Kind::Choice(options) => (
+                        "choice",
+                        serde_json::Value::Null,
+                        options.iter().map(|o| o.value.clone()).collect(),
+                    ),
+                    Kind::Text => ("text", serde_json::Value::Null, Vec::new()),
+                };
+                serde_json::json!({
+                    "name": setting.key,
+                    "type": kind,
+                    "default": setting.default.to_json(),
+                    "range": range,
+                    "choices": choices,
+                    "unit": setting.unit,
+                    "doc": setting.help,
+                    "module": module.module,
+                    "group": module.group,
+                    "scope": setting.scope.as_str(),
+                    "restart": setting.restart,
+                    "live": setting.live,
+                })
+            })
+            .collect();
+        let document = serde_json::json!({
+            "format": CVAR_EXPORT_FORMAT,
+            "version": CVAR_EXPORT_VERSION,
+            "cvars": cvars,
+        });
+        let mut out = String::new();
+        crate::schema::write_canonical(&document, 0, &mut out);
+        out.push('\n');
+        out
     }
 
     /// Every setting with the module that declares it.
@@ -1908,5 +1971,32 @@ mod tests {
             not_in.describe(&catalogue),
             "Global illumination is not Software ray tracing or Hardware ray tracing"
         );
+    }
+
+    #[test]
+    fn the_cvar_export_is_canonical_and_in_key_order() {
+        let catalogue = catalogue();
+        let text = catalogue.cvar_export();
+        assert_eq!(text, catalogue.cvar_export());
+        assert!(text.ends_with("}\n"));
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(doc["format"], CVAR_EXPORT_FORMAT);
+        let names: Vec<&str> = doc["cvars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(names, sorted);
+        assert_eq!(names.len(), catalogue.len());
+        for cvar in doc["cvars"].as_array().unwrap() {
+            let key = cvar["name"].as_str().unwrap();
+            assert_eq!(
+                cvar["module"],
+                catalogue.owner(key).unwrap().module.as_str()
+            );
+        }
     }
 }

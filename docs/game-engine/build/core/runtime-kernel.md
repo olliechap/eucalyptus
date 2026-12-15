@@ -791,7 +791,7 @@ Checks: `cargo run -p xtask -- miri` passes on the pinned nightly (the kernel fi
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | KERN-11a | todo |
+| P4 | L | KERN-11a | review |
 
 **Goal.** A `Normal` pool with workers gives each worker one deque per `TaskPriority` and the
 pool one injector for jobs from threads that are not workers. Workers take work most urgent
@@ -855,10 +855,58 @@ literal outside the crate needs them, as KERN-34's `boxed_spawns` did).
 after (`scope_wake.rs` too); `cargo run -p xtask -- ci`.
 
 Still open:
-- Person check: the five benches on the console-baseline reference machine against their rows.
+- Person check: the five benches on the console-baseline reference machine against their rows, with `scope_wake.rs`'s 32-spawn back-to-back p90 logged in the same run (`reviews/p4-other-ai-prs-ruling.md` §7).
 
 **Review.** Human review required (scheduling policy). The ordered modes' code paths are
 untouched (diff them). `scope_wake.rs`'s medians do not regress by more than 10%.
+
+**Built (review).** `src/worker.rs` holds the deques, the injector, the sweep and the
+`Normal` worker loop; `lib.rs` sends a `Normal` pool with workers there (`Shared::steal`) and
+leaves the ordered modes' queue, `worker_loop` and `help` path as they were. Each worker owns
+four deques (one per priority) and records its index in a thread-local keyed by the pool, as
+`TURN` is. `enqueue` and `enqueue_batch` put the job in the arena and push its token to the
+worker's deque or the injector; `help`, the waits and `Drop` run the sweep. A claimed record is
+released before its job runs. One change from step 6: the deques are 256 tokens each for the
+pool's life and `reserve` does not resize them, because a thief may be reading a deque's buffer
+and resizing would need a reclamation scheme; `reserve` sizes the arena (`queue_depth + workers`)
+and every injector lane (`queue_depth`), so a reserved pool still queues without allocating
+(`scope_alloc.rs`, `batch_jobs_alloc` unchanged and passing). Waking: a worker counts itself idle
+under the queue lock, fences (`SeqCst`) and looks at every deque and the injector again before
+it waits; a pusher fences after its push and, if any worker is idle, notifies under the same lock.
+`Drop` sets shutdown, wakes all, sweeps until nothing is left, joins, and sweeps once more; a
+worker leaves only when shutdown is set and nothing is queued anywhere. The park protocol uses
+`std` atomics, not `src/sync.rs`, so the loom models do not cover it; KERN-11e replaces it.
+Checks run here: `cargo test -p euc_kernel` 20 times in a row, `cargo test -p euc_ecs`,
+`euc_physics --test batch_jobs_alloc` (0 allocations at 0 and 3 workers), `xtask loom --always`.
+`xtask miri` passes (on its pinned nightly).
+
+Wake-ups, after the first benches. The first build doubled `scope_wake.rs`'s medians (32-part
+`parallel_for` 30 to 65 µs, spawns after idle 32 to 67 µs): every take that left work behind
+sent a notice while a woken worker was still counted idle, each a lock and a system call, and
+the waiting caller sent them too. Three changes: a waker takes the worker it wakes off the idle
+count under the queue lock (`Stealing::woken` holds wakes sent and not yet taken, so a spurious
+wake-up still leaves the counts right); a batch from outside the pool wakes one worker and the
+workers that take its parts wake the rest, while a waiting caller that helps wakes none; and the
+injector counts its tokens per lane, and a sweep passes a deque whose length hint is empty, so a
+`Normal` sweep takes no lock and no fence for the empty `Critical` and `High` levels.
+
+Benches, release, on this container (4 cores, 3 workers), interleaved runs of the same binaries
+before (main at 6bd9eb10) and after. `scope_wake.rs` medians: 32 spawns back to back 241 to 274
+and 78 to 259 µs (p90 255 to 282 and 498 to 554: when the caller's spin runs out it waits out the
+200 µs timeout more often than before); 32-part `parallel_for` back to back 25 to 33 and 21 to 27
+µs; spawns after 1 ms idle 32 to 35 and 14 to 15 µs; `parallel_for` after idle 31 to 36 and 13
+to 14 µs. `bench_pool.rs` (copied onto main for the before run): `bench_fork_join` 149 to 155
+and 154 to 163 ms for 100k leaves; `bench_frame_sim` 3.94 to 4.00 and 4.00 to 4.03 ms (94 to 95%
+and 93 to 94% of linear on 4 threads); `bench_par_for` 1.75 to 2.86 and 1.74 to 1.77 ms over 1M
+items; `bench_spawn_empty` 1.02 to 1.18 and 1.15 to 1.38 µs a job; `bench_steal_latency` 5.7 to
+6.4 and 5.5 to 5.6 µs. A caller that runs every job itself (its one worker held busy) takes 8.0
+µs for a 32-part `parallel_for` and a 32-job scope where main takes 5.8: about 35 ns a job for the
+arena and the sweep. `bench_fork_join` overflows the 2 MiB stack of the test thread, on main as
+on this branch: a thread waiting on a `join` from outside the pool runs whatever it steals, each
+inside the last wait, so its stack grows with every steal. Its numbers above are with
+`RUST_MIN_STACK=268435456`. KERN-11d's own-scope rule is where a bound belongs (its step 5).
+
+**Held (done sweep 8).** `reviews/done-sweep/sweep8-ruling.md` row 3: HOLD FOR HARDWARE, as `reviews/p4-other-ai-prs-ruling.md` §7 rules; the scheduling policy is confirmed there, and the p90 regression (about 280 to 540 µs) is accepted until KERN-11e. It stays `review` until all three hold: (1) the person check above on the console-baseline reference machine; (2) a full `xtask ci` with Miri run, not skipped, on a main that holds #1080 (`0727dd490`): main `2b25b29c7`'s ci skipped Miri and loom because nothing had changed against its own base, and the wake-up commit came after #1080's last full gate; (3) `tests/bench_pool.rs` names `bench_fork_join`'s `RUST_MIN_STACK` workaround in the bench's own comment until KERN-11d bounds the stack (§7 condition 5). The ruling's other conditions are in the plan: KERN-11e's p90 bar and loom scope (condition 2) and the injector's fairness as KERN-50 (condition 3).
 
 ### KERN-11c Atomic counters: allocation-free `spawn`, `JobHandle` on a counter, `spawn_after`
 
@@ -976,6 +1024,10 @@ pub struct JobStats { /* … */ pub promoted: u64 }
    class.
 4. `AppDesc::from_settings` reads `kernel.background_aging_ms`, and `App::new` applies it to a
    pool it makes; an app on a shared pool leaves it as the pool's owner set it.
+5. A waiting thread runs helped jobs inside its wait, so each one it steals adds to its stack;
+   KERN-11b's `bench_fork_join` (100k leaves, joined from the test thread) overflows a 2 MiB
+   stack. Count a thread's nested waits, and past a bound (about 16) let a wait run only the
+   step 2 exceptions (its own waited job and its scope's own jobs), which cannot deadlock it.
 
 **Tests.**
 - `critical_wait_never_runs_background_work` (a `Critical` job waits on a `Critical` handle while
@@ -983,6 +1035,8 @@ pub struct JobStats { /* … */ pub promoted: u64 }
 - `waiting_on_a_lower_priority_job_runs_it` (a `High` job waits on a queued `Normal` job on a pool
   whose other workers are all blocked: completes, no deadlock).
 - `scope_waiter_runs_its_own_background_jobs` (a `Critical` scope of `Background` jobs ends).
+- `deep_fork_join_from_outside_fits_the_stack` (`bench_fork_join`'s 100k-leaf fork, joined from a
+  thread with a 2 MiB stack, on 3 workers: completes).
 - `background_job_runs_under_sustained_high_load` (workers kept full of `High` jobs for 200 ms
   with aging at 8 ms: a `Background` job starts within 4 periods plus one `High` job).
 - `aging_promotes_one_class_per_period` (on a manual clock seam: ages 0, 1, 2, 3 periods take
@@ -1009,6 +1063,9 @@ only places a wait runs below its floor.
 **Goal.** An idle worker spins for `kernel.spin_before_park_us`, then sleeps on an event of its
 own, and a push wakes one sleeping worker in well under the 100 µs hard limit, without the
 pool's queue lock or a condvar timeout in the path. Scopes and handles wait on the same events.
+It is the next kernel WP and lands before any P4 gate that judges frame time or hitches on the job
+pool: KERN-11b's 32-spawn back-to-back p90 rose from about 280 to 540 µs on the 200 µs timeout this
+WP removes, and that must not outlive it (`reviews/p4-other-ai-prs-ruling.md` §7, condition 2).
 
 **Read first.** Module spec item 7, budgets "Idle worker wake latency" and "`Critical` job start
 latency"; KERN-36's Built paragraph (the 200 µs floor and the spin it added);
@@ -1038,7 +1095,8 @@ impl JobSystem { pub fn set_spin_before_park(&self, spin: Duration); }
 
 **Tests.**
 - Loom (`tests/loom_park.rs`): a push racing a worker going to sleep never leaves the job queued
-  with every worker parked (the lost wake-up); a counter's last decrement racing its waiter's park.
+  with every worker parked (the lost wake-up); a counter's last decrement racing its waiter's park;
+  and the KERN-11b wake rule it replaces, a waker taking the woken worker off the idle count.
 - `idle_pool_wakes_for_one_job` and `burst_wakes_at_most_one_worker_per_job` (park and unpark hooks
   counted).
 - `spin_zero_parks_at_once`.
@@ -1047,7 +1105,9 @@ impl JobSystem { pub fn set_spin_before_park(&self, spin: Duration); }
 
 **Settings.** `kernel.spin_before_park_us` becomes `live: true`.
 
-**Done when.** As KERN-11b; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+**Done when.** As KERN-11b; `scope_wake.rs`'s 32-spawn back-to-back p90 at or below main's before
+KERN-11b (at most 300 µs on the same 4-core container), as well as the medians;
+`cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
 
 Still open:
 - Person check: `bench_wake` on the reference machine (20 µs p99 target, 100 µs hard limit).
@@ -2803,3 +2863,29 @@ PHYS-44 removed, with nothing to say so.
 - a host given A whose world has no `SimJobs` runs on A.
 
 **Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md); KERN-43; NETC-56; PHYS-47.
+
+### KERN-50 A job injected from outside the pool is not starved within its priority
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | KERN-11b | todo |
+
+**Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §7 (KERN-11b, condition 3), at done sweep 8
+(`reviews/done-sweep/sweep8-ruling.md`). In KERN-11b's sweep, at one priority a worker takes from
+its own deque, then steals, then reads the injector. Workers that keep spawning their own `Normal`
+work can hold off a `Normal` job submitted from the main thread for a long time.
+
+**Scope.** Within a priority, a worker reads the injector first every N takes (for example 61, as
+other work-stealing schedulers do), N a constant. The ordered modes (`Deterministic`, `Shuffle`)
+are unchanged. KERN-11e may take this in instead; then this WP is closed into it.
+
+**Tests.** A `Normal` job injected from outside runs within a bounded number of takes (N times the
+worker count) while every worker keeps spawning `Normal` work; `critical_job_runs_before_queued_normal_work`
+still holds; the loom models pass.
+
+**Done when.** The tests above; `cargo test -p euc_kernel` 20 times in a row;
+`cargo run -p xtask -- loom`; `cargo run -p xtask -- miri`; `cargo run -p xtask -- ci`.
+
+**Review.** Human review required (scheduling policy), as KERN-11b.
+
+**Spec.** [runtime-kernel.md](../../modules/core/runtime-kernel.md) (job system); KERN-11b.

@@ -27,7 +27,7 @@ fn temp(name: &str) -> std::path::PathBuf {
 fn two_d_client_without_world_opens_and_draws() {
     let dir = temp("canvas_2d");
     let path = dir.join("canvas.png");
-    let client = Client::headless(desc().two_d()).unwrap();
+    let client = Client::headless_for_test(desc().two_d()).unwrap();
     let names: Vec<&str> = client
         .renderer
         .features()
@@ -63,7 +63,7 @@ fn two_d_client_without_world_opens_and_draws() {
 #[test]
 fn deferred_needs_the_world_feature() {
     for desc in [desc(), desc().two_d_with_world()] {
-        let err = match Client::headless(desc) {
+        let err = match Client::headless_for_test(desc) {
             Ok(_) => panic!("a 2D build opened a 3D client"),
             Err(err) => err,
         };
@@ -94,6 +94,9 @@ impl Game for Frames {
 #[test]
 fn offscreen_run_draws_without_an_event_loop() {
     let drawn = Arc::new(AtomicUsize::new(0));
+    // `run` makes its offscreen client with `Client::headless`, so record this test as running
+    // here (VER-59), as `Client::headless_for_test` does for the other tests.
+    euc_platform::running_test::enter_this_thread();
     let mut desc = desc().two_d();
     desc.offscreen = true;
     let count = drawn.clone();
@@ -111,7 +114,7 @@ fn offscreen_run_draws_without_an_event_loop() {
 /// client builds the new canvas feature from the same handle and uploads its CPU copies again.
 #[test]
 fn canvas_handle_survives_recovery() {
-    let mut client = Client::headless(desc().two_d()).unwrap();
+    let mut client = Client::headless_for_test(desc().two_d()).unwrap();
     let canvas = client.features.canvas().unwrap().clone();
     let red = canvas
         .add_texture(2, 2, [255, 0, 0, 255].repeat(4))
@@ -148,7 +151,7 @@ fn canvas_handle_survives_recovery() {
 /// builds it again and a rotated quad draws as it did before.
 #[test]
 fn canvas_survives_device_loss_with_its_target() {
-    let mut client = Client::headless(desc().two_d()).unwrap();
+    let mut client = Client::headless_for_test(desc().two_d()).unwrap();
     let canvas = client.features.canvas().unwrap().clone();
     let red = canvas
         .add_texture(2, 2, [255, 0, 0, 255].repeat(4))
@@ -203,7 +206,7 @@ fn canvas_survives_device_loss_with_its_target() {
 /// the same after a device loss.
 #[test]
 fn lighting_survives_device_loss() {
-    let mut client = Client::headless(desc().two_d()).unwrap();
+    let mut client = Client::headless_for_test(desc().two_d()).unwrap();
     let canvas = client.features.canvas().unwrap().clone();
     let white = canvas.add_texture(1, 1, vec![255; 4]).unwrap();
     let mask = canvas.add_texture(1, 1, vec![255; 4]).unwrap();
@@ -271,7 +274,7 @@ fn lighting_survives_device_loss() {
 /// colours (REND-21).
 #[test]
 fn palettes_survive_device_loss() {
-    let mut client = Client::headless(desc().two_d()).unwrap();
+    let mut client = Client::headless_for_test(desc().two_d()).unwrap();
     let canvas = client.features.canvas().unwrap().clone();
     let palette = canvas
         .add_palette(&[[255, 0, 0, 255], [0, 0, 255, 255]])
@@ -325,7 +328,7 @@ fn gpu_frame_gauge_is_published() {
             .snapshot(client.metrics(), "euc.frame.");
         rows.iter().find(|r| r.name == GPU).unwrap().measured
     };
-    let mut client = Client::headless(desc().two_d()).unwrap();
+    let mut client = Client::headless_for_test(desc().two_d()).unwrap();
     let canvas = client.features.canvas().unwrap().clone();
     canvas.submit(CanvasFrame::new(32, 18));
     client.begin_frame();
@@ -415,7 +418,7 @@ fn no_opus_build_names_the_feature() {
 #[test]
 fn cursor_reads_as_a_canvas_pixel() {
     use euc_platform::{now_ns, DeviceId, RawInputEvent, RawInputKind};
-    let mut client = Client::headless(desc().two_d()).unwrap();
+    let mut client = Client::headless_for_test(desc().two_d()).unwrap();
     let cursor_at = |client: &mut Client, x: f32, y: f32| {
         client.input.push(RawInputEvent {
             device: DeviceId::MOUSE,
@@ -442,7 +445,7 @@ fn cursor_reads_as_a_canvas_pixel() {
 /// texels, and after a device loss it is transparent until the next write.
 #[test]
 fn streaming_texture_survives_device_loss_as_transparent() {
-    let mut client = Client::headless(desc().two_d()).unwrap();
+    let mut client = Client::headless_for_test(desc().two_d()).unwrap();
     let canvas = client.features.canvas().unwrap().clone();
     let (tw, th) = (8u32, 4u32);
     let tex = canvas.create_streaming_texture(tw, th).unwrap();

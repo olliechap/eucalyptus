@@ -118,6 +118,22 @@ impl BotsPlugin {
                 crate::sight::sight_blockers,
             );
         }
+        // Bots steer from last tick's decisions before the controllers; their eyes follow the
+        // tick's moves before perception, and brains decide after it (ECS-12e; the order is
+        // `crate::plugin`'s).
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[crate::anim::ROOT_MOTION, BOT_CONTROLLERS, CONTROLLERS],
+        );
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[
+                BOT_CONTROLLERS,
+                crate::sight::SIGHT_BLOCKERS,
+                BOT_EYES,
+                euc_behavior::PERCEIVE,
+            ],
+        );
     }
 }
 

@@ -347,6 +347,9 @@ fn executor_world() -> World {
     world.add_fn_system(spawner).unwrap();
     world.add_fn_system(culler).unwrap();
     world.add_fn_system(counter).unwrap();
+    // The turn counts on after the tick's spawns and culls read it (ECS-12e).
+    world.chain(euc_ecs::ScheduleLabel::Tick, &["spawner", "counter"]);
+    world.chain(euc_ecs::ScheduleLabel::Tick, &["culler", "counter"]);
     world
 }
 

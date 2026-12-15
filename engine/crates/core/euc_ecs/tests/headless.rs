@@ -24,7 +24,8 @@ use std::sync::{Arc, Mutex};
 #[cfg(feature = "determinism-fixture")]
 use euc_ecs::SystemDesc;
 use euc_ecs::{
-    Commands, Component, Entity, ExecutorMode, Query, ResMut, Resource, World, WorldDesc,
+    Commands, Component, Entity, ExecutorMode, Query, ResMut, Resource, ScheduleLabel, World,
+    WorldDesc,
 };
 use euc_kernel::{
     App, AppDesc, AppMode, FramePhase, JobMode, JobSystem, ProfilerHooks, TaskPriority,
@@ -130,6 +131,11 @@ fn add_fixture(world: &mut World) {
             }
         },
     );
+    // The nudge lands after the tick's moves and respawns (ECS-12e).
+    world.chain(
+        ScheduleLabel::Tick,
+        &["respawn_outside", "fixture.nondeterministic"],
+    );
 }
 
 /// The seed of the shuffled run's job order (VER-24).
@@ -179,6 +185,8 @@ fn world_with(seed: u64, order_mutation: bool) -> World {
     world.add_fn_system(integrate).unwrap();
     world.add_fn_system(census).unwrap();
     world.add_fn_system(respawn_outside).unwrap();
+    // A body leaves the box where this tick's integration moved it (ECS-12e).
+    world.chain(ScheduleLabel::Tick, &["integrate", "respawn_outside"]);
     #[cfg(feature = "determinism-fixture")]
     add_fixture(&mut world);
     if order_mutation {

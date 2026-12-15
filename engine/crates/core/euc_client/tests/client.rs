@@ -30,7 +30,7 @@ fn temp(name: &str) -> std::path::PathBuf {
 fn the_client_draws_with_the_standard_features_and_the_players_settings() {
     let mut desc = desc();
     desc.settings = PlayerSettingsDesc::rows(&["snd.master_db", "ui.scale"]);
-    let mut client = Client::headless(desc).unwrap();
+    let mut client = Client::headless_for_test(desc).unwrap();
     let features: Vec<&str> = client
         .renderer
         .features()
@@ -93,7 +93,7 @@ fn band(rgba: &[u8], width: u32, rows: std::ops::Range<u32>) -> [f32; 3] {
 fn the_empty_scene_shows_a_lit_ground_under_a_sky_and_saves_a_shot() {
     let dir = temp("starter");
     let path = dir.join("starter.png");
-    let client = Client::headless(desc()).unwrap();
+    let client = Client::headless_for_test(desc()).unwrap();
     let (mut client, mut scene) = start_game(client, |client| {
         EmptyScene::new(client).map(|scene| scene.with_shot(Some(path.clone())))
     })
@@ -124,7 +124,7 @@ fn a_2d_client_draws_the_pixel_canvas_and_has_no_3d_features() {
     let mut desc = desc().two_d();
     desc.width = 640;
     desc.height = 360;
-    let client = Client::headless(desc).unwrap();
+    let client = Client::headless_for_test(desc).unwrap();
     let names: Vec<&str> = client
         .renderer
         .features()
@@ -135,7 +135,9 @@ fn a_2d_client_draws_the_pixel_canvas_and_has_no_3d_features() {
         assert!(names.contains(&name), "{name} in {names:?}");
     }
     assert!(client.features.world().is_err() && client.features.canvas().is_ok());
-    assert!(EmptyScene::new(&mut Client::headless(self::desc().two_d()).unwrap()).is_err());
+    assert!(
+        EmptyScene::new(&mut Client::headless_for_test(self::desc().two_d()).unwrap()).is_err()
+    );
     let (mut client, mut scene) = start_game(client, |client| {
         EmptyCanvas::new(client).map(|s| s.with_shot(Some(path.clone())))
     })
@@ -173,7 +175,7 @@ fn canvas_draws_between_post_and_ui(client: &Client) {
 #[test]
 fn a_client_with_both_draws_the_canvas_over_the_world_or_instead_of_it() {
     use euc_renderer::{CanvasFrame, CanvasQuad};
-    let mut client = Client::headless(desc().two_d_with_world()).unwrap();
+    let mut client = Client::headless_for_test(desc().two_d_with_world()).unwrap();
     let names: Vec<&str> = client
         .renderer
         .features()
@@ -217,7 +219,7 @@ fn a_client_with_both_draws_the_canvas_over_the_world_or_instead_of_it() {
 #[test]
 fn canvas_overlay_survives_recovery_over_the_world() {
     use euc_renderer::{CanvasFrame, CanvasQuad};
-    let mut client = Client::headless(desc().two_d_with_world()).unwrap();
+    let mut client = Client::headless_for_test(desc().two_d_with_world()).unwrap();
     let canvas = client.features.canvas().unwrap().clone();
     let red = canvas.add_texture(1, 1, vec![255, 0, 0, 255]).unwrap();
     let _scene = EmptyScene::new(&mut client).unwrap();
@@ -276,7 +278,7 @@ impl Game for Count {
 
 #[test]
 fn a_game_starts_after_the_settings_and_runs_frame_by_frame() {
-    let client = Client::headless(desc()).unwrap();
+    let client = Client::headless_for_test(desc()).unwrap();
     let (mut client, mut game) = start_game(client, |_| {
         Ok(Count {
             frames: 0,
@@ -355,7 +357,7 @@ fn client_pauses_and_steps_under_play() {
         .hello(&PieArgs::default(), true);
     assert!(hello.window && hello.pause && hello.step);
     let link = PieLink::with_io(&hello, std::io::BufReader::new(reader), out.clone());
-    let client = Client::headless(desc().play(link, false)).unwrap();
+    let client = Client::headless_for_test(desc().play(link, false)).unwrap();
     let (mut client, mut game) = start_game(client, |_| Ok(Ticker { ticks: 0 })).unwrap();
     // Runs frames until `done`, then `more` frames after it.
     let run_until =
@@ -452,7 +454,7 @@ fn client_pauses_and_steps_under_play() {
 #[test]
 fn recreate_after_loss() {
     let dir = temp("device_lost");
-    let mut client = Client::headless(desc()).unwrap();
+    let mut client = Client::headless_for_test(desc()).unwrap();
     client.set_crash_base(Some(dir.clone()));
     let camera = Camera::looking_at(
         WorldPos(euc_math::DVec3::new(0.0, 2.0, 6.0)),
@@ -502,7 +504,7 @@ fn recreate_after_loss() {
 fn a_settings_listener_hears_every_apply() {
     let mut desc = desc();
     desc.settings = PlayerSettingsDesc::rows(&["snd.master_db"]);
-    let mut client = Client::headless(desc).unwrap();
+    let mut client = Client::headless_for_test(desc).unwrap();
     let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = std::sync::Arc::clone(&heard);
     client.on_settings_applied(move |get| {
@@ -525,7 +527,7 @@ fn a_settings_listener_hears_every_apply() {
 #[test]
 fn a_capture_samples_each_frame() {
     let root = temp("capture");
-    let mut client = Client::headless(desc()).unwrap();
+    let mut client = Client::headless_for_test(desc()).unwrap();
     assert!(!client.is_capturing());
     assert!(client.stop_capture().is_none());
     client
@@ -552,7 +554,7 @@ fn a_capture_samples_each_frame() {
 /// memory and no device type, as a browser reports them.
 #[test]
 fn a_page_ranks_its_gpu_over_its_first_frames() {
-    let mut client = Client::headless(desc()).unwrap();
+    let mut client = Client::headless_for_test(desc()).unwrap();
     let device = client.renderer.device().clone();
     if !device.caps().timestamps {
         // Under EUC_REQUIRE_GPU=1 an adapter that cannot time the pass fails (SET-15 L1).
@@ -598,7 +600,7 @@ fn a_page_ranks_its_gpu_over_its_first_frames() {
 /// recommendation.
 #[test]
 fn a_preset_chosen_while_the_page_ranks_its_gpu_stays() {
-    let mut client = Client::headless(desc()).unwrap();
+    let mut client = Client::headless_for_test(desc()).unwrap();
     let device = client.renderer.device().clone();
     if !device.caps().timestamps {
         assert!(
@@ -659,7 +661,7 @@ fn the_games_app_shares_the_clients_job_pool() {
     let mut desc = desc();
     desc.kernel.workers = Some(3);
     let kernel = desc.kernel;
-    let client = Client::headless(desc).unwrap();
+    let client = Client::headless_for_test(desc).unwrap();
     assert_eq!(client.jobs().worker_count(), 3);
     let app = client.app(kernel).unwrap();
     assert!(std::sync::Arc::ptr_eq(app.shared_jobs(), client.jobs()));
@@ -708,4 +710,45 @@ fn the_games_app_shares_the_clients_job_pool() {
             })
         ));
     }
+}
+
+#[test]
+fn a_headless_test_client_records_its_test() {
+    let _client = Client::headless_for_test(desc()).unwrap();
+    let name = std::thread::current().name().unwrap().to_owned();
+    assert!(
+        euc_platform::running_test::running_tests().contains(&name),
+        "{name} is not recorded as running"
+    );
+}
+
+/// Every test of this crate that makes a headless client records its test as running, so a
+/// fatal signal in the GPU driver names it (VER-59): no test calls `Client::headless` itself,
+/// and a test that runs a game offscreen through `run` records itself first.
+#[test]
+fn every_headless_test_client_is_recorded() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        let direct = ["Client", "::headless("].concat();
+        assert!(
+            !text.contains(&direct),
+            "{} makes a client with Client::headless: use Client::headless_for_test",
+            path.display()
+        );
+        if text.contains(&["offscreen", " = true"].concat()) {
+            assert!(
+                text.contains("running_test::enter_this_thread()"),
+                "{} runs a game offscreen without recording its test",
+                path.display()
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked > 5, "only {checked} test files read");
 }

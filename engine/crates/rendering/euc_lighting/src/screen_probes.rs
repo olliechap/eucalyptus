@@ -40,8 +40,10 @@ pub const SCREEN_PROBE_MAX_HISTORY: f32 = 16.0;
 /// A tile's light has changed where its probe's irradiance is off the tile's mean by more than
 /// this many of its standard deviations, relative to the mean...
 pub const SP_CHANGE_SIGMAS: f32 = 3.0;
-/// ...and by more than this share of the mean.
-pub const SP_CHANGE_FLOOR: f32 = 0.5;
+/// ...and by more than this ratio either way: `x` above the mean times it, or below the mean
+/// over it (LGT-51; before, `x` off the mean by half of it, which a probe's ray noise passed
+/// often enough to keep restarting the tiles' history).
+pub const SP_CHANGE_RATIO: f32 = 2.5;
 /// Frames after a tile's change during which the pixels it serves keep no history.
 pub const SP_SETTLE: f32 = 4.0;
 /// A tile takes the statistics of the tile its probe's pixel came from where their probes'
@@ -481,8 +483,8 @@ pub fn history_cap(k: f32) -> f32 {
 /// The variance follows each frame's squared relative deviation from the mean less the drift
 /// (so a steady trend is not read as noise), capped at [`SP_CHANGE_SIGMAS`] of its standard
 /// deviations so a change does not swell it. The tile's
-/// light has changed where `x` is off the mean by more than that and by [`SP_CHANGE_FLOOR`] of
-/// the mean: its count starts again from `x`. Otherwise the mean averages over
+/// light has changed where `x` is off the mean by more than that and by more than
+/// [`SP_CHANGE_RATIO`] either way: its count starts again from `x`. Otherwise the mean averages over
 /// [`history_cap`] frames; and where the signed deviations' fast average (the drift) is more
 /// than [`SP_DRIFT_SIGMAS`] of its own standard deviation from zero, the light is moving one
 /// way (a light's later bounces arriving) and the count is held to [`SP_DRIFT_HISTORY`] frames
@@ -499,7 +501,8 @@ pub fn tile_update(prev: Option<[f32; 8]>, x: f32, depth: f32) -> [f32; 8] {
     let var = prev[1]
         + ((e * e).min(SP_CHANGE_SIGMAS * SP_CHANGE_SIGMAS * prev[1]) - prev[1])
             * SP_TILE_VAR_BLEND;
-    if r > (SP_CHANGE_SIGMAS * prev[1].sqrt()).max(SP_CHANGE_FLOOR) {
+    let ratio = (x.max(1e-6) / prev[0].max(1e-6)).ln().abs();
+    if r > SP_CHANGE_SIGMAS * prev[1].sqrt() && ratio > SP_CHANGE_RATIO.ln() {
         return [x, var, 1.0, depth, 0.0, 0.0, 0.0, 0.0];
     }
     let mut k = (prev[2] + 1.0).min(SCREEN_PROBE_MAX_HISTORY + SP_SETTLE);
@@ -1409,6 +1412,24 @@ mod tests {
         // Another surface's statistics (a depth far off) are not taken.
         let other = tile_update(Some(t), 300.0, 9.0);
         assert_eq!(other[2], 1.0);
+    }
+
+    #[test]
+    fn a_noisy_frame_is_not_a_change_and_a_dimmed_light_is() {
+        // LGT-51: a tile learns 10% noise, then one frame of twice its light (a probe's rays
+        // finding the window) keeps its history; a third of the light (a lamp switched off)
+        // starts it again.
+        let mut t = tile_update(None, 100.0, 3.0);
+        for i in 0..80 {
+            t = tile_update(Some(t), 100.0 * (1.0 + 0.1 * noise(i)), 3.0);
+        }
+        // The count goes on (the drift may hold it short for a few frames); it does not start
+        // again.
+        let spike = tile_update(Some(t), 200.0, 3.0);
+        assert!(history_cap(spike[2]) > 1.0, "{spike:?}");
+        assert!((spike[0] - t[0]).abs() < 0.5 * t[0], "{spike:?}");
+        let dimmed = tile_update(Some(t), 100.0 / 3.0, 3.0);
+        assert_eq!(dimmed[2], 1.0, "{dimmed:?}");
     }
 
     #[test]

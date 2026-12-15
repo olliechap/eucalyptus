@@ -3122,6 +3122,41 @@ Vulkan forbids.
 
 **Spec.** [rhi.md](../../modules/rendering/rhi.md) (validation).
 
+### RHI-42 The depth-write hazard the validation layer reports on `renderer.translucency`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | S | — | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep8-ruling.md` (observation O2) under RHI-40's rule that
+an error the validation layer finds is fixed or filed, never filtered. With the 1.4.304 layer,
+`euc_verify`'s `surface_contract` test (`every_tool_example_runs_in_a_fresh_session`) logs ten
+`SYNC-HAZARD-WRITE-AFTER-WRITE` errors on each full ci: main `2b25b29c7`
+(`ci-logs/dm/main-2b25b29c-full-ci.log`, L17138 to L17166), main `d446d36a0` and #1076's gate
+(`ci-logs/p4m/post32/gate-47198d2f.log`). Each is a `vkQueueSubmit` where the
+`view0/renderer.translucency` pass's depth attachment write
+(`SYNC_LATE_FRAGMENT_TESTS_DEPTH_STENCIL_ATTACHMENT_WRITE`, at `vkCmdEndRenderPass`) follows the
+layout transition in wgpu's internal "Pre Pass" command buffer with no barrier the layer accepts.
+No test fails on them: the layer's messages reach the log only, which RHI-41 changes, so once
+RHI-41 lands these would reach `take_validation_errors` too.
+
+**Scope.** Find whose hazard it is: the renderer's graph (a depth target the translucency pass
+writes, or declares as written, when it should only test it read-only), `euc_rhi`'s pass
+description, or wgpu's own transition ordering. Fix it where it lies; if it is wgpu's, reduce it to
+a standalone repro, file it upstream, and bring the choice (a workaround in `euc_rhi`, or waiting)
+to a person. Never filter the message.
+
+**Tests.** `every_tool_example_runs_in_a_fresh_session` on the 1.4.304 layer logs no
+`SYNC-HAZARD` error; if the fix is in the renderer, a test that the translucency pass's depth is
+read-only (or that its write is ordered after the transition).
+
+**Done when.** The test above, a full `cargo run -p xtask -- ci` whose log has no `SYNC-HAZARD`
+error, or the upstream issue and a person's recorded decision.
+
+**Review.** Rendering; a change to `euc_rhi` is a protected path and needs its sign-off.
+
+**Spec.** [rhi.md](../../modules/rendering/rhi.md) (validation); RHI-40, RHI-41.
+
 ## Module rules for implementers
 
 1. Misuse is a validation error, never a panic.

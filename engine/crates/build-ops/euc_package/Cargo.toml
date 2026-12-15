@@ -56,6 +56,9 @@ tools = [
     "dep:brotli",
     "dep:euc_compress",
     "dep:euc_diagnostics",
+    # File and line in `euc-package symbolicate` from the store's debuginfo (PKG-30). The
+    # packer is a tool: no game or server links it with `tools`.
+    "euc_diagnostics/debuginfo",
     "dep:euc_platform",
     "dep:fastcdc",
     "dep:getrandom",

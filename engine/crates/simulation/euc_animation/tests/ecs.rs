@@ -276,6 +276,11 @@ fn feet_stay_on_a_narrow_beam_through_physics() {
             world.insert_resource(SeenAfter(hash));
         },
     );
+    // It reads the evaluated pose before the mounts and sockets move anything (ECS-12e).
+    world.chain(
+        euc_ecs::ScheduleLabel::Tick,
+        &[EVALUATE, "test.after_evaluate", euc_animation::MOUNTS],
+    );
     PhysicsPlugin::new(PhysicsWorldDesc {
         deterministic: true,
         ..PhysicsWorldDesc::default()

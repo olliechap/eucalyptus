@@ -665,6 +665,25 @@ impl NetAnimPlugin {
                 );
             }
         }
+        // After the LOD pins, before the evaluation; publishing after it (ECS-12e).
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[
+                euc_gameplay::ANIM_LOD_PIN,
+                crate::anim_lod::ANIM_LOD_PIN,
+                ANIM_FROM_MIRRORS,
+            ],
+        );
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[
+                euc_animation::EVALUATE,
+                euc_animation::MOUNTS,
+                euc_animation::SOCKETS,
+                PUBLISH_ANIM,
+                crate::PUBLISH_SEATS,
+            ],
+        );
     }
 }
 

@@ -120,6 +120,9 @@ fn spawning_world(mode: ExecutorMode) -> World {
         .add_fn_system(spawn_b.into_system().named("spawn.b"))
         .unwrap();
     world.add_fn_system(despawn_some).unwrap();
+    // This file tests the executors' own order of pairs nothing orders, so they are allowed,
+    // not ordered (ECS-12e).
+    world.allow_ambiguity("spawn.a", "spawn.b");
     world
 }
 
@@ -191,6 +194,10 @@ fn reservers(mode: ExecutorMode) -> World {
         .unwrap();
     world.add_fn_system(r1.into_system().named("r1")).unwrap();
     world.add_fn_system(r2.into_system().named("r2")).unwrap();
+    // This file tests the executors' own order of pairs nothing orders, so they are allowed,
+    // not ordered (ECS-12e).
+    world.allow_ambiguity("a", "r1");
+    world.allow_ambiguity("r1", "r2");
     world
 }
 
@@ -274,6 +281,8 @@ fn a_waves_commands_apply_in_schedule_order() {
         world
             .add_fn_system(push_p_after_x.into_system().named("push.p"))
             .unwrap();
+        // The executors' own order of an unordered pair is under test (ECS-12e).
+        world.allow_ambiguity("hold_x", "push.p");
         world
             .add_fn_system(push_q.into_system().named("push.q"))
             .unwrap();
@@ -428,6 +437,9 @@ fn legacy_world(mode: ExecutorMode) -> World {
         let entity = world.spawn();
         world.insert(entity, Born(2, entity.index())).unwrap();
     });
+    // This file tests the executors' own order of pairs nothing orders, so they are allowed,
+    // not ordered (ECS-12e).
+    world.allow_ambiguity("l0", "l1");
     world
 }
 

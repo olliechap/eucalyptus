@@ -56,7 +56,7 @@ fn client() -> Client {
     desc.width = W;
     desc.height = H;
     desc.content = Some(ContentSource::Folder(dir));
-    let client = Client::headless(desc).unwrap();
+    let client = Client::headless_for_test(desc).unwrap();
     let world = client.features.world().unwrap();
     let sun = Vec3::new(0.1, -0.3, -1.0).normalize_or_zero();
     world

@@ -121,6 +121,11 @@ fn add_heads(world: &mut World) {
         },
         heads,
     );
+    // The heads are posed after the hit zones they ride on (ECS-12e).
+    world.chain(
+        euc_ecs::ScheduleLabel::Tick,
+        &[euc_gameplay::HIT_ZONES, "test.heads"],
+    );
 }
 
 /// A client's or the server's weapons: the tag table, combat, weapons, the rifle and heads.

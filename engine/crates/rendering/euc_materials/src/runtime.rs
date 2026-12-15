@@ -875,6 +875,58 @@ pub struct MaterialRuntime {
     vt_placeholder: Option<VtPlaceholder>,
 }
 
+/// Frees every GPU resource the runtime made (REND-55): its parameter buffer, textures and
+/// samplers, each instance's and fallback's group 3, the decal buffers and the virtual texture
+/// placeholder. Pipelines and layouts are interned by the device and stay. The runtime is
+/// shared by the features that draw with it, so this runs when the last of them lets it go.
+impl Drop for MaterialRuntime {
+    fn drop(&mut self) {
+        let device = self.device.clone();
+        for entry in self.instances.values_mut() {
+            if let Some(bound) = entry.bound.take() {
+                device.destroy_bind_group(bound.bind_group);
+            }
+        }
+        for (_, group) in self.released.drain(..) {
+            device.destroy_bind_group(group);
+        }
+        if let Some(fallback) = self.particle_fallback.take() {
+            for (_, (_, group)) in fallback.groups {
+                device.destroy_bind_group(group);
+            }
+        }
+        let standards = [
+            self.terrain_standard.take().and_then(|s| s.group),
+            self.foliage_standard.take().and_then(|s| s.group),
+            self.volume_standard.take().and_then(|s| s.group),
+        ];
+        for (_, group) in standards.into_iter().flatten() {
+            device.destroy_bind_group(group);
+        }
+        if let Some(decals) = self.decal_gpu.take() {
+            device.destroy_buffer(decals.records);
+            device.destroy_buffer(decals.order);
+        }
+        if let Some(vt) = self.vt_placeholder.take() {
+            device.destroy_buffer(vt.params);
+            device.destroy_texture(vt.table);
+            device.destroy_texture(vt.atlas);
+            device.destroy_sampler(vt.sampler);
+            device.destroy_buffer(vt.feedback);
+        }
+        for (_, texture) in std::mem::take(&mut self.builtin) {
+            device.destroy_texture(texture);
+        }
+        for (_, texture) in std::mem::take(&mut self.textures) {
+            device.destroy_texture(texture);
+        }
+        for (_, sampler) in self.samplers.drain() {
+            device.destroy_sampler(sampler);
+        }
+        device.destroy_buffer(self.param_buffer);
+    }
+}
+
 /// A virtual texture parameter's bindings while its texture is missing: parameters whose
 /// fallback colour is mid grey, an empty one-page table, a one-texel atlas, and a feedback
 /// buffer whose header turns every write off (REND-39).
