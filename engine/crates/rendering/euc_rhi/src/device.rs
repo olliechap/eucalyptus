@@ -455,6 +455,9 @@ async fn request_device(
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
+            default_queue: wgpu::QueueDescriptor {
+                label: Some(&desc.label),
+            },
         })
         .await
         .map_err(|err| RhiError::Device(err.to_string()))
@@ -1941,6 +1944,11 @@ impl Device {
                 format: desc.format.to_wgpu(),
                 usage: desc.usage.to_wgpu(),
                 view_formats: &[],
+                // A cube is bound as a cube on every backend (GLES and WebGL pick a binding view
+                // dimension at creation, wgpu 31); others keep wgpu's own inference, which is
+                // the same as `default_view_dimension`.
+                texture_binding_view_dimension: matches!(desc.dimension, TextureDimension::Cube)
+                    .then(|| default_view_dimension(desc).to_wgpu()),
             })
         })?;
         let view = desc.usage.has_view_usage().then(|| {
@@ -2294,6 +2302,7 @@ impl Device {
                 mip_level_count: desc.mip_count,
                 base_array_layer: desc.base_layer,
                 array_layer_count: desc.layer_count,
+                swizzle: wgpu::TextureComponentSwizzle::default(),
             })
         })
     }
