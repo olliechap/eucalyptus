@@ -1287,7 +1287,7 @@ The ruling is `reviews/kern33-threads-ruling.md` (Q2, Q3).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PKG-06 | todo |
+| P4 | XS | PKG-06 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 12 (PKG-06), as PKG-31 there;
 renumbered at marking, since `reviews/kern33-threads-ruling.md` took PKG-31. `apply` writes
@@ -1296,16 +1296,30 @@ Windows, a file held open), the install is untouched, but the next `recover` or 
 sees the install present, reports `Recovery::Finished`, and deletes the verified staging and the
 downloads, so a launcher believes the new build is installed.
 
-**Scope.** `recover` reports `Finished` only when the install's manifest hash is the journal's
+**Read first.** PKG-06's Built paragraph; `euc_package/src/apply.rs` (`apply_until`, `recover`, `link_or_copy`, `set_executable`) and its tests `a_swap_cut_between_its_renames_is_finished_or_rolled_back` and `an_interrupted_download_and_apply_resume_where_they_stopped`; `PackageManifest::from_bytes`.
+
+**Change.** `engine/crates/build-ops/euc_package/src/apply.rs` only.
+
+**API.** None: `Recovery` keeps its variants; a swap that never moved the install is `Recovery::Nothing`.
+
+**Steps.** `recover` reports `Finished` only when the install's manifest hash is the journal's
 `to` (or `old/` holds the previous build); a swap that never moved the install resumes from
 staging or reports that nothing changed, keeping the downloads. On a resumed apply, a staged
 file that is a hard link into the install is not `chmod`ed (its mode is the old file's).
+
+**Tests.** A swap whose first rename fails: the install is the old build, `recover` does not report `Finished`, and the next apply swaps without downloading again; a resumed apply leaves a linked file's mode.
+
+**Settings.** None.
 
 **Done when.** A test where the first rename fails: the install is the old build, `recover`
 does not report `Finished`, and the next `apply` swaps without downloading again; the
 hard-link mode test; `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
 
+**Review.** `recover` never deletes staging or downloads unless the install is the journal's build or the old build is aside; no `unsafe` (module rule 5).
+
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (patching).
+
+**Built (review).** `recover` (`euc_package/src/apply.rs`) reports `Finished` for a present install only when its manifest reads with the journal's `to` hash or `old/` holds the previous build. Otherwise the first rename never moved the install: the journal goes back to `Staging`, the staging and downloads stay, and it reports `Nothing`; the next apply resumes from the staging. A resumed apply skips the `chmod` of a staged file that is the same file (device and inode, unix) as the install's, so a link keeps the old file's mode. Tests: `a_swap_whose_first_rename_failed_is_not_finished` (a test-only `StopAt::FirstRenameFails`; the install stays old, `recover` says `Nothing`, every planned chunk is still in the cache, and the next apply resumes the staged files, rebuilds none and installs the new build) and `a_resumed_apply_leaves_a_linked_files_mode` (unix: a linked file set to `0o600` keeps it). Both fail with the old code.
 
 ## Module rules for implementers
 

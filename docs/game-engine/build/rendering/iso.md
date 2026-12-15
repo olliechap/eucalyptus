@@ -3286,7 +3286,7 @@ output unchanged (an empty frame is still one pixel of paper).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | ISO-37, ISO-42, ISO-46 | todo |
+| P4 | XS | ISO-37, ISO-42, ISO-46 | review |
 
 **Goal.** Filed by `reviews/done-sweep/sweep2-c-ruling.md` (rows 12 and 17), as ISO-43 there,
 widened by `reviews/done-sweep/sweep2-d-ruling.md` (row 13); renumbered at marking, since #1052
@@ -3300,7 +3300,13 @@ took ISO-43. Two loose ends of the iso work:
   after changing a ramp in the palette. Since ISO-42 a changed palette reshades by itself, as the
   same doc's first paragraph, `unshade_baked`'s doc and the guide say (round 2 guide review E5).
 
-**Scope.**
+**Read first.** `engine/ci/pre-merge.ron` (the mono-font steps); `euc_build`'s `ci.rs` test `the_pre_merge_pipeline_reads`; `euc_iso/src/bake.rs` (`shade_baked`, `unshade_baked`); ISO-37, ISO-42 and ISO-46's Built paragraphs.
+
+**Change.** `engine/ci/pre-merge.ron`; `engine/crates/build-ops/euc_build/src/ci.rs` (the pinned step list); `engine/crates/rendering/euc_iso/src/bake.rs` (a doc comment).
+
+**API.** None.
+
+**Steps.**
 - Add two steps to `ci/pre-merge.ron`, beside the mono-font clippy steps:
   `(name: "clippy iso png", step: Cargo(["clippy", "-p", "euc_iso", "--features", "png", "--all-targets", "--", "-D", "warnings"]))`
   and a test step that runs the `png` tests without re-running the crate's GPU tests:
@@ -3320,8 +3326,14 @@ took ISO-43. Two loose ends of the iso work:
 `encode_round_trips_any_buffer_and_scales`, `encode_refuses_empty_and_mismatched_buffers` and
 `a_frames_png_goes_through_encode`.
 
+**Settings.** None.
+
 **Done when.** `cargo test -p euc_build` (the pinned step list), `cargo run -p xtask -- ci` with
 the two new steps run, and `cargo doc -p euc_iso` clean. The targeted gate follows the reader
 table: a `pre-merge.ron` change runs `cargo test -p euc_build`.
 
+**Review.** The test step runs only the CPU `png` tests (no GPU test twice); the step names match the pinned list; `pre-merge.ron` is a qa-lead path.
+
 **Spec.** [rendering/iso.md](../../modules/rendering/iso.md).
+
+**Built (review).** `engine/ci/pre-merge.ron` gains `clippy iso png` (after the mono-font clippy steps) and `test iso png` (after the panel sample test), both pinned in `the_pre_merge_pipeline_reads`. The test step runs 12 CPU tests in 0.1 s (`round5_tests::a_png_round_trips_the_frame_and_scaling_repeats_pixels` and the eleven `round6_tests`, the four PNG tests among them) and no GPU test. `shade_baked`'s doc now says a changed palette reshades every baked chunk by itself and `unshade_baked` is for a changed `shade_baked_with` offset. `pre-merge.ron` is a qa-lead path.

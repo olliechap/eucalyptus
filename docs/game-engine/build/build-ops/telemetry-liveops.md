@@ -1139,7 +1139,7 @@ and open questions"); KERN-40.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | — | todo |
+| P4 | XS | — | review |
 
 **Goal.** Filed by the KERN-40 ruling (`reviews/kern40-consent-ruling.md` F1, condition 7). The
 `full` option of `telemetry.consent` is named "Crash reports and performance"
@@ -1150,14 +1150,30 @@ help must say everything `Full` allows before any public build. It supersedes RC
 changes no behaviour; it is the engine's default text, and each game's own consent screen still
 needs its own sign-off.
 
-**Scope.** A person approves the wording. Suggested name: "Crash reports, performance and usage".
+**Read first.** `reviews/kern40-consent-ruling.md` F1; `telemetry-liveops.settings.ron` (`telemetry.consent`); `docs/game-engine/settings.md`.
+
+**Change.** `docs/game-engine/modules/build-ops/telemetry-liveops.settings.ron` only.
+
+**API.** None.
+
+**Steps.** A person approves the wording. Suggested name: "Crash reports, performance and usage".
 Suggested help: "What the game may send: nothing, crash reports only, or crash reports with
 performance, session and gameplay data. Choosing Nothing stops everything, crash reports
 included. The game's privacy notice says what, if anything, is sent before you choose."
 `cargo run -p xtask -- check-settings` passes.
 
+**Tests.** None new: `cargo run -p xtask -- check-settings` reads the file.
+
+**Settings.** None.
+
+**Done when.** `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`; a person approves the wording.
+
+**Review.** The name and help say everything `full` allows; no value, default or behaviour changes.
+
 **Spec.** [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md);
 `telemetry-liveops.settings.ron`.
+
+**Built (review).** The suggested wording is in `telemetry-liveops.settings.ron`: the `full` option is named "Crash reports, performance and usage", and the help says "crash reports with performance, session, gameplay and in-game economy data, which may be linked to your account". `Consent::Full`'s doc comment lists economy events, and the spec says a game gives the three options equal prominence and pre-selects none. No behaviour changes. The engine's wording was approved by delegated review (project files, reviews/p4-other-ai-prs-ruling.md, section 8a); each game's own consent screen and privacy notice still need their own sign-off.
 
 ### TELE-26 Release ids have no order: remote config's `build_min`, and the server's id
 
