@@ -1202,7 +1202,7 @@ Person check, met: the architect (delegated) approved the `("euc_package", "euc_
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | TELE-20, PKG-29 | review |
+| P4 | S | TELE-20, PKG-29 | done |
 
 **Goal.** Filed by the TELE-20 done ruling (`reviews/done-sweep/batch44-ruling-a.md` TELE-20). TELE-20 gave symbolicated crashes a file and line at ingest, and named three packer hooks it left
 unbuilt. After this WP:
@@ -1234,6 +1234,8 @@ and `build_release`; `euc_build::BuildProfile::plan`.
 [telemetry-liveops.md](../../modules/build-ops/telemetry-liveops.md) (crash symbolication).
 
 **Built (review).** All three hooks. (1) `symbolicate_report` reads the store's debuginfo for file and line, as ingest does; the packer's `tools` turns on `euc_diagnostics/debuginfo`. (2) `--symbols` on a shipping pack and on every server image keeps the unstripped file by default; `--no-debuginfo` opts out. Chosen over a compact line table beside the symbol table: ingest and the command already read the file, and a new store format can come with TELE-11's production ingest. (3) A pack without `--binary` builds through `BuildProfile::plan` with `client-ship` (the workspace's profiles, else the engine's built in), so it gets line tables and PKG-15's remap; the machine detection moved from xtask into euc_build. `cargo test -p euc_package --features tools` and `-p euc_build` pass, and `xtask`'s build tests.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 13: MARK; built in #1071 (`35b42a676`). Retro read. The unstripped file in the symbol store, chosen over a compact line table, is confirmed; the shipped binary stays stripped and gimli comes in only through the packer's `tools`. `symbolicate_shows_file_and_line_from_the_stored_debuginfo`, `a_shipping_pack_stores_debuginfo_by_default`, `the_pack_build_is_the_shipping_profile_with_line_tables_and_the_remap` and `a_clean_game_passes_the_check_and_is_built` pass. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
 
 ### PKG-31 A web release with a threaded variant, its headers and its loader
 
@@ -1287,7 +1289,7 @@ The ruling is `reviews/kern33-threads-ruling.md` (Q2, Q3).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | PKG-06 | review |
+| P4 | XS | PKG-06 | done |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 12 (PKG-06), as PKG-31 there;
 renumbered at marking, since `reviews/kern33-threads-ruling.md` took PKG-31. `apply` writes
@@ -1320,6 +1322,8 @@ hard-link mode test; `cargo test -p euc_package`; `cargo run -p xtask -- ci`.
 **Spec.** [packaging-deployment.md](../../modules/build-ops/packaging-deployment.md) (patching).
 
 **Built (review).** `recover` (`euc_package/src/apply.rs`) reports `Finished` for a present install only when its manifest reads with the journal's `to` hash or `old/` holds the previous build. Otherwise the first rename never moved the install: the journal goes back to `Staging`, the staging and downloads stay, and it reports `Nothing`; the next apply resumes from the staging. A resumed apply skips the `chmod` of a staged file that is the same file (device and inode, unix) as the install's, so a link keeps the old file's mode. Tests: `a_swap_whose_first_rename_failed_is_not_finished` (a test-only `StopAt::FirstRenameFails`; the install stays old, `recover` says `Nothing`, every planned chunk is still in the cache, and the next apply resumes the staged files, rebuilds none and installs the new build) and `a_resumed_apply_leaves_a_linked_files_mode` (unix: a linked file set to `0o600` keeps it). Both fail with the old code.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 16: MARK WITH CARRY (VER-23); built in #1078 (`29934cdd2`). Retro read. `a_swap_whose_first_rename_failed_is_not_finished` and `a_resumed_apply_leaves_a_linked_files_mode` pass. The case the WP was filed for, a first rename refused on Windows because a file is held open, is carried to VER-23: the test stops the rename by a test hook, and the mode test is unix-only. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
 
 ## Module rules for implementers
 

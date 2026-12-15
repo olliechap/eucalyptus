@@ -1519,7 +1519,7 @@ code in `euc_platform`: a person reads it (module spec, Human review required).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | IO-06 | review |
+| P4 | M | IO-06 | done |
 
 **Read first.** IO-06's Built paragraph (`LevelStreamer`, `StreamedAsset::detail_m`, the texture split in `write_release`); `euc_asset_format/src/texture_stream.rs`; `euc_asset_pipeline/src/mesh.rs` (`simplify_mesh`, `encode_cooked_mesh`, `decode_cooked_mesh_with_meshlets`); `cook.rs` (the scene cook's mesh loop, `texture_levels`, `write_release`); `content.rs` (`cooked_scene`, `streamed_texture`); `collider.rs` (`ColliderAssetSettings::from_importer`, how importer settings read).
 
@@ -1546,11 +1546,13 @@ mesh's collider and meshlets follow its LODs.
 
 **Built (review).** Decided under the standing instruction (a person confirms): the importer option is `lods` (0 to 6) with `lod_ratio` (0.1 to 0.9, default 0.5), LOD k keeping ratio^k of the triangles through `simplify_mesh` (`max_error` 1.0 and the count forced, so a LOD reaches its count); the error record is each level's geometric error in metres in the mesh's space (`simplify_mesh`'s error times the mesh's largest side), carried by every package level so level 0 alone gives the streamer every level's detail, the finest 0; the collider follows the finest mesh only, and each LOD is a whole cooked mesh with meshlets of its own. New `euc_asset_pipeline::mesh_lod` (`MeshLodSettings`, `cook_mesh_lods`, `MeshLevel`, `split_mesh_levels`, `mesh_level_errors`, `is_mesh_lod_record`); the cook's mesh artifact is an `MLDS` set when LODs were asked; `write_release` splits it into `MLOD` levels and names `mesh lods` in the build id only when a mesh splits; `decode_cooked_mesh` reads the mesh inside either record, so the impostor, cluster, HLOD and lighting cooks are unchanged; `Content::scene` asks for a split mesh's finest level (`request_finest`); `Content::streamed_scene_meshes` and `StreamedMesh::asset(center, radius, scale)`. Tests: `meshes_with_lods_cook_into_levels_that_stream` (the 2,048-triangle sheet with `lods: 2`: three levels coarsest first, at most 512 and 1,024 triangles below the finest, falling errors, the scene read whole is the finest and equal to a cook without LODs, a `LevelStreamer` brings all three in at 2 m and drops to one at 100 km, the plain package keeps one level and its bytes), `mesh_lod`'s `the_settings_read_and_refuse_bad_values` and `the_records_round_trip_and_refuse_hostile_bytes`; `cargo test -p euc_asset_pipeline` passes, clippy clean. Not in scope: the renderer drawing streamed LODs (IO-27's consumer), LODs for skinned meshes beyond what `simplify_mesh` keeps.
 
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 4: MARK; built in #1074 (`5c1972d12`). Retro read in the ruling (no review was written for #1074's IO-26). Its three choices (`lods` and `lod_ratio` in the `.meta`, each level's geometric error in metres carried by every level, the collider from the finest mesh with meshlets per level) are confirmed by delegated review. `meshes_with_lods_cook_into_levels_that_stream` passes. Drawing the levels through the streamer is IO-30. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
+
 ### IO-27 The client and renderer stream textures through the level streamer
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | IO-06 | review |
+| P4 | M | IO-06 | done |
 
 **Read first.** IO-06's Built paragraph (`LevelStreamer`, `StreamedTexture`, `texel_sizes`); IO-26's (`streamed_scene_meshes`, the LOD levels); `euc_io/src/streaming.rs` (the events, `add` replacing an asset, `remove`); `euc_asset_pipeline/src/content.rs` (`cooked_scene`, `fetch_texture`, `streamed_texture`); `euc_client/src/scene_spawn.rs` (`load_scene`, `spawn_scene`, `SceneInstance::despawn`, `rgba8`); `client.rs` (`render`, `draw`, the content `Client::new` opens); `euc_materials` (`MaterialRuntime::upload_texture_with` replacing a texture of the same name).
 
@@ -1576,7 +1578,168 @@ cells. Measure the drive soak on the simulator.
 **Spec.** [io-streaming.md](../../modules/assets/io-streaming.md), IO-06;
 [renderer.md](../../modules/rendering/renderer.md).
 
-**Built (review).** `Content::scene` now reads a cooked scene's split embedded textures whole (before, a large embedded texture came back as only its mip tail), and `Content::streamed_scene` reads the scene with each split texture as its tail and its `StreamedTexture` beside it. `euc_client`'s texture streaming (`texture_stream.rs`) keeps one `LevelStreamer` over the content's IO service with the `io.stream_*` defaults. `Client::spawn_scene` loads a scene's split textures (embedded, or external through `Content::streamed_texture`) at their tail, and each spawn registers, for each such texture, the bounding sphere of every node whose materials sample it; the texture streams over the union of those spheres, laid across the largest one's diameter, and moving or despawning the scene updates or releases them. `Client::render` steps the streamer from the camera (its position, and its velocity since the last frame) before it draws, and uploads a texture again under the same material name from `CookedTexture::from_stream_levels` whenever the levels it holds change, so materials never rebind; a texture no spawn draws leaves the streamer and goes back to its tail. `Client::texture_streaming` and `Client::streamed_texture_level` report it. A folder's scene and one-level textures load whole as before. Tests: `a_scene_reads_its_split_textures_whole_or_streamed`; `euc_client` `texture_streaming.rs` (far holds the tail and uploads nothing, 1.2 m brings the 256 mip in with one upload, far again drops it, a despawn removes it, a folder scene streams nothing) and the sphere unit tests. Still open for a person to file: the renderer's report of the mip each draw sampled (`report_feedback`, which needs a feedback pass), textures leaving with world-partition cells, mesh LODs drawn through the streamer, the client building `io.stream_*` from the game's saved settings, and the drive soak on the simulator.
+**Built (review).** `Content::scene` now reads a cooked scene's split embedded textures whole (before, a large embedded texture came back as only its mip tail), and `Content::streamed_scene` reads the scene with each split texture as its tail and its `StreamedTexture` beside it. `euc_client`'s texture streaming (`texture_stream.rs`) keeps one `LevelStreamer` over the content's IO service with the `io.stream_*` defaults. `Client::spawn_scene` loads a scene's split textures (embedded, or external through `Content::streamed_texture`) at their tail, and each spawn registers, for each such texture, the bounding sphere of every node whose materials sample it; the texture streams over the union of those spheres, laid across the largest one's diameter, and moving or despawning the scene updates or releases them. `Client::render` steps the streamer from the camera (its position, and its velocity since the last frame) before it draws, and uploads a texture again under the same material name from `CookedTexture::from_stream_levels` whenever the levels it holds change, so materials never rebind; a texture no spawn draws leaves the streamer and goes back to its tail. `Client::texture_streaming` and `Client::streamed_texture_level` report it. A folder's scene and one-level textures load whole as before. Tests: `a_scene_reads_its_split_textures_whole_or_streamed`; `euc_client` `texture_streaming.rs` (far holds the tail and uploads nothing, 1.2 m brings the 256 mip in with one upload, far again drops it, a despawn removes it, a folder scene streams nothing) and the sphere unit tests. Filed (`reviews/p4-other-ai-prs-ruling.md` §5): the renderer's report of the mip each draw sampled (IO-28), textures leaving with world-partition cells (IO-29), mesh LODs drawn through the streamer (IO-30), the client building `io.stream_*` from the game's saved settings (IO-31), the drive soak on the simulator (IO-32), and a level uploaded alone within a per-frame budget (IO-33).
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 5: MARK WITH FILING (IO-28 to IO-33); built in #1074 (`5c1972d12`). `reviews/p4-other-ai-prs-ruling.md` §5: CONFIRM WITH CONDITIONS (the streamer in the client, the union sphere and its world size, the upload again under the same material name, as interim choices). Condition 1 is written into the module spec's Implementation status by this marking; conditions 2 and 3 are filed as IO-28 to IO-33. `a_scene_reads_its_split_textures_whole_or_streamed` and `euc_client`'s `texture_streaming.rs` (lavapipe) pass. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
+
+### IO-28 The renderer reports the mip each draw sampled
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | IO-27 | todo |
+
+**Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §5 (IO-27, condition 2a), at done sweep 8
+(`reviews/done-sweep/sweep8-ruling.md`). The client streams textures by distance only, over the
+union of the bounding spheres of the instances that draw each texture (IO-27). A texture shared by
+many instances spread over a level gets a sphere the level's size with the camera inside it, so it
+stays fully resident. `LevelStreamer::report_feedback` exists (IO-06), and nothing calls it.
+
+**Scope.**
+- A renderer feedback pass (or sampler feedback where the adapter has it) that reports, for each
+  streamed texture, the finest mip its draws sampled in the frame, into `report_feedback`, at a
+  bounded cost.
+- Optional (the ruling's condition 4): `LevelStreamer` takes several bounds per asset and measures
+  distance to the nearest one, the spec's "distance to nearest source".
+
+**Tests.** A texture shared by instances spread over a large scene: with feedback, a view that sees
+only far instances drops its finer mips, and one close instance in view brings them back.
+
+**Done when.** The test above on lavapipe; `cargo test -p euc_io -p euc_client --features world`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Rendering with io-streaming: the feedback pass's cost is measured and within its row.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (feedback);
+[renderer.md](../../modules/rendering/renderer.md); IO-27.
+
+### IO-29 Streamed textures leave with world-partition cells
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | IO-27 | todo |
+
+**Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §5 (IO-27, condition 2b), at done sweep 8.
+A spawned scene's textures leave the client's streamer when the scene is despawned (IO-27), but a
+cell that world partition streams out does not take its streamed assets with it.
+
+**Scope.** A world-partition cell's streamed textures join the client's streamer when the cell
+loads and leave it, with their levels, when the cell unloads (mesh LODs too, once IO-30 draws
+them).
+
+**Tests.** A cell that loads registers its texture; unloading the cell removes it from the
+streamer and drops its levels.
+
+**Done when.** The test above; `cargo test -p euc_client --features world`;
+`cargo run -p xtask -- ci`.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md);
+[world-partition.md](../../modules/world/world-partition.md); IO-27.
+
+### IO-30 Mesh LODs drawn through the streamer
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | IO-26, IO-27 | todo |
+
+**Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §5 (IO-27, condition 2c), at done sweep 8.
+IO-26 cooks mesh LODs into package levels, and `Content::streamed_scene_meshes` gives level 0 and
+every level's error, but no client draws a mesh's LODs through the `LevelStreamer`:
+`Content::scene` reads the finest level whole.
+
+**Scope.** The client registers a spawned scene's LOD meshes with its streamer, uploads each level
+as it arrives, draws the finest level it holds, and frees a level when it drops.
+
+**Tests.** A cooked scene with a `lods: 2` mesh: far away the client draws level 0; close up the
+finer levels arrive and are drawn; far again they drop and their memory is freed.
+
+**Done when.** The test above on lavapipe; `cargo test -p euc_client --features world`;
+`cargo run -p xtask -- ci`.
+
+**Review.** Rendering with io-streaming: a level swap never draws a missing mesh.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md);
+[geometry.md](../../modules/rendering/geometry.md); IO-26, IO-27.
+
+### IO-31 The client builds `io.stream_*` from the game's saved settings
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | IO-27 | todo |
+
+**Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §5 (IO-27, condition 2d), at done sweep 8.
+The client's streamer runs on the `io.stream_*` defaults: its content opens with default
+`IoSettings`, except a browser client's `io.web_*` (IO-21), so a game's saved `io.*` settings are
+never read.
+
+**Scope.** `Client::new` builds `IoSettings`, the stream settings among them, from the game's saved
+settings, and the streamer takes a changed live setting on its next step. A setting the engine now
+reads becomes `live: true` in `io-streaming.settings.ron`.
+
+**Tests.** A client started with `io.stream_detail_pct` and `io.stream_max_requests` saved at
+non-default values streams with them.
+
+**Done when.** The test above; `cargo run -p xtask -- check-settings`;
+`cargo run -p xtask -- ci`.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (settings); IO-27.
+
+### IO-32 The 300 km/h drive soak on the simulator
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | S | IO-27 | todo |
+
+**Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §5 (IO-27, condition 2e), at done sweep 8.
+IO-06 left the spec's 300 km/h soak to IO-27 and a world, and IO-27 left it open ("Measure the
+drive soak on the simulator"): nothing yet drives the client's streamer against a slow device, and
+the budget row "`Visible` deadline misses during 300 km/h drive soak" (`soak_drive_300`: 0 an hour,
+hard limit 3 an hour, none over a frame) has no test.
+
+**Scope.** `soak_drive_300`: a camera driven at 83 m/s along a fixed path over a synthetic streamed
+world, with `euc_io`'s simulator standing in for the device (the spec's drive profiles), recording
+the reads in flight, the levels resident against the levels wanted, every `Visible` deadline miss
+and its length, and the memory against its budget.
+
+**Tests.** `soak_drive_300` (ignored, release; a short form in the gate if it fits) against the
+budget row.
+
+**Done when.** The soak runs, its figures are recorded here and checked against the row (a miss
+over the hard limit files a WP); `cargo run -p xtask -- ci`.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md) (benchmark and stress suites,
+the budget row); IO-06, IO-27.
+
+### IO-33 A texture's arriving level uploads alone, within a per-frame budget
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | IO-27 | todo |
+
+**Goal.** Filed by `reviews/p4-other-ai-prs-ruling.md` §5 (IO-27, condition 3), at done sweep 8.
+Whenever the levels a streamed texture holds change, the client rebuilds the whole held chain with
+`CookedTexture::from_stream_levels` and uploads it again under the same material name on the
+render thread: an allocation and a possible hitch on a large texture, and a burst of arrivals all
+lands in one frame.
+
+**Scope.**
+- A streamed texture is allocated once with its full mip chain; an arriving level uploads only
+  that level, and a min-LOD clamp (on the sampler or the view) holds sampling to the finest level
+  held; a dropped level raises the clamp.
+- A per-frame upload byte budget, declared as a setting, so a burst of arrivals spreads over
+  frames, nearest first.
+
+**Tests.** A 4096² texture's level change allocates nothing on the render thread and uploads only
+that level's bytes, within the budget; a burst of arrivals over the budget spreads across frames;
+materials keep their binding throughout.
+
+**Done when.** The tests above on lavapipe; `cargo test -p euc_client --features world -p
+euc_materials`; `cargo run -p xtask -- check-settings`; `cargo run -p xtask -- ci`.
+
+**Review.** Renderer and materials, with io-streaming. A change to `euc_rhi` for the clamp is a
+protected path and needs its sign-off.
+
+**Spec.** [io-streaming.md](../../modules/assets/io-streaming.md);
+[materials-shaders.md](../../modules/rendering/materials-shaders.md); IO-27.
 
 ## Module rules for implementers
 
