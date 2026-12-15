@@ -418,7 +418,7 @@ fn unresolved_anchor_is_reported() {
 }
 
 #[test]
-fn cycle_is_reported_and_the_run_still_runs() {
+fn cycle_is_reported_and_a_parallel_run_still_runs() {
     use std::sync::atomic::{AtomicU32, Ordering};
     static RAN: AtomicU32 = AtomicU32::new(0);
     let mut world = World::new(WorldDesc::default());
@@ -454,12 +454,14 @@ fn cycle_is_reported_and_the_run_still_runs() {
         world.planned_order(ScheduleLabel::Tick),
         vec!["first", "a", "b", "c", "downstream", "m"]
     );
-    for mode in [ExecutorMode::Deterministic, ExecutorMode::Parallel] {
-        world.set_executor(mode);
-        RAN.store(0, Ordering::Relaxed);
-        world.run_schedule();
-        assert_eq!(RAN.load(Ordering::Relaxed), 5, "{mode:?}");
-    }
+    // A Parallel world runs it; a Deterministic one refuses it (ECS-12e).
+    world.set_executor(ExecutorMode::Parallel);
+    RAN.store(0, Ordering::Relaxed);
+    world.run_schedule();
+    assert_eq!(RAN.load(Ordering::Relaxed), 5);
+    world.set_executor(ExecutorMode::Deterministic);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| world.run_schedule()));
+    assert!(refused.is_err());
 }
 
 /// Planning stays near-linear: doubling the systems at a fixed density of anchors, sets and
@@ -670,6 +672,9 @@ fn members_world(mode: ExecutorMode) -> World {
         .configure_set(ScheduleLabel::Tick, PREDICT_INNER)
         .in_set(PREDICT)
         .after(OrderTarget::System("member_add"));
+    // Spawning reads the members after this tick's adds and scales (ECS-12e).
+    world.chain(ScheduleLabel::Tick, &["member_add", "member_spawn"]);
+    world.chain(ScheduleLabel::Tick, &["member_scale", "member_spawn"]);
     world
 }
 

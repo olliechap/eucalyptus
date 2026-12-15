@@ -1,9 +1,17 @@
 //! ECS systems and the plugin that installs them.
 //!
-//! Order each tick: `gameplay.root_motion` → `gameplay.warped_moves` → `gameplay.controllers`
-//! → `gameplay.riders` → `gameplay.movement` → `gameplay.warped_starts` → physics sync, step and sync-out → `gameplay.checkpoints` → `gameplay.respawn` →
-//! `gameplay.loudness` → `gameplay.camera_shake` → `gameplay.camera` → `gameplay.view` → `gameplay.saves` → `gameplay.anim_params` → `gameplay.anim_lod_pin` →
-//! `anim.evaluate` (when the animation plugin is installed).
+//! Order each tick, pinned in every world whatever its plugins and their install order (ECS-12e;
+//! a system a world lacks is skipped): `gameplay.root_motion` → `gameplay.bot_controllers` (last
+//! tick's decisions) → `gameplay.controllers` →
+//! `gameplay.warped_moves` → `gameplay.riders` → `gameplay.movement` → `gameplay.warped_starts`
+//! → `physics.pose_colliders` → `gameplay.hit_zones` → physics sync, step and sync-out →
+//! `gameplay.weapons` → `gameplay.effects` → `gameplay.damage` → `gameplay.interaction` →
+//! `gameplay.checkpoints` → `gameplay.respawn` → `gameplay.weapon_loudness` → `gameplay.loudness`
+//! → `gameplay.sight_blockers` → `gameplay.bot_eyes` → `ai.perceive` → `ai.squads` → `ai.decide`
+//! → `gameplay.camera_shake` →
+//! `gameplay.camera` → `gameplay.view` → `gameplay.saves` → `gameplay.anim_params` →
+//! `gameplay.anim_lod_pin` → `anim.evaluate` (when the animation plugin is installed).
+//! `euc_gameplay_net` puts its systems in this order (its crate doc lists where).
 
 use std::sync::Arc;
 
@@ -180,6 +188,40 @@ impl GameplayPlugin {
             euc_animation::EVALUATE,
             hook(crate::anim_lod::ANIM_LOD_PIN),
             move |world: &mut World| pins.run(world),
+        );
+        // One order for every world, whatever else it installs and in whatever order
+        // (ECS-12e): a Deterministic world refuses systems that write the same data with
+        // nothing between them. The order is the module doc's; names a world lacks are skipped.
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[
+                anim::ROOT_MOTION,
+                crate::BOT_CONTROLLERS,
+                CONTROLLERS,
+                crate::WARPED_MOVES,
+                crate::RIDERS,
+                MOVEMENT,
+            ],
+        );
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[
+                euc_physics::SYNC_OUT,
+                crate::EFFECTS,
+                crate::DAMAGE,
+                crate::INTERACTION,
+                CHECKPOINTS,
+                RESPAWN,
+                LOUDNESS,
+                crate::sight::SIGHT_BLOCKERS,
+                crate::BOT_EYES,
+                euc_behavior::PERCEIVE,
+                CAMERA_SHAKE,
+                CAMERA,
+                VIEW,
+                SAVES,
+                anim::ANIM_PARAMS,
+            ],
         );
         Ok(())
     }

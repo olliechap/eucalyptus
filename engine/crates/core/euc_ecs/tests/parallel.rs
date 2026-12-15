@@ -117,6 +117,8 @@ fn world(seed: u64) -> World {
     world.add_fn_system(steer).unwrap();
     world.add_fn_system(census).unwrap();
     world.add_fn_system(respawn).unwrap();
+    // The executors' own order of a pair nothing orders is under test (ECS-12e).
+    world.allow_ambiguity("integrate", "respawn");
     world
 }
 
@@ -320,6 +322,8 @@ fn ids_after_ticks(workers: usize) -> Vec<Entity> {
     world.insert_resource(Spawned::default());
     world.add_fn_system(breed).unwrap();
     world.add_fn_system(breed_more).unwrap();
+    // The executors' own order of a pair nothing orders is under test (ECS-12e).
+    world.allow_ambiguity("breed", "breed_more");
     world.set_executor(ExecutorMode::Deterministic);
     world.set_job_system(Arc::new(JobSystem::new(workers)));
     world.run_fixed_ticks(20);
