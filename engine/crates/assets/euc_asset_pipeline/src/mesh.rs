@@ -901,6 +901,9 @@ pub fn decode_cooked_mesh(bytes: &[u8]) -> Result<MeshIr, AssetError> {
 pub fn decode_cooked_mesh_with_meshlets(
     bytes: &[u8],
 ) -> Result<(MeshIr, Option<Meshlets>), AssetError> {
+    // A mesh with LODs (IO-26) holds its cooked mesh in a LOD set or a package level.
+    let payload = crate::mesh_lod::cooked_mesh_payload(bytes)?;
+    let bytes = payload.as_ref();
     let (mut r, version) = Reader::with_magic(bytes, MSH2_MAGIC, MSH2_VERSION, "cooked mesh")?;
     let name = r.str()?;
     let flags = r.u8()?;

@@ -7809,7 +7809,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | LGT-46, LGT-47 | todo |
+| P4 | M | LGT-46, LGT-47 | review |
 
 **Goal.** Filed by `reviews/pr1009-lgt47-ruling.md` (condition 3), so the spec targets that
 batch51, batch52 and batch53 held "until LGT-46 and LGT-47" keep an owner, and the interim
@@ -7828,11 +7828,13 @@ when it is met; one that cannot be met is brought to a person with the figures.
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md), "Testing and acceptance
 criteria"; LGT-46's and LGT-47's Built paragraphs.
 
+**Built (review).** The temporal row moved; the lamp and High's golden did not reach the spec, and are brought to a person with the figures (lavapipe, `tests/sdf_gi_gates.rs`). **Found.** The flicker is the screen probes' ray noise passing the tiles' change test: a probe's irradiance often lands more than half off its tile's mean in one frame (a tile's probe moving onto another surface, or its rays finding the window), which restarted the tile's count, so the pixels it serves averaged a few frames rather than 16. Measured at High over 100 frames: direct light alone 100% steady (the noise is the GI's); four times the rays 95.1%; each pixel's history uncapped by its tiles 97.2%; the drift hold off 64.3%; the change test off 83.9%; a 64-frame history alone changed nothing (59.8%). **Change.** The change test now asks for the light to move by a ratio, `SP_CHANGE_RATIO` = 2.5 either way (|ln(x / mean)| > ln 2.5), beside the 3σ test, in place of `SP_CHANGE_FLOOR` (x off the mean by half of it); a dimmed light now restarts the count, which the old floor could not see below half. The WGSL and the CPU twin change together; `a_noisy_frame_is_not_a_change_and_a_dimmed_light_is` tests both cases (it fails on the old floor). **Figures** (before, LGT-46, in brackets): pixels with σ²/μ² within 1% 77.1% Medium and 76.6% High (58.2%, 58.9%) against 99%; per-pixel σ/μ 6.82% and 6.31% (8.39%, 7.75%); the view's 0.89% and 0.86% (1.17%, 1.10%); High's golden FLIP 0.0704 (0.0697) against 0.05, Medium 0.0746 (0.0739); the door 4 and 4 frames; the lamp 5 and 6 frames (5, 6) against 4; furnace and sealed room unchanged and passing. **Gates moved** by POST-03's rule: per-pixel σ/μ 0.110 and 0.101 to 0.089 and 0.083, the view's 0.016 to 0.012, and a new floor of 70% steady pixels; High's golden stays at 0.091 and the lamp at 6. `sdf_gi_medium.png` and `sdf_gi_high.png` are reblessed (FLIP 0.012 against the old Medium golden). Still open, for a person: (1) the temporal row's last 22%: the probes' ray noise where a tile's probe changes surface. Four times the rays reached 95% at four times the trace cost, so the next lever is a tile's probe kept on its surface across frames, or more rays only where the variance is high. (2) The lamp: a bounce a frame through the lit image (LGT-46's Choices) is unchanged; 4 frames needs more than one bounce a frame, for example the cards relit twice in a light's first frames. (3) High's golden at 0.05: this change moved it by 0.0007; the gap is bias, not noise. Person check: the reblessed goldens and the tightened bounds (qa-lead), as for LGT-46.
+
 ### LGT-52 A cooked GI mesh's capture shares the scene's mesh upload
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | LGT-50 | todo |
+| P4 | S | LGT-50 | review |
 
 **Goal.** Filed by the LGT-50 done ruling (`reviews/done-sweep/sweep-all-d-ruling.md` row 7).
 `Client::spawn_scene` draws a cooked scene mesh's parts as separate renderer meshes, so LGT-50
@@ -7841,7 +7843,13 @@ that second upload): every cooked GI mesh's geometry is on the GPU twice, a cost
 the world. Afterwards the capture reads geometry the client has already uploaded, and a cooked
 GI mesh costs no second copy.
 
-**Scope.** Either the capture names the parts' own meshes (a mesh and its material ranges per
+**Read first.** LGT-50's Built paragraph (Deviations); LGT-43's `GiMeshGpu` and `card_capture_gpu.rs` (how a job draws a mesh's index ranges from the pool's one vertex and index buffer); `euc_client/src/scene_spawn.rs` (`load_gi_meshes`, the parts `MeshPool::upload_parts` makes).
+
+**Change.** `euc_lighting/src/surface_cache.rs` (`GiMeshGpu` as parts, `GiMeshPart`, `GiMeshGpu::one_mesh`), `card_capture_gpu.rs` (each part's range from its own mesh), `lib.rs` (export); `euc_client/src/scene_spawn.rs` (the capture names the parts' meshes; the second upload and its clean-up go); `euc_materials/tests/card_capture.rs` (`one_mesh`).
+
+**API.** `GiMeshGpu { parts: Vec<GiMeshPart> }` and `GiMeshPart { mesh: MeshHandle, indices: Range<u32>, material: MaterialId }`, replacing `GiMeshGpu { mesh, parts: Vec<(Range<u32>, MaterialId)> }`; `GiMeshGpu::one_mesh(mesh, parts)` builds the old shape. The capture names the parts' own meshes (the Scope's first option): card capture already draws a part at a time from the pool's shared buffers, so several meshes into one card cost nothing, and the renderer keeps drawing parts as it does.
+
+**Steps.** Either the capture names the parts' own meshes (a mesh and its material ranges per
 part, if card capture can draw several meshes into one card), or the client uploads a cooked
 scene mesh once with its index ranges and draws its parts from it; the PR says which and why,
 for the renderer and lighting owners. GI instance lifetimes are unchanged. Report GPU memory
@@ -7852,8 +7860,14 @@ changes; if one must, its version moves.
 pending, green over most texels and red over the rest), and asserts that registering the GI
 mesh uploads no mesh of its own (the device's labelled bytes, or the mesh pool's count).
 
+**Settings.** None.
+
 **Done when.** `cargo test -p euc_client --features world --test gi_scene` on lavapipe;
 `cargo run -p xtask -- check-plan`; `cargo run -p xtask -- ci`.
 
+**Review.** A part whose mesh is gone or skinned leaves the card on its CPU capture, as a missing mesh did; a part range past its mesh draws nothing, as before. GI instance lifetimes and cooked payloads are unchanged.
+
 **Spec.** [lighting-gi.md](../../modules/rendering/lighting-gi.md) ("Global illumination"
 item 3); LGT-50's Built paragraph (Deviations).
+
+**Built (review).** The capture names the parts' own meshes (the Scope's first option), for the renderer and lighting owners: card capture already draws one part at a time from the mesh pool's shared vertex and index buffers, so several meshes into one card cost nothing, and the renderer's part drawing needs no change. `GiMeshGpu` is now `{ parts: Vec<GiMeshPart> }`, each part a mesh, a range of its indices and a material; `GiMeshGpu::one_mesh(mesh, parts)` builds the earlier shape (the material system's `card_capture` test uses it). `Client::spawn_scene` names each part's LOD 0 mesh, the one `MeshPool::upload_parts` made for drawing, and the second upload and its clean-up are gone. A part whose mesh is gone or skinned leaves the card on its CPU capture, as a missing mesh did; a part range past its mesh draws nothing, as before. GPU memory: `gi_scene`'s crate grows the mesh pool by 24 vertices and 36 indices (1,584 bytes at 60 bytes a static vertex and 4 an index), where it grew by twice that (3,168 bytes) before; a scene of many static meshes saves each cooked GI mesh's whole vertex and index size in the same way (computed from the pool's strides, not measured on a separate scene). `gi_scene` asserts the growth, keeps its results (cards captured on the GPU with none pending, green over most texels and red over the rest) and passes on lavapipe; `card_capture` passes; clippy is clean. No cooked payload changes; GI instance lifetimes are unchanged.

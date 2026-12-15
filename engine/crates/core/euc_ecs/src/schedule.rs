@@ -12,7 +12,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
-use crate::{ScheduleLabel, World};
+use crate::{EcsError, ScheduleLabel, World};
 
 /// A named group of systems. Named by text, as systems and anchors are, so a plugin library's
 /// sets survive its unload: the world keeps its own copy of the name (SCRIPT-15, SCRIPT-23).
@@ -249,6 +249,23 @@ impl World {
         self.schedule_version += 1;
     }
 
+    /// Orders systems already added (of either kind) by name: in `label`, each of `names` that
+    /// names a system when the schedule is planned runs after the one before it that does
+    /// (the first system of `label` with the name, as an anchor resolves). A name that names no
+    /// system is skipped, so a plugin can name an optional neighbour in its place in the order:
+    /// `["a", "b", "c"]` without `b` orders `a` before `c`. For pinning one order across
+    /// plugins, so a Deterministic world runs them (ECS-12e).
+    pub fn chain(&mut self, label: ScheduleLabel, names: &[&'static str]) {
+        let names: Vec<&'static str> = names
+            .iter()
+            .map(|name| (self.interners.name)(name))
+            .collect();
+        if !self.chains.contains(&(label, names.clone())) {
+            self.chains.push((label, names));
+        }
+        self.schedule_version += 1;
+    }
+
     /// Declares that the order between the systems named `a` and `b` does not matter, in every
     /// schedule: their pair is not reported as an ambiguity.
     pub fn allow_ambiguity(&mut self, a: &'static str, b: &'static str) {
@@ -301,6 +318,33 @@ impl World {
     /// its author declared, and anything else would report every pair it is in.
     pub fn schedule_report(&self, label: ScheduleLabel) -> ScheduleReport {
         self.schedule_report_examined(label).0
+    }
+
+    /// Whether a Deterministic world would run `label`: [`EcsError::OrderCycle`] naming every
+    /// order cycle, else [`EcsError::Ambiguous`] naming every pair that conflicts with no order
+    /// between them and no [`Self::allow_ambiguity`]. A Deterministic run of a schedule that fails
+    /// panics with the error's text; a Parallel run only reports it (ECS-12e).
+    pub fn check_schedule(&self, label: ScheduleLabel) -> Result<(), EcsError> {
+        self.check_graph(label, &self.schedule_graph(label))
+    }
+
+    /// [`Self::check_schedule`] over a graph already built.
+    pub(crate) fn check_graph(&self, label: ScheduleLabel, graph: &Graph) -> Result<(), EcsError> {
+        let cycles = self.cycles(graph);
+        if !cycles.is_empty() {
+            return Err(EcsError::OrderCycle {
+                schedule: label,
+                cycles,
+            });
+        }
+        let (pairs, _) = self.ambiguities(label, graph);
+        if !pairs.is_empty() {
+            return Err(EcsError::Ambiguous {
+                schedule: label,
+                pairs,
+            });
+        }
+        Ok(())
     }
 
     /// [`Self::schedule_report`] and the number of conflicting pairs it examined, for the
@@ -432,6 +476,18 @@ impl World {
                 live[p] = true;
                 edges.push((start(p), start(k)));
                 edges.push((end(k), end(p)));
+            }
+        }
+        for (at, names) in &self.chains {
+            if *at != label {
+                continue;
+            }
+            let mut last: Option<usize> = None;
+            for node in names.iter().filter_map(|name| by_name.get(name)) {
+                if let Some(first) = last {
+                    edges.push((first, *node));
+                }
+                last = Some(*node);
             }
         }
         // A target's node as an edge's head (`.0`, what runs after) or tail (`.1`).

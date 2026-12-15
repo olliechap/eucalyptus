@@ -14,13 +14,13 @@
             // never offered (TELE-14, reviews/tele14-expansion-review.md RC1).
             key: "telemetry.consent",
             name: "Share data",
-            help: "What the game may send: nothing, crash reports only, or crash reports with performance and session data. Choosing Nothing stops everything, crash reports included. The game's privacy notice says what, if anything, is sent before you choose.",
+            help: "What the game may send: nothing, crash reports only, or crash reports with performance, session, gameplay and in-game economy data, which may be linked to your account. Choosing Nothing stops everything, crash reports included. The game's privacy notice says what, if anything, is sent before you choose.",
             section: "Upload",
             kind: Choice([
                 (value: "unasked", name: "Not chosen yet", offered: false),
                 (value: "none", name: "Nothing"),
                 (value: "crashes", name: "Crash reports"),
-                (value: "full", name: "Crash reports and performance"),
+                (value: "full", name: "Crash reports, performance and usage"),
             ]),
             default: "none",
             first_launch: "unasked",

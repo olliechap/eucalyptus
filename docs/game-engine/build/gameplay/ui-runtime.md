@@ -1050,7 +1050,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** A game can put a button on a HUD screen (a toolbar, a build palette, an inventory slot)
 and click it during play, while the game's own actions stay live, and can ask whether the pointer
@@ -1060,17 +1060,31 @@ bound only in the menu context, which `UiInputBridge::sync` pushes while a menu 
 `Button` on a HUD screen is drawn but cannot be clicked. Found writing the game guide
 (`docs/guide/ui.md`).
 
-**Scope.** Pointer hover, press and activate for enabled widgets on HUD screens, from the pointer
+**Read first.** `euc_ui_core/src/tree.rs` (`ScreenLayer::takes_focus`, `candidates`, `hit`, the pointer part of `update`, `wants_input`); `euc_ui/src/bridge.rs` (`menu_context`, `UiInputBridge::sync`, `frame`); `euc_input`'s `ConsumePolicy`; `euc_client/src/input.rs` (`sample`); `docs/guide/ui.md`.
+
+**Change.** `euc_ui_core/src/tree.rs`; `euc_ui/src/bridge.rs` and `lib.rs`; `euc_ui/tests/ui.rs`; `docs/guide/ui.md`.
+
+**API.** `UiTree::pointer_over(x, y) -> bool` and `UiTree::widget_under(x, y) -> Option<UiNodeId>`; `euc_ui::pointer_context()`, `POINTER_CONTEXT` (`ui.pointer`) and `POINTER_PRIORITY` (`MENU_PRIORITY - 1`). `UiInputBridge::sync` keeps its signature.
+
+**Steps.** Pointer hover, press and activate for enabled widgets on HUD screens, from the pointer
 alone (no focus, no navigation), with the pointer read from the action map whether or not the
 menu context is pushed; `UiTree::pointer_over(x, y) -> bool` (or the widget under it) for the
 game. Menus and modals keep their behaviour and still take everything while open.
+
+**Tests.** `euc_ui/tests/ui.rs` `a_hud_button_takes_a_click_while_the_game_keeps_its_input`: through the real action map and bridge, a HUD button clicked with no menu yields one `Activated` command and no focus while the game's action on the left button fires; a world click gives no command; a menu over it consumes the button and the HUD button is out of reach; closed again, the HUD takes the pointer back.
+
+**Settings.** None.
 
 **Done when.** A test where a HUD button is clicked with no menu open yields its `UiCommand`,
 the game's own action bound to the same mouse button still fires unless the game checks
 `pointer_over`, and a menu opened over it still traps input; `cargo test -p euc_ui`;
 `docs/guide/ui.md` updated.
 
+**Review.** Menus and modals keep their behaviour; HUD widgets never take focus or navigation; the pointer context consumes nothing; the guide's "Not built yet" line is gone.
+
 **Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) (screens, pointer input).
+
+**Built (review).** HUD widgets take the pointer with no menu or modal open (hover, press, activate, no focus); `UiInputBridge::sync` keeps a non-consuming `ui.pointer` context binding `UI_POINT` to the left button; `UiTree::pointer_over` and `widget_under` added; `docs/guide/ui.md` updated. `cargo test -p euc_ui -p euc_ui_core` passes. Choice: panels and text take no pointer, so `pointer_over` is false over a toolbar's background; a game that wants that checks the panel's `layout_rect`.
 
 ### UI-22 A bundled monospace font
 

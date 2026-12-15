@@ -158,6 +158,9 @@ fn two_spawning_systems_hold_across_worker_counts() {
         world.add_fn_system(spawn_left).unwrap();
         world.add_fn_system(spawn_right).unwrap();
         world.add_fn_system(cull).unwrap();
+        // The pair this test is about: ECS-26 gives their ids in schedule order in both modes,
+        // so nothing orders them on purpose (ECS-12e would refuse them otherwise).
+        world.allow_ambiguity("spawn_left", "spawn_right");
         world
     })
     .with_jobs(EcsJobs::Shuffle { seed: 1 });
@@ -309,6 +312,8 @@ fn stampers(workers: usize, runs: &Runs) -> World {
     world.add_fn_system(stamp_early).unwrap();
     world.add_fn_system(stamp_late).unwrap();
     world.add_fn_system(stamp_last).unwrap();
+    // Left to their schedule order on purpose: the test is about how that order holds.
+    world.allow_ambiguity("stamp_early", "stamp_late");
     world
 }
 
@@ -427,6 +432,9 @@ fn racers(workers: usize, runs: &Runs) -> World {
     world.add_fn_system(racer_a).unwrap();
     world.add_fn_system(racer_b).unwrap();
     world.add_fn_system(reset).unwrap();
+    // The hidden race the checker must catch: left unordered on purpose.
+    world.allow_ambiguity("racer_a", "reset");
+    world.allow_ambiguity("racer_b", "reset");
     world
 }
 

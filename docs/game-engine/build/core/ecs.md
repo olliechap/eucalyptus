@@ -1281,7 +1281,7 @@ systems): 302 to 304 ns a system after, 303 to 307 before, 0.15 ms for 500.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-12a | todo |
+| P4 | M | ECS-12a | review |
 
 **Goal.** As the module spec's Scheduling section and the `ecs.deterministic` setting say, a world
 in `ExecutorMode::Deterministic` refuses to run a schedule with an unallowed ambiguity or an order
@@ -1319,6 +1319,47 @@ names in the panic and the same report from `ecs_schedule`.
 
 **Review.** Each resolved ambiguity's order was the insertion order it replaces, so no determinism
 golden moves; a moved golden is a finding.
+
+**Built (review).** As above, with these choices and findings:
+- **The check.** `World::plan` checks the graph when it plans for a Deterministic run, so once a
+  plan; the cached plan carries the answer until the schedule changes. A cycle is reported before
+  ambiguities (its systems are out of the ambiguity check). `EcsError::Ambiguous { schedule,
+  pairs: Vec<Ambiguity> }` and `EcsError::OrderCycle { schedule, cycles }`; the panic is the
+  error's text. `World::check_schedule(label)` as in the API.
+- **`World::chain(label, &[names])`, added.** Anchors are given when a system is added, and most
+  of the pairs were between systems of two plugins, so ordering them needed an order by name on
+  systems already added. A chain orders each name that names a system at plan time after the one
+  before it that does; a name that names nothing is skipped, so a plugin names an optional
+  neighbour (a world without combat, bots or netcode) in its place. Edges that agree with the
+  planned order never change it (Kahn's algorithm picks the smallest key among the ready nodes,
+  and the old order still satisfies every edge), pinned by `chaining_in_planned_order_keeps_the_plan`.
+- **The list (step 1).** A survey of the whole test suite with the check logging instead of
+  panicking found 729 distinct ambiguous pairs: 32 test worlds' own systems, the engine tools'
+  session fixture (`pawn_move`, `motion`), and the engine's gameplay worlds. 293 engine pairs ran
+  in opposite orders in different worlds, decided by which plugin was installed first: a networked
+  server ran `gameplay.checkpoints`, `gameplay.respawn` and `gameplay.weapons` before the physics
+  step and an offline world after it; a world with combat put `gameplay.effects` before or after
+  the step by insertion. No set of anchors keeps every world's order, so the review rule "each
+  resolved order was the insertion order it replaces" could not hold for those pairs. A person
+  chose one documented order (2026-12-13).
+- **The order.** In `euc_gameplay`'s plugin doc, pinned by the gameplay, combat, weapons, bots,
+  behaviour, networked gameplay and networked animation plugins: root motion, bot controllers,
+  controllers, warped moves, riders, movement, warped starts; posing, the step; weapons, combat,
+  checkpoints, respawn and its records, loudness, sight blockers, bot eyes, perception, squads,
+  brains; camera shake, camera, view, saves, animation parameters, LOD pins, evaluation.
+  `euc_gameplay_net` places its systems in it (crate doc). Test systems are pinned where they ran.
+- **What moved.** No determinism golden and no test expectation. The first order tried had brains
+  decide before perception, which moved `euc_behavior`'s `the_budget_picks_what_main_picked`
+  digest; perception, squads and brains now run in that order after the step (as a behaviour
+  world always ran them) and bots steer from the last tick's decisions, and the digest holds.
+  `the_motion_record_is_pinned_around_the_step_and_the_respawns` asks for nothing but the respawns
+  between the two record systems, so checkpoints run before the first record.
+- **Executor tests.** The tests of the executors' own order of an unordered pair (`spawn_order`,
+  `waves`, `parallel`) allow their pairs rather than order them, so they still test the executor.
+  `cycle_is_reported_and_a_parallel_run_still_runs` runs a cycle in Parallel and is refused in
+  Deterministic.
+- **Guide.** `docs/guide/start.md` says a game orders its systems and how.
+
 
 ### ECS-13 `Relation<R>` and hierarchy v2
 

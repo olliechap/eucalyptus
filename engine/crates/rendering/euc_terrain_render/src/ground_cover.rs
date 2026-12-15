@@ -1397,6 +1397,53 @@ impl RenderFeature for GroundCoverFeature {
         Self::NAME
     }
 
+    /// Frees the scatter's tables, the pools, the mesh buffers, the interaction field and the
+    /// windless texture, and clears the handle's copies of them (REND-55).
+    fn destroy(&mut self, device: &Device) {
+        if let Some(gpu) = self.gpu.take() {
+            device.destroy_texture(gpu.no_wind);
+            for buffer in [
+                gpu.rules,
+                gpu.points,
+                gpu.jobs,
+                gpu.types,
+                gpu.uniform,
+                gpu.field,
+                gpu.step,
+            ] {
+                device.destroy_buffer(buffer);
+            }
+            if let Some(pools) = gpu.pools {
+                for buffer in [
+                    pools.tiles,
+                    pools.tile_params,
+                    pools.instances,
+                    pools.args,
+                    pools.origins,
+                    pools.list,
+                    pools.mesh_args,
+                ] {
+                    device.destroy_buffer(buffer);
+                }
+            }
+            if let Some(mesh) = gpu.mesh {
+                for buffer in [mesh.table, mesh.vertices, mesh.indices] {
+                    device.destroy_buffer(buffer);
+                }
+            }
+        }
+        if let Ok(mut shared) = self.handle.0.lock() {
+            shared.instances = None;
+            shared.args = None;
+            shared.list = None;
+            shared.mesh_args = None;
+            shared.field = None;
+            shared.chunks.clear();
+        }
+        self.tiles.clear();
+        self.chunks.clear();
+    }
+
     fn uses(&self) -> Vec<ResourceUse> {
         gbuffer_uses(InsertionPoint::VisibilityBuffer, UseKind::Modify)
     }

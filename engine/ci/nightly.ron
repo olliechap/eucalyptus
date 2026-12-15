@@ -7,7 +7,14 @@
 (
     id: "ci.nightly",
     steps: [
-        (name: "nightly gates", step: Verify(["run", "--trigger", "nightly", "--all"]), timeout_min: Some(240)),
+        // Every Nightly gate but the three long ones, run one after another, so the limit is the
+        // sum of their timeout_s plus a build margin; the long gates get a step and a limit each
+        // (VER-48), so one that runs long cannot cut off the gates after it. `xtask check-plan`
+        // fails when a step's limit is below its gates' sum plus the margin.
+        (name: "nightly gates", step: Verify(["run", "--trigger", "nightly", "--all", "--except", "gate.fuzz", "--except", "gate.mutation", "--except", "gate.cargo_fuzz"]), timeout_min: Some(540)),
+        (name: "nightly gate fuzz", step: Verify(["run", "--trigger", "nightly", "--only", "gate.fuzz"]), timeout_min: Some(210)),
+        (name: "nightly gate mutation", step: Verify(["run", "--trigger", "nightly", "--only", "gate.mutation"]), timeout_min: Some(240)),
+        (name: "nightly gate cargo fuzz", step: Verify(["run", "--trigger", "nightly", "--only", "gate.cargo_fuzz"]), timeout_min: Some(90)),
         // The networked prediction scene compared across two builds of its test (VER-14): too
         // slow for every change, so nightly; the pre-merge determinism step compares the ECS
         // world. Added under Ollie's standing instruction (cmsg_01LTfZgig7JEGHXLqUk7Vi14Mvgt6pMUEiwt1YzedS1BPg),

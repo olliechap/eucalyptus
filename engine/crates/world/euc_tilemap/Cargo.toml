@@ -12,11 +12,13 @@ ships = true
 
 [features]
 # The `tilemap_*` agent surface (TILE-04): tools builds only. `euc_engine_mcp` registers it.
-tools = ["dep:euc_agent_surface", "dep:serde_json"]
+# `libc` gives its file reads and writes `O_NOFOLLOW` and `O_NONBLOCK` on unix (TILE-13).
+tools = ["dep:euc_agent_surface", "dep:serde_json", "dep:libc"]
 
 [dependencies]
 euc_agent_surface = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+libc = { workspace = true, optional = true }
 euc_math = { workspace = true }
 euc_reflect = { workspace = true }
 ron = { workspace = true }

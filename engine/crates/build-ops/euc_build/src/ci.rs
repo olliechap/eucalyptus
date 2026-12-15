@@ -420,6 +420,144 @@ pub struct Member {
     pub deps: Vec<String>,
 }
 
+/// Minutes a verify step gets on top of its gates' `timeout_s`: the build before the first gate
+/// and the report after the last (VER-48).
+pub const GATE_STEP_MARGIN_MIN: u32 = 30;
+
+/// One gate as a pipeline's time limits see it: read from the project's `verify/gates/*.ron`,
+/// every other field left to euc_verify, which owns the format.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct GateTime {
+    pub id: String,
+    /// Trigger names as the gate file spells them: `Nightly`, `PreMerge`.
+    pub triggers: Vec<String>,
+    pub timeout_s: u64,
+}
+
+#[derive(Deserialize)]
+struct GateTimeRaw {
+    id: String,
+    triggers: Vec<TriggerName>,
+    timeout_s: u64,
+}
+
+#[derive(Deserialize, Debug)]
+enum TriggerName {
+    SelfCheck,
+    PreMerge,
+    MergeQueue,
+    Nightly,
+    Weekly,
+    Release,
+}
+
+impl GateTime {
+    /// Every gate in `project/verify/gates/*.ron`, in file then list order.
+    pub fn load(project: &Path) -> Result<Vec<Self>, String> {
+        let dir = project.join("verify/gates");
+        let mut files: Vec<_> = fs::read_dir(&dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "ron"))
+            .collect();
+        files.sort();
+        let mut gates = Vec::new();
+        for file in files {
+            let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+            let raw: Vec<GateTimeRaw> =
+                ron::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+            gates.extend(raw.into_iter().map(|g| GateTime {
+                id: g.id,
+                triggers: g.triggers.iter().map(|t| format!("{t:?}")).collect(),
+                timeout_s: g.timeout_s,
+            }));
+        }
+        Ok(gates)
+    }
+}
+
+/// The gate file's name for a `--trigger` value: `nightly` is `Nightly`.
+fn trigger_name(arg: &str) -> Option<&'static str> {
+    Some(match arg {
+        "self-check" => "SelfCheck",
+        "pre-merge" => "PreMerge",
+        "merge-queue" => "MergeQueue",
+        "nightly" => "Nightly",
+        "weekly" => "Weekly",
+        "release" => "Release",
+        _ => return None,
+    })
+}
+
+/// Problems with a pipeline's verify-step time limits (VER-48): a `run --all` or `run --only`
+/// step runs its gates one after another, so its limit must be at least the sum of their
+/// `timeout_s` plus [`GATE_STEP_MARGIN_MIN`], or a long gate cuts off the gates after it. A
+/// step that selects by change has no fixed gate set and is not checked. A gate named in
+/// `--only` or `--except` that no gate file has is a problem too.
+pub fn step_limit_problems(
+    pipeline: &CiPipeline,
+    gates: &[GateTime],
+    settings: &CiSettings,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for step in &pipeline.steps {
+        let CiStep::Verify(args) = &step.step else {
+            continue;
+        };
+        if args.first().map(String::as_str) != Some("run") {
+            continue;
+        }
+        let mut trigger = "self-check";
+        let (mut all, mut only, mut except) = (false, Vec::new(), Vec::new());
+        let mut it = args.iter().skip(1);
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--trigger" => trigger = it.next().map_or("", String::as_str),
+                "--only" => only.extend(it.next()),
+                "--except" => except.extend(it.next()),
+                "--all" => all = true,
+                _ => {}
+            }
+        }
+        if !all && only.is_empty() {
+            continue;
+        }
+        let Some(trigger) = trigger_name(trigger) else {
+            problems.push(format!("{}: unknown trigger {trigger}", pipeline.id));
+            continue;
+        };
+        for id in only.iter().chain(&except) {
+            if !gates.iter().any(|g| &g.id == *id) {
+                problems.push(format!(
+                    "{} step {:?}: no gate {id}",
+                    pipeline.id, step.name
+                ));
+            }
+        }
+        let total_s: u64 = gates
+            .iter()
+            .filter(|g| g.triggers.iter().any(|t| t == trigger))
+            .filter(|g| (only.is_empty() || only.contains(&&g.id)) && !except.contains(&&g.id))
+            .map(|g| g.timeout_s)
+            .sum();
+        let need_min = total_s.div_ceil(60) + u64::from(GATE_STEP_MARGIN_MIN);
+        let limit_min = step
+            .time_limit(settings)
+            .map_or(u64::MAX, |limit| limit.as_secs() / 60);
+        if limit_min < need_min {
+            problems.push(format!(
+                "{} step {:?}: timeout_min {limit_min} is below its gates' timeout_s \
+                 ({} min) plus {GATE_STEP_MARGIN_MIN} min; raise it, or give a long gate a \
+                 step of its own with --only and leave it out here with --except",
+                pipeline.id,
+                step.name,
+                total_s.div_ceil(60)
+            ));
+        }
+    }
+    problems
+}
+
 /// The crates `changed` reaches: those whose folder holds a changed path, and every member that
 /// depends on one of them, directly or not. `None` means test everything: a changed path is in
 /// no crate's folder (workspace manifests, toolchain, lint config, docs the tests read).
@@ -724,25 +862,57 @@ mod tests {
     fn the_nightly_pipeline_runs_every_nightly_gate_the_starter_check_and_the_web_steps() {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let pipeline = CiPipeline::load(&workspace, NIGHTLY).unwrap();
-        assert_eq!(pipeline.steps.len(), 5);
+        assert_eq!(pipeline.steps.len(), 8);
         assert_eq!(
             pipeline.steps[0].step,
             CiStep::Verify(
-                ["run", "--trigger", "nightly", "--all"]
-                    .map(String::from)
-                    .to_vec()
+                [
+                    "run",
+                    "--trigger",
+                    "nightly",
+                    "--all",
+                    "--except",
+                    "gate.fuzz",
+                    "--except",
+                    "gate.mutation",
+                    "--except",
+                    "gate.cargo_fuzz"
+                ]
+                .map(String::from)
+                .to_vec()
             )
         );
-        assert_eq!(pipeline.steps[0].timeout_min, Some(240));
+        // The long gates in steps and limits of their own (VER-48).
+        for (i, gate, limit) in [
+            (1, "gate.fuzz", 210),
+            (2, "gate.mutation", 240),
+            (3, "gate.cargo_fuzz", 90),
+        ] {
+            assert_eq!(
+                pipeline.steps[i].step,
+                CiStep::Verify(
+                    ["run", "--trigger", "nightly", "--only", gate]
+                        .map(String::from)
+                        .to_vec()
+                )
+            );
+            assert_eq!(pipeline.steps[i].timeout_min, Some(limit));
+        }
+        // Every step's limit covers its gates (the check `xtask check-plan` runs).
+        let gates = GateTime::load(&workspace.join("..")).unwrap();
+        assert_eq!(
+            step_limit_problems(&pipeline, &gates, &CiSettings::default()),
+            Vec::<String>::new()
+        );
         // The networked scene compared across two builds (VER-14).
         assert_eq!(
-            pipeline.steps[1].step,
+            pipeline.steps[4].step,
             CiStep::Xtask(vec!["determinism-net".to_string()])
         );
-        assert_eq!(pipeline.steps[1].timeout_min, Some(30));
+        assert_eq!(pipeline.steps[4].timeout_min, Some(30));
         // Each starter against this engine commit, skipped when it cannot be fetched (MCP-21).
         assert_eq!(
-            pipeline.steps[2].step,
+            pipeline.steps[5].step,
             CiStep::Xtask(
                 ["starter-check", "2d_top_down", "--skip-offline"]
                     .map(String::from)
@@ -751,14 +921,14 @@ mod tests {
         );
         // The 3D fixture on WebGPU in headless Chromium (VER-32).
         assert_eq!(
-            pipeline.steps[3].step,
+            pipeline.steps[6].step,
             CiStep::Xtask(vec!["web-3d".to_string()])
         );
-        assert_eq!(pipeline.steps[3].timeout_min, Some(20));
+        assert_eq!(pipeline.steps[6].timeout_min, Some(20));
         // A browser client beside native clients in the UDP net soak (VER-34).
-        assert_eq!(pipeline.steps[4].name, "net soak web");
+        assert_eq!(pipeline.steps[7].name, "net soak web");
         assert_eq!(
-            pipeline.steps[4].step,
+            pipeline.steps[7].step,
             CiStep::Xtask(
                 [
                     "soak",
@@ -778,7 +948,56 @@ mod tests {
                 .to_vec()
             )
         );
-        assert_eq!(pipeline.steps[4].timeout_min, Some(30));
+        assert_eq!(pipeline.steps[7].timeout_min, Some(30));
+    }
+
+    fn gate(id: &str, triggers: &[&str], timeout_s: u64) -> GateTime {
+        GateTime {
+            id: id.into(),
+            triggers: triggers.iter().map(|t| t.to_string()).collect(),
+            timeout_s,
+        }
+    }
+
+    #[test]
+    fn a_step_whose_limit_is_below_its_gates_sum_is_a_problem() {
+        let gates = [
+            gate("gate.unit", &["PreMerge", "Nightly"], 3600),
+            gate("gate.fuzz", &["Nightly"], 10800),
+            gate("gate.fmt", &["PreMerge"], 300),
+        ];
+        let pipeline =
+            |steps: &str| CiPipeline::from_ron(&format!("(id: \"p\", steps: [{steps}])")).unwrap();
+        let settings = CiSettings::default();
+        // Both nightly gates in one step: 60 + 180 + 30 minutes are needed.
+        let one = pipeline(
+            r#"(name: "g", step: Verify(["run", "--trigger", "nightly", "--all"]), timeout_min: Some(269))"#,
+        );
+        let problems = step_limit_problems(&one, &gates, &settings);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("timeout_min 269") && problems[0].contains("(240 min)"));
+        let enough = pipeline(
+            r#"(name: "g", step: Verify(["run", "--trigger", "nightly", "--all"]), timeout_min: Some(270))"#,
+        );
+        assert!(step_limit_problems(&enough, &gates, &settings).is_empty());
+        // Split: the rest needs 90, the long gate 210; a verify step with no limit of its
+        // own gets build.pre_merge_timeout_min (15) and fails.
+        let split = pipeline(
+            r#"(name: "rest", step: Verify(["run", "--trigger", "nightly", "--all", "--except", "gate.fuzz"]), timeout_min: Some(90)),
+               (name: "fuzz", step: Verify(["run", "--trigger", "nightly", "--only", "gate.fuzz"]), timeout_min: Some(210)),
+               (name: "short", step: Verify(["run", "--trigger", "nightly", "--only", "gate.unit"]))"#,
+        );
+        let problems = step_limit_problems(&split, &gates, &settings);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("\"short\""));
+        // An unknown gate is named; a step that selects by change is not checked.
+        let unknown = pipeline(
+            r#"(name: "x", step: Verify(["run", "--trigger", "nightly", "--all", "--except", "gate.nope"]), timeout_min: Some(999)),
+               (name: "by change", step: Verify(["run", "--trigger", "pre-merge"]))"#,
+        );
+        let problems = step_limit_problems(&unknown, &gates, &settings);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("no gate gate.nope"));
     }
 
     #[test]
@@ -804,6 +1023,7 @@ mod tests {
                 "clippy ui materials",
                 "clippy ui mono-font",
                 "clippy 2d client mono-font",
+                "clippy iso png",
                 "clippy gameplay world saves",
                 "build the session child",
                 "test",
@@ -823,6 +1043,7 @@ mod tests {
                 "test ui materials",
                 "test ui mono-font",
                 "test 2d client panel sample",
+                "test iso png",
                 "test gameplay world saves",
                 "test cell arenas web memory",
                 "web storage",

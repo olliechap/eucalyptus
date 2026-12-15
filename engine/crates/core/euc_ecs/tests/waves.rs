@@ -64,6 +64,9 @@ fn a_reader_of_a_later_write_waits_for_it() {
         world.add_fn_system(a).unwrap();
         world.add_fn_system(b).unwrap();
         world.add_fn_system(c).unwrap();
+        // The executors' own order of pairs nothing orders is under test (ECS-12e).
+        world.allow_ambiguity("a", "b");
+        world.allow_ambiguity("b", "c");
         for _ in 0..3 {
             world.run_schedule();
         }

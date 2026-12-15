@@ -10,11 +10,11 @@
 //! wall times to `target/build-times/<profile>.json`; a person copies them into
 //! `verify/baselines` when the reference machine runs it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
-use euc_build::{BuildHost, BuildPaths, BuildProfile, BuildSettings, CargoPlan};
+use euc_build::{BuildHost, BuildProfile, BuildSettings, CargoPlan};
 
 use crate::server;
 
@@ -52,38 +52,7 @@ impl BuildArgs {
 
 /// The machine this runs on, building the workspace at `root`.
 pub fn host(root: &Path) -> BuildHost {
-    let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
-    BuildHost {
-        ci: std::env::var_os("CI").is_some(),
-        cores: cores.min(u16::MAX as usize) as u16,
-        sccache_installed: Command::new("sccache")
-            .arg("--version")
-            .output()
-            .is_ok_and(|out| out.status.success()),
-        paths: build_paths(root),
-    }
-}
-
-/// This machine's folders a shipping build remaps (PKG-15), as the environment gives them:
-/// Cargo hands rustc a dependency's path under `CARGO_HOME` as set. The workspace is resolved,
-/// since xtask names it through `xtask/..`, and so is a `CARGO_TARGET_DIR` outside it.
-fn build_paths(root: &Path) -> BuildPaths {
-    let var = |name: &str| {
-        std::env::var_os(name)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    let home = var("HOME").or_else(|| var("USERPROFILE"));
-    BuildPaths {
-        rustup_home: var("RUSTUP_HOME").or_else(|| home.as_ref().map(|h| h.join(".rustup"))),
-        cargo_home: var("CARGO_HOME").or_else(|| home.as_ref().map(|h| h.join(".cargo"))),
-        workspace: Some(std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())),
-        // Only when it is set: by default it is inside the workspace.
-        target_dir: var("CARGO_TARGET_DIR").map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir)),
-        home,
-    }
+    BuildHost::detect(root)
 }
 
 /// The shipping checks and the Cargo plan for `args`.

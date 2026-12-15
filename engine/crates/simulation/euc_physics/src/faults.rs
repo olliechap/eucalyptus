@@ -429,6 +429,77 @@ pub fn composite_queries() -> impl FnMut() -> usize {
     }
 }
 
+/// PHYS-48: the band's no-allocation scene: a cuboid, a hull, a two-cuboid compound entered at
+/// its seam, a two-triangle mesh and a height field, 1 km from the origin; the closure runs a
+/// character capsule's band query on each with the core sunk 1e-5 m, 1 cm and r/2 into it,
+/// and returns how many the band answered (covered the shape) and how many found a contact. For
+/// `tests/band_alloc.rs`, which counts what a warm run allocates.
+pub fn band_queries() -> impl FnMut() -> (u64, usize) {
+    use rapier3d::math::{Pose, Vector};
+    use rapier3d::parry::shape::{
+        Capsule, Compound, ConvexPolyhedron, Cuboid, HeightField, Shape, SharedShape, TriMesh,
+    };
+    use rapier3d::parry::utils::Array2;
+    let half = Vector::new(2.0, 0.5, 2.0);
+    let corners: Vec<Vector> = (0..8)
+        .map(|i| {
+            let c = |bit: i32, h: f32| if i & bit == 0 { -h } else { h };
+            Vector::new(c(1, half.x), c(2, half.y), c(4, half.z))
+        })
+        .collect();
+    let compound = Compound::new(vec![
+        (
+            Pose::from_translation(Vector::new(-1.0, 0.0, 0.0)),
+            SharedShape::cuboid(1.0, 0.5, 2.0),
+        ),
+        (
+            Pose::from_translation(Vector::new(1.0, 0.0, 0.0)),
+            SharedShape::cuboid(1.0, 0.5, 2.0),
+        ),
+    ]);
+    let sheet = TriMesh::new(
+        vec![
+            Vector::new(-4.0, 0.5, -4.0),
+            Vector::new(4.0, 0.5, -4.0),
+            Vector::new(4.0, 0.5, 4.0),
+            Vector::new(-4.0, 0.5, 4.0),
+        ],
+        vec![[0, 2, 1], [0, 3, 2]],
+    )
+    .expect("two triangles");
+    let field = HeightField::new(Array2::repeat(5, 5, 0.5), Vector::new(8.0, 1.0, 8.0));
+    let shapes: Vec<Box<dyn Shape>> = vec![
+        Box::new(Cuboid::new(half)),
+        Box::new(ConvexPolyhedron::from_convex_hull(&corners).expect("a box")),
+        Box::new(compound),
+        Box::new(sheet),
+        Box::new(field),
+    ];
+    let capsule = Capsule::new_y(0.55, 0.35);
+    let pose2 = Pose::from_translation(Vector::new(1000.0, 0.0, 1000.0));
+    move || {
+        let before = bands();
+        let mut found = 0;
+        for shape in &shapes {
+            for sunk in [1e-5f32, 0.01, 0.175] {
+                // The core's foot `sunk` under the top face at y = 0.5, over the seam at x = 0.
+                let foot = 0.5 - sunk;
+                let at =
+                    Pose::from_translation(pose2.translation + Vector::new(0.0, foot + 0.55, 0.3));
+                // The band itself: `core_contact` reaches it only after the whole capsule's
+                // query it hands over to, which is parry's and allocates.
+                let c =
+                    crate::local_frame::band::band_contact(&at, &capsule, &pose2, &**shape, 0.04);
+                if c.is_some() {
+                    count_band();
+                }
+                found += usize::from(c.flatten().is_some());
+            }
+        }
+        (bands() - before, found)
+    }
+}
+
 /// Turns PHYS-29's D28 off on this thread (`true`), or back on: a composite's rebased parts then
 /// hand over to the whole capsule within `CORE_HANDOVER` of the core, part by part, as before it.
 pub fn set_handover_off(off: bool) -> bool {

@@ -221,10 +221,16 @@ fn a_cooked_scene_brings_its_fields_and_cards() {
 
     let mut options = SceneOptions::at(WorldPos::ORIGIN);
     options.cast_shadows = false;
+    let before = client.renderer.scene().meshes().usage();
     let mut first = client.spawn_scene("props/crate.glb", &options).unwrap();
     assert!(first.skipped.is_empty(), "{:?}", first.skipped);
     assert_eq!(first.nodes.len(), 1);
     let (_, mesh) = first.nodes[0].gi.expect("the crate is a GI mesh");
+    // LGT-52: the GI mesh's capture draws the parts the scene uploaded, so the crate is in the
+    // mesh pool once: six faces of four vertices and six indices.
+    let after = client.renderer.scene().meshes().usage();
+    let grew = |k: usize| after[k].0 - before[k].0;
+    assert_eq!((grew(0), grew(2)), (24, 36), "{before:?} -> {after:?}");
 
     // A second spawn shares the GI mesh and adds an instance of its own.
     options.position = at(3.0, 0.0, 0.0);

@@ -66,6 +66,7 @@ euc_animation = { workspace = true, optional = true }
 # Content, with the image importers so a game run from cargo reads its `content/` folder. A
 # browser build (wasm32) builds no importer whatever it asks for, and reads its cooked package
 # (APIPE-37).
+euc_asset_db = { workspace = true }
 euc_asset_pipeline = { workspace = true, features = ["import"] }
 euc_audio = { workspace = true, features = ["device"] }
 euc_char_render = { workspace = true, optional = true }
@@ -118,9 +119,6 @@ wasm-bindgen-futures = { workspace = true }
 web-sys = { workspace = true, features = ["CanvasRenderingContext2d", "console", "CssStyleDeclaration", "Document", "Element", "Headers", "HtmlCanvasElement", "HtmlElement", "ImageData", "Node", "ReadableStream", "ReadableStreamDefaultReader", "RequestInit", "Response", "Window"] }
 
 [dev-dependencies]
-# content_plays_cooked_opus writes a sound's .meta and cooks it; the overlay's unit tests name an
-# asset by id, on every target.
-euc_asset_db = { workspace = true }
 
 # The browser tests (KERN-45), on a stand-in WebTransport in node (`xtask wasm-test`, which builds
 # this crate lean: no default features, `net`).

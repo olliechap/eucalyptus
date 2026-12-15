@@ -32,7 +32,7 @@ pub enum Consent {
     None,
     /// Crash reports and crash summaries only.
     Crashes,
-    /// Crashes, performance, session and gameplay events.
+    /// Crashes, performance, session, gameplay and economy events.
     Full,
 }
 

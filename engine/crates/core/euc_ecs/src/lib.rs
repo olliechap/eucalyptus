@@ -447,6 +447,46 @@ pub enum EcsError {
         "removals of component {0:?} are not tracked; call World::track_removals at bind time"
     )]
     RemovalsUntracked(ComponentId),
+    /// Conflicting systems that nothing orders, in a schedule a Deterministic world refuses to
+    /// run (ECS-12e): order each pair, or [`World::allow_ambiguity`] where the order does not
+    /// matter. The same pairs as [`World::schedule_report`]'s `ambiguities`.
+    #[error("schedule {schedule:?} has systems that nothing orders: {}; order each pair or allow it with World::allow_ambiguity", ambiguity_list(pairs))]
+    Ambiguous {
+        schedule: ScheduleLabel,
+        pairs: Vec<Ambiguity>,
+    },
+    /// Systems ordered in a cycle, in a schedule a Deterministic world refuses to run
+    /// (ECS-12e). Each cycle by name, as [`World::schedule_report`]'s `cycles`.
+    #[error("schedule {schedule:?} has order cycles: {}", cycle_list(cycles))]
+    OrderCycle {
+        schedule: ScheduleLabel,
+        cycles: Vec<Vec<&'static str>>,
+    },
+}
+
+/// The pairs of an [`EcsError::Ambiguous`], as its message names them.
+fn ambiguity_list(pairs: &[Ambiguity]) -> String {
+    pairs
+        .iter()
+        .map(|pair| {
+            format!(
+                "{} and {} (on {})",
+                pair.first,
+                pair.second,
+                pair.on.join(", ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The cycles of an [`EcsError::OrderCycle`], as its message names them.
+fn cycle_list(cycles: &[Vec<&'static str>]) -> String {
+    cycles
+        .iter()
+        .map(|cycle| cycle.join(" -> "))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// A copy of `name` that lives until the process exits, one per distinct text (SCRIPT-15).
@@ -885,6 +925,8 @@ pub struct World {
     set_entries: Vec<SetEntry>,
     /// [`World::add_to_set`]'s memberships by system name, resolved at plan time.
     memberships: Vec<(ScheduleLabel, &'static str, SystemSet)>,
+    /// [`World::chain`]'s chains by system name, resolved at plan time.
+    chains: Vec<(ScheduleLabel, Vec<&'static str>)>,
     /// Pairs [`World::allow_ambiguity`] declared, each name pair sorted.
     allowed_ambiguities: Vec<(&'static str, &'static str)>,
     deferred: Vec<WorldOp>,
@@ -961,6 +1003,7 @@ impl World {
             systems: Vec::new(),
             set_entries: Vec::new(),
             memberships: Vec::new(),
+            chains: Vec::new(),
             allowed_ambiguities: Vec::new(),
             deferred: Vec::new(),
             events: EventQueues::default(),
@@ -2529,6 +2572,13 @@ impl World {
     /// only its members' (ECS-12b).
     fn plan(&self, label: ScheduleLabel, mode: ExecutorMode, set: Option<SystemSet>) -> Plan {
         let graph = self.schedule_graph(label);
+        // A Deterministic world refuses a schedule its graph leaves unsaid (ECS-12e), once a
+        // plan: the plan is cached until the schedule changes, so a run checks nothing.
+        if mode == ExecutorMode::Deterministic
+            && let Err(error) = self.check_graph(label, &graph)
+        {
+            panic!("{error}");
+        }
         let mut order = graph.order();
         let members = set.map(|set| self.set_members(label, set));
         if let Some(members) = &members {

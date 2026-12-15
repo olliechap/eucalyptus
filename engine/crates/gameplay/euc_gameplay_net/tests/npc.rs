@@ -147,6 +147,15 @@ fn server(world: &mut World, reg: &ReplicationRegistry, pawns: &[Entity]) {
         },
         walk_npc,
     );
+    // The NPCs walk after the pawns' moves and before netcode's step (ECS-12e).
+    world.chain(
+        euc_ecs::ScheduleLabel::Tick,
+        &[
+            euc_gameplay_net::PUBLISH_RIGS,
+            "test.npc",
+            euc_netcode::SERVER_BEFORE,
+        ],
+    );
 }
 
 /// On a client, each NPC proxy gets a kinematic body with a box, hit-relevant as on the server
@@ -186,6 +195,11 @@ fn client_with(world: &mut World, hit_relevant: bool) {
             writes: &[euc_physics::TRANSFORM_ACCESS],
         },
         system,
+    );
+    // Bodies join after the hit zones are posed, before the step reads them (ECS-12e).
+    world.chain(
+        euc_ecs::ScheduleLabel::Tick,
+        &[euc_gameplay::HIT_ZONES, "test.npc_bodies"],
     );
 }
 

@@ -45,6 +45,20 @@ impl WeaponsPlugin {
             },
             weapon_loudness,
         );
+        // Shots after the step, on this tick's bodies; their noise after the tick's respawns
+        // (ECS-12e; the order is `euc_gameplay`'s plugin doc).
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[euc_physics::SYNC_OUT, WEAPONS, euc_gameplay::EFFECTS],
+        );
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[
+                euc_gameplay::RESPAWN,
+                WEAPON_LOUDNESS,
+                euc_gameplay::LOUDNESS,
+            ],
+        );
     }
 }
 

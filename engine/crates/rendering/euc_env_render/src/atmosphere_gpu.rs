@@ -1193,6 +1193,35 @@ pub(crate) struct AtmosphereGpu {
 }
 
 impl AtmosphereGpu {
+    /// Frees its tables, cubemap and its views, stars and buffers (REND-55).
+    pub(crate) fn destroy(self, device: &Device) {
+        for view in self.cube_views {
+            device.destroy_texture_view(view);
+        }
+        for texture in [
+            self.transmittance,
+            self.multi_scatter,
+            self.cubemap,
+            self.no_cloud_sky,
+        ] {
+            device.destroy_texture(texture);
+        }
+        for buffer in [
+            self.uniform,
+            self.capture_sums,
+            self.cube_targets,
+            self.capture_clouds,
+        ] {
+            device.destroy_buffer(buffer);
+        }
+        if let Some((stars, _)) = self.stars {
+            device.destroy_buffer(stars);
+        }
+        device.destroy_sampler(self.sampler);
+    }
+}
+
+impl AtmosphereGpu {
     pub fn new(ctx: &PrepareContext<'_>) -> Result<Self, RenderError> {
         let device = ctx.device;
         let comp = ShaderStages::COMPUTE;

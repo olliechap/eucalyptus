@@ -311,7 +311,7 @@ impl CardCaptureGpu {
             let parts: Option<Vec<&CardCaptureDraw>> = gpu
                 .parts
                 .iter()
-                .map(|(_, m)| draws.get(m).copied())
+                .map(|p| draws.get(&p.material).copied())
                 .collect();
             let want = Held {
                 at: card.at,
@@ -326,26 +326,39 @@ impl CardCaptureGpu {
                 pending += u32::from(want.revisions.is_none());
                 continue;
             }
-            let range = sources.meshes.range(gpu.mesh).filter(|r| !r.skinned);
+            // Each part's index range in the pool, `None` if any part's mesh is gone or
+            // skinned; a part whose range is empty or runs past its mesh draws nothing.
+            let ranges: Option<Vec<Option<(u32, u32, i32)>>> = gpu
+                .parts
+                .iter()
+                .map(|p| {
+                    let range = sources.meshes.range(p.mesh).filter(|r| !r.skinned)?;
+                    let r = &p.indices;
+                    Some((r.end <= range.index_count && r.start < r.end).then_some((
+                        range.first_index + r.start,
+                        r.end - r.start,
+                        range.base_vertex,
+                    )))
+                })
+                .collect();
             let mut shift = card.level.min(CARD_CAPTURE_SUPERSAMPLE_LOG2);
             while shift > 0 && (card.size[0].max(card.size[1]) << shift) > CARD_CAPTURE_MAX_SIDE {
                 shift -= 1;
             }
             let fits = card.size[0].max(card.size[1]) <= CARD_CAPTURE_MAX_SIDE;
-            match (parts, range) {
-                (Some(parts), Some(range)) if fits && jobs.len() < limit => {
+            match (parts, ranges) {
+                (Some(parts), Some(ranges)) if fits && jobs.len() < limit => {
                     let job = Job {
-                        parts: gpu
-                            .parts
+                        parts: ranges
                             .iter()
                             .zip(&parts)
-                            .filter(|((r, _), _)| r.end <= range.index_count && r.start < r.end)
-                            .map(|((r, _), d)| Part {
+                            .filter_map(|(r, d)| r.map(|r| (r, d)))
+                            .map(|((first_index, count, base_vertex), d)| Part {
                                 pipeline: d.pipeline,
                                 bind_group: d.bind_group,
-                                first_index: range.first_index + r.start,
-                                count: r.end - r.start,
-                                base_vertex: range.base_vertex,
+                                first_index,
+                                count,
+                                base_vertex,
                             })
                             .collect(),
                         capture: [card.size[0] << shift, card.size[1] << shift],

@@ -38,7 +38,7 @@ ui.bind(&cx, label, "text", move |cx| {
     euc_ui::PropValue::Text(TextSource::Raw(format!("Coins: {}", coins.get(cx))))
 })?;
 
-// A menu screen, pushed when the player pauses. Buttons take clicks only on menu and modal screens.
+// A menu screen, pushed when the player pauses. While it is open it takes every click and key.
 let (_, menu) = ui.push_screen(ScreenLayer::Menu);
 let reset = ui.insert(menu, Button::new(TextSource::Raw("Reset".into())))?;
 ui.set_id(reset, "reset");
@@ -62,11 +62,19 @@ Points that are easy to miss:
   pad's accept. Give it an `#id` with `set_id` and match `UiCommand::id`.
 - **Menus take the input.** While a `ScreenLayer::Menu` or `Modal` screen is open
   (`UiTree::wants_input`), pass `true` to `client.input.sample` so the game's own actions go quiet.
-- **Buttons work on menu and modal screens only.** HUD and world screens never take input or
-  focus: a `Button` on a HUD screen is drawn but cannot be clicked. For a clickable panel (a shop,
-  a dialogue choice, a pause menu) push a `ScreenLayer::Menu` or `Modal` screen; the game's own
-  actions are quiet while it is open, and Back (Escape, the pad's East) closes it with a
-  `UiAction::Closed` command.
+- **HUD buttons take the pointer during play.** With no menu or modal open, a `Button` (or any
+  enabled widget that takes focus) on a `ScreenLayer::Hud` screen hovers, presses and activates
+  by the mouse or a finger (a toolbar, a build palette, an inventory slot). It never takes focus
+  or controller navigation, and the game's own actions on the same button still fire, so before
+  acting on a world click ask `ui.pointer_over(x, y)` with the cursor (`client.input.map().cursor(player)`,
+  in window pixels): it is true over a HUD widget and whenever a menu is open.
+  `ui.widget_under(x, y)` names the widget. Panels and text take no pointer, so a click on a
+  toolbar's background is the world's unless you check its `layout_rect` too. World screens
+  never take input.
+- **Menus and modals take everything.** For a shop, a dialogue choice or a pause menu push a
+  `ScreenLayer::Menu` or `Modal` screen: it takes focus, navigation and every click (the HUD's
+  widgets are out of reach), the game's own actions are quiet while it is open, and Back
+  (Escape, the pad's East) closes it with a `UiAction::Closed` command.
 - **Fonts.** For a monospace font (panels, stats, logs), turn on `euc_ui`'s (or `euc_client`'s)
   `mono-font` feature, call `euc_ui::add_mono_font(ui.text_system())`, and use
   `font-family: monospace` or the theme's `.mono` class (JetBrains Mono, OFL-1.1). For any other
@@ -87,6 +95,3 @@ are two small screens to read.
 ## Not built yet
 
 - A paper theme: style sheets are the game's (a theme is a style sheet, not an engine change).
-- Clickable widgets on a HUD screen while the game keeps its own input (a toolbar you click
-  during play), and a public "is the pointer over the UI" call (UI-21). Today, open a menu screen, or
-  check the pointer against `UiTree::layout_rect` of what you drew and handle the click yourself.

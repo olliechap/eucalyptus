@@ -9,8 +9,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use euc_ecs::{
-    Component, Entity, ExecutorMode, IntoSystem, Query, Res, ResMut, Resource, SpawnCommands,
-    System, World, WorldDesc,
+    Component, Entity, ExecutorMode, IntoSystem, Query, Res, ResMut, Resource, ScheduleLabel,
+    SpawnCommands, System, World, WorldDesc,
 };
 use euc_kernel::{JobMode, JobSystem, ProfilerHooks, TaskPriority};
 use euc_math::{Rng, StreamId};
@@ -259,7 +259,14 @@ enum Pool {
 fn run(make: &dyn Fn() -> World, pool: Pool, ticks: u32) -> Vec<u64> {
     let mut world = make();
     match pool {
-        Pool::Deterministic => world.set_executor(ExecutorMode::Deterministic),
+        Pool::Deterministic => {
+            // The generated schedules leave conflicting pairs unordered, which a Deterministic
+            // world refuses (ECS-12e). Chaining the planned order pins the order Deterministic
+            // mode ran them in before ECS-12e, which is the order the ready queue must match.
+            let order = world.planned_order(ScheduleLabel::Tick);
+            world.chain(ScheduleLabel::Tick, &order);
+            world.set_executor(ExecutorMode::Deterministic);
+        }
         Pool::Threads(workers) => {
             world.set_executor(ExecutorMode::Parallel);
             world.set_job_system(Arc::new(JobSystem::new(workers)));

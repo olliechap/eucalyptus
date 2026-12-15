@@ -303,7 +303,7 @@ fn medium_and_high_match_the_path_traced_reference() {
     // Medium at the module spec's ceiling, 0.10 (measured on lavapipe 0.0739; LGT-44 0.0950).
     // High over its ceiling, 0.05, by POST-03's rule: the measured FLIP times 1.3, rounded up to
     // three decimals (measured 0.0697 against the 65,536-sample reference; Still open in
-    // LGT-47). LGT-44's bound was 0.105, LGT-42's 0.196.
+    // LGT-47). LGT-51's change test measures 0.0704 (High) and 0.0746 (Medium), under both. LGT-44's bound was 0.105, LGT-42's 0.196.
     let cases = [
         ("sdf_gi_medium", QualityTier::Medium, 0.100f32),
         ("sdf_gi_high", QualityTier::High, 0.091f32),
@@ -652,17 +652,18 @@ fn the_gi_is_stable_over_300_frames() {
             100.0 * steady,
             100.0 * view
         );
-        // Bounds by POST-03's rule, the measured values times 1.3 (Medium 8.39% and 1.17%,
-        // High 7.75% and 1.10% on lavapipe; LGT-44's were 19.3% and 1.86%, 11.2% and 1.64%,
-        // under a history clamped to its probes' range). The module spec's row, read as
-        // batch 52's ruling reads it (σ²/μ² a pixel, before TAA), holds for 58.2% (Medium) and
-        // 58.9% (High) of pixels (LGT-44: 38.6% and 45.3%); the rest is the probes' sampling
-        // that 16 frames of history leave (Still open in LGT-46).
+        // Bounds by POST-03's rule, the measured values times 1.3 (LGT-51: Medium 6.82% and
+        // 0.89%, High 6.31% and 0.86% on lavapipe; LGT-46's were 8.39% and 1.17%, 7.75% and
+        // 1.10%). The module spec's row, read as batch 52's ruling reads it (σ²/μ² a pixel,
+        // before TAA), holds for 77.1% (Medium) and 76.6% (High) of pixels against its 99%
+        // (LGT-46: 58.2% and 58.9%), held here at 70%; the rest is probe ray noise where a tile's
+        // probe moves between surfaces (Still open in LGT-51).
         let bound = match t {
-            QualityTier::Medium => 0.110,
-            _ => 0.101,
+            QualityTier::Medium => 0.089,
+            _ => 0.083,
         };
+        assert!(steady >= 0.70, "{t:?}: {steady} of pixels steady");
         assert!(pixel <= bound, "{t:?}: per-pixel σ/μ {pixel}");
-        assert!(view <= 0.016, "{t:?}: the view's σ/μ {view}");
+        assert!(view <= 0.012, "{t:?}: the view's σ/μ {view}");
     }
 }
