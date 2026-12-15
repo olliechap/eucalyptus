@@ -50,10 +50,11 @@ mod server;
 mod settings;
 mod states;
 mod sync;
+mod worker;
 
 /// The v2 pool's lock-free parts (KERN-11a): a fixed-capacity Chase-Lev deque of job tokens
-/// and the job record arena. Not API: nothing outside the kernel may use them, and nothing in
-/// the kernel does yet (KERN-11b moves the pool onto them). They are reachable here only so
+/// and the job record arena. Not API: nothing outside the kernel may use them; the `Normal`
+/// mode's pool runs on them (KERN-11b). They are reachable here only so
 /// the kernel's own loom models (`tests/loom_*.rs`) and its allocation test can drive them.
 #[doc(hidden)]
 pub mod pool_parts {
@@ -128,6 +129,12 @@ pub struct JobStats {
     /// zero-allocation tests assert it stays 0, so a capture that grows past the slot fails a
     /// test.
     pub boxed_spawns: u64,
+    /// Jobs a worker took from another worker's deque (KERN-11b). Always 0 outside the
+    /// `Normal` mode.
+    pub stolen: u64,
+    /// Jobs queued in the injector: spawned from a thread that is not one of the pool's
+    /// workers, or refused by a full deque (KERN-11b). Always 0 outside the `Normal` mode.
+    pub injected: u64,
 }
 
 /// What a profiler sees of the job system. Every method does nothing by default, so an
@@ -449,6 +456,9 @@ struct Shared {
     /// How many times a scope's caller looks before it parks ([`scope::scope_spin_rounds`]):
     /// 0 with no workers or one CPU, where spinning only holds up the threads it waits for.
     spin_rounds: usize,
+    /// The `Normal` mode's deques, injector and job arena, when the pool has workers
+    /// (KERN-11b). The ordered modes keep their jobs in `queue`.
+    steal: Option<worker::Stealing>,
 }
 
 thread_local! {
@@ -468,6 +478,9 @@ impl Shared {
     /// Runs the next queued job on this thread, if there is one. In deterministic mode the job
     /// runs under the turn, so only one runs at a time and they leave the queue in spawn order.
     fn help(&self) -> bool {
+        if self.steal.is_some() {
+            return self.run_stolen();
+        }
         if !matches!(self.mode, JobMode::Deterministic { .. }) || self.holds_turn() {
             return self.run_next();
         }
@@ -550,6 +563,7 @@ impl JobSystem {
                 workers,
                 std::thread::available_parallelism().map_or(1, usize::from),
             ),
+            steal: (mode == JobMode::Normal && workers > 0).then(|| worker::Stealing::new(workers)),
             ..Shared::default()
         });
         let workers = (0..workers)
@@ -561,7 +575,11 @@ impl JobSystem {
                     std::thread::Builder::new().name(format!("euc-worker-{index}")),
                     move || {
                         shared.started.fetch_add(1, Ordering::Release);
-                        worker_loop(&shared);
+                        if shared.steal.is_some() {
+                            worker::worker_loop(&shared, index);
+                        } else {
+                            worker_loop(&shared);
+                        }
                         // What the tagged allocator counted on this thread reaches the totals
                         // before it exits (MEM-10).
                         euc_memory::flush_thread_counters();
@@ -618,6 +636,9 @@ impl JobSystem {
         };
         if inline {
             job.run(&self.shared);
+        } else if self.shared.steal.is_some() {
+            // On this worker's deque, or in the injector (KERN-11b).
+            self.shared.push_job(job);
         } else {
             // Only a job queued into an empty queue wakes a worker; the worker that takes a job
             // and leaves more wakes the next (`run_next`), so a burst of spawns costs its caller
@@ -648,6 +669,11 @@ impl JobSystem {
         self.shared
             .submitted
             .fetch_add(count as u64, Ordering::Relaxed);
+        if self.shared.steal.is_some() {
+            // On this worker's deque, or in the injector under one lock (KERN-11b).
+            self.shared.push_batch(count, &mut make);
+            return;
+        }
         let wake = {
             let mut queue = lock(&self.shared.queue);
             for index in 0..count {
@@ -702,6 +728,16 @@ impl JobSystem {
             completed: self.shared.completed.load(Ordering::Relaxed),
             panicked: self.shared.panicked.load(Ordering::Relaxed),
             boxed_spawns: self.shared.boxed_spawns.load(Ordering::Relaxed),
+            stolen: self
+                .shared
+                .steal
+                .as_ref()
+                .map_or(0, |s| s.stolen.load(Ordering::Relaxed)),
+            injected: self
+                .shared
+                .steal
+                .as_ref()
+                .map_or(0, |s| s.injected.load(Ordering::Relaxed)),
         }
     }
 
@@ -809,6 +845,8 @@ impl Drop for JobSystem {
         for handle in self.workers.drain(..) {
             let _ = handle.join();
         }
+        // A job a worker ran last may have queued more on its way out: run what is left.
+        while self.shared.help() {}
     }
 }
 
