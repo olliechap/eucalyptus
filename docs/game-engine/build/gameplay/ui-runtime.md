@@ -898,6 +898,17 @@ Still open:
 - Person check (delegated, Decision Maker, 2026-11-29): the field bytes of `K` and `N` (`K_N_FIELDS`): approved for UI-19's marking, reviews/done-sweep/batch33-ruling.md P11. Approve the new field bytes of `K` and `N` (`K_N_FIELDS` in
   `tests/bench_msdf.rs`): they now draw from fields at `ui.msdf.min_px` and up, as every other
   glyph does.
+- **SIMD route measured (2026-12-16), not built.** A person allowed baseline SIMD with the same
+  bytes (SSE2, NEON; 2026-12-13). Profiled first at main (`49a8789a4`), callgrind over the
+  whole bench: 2.08 M instructions a glyph; `QuadTerms::signed_distance` is 20% of them, the
+  distance pass's culls and channel bookkeeping in `generate_with` about half, `to_rgba8` and its
+  conversions about 7%, `sides_along` 5%, the candidate sort and copy 2.5%. Only the exact
+  distances (quadratics and lines, about a quarter) take two `f64` lanes, so even twice as fast
+  there saves about 12%, and with every other byte-exact cut listed above about 25%: about
+  170 µs against 150 µs (225 µs a glyph measured here, under load). Four lanes (AVX) need
+  runtime detection, which calls a `#[target_feature]` function and so needs `unsafe`, which the
+  crate forbids. So SIMD alone does not meet the limit; the routes left are the GPU fill (UI-13)
+  or field bytes that may move.
 - Not accepted (delegated, Decision Maker, 2026-11-29), reviews/done-sweep/batch33-ruling.md Q1: the Done when stands; UI-19 is reopened until `bench_msdf` is under 150 µs a glyph here (2,064,727 instructions a glyph at f176a02d, `extra-b33.log` L1032; about 1.2 M needed). Person check: accept `bench_msdf` over its 150 µs hard limit for now (about 220 µs a glyph
   here, 1.98 M instructions), with the work on jobs since UI-18, or hold UI-19 open until it
   meets the limit.
