@@ -1378,6 +1378,21 @@ impl PhysicsWorld {
         Some((self.world_pos(rb.translation()), mquat(*rb.rotation())))
     }
 
+    /// Where a kinematic body moves during the next step: the pose
+    /// [`PhysicsWorld::set_kinematic_target`] (or a teleport) last gave it, which is its pose when
+    /// nothing has since. `None` for a body that is not kinematic.
+    pub fn kinematic_target(&self, body: BodyHandle) -> Option<(WorldPos, Quat)> {
+        if let Some(g) = self.grid.as_deref() {
+            return g.body(body).and_then(|(w, b)| w.kinematic_target(b));
+        }
+        if self.meta(body).ok()?.kind != BodyKind::Kinematic {
+            return None;
+        }
+        let rb = self.state.bodies.get(raw_body(body))?;
+        let next = rb.next_position();
+        Some((self.world_pos(next.translation), mquat(next.rotation)))
+    }
+
     /// Linear and angular velocity.
     pub fn body_velocity(&self, body: BodyHandle) -> Option<(Vec3, Vec3)> {
         if let Some(g) = self.grid.as_deref() {
