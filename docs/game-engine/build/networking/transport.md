@@ -2435,7 +2435,7 @@ person's review (module rule 4).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** Filed by the TRAN-35 crate ruling (`reviews/tran35-crate-ruling.md`, question 4). A WP
 that **needs a person's decision**: it changes nothing until a person rules. rustls 0.23.48
@@ -2450,6 +2450,18 @@ or pin rustls below 0.23.48 for now; then this WP makes the change in `euc_tls` 
 **Done when.** The ruling is recorded; `cargo run -p xtask -- ci` passes with cargo-deny.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (`euc_tls`); TELE-03.
+
+**Built (review, on the recommended option; the ruling is still a person's).** Stay on ring:
+`euc_tls::provider()` builds ring's provider under an `#[allow(deprecated)]` held to that one
+call, with TELE-03's revisit conditions in its comment; rustls moves to 0.23.49 (the floor in
+`engine/Cargo.toml` and `Cargo.lock`). No behaviour, cipher suite or key exchange changes: the
+provider is the same struct. ring's provider cannot be built without the deprecated function
+(its random and key providers are private), so the other two ways to stay on ring are a fork or
+a pin below 0.23.48, which would hold back rustls' security fixes. Checks: `cargo clippy -p
+euc_tls --all-features --all-targets -D warnings`, `cargo test -p euc_tls --all-features`, `cargo
+deny check` (advisories, bans, licences, sources ok). For a person: rule on staying on ring
+(this), another provider (aws-lc-rs is banned; a post-quantum one would be a new crate), or a
+pin; record the ruling here.
 
 ### TRAN-41 The dedicated server reads `net.trusted_gateways`
 
