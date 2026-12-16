@@ -253,7 +253,29 @@ pub type AccountId = TelemetryAccount;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BuildId(pub u128);
 
+/// The environment variable a dedicated server's image sets to its release id, 32 hex digits
+/// (TELE-26): a server image has no installed manifest to read it from, so the packer writes the
+/// image's `build_id` into the image config's `Env` and the server host reads it. Unset, the
+/// server is a development build and reports release 0 (`dev`), as a client with no installed
+/// manifest does.
+pub const RELEASE_ENV: &str = "EUC_RELEASE";
+
 impl BuildId {
+    /// The release id in [`RELEASE_ENV`]'s value: `Ok(BuildId(0))` when unset (a development
+    /// build), an error naming the value when it is not 32 hex digits.
+    pub fn from_release_env(value: Option<&str>) -> Result<BuildId, String> {
+        let Some(value) = value else {
+            return Ok(BuildId(0));
+        };
+        if value.len() != 32 {
+            return Err(format!(
+                "{RELEASE_ENV}={value:?} is not a release id (32 hex digits)"
+            ));
+        }
+        BuildId::parse(value)
+            .ok_or_else(|| format!("{RELEASE_ENV}={value:?} is not a release id (32 hex digits)"))
+    }
+
     /// Reads 1 to 32 hex digits. Ingest accepts both widths while builds that sent the old
     /// 64-bit id (16 digits) are still live: such an id reads as the same number.
     pub fn parse(text: &str) -> Option<BuildId> {
@@ -661,6 +683,21 @@ fn check_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TELE-26: a server image's release id reads back; unset is a development build (0); a
+    /// value of the wrong length or with other characters is an error, never a guess.
+    #[test]
+    fn the_release_env_reads_a_release_id() {
+        let id = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            BuildId::from_release_env(Some(id)).unwrap().0,
+            0x0123456789abcdef0123456789abcdef
+        );
+        assert_eq!(BuildId::from_release_env(None).unwrap(), BuildId(0));
+        for bad in ["", "abc", "0123456789abcdef0123456789abcdeg", "dev"] {
+            assert!(BuildId::from_release_env(Some(bad)).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn the_engine_registry_loads_and_settings_applied_has_exactly_seven_props() {

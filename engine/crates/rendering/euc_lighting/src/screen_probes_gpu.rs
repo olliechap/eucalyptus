@@ -123,7 +123,7 @@ const SP_BACKOFF_M: f32 = 0.1;
 const SP_HISTORY_DEPTH: f32 = 0.1;
 const SP_MAX_HISTORY: f32 = 16.0;
 const SP_CHANGE_SIGMAS: f32 = 3.0;
-const SP_CHANGE_FLOOR: f32 = 0.5;
+const SP_CHANGE_RATIO: f32 = 2.5;
 const SP_TILE_VAR0: f32 = 0.0004;
 const SP_TILE_VAR_BLEND: f32 = 0.0625;
 const SP_SETTLE: f32 = 4.0;
@@ -923,7 +923,8 @@ fn sp_tile_update(p: SpProbe, x: f32) -> array<vec4<f32>, 2> {
     let e = sd - d;
     let rv = prev.y + (min(e * e, SP_CHANGE_SIGMAS * SP_CHANGE_SIGMAS * prev.y) - prev.y)
         * SP_TILE_VAR_BLEND;
-    if (r > max(SP_CHANGE_SIGMAS * sqrt(prev.y), SP_CHANGE_FLOOR)) {
+    let lr = abs(log(max(x, 1e-6) / max(prev.x, 1e-6)));
+    if (r > SP_CHANGE_SIGMAS * sqrt(prev.y) && lr > log(SP_CHANGE_RATIO)) {
         return array<vec4<f32>, 2>(vec4<f32>(x, rv, 1.0, p.depth), zero);
     }
     var k = min(prev.z + 1.0, SP_MAX_HISTORY + SP_SETTLE);

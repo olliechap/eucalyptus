@@ -507,6 +507,9 @@ pub struct Client {
     #[cfg(feature = "world")]
     pub(crate) scenes:
         std::collections::HashMap<String, std::sync::Arc<crate::scene_spawn::LoadedScene>>,
+    /// The spawned scenes' large textures, streamed by distance (IO-27).
+    #[cfg(feature = "world")]
+    pub(crate) texture_streaming: crate::texture_stream::TextureStreaming,
     overlay: Overlay,
     /// The capture [`Client::start_capture`] started, sampled once a frame (DIAG-07).
     capture: Option<CaptureSession>,
@@ -725,6 +728,15 @@ impl Client {
         })
     }
 
+    /// [`headless`](Self::headless) for a test: first records the calling thread's name
+    /// (libtest's test name) as a running test, so a fatal signal from device creation on names
+    /// the test (VER-59, `euc_platform::running_test`). Every test of this crate makes its
+    /// client with it (`tests/client.rs`'s `every_headless_test_client_is_recorded` checks).
+    pub fn headless_for_test(desc: ClientDesc) -> Result<Self, String> {
+        euc_platform::running_test::enter_this_thread();
+        Self::headless(desc)
+    }
+
     /// A client with no window on a headless GPU device, for tests and tools: it always draws
     /// offscreen, at `width` by `height`, with the player's settings at their defaults in
     /// memory, no gamepads and no sound device.
@@ -888,6 +900,10 @@ impl Client {
             warmup_bar: None,
             #[cfg(feature = "world")]
             scenes: std::collections::HashMap::new(),
+            #[cfg(feature = "world")]
+            texture_streaming: crate::texture_stream::TextureStreaming::new(
+                IoSettings::default().stream,
+            ),
             frame_dt: None,
             memory_frame: None,
             staging_telemetry: StagingTelemetry::new(),
@@ -1706,12 +1722,55 @@ impl Client {
         if self.recovering() {
             return Ok(());
         }
+        #[cfg(feature = "world")]
+        self.stream_textures(camera);
         let drawn = self.draw(camera, capture);
         if self.renderer.device().is_lost() {
             self.recover_device()?;
             return Ok(());
         }
         drawn
+    }
+
+    /// Steps the texture streamer from `camera` and uploads the textures whose levels changed
+    /// (IO-27): before the frame draws, so it samples them.
+    #[cfg(feature = "world")]
+    fn stream_textures(&mut self, camera: &Camera) {
+        let Ok(world) = self.features.world() else {
+            return;
+        };
+        let Ok(mut runtime) = world.materials.lock() else {
+            return;
+        };
+        let (_, h) = self.size();
+        let view = euc_io::StreamView {
+            height_px: h as f32,
+            proj_y: 1.0 / (camera.fov_y * 0.5).tan(),
+        };
+        self.texture_streaming.tick(
+            self.content.io(),
+            &mut runtime,
+            camera.position,
+            view,
+            f64::from(self.time),
+        );
+    }
+
+    /// The texture streamer's counters (IO-27).
+    #[cfg(feature = "world")]
+    pub fn texture_streaming(&self) -> crate::TextureStreamStats {
+        self.texture_streaming.stats()
+    }
+
+    /// The levels of texture `texture` (its index in the scene file) of the scene at `path`,
+    /// when it streams and a spawn draws it: `None` for a texture that loaded whole.
+    #[cfg(feature = "world")]
+    pub fn streamed_texture_level(
+        &self,
+        path: &str,
+        texture: usize,
+    ) -> Option<euc_io::streaming::LevelState> {
+        self.texture_streaming.level(path, texture)
     }
 
     /// Whether a page is waiting for the device that replaces a lost one (RHI-34): the runner

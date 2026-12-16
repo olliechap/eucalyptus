@@ -1173,7 +1173,7 @@ given-back claim from being used by the system that gave it back.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | ECS-12a, ECS-12c | todo |
+| P4 | L | ECS-12a, ECS-12c | done |
 
 **Goal.** In `ExecutorMode::Parallel` a function system starts as soon as every system it must
 follow has finished (its ordering predecessors and the earlier systems it conflicts with, the
@@ -1249,11 +1249,41 @@ euc_verify --test determinism`; `cargo run -p xtask -- ci`.
 edges, not timing, decide what may overlap; a test that fails on the wave executor proves the
 ready queue is real; no `unsafe`, no allocation, no lock held while a system runs.
 
+**Built (review).** `src/executor.rs` holds the plan side (`ReadyPlan::build`: steps and
+segments, each segment's per-system predecessor count and successor list, flat with offsets)
+and the run side (`run_segment`). Edges: a system's ordering predecessors in its segment, found
+through set nodes and systems a `run_set` leaves out, then the earlier systems it conflicts with,
+latest first; an edge already implied through the ones added is skipped (ancestor bitsets at
+plan time), so a segment where every system writes one resource is a chain, not n²/2 edges.
+A segment of one system runs alone through `invoke`, as a wave of one did. `run_wave`,
+`run_prepared` and `run_timed` are gone; `WaveSlot` holds the body as an `Option` (out only
+while its job runs) and the system's priority, and `RunLists` gains the counts and the ready
+queue. The queue is spawned with no lock held, by one thread at a time (a `draining` flag): a
+pool that runs a job inline on the spawning thread (no workers, `single_thread`) would otherwise
+re-enter the lock, or recurse once per system. After a panic no further system starts; the ones
+running finish and keep their commands, a claimed system that never started gives its claim
+back, and every body is back before the panic leaves. Run conditions sit only on whole-world
+systems, which run alone, so they are read with the whole world as before.
+
+Tests: `tests/ready.rs` with `a_ready_system_starts_before_its_wave_mates_finish` (fails on the
+wave executor after 5 s with its message: checked by running it against the old `src/`),
+`ready_queue_matches_deterministic` (three generated 200-system schedules over six components
+and four resources, with order-sensitive mixing, anchors and entity reservations; 6 ticks;
+world values, each component's last change tick and the world tick equal Deterministic mode's
+at 1, 2 and 8 workers and shuffle seeds 1 to 8) and `priorities_reach_the_kernel`. The headless
+fixture's Deterministic-against-Parallel comparison is `tests/headless.rs`' `determinism`
+(ignored; the gate runs it), which now runs on the ready queue. `waves.rs`, `spawn_order.rs`,
+`parallel.rs`, the ECS-26 panic tests and `wave_alloc.rs` (0 allocations, `boxed_spawns` 0, every
+pool mode and none) pass unchanged. `bench_schedule_500_systems` (release, whole-world empty
+systems): 302 to 304 ns a system after, 303 to 307 before, 0.15 ms for 500.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 21: MARK WITH FILING (ECS-39); built in #1082 (`2b25b29c7`). Retro read in the ruling, with the whole executor read (`src/executor.rs`). `a_ready_system_starts_before_its_wave_mates_finish`, `ready_queue_matches_deterministic`, `priorities_reach_the_kernel`, `wave_alloc.rs`, the ECS-26 panic tests and the determinism step's headless comparison pass. One gap on the panic path is filed as ECS-39: a system handed to the kernel before a panic, and not started yet, still runs. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
+
 ### ECS-12e Ambiguities and cycles are errors in Deterministic mode
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-12a | todo |
+| P4 | M | ECS-12a | done |
 
 **Goal.** As the module spec's Scheduling section and the `ecs.deterministic` setting say, a world
 in `ExecutorMode::Deterministic` refuses to run a schedule with an unallowed ambiguity or an order
@@ -1291,6 +1321,75 @@ names in the panic and the same report from `ecs_schedule`.
 
 **Review.** Each resolved ambiguity's order was the insertion order it replaces, so no determinism
 golden moves; a moved golden is a finding.
+
+**Built (review).** As above, with these choices and findings:
+- **The check.** `World::plan` checks the graph when it plans for a Deterministic run, so once a
+  plan; the cached plan carries the answer until the schedule changes. A cycle is reported before
+  ambiguities (its systems are out of the ambiguity check). `EcsError::Ambiguous { schedule,
+  pairs: Vec<Ambiguity> }` and `EcsError::OrderCycle { schedule, cycles }`; the panic is the
+  error's text. `World::check_schedule(label)` as in the API.
+- **`World::chain(label, &[names])`, added.** Anchors are given when a system is added, and most
+  of the pairs were between systems of two plugins, so ordering them needed an order by name on
+  systems already added. A chain orders each name that names a system at plan time after the one
+  before it that does; a name that names nothing is skipped, so a plugin names an optional
+  neighbour (a world without combat, bots or netcode) in its place. Edges that agree with the
+  planned order never change it (Kahn's algorithm picks the smallest key among the ready nodes,
+  and the old order still satisfies every edge), pinned by `chaining_in_planned_order_keeps_the_plan`.
+- **The list (step 1).** A survey of the whole test suite with the check logging instead of
+  panicking found 729 distinct ambiguous pairs: 32 test worlds' own systems, the engine tools'
+  session fixture (`pawn_move`, `motion`), and the engine's gameplay worlds. 293 engine pairs ran
+  in opposite orders in different worlds, decided by which plugin was installed first: a networked
+  server ran `gameplay.checkpoints`, `gameplay.respawn` and `gameplay.weapons` before the physics
+  step and an offline world after it; a world with combat put `gameplay.effects` before or after
+  the step by insertion. No set of anchors keeps every world's order, so the review rule "each
+  resolved order was the insertion order it replaces" could not hold for those pairs. A person
+  chose one documented order (2026-12-13).
+- **The order.** In `euc_gameplay`'s plugin doc, pinned by the gameplay, combat, weapons, bots,
+  behaviour, networked gameplay and networked animation plugins: root motion, bot controllers,
+  controllers, warped moves, riders, movement, warped starts; posing, the step; weapons, combat,
+  checkpoints, respawn and its records, loudness, sight blockers, bot eyes, perception, squads,
+  brains; camera shake, camera, view, saves, animation parameters, LOD pins, evaluation.
+  `euc_gameplay_net` places its systems in it (crate doc). Test systems are pinned where they ran.
+- **What moved.** No determinism golden and no test expectation. The first order tried had brains
+  decide before perception, which moved `euc_behavior`'s `the_budget_picks_what_main_picked`
+  digest; perception, squads and brains now run in that order after the step (as a behaviour
+  world always ran them) and bots steer from the last tick's decisions, and the digest holds.
+  `the_motion_record_is_pinned_around_the_step_and_the_respawns` asks for nothing but the respawns
+  between the two record systems, so checkpoints run before the first record.
+- **Executor tests.** The tests of the executors' own order of an unordered pair (`spawn_order`,
+  `waves`, `parallel`) allow their pairs rather than order them, so they still test the executor.
+  `cycle_is_reported_and_a_parallel_run_still_runs` runs a cycle in Parallel and is refused in
+  Deterministic.
+- **Guide.** `docs/guide/start.md` says a game orders its systems and how.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 9: MARK; built in #1075 (`e1e4f0d1a`). Retro read in the ruling. The one documented tick order replaces 293 engine pairs that ran in opposite orders by plugin install order, so the Review's rule (each resolved order is the insertion order it replaced) could not hold for them; delegated review confirms the order, and no determinism golden or test expectation moved. `deterministic_refuses_an_ambiguity`, `deterministic_refuses_a_cycle`, `parallel_still_runs_an_ambiguity`, `engine_worlds_have_no_ambiguity` and `chaining_in_planned_order_keeps_the_plan` pass, and so does the determinism step. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
+
+### ECS-39 A system handed to the kernel before a panic does not start
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | XS | ECS-12d | todo |
+
+**Goal.** Filed by `reviews/done-sweep/sweep8-ruling.md` (ECS-12d's read of the executor), at done
+sweep 8. The module spec says that after a panic Parallel mode "finishes the systems already
+running, whose commands are kept, and starts no more" (ECS-12d). The ready queue stops spawning
+once a system panics (`State::stopped`, read in `drain`), but a system that `drain` handed to the
+kernel before the panic, and that no thread has started yet, still runs: `run_one` takes its slot
+and runs it without reading `stopped`.
+
+**Scope.** `run_one` reads `stopped` when it takes the slot. A job of a stopped segment gives its
+claim back, puts its body and prepared run back, and returns without running its system.
+
+**Tests.** In `tests/ready.rs`: two systems with no order between them, both spawned; the first
+panics while the second has not started (held behind a gate): the second never runs, its claim is
+given back, every body is back, and the panic reaches the caller.
+
+**Done when.** The test above; `cargo test -p euc_ecs --all-features` 20 times in a row;
+`cargo run -p xtask -- ci`.
+
+**Review.** No lock held while a system runs; a warm run still allocates nothing (`wave_alloc.rs`).
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (scheduling, panics); ECS-12d, ECS-26.
 
 ### ECS-13 `Relation<R>` and hierarchy v2
 
@@ -2659,6 +2758,28 @@ single-threaded build the mark changes nothing. The ruling is `reviews/kern33-th
 - The ECS spec's Implementation status is updated.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (executor).
+
+### ECS-38 Entity templates
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-22 | todo |
+
+**Conditions (PR 1087 ruling, 2026-12-15, `reviews/p4-architect-questions-2026-12-15-ruling.md`).** `euc_ecs` keeps entity templates at
+layer 0 (no networking or asset dependency), and a template's defaults have one canonical
+encoding, so the hash REPL-19 puts in the `Hello` is the same on every build of the same
+templates.
+
+
+**Scope.** The spec's "Entity templates": the RON and cooked asset form of a bundle (component
+values by reflected type path), loaded through the asset pipeline, and
+`World::spawn_template(&EntityTemplate)` (and `SpawnCommands::spawn_template`) that inserts its
+values, refusing an unregistered type. A template's default values are encoded once at load in
+`euc_reflect`'s binary form, so replication (REPL-19) can delta against them and hash them. The
+`ecs.spawn` tool's `template_asset` argument uses it. Prefabs (hierarchies) build on it later.
+Filed by REPL-19's expansion, which depends on it.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (Data formats: Entity templates; Agent surface).
 
 ## Module rules for implementers
 

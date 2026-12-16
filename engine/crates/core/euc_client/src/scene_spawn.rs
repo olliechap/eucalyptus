@@ -8,6 +8,9 @@
 //! materials' graphs on the GPU; a mesh with a part that has no material of its own keeps the
 //! CPU capture of its parts' flat colours. A content folder is not cooked, so its scenes have
 //! no GI meshes.
+//!
+//! A release package's large textures load at their mip tail and stream their finer mips by
+//! distance from the camera over the nodes that draw them (IO-27, [`crate::texture_stream`]).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -19,8 +22,8 @@ use euc_asset_pipeline::ir::{
     TextureUsage, Transform as IrTransform,
 };
 use euc_lighting::{
-    capture_cards_flat, CardMaterial, GiInstance, GiMeshDesc, GiMeshGpu, GiMeshId, LightingHandle,
-    MeshCards, MeshSdf,
+    capture_cards_flat, CardMaterial, GiInstance, GiMeshDesc, GiMeshGpu, GiMeshId, GiMeshPart,
+    LightingHandle, MeshCards, MeshSdf,
 };
 use euc_materials::{PbrAlphaMode, PbrMaterialData, TextureOptions};
 use euc_math::{Quat, Vec3, WorldPos};
@@ -29,7 +32,9 @@ use euc_renderer::{
     FLAG_CAST_SHADOW,
 };
 
+use crate::texture_stream::{Sphere, StreamHold};
 use crate::Client;
+use euc_asset_db::AssetId;
 
 /// Where and how [`Client::spawn_scene`] places a scene.
 #[derive(Clone, Copy, Debug)]
@@ -92,6 +97,9 @@ pub(crate) struct LoadedScene {
     nodes: Vec<LoadedNode>,
     /// What was left out, and why.
     skipped: Vec<String>,
+    /// Per scene mesh, the textures its materials sample that stream (IO-27), and its
+    /// bounding sphere in its own space.
+    streams: Vec<(Vec<AssetId>, Vec3, f32)>,
 }
 
 /// Position, rotation and scale.
@@ -113,6 +121,8 @@ pub struct SceneInstance {
     root: (WorldPos, Quat, Vec3),
     /// The lighting feature its nodes' GI instances live in, when any node has one.
     gi: Option<GiHandle>,
+    /// Its hold on the textures it streams, when any node draws one (IO-27).
+    stream: Option<StreamHold>,
 }
 
 /// The lighting feature a scene's GI instances live in.
@@ -133,6 +143,8 @@ pub struct SceneNode {
     /// Its GI instance's key and mesh, when its mesh is a GI mesh (LGT-50).
     pub gi: Option<(u64, GiMeshId)>,
     local: Pose,
+    /// The textures its mesh streams, with the mesh's bounding sphere in its own space.
+    streams: (Vec<AssetId>, Vec3, f32),
 }
 
 impl SceneInstance {
@@ -178,6 +190,7 @@ impl SceneInstance {
         ) -> Result<(), RenderError>,
     ) -> Result<(), RenderError> {
         self.root = root;
+        self.hold_streams();
         for node in &self.nodes {
             let (p, r, s) = place(self.root, node.local);
             if let Some(&id) = node.instances.first() {
@@ -194,8 +207,29 @@ impl SceneInstance {
         Ok(())
     }
 
-    /// Removes every instance. The scene's meshes and materials stay loaded for the next spawn.
+    /// Registers each streamed texture's sphere over the nodes that draw it, where they are now.
+    fn hold_streams(&self) {
+        let Some(hold) = &self.stream else {
+            return;
+        };
+        let mut spheres = Vec::new();
+        for node in &self.nodes {
+            let (ids, center, radius) = &node.streams;
+            if ids.is_empty() {
+                continue;
+            }
+            let sphere = world_sphere(place(self.root, node.local), *center, *radius);
+            spheres.extend(ids.iter().map(|id| (*id, sphere)));
+        }
+        hold.set(spheres);
+    }
+
+    /// Removes every instance. The scene's meshes and materials stay loaded for the next spawn;
+    /// the textures it streamed go back to their tails once nothing else draws them.
     pub fn despawn(self, scene: &mut GpuScene) {
+        if let Some(hold) = &self.stream {
+            hold.release();
+        }
         for id in self.instances() {
             scene.despawn(id);
         }
@@ -223,6 +257,57 @@ fn gi_instance(
         rotation,
         scale: scale.x,
     })
+}
+
+/// A mesh's bounding sphere, `center` and `radius` in its own space, placed in the world.
+fn world_sphere(placed: (WorldPos, Quat, Vec3), center: Vec3, radius: f32) -> Sphere {
+    let (position, rotation, scale) = placed;
+    let c = position.offset(rotation.rotate(Vec3::new(
+        center.x * scale.x,
+        center.y * scale.y,
+        center.z * scale.z,
+    )));
+    let grow = scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
+    Sphere {
+        center: [c.0.x, c.0.y, c.0.z],
+        radius: radius * grow,
+    }
+}
+
+/// A mesh's bounding sphere in its own space: its box's centre and half diagonal.
+fn mesh_sphere(mesh: &MeshIr) -> (Vec3, f32) {
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for p in &mesh.positions {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    if mesh.positions.is_empty() {
+        return (Vec3::ZERO, 0.0);
+    }
+    let center = Vec3::new(
+        (lo[0] + hi[0]) / 2.0,
+        (lo[1] + hi[1]) / 2.0,
+        (lo[2] + hi[2]) / 2.0,
+    );
+    let half = Vec3::new(hi[0] - center.x, hi[1] - center.y, hi[2] - center.z);
+    (center, half.length())
+}
+
+/// The textures a material samples, by scene texture index.
+fn material_textures(material: &MaterialIr) -> impl Iterator<Item = usize> + '_ {
+    [
+        material.base_color_texture,
+        material.metallic_roughness_texture,
+        material.normal_texture,
+        material.occlusion_texture,
+        material.emissive_texture,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|t: TextureRef| t.texture as usize)
 }
 
 /// A node's world place under the scene's root.
@@ -358,6 +443,11 @@ impl Client {
             skipped: loaded.skipped.clone(),
             root,
             gi: lighting.clone().map(GiHandle),
+            stream: loaded
+                .streams
+                .iter()
+                .any(|(ids, _, _)| !ids.is_empty())
+                .then(|| self.texture_streaming.hold()),
         };
         let scene = self.renderer.scene_mut();
         for node in &loaded.nodes {
@@ -398,6 +488,7 @@ impl Client {
                         instances,
                         gi,
                         local: node.local,
+                        streams: loaded.streams.get(node.mesh).cloned().unwrap_or_default(),
                     })
                 }
                 Err(e) => {
@@ -406,16 +497,19 @@ impl Client {
                 }
             }
         }
+        out.hold_streams();
         Ok(out)
     }
 
     /// Imports `path` and uploads its static meshes, textures and materials.
     fn load_scene(&mut self, path: &str) -> Result<LoadedScene, String> {
         let world = self.features.world()?.clone();
-        let ir: SceneIr = self
+        // Split textures come as their mip tails, and stream (IO-27).
+        let streamed = self
             .content
-            .scene(path)
+            .streamed_scene(path)
             .map_err(|e| format!("{path}: {e}"))?;
+        let ir: SceneIr = streamed.scene;
         let mut loaded = LoadedScene::default();
         let texture_name = |i: u32| format!("{path}/texture{i}");
         // How each texture is filtered into mips: by its use, and alpha-cut base colours by
@@ -435,14 +529,25 @@ impl Client {
             .materials
             .lock()
             .map_err(|_| "material runtime lock poisoned".to_string())?;
+        let mut stream_ids: Vec<Option<AssetId>> = vec![None; ir.textures.len()];
+        let mut records = streamed.textures.into_iter();
         for (i, texture) in ir.textures.iter().enumerate() {
+            let record = records.next().flatten();
+            // An external image streams on its own path; read whole when it is one level.
             let image = match &texture.source {
-                TextureSource::Embedded(image) => Ok(image.clone()),
-                TextureSource::External(file) => {
-                    self.content.texture(file).map_err(|e| e.to_string())
+                TextureSource::Embedded(image) => {
+                    Ok((image.width, image.height, rgba8(image), record))
                 }
+                TextureSource::External(file) => self
+                    .content
+                    .streamed_texture(file)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| {
+                        let rgba = t.tail.level_rgba8(0).map_err(|e| e.to_string())?;
+                        Ok((t.tail.width, t.tail.height, rgba, Some(t)))
+                    }),
             };
-            let image = match image {
+            let (width, height, rgba, record) = match image {
                 Ok(image) => image,
                 Err(e) => {
                     loaded
@@ -456,17 +561,28 @@ impl Client {
                 .get(&(i as u32))
                 .copied()
                 .unwrap_or_default();
-            if let Err(e) = runtime.upload_texture_with(
+            match runtime.upload_texture_with(
                 texture_name(i as u32),
-                image.width,
-                image.height,
-                &rgba8(&image),
+                width,
+                height,
+                &rgba,
                 srgb,
                 options,
             ) {
-                loaded
+                Ok(_) => {
+                    stream_ids[i] = record.and_then(|record| {
+                        self.texture_streaming.insert(
+                            (path.to_string(), i),
+                            texture_name(i as u32),
+                            srgb,
+                            options,
+                            record,
+                        )
+                    });
+                }
+                Err(e) => loaded
                     .skipped
-                    .push(format!("texture {}: {e}", texture.name));
+                    .push(format!("texture {}: {e}", texture.name)),
             }
         }
         // Everything the load adds, taken back out if a later step fails, so a retry starts
@@ -496,12 +612,25 @@ impl Client {
             for mesh in &ir.meshes {
                 if !mesh.joints.is_empty() {
                     loaded.meshes.push(None);
+                    loaded.streams.push(Default::default());
                     loaded.skipped.push(format!(
                         "mesh {}: skinned; spawn it with Characters::spawn_parts",
                         mesh.name
                     ));
                     continue;
                 }
+                let mut streams: Vec<AssetId> = mesh
+                    .submeshes
+                    .iter()
+                    .filter_map(|s| s.material)
+                    .filter_map(|m| ir.materials.get(m as usize))
+                    .flat_map(material_textures)
+                    .filter_map(|t| stream_ids.get(t).copied().flatten())
+                    .collect();
+                streams.sort();
+                streams.dedup();
+                let (center, radius) = mesh_sphere(mesh);
+                loaded.streams.push((streams, center, radius));
                 let data = mesh_data_from_ir(mesh);
                 let geometries = match scene.meshes_mut().upload_parts(&device, &data) {
                     Ok(geometries) => geometries,
@@ -586,7 +715,6 @@ impl Client {
         ) else {
             return out;
         };
-        let device = self.renderer.device().clone();
         for (i, mesh) in ir.meshes.iter().enumerate() {
             let (Some(Some(parts)), Some(Some(sdf)), Some(Some(cards))) =
                 (meshes.get(i), fields.get(i), cards.get(i))
@@ -647,33 +775,28 @@ impl Client {
                 }
             };
             // A mesh whose every part has a material of its own is captured through them on the
-            // GPU; the whole mesh is uploaded once more for it, as the capture draws one mesh.
+            // GPU, drawing the parts' own meshes, which the scene already uploaded (LGT-52): a
+            // part's mesh holds that part's indices alone, in the mesh's space.
             let all_materials = ranges.len() == parts.len()
                 && (0..ranges.len()).all(|k| scene_material(k).is_some());
-            let gpu = if all_materials {
-                match self
-                    .renderer
-                    .scene_mut()
-                    .meshes_mut()
-                    .upload(&device, &mesh_data_from_ir(mesh))
-                {
-                    Ok(handle) => Some(GiMeshGpu {
-                        mesh: handle,
-                        parts: ranges
-                            .iter()
-                            .cloned()
-                            .zip(parts.iter().map(|p| p.material))
-                            .collect(),
-                    }),
-                    Err(e) => {
-                        skipped.push(format!("GI mesh {} (GPU capture): {e}", mesh.name));
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            let uploaded = gpu.as_ref().map(|g| g.mesh);
+            let pool = self.renderer.scene_mut().meshes_mut();
+            let gpu = all_materials
+                .then(|| {
+                    ranges
+                        .iter()
+                        .zip(parts)
+                        .map(|(range, part)| {
+                            let mesh = pool.geometry(part.geometry)?.lods.first()?.0;
+                            Some(GiMeshPart {
+                                mesh,
+                                indices: 0..range.end - range.start,
+                                material: part.material,
+                            })
+                        })
+                        .collect::<Option<Vec<_>>>()
+                        .map(|parts| GiMeshGpu { parts })
+                })
+                .flatten();
             match lighting.add_gi_mesh(GiMeshDesc {
                 cards,
                 sdf,
@@ -681,12 +804,7 @@ impl Client {
                 gpu,
             }) {
                 Ok(id) => out[i] = Some(id),
-                Err(e) => {
-                    if let Some(handle) = uploaded {
-                        self.renderer.scene_mut().meshes_mut().remove(handle);
-                    }
-                    skipped.push(format!("GI mesh {}: {e}", mesh.name));
-                }
+                Err(e) => skipped.push(format!("GI mesh {}: {e}", mesh.name)),
             }
         }
         out

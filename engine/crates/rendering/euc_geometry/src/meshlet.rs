@@ -961,6 +961,19 @@ impl MeshletPath {
         Ok(())
     }
 
+    /// Frees the meshlet table, items and slot buffers and every view's buffers (REND-55).
+    pub(crate) fn destroy(&mut self, device: &Device) {
+        let views: Vec<ViewId> = self.views.keys().copied().collect();
+        for view in views {
+            self.forget_view(device, view);
+        }
+        for grown in [&mut self.table, &mut self.items, &mut self.slots] {
+            if let Some((buffer, _)) = grown.0.take() {
+                device.destroy_buffer(buffer);
+            }
+        }
+    }
+
     /// Frees a gone view's parameters and stats (REND-46). Its records are the culling
     /// feature's [`VisReader`], which frees them.
     pub(crate) fn forget_view(&mut self, device: &Device, view: ViewId) {

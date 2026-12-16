@@ -907,7 +907,7 @@ write ourselves.
 
 ### Definition of done (v1, P3)
 
-- [ ] All "What to build" items 1–9, 11–13, 15, 16, 18–22 exist behind the API in this doc (10, PMTU discovery, is v2; 14, the QUIC control plane, is built in P4 with its first consumer (TRAN-05); 17, NAT traversal, may be relay-only in v1).
+- [ ] All "What to build" items 1–9, 11–13, 15, 16, 18–22 exist behind the API in this doc (10, PMTU discovery, is v2; 14, the QUIC control plane, is built with its first consumer, moved to P6 by the 2026-12-15 ruling (TRAN-05); 17, NAT traversal, may be relay-only in v1).
 - [ ] 16 clients at 60 Hz in the P3b mission over real UDP with encryption on, across regions with the `cross_continent` profile, no disconnects in a 1-hour soak.
 - [ ] Loopback PIE behaves identically to sockets for replication tests (same message order under the same conditioner seed).
 - [ ] Zero allocations on the hot path (counting allocator test).
@@ -1014,7 +1014,7 @@ Invariants exposed via `net.transport.invariants`: the eight invariants above.
 | Version | Phase | Contents | Trigger to move on |
 |---|---|---|---|
 | v1 | P3 | Sans-IO core (or wrapped bootstrap behind our API), portable sockets, tokens, channels, conditioner, loopback, relay-only NAT story | P6 load tests: 150 × 60 Hz exceeds 1.0 ms per tick or 48 × 128 Hz exceeds 0.4 ms; allocation on the hot path; congestion behaviour poor in telemetry |
-| v2 | P4–P6 | In-house everything except crypto/QUIC; QUIC control plane (P4, TRAN-05); batched IO on all server platforms; PMTU; delay-based CC tuned with telemetry; platform relays; hole punching | P7 needs: 150 × 128 Hz in the densest pockets, server-to-server links for meshing, 10k-connection processes, multi-path |
+| v2 | P4–P6 | In-house everything except crypto/QUIC; QUIC control plane (P6, TRAN-05, when it has a consumer); batched IO on all server platforms; PMTU; delay-based CC tuned with telemetry; platform relays; hole punching | P7 needs: 150 × 128 Hz in the densest pockets, server-to-server links for meshing, 10k-connection processes, multi-path |
 | v3 | P7 | Shard-to-shard links (low-latency reliable lanes between servers in one region), multi-path failover (Wi-Fi + 5G), kernel-bypass option (AF_XDP) for relay hosts, post-quantum hybrid handshake, hardware crypto offload where NICs support it | — (10-year target) |
 
 10-year notes: expect ubiquitous low-latency 5G/6G and edge compute; the transport should allow

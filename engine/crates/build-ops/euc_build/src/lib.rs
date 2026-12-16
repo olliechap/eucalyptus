@@ -14,9 +14,10 @@ mod ship;
 mod test_features;
 
 pub use ci::{
-    affected_crates, debug_setting, install_hint, run_pipeline, tool_floor, tool_missing,
-    CiPipeline, CiReport, CiSettings, CiStep, CiStepResult, Member, PipelineStep, StepOutcome,
-    StepStatus, DEBUG_SENSITIVE_CRATES, DEBUG_VARS, NIGHTLY, PRE_MERGE, PRE_MERGE_ID, REPORT_PATH,
+    affected_crates, debug_setting, install_hint, run_pipeline, step_limit_problems, tool_floor,
+    tool_missing, CiPipeline, CiReport, CiSettings, CiStep, CiStepResult, GateTime, Member,
+    PipelineStep, StepOutcome, StepStatus, DEBUG_SENSITIVE_CRATES, DEBUG_VARS,
+    GATE_STEP_MARGIN_MIN, NIGHTLY, PRE_MERGE, PRE_MERGE_ID, REPORT_PATH,
 };
 pub use profile::{
     BuildHost, BuildPaths, BuildProfile, BuildSettings, CargoPlan, DebugInfo, Lto, OptLevel,

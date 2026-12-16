@@ -23,7 +23,7 @@ fn temp(name: &str) -> std::path::PathBuf {
 fn the_sample_draws_a_monospace_panel_through_update_ui() {
     let dir = temp("panel_sample");
     let path = dir.join("panel.png");
-    let client = Client::headless(desc(640, 360)).unwrap();
+    let client = Client::headless_for_test(desc(640, 360)).unwrap();
     let (mut client, mut sample) = start_game(client, |client| {
         PanelSample::new(client).map(|s| s.with_shot(Some(path.clone())))
     })
@@ -80,7 +80,7 @@ fn the_sample_draws_a_monospace_panel_through_update_ui() {
 
 #[test]
 fn an_upright_window_shows_the_turn_prompt() {
-    let client = Client::headless(desc(360, 640)).unwrap();
+    let client = Client::headless_for_test(desc(360, 640)).unwrap();
     let (mut client, mut sample) = start_game(client, PanelSample::new).unwrap();
     // A narrow window with no touch in use (a desktop's) is not asked to turn (UI-25).
     assert!(frame(&mut client, &mut sample).unwrap(), "a frame of play");

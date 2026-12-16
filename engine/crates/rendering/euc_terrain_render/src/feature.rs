@@ -18,6 +18,7 @@ use euc_renderer::{
     RenderError, RenderFeature, RenderGraph, RenderWorld, ResourceUse, UseKind, View, ViewKind,
     GBUFFER_ALBEDO, GBUFFER_COLORS, GBUFFER_DEPTH, SHADOW_DEPTH,
 };
+use euc_renderer_vt::{VirtualTextures, VtFeedbackHeader, VtParams, VtRegion};
 use euc_rhi::{
     AddressMode, BindGroupLayout, BindGroupLayoutDesc, BindGroupLayoutEntry, BindingResource,
     BindingType, Buffer, BufferDesc, BufferUsage, CullMode, DepthState, Device, Format,
@@ -34,6 +35,10 @@ use euc_world::{CellId, GridDesc};
 use crate::maps::{mip_chain, TerrainLayerMaps, TerrainMapError, LAYER_MAPS};
 use crate::select::{select_patches, LodConfig, Patch, PatchSource};
 use crate::shader::{terrain_wgsl, LAYER_ROWS, PATCH_VERTICES, TERRAIN_GEOMETRY_WGSL};
+use crate::vt::{
+    compose_params, lock, terrain_vt_stages, texture_descs, ComposeBinds, ComposeShared,
+    SharedCompose, TerrainProducer, TerrainVtStats, VtArea, TERRAIN_VT_NAMES,
+};
 
 /// The G-buffer pass's name: its GPU time is the terrain budget's `terrain.draw`.
 pub const TERRAIN_PASS: &str = "terrain.draw";
@@ -47,8 +52,19 @@ const TILE_POOL_SLOTS: &str = "terrain.tile_pool_slots";
 /// The most tiles the GPU pool can hold: its textures' array layers are counted in 16 bits.
 pub const MAX_POOL_SLOTS: u32 = u16::MAX as u32;
 const LAYER_MAP_SIZE: &str = "terrain.layer_map_size";
+const VT: &str = "terrain.vt";
+const VT_TEXELS_PER_M: &str = "terrain.vt_texels_per_m";
+const VT_PAGES_PER_FRAME: &str = "terrain.vt_pages_per_frame";
 /// The settings the feature reads.
-pub const KEYS: &[&str] = &[LOD_RANGES_M, MORPH_RATIO, TILE_POOL_SLOTS, LAYER_MAP_SIZE];
+pub const KEYS: &[&str] = &[
+    LOD_RANGES_M,
+    MORPH_RATIO,
+    TILE_POOL_SLOTS,
+    LAYER_MAP_SIZE,
+    VT,
+    VT_TEXELS_PER_M,
+    VT_PAGES_PER_FRAME,
+];
 
 /// The name the feature's stage has in the material runtime, and in pipeline labels
 /// (`materials.<material>.terrain.cdlod`).
@@ -65,7 +81,9 @@ const MAX_WINDOW_CELLS: i64 = 128;
 /// Most patches drawn in one frame, over all views.
 const MAX_PATCHES: usize = 16_384;
 const NO_TILE: u32 = u32::MAX;
-const PARAMS_BYTES: u64 = 96;
+const PARAMS_BYTES: u64 = 112;
+/// Most cells a side of the composer's table.
+const MAX_COMPOSE_CELLS: u32 = 1024;
 const LAYER_BYTES: u64 = (MAX_WORLD_LAYERS * LAYER_ROWS * 16) as u64;
 /// The formats of a layer's three maps, in the terrain domain's order: colour, normal,
 /// surface.
@@ -81,7 +99,7 @@ const MAP_LABELS: [&str; LAYER_MAPS] = [
 ];
 
 /// Group 1 of the terrain pipelines: the tiles.
-fn data_layout_desc() -> BindGroupLayoutDesc {
+pub(crate) fn data_layout_desc() -> BindGroupLayoutDesc {
     let stages = ShaderStages::VERTEX | ShaderStages::FRAGMENT;
     let array = |sample| BindingType::SampledTexture {
         sample,
@@ -105,9 +123,33 @@ fn data_layout_desc() -> BindGroupLayoutDesc {
     )
 }
 
+/// Group 1 of the G-buffer pipeline that reads the virtual textures (TERR-06): the tiles,
+/// then the atlas sampler, the resolve's feedback buffer, the three textures' `VtParams` and
+/// indirection textures, and the sRGB and linear atlases.
+pub(crate) fn vt_data_layout_desc() -> BindGroupLayoutDesc {
+    let mut desc = data_layout_desc();
+    desc.label = "terrain.vt_data".into();
+    let fragment = ShaderStages::FRAGMENT;
+    let mut entry = |binding, ty| {
+        desc.entries
+            .push(BindGroupLayoutEntry::new(binding, fragment, ty))
+    };
+    entry(9, BindingType::Sampler(SamplerKind::Filtering));
+    entry(10, BindingType::STORAGE_RW);
+    for k in 0..3 {
+        entry(11 + k, BindingType::UniformBuffer);
+    }
+    for k in 0..3 {
+        entry(14 + k, BindingType::TEXTURE_2D_UINT);
+    }
+    entry(17, BindingType::TEXTURE_2D);
+    entry(18, BindingType::TEXTURE_2D);
+    desc
+}
+
 /// Group 2 of the G-buffer pipelines: the world's layer table, every layer's three maps as
 /// array textures, and their sampler.
-fn layers_layout_desc() -> BindGroupLayoutDesc {
+pub(crate) fn layers_layout_desc() -> BindGroupLayoutDesc {
     let fragment = ShaderStages::FRAGMENT;
     let maps = BindingType::SampledTexture {
         sample: SampleKind::Float { filterable: true },
@@ -139,6 +181,7 @@ pub fn terrain_stage() -> TerrainStage {
         layers_layout: layers_layout_desc(),
         topology: PrimitiveTopology::TriangleList,
         vertex_buffers: Vec::new(),
+        targets: None,
     }
 }
 
@@ -166,6 +209,14 @@ pub struct TerrainRenderConfig {
     /// Texels per side of the layers' maps on the GPU (`terrain.layer_map_size`): a power
     /// of two. Fixed once a layer has maps.
     pub layer_map_size: u32,
+    /// Shade from the virtual textures (`terrain.vt`, TERR-06). Fixed once the feature is
+    /// registered; off, nothing is made and the ground blends per pixel.
+    pub vt: bool,
+    /// The textures' texels a metre at mip 0 (`terrain.vt_texels_per_m`): their area is
+    /// [`crate::VT_TEXELS`] over this a side.
+    pub vt_texels_per_m: u32,
+    /// Most pages a texture composes in a frame (`terrain.vt_pages_per_frame`).
+    pub vt_pages_per_frame: u32,
 }
 
 impl Default for TerrainRenderConfig {
@@ -175,6 +226,9 @@ impl Default for TerrainRenderConfig {
             lod: LodConfig::default(),
             debug_view: TerrainDebugView::Off,
             layer_map_size: 512,
+            vt: true,
+            vt_texels_per_m: 128,
+            vt_pages_per_frame: 64,
         }
     }
 }
@@ -231,6 +285,12 @@ struct SurfaceState {
     map_slots: BTreeMap<TerrainLayerId, MapSlot>,
     free_slices: Vec<u8>,
     map_uploads: Vec<MapUpload>,
+    /// Whether ground changes are kept for the virtual textures: only while they exist.
+    vt_on: bool,
+    /// Ground rectangles (min x, min z, max x, max z) whose pages are composed again.
+    vt_dirty: Vec<[f64; 4]>,
+    /// Every page is composed again: the material, the layer table or a layer's maps changed.
+    vt_redo_all: bool,
 }
 
 /// A handle on what a [`TerrainFeature`] draws the ground with, for the game and tools once
@@ -247,6 +307,9 @@ impl TerrainSurface {
             map_slots: BTreeMap::new(),
             free_slices: (0..MAX_WORLD_LAYERS as u8).rev().collect(),
             map_uploads: Vec::new(),
+            vt_on: false,
+            vt_dirty: Vec::new(),
+            vt_redo_all: false,
         })))
     }
 
@@ -262,7 +325,21 @@ impl TerrainSurface {
     /// instance's pipeline compiles the ground is drawn with `standard.terrain`, and an id
     /// that names no terrain material draws nothing.
     pub fn set_material(&self, material: Option<MaterialId>) {
-        self.state().material = material;
+        let mut state = self.state();
+        if state.material != material {
+            state.vt_redo_all = true;
+        }
+        state.material = material;
+    }
+
+    /// Composes the virtual textures' pages over the ground `min..max` again (x and z; `y` is
+    /// not used): a paint or road edit, a re-cook. Nothing while there are no virtual
+    /// textures, since the per-pixel blend reads the tiles as they are.
+    pub fn invalidate_ground(&self, min: WorldPos, max: WorldPos) {
+        let mut state = self.state();
+        if state.vt_on {
+            state.vt_dirty.push([min.0.x, min.0.z, max.0.x, max.0.z]);
+        }
     }
 
     pub fn material(&self) -> Option<MaterialId> {
@@ -298,6 +375,7 @@ impl TerrainSurface {
             });
         }
         state.map_slots.insert(layer, MapSlot { slice, has });
+        state.vt_redo_all = true;
         Ok(())
     }
 
@@ -309,6 +387,7 @@ impl TerrainSurface {
                 .map_uploads
                 .retain(|upload| upload.slice != slot.slice);
             state.free_slices.push(slot.slice);
+            state.vt_redo_all = true;
         }
     }
 
@@ -337,6 +416,64 @@ struct Gpu {
     table: Buffer,
     slots: Buffer,
     pool_slots: u32,
+    /// The virtual textures' side, while `terrain.vt` is on.
+    vt: Option<VtGpu>,
+}
+
+/// The G-buffer's virtual texture bindings and the composer's buffers (TERR-06).
+struct VtGpu {
+    /// Group 1 of the G-buffer stage that reads the textures.
+    layout: BindGroupLayout,
+    compose_stages: [TerrainStageId; 3],
+    /// The composer's `TerrainParams`, table of the cells under the area, and layer table.
+    params: Buffer,
+    table: Buffer,
+    table_entries: u64,
+    layers: Buffer,
+    /// What the G-buffer binds until the renderer's textures exist.
+    dummy_params: Buffer,
+    dummy_table: Texture,
+    dummy_atlas: Texture,
+    dummy_sampler: Sampler,
+    dummy_feedback: Buffer,
+}
+
+/// The feature's side of the virtual textures.
+struct VtSide {
+    /// The renderer's virtual textures ([`TerrainFeature::set_virtual_textures`]).
+    handle: Option<VirtualTextures>,
+    shared: SharedCompose,
+    /// The ground the textures hold, once made.
+    area: Option<VtArea>,
+    /// The textures' generation: a producer of another draws nothing.
+    generation: u64,
+    /// The cap the textures were made with.
+    made_cap: u32,
+    /// The composer's table needs filling again.
+    table_dirty: bool,
+    /// Where the composer's table starts (x, z) and its cells a side.
+    corner: [f64; 2],
+    cells: u32,
+    bytes: Vec<u8>,
+    /// The G-buffer reads the textures this frame.
+    live: bool,
+}
+
+impl VtSide {
+    fn new() -> Self {
+        VtSide {
+            handle: None,
+            shared: Arc::new(Mutex::new(ComposeShared::default())),
+            area: None,
+            generation: 0,
+            made_cap: 0,
+            table_dirty: true,
+            corner: [0.0; 2],
+            cells: 0,
+            bytes: Vec::new(),
+            live: false,
+        }
+    }
 }
 
 /// This frame's window of terrain around the eye.
@@ -387,6 +524,7 @@ pub struct TerrainFeature {
     bytes: Vec<u8>,
     patch_cursor: usize,
     patches_drawn: u64,
+    vt: VtSide,
 }
 
 impl TerrainFeature {
@@ -418,6 +556,39 @@ impl TerrainFeature {
             bytes: Vec::new(),
             patch_cursor: 0,
             patches_drawn: 0,
+            vt: VtSide::new(),
+        }
+    }
+
+    /// The renderer's virtual textures, which the ground is read from while `terrain.vt` is on
+    /// (TERR-06): usually `VirtualTextureFeature::handle`. The feature adds its three
+    /// textures ([`TERRAIN_VT_NAMES`]) at the first frame with a view. Without it the ground
+    /// blends per pixel.
+    pub fn set_virtual_textures(&mut self, vt: VirtualTextures) {
+        self.vt.handle = Some(vt);
+        self.vt.area = None;
+    }
+
+    /// What the virtual texture composer has done.
+    pub fn vt_stats(&self) -> TerrainVtStats {
+        lock(&self.vt.shared).stats
+    }
+
+    /// [`TerrainSurface::invalidate_ground`].
+    pub fn invalidate_ground(&self, min: WorldPos, max: WorldPos) {
+        self.surface.invalidate_ground(min, max);
+    }
+
+    /// Notes ground whose pages are composed again: a tile came, went or changed.
+    fn vt_note_cell(&mut self, cell: CellId) {
+        self.vt.table_dirty = true;
+        let leaf = self.grid.leaf_size_m;
+        let half = self.grid.world_half_extent_m;
+        let x = f64::from(cell.x()) * leaf - half;
+        let z = f64::from(cell.y()) * leaf - half;
+        let mut surface = self.surface.state();
+        if surface.vt_on {
+            surface.vt_dirty.push([x, z, x + leaf, z + leaf]);
         }
     }
 
@@ -499,6 +670,7 @@ impl TerrainFeature {
         self.grid = *terrain.grid();
         if self.layers != terrain.layers() {
             self.layers = terrain.layers().to_vec();
+            self.surface.state().vt_redo_all = true;
         }
         // Tiles that left or were replaced give their slots back.
         let stale: Vec<CellId> = self
@@ -511,6 +683,7 @@ impl TerrainFeature {
             if let Some(pooled) = self.pooled.remove(&cell) {
                 self.free_slots.push(pooled.slot);
                 self.uploads.retain(|upload| upload.slot != pooled.slot);
+                self.vt_note_cell(cell);
             }
         }
         self.dropped = 0;
@@ -535,6 +708,7 @@ impl TerrainFeature {
             };
             let (upload, low, high) = stage(tile, slot);
             self.uploads.push(upload);
+            self.vt_note_cell(cell);
             self.pooled.insert(
                 cell,
                 Pooled {
@@ -561,6 +735,8 @@ impl TerrainFeature {
         self.next_slot = 0;
         self.uploads.clear();
         self.seen = None;
+        self.vt.table_dirty = true;
+        self.surface.state().vt_redo_all = true;
     }
 
     /// Fixes the pool's size as the GPU pool is made. A sync before then may have handed out
@@ -661,15 +837,12 @@ impl TerrainFeature {
     /// second row ends with where the window's anchor is in the layer's tiling, in repeats,
     /// taken in the world's precision so the layer's maps stay put as the window moves; the
     /// third starts with the layer's maps, as bits: which it has, then their array layer.
-    fn layer_bytes(&self) -> [u8; LAYER_BYTES as usize] {
+    fn layer_bytes(&self, corner: [f64; 2]) -> [u8; LAYER_BYTES as usize] {
         let mut out = [0u8; LAYER_BYTES as usize];
         let surface = self.surface.state();
         for (layer, rows) in self.layers.iter().zip(out.as_chunks_mut::<48>().0) {
             let tiling = f64::from(layer.tiling_m);
-            let place = self
-                .window
-                .corner
-                .map(|c| (c / tiling).rem_euclid(1.0) as f32);
+            let place = corner.map(|c| (c / tiling).rem_euclid(1.0) as f32);
             let maps = surface
                 .map_slots
                 .get(&layer.id)
@@ -714,7 +887,7 @@ impl TerrainFeature {
                 TerrainDebugView::Lod => 1,
                 TerrainDebugView::Weights => 2,
             },
-            0,
+            u32::from(self.vt.live),
         ];
         for (chunk, value) in out[64..80].as_chunks_mut::<4>().0.iter_mut().zip(info) {
             chunk.copy_from_slice(&value.to_le_bytes());
@@ -725,7 +898,226 @@ impl TerrainFeature {
             .map(|c| c.rem_euclid(GROUND_WRAP_M) as f32);
         out[80..84].copy_from_slice(&ground[0].to_le_bytes());
         out[84..88].copy_from_slice(&ground[1].to_le_bytes());
+        // The virtual textures: the window's anchor in the area's coordinates and one over
+        // its side, then (in `ground.zw`) where the area starts in the textures, which wrap.
+        if let Some(area) = &self.vt.area {
+            let rel = [0, 1].map(|a| ((self.window.corner[a] - area.min[a]) / area.side_m) as f32);
+            let start = area.min.map(|m| area.texture_coord(m) as f32);
+            let words = [rel[0], rel[1], (1.0 / area.side_m) as f32, 0.0];
+            for (chunk, value) in out[96..112].as_chunks_mut::<4>().0.iter_mut().zip(words) {
+                chunk.copy_from_slice(&value.to_le_bytes());
+            }
+            out[88..92].copy_from_slice(&start[0].to_le_bytes());
+            out[92..96].copy_from_slice(&start[1].to_le_bytes());
+        }
         out
+    }
+
+    /// The renderer's bindings for the three textures, when all of them exist: the sampler,
+    /// the feedback buffer, then each texture's parameters and table, then the sRGB and the
+    /// linear atlas.
+    fn vt_bindings(&self) -> Option<Vec<BindingResource>> {
+        let handle = self.vt.handle.as_ref()?;
+        self.vt.area?;
+        let table = handle.bindings();
+        let table = table.lock().unwrap_or_else(|p| p.into_inner());
+        let (sampler, feedback) = (table.sampler?, table.feedback?);
+        let bound: Vec<_> = TERRAIN_VT_NAMES
+            .iter()
+            .map(|name| table.textures.get(*name))
+            .collect::<Option<_>>()?;
+        let mut out = vec![
+            BindingResource::Sampler(sampler),
+            BindingResource::buffer(feedback),
+        ];
+        out.extend(bound.iter().map(|b| BindingResource::buffer(b.params)));
+        out.extend(bound.iter().map(|b| BindingResource::Texture(b.table)));
+        out.push(BindingResource::Texture(bound[0].atlas));
+        out.push(BindingResource::Texture(bound[1].atlas));
+        Some(out)
+    }
+
+    /// The virtual textures' side of a frame (TERR-06): makes or moves the area around the
+    /// eye, composes again the pages whose ground changed, fills the composer's table,
+    /// parameters and layer table, and hands the producers what they bind.
+    fn prepare_vt(
+        &mut self,
+        ctx: &mut PrepareContext<'_>,
+        eye: WorldPos,
+    ) -> Result<(), RenderError> {
+        self.vt.live = false;
+        let (Some(gpu), Some(handle)) = (&self.gpu, self.vt.handle.clone()) else {
+            return Ok(());
+        };
+        let Some(vgpu) = &gpu.vt else {
+            return Ok(());
+        };
+        let (params, layers) = (vgpu.params, vgpu.layers);
+        let side = VtArea::side_for(self.config.vt_texels_per_m);
+        let area = VtArea::around([eye.0.x, eye.0.z], side);
+        let cap = self.config.vt_pages_per_frame.max(1);
+        let mut regions: Vec<VtRegion> = Vec::new();
+        let remake = self.vt.area.is_none_or(|old| old.side_m != side) || self.vt.made_cap != cap;
+        if remake {
+            // The textures are made (again) at this area: every page is new.
+            self.vt.generation += 1;
+            for name in TERRAIN_VT_NAMES {
+                handle.remove(name);
+            }
+            for (k, desc) in texture_descs(&area, cap).iter().enumerate() {
+                let producer = TerrainProducer::new(k, self.vt.generation, self.vt.shared.clone());
+                if let Err(e) = handle.add_runtime(TERRAIN_VT_NAMES[k], desc, Box::new(producer)) {
+                    eprintln!("terrain: the virtual textures are off: {e}");
+                    for name in TERRAIN_VT_NAMES {
+                        handle.remove(name);
+                    }
+                    self.vt.handle = None;
+                    return Ok(());
+                }
+            }
+            self.vt.made_cap = cap;
+            self.vt.table_dirty = true;
+            let mut surface = self.surface.state();
+            surface.vt_on = true;
+            surface.vt_dirty.clear();
+            surface.vt_redo_all = false;
+        } else if let Some(old) = self.vt.area
+            && old != area
+        {
+            regions.extend(area.entering(&old));
+            lock(&self.vt.shared).stats.recentres += 1;
+            self.vt.table_dirty = true;
+        }
+        self.vt.area = Some(area);
+
+        // Ground that changed since the last frame.
+        let material = {
+            let mut surface = self.surface.state();
+            if std::mem::take(&mut surface.vt_redo_all) {
+                regions.push(VtRegion::WHOLE);
+            }
+            for r in surface.vt_dirty.drain(..) {
+                regions.extend(area.regions([r[0], r[1]], [r[2], r[3]]));
+            }
+            surface.material
+        };
+        {
+            let mut shared = lock(&self.vt.shared);
+            shared.generation = self.vt.generation;
+            shared.material = material;
+            shared.stages = Some(vgpu.compose_stages);
+            shared.runtime = self.runtime.clone();
+            shared.view_layout = Some(ctx.view_layout);
+            // Pages drawn with `standard.terrain` while the material compiled are drawn again
+            // once its own pipeline is ready.
+            if shared.fallback_drawn
+                && let Some(runtime) = &self.runtime
+                && runtime
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .terrain_draw(material, vgpu.compose_stages[0])
+                    .is_some_and(|d| {
+                        !d.fallback
+                            && ctx.device.pipeline_cache().status(d.pipeline)
+                                == euc_rhi::PipelineStatus::Ready
+                    })
+            {
+                shared.fallback_drawn = false;
+                regions.push(VtRegion::WHOLE);
+            }
+        }
+        if regions.contains(&VtRegion::WHOLE) {
+            regions.clear();
+            regions.push(VtRegion::WHOLE);
+        }
+        for region in &regions {
+            for name in TERRAIN_VT_NAMES {
+                handle.invalidate(name, *region);
+            }
+        }
+
+        // The composer's table: the pool slot of every cell under the area.
+        let leaf = self.grid.leaf_size_m;
+        let half = self.grid.world_half_extent_m;
+        let corner = area.min.map(|m| ((m + half) / leaf).floor() * leaf - half);
+        let cells = (((area.side_m + area.min[0] - corner[0]) / leaf).ceil() as u32 + 1)
+            .min(MAX_COMPOSE_CELLS);
+        let mut rebind =
+            self.vt.table_dirty && (self.vt.corner != corner || self.vt.cells != cells);
+        if self.vt.table_dirty {
+            self.vt.table_dirty = false;
+            self.vt.corner = corner;
+            self.vt.cells = cells;
+            let entries = u64::from(cells) * u64::from(cells);
+            if let Some(vgpu) = self.gpu.as_mut().and_then(|g| g.vt.as_mut())
+                && vgpu.table_entries < entries
+            {
+                let table = ctx.device.create_buffer(&BufferDesc::new(
+                    "terrain.vt_table",
+                    entries * 4,
+                    BufferUsage::STORAGE | BufferUsage::COPY_DST,
+                ))?;
+                ctx.device
+                    .destroy_buffer(std::mem::replace(&mut vgpu.table, table));
+                vgpu.table_entries = entries;
+                rebind = true;
+            }
+            self.vt.bytes.clear();
+            self.vt.bytes.resize(entries as usize * 4, 0xff);
+            let (cx0, cz0) = (
+                ((corner[0] + half) / leaf).round() as i64,
+                ((corner[1] + half) / leaf).round() as i64,
+            );
+            for (cell, pooled) in &self.pooled {
+                let cx = i64::from(cell.x()) - cx0;
+                let cz = i64::from(cell.y()) - cz0;
+                let n = i64::from(cells);
+                if (0..n).contains(&cx) && (0..n).contains(&cz) {
+                    let at = (cz * n + cx) as usize * 4;
+                    self.vt.bytes[at..at + 4].copy_from_slice(&pooled.slot.to_le_bytes());
+                }
+            }
+            if let Some(vgpu) = self.gpu.as_ref().and_then(|g| g.vt.as_ref()) {
+                ctx.device.write_buffer(vgpu.table, 0, &self.vt.bytes)?;
+            }
+        }
+        let mut bytes = [0u8; PARAMS_BYTES as usize];
+        let spacing = (leaf / f64::from(TILE_QUADS)) as f32;
+        compose_params(&area, corner, cells, spacing, GROUND_WRAP_M, &mut bytes);
+        ctx.device.write_buffer(params, 0, &bytes)?;
+        ctx.device
+            .write_buffer(layers, 0, &self.layer_bytes(corner))?;
+
+        let mut shared = lock(&self.vt.shared);
+        if rebind || shared.binds.is_none() {
+            let gpu = self.gpu.as_ref().expect("checked above");
+            let vgpu = gpu.vt.as_ref().expect("checked above");
+            shared.binds = Some(ComposeBinds {
+                layout: gpu.layout,
+                layers_layout: gpu.layers_layout,
+                data: vec![
+                    BindingResource::buffer(vgpu.params),
+                    BindingResource::buffer(gpu.patches),
+                    BindingResource::buffer(vgpu.table),
+                    BindingResource::buffer(gpu.slots),
+                    BindingResource::Texture(gpu.heights),
+                    BindingResource::Texture(gpu.normals),
+                    BindingResource::Texture(gpu.quads),
+                    BindingResource::Texture(gpu.weights[0]),
+                    BindingResource::Texture(gpu.weights[1]),
+                ],
+                layers: vec![
+                    BindingResource::buffer(vgpu.layers),
+                    BindingResource::Texture(gpu.maps[0]),
+                    BindingResource::Texture(gpu.maps[1]),
+                    BindingResource::Texture(gpu.maps[2]),
+                    BindingResource::Sampler(gpu.sampler),
+                ],
+            });
+        }
+        drop(shared);
+        self.vt.live = self.vt_bindings().is_some();
+        Ok(())
     }
 }
 
@@ -800,6 +1192,86 @@ fn map_pool(device: &Device, size: u32) -> Result<[Texture; LAYER_MAPS], RhiErro
     Ok([make(0)?, make(1)?, make(2)?])
 }
 
+/// The virtual textures' layout, the composer's buffers, and what the G-buffer binds until
+/// the renderer's textures exist.
+fn vt_gpu(device: &Device, compose_stages: [TerrainStageId; 3]) -> Result<VtGpu, RhiError> {
+    let uniform = |label: &str, size: u64| {
+        device.create_buffer(&BufferDesc::new(
+            label,
+            size,
+            BufferUsage::UNIFORM | BufferUsage::COPY_DST,
+        ))
+    };
+    let texture = |label: &str, format: Format, texel: &[u8]| -> Result<Texture, RhiError> {
+        let t = device.create_texture(&TextureDesc::d2(
+            label,
+            1,
+            1,
+            format,
+            TextureUsage::SAMPLED | TextureUsage::COPY_DST,
+        ))?;
+        device.write_texture(t, &TextureRegion::full(1, 1), texel, None)?;
+        Ok(t)
+    };
+    let entries = 64u64;
+    let feedback = VtFeedbackHeader {
+        enabled: 0,
+        ..VtFeedbackHeader::default()
+    };
+    let mut feedback_bytes = feedback.to_bytes().to_vec();
+    feedback_bytes.extend([0u8; 8]);
+    Ok(VtGpu {
+        layout: device.create_bind_group_layout(&vt_data_layout_desc())?,
+        compose_stages,
+        params: uniform("terrain.vt_params", PARAMS_BYTES)?,
+        table: device.create_buffer(&BufferDesc::new(
+            "terrain.vt_table",
+            entries * 4,
+            BufferUsage::STORAGE | BufferUsage::COPY_DST,
+        ))?,
+        table_entries: entries,
+        layers: uniform("terrain.vt_layers", LAYER_BYTES)?,
+        dummy_params: device.create_buffer_init(
+            &BufferDesc::new(
+                "terrain.vt_dummy_params",
+                VtParams::BYTES,
+                BufferUsage::UNIFORM,
+            ),
+            &VtParams {
+                size: [1, 1],
+                page_texels: 1,
+                border: 0,
+                mips: 1,
+                vt_index: 0,
+                slot_texels: 1,
+                slots_per_side: 1,
+                atlas_texels: 1.0,
+                lod_bias: 0.0,
+                feedback_bias: 0.0,
+                address: 0,
+                fallback: [0.35, 0.35, 0.35, 0.5],
+                anisotropy: 1,
+            }
+            .to_bytes(),
+        )?,
+        dummy_table: texture("terrain.vt_dummy_table", Format::R32Uint, &[0; 4])?,
+        dummy_atlas: texture(
+            "terrain.vt_dummy_atlas",
+            Format::Rgba8Unorm,
+            &[128, 128, 128, 255],
+        )?,
+        dummy_sampler: device.create_sampler(&SamplerDesc::linear("terrain.vt_dummy"))?,
+        dummy_feedback: device.create_buffer_init(
+            &BufferDesc::new(
+                "terrain.vt_dummy_feedback",
+                feedback_bytes.len() as u64,
+                BufferUsage::STORAGE,
+            ),
+            &feedback_bytes,
+        )?,
+    })
+}
+
 /// The window's height bounds and one view's frustum, for patch selection.
 struct WindowSource<'a> {
     bounds: &'a [Option<(f32, f32)>],
@@ -850,6 +1322,48 @@ impl RenderFeature for TerrainFeature {
         "terrain"
     }
 
+    /// Frees the tile pool's textures, the layer maps and sampler, and the patch, slot and
+    /// parameter buffers (REND-55). The stage stays with the material runtime.
+    fn destroy(&mut self, device: &Device) {
+        if let Some(gpu) = self.gpu.take() {
+            let textures = gpu
+                .maps
+                .into_iter()
+                .chain([gpu.heights, gpu.normals, gpu.quads])
+                .chain(gpu.weights);
+            for texture in textures {
+                device.destroy_texture(texture);
+            }
+            device.destroy_sampler(gpu.sampler);
+            for buffer in [gpu.layers, gpu.params, gpu.patches, gpu.table, gpu.slots] {
+                device.destroy_buffer(buffer);
+            }
+            if let Some(vt) = gpu.vt {
+                for buffer in [
+                    vt.params,
+                    vt.table,
+                    vt.layers,
+                    vt.dummy_params,
+                    vt.dummy_feedback,
+                ] {
+                    device.destroy_buffer(buffer);
+                }
+                device.destroy_texture(vt.dummy_table);
+                device.destroy_texture(vt.dummy_atlas);
+                device.destroy_sampler(vt.dummy_sampler);
+            }
+        }
+        if let Some(handle) = &self.vt.handle {
+            for name in TERRAIN_VT_NAMES {
+                handle.remove(name);
+            }
+        }
+        self.vt.area = None;
+        lock(&self.vt.shared).binds = None;
+        self.pooled.clear();
+        self.seen = None;
+    }
+
     fn uses(&self) -> Vec<ResourceUse> {
         let mut uses = gbuffer_uses(InsertionPoint::VisibilityBuffer, UseKind::Modify);
         uses.push(ResourceUse::new(
@@ -863,15 +1377,23 @@ impl RenderFeature for TerrainFeature {
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let device = ctx.device;
         let error = |what: String| RenderError::Rhi(RhiError::Device(format!("terrain: {what}")));
-        let stage = {
+        // With `terrain.vt` on, the G-buffer stage reads the virtual textures and three more
+        // stages compose their pages (TERR-06).
+        let (stage, compose_stages) = {
             let Some(mut runtime) = self.runtime() else {
                 return Err(error("no material runtime".into()));
             };
-            match runtime.terrain_stage(TERRAIN_STAGE) {
-                Some(stage) => stage,
+            let mut ensure = |stage: TerrainStage| match runtime.terrain_stage(&stage.name) {
+                Some(id) => Ok(id),
                 None => runtime
-                    .add_terrain_stage(terrain_stage())
-                    .map_err(|err| error(err.to_string()))?,
+                    .add_terrain_stage(stage)
+                    .map_err(|err| error(err.to_string())),
+            };
+            if self.config.vt {
+                let [read, a, n, o] = terrain_vt_stages();
+                (ensure(read)?, Some([ensure(a)?, ensure(n)?, ensure(o)?]))
+            } else {
+                (ensure(terrain_stage())?, None)
             }
         };
         let layout = device.create_bind_group_layout(&data_layout_desc())?;
@@ -946,6 +1468,10 @@ impl RenderFeature for TerrainFeature {
             )?,
             slots: storage("terrain.slots", u64::from(pool_slots) * 16)?,
             pool_slots,
+            vt: match compose_stages {
+                Some(stages) => Some(vt_gpu(device, stages)?),
+                None => None,
+            },
         });
         Ok(())
     }
@@ -977,6 +1503,8 @@ impl RenderFeature for TerrainFeature {
                     ctx.device.destroy_texture(old);
                 }
                 gpu.map_size = size;
+                // The composer binds the new maps.
+                lock(&self.vt.shared).binds = None;
             }
             let maps = self.gpu.as_ref().map(|gpu| gpu.maps);
             for upload in map_uploads {
@@ -1040,7 +1568,9 @@ impl RenderFeature for TerrainFeature {
             self.window.live = false;
             return Ok(());
         };
-        if !self.place_window(eye, ctx.scene.origin(), pool_slots) {
+        let placed = self.place_window(eye, ctx.scene.origin(), pool_slots);
+        self.prepare_vt(ctx, eye)?;
+        if !placed {
             return Ok(());
         }
         let table_bytes = (self.window.cells * self.window.cells) as usize * 4;
@@ -1049,7 +1579,8 @@ impl RenderFeature for TerrainFeature {
         ctx.device
             .write_buffer(slots, 0, &self.bytes[table_bytes..])?;
         ctx.device.write_buffer(params, 0, &self.params_bytes())?;
-        ctx.device.write_buffer(layers, 0, &self.layer_bytes())?;
+        ctx.device
+            .write_buffer(layers, 0, &self.layer_bytes(self.window.corner))?;
         Ok(())
     }
 
@@ -1141,6 +1672,34 @@ impl RenderFeature for TerrainFeature {
             BindingResource::Texture(gpu.weights[0]),
             BindingResource::Texture(gpu.weights[1]),
         ];
+        // The G-buffer stage that reads the virtual textures binds them after the tiles, or
+        // stand-ins until the renderer has made them.
+        let (layout, resources) = match (&gpu.vt, shadow) {
+            (Some(vt), false) => {
+                let mut resources = resources;
+                resources.extend(self.vt_bindings().unwrap_or_else(|| {
+                    let mut out = vec![
+                        BindingResource::Sampler(vt.dummy_sampler),
+                        BindingResource::buffer(vt.dummy_feedback),
+                    ];
+                    out.extend(std::iter::repeat_n(
+                        BindingResource::buffer(vt.dummy_params),
+                        3,
+                    ));
+                    out.extend(std::iter::repeat_n(
+                        BindingResource::Texture(vt.dummy_table),
+                        3,
+                    ));
+                    out.extend(std::iter::repeat_n(
+                        BindingResource::Texture(vt.dummy_atlas),
+                        2,
+                    ));
+                    out
+                }));
+                (vt.layout, resources)
+            }
+            _ => (layout, resources),
+        };
         let name = if shadow {
             TERRAIN_SHADOW_PASS
         } else {
@@ -1237,11 +1796,40 @@ impl RenderFeature for TerrainFeature {
                 }
                 None => false,
             },
+            VT => match value.as_bool() {
+                Some(on) => {
+                    // The stages are chosen when the feature is registered.
+                    if self.gpu.is_none() {
+                        self.config.vt = on;
+                    }
+                    true
+                }
+                None => false,
+            },
+            VT_TEXELS_PER_M => match value.as_f64() {
+                Some(texels) => {
+                    // Read when the textures are made, before the first frame.
+                    if self.vt.area.is_none() {
+                        self.config.vt_texels_per_m = texels.clamp(16.0, 256.0) as u32;
+                    }
+                    true
+                }
+                None => false,
+            },
+            VT_PAGES_PER_FRAME => match value.as_f64() {
+                Some(pages) => {
+                    // Live: the textures are made again with the new cap at the next frame.
+                    self.config.vt_pages_per_frame = pages.clamp(1.0, 256.0) as u32;
+                    true
+                }
+                None => false,
+            },
             _ => false,
         }
     }
 
     fn counters(&self) -> Vec<(&'static str, u64)> {
+        let vt = self.vt_stats();
         vec![
             ("terrain.tiles_pooled", self.pooled.len() as u64),
             ("terrain.tiles_dropped", self.dropped),
@@ -1251,6 +1839,9 @@ impl RenderFeature for TerrainFeature {
                 self.surface.layers_with_maps() as u64,
             ),
             ("terrain.fallback_draws", self.fallback_draws),
+            ("terrain.vt_composed", vt.composed),
+            ("terrain.vt_recomposed", vt.recomposed),
+            ("terrain.vt_recentres", vt.recentres),
         ]
     }
 }
@@ -1497,7 +2088,7 @@ mod tests {
         f.sync(&terrain);
         assert_eq!(f.layers.len(), 2);
         // The table: three rows of four floats a layer.
-        let table = f.layer_bytes();
+        let table = f.layer_bytes(f.window.corner);
         let float = |at: usize| f32::from_le_bytes(table[at * 4..at * 4 + 4].try_into().unwrap());
         assert_eq!(
             [float(0), float(1), float(2), float(3)],
@@ -1526,7 +2117,7 @@ mod tests {
         let eye = WorldPos(DVec3::new(10.0, 0.0, 70.0));
         assert!(f.place_window(eye, WorldPos::ORIGIN, 4));
         assert_eq!(f.window.corner, [-128.0, -128.0]);
-        let table = f.layer_bytes();
+        let table = f.layer_bytes(f.window.corner);
         let float = |at: usize| f32::from_le_bytes(table[at * 4..at * 4 + 4].try_into().unwrap());
         assert_eq!([float(6), float(7)], [0.0, 0.0]);
         // -128 / 3 is -42 and two thirds: a third of a repeat past the one before.
@@ -1654,7 +2245,7 @@ mod tests {
         }
         // The rock's row says: a colour map, in array layer 0. The sand has none.
         let bits = |f: &TerrainFeature, layer: usize| {
-            let table = f.layer_bytes();
+            let table = f.layer_bytes(f.window.corner);
             u32::from_le_bytes(table[layer * 48 + 32..][..4].try_into().unwrap())
         };
         assert_eq!((bits(&f, 0), bits(&f, 1)), (0, 0b001));

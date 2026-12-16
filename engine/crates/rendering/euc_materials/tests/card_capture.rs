@@ -264,10 +264,7 @@ impl Scene {
         let cards = box_cards(h);
         let captures =
             capture_cards_flat(&mesh.positions, &mesh.indices, cpu, &cards).expect("capture");
-        let gpu = gpu.map(|parts| GiMeshGpu {
-            mesh: self.upload(&mesh),
-            parts: parts.to_vec(),
-        });
+        let gpu = gpu.map(|parts| GiMeshGpu::one_mesh(self.upload(&mesh), parts.to_vec()));
         let id = self
             .lighting
             .add_gi_mesh(GiMeshDesc {

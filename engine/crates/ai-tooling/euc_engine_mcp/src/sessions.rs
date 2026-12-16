@@ -551,6 +551,9 @@ impl Sessions {
         for (desc, run) in &self.systems {
             world.add_system_with(*desc, *run);
         }
+        // The systems run in the order they are listed (ECS-12e).
+        let names: Vec<&'static str> = self.systems.iter().map(|(desc, _)| desc.name).collect();
+        world.chain(euc_ecs::ScheduleLabel::Tick, &names);
         world
     }
 

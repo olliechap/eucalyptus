@@ -555,6 +555,12 @@ impl Upscaler for FsrUpscaler {
         }
     }
 
+    fn destroy(&mut self, device: &Device) {
+        for (_, buffer) in self.params.drain() {
+            device.destroy_buffer(buffer);
+        }
+    }
+
     fn register(&mut self, ctx: &mut PrepareContext<'_>) -> Result<(), RenderError> {
         let frag = ShaderStages::FRAGMENT;
         let layout = ctx

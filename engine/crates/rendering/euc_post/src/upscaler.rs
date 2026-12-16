@@ -103,6 +103,10 @@ pub trait Upscaler: Send {
     /// Destroys what it keeps for a view the renderer no longer draws
     /// ([`euc_renderer::RenderFeature::forget_view`], REND-46).
     fn forget_view(&mut self, _device: &Device, _view: ViewId) {}
+    /// Destroys everything it made: the renderer is being dropped
+    /// ([`euc_renderer::RenderFeature::destroy`], REND-55). Called after
+    /// [`Self::forget_view`] for each view post still knew.
+    fn destroy(&mut self, _device: &Device) {}
 }
 
 /// One upscaler as post lists it (`post.list_upscalers`).

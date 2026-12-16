@@ -1324,7 +1324,7 @@ change the ruling asks for is its own WP, with a security review.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4m | S | PHYS-27 | review |
+| P4m | S | PHYS-27 | done |
 
 **Goal.** Filed by `reviews/p4-batch957-965-security.md` (F4.1, PHYS-27's anti-cheat ruling). Server hit validation for
 projectiles depends on the sweep never passing a wall, which PHYS-27 now holds. But a thin trimesh
@@ -1358,6 +1358,8 @@ the wall at 0.45").
 **Still open, filed as ACHT-23 (`reviews/p4m-pr1083-review.md`).** `projectile_shot` is `pub` and
 starts a projectile at whatever origin it is given, and nothing checks that the eye it is given
 lies inside the shooter's capsule.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 1: MARK; built in #1083 (`63c1d8e41`). Reviewed in `reviews/p4m-pr1083-review.md` (APPROVE WITH CONDITIONS): C1, the stamped restamp at `da7fd93f` with check-server, check-test-hooks, check-feature-tests and `euc_engine_mcp`; C2, ACHT-23 filed; C3, "zero-thickness" for "one-sided"; all met. `a_projectile_from_a_muzzle_through_a_thin_wall_is_stopped_at_the_wall` passes in main's ci, and launching from a 0.9 m muzzle fails it (`ci-logs/p4m/acht20/mutation-muzzle-0.9m.txt`). ACHT-23 now also carries the review's non-default eye settings, the crouched pawn under a thin ceiling and the Invariants line. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
 
 ### ACHT-22 The aim-assist audit wired into the server and the client
 
@@ -1416,12 +1418,18 @@ capsule, which the eye-origin argument rests on.
 the eye-to-origin segment swept against statics first, with the projectile's radius, as melee
 sweeps from the eye; a hit there stops it at the wall, as a hit in flight would. A shooter with
 no eye (no pawn) keeps today's behaviour. A debug check (and a test) that `eye_of` is inside the
-pawn's capsule, standing and crouched, for the default `MovementParams` and `AimRig`.
+pawn's capsule, standing and crouched, for the default `MovementParams` and `AimRig`, and a
+settings validation or server debug assertion that holds it for whatever `PawnEye`,
+`AimRig::crouch_drop` and `MovementParams` a game sets: they are three independent settings, and
+`crouch_drop` 0.3 with the default crouch capsule puts the crouched eye 0.2 m above the capsule
+(the review's (b)). The rule goes into the anti-cheat spec's Invariants: the server launches
+every projectile and trace from its own eye, or sweeps from the eye to the origin it is given.
 
 **Done when.** Tests: a projectile given a muzzle origin past a thin trimesh wall is stopped at
 the wall on the server; one given a clear muzzle origin flies as before (its path unchanged);
-the eye is inside the capsule standing and crouched. `cargo test -p euc_gameplay_weapons -p
-euc_gameplay_net`; `cargo run -p xtask -- ci`.
+the eye is inside the capsule standing and crouched; a crouched pawn under a thin ceiling whose
+settings would put its eye above the capsule is refused or caught by the check. `cargo test -p
+euc_gameplay_weapons -p euc_gameplay_net`; `cargo run -p xtask -- ci`.
 
 **Review.** Security (anti-cheat, server hit validation).
 

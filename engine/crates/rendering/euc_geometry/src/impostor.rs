@@ -2468,6 +2468,43 @@ impl RenderFeature for ImpostorFeature {
         }
     }
 
+    /// Frees every view's cull parameters and stats, the uploaded impostors' atlases and
+    /// parameters, the instance and pool buffers and the stand-in and sampler (REND-55).
+    fn destroy(&mut self, device: &Device) {
+        let mut views: Vec<ViewId> = self.cull_params.keys().copied().collect();
+        views.extend(
+            self.stats
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .keys()
+                .copied(),
+        );
+        for view in views {
+            self.forget_view(device, view);
+        }
+        if let Some(gpu) = self.gpu.take() {
+            for (_, impostor) in gpu.impostors {
+                for texture in impostor.textures {
+                    device.destroy_texture(texture);
+                }
+                device.destroy_buffer(impostor.params);
+            }
+            if let Some((buffer, _)) = gpu.instances {
+                device.destroy_buffer(buffer);
+            }
+            device.destroy_texture(gpu.dummy_hzb);
+            device.destroy_sampler(gpu.sampler);
+        }
+        if let Some(buffer) = self.pool.buffer.take() {
+            device.destroy_buffer(buffer);
+        }
+        if let Some((buffer, _)) = self.pool.segments.take() {
+            device.destroy_buffer(buffer);
+        }
+        self.frame = None;
+    }
+
     fn uses(&self) -> Vec<ResourceUse> {
         let mut uses = gbuffer_uses(InsertionPoint::VisibilityBuffer, UseKind::Modify);
         uses.push(ResourceUse::new(

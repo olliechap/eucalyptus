@@ -1699,6 +1699,24 @@ impl RenderFeature for CharacterFeature {
         Self::NAME
     }
 
+    /// Frees the feature's own stand-ins, sampler, skin look-up table and visible and
+    /// curvature lists (REND-55). Parts' maps are the game's, as uploaded.
+    fn destroy(&mut self, device: &Device) {
+        if let Some(gpu) = self.gpu.take() {
+            device.destroy_sampler(gpu.normal_sampler);
+            for texture in [Some(gpu.flat_normal), Some(gpu.white), gpu.lut]
+                .into_iter()
+                .flatten()
+            {
+                device.destroy_texture(texture);
+            }
+            for (buffer, _) in [gpu.visible, gpu.curvature].into_iter().flatten() {
+                device.destroy_buffer(buffer);
+            }
+        }
+        self.draws.clear();
+    }
+
     /// Draws characters into the G-buffer and shadow depth the deferred path cleared.
     fn uses(&self) -> Vec<ResourceUse> {
         let mut uses = gbuffer_uses(InsertionPoint::VisibilityBuffer, UseKind::Modify);

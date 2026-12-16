@@ -58,7 +58,9 @@ fn unit(a: D3) -> Option<D3> {
 }
 
 /// A convex solid part in the query frame: its points, round border, face normals and edge
-/// directions.
+/// directions. Kept in the thread's scratch between queries, its lists cleared and refilled, so
+/// a warm band answer allocates nothing (PHYS-48).
+#[derive(Default)]
 struct Solid {
     index: u32,
     pts: Vec<D3>,
@@ -95,9 +97,10 @@ impl Solid {
 
     /// The largest separation of the segment `s` from the part along any axis: positive when they
     /// are apart (a lower bound on their distance), zero or negative when the segment is inside.
-    fn separation(&self, s: [D3; 2]) -> f64 {
-        let mut axes = Vec::new();
-        self.axes(sub(s[1], s[0]), &mut axes);
+    /// `axes` is scratch.
+    fn separation(&self, s: [D3; 2], axes: &mut Vec<D3>) -> f64 {
+        axes.clear();
+        self.axes(sub(s[1], s[0]), axes);
         axes.iter()
             .map(|&n| dot(n, s[0]).min(dot(n, s[1])) - self.support(n))
             .fold(f64::NEG_INFINITY, f64::max)
@@ -173,15 +176,16 @@ impl Frame {
     }
 }
 
-/// A convex part's solid in the query frame, or `None` when it is not a cuboid or hull (or their
-/// round forms). `child` is a compound part's pose in the compound.
+/// A convex part's solid in the query frame, written over `out`; `None` when it is not a cuboid
+/// or hull (or their round forms). `child` is a compound part's pose in the compound.
 fn solid_of(
     frame: &Frame,
     index: u32,
     shape: &dyn Shape,
     child: Option<&Pose>,
     round: f64,
-) -> Option<Solid> {
+    out: &mut Solid,
+) -> Option<()> {
     if let Some(s) = shape.as_round_cuboid() {
         return solid_of(
             frame,
@@ -189,6 +193,7 @@ fn solid_of(
             &s.inner_shape,
             child,
             round + f64::from(s.border_radius),
+            out,
         );
     }
     if let Some(s) = shape.as_round_convex_polyhedron() {
@@ -198,8 +203,14 @@ fn solid_of(
             &s.inner_shape,
             child,
             round + f64::from(s.border_radius),
+            out,
         );
     }
+    out.index = index;
+    out.round = round;
+    out.pts.clear();
+    out.faces.clear();
+    out.edges.clear();
     let place = |p: D3| match child {
         Some(pose) => frame.point(add(rotate(pose.rotation, p, false), d(pose.translation))),
         None => frame.point(p),
@@ -211,54 +222,39 @@ fn solid_of(
     let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     if let Some(b) = shape.as_cuboid() {
         let h = d(b.half_extents);
-        let pts = (0..8)
-            .map(|i| place([0, 1, 2].map(|j| if i >> j & 1 == 1 { h[j] } else { -h[j] })))
-            .collect();
-        let axes: Vec<D3> = axes.iter().map(|&a| turn(a)).collect();
-        return Some(Solid {
-            index,
-            pts,
-            round,
-            faces: axes.clone(),
-            edges: axes,
-        });
+        out.pts.extend(
+            (0..8).map(|i| place([0, 1, 2].map(|j| if i >> j & 1 == 1 { h[j] } else { -h[j] }))),
+        );
+        out.faces.extend(axes.iter().map(|&a| turn(a)));
+        out.edges.extend(axes.iter().map(|&a| turn(a)));
+        return Some(());
     }
     if let Some(h) = shape.as_convex_polyhedron() {
-        let own: Vec<D3> = h.points().iter().map(|&p| d(p)).collect();
+        let own = |i: u32| d(h.points()[i as usize]);
         let adj = h.vertices_adj_to_face();
-        let mut faces = Vec::with_capacity(h.faces().len());
         for face in h.faces() {
             let first = face.first_vertex_or_edge as usize;
             let n = face.num_vertices_or_edges as usize;
             if n < 3 || first + n > adj.len() {
                 return None;
             }
-            let p0 = own[adj[first] as usize];
+            let p0 = own(adj[first]);
             // Newell's normal over the face's loop: exact for a planar polygon, and a fair mean
             // for one a hull builder left a little off plane.
             let mut sum = [0.0; 3];
             for k in 0..n {
-                let a = sub(own[adj[first + k] as usize], p0);
-                let b = sub(own[adj[first + (k + 1) % n] as usize], p0);
+                let a = sub(own(adj[first + k]), p0);
+                let b = sub(own(adj[first + (k + 1) % n]), p0);
                 sum = add(sum, cross(a, b));
             }
-            faces.push(turn(unit(sum)?));
+            out.faces.push(turn(unit(sum)?));
         }
-        let edges = h
-            .edges()
-            .iter()
-            .filter_map(|e| {
-                let [a, b] = e.vertices;
-                unit(sub(own[b as usize], own[a as usize])).map(turn)
-            })
-            .collect();
-        return Some(Solid {
-            index,
-            pts: own.into_iter().map(place).collect(),
-            round,
-            faces,
-            edges,
-        });
+        out.edges.extend(h.edges().iter().filter_map(|e| {
+            let [a, b] = e.vertices;
+            unit(sub(own(b), own(a))).map(turn)
+        }));
+        out.pts.extend(h.points().iter().map(|&p| place(d(p))));
+        return Some(());
     }
     None
 }
@@ -280,50 +276,90 @@ fn sheet_of(frame: &Frame, index: u32, t: &Triangle, height_field: bool) -> Opti
     })
 }
 
-/// The parts of `shape2` near the segment, or `None` when one is not covered.
+/// What [`parts_of`] found near the segment: solids or sheets, in the scratch's lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Parts {
-    Solids(Vec<Solid>),
-    Sheets(Vec<Sheet>),
+    Solids,
+    Sheets,
 }
 
+/// The band's lists, kept on the thread between queries so a warm answer allocates nothing
+/// (PHYS-48). `solids[..live]` are this query's; the rest keep their capacity for the next.
+#[derive(Default)]
+struct Scratch {
+    solids: Vec<Solid>,
+    live: usize,
+    sheets: Vec<Sheet>,
+    axes: Vec<D3>,
+    probe: Vec<D3>,
+    inside: Vec<usize>,
+    joined: Vec<usize>,
+    /// A sheet's index in `sheets`, how deep the segment is behind it, and whether it pierces it.
+    behind: Vec<(usize, f64, bool)>,
+}
+
+impl Scratch {
+    fn clear(&mut self) {
+        self.live = 0;
+        self.sheets.clear();
+    }
+
+    /// The next solid to fill: a kept one, its lists cleared by [`solid_of`].
+    fn next_solid(&mut self) -> &mut Solid {
+        if self.live == self.solids.len() {
+            self.solids.push(Solid::default());
+        }
+        self.live += 1;
+        &mut self.solids[self.live - 1]
+    }
+}
+
+thread_local! {
+    static SCRATCH: std::cell::Cell<Scratch> = std::cell::Cell::new(Scratch::default());
+}
+
+/// The parts of `shape2` near the segment, into `scratch`, or `None` when one is not covered.
 fn parts_of(
     frame: &Frame,
     capsule: &Capsule,
-    pose2: &Pose,
     shape2: &dyn Shape,
     prediction: f32,
+    scratch: &mut Scratch,
 ) -> Option<Parts> {
-    let _ = pose2;
+    scratch.clear();
     if let Some(t) = shape2.as_triangle() {
-        return Some(Parts::Sheets(vec![sheet_of(frame, 0, t, false)?]));
+        scratch.sheets.push(sheet_of(frame, 0, t, false)?);
+        return Some(Parts::Sheets);
     }
     let is_field = shape2.as_heightfield().is_some();
     if shape2.as_trimesh().is_some() || is_field || shape2.as_compound().is_some() {
         let (la, lb) = (add(frame.seg[0], frame.lc), add(frame.seg[1], frame.lc));
         let query = query_box(la, lb, f64::from(capsule.radius + prediction));
-        let mut solids = Vec::new();
-        let mut sheets = Vec::new();
         let mut covered = true;
         for_each_part(shape2, &query, &mut |i, part| match part {
             Part::Triangle(t) => match sheet_of(frame, i, &t, is_field) {
-                Some(s) => sheets.push(s),
+                Some(s) => scratch.sheets.push(s),
                 None => covered = false,
             },
-            Part::Shape { pose, shape } => match solid_of(frame, i, shape, Some(pose), 0.0) {
-                Some(s) => solids.push(s),
-                None => covered = false,
-            },
+            Part::Shape { pose, shape } => {
+                let out = scratch.next_solid();
+                if solid_of(frame, i, shape, Some(pose), 0.0, out).is_none() {
+                    covered = false;
+                }
+            }
         });
         if !covered {
             return None;
         }
         return Some(if shape2.as_compound().is_some() {
-            Parts::Solids(solids)
+            Parts::Solids
         } else {
-            Parts::Sheets(sheets)
+            Parts::Sheets
         });
     }
-    Some(Parts::Solids(vec![solid_of(frame, 0, shape2, None, 0.0)?]))
+    let out = scratch.next_solid();
+    solid_of(frame, 0, shape2, None, 0.0, out)?;
+    Some(Parts::Solids)
 }
 
 /// The contact for a push of the core along `n` (query frame, unit) by `t`, from part `index`
@@ -369,20 +405,26 @@ fn pushed(
 }
 
 /// The union push out of `inside` (and any part it would move the segment into): the axis
-/// that clears them all with the least travel.
-fn solid_push(solids: &[Solid], mut inside: Vec<usize>, seg: [D3; 2]) -> Option<(D3, f64, usize)> {
+/// that clears them all with the least travel. `inside` grows as parts join; `axes`, `probe`
+/// and `joined` are scratch.
+fn solid_push(
+    solids: &[Solid],
+    inside: &mut Vec<usize>,
+    seg: [D3; 2],
+    (axes, probe, joined): (&mut Vec<D3>, &mut Vec<D3>, &mut Vec<usize>),
+) -> Option<(D3, f64, usize)> {
     let dir = sub(seg[1], seg[0]);
     let mut best = None;
     for _ in 0..MAX_ROUNDS {
-        let mut axes = Vec::new();
-        for &i in &inside {
-            solids[i].axes(dir, &mut axes);
+        axes.clear();
+        for &i in inside.iter() {
+            solids[i].axes(dir, axes);
         }
         let mut choice: Option<(D3, f64, usize)> = None;
-        for &n in &axes {
+        for &n in axes.iter() {
             let low = dot(n, seg[0]).min(dot(n, seg[1]));
             let (mut need, mut deepest) = (f64::NEG_INFINITY, inside[0]);
-            for &i in &inside {
+            for &i in inside.iter() {
                 let t = solids[i].support(n) - low;
                 if t > need {
                     (need, deepest) = (t, i);
@@ -395,27 +437,33 @@ fn solid_push(solids: &[Solid], mut inside: Vec<usize>, seg: [D3; 2]) -> Option<
         let (n, t, deepest) = choice?;
         best = Some((n, t, deepest));
         let moved = [add(seg[0], scale(n, t)), add(seg[1], scale(n, t))];
-        let joined: Vec<usize> = (0..solids.len())
-            .filter(|i| !inside.contains(i) && solids[*i].separation(moved) < -JOIN_TOL)
-            .collect();
+        joined.clear();
+        for (i, solid) in solids.iter().enumerate() {
+            if !inside.contains(&i) && solid.separation(moved, probe) < -JOIN_TOL {
+                joined.push(i);
+            }
+        }
         if joined.is_empty() {
             return best;
         }
-        inside.extend(joined);
+        inside.extend_from_slice(joined);
     }
     best
 }
 
 /// The union push out of the crossed sheets: the crossed front normal that clears every crossed
-/// triangle with the least travel.
-fn sheet_push(crossed: &[(&Sheet, f64)]) -> Option<(D3, f64, u32)> {
+/// triangle with the least travel. `crossed` is each crossed sheet's index in `sheets` and
+/// depth.
+fn sheet_push(sheets: &[Sheet], crossed: &[(usize, f64, bool)]) -> Option<(D3, f64, u32)> {
     let mut choice: Option<(D3, f64, u32)> = None;
-    for &(axis, _) in crossed {
+    for &(axis, _, _) in crossed {
+        let axis = &sheets[axis];
         let n = axis.n;
         let mut need = 0.0f64;
         let mut deepest = axis.index;
         let mut ok = true;
-        for &(s, depth) in crossed {
+        for &(s, depth, _) in crossed {
+            let s = &sheets[s];
             let along = dot(s.n, n);
             if along <= 1e-6 {
                 ok = false;
@@ -435,9 +483,9 @@ fn sheet_push(crossed: &[(&Sheet, f64)]) -> Option<(D3, f64, u32)> {
     choice.or_else(|| {
         crossed
             .iter()
-            .fold(None::<(D3, f64, u32)>, |b, &(s, depth)| {
+            .fold(None::<(D3, f64, u32)>, |b, &(s, depth, _)| {
                 if b.is_none_or(|(_, t, _)| depth > t) {
-                    Some((s.n, depth, s.index))
+                    Some((sheets[s].n, depth, sheets[s].index))
                 } else {
                     b
                 }
@@ -447,7 +495,8 @@ fn sheet_push(crossed: &[(&Sheet, f64)]) -> Option<(D3, f64, u32)> {
 
 /// PHYS-31's contact of the capsule at `at` with `shape2` at `pose2`, for a core within
 /// `CORE_EXACT_GAP` of a flat-faced shape or inside it: `Some(None)` beyond `prediction`,
-/// `None` when a part is not covered (the caller keeps its own result).
+/// `None` when a part is not covered (the caller keeps its own result). Its lists come from the
+/// thread's scratch, so once warm it allocates nothing (PHYS-48).
 pub(crate) fn band_contact(
     at: &Pose,
     capsule: &Capsule,
@@ -455,9 +504,23 @@ pub(crate) fn band_contact(
     shape2: &dyn Shape,
     prediction: f32,
 ) -> Option<Option<pq::Contact>> {
+    let mut scratch = SCRATCH.with(std::cell::Cell::take);
+    let answer = band_contact_in(at, capsule, pose2, shape2, prediction, &mut scratch);
+    SCRATCH.with(|c| c.set(scratch));
+    answer
+}
+
+fn band_contact_in(
+    at: &Pose,
+    capsule: &Capsule,
+    pose2: &Pose,
+    shape2: &dyn Shape,
+    prediction: f32,
+    scratch: &mut Scratch,
+) -> Option<Option<pq::Contact>> {
     let frame = Frame::new(at, capsule, pose2);
     let r = f64::from(capsule.radius);
-    let parts = parts_of(&frame, capsule, pose2, shape2, prediction)?;
+    let parts = parts_of(&frame, capsule, shape2, prediction, scratch)?;
     let composite = shape2.as_trimesh().is_some()
         || shape2.as_heightfield().is_some()
         || shape2.as_compound().is_some();
@@ -487,44 +550,52 @@ pub(crate) fn band_contact(
         }
     };
     let mut found: Option<(f64, pq::Contact)> = None;
+    let Scratch {
+        solids,
+        live,
+        sheets,
+        axes,
+        probe,
+        inside,
+        joined,
+        behind,
+    } = scratch;
     match parts {
-        Parts::Solids(solids) => {
-            let inside: Vec<usize> = (0..solids.len())
-                .filter(|&i| solids[i].separation(frame.seg) <= 0.0)
-                .collect();
+        Parts::Solids => {
+            let solids = &solids[..*live];
+            inside.clear();
+            for (i, s) in solids.iter().enumerate() {
+                if s.separation(frame.seg, probe) <= 0.0 {
+                    inside.push(i);
+                }
+            }
             if !inside.is_empty() {
-                let (n, t, i) = solid_push(&solids, inside, frame.seg)?;
+                let (n, t, i) = solid_push(solids, inside, frame.seg, (axes, probe, joined))?;
                 let s = &solids[i];
                 return Some(pushed(at, pose2, &frame, r, (n, t), s.round, s.index));
             }
-            for s in &solids {
+            for s in solids {
                 nearest(&mut found, clear(s.index)?);
             }
         }
-        Parts::Sheets(sheets) => {
+        Parts::Sheets => {
             // The segment has crossed the sheet when it pierces one of its triangles (or, for a
             // height field, lies under one); then every triangle it lies behind is crossed, so
             // the push clears the whole sheet, not only the pierced triangle.
-            let behind: Vec<(&Sheet, f64, bool)> = sheets
+            behind.clear();
+            for (k, s) in sheets.iter().enumerate() {
+                if let Some((depth, pierced)) = s.depth(frame.seg) {
+                    behind.push((k, depth, pierced));
+                }
+            }
+            let crossed = behind
                 .iter()
-                .filter_map(|s| {
-                    s.depth(frame.seg)
-                        .map(|(depth, pierced)| (s, depth, pierced))
-                })
-                .collect();
-            let crossed: Vec<(&Sheet, f64)> = if behind
-                .iter()
-                .any(|&(s, _, pierced)| pierced || s.under_counts)
-            {
-                behind.iter().map(|&(s, depth, _)| (s, depth)).collect()
-            } else {
-                Vec::new()
-            };
-            if !crossed.is_empty() {
-                let (n, t, i) = sheet_push(&crossed)?;
+                .any(|&(k, _, pierced)| pierced || sheets[k].under_counts);
+            if crossed {
+                let (n, t, i) = sheet_push(sheets, behind)?;
                 return Some(pushed(at, pose2, &frame, r, (n, t), 0.0, i));
             }
-            for s in &sheets {
+            for s in sheets.iter() {
                 nearest(&mut found, clear(s.index)?);
             }
         }

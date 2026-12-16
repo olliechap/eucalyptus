@@ -257,3 +257,52 @@ fn graph_dump_shows_the_debug_pass_and_timings_name_passes() {
     .unwrap_err();
     assert!(err.to_string().contains("frames"), "{err}");
 }
+
+/// REND-55: the rendering tools draw on one device across calls, and each call's renderer and
+/// scene give back what they made, so the device holds after five calls what it held after one.
+#[test]
+fn rendering_calls_share_one_device_and_leave_nothing_behind() {
+    let sessions = Sessions::sandbox();
+    let surface = RenderSurface::new(sessions.clone());
+    let mut registry = Registry::new(Grants::all());
+    registry.register(SessionSurface(sessions)).unwrap();
+    registry.register(surface.clone()).unwrap();
+    call(&mut registry, "session_open", json!({})).unwrap();
+    let held = |device: &euc_rhi::Device| {
+        device.wait_idle().expect("idle");
+        device.collect_garbage();
+        let m = device.memory_report();
+        (
+            device.labelled_bytes(""),
+            m.textures,
+            m.buffers,
+            m.views,
+            m.samplers,
+            m.bind_groups,
+        )
+    };
+    let mut first = None;
+    for round in 0..5 {
+        for (tool, args) in [
+            (
+                "render_capture_frame",
+                json!({ "session": "s1", "width": 64, "height": 48 }),
+            ),
+            ("render_graph_dump", json!({ "session": "s1" })),
+            (
+                "render_pass_timings",
+                json!({ "session": "s1", "frames": 2 }),
+            ),
+        ] {
+            if gpu(call(&mut registry, tool, args)).is_none() {
+                return;
+            }
+        }
+        let device = surface.device().expect("the tools' device");
+        let now = held(&device);
+        match first {
+            None => first = Some(now),
+            Some(f) => assert_eq!(now, f, "round {round} left GPU memory behind"),
+        }
+    }
+}

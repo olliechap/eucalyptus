@@ -2227,7 +2227,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REFL-22, REFL-18 | todo |
+| P4 | M | REFL-22, REFL-18 | done |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-b-ruling.md` row 8 (REFL-22), from REFL-22's and
 REFL-18's Still open lists. `xtask codegen` passes since REFL-22 because its schema and cvar steps
@@ -2237,7 +2237,13 @@ wait in `euc_build::codegen::PLANNED_STEPS` for tools that do not exist (`euc-sc
 asks for a `registry.json` per crate plus a merged one. REFL-18 built the document
 (`TypeRegistry::schema_export`); nothing writes it from the engine's registry.
 
-**Scope.**
+**Read first.** REFL-18's and REFL-22's Built paragraphs; `euc_reflect/src/schema.rs` (`SchemaExport`, the canonical writer); `euc_reflect/src/settings.rs` (`Catalogue`, `Setting`, `Kind`) and `settings/files.rs` (`load_catalogue`); `euc_script_engine_api` (`ADOPTERS`, `engine_registry`, the bindgen binary); `euc_build/src/codegen.rs` (`CODEGEN_STEPS`, `PLANNED_STEPS`); `docs/game-engine/settings.md` (a setting's key is its cvar name).
+
+**Change.** `euc_reflect/src/settings.rs` (`Catalogue::cvar_export`), `schema.rs` (the canonical writer shared in the crate); `euc_script_engine_api` (`crate_registry`, `schema_files`, `bin/euc-schema.rs`, `bin/euc-cvar-export.rs`, the `project-files` feature of `euc_reflect`); `euc_build/src/codegen.rs` (the two steps back at the front of `CODEGEN_STEPS`, owned by `euc_script_engine_api`; `PLANNED_STEPS` goes).
+
+**API.** Where the tools live (proposed for a person, taken under the standing instruction): both in `euc_script_engine_api`, the crate that assembles the engine's registry, as SCRIPT-22 set for bindgen; they read `engine_registry()` and, per crate, each adopter's registration alone. Which registry the cvar export reads: the engine has no `#[cvar]` statics, and every module declares its settings once in `<module>.settings.ron`, whose key is the cvar name (`docs/game-engine/settings.md`), so `euc-cvar-export` writes the settings catalogue. `Catalogue::cvar_export(&self) -> String`: canonical JSON `{format: "euc.reflect.cvar_export", version: 1, cvars: [{name, type, default, range, choices, unit, doc, module, group, scope, restart, live}]}` in key order. `euc_script_engine_api::crate_registry(name) -> Option<TypeRegistry>` and `schema_files() -> Vec<(String, String)>`: `registry.json` (merged) and `<crate>.registry.json` per adopter. `euc-schema --out <dir>`, `euc-cvar-export --out <dir> [--root <repo>]`.
+
+**Steps.**
 - Propose where the two tools live and which registry they read, for a person to decide. A
   binary in `euc_reflect` sees only the types linked into it. The pattern SCRIPT-22 set for
   script bindgen (the crate that assembles the engine's registry builds the tool,
@@ -2248,13 +2254,23 @@ asks for a `registry.json` per crate plus a merged one. REFL-18 built the docume
 - Move the two steps back to the front of `CODEGEN_STEPS` in `PLANNED_STEPS`' order, and update
   `steps_run_in_the_spec_order_and_name_their_owner`.
 
+**Tests.** `euc_script_engine_api/tests/schema_tools.rs`: each tool's output twice gives the same bytes; the merged registry lists every adopter's functions and each crate's file only its own; the cvar export holds `r.gi.method` with its module and choices. `euc_reflect` settings unit test: a small catalogue's cvar export is canonical and in key order. `euc_build`'s `steps_run_in_the_spec_order_and_name_their_owner` names schema, cvars, script-bindgen.
+
+**Settings.** None.
+
 **Done when.** `cargo run -p xtask -- schema` and `cargo run -p xtask -- codegen` exit 0 with
 porcelain clean after them, their output named in the Built paragraph; a test that each tool's
 output is deterministic (two runs, same bytes); `cargo run -p xtask -- ci`.
 
+**Review.** The tools see the engine's registry, not a game's; a game's own `xtask schema` is not in scope. The cvar export is the settings catalogue, which a person confirms as the cvar registry until a `#[cvar]` exists. Output order is sorted (module rule 2).
+
 **Spec.** [reflection.md](../../modules/core/reflection.md) (item 14, schema export);
 [build-system.md](../../modules/build-ops/build-system.md) (codegen driver, schema stamp); REFL-18,
 REFL-22.
+
+**Built (review).** Both tools are in `euc_script_engine_api`, the crate that assembles the engine's registry (SCRIPT-22's pattern), taken under the standing instruction to go with the recommended option; a person confirms. `euc-schema --out <dir>` writes REFL-18's `SchemaExport` for `engine_registry()` as `registry.json` and, per adopter, `<crate>.registry.json` from that crate's registration alone (`crate_registry`, `schema_files`). `euc-cvar-export --out <dir> [--root <repo>]` writes `cvars.json` from `Catalogue::cvar_export` (new in `euc_reflect`, format `euc.reflect.cvar_export` version 1): no `#[cvar]` statics exist, and a setting's key is its cvar name (`docs/game-engine/settings.md`), so the settings catalogue is the cvar registry, 945 cvars today; a catalogue problem fails the tool. `CODEGEN_STEPS` is schema, cvars, script-bindgen again; `PLANNED_STEPS` is gone. Output: `cargo run -p xtask -- schema` printed `euc-schema: wrote 3 files to target/codegen/schema` and `schema ok`; `cargo run -p xtask -- codegen` printed `codegen ok: 3 steps` (`target/codegen/schema/`, `target/codegen/cvars/cvars.json`, `target/codegen/script/`); `git status --porcelain` showed nothing but this change after both. The output goes to `target/codegen/<step>/` as the driver already did; the build-system spec's `target/schemas/` is not changed here. Tests: `euc_script_engine_api/tests/schema_tools.rs` (each tool twice, same bytes; the merged registry is the union of the per-crate files; the cvar export holds `r.gi.method` as a choice of `lighting-gi`), `euc_reflect`'s `the_cvar_export_is_canonical_and_in_key_order`, `euc_build`'s updated `steps_run_in_the_spec_order_and_name_their_owner`. Not in scope: the schema hash in the export, a game's own registry.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 8: MARK; built in #1073 (`05d5d4dfc`). `reviews/p4-other-ai-prs-ruling.md` §3: CONFIRM WITH CONDITIONS (the tools in `euc_script_engine_api`, the settings catalogue as the cvar registry). Its conditions are met by this marking: the reflection spec's risk bullet on two declarations of a cvar (an open question for a person) and the build-system spec's schema stamp brought in line with the code. `xtask schema` and `xtask codegen` exit 0 with a clean tree at `2b25b29c7` (`ci-logs/dm/sweep8-refl23-codegen-2b25b29c.log`: 945 cvars), and `schema_tools.rs` passes. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
 
 ## Module rules for implementers
 

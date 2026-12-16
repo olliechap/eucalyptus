@@ -158,6 +158,9 @@ fn two_spawning_systems_hold_across_worker_counts() {
         world.add_fn_system(spawn_left).unwrap();
         world.add_fn_system(spawn_right).unwrap();
         world.add_fn_system(cull).unwrap();
+        // The pair this test is about: ECS-26 gives their ids in schedule order in both modes,
+        // so nothing orders them on purpose (ECS-12e would refuse them otherwise).
+        world.allow_ambiguity("spawn_left", "spawn_right");
         world
     })
     .with_jobs(EcsJobs::Shuffle { seed: 1 });
@@ -309,6 +312,8 @@ fn stampers(workers: usize, runs: &Runs) -> World {
     world.add_fn_system(stamp_early).unwrap();
     world.add_fn_system(stamp_late).unwrap();
     world.add_fn_system(stamp_last).unwrap();
+    // Left to their schedule order on purpose: the test is about how that order holds.
+    world.allow_ambiguity("stamp_early", "stamp_late");
     world
 }
 
@@ -371,7 +376,13 @@ fn a_packed_wave_order_holds_on_the_checkers_shuffled_jobs() {
         [vec!["stamp_early", "stamp_last"], vec!["stamp_late"]],
         "the executor packs the last system ahead of the second"
     );
-    assert_eq!(jobs.stats().completed, 2, "the two-system wave ran as jobs");
+    // The ready queue (ECS-12d) runs the whole segment as jobs, the packed wave's two systems
+    // and the one after them; the waves stay the plan's diagnostic view.
+    assert_eq!(
+        jobs.stats().completed,
+        3,
+        "the segment's three systems ran as jobs"
+    );
     let mut query = run.world.query::<&Paint>();
     let paint: Vec<Paint> = query.iter(&run.world).cloned().collect();
     assert_eq!(
@@ -421,6 +432,9 @@ fn racers(workers: usize, runs: &Runs) -> World {
     world.add_fn_system(racer_a).unwrap();
     world.add_fn_system(racer_b).unwrap();
     world.add_fn_system(reset).unwrap();
+    // The hidden race the checker must catch: left unordered on purpose.
+    world.allow_ambiguity("racer_a", "reset");
+    world.allow_ambiguity("racer_b", "reset");
     world
 }
 

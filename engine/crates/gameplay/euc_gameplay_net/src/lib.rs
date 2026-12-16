@@ -5,6 +5,19 @@
 //! them, never the other way, and never on `euc_gameplay_camera`, so camera shake and other
 //! cosmetic layers cannot reach predicted state.
 //!
+//! Its systems take these places in `euc_gameplay`'s tick order (ECS-12e), on either side and
+//! whichever plugin was installed first: `gameplay_net.no_root_motion`, `gameplay_net.hand_over`
+//! and `gameplay_net.publish_limits` before `gameplay.root_motion`;
+//! `gameplay_net.drop_sprint_requests` between `gameplay.riders` and `gameplay.movement`;
+//! `gameplay_net.publish_rigs`, `gameplay_net.follow_pawns`, `gameplay_net.follow_sight_blockers`,
+//! `gameplay_net.bot_frames` and `netcode.server.before` after `gameplay.warped_starts` and before
+//! `physics.pose_colliders`; `gameplay_net.publish_interest` after `physics.sync_out` and before the
+//! tick's weapons and combat; `gameplay_net.record_before_respawn` after `gameplay.checkpoints`,
+//! then `gameplay.respawn`, `gameplay_net.respawn_mirrors` and `gameplay_net.record_motion`, before
+//! `gameplay.weapon_loudness`; `gameplay_net.anim_lod_focus` between `gameplay.camera_shake` and
+//! `gameplay.camera`; `gameplay_net.anim_lod_pin` after `gameplay.anim_lod_pin`, then networked
+//! animation's systems before `anim.evaluate`, and its publishing after `anim.sockets`.
+//!
 //! How a networked pawn runs:
 //! - On the server, the game spawns a pawn as usual (`spawn_player`) and calls
 //!   [`make_networked`] with its replication class, then gives it an `Owner`. Its mirrors

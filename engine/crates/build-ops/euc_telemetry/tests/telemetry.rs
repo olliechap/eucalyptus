@@ -446,6 +446,7 @@ fn remote_config_is_fetched_cached_and_its_kill_switch_stops_upload() {
             rollout_percent: 100,
             region: None,
             build_min: None,
+            builds: Vec::new(),
         }],
     };
     server.set_config(SignedConfig::sign(&doc, &seed).unwrap().to_bytes().unwrap());
@@ -483,6 +484,7 @@ fn remote_config_is_fetched_cached_and_its_kill_switch_stops_upload() {
             rollout_percent: 100,
             region: None,
             build_min: None,
+            builds: Vec::new(),
         }],
     };
     server.set_config(

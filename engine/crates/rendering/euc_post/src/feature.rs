@@ -1179,6 +1179,27 @@ impl RenderFeature for PostFeature {
         Self::NAME
     }
 
+    /// Frees every view's state and the upscalers' state, then the lens dirt, the stand-in
+    /// texture and the sampler, and the stage captures' copies (REND-55).
+    fn destroy(&mut self, device: &Device) {
+        let views: Vec<ViewId> = self.views.keys().copied().collect();
+        for view in views {
+            self.forget_view(device, view);
+        }
+        for upscaler in &mut self.upscalers {
+            upscaler.destroy(device);
+        }
+        if let Some(gpu) = self.gpu.take() {
+            device.destroy_texture(gpu.dirt.0);
+            device.destroy_texture(gpu.dummy);
+            device.destroy_sampler(gpu.sampler);
+        }
+        let mut s = self.shared.lock();
+        for (_, texture) in s.capture_copies.drain() {
+            device.destroy_texture(texture);
+        }
+    }
+
     /// Frees a gone view's exposure, uniforms, grading LUTs and stage captures, and each
     /// upscaler's state for it (REND-46). A camera's own overrides
     /// ([`PostHandle::set_view_overrides`]) are the game's and stay.

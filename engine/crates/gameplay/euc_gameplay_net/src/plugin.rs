@@ -333,6 +333,68 @@ impl GameplayNetPlugin {
                 );
             }
         }
+        // This crate's systems in `euc_gameplay`'s tick order, on either side and whichever
+        // plugin was installed first (ECS-12e); names a world lacks are skipped. Before the
+        // step: the root-motion strip and the server's hand-over and limits ahead of gameplay's
+        // movement, the moves a client does not predict after it, then netcode's step.
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[
+                NO_ROOT_MOTION,
+                HAND_OVER,
+                crate::validation::PUBLISH_LIMITS,
+                euc_gameplay::anim::ROOT_MOTION,
+            ],
+        );
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[euc_gameplay::RIDERS, DROP_SPRINT_REQUESTS, MOVEMENT],
+        );
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[
+                euc_gameplay::WARPED_STARTS,
+                PUBLISH_RIGS,
+                FOLLOW_PAWNS,
+                crate::sight::FOLLOW_SIGHT_BLOCKERS,
+                crate::BOT_FRAMES,
+                euc_netcode::SERVER_BEFORE,
+                POSE_COLLIDERS,
+            ],
+        );
+        // After the step: interest, the tick's combat and checkpoints, then the records around
+        // the respawns with nothing but the respawns between them; the client's LOD focus before
+        // the camera.
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[
+                SYNC_OUT,
+                crate::interest::PUBLISH_INTEREST,
+                euc_gameplay_weapons::WEAPONS,
+                euc_gameplay::EFFECTS,
+                euc_gameplay::DAMAGE,
+                euc_gameplay::INTERACTION,
+                euc_gameplay::CHECKPOINTS,
+                crate::record::RECORD_BEFORE_RESPAWN,
+                euc_gameplay::RESPAWN,
+                crate::record::RESPAWN_MIRRORS,
+                crate::record::RECORD_MOTION,
+                euc_gameplay_weapons::WEAPON_LOUDNESS,
+                euc_gameplay::LOUDNESS,
+            ],
+        );
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[
+                euc_gameplay::CAMERA_SHAKE,
+                crate::anim_lod::ANIM_LOD_FOCUS,
+                euc_gameplay::CAMERA,
+            ],
+        );
+        world.chain(
+            euc_ecs::ScheduleLabel::Tick,
+            &[euc_gameplay::ANIM_LOD_PIN, crate::anim_lod::ANIM_LOD_PIN],
+        );
     }
 }
 

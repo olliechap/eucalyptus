@@ -1178,17 +1178,20 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | MCP-10 | todo |
+| P4m | S | MCP-10 | todo |
 
 **Goal.** `session_snapshot` and `session_restore` on a networked session, filed by the MCP-10
-plan review (C4, 2026-11-13): every endpoint's transport and reliability state, the
-conditioners' queues and random streams, and each world, restored so that the session continues
-to the same hash on every side as one that was never restored. Until then both tools refuse a
-networked session and point at call-log replay. Socket counters (`SocketInfo`, `net_socket_info`,
-TRAN-27) are not session state: a snapshot neither holds nor restores them, and no state hash
-includes them.
+plan review (C4, 2026-11-13) and rewritten by the 2026-12-15 ruling (`reviews/p4-architect-questions-2026-12-15-ruling.md`): call-log replay
+stays the mechanism, and transport, reliability and conditioner state are never snapshotted. A
+networked snapshot is the session's call-log prefix up to that point plus the state hash of
+every world in it. `session_restore` builds a fresh session, replays the prefix, compares each
+world's hash with the snapshot's, and fails with `restore diverged` (naming the world and both
+hashes) on any mismatch; on a match the session continues from there. Socket counters
+(`SocketInfo`, `net_socket_info`, TRAN-27) are not session state: a snapshot neither holds nor
+restores them, and no state hash includes them.
 
 **Tests.** Snapshot, step, restore, step again: the same hashes as the first pass, on every side.
+A prefix edited to change one call fails with `restore diverged`.
 
 **Done when.** `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
@@ -1940,7 +1943,7 @@ registry grows past the cap, and lowering `MAX_LIMIT` then is a schema change un
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | XS | MCP-12 | todo |
+| P4 | XS | MCP-12 | done |
 
 **Goal.** Filed by `reviews/done-sweep/sweep-all-a1-ruling.md` row 4 (MCP-12). `resources/read`
 and `resources/subscribe` of `euc://tasks/<id>` read the board directly (`McpServer::
@@ -1948,16 +1951,32 @@ resources_read`, `Subscriptions::read`), so a stdio connection whose grants lack
 (the permission `tasks_get` needs) reads every task and hears of every change, and nothing is
 audited. The permission model is the module's "Human review required".
 
-**Scope.** Live task reads, subscriptions and the updates they send require the permission
+**Read first.** MCP-12's Built paragraph; `euc_engine_mcp/src/mcp.rs` (`handle`, `resources_read`, `resources_subscribe`, `poll_updates`), `src/subscriptions.rs`; `euc_agent_surface`'s `Registry::permits`, `Registry::audit` and `AuditEntry`.
+
+**Change.** `engine/crates/ai-tooling/euc_engine_mcp/src/mcp.rs` only.
+
+**API.** None public. A refused live read or subscribe is JSON-RPC error `-32003` (server range) whose message names the permission.
+
+**Steps.** Live task reads, subscriptions and the updates they send require the permission
 `tasks_get` requires, checked against the connection's grants and token as a tool call is; a
 refusal is a JSON-RPC error naming the permission; each read and subscribe is written to the
 audit log like a call. `resources/templates/list` lists the task template only when it is granted.
+
+**Tests.** `live_task_resources_answer_to_the_grants`: a connection granted only `capture` is refused a task read and a subscription and sees no template, with two `Denied` audit lines; one granted `catalogue.read` gets both and the template, with two `Ok` lines.
+
+**Settings.** None.
 
 **Done when.** A test where a connection granted only `capture` is refused a task read and a
 subscription, and one granted `catalogue.read` gets both, with audit lines;
 `cargo test -p euc_engine_mcp`; `cargo run -p xtask -- ci`.
 
+**Review.** The permission is the one `tasks_get` declares; stored results are unchanged; the permission model is the module's human review.
+
 **Spec.** [engine-mcp.md](../../modules/ai-tooling/engine-mcp.md) (permissions, resources).
+
+**Built (review).** `McpServer` (`euc_engine_mcp/src/mcp.rs`) admits a live task read (`resources/read` of `euc://tasks/<id>`) and a `resources/subscribe` only when `Registry::permits(catalogue.read)`, the permission `tasks_get` needs, against the connection's grants and token. A refusal is JSON-RPC error `-32003` naming the permission. Each read and subscribe, allowed or refused, is an audit line (tool `resources/read` or `resources/subscribe`, args `{uri}`, the token id, `Denied` with the message when refused). `poll_updates` sends nothing to a connection without the permission, and `resources/templates/list` lists the task template only when it is granted; unsubscribing needs nothing. Stored results (`euc://result/…`) are unchanged. Test: `live_task_resources_answer_to_the_grants` (a `capture`-only connection is refused both and sees no template, with two `Denied` lines; a `catalogue.read` connection gets both, with two `Ok` lines). The permission model is the module's human review.
+
+**Done.** Marked done by delegated review (Decision Maker, 2026-12-15): `reviews/done-sweep/sweep8-ruling.md` row 17: MARK; built in #1078 (`29934cdd2`). `reviews/p4-other-ai-prs-ruling.md` §8b: CONFIRM (live task reads on `catalogue.read`, the module's human review of the permission model). `live_task_resources_answer_to_the_grants` passes. Base: main `2b25b29c7`'s full `xtask ci` (`ci-logs/dm/main-2b25b29c-full-ci.log`: all 60 pre-merge steps at that commit and tree, resumed once after the container's 2-hour limit, parallel on the 1.4.304 validation layer with 0 SIGSEGV and 0 VUID; `ci ok`, exit 0; Miri not installed and not required for this WP). Every dependency is `done`.
 
 ### MCP-43 A new game's repository points agents at the game guide
 

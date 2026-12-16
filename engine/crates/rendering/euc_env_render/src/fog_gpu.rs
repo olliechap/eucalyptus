@@ -684,6 +684,18 @@ pub(crate) struct FogGpu {
 }
 
 impl FogGpu {
+    /// Frees its stand-ins and buffers (REND-55).
+    pub(crate) fn destroy(self, device: &Device) {
+        for texture in [self.no_occlusion, self.no_history, self.no_history_out] {
+            device.destroy_texture(texture);
+        }
+        for buffer in [self.inject_targets, self.no_media, self.volumes] {
+            device.destroy_buffer(buffer);
+        }
+    }
+}
+
+impl FogGpu {
     pub fn new(ctx: &PrepareContext<'_>) -> Result<Self, RenderError> {
         let device = ctx.device;
         let comp = ShaderStages::COMPUTE;

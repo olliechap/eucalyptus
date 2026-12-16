@@ -118,6 +118,8 @@ fn world(mode: ExecutorMode, pool: Option<(usize, JobMode)>, joined: bool) -> Wo
     world.add_fn_system(writer).unwrap();
     if joined {
         world.add_fn_system(joiner).unwrap();
+        // The join reads the shields the writer left this tick (ECS-12e).
+        world.chain(euc_ecs::ScheduleLabel::Tick, &["writer", "joiner"]);
     } else {
         world.add_fn_system(reader).unwrap();
     }

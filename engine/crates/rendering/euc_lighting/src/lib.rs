@@ -118,7 +118,7 @@ pub use streamed_captures::{
 pub use surface_cache::{
     capture_cards, capture_cards_flat, card_albedo, specular_albedo, CacheLighting, CardAtlas,
     CardCapture, CardMaterial, CardTexel, CpuSurfaceCache, FramePlan, GiInstance, GiMeshDesc,
-    GiMeshGpu, GiMeshId, RayHit, ResidentCard, SurfaceCache, SurfaceCacheSettings,
+    GiMeshGpu, GiMeshId, GiMeshPart, RayHit, ResidentCard, SurfaceCache, SurfaceCacheSettings,
     SurfaceCacheStats,
 };
 pub use surface_cache_gpu::{

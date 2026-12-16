@@ -252,6 +252,27 @@ Layers (TERR-05, done): `TerrainLayer` (a colour, a roughness, a blend contrast 
 and snow flags) in a table of up to 16 on `Terrain`, and the render feature blending each tile's
 eight weighted layers per pixel into the G-buffer, with no virtual texture.
 
+Virtual texture composer (TERR-06, review): with `terrain.vt` on (the default) the ground is
+shaded from three runtime virtual textures on the renderer's `VirtualTextureFeature`
+(`TERRAIN_VT_NAMES`: albedo with the blend's height in alpha in an sRGB atlas, the blend's
+tangent-space normal, and occlusion, roughness and metallic in the linear atlas). Terrain is
+their producer: three compose stages of the terrain domain (`terrain_vt_stages`) draw each page
+the renderer hands out, a scissored triangle each, with the same `blend_ground` the per-pixel
+fragment calls, over the composer's own table of the cells under the textures' area. Each
+texture is 131,072 texels a side (`VT_TEXELS`, 1,024 pages), so at `terrain.vt_texels_per_m`
+(128) it covers 1,024 m around the eye. The textures wrap: the area moves in steps of an eighth
+of its side and only the strips of ground that came into it are composed again (`VtArea`);
+nothing is remade. The G-buffer stage (`cdlod_vt`) samples the three with one footprint and
+writes the resolve's feedback for one of them each frame in turn; outside the area, in a band of
+`VT_EDGE` along its edge, and until the renderer's textures exist, it blends per pixel. A tile
+arriving, leaving or changing, a layer table or map change, a new material, and
+`TerrainSurface::invalidate_ground` (paint, roads, re-cook) compose their pages again; pages
+drawn while the material's pipeline compiled are drawn again once it is ready. At most
+`terrain.vt_pages_per_frame` pages a texture are composed a frame (the renderer's
+`VirtualTextureDesc::with_compose_cap`). The producers refuse stamps until persistent marks
+(TERR-38). The 300 km/h drive on a CPU twin measures `terrain.vt_miss_ratio` 0.58% against the
+1% row. Counters: `terrain.vt_composed`, `terrain.vt_recomposed`, `terrain.vt_recentres`.
+
 Layer materials and maps (MAT-10, done): the ground is drawn through materials' terrain
 domain. The render feature's shader is the stage that domain draws with (`terrain_stage`); a
 world layer can have a colour map, a normal map and a surface map (occlusion, roughness,
