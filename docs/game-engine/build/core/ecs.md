@@ -2811,6 +2811,28 @@ single-threaded build the mark changes nothing. The ruling is `reviews/kern33-th
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (executor).
 
+### ECS-38 Entity templates
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-22 | todo |
+
+**Conditions (PR 1087 ruling, 2026-12-15, `reviews/p4-architect-questions-2026-12-15-ruling.md`).** `euc_ecs` keeps entity templates at
+layer 0 (no networking or asset dependency), and a template's defaults have one canonical
+encoding, so the hash REPL-19 puts in the `Hello` is the same on every build of the same
+templates.
+
+
+**Scope.** The spec's "Entity templates": the RON and cooked asset form of a bundle (component
+values by reflected type path), loaded through the asset pipeline, and
+`World::spawn_template(&EntityTemplate)` (and `SpawnCommands::spawn_template`) that inserts its
+values, refusing an unregistered type. A template's default values are encoded once at load in
+`euc_reflect`'s binary form, so replication (REPL-19) can delta against them and hash them. The
+`ecs.spawn` tool's `template_asset` argument uses it. Prefabs (hierarchies) build on it later.
+Filed by REPL-19's expansion, which depends on it.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (Data formats: Entity templates; Agent surface).
+
 ### ECS-40 A binary snapshot of column blobs
 
 | Milestone | Size | Depends on | Status |

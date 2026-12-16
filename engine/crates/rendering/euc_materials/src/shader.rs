@@ -1905,11 +1905,17 @@ pub fn terrain_pipeline(
                 cull: CullMode::Back,
                 ..RasterState::default()
             },
-            depth: Some(DepthState::reverse_z(Format::Depth32Float, true)),
-            color_targets: GBUFFER_FORMATS
-                .iter()
-                .map(|f| ColorTarget::new(*f))
-                .collect(),
+            depth: stage
+                .targets
+                .is_none()
+                .then(|| DepthState::reverse_z(Format::Depth32Float, true)),
+            color_targets: match &stage.targets {
+                Some(formats) => formats.iter().map(|f| ColorTarget::new(*f)).collect(),
+                None => GBUFFER_FORMATS
+                    .iter()
+                    .map(|f| ColorTarget::new(*f))
+                    .collect(),
+            },
             samples: 1,
             layouts: vec![
                 scene.view.clone(),

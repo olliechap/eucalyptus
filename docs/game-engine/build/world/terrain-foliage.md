@@ -867,12 +867,159 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TERR-05, REND-04, REND-44 | todo |
+| P4 | L | TERR-05, REND-04, REND-44 | review |
 
-**Scope.** Terrain layers and persistent marks composed into the renderer's virtual texture. Gate: VT
-budgets and miss ratio in `drive_300`.
+**Goal.** Terrain shading reads its blended layers from runtime virtual textures instead of
+blending up to eight layers per pixel every frame. Terrain is a producer on the renderer's
+`VirtualTextureSystem` (REND-44): the system decides which pages are wanted, terrain draws each
+missing or stale page on the GPU with the same layer blend `fs_terrain` uses today, and the
+G-buffer pass samples the result and writes VT feedback. Tile, paint and road changes
+invalidate the pages they touch. Persistent marks are TERR-38. At 300 km/h the pages missing for more than 3 frames stay under the
+budget row, measured on a CPU twin of the drive as REND-04's drive test does.
 
-**Spec.** Task slicing step 7.
+**Read first.** Module spec: "Terrain virtual texture" (all of it, persistent marks included),
+What to build item 7, the API sketch and Integration points rows for the renderer and vfx,
+Performance budgets (`terrain.vt_compose`, `terrain.vt_miss_ratio`, GPU memory), invariant 5,
+TERRAIN-D3. Renderer build spec REND-44 (the producer contract, `VtPageRequest`,
+`VtComposeContext`, stamps, take-back) and REND-04's drive test (`euc_renderer_vt/tests/drive.rs`).
+`euc_terrain_render`: `src/shader.rs` (`fs_terrain`, `shade_layers`), `src/feature.rs` (the pool
+mirror and the G-buffer pass), `src/layers.rs`, `src/maps.rs`; `euc_materials`' terrain domain
+(`terrain_pipeline`, `mat_terrain_*` in `src/shader.rs`); `euc_renderer_vt`: `src/runtime.rs`,
+`src/shader.rs` (`vt_sample`, `vt_feedback`), `src/feature.rs` (`VirtualTextures`).
+
+**Change.** `euc_terrain_render`: new `src/vt.rs` (the composer and its producers), new
+`src/vt_shader.rs` (the compose pass and the VT read of `fs_terrain`), `tests/vt.rs`,
+`tests/vt_gpu.rs` (lavapipe), `tests/vt_drive.rs`; changed `src/feature.rs`, `src/shader.rs`,
+`src/lib.rs`, `Cargo.toml` (`euc_renderer_vt`, a same-layer edge added to `layers.ron`). The
+settings file (`terrain.vt_pages_per_frame` made live; `terrain.vt` and
+`terrain.vt_texels_per_m` new). The spec's Implementation status and `progress.md`. No new
+crate or third-party dependency.
+
+**API.**
+
+```rust
+// euc_terrain_render
+pub const TERRAIN_VT_NAMES: [&str; 3] = ["terrain.vt.albedo_height", "terrain.vt.normal", "terrain.vt.orm"];
+pub struct TerrainVtStats { pub composed: u64, pub recomposed: u64, pub recentres: u64 }
+impl TerrainFeature {
+    pub fn vt_stats(&self) -> TerrainVtStats;
+    pub fn invalidate_ground(&self, min: WorldPos, max: WorldPos);   // paint, roads, re-cook
+}
+```
+
+**Steps.**
+1. Three runtime textures, one per channel group: albedo with height in alpha (`Rgba8Srgb`),
+   normal (`Rgba8Unorm`, tangent-space xy), occlusion, roughness and metallic (`Rgba8Unorm`).
+   Each covers a square ground area at `terrain.vt_texels_per_m` (default 128, about 1.3 texels
+   a centimetre) at mip 0, so a side is at most `VT_MAX_PAGES_PER_SIDE` pages; mip 7 is about
+   one texel a metre. The area is anchored on a grid of half its side and moves when the eye
+   leaves its central half: the three textures are made again at the new anchor (every page
+   stale), counted in `recentres`. With `terrain.vt` off, nothing is created and `fs_terrain`
+   blends per pixel as today.
+2. The composer. One `VtPageProducer` per texture, sharing the terrain feature's GPU state (the
+   tile pool, slot table and layer table) behind an `Arc`. For each `VtPageRequest` it draws one
+   quad into the page's atlas slot, border included: each texel's world position from
+   `texel_uv` and the area, the tile and weights under it, and the same `shade_layers` blend as
+   `fs_terrain` (the material's `mat_terrain_layer` with the texel's own uv differences), then
+   road paint (already in the weights). One WGSL source holds the
+   blend for both paths, so the per-pixel and composed results cannot drift. A page over ground
+   with no resident tile is drawn as the layer table's unpainted surface and stays stale until
+   a tile arrives. At most `terrain.vt_pages_per_frame` pages a texture a frame (the renderer's
+   cap still applies).
+3. Shading. With `terrain.vt` on, `fs_terrain` samples the three textures (`vt_sample`) at the
+   ground position and writes the VT feedback for the albedo texture only (the other two ask
+   for the same pages through the same keys: the composer composes a page in all three
+   whenever any asks for it). The G-buffer output is unchanged in form.
+4. Invalidation. A tile arriving, leaving or changing revision and a paint or road re-cook
+   (`invalidate_ground`) invalidate the pages over their ground rectangle in all three textures.
+5. Marks. The producers refuse stamps (`accept_stamps` is `false`) until TERR-38.
+6. The drive. `tests/vt_drive.rs` runs REND-04's CPU twin of the feedback pass at 1080p over a
+   terrain-sized area at 300 km/h for 90 s, with composition completing in the frame it is
+   asked for up to the cap; it reports `terrain.vt_miss_ratio` (the share of screen pixels whose
+   wanted mip has not been composed for more than 3 frames) against the 1% row and 3% limit.
+7. Counters and stats: `terrain.vt_composed`, `terrain.vt_recomposed`, `terrain.vt_recentres`;
+   a `terrain.vt_compose` GPU timestamp scope
+   around the compose passes.
+
+**Tests.**
+- Units (`src/vt.rs`): the area's anchor and recentring, and a request's ground rectangle.
+- `tests/vt.rs`: `pages_over_resident_tiles_compose_once`, `a_paint_edit_recomposes_only_its_pages`,
+  `a_tile_arriving_recomposes_its_unpainted_pages`, `recentring_makes_every_page_stale`,
+  `vt_off_creates_nothing`.
+- `tests/vt_gpu.rs` (lavapipe): `composed_pages_match_the_per_pixel_blend`: a painted hill drawn
+  with `terrain.vt` on and off; the G-buffer's albedo and roughness agree within 2 codes where
+  the wanted mip is resident, and the composed atlas texels match a CPU evaluation of the blend.
+- `tests/vt_drive.rs`: `drive_300_miss_ratio_is_under_its_limit` (the gate) and the figure
+  printed against the target.
+
+**Settings.** `terrain.vt` (bool, default on, restart), `terrain.vt_texels_per_m` (16 to 256,
+default 128, restart); `terrain.vt_pages_per_frame` made `live: true`. `terrain.vt_cache_size`
+stays unread: the atlas is the renderer's, shared with cooked textures (REND-44); a person
+decides whether to retire it or read it as terrain's share.
+
+**Done when.** `cargo test -p euc_terrain_render -p euc_terrain`; the drive's miss ratio under
+the 3% limit; `cargo run -p xtask -- ci`.
+
+**Review.** The composed and per-pixel paths share one blend source. No per-frame CPU allocation
+in the composer (invariant 5). `terrain.vt_compose` on reference hardware is REND-43's run, not
+this WP's.
+
+**Built.** As the steps say, with these changes, each for a reason found in the build:
+- Step 1's area. A texture of 2^20 texels a side (8 km at 128 texels a metre) has a page table
+  of 8,192² entries, 256 MB on the GPU and twice that on the CPU for each of the three, so each
+  texture is 2^17 texels (`VT_TEXELS`, 1,024 pages, about 5 MB of table) and covers 1,024 m at
+  the default. Remaking all three at every recentre would blank the ground every 3 s at
+  300 km/h, so the textures wrap (`VtAddress::Wrap`) and the area moves in steps of an eighth of
+  its side (`VtArea`): only the strips that came in are composed again, counted in
+  `terrain.vt_recentres`. Ground outside the area, and a band of `VT_EDGE` (1/32 of the side)
+  along its edge where the wrap puts the far side beside the near, blends per pixel.
+- Step 3's feedback. Each texture's pages are asked for only by its own feedback, so the three
+  write it in turn, frame by frame (as a material with several virtual textures does), not the
+  albedo alone.
+- Step 2's cap. The renderer had only its own cap, so `VirtualTextureDesc` gains
+  `max_composed_per_frame` (`with_compose_cap`), which `terrain.vt_pages_per_frame` sets;
+  changing it makes the textures again at the next frame.
+- The normal texture holds the blend's tangent-space normal as xyz, not xy, so the G-buffer
+  normalises the same vector the per-pixel path does.
+- Composed pages see the ground from straight above at time 0 (`compose_surface`): a Terrain
+  material that reads the view direction, the time or the world position other than through
+  the ground's uv shades differently in the two paths.
+- Stages: `cdlod_vt` (the G-buffer read, both paths, `info.w` choosing) and `vt_albedo`,
+  `vt_normal`, `vt_orm` (the compose stages, the material runtime's new `TerrainStage::targets`
+  for their one colour target and no depth). With `terrain.vt` off the feature registers
+  `cdlod` as before. `terrain_vt_stages()` gives a cook the four.
+- The two `tests/vt.rs` files the steps name are one, `tests/vt.rs`, on the GPU: the composer
+  runs only in a renderer. It holds `composed_pages_match_the_per_pixel_blend` (named in the
+  tests list as the `vt_gpu.rs` test), compose-once and a paint edit, a tile arriving, moving a
+  step, and `vt_off_creates_nothing`; `recentring_makes_every_page_stale` became
+  `moving_the_eye_a_step_recomposes_only_the_strip_that_came_in`. The composed atlas is checked
+  through the G-buffer against the per-pixel blend (albedo within 2 codes on flat colour, 12 on
+  the ramp; roughness within 0.02), not texel by texel against a CPU blend.
+
+**Measured.** `tests/vt_drive.rs` (CPU twin, 1080p, resolve feedback read 2 frames late,
+64 pages a frame, 90 s at 300 km/h on a weaving road): `terrain.vt_miss_ratio` 0.58% (row 1%,
+limit 3%); the area moved 77 times; 98,121 pages composed, 179 composed again. The worst single
+frame is 35%, at a step of the area. The test takes about 90 s in a debug build.
+
+**Still open.** `terrain.vt_compose` on reference hardware (REND-43). `terrain.vt_cache_size`
+stays unread: a person decides whether to retire it or read it as terrain's share of the
+renderer's atlas. Persistent marks (TERR-38). The far terrain past the area blends per pixel;
+a clipmap of coarser textures past it is not planned yet.
+
+### TERR-38 Persistent marks in the terrain virtual texture
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | TERR-06 | todo |
+
+**Scope.** Filed by TERR-06's expansion. Terrain's producers take vfx's stamps
+(`accept_stamps`), store each in the cell under its centre (in stamp order, capped per cell),
+draw a cell's marks with their decals' textures after the layer blend whenever a page is
+composed, and save them with the cell's persistence patches, so a tyre track or scorch survives
+page eviction and a cell reload as the module spec says. Gate: a mark stamped, its cell unloaded
+and loaded again, and its pages drawn with it.
+
+**Spec.** "Terrain virtual texture" (persistent marks); world partition's persistence patches.
 
 ### TERR-07 Splines, roads and junctions
 
