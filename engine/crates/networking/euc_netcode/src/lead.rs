@@ -73,14 +73,17 @@ pub struct ProxyLeadStats {
     pub met: u64,
 }
 
+/// A body's position and rotation.
+type Pose = (WorldPos, Quat);
+
 /// The led proxies' state between a lead and its return, with buffers reused.
 #[derive(Default)]
 pub(crate) struct ProxyLead {
     /// Sampled poses, reused.
-    poses: Vec<(Entity, (WorldPos, Quat))>,
+    poses: Vec<(Entity, Pose)>,
     /// The bodies led, where they were, and the kinematic target they had (the newest server
     /// pose, which sync in set), to put back.
-    moved: Vec<(BodyHandle, (WorldPos, Quat), (WorldPos, Quat))>,
+    moved: Vec<(BodyHandle, Pose, Pose)>,
     /// The client's predicted entities.
     predicted: Option<QueryState<Entity, With<Predicted>>>,
     /// The client's own characters, which a led proxy stops at, reused.
@@ -89,7 +92,7 @@ pub(crate) struct ProxyLead {
     shapes: BTreeMap<u64, (ShapeRef, SweepShape)>,
     pub(crate) stats: ProxyLeadStats,
     /// The last physics step's led poses: (entity, tick, pose), reused.
-    pub(crate) last: Vec<(Entity, u64, (WorldPos, Quat))>,
+    pub(crate) last: Vec<(Entity, u64, Pose)>,
 }
 
 impl ProxyLead {
