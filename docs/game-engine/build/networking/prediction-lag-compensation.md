@@ -4615,6 +4615,8 @@ it misses the same two bars. (c) misses them too (1.349 m, −32%). None passes,
 back for a ruling. The real-socket soak was not run: (c)
 and the statics-only form exist only under `test-net`, which no session host may link.
 
+**Ruling (Ollie, 2026-12-16).** Ship (a) as built, with the stop at the client's own characters, on the figures above, though the class-largest and halving bars are not met.
+
 **For a person.** A prediction change: networking code gets a person's review. The ruling to
 make: whether to ship (a) on these figures, with or without the stop at the client's pawn, change
 the cap or the class, or take another option. One seed only so far. The largest class correction is early in the run
