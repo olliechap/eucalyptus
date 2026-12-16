@@ -103,7 +103,12 @@ struct TickModel {
     reports: Vec<(u64, ServerTimingReport)>,
     taken: Vec<TakenInput>,
     step: u64,
+    /// Taps `melee` for one tick every this many ticks (NETC-33's scenario).
+    tap_every: Option<u64>,
 }
+
+/// The button NETC-33's scenario taps.
+const TAP: u8 = 7;
 
 impl TickModel {
     fn new(lead: u64, delay: u64) -> Self {
@@ -119,6 +124,7 @@ impl TickModel {
             reports: Vec::new(),
             taken: Vec::new(),
             step: 100,
+            tap_every: None,
         }
     }
 
@@ -132,9 +138,12 @@ impl TickModel {
         for (_, report) in arrived {
             self.history.ack_through(report.last_input_tick_applied);
         }
-        self.history
-            .push(play_frame(t + self.lead, &self.schema))
-            .unwrap();
+        let mut frame = play_frame(t + self.lead, &self.schema);
+        if let Some(every) = self.tap_every {
+            // A one-tick tap of `melee`.
+            frame.set_button(TAP, (t + self.lead).is_multiple_of(every));
+        }
+        self.history.push(frame).unwrap();
         let mut bytes = Vec::new();
         self.sender
             .encode(
@@ -1684,4 +1693,50 @@ fn late_claims_are_handed_over_for_synthesised_ticks_only() {
     b.drain_late_claims(&mut out);
     let got: Vec<(u64, bool)> = out.iter().map(|l| (l.tick, l.repeat)).collect();
     assert_eq!(got, vec![(11, true)]);
+}
+
+/// NETC-33's data: one-tick taps at 1% loss. A tap is lost when its tick runs on a synthesised
+/// frame. Prints, per (lead, delay) and loss pattern, the taps made and lost.
+#[test]
+#[ignore = "NETC-33 measurement"]
+fn one_tick_taps_at_one_percent_loss() {
+    const TICKS: u64 = 200_000;
+    const EVERY: u64 = 11;
+    for (lead, delay) in [(2, 1), (3, 1), (4, 2), (6, 4)] {
+        for bursty in [false, true] {
+            let mut m = TickModel::new(lead, delay);
+            m.tap_every = Some(EVERY);
+            let mut rng = Rng::stream(33, StreamId(u64::from(bursty)));
+            // Bursty: Gilbert-Elliott, 1% overall, bursts of 4 on average.
+            let mut bad = false;
+            for _ in 0..TICKS {
+                let lost = if bursty {
+                    bad = if bad {
+                        rng.f64() < 0.75
+                    } else {
+                        rng.f64() < 0.01 / 4.0 / 0.99
+                    };
+                    bad
+                } else {
+                    rng.f64() < 0.01
+                };
+                m.tick(lost);
+            }
+            let (mut taps, mut lost, mut synthesized) = (0u64, 0u64, 0u64);
+            for (i, taken) in m.taken.iter().enumerate() {
+                let tick = 100 + i as u64;
+                let synth = matches!(taken, TakenInput::Synthesized(_));
+                synthesized += u64::from(synth);
+                if tick < 200 || !tick.is_multiple_of(EVERY) {
+                    continue;
+                }
+                taps += 1;
+                lost += u64::from(!taken.frame().button(TAP));
+            }
+            println!(
+                "NETC-33 lead {lead} delay {delay} {}: {synthesized} of {TICKS} ticks synthesised, {lost} of {taps} taps lost",
+                if bursty { "bursty" } else { "iid" }
+            );
+        }
+    }
 }

@@ -3928,6 +3928,26 @@ with no lost press, and `cargo run -p xtask -- ci`.
 
 **Review.** An input-wire change: networking code gets a person's review.
 
+**Data (2026-12-16, for the plan ruling).** `one_tick_taps_at_one_percent_loss` (ignored, in
+`tests/input_pipeline.rs`) runs NETC-02's per-tick model for 200,000 ticks with a one-tick tap
+of a button every 11 ticks, at 1% loss, and counts taps whose tick ran on a synthesised frame:
+
+| lead, delay (ticks) | 1% independent loss | 1% in bursts (mean 4 packets) |
+|---|---|---|
+| 2, 1 | 2 of 18,172 lost | 141 of 18,172 lost (0.78%) |
+| 3, 1 | 0 | 108 (0.59%) |
+| 4, 2 | 0 | 109 (0.60%) |
+| 6, 4 | 0 | 104 (0.57%) |
+
+Independent loss almost never runs a tick synthesised (the redundant frames cover it); the same
+1% in bursts loses about one tap in 170 whatever the lead. So the WP's condition holds for bursty
+loss. Proposed plan for the ruling: each frame
+carries a 4-bit "presses since the last acked frame" count for each button the schema marks
+`tap` (none by default, so no frame grows), and the server, on the first real frame after a
+synthesised run, applies a press for each tapped button whose count rose while its frame was
+missing. Wire version bump; the anti-cheat input checks read the count as a press. For a person:
+rule on the plan (or on leaving it: 0.6% of taps under bursty 1% loss).
+
 ### NETC-34 Verdict-only late claims
 
 | Milestone | Size | Depends on | Status |
