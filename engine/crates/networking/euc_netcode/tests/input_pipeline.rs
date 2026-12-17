@@ -1695,48 +1695,144 @@ fn late_claims_are_handed_over_for_synthesised_ticks_only() {
     assert_eq!(got, vec![(11, true)]);
 }
 
-/// NETC-33's data: one-tick taps at 1% loss. A tap is lost when its tick runs on a synthesised
-/// frame. Prints, per (lead, delay) and loss pattern, the taps made and lost.
+/// NETC-33: one-tick taps at 1% loss, counted as the game sees them (a button going down in
+/// the frames the server hands out), with and without the tap counts. Without them, a tap whose
+/// tick ran on a synthesised frame is lost; with them, it is applied when real input returns.
+fn taps_seen(lead: u64, delay: u64, bursty: bool, counted: bool, ticks: u64) -> (u64, u64) {
+    const EVERY: u64 = 11;
+    let mut m = TickModel::new(lead, delay);
+    m.tap_every = Some(EVERY);
+    if counted {
+        m.schema = m.schema.clone().with_taps(&["melee"]).unwrap();
+        m.server = buffer(&m.schema);
+        m.history.set_tap_buttons(m.schema.tap_mask());
+    }
+    let mut rng = Rng::stream(33, StreamId(u64::from(bursty)));
+    // Bursty: Gilbert-Elliott, 1% overall, bursts of 4 on average.
+    let mut bad = false;
+    for _ in 0..ticks {
+        let lost = if bursty {
+            bad = if bad {
+                rng.f64() < 0.75
+            } else {
+                rng.f64() < 0.01 / 4.0 / 0.99
+            };
+            bad
+        } else {
+            rng.f64() < 0.01
+        };
+        m.tick(lost);
+    }
+    let (mut made, mut seen, mut down) = (0u64, 0u64, false);
+    for (i, taken) in m.taken.iter().enumerate() {
+        let tick = 100 + i as u64;
+        if tick >= 200 && tick.is_multiple_of(EVERY) {
+            made += 1;
+        }
+        let now = taken.frame().button(TAP);
+        if tick >= 200 && now && !down {
+            seen += 1;
+        }
+        down = now;
+    }
+    (made, seen)
+}
+
+#[test]
+fn tap_counts_recover_taps_lost_to_bursty_loss() {
+    let (made, seen) = taps_seen(3, 1, true, false, 40_000);
+    assert!(
+        seen < made,
+        "bursty loss lost no taps without counts: the test proves nothing"
+    );
+    let (made, seen) = taps_seen(3, 1, true, true, 40_000);
+    assert_eq!(seen, made, "with tap counts every tap is seen");
+}
+
+/// NETC-33's data: prints, per (lead, delay) and loss pattern, the taps made and lost with and
+/// without tap counts over 200,000 ticks.
 #[test]
 #[ignore = "NETC-33 measurement"]
 fn one_tick_taps_at_one_percent_loss() {
-    const TICKS: u64 = 200_000;
-    const EVERY: u64 = 11;
     for (lead, delay) in [(2, 1), (3, 1), (4, 2), (6, 4)] {
         for bursty in [false, true] {
-            let mut m = TickModel::new(lead, delay);
-            m.tap_every = Some(EVERY);
-            let mut rng = Rng::stream(33, StreamId(u64::from(bursty)));
-            // Bursty: Gilbert-Elliott, 1% overall, bursts of 4 on average.
-            let mut bad = false;
-            for _ in 0..TICKS {
-                let lost = if bursty {
-                    bad = if bad {
-                        rng.f64() < 0.75
-                    } else {
-                        rng.f64() < 0.01 / 4.0 / 0.99
-                    };
-                    bad
-                } else {
-                    rng.f64() < 0.01
-                };
-                m.tick(lost);
+            for counted in [false, true] {
+                let (made, seen) = taps_seen(lead, delay, bursty, counted, 200_000);
+                println!(
+                    "NETC-33 lead {lead} delay {delay} {} {}: {} of {made} taps lost",
+                    if bursty { "bursty" } else { "iid" },
+                    if counted { "with counts" } else { "without" },
+                    made.saturating_sub(seen)
+                );
             }
-            let (mut taps, mut lost, mut synthesized) = (0u64, 0u64, 0u64);
-            for (i, taken) in m.taken.iter().enumerate() {
-                let tick = 100 + i as u64;
-                let synth = matches!(taken, TakenInput::Synthesized(_));
-                synthesized += u64::from(synth);
-                if tick < 200 || !tick.is_multiple_of(EVERY) {
-                    continue;
-                }
-                taps += 1;
-                lost += u64::from(!taken.frame().button(TAP));
-            }
-            println!(
-                "NETC-33 lead {lead} delay {delay} {}: {synthesized} of {TICKS} ticks synthesised, {lost} of {taps} taps lost",
-                if bursty { "bursty" } else { "iid" }
-            );
         }
     }
+}
+
+#[test]
+fn tap_counts_change_nothing_for_a_schema_without_taps() {
+    let plain = typical_schema();
+    let tapped = plain.clone().with_taps(&["melee", "jump"]).unwrap();
+    assert_eq!(plain.tap_mask(), 0);
+    assert_ne!(
+        plain.hash(),
+        tapped.hash(),
+        "both ends must agree on the taps"
+    );
+    assert!(plain.clone().with_taps(&["nope"]).is_err());
+    // Without taps a frame's bytes are as before: counts set by hand are not written.
+    let mut f = play_frame(500, &plain);
+    let before = raw_message(&f, &plain);
+    f.tap_counts = 0xf;
+    assert_eq!(raw_message(&f, &plain), before);
+}
+
+#[test]
+fn tap_counts_survive_the_wire_and_wrap() {
+    let schema = typical_schema().with_taps(&["melee", "jump"]).unwrap();
+    let mut history = InputHistory::new(64);
+    history.set_tap_buttons(schema.tap_mask());
+    let mut presses = 0u64;
+    for tick in 100..140u64 {
+        let mut f = play_frame(tick, &schema);
+        let down = tick.is_multiple_of(2);
+        f.set_button(TAP, down);
+        presses += u64::from(down);
+        history.push(f).unwrap();
+    }
+    let newest = history.get(139).unwrap().clone();
+    assert_eq!(
+        newest.tap_count(TAP, schema.tap_mask()),
+        Some((presses % 16) as u8)
+    );
+    assert!(newest.tap_count(2, schema.tap_mask()).is_some());
+    assert_eq!(newest.tap_count(0, schema.tap_mask()), None);
+    let bytes = message(
+        &[history.get(138).unwrap().clone(), newest.clone()],
+        &schema,
+    );
+    let frames = decode_input_message(&bytes, &schema).unwrap();
+    assert_eq!(frames.last().unwrap().tap_counts, newest.tap_counts);
+}
+
+#[test]
+fn forged_tap_counts_are_held_to_the_run() {
+    let schema = typical_schema().with_taps(&["melee"]).unwrap();
+    let mut b = buffer(&schema);
+    let mut f = play_frame(100, &schema);
+    f.tap_counts = 0;
+    b.receive(&raw_message(&f, &schema), 100.0, 99);
+    assert!(matches!(b.take(100).unwrap(), TakenInput::Real(_)));
+    // Two ticks synthesised, then a frame claiming 9 presses: at most one is applied.
+    for t in 101..103 {
+        assert!(matches!(b.take(t).unwrap(), TakenInput::Synthesized(_)));
+    }
+    let mut f = play_frame(103, &schema);
+    f.set_button(TAP, false);
+    f.tap_counts = 9;
+    b.receive(&raw_message(&f, &schema), 103.0, 102);
+    let taken = b.take(103).unwrap();
+    assert!(taken.frame().button(TAP), "the recovered press is applied");
+    assert_eq!(b.stats().recovered_taps, 1);
+    assert_eq!(b.stats().tap_overflow, 8);
 }
