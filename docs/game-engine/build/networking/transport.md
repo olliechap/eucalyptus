@@ -2459,9 +2459,12 @@ provider is the same struct. ring's provider cannot be built without the depreca
 (its random and key providers are private), so the other two ways to stay on ring are a fork or
 a pin below 0.23.48, which would hold back rustls' security fixes. Checks: `cargo clippy -p
 euc_tls --all-features --all-targets -D warnings`, `cargo test -p euc_tls --all-features`, `cargo
-deny check` (advisories, bans, licences, sources ok). For a person: rule on staying on ring
-(this), another provider (aws-lc-rs is banned; a post-quantum one would be a new crate), or a
-pin; record the ruling here.
+deny check` (advisories, bans, licences, sources ok). **Ruling (delegated, Decision Maker, 2026-12-17).** Stay on ring: rustls 0.23.49 with the one
+allowed `default_provider()` call in `euc_tls::provider()`; no pin below 0.23.48 (it would hold
+back rustls' security fixes) and no other provider (aws-lc-rs is banned; ring also serves wasm32
+and the packet AEAD). The deprecation is about post-quantum key exchange, which bounds TLS
+(telemetry, online services), not game traffic. Only rustls moves in `Cargo.lock`. Post-quantum
+key exchange is filed as TRAN-48.
 
 ### TRAN-41 The dedicated server reads `net.trusted_gateways`
 
@@ -2645,6 +2648,24 @@ still wiping the buffer it parsed.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway"); TLS
 (`euc_tls`).
+
+### TRAN-48 Hybrid post-quantum key exchange in `euc_tls`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | TRAN-40 | todo |
+
+**Goal.** Filed by TRAN-40's ruling (Decision Maker, 2026-12-17). `euc_tls` offers hybrid
+X25519MLKEM768 first, keeping ring's provider: a `SupportedKxGroup` of ring's X25519 and a
+RustCrypto `ml-kem` (MIT OR Apache-2.0) placed first in the provider's `kx_groups`, on native
+and wasm32. **Needs a crate ruling** for `ml-kem` before any code. Taken sooner if rustls 0.24
+drops ring.
+
+**Done when.** The crate ruling is recorded; a handshake against a peer offering only
+X25519MLKEM768 and one offering only X25519 both pass; wasm32 builds; `cargo run -p xtask -- ci`
+passes with cargo-deny.
+
+**Spec.** [transport.md](../../modules/networking/transport.md) (`euc_tls`); TELE-03, TRAN-40.
 
 ## Module rules for implementers
 
