@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); crowd parts (CHAR-32); alpha-cut crowd parts (CHAR-35) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31); crowd parts (CHAR-32); alpha-cut crowd parts (CHAR-35); skin on crowd bodies (CHAR-33) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -52,8 +52,11 @@
 - Alpha-cut crowd parts (CHAR-35, review): a crowd mesh part with a coverage
   (`Crowds::set_part_coverage`) is cut in `char.crowd`, the renderer's shadow views and
   lighting's maps, on the promoted character and in a masked impostor bake.
+- Skin on crowd bodies (CHAR-33, review): a crowd member with a skin profile
+  (`Crowds::set_skin`, or its entity's `CharacterSkin`) draws its first part with skin model 1,
+  its family and its bind-pose curvature, as its promoted character does.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
-  skipping unseen skinning, `CharacterLodChain`, skin on crowd bodies (CHAR-33), variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
+  skipping unseen skinning, `CharacterLodChain`, variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 12 keys, 6 live
   (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.lod2_cap`, `r.char.crowd_fade_pct`,
   `r.char.lod2_cap_margin_pct`, `r.char.crowd_switch_frames`): `r.char.debug_view` is read, but it is a
@@ -3811,21 +3814,363 @@ Data formats: the variant table; Implementation status: part materials).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-32, CHAR-02 | todo |
+| P5 | M | CHAR-32, CHAR-35, CHAR-02 | review |
 
-**Scope.** Filed by `reviews/p5/char26-expansion-ruling.md` (R2). Crowd bodies draw the standard
-model, so a pedestrian's face and hands lose the pre-integrated skin its promoted character has.
-Shade a crowd mesh's skin part with model 1:
-- the model word with a family, from the mesh part or the variant, chosen when this is expanded;
-- the bind-pose curvature per vertex reaching `vs_crowd`;
-- the `SkinProfile` the character form uses.
+**Goal.** Crowd bodies draw the standard model, so a pedestrian's face and hands lose the
+pre-integrated skin its promoted character has. Give a crowd member a `SkinProfile`
+(`Crowds::set_skin`, or its entity's `CharacterSkin`, the component its character form reads). Draw
+its first mesh part with skin model 1:
+- the model word with the profile's family;
+- the bind-pose curvature per vertex, reaching the crowd vertex stage through a curvature vertex
+  buffer;
+- the family's layer of the one skin table, handed to lighting for crowd-only scenes too.
 
-`r.char.debug_view` `profile` then colours crowd bodies by family, as it colours characters.
-Gate: a crowd body's skin part matches its character twin under the skin model's CPU twin, and a
-promoted pedestrian keeps its family.
+`r.char.debug_view` `profile` then colours a crowd body's skin part by family. Members without a
+profile keep CHAR-35's exact path and bytes. Ruling: `reviews/p5/char33-expansion-ruling.md` (R1
+to R17).
+
+**Read first.**
+- The ruling, and `reviews/p5/char35-expansion-ruling.md` (R3, R4, R7 and R11).
+- Module spec: Implementation status (CHAR-02's skin paragraph, part materials (CHAR-19), CHAR-32,
+  CHAR-35); How it works: Skin (the G-buffer layout) and Crowds; Known traps; Human review
+  required.
+- CHAR-02, CHAR-14, CHAR-32 and CHAR-35 in this build spec, with their `Built` paragraphs.
+- Code:
+  - `euc_char_render`:
+    - `src/skin.rs`, `src/lut.rs`, `src/components.rs`;
+    - `src/feature.rs`: `DRAW_WGSL` (`CharOut`, `vs_deformed`, `fs_character`), `Characters`
+      (`add_mesh`, `set_skin`, `wait_for_skin_lut`), `CharacterFeature` (constructors),
+      `extract`, `sync_crowds`, `prepare` (`any_skin`, `write_skin_lut`, the crowd block),
+      `build_characters` (the table import), `build_crowd`, `register`, `destroy`;
+    - `src/crowd.rs`: `VS_CROWD_WGSL`, `CROWD_CUT_WGSL`, `crowd_vertex_layout`, `CrowdRenderBatch`,
+      `BatchDraw`, `MeshEntry`, `Member`, `add_mesh`, `prepare`, `push_entry`, and the unit test
+      `crowd_cut_vertex_is_vs_crowd_but_its_cutoff`;
+    - `tests/skin.rs` (all of it), `tests/crowds.rs` (`compare`, `assert_twins`),
+      `tests/crowd_cut_parts.rs` (rigs, coverage texels, promotion helpers);
+  - `euc_renderer`: `mesh.rs` (`SKINNED_STRIDE`, `SKINNED_UV1_OFFSET`), `deferred::model_word`;
+  - `euc_rhi`: `set_vertex_buffer`, `draw_indexed`, `BufferUsage::VERTEX`.
+
+**Change.**
+- `euc_char_render`:
+  - `src/crowd.rs`:
+    - the member's profile, `set_skin` and `skin` (R2, R4), and the link to the feature's
+      `Characters` for the family (R8);
+    - each `MeshEntry`'s curvature and its first element in the curvature buffer, computed in
+      `add_mesh` (R6);
+    - the part-0 G-buffer entry's skin word, `CrowdRenderBatch::skin`, and `BatchDraw`'s
+      curvature offset (R5, R6);
+    - `CROWD_SKIN_MODEL_WGSL` (`vs_crowd_skin_model`, `vs_crowd_skin_model_cut`) and the
+      curvature vertex layout (R6, R7);
+    - the rustdoc of `set_skin`, `skin`, `CrowdRenderBatch` and the module doc.
+  - `src/feature.rs`:
+    - `Characters::set_skin`'s family tail as one `pub(crate)` function both handles call, and the
+      link in every `CharacterFeature` constructor (R8);
+    - `ExtractedCrowd`'s profile, the crowd query and `sync_crowds` (R9);
+    - the `char.crowd_curvature` buffer (written in `prepare` when a mesh was added, freed in
+      `destroy`);
+    - the pipelines `char.crowd_skin_model` and `char.crowd_skin_model_cut` (R7);
+    - `build_crowd`'s pipeline choice, vertex buffers and table import (R6, R7, R8);
+    - `prepare`'s table write for crowd skin (R8).
+  - `src/components.rs`: `CharacterSkin`'s rustdoc (R4).
+  - `src/lib.rs`: the crate doc's list of what is built.
+- Tests:
+  - new: `euc_char_render/tests/crowd_skin.rs`;
+  - new unit test in `src/crowd.rs`.
+
+  No existing test changes.
+- Docs as Step 8 lists.
+
+No `Cargo.toml`, settings file, crate, third-party dependency, golden, baseline or budget row
+changes. No existing WGSL text, bind group layout or pipeline changes: `VS_CROWD_WGSL`,
+`CROWD_SKIN_WGSL`, `CROWD_CUT_WGSL`, `DRAW_WGSL` and `COVERAGE_WGSL` are byte for byte the same.
+`euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_materials`, `euc_geometry`, `euc_geometry_build`,
+`euc_animation`, `euc_population` and `euc_client` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render::crowd
+pub struct CrowdRenderBatch {
+    pub mesh: CrowdMeshId,
+    pub atlas: CrowdAtlasId,
+    pub part: u32,
+    pub first_instance: u32,
+    pub instances: u32,
+    pub cut: bool,
+    /// The batch draws part 0 and at least one of its members has a skin profile (CHAR-33).
+    pub skin: bool,
+}
+
+impl Crowds {
+    /// Draws the member's first mesh part with the skin model and `profile`, or the standard
+    /// model for `None`, as `Characters::set_skin` draws a character's first part. Refuses, in
+    /// order: a path that is not finite and positive (`InvalidSkin`), an unknown member
+    /// (`UnknownCrowd`).
+    pub fn set_skin(&self, id: CrowdId, profile: Option<SkinProfile>) -> Result<(), CharacterError>;
+    pub fn skin(&self, id: CrowdId) -> Option<SkinProfile>;
+}
+```
+
+An ECS crowd body takes its entity's `CharacterSkin`. If a name or signature must differ to fit the
+code, change the spelling, not the meaning, and say so in the PR.
+
+**Steps.**
+1. **The profile** (R2, R4, R8): `set_skin`, `skin`, the member state, the family function and the
+   link. Run `cargo test -p euc_char_render`. Every existing test must pass unchanged.
+2. **The word and the batches** (R5): the part-0 G-buffer word and `CrowdRenderBatch::skin`.
+3. **The curvature and the pipelines** (R6, R7): curvature in `add_mesh`, `char.crowd_curvature`,
+   `CROWD_SKIN_MODEL_WGSL`, the two pipelines, `build_crowd`. Then
+   `crowd_skin_model_vertex_is_vs_crowd_but_its_curvature`,
+   `crowd_skin_is_validated_and_kept_per_member` and
+   `a_crowd_skin_part_writes_its_character_twin_s_word_and_curvature`. If the offset draw is
+   refused, take the ruling's R6 fallback and say so.
+4. **The table** (R8): the write and the import. Then `a_lit_crowd_face_matches_the_skin_model_twin`.
+5. **Bytes and cuts** (R10, R11): `crowd_skin_leaves_every_other_byte_alone` and
+   `a_cut_skin_part_keeps_its_cut_and_its_word`. Run `cargo test -p euc_char_render`.
+6. **ECS, promotion and `profile`** (R5, R9): `a_promoted_pedestrian_keeps_its_family` and
+   `profile_colours_crowd_skin_by_family`.
+7. **Checks**: every command under Done when, the web profile run included.
+8. **Docs** (R16, R17):
+   - Module spec:
+     - a new Implementation status paragraph after CHAR-35's: "Done (skin on crowd bodies,
+       CHAR-33, in review)", in the terms above. It carries:
+       - the measured numbers;
+       - the PSO change;
+       - R16's person checks and records;
+       - "Provisional on CHAR-32 and CHAR-35 (and CHAR-07, CHAR-08, CHAR-25, CHAR-26, CHAR-28,
+         CHAR-29, CHAR-31 and ANIM-11), all in review".
+     - "Still to do":
+       - drop "skin on crowd bodies and their `profile` colours (CHAR-33), ";
+       - after "a crowd part coverage per outfit rather than per mesh part", add ", skin on a
+         part other than a mesh's first (characters and crowds), skin shading on crowd
+         impostors, crowd members in the skin family conflict report".
+
+     Do not edit CHAR-02's or any other existing paragraph, the LOD table, "Risks and open
+     questions", Design decisions, Human review required, Known traps, Invariants, Data formats,
+     the Public API sketch or the Definition of done boxes.
+   - Build spec:
+     - this WP's Status and its `Built` paragraph, with the PSO change;
+     - "Where the code stands": a bullet after CHAR-35's, "Skin on crowd bodies (CHAR-33,
+       review): a crowd member with a skin profile (`Crowds::set_skin`, or its entity's
+       `CharacterSkin`) draws its first part with skin model 1, its family and its bind-pose
+       curvature, as its promoted character does";
+     - in "Missing", drop "skin on crowd bodies (CHAR-33), ";
+     - the Level now row gains "; skin on crowd bodies (CHAR-33)".
+   - `progress.md` and `docs/what-to-use.md`, as the ruling's table says.
+
+**Tests.** Generated neutral data only: `tests/skin.rs`'s spheres and face, CHAR-07's bar,
+CHAR-35's checker, and grey and plain coloured materials. No names from any game. GPU tests return
+early with no adapter, and ran on lavapipe here. The rig is `tests/skin.rs`'s (characters, crowds
+and lighting with a sun and a black sky, captures of `LIT_HDR`, `GBUFFER_ALBEDO`, `GBUFFER_NORMAL`
+and `GBUFFER_EMISSIVE`, the skin model registered), with a crowd atlas added.
+
+The test data:
+- **"The headed bar"**:
+  - part 0 is a sphere of radius 0.09 m (`tests/skin.rs`'s `uv_sphere`, not welded to the bar),
+    its centre 0.1 m above the bar's top, every vertex weighted 1.0 to the bar's upper joint;
+  - part 1 is CHAR-07's bar.
+
+  Its crowd form takes CHAR-07's two-joint atlas. Its character twin is the same `MeshData` added
+  with `Characters::add_mesh`, spawned with `spawn_parts([skin, grey])`, posed with the atlas's
+  rows (`sample_rows`) and given the same profile with `Characters::set_skin`. `skin` is
+  `SkinProfile::with_albedo([0.75, 0.5, 0.4]).standard_material()`, and grey is (0.5, 0.5, 0.5).
+- **"The face"** is `tests/skin.rs`'s `lit_face` head (a head, a nose and two ears in family 2,
+  path [1.2, 0.5, 0.3] mm). As a crowd mesh it has one joint, with an atlas whose only clip is the
+  bind row.
+- **"The head"** is the pixels whose decoded word is skin in the character twin's capture. Every
+  head used has more than 400 pixels; the test asserts that first. If it is smaller, move the
+  member nearer or use a view of up to 256 × 256. That is not a loosening.
+
+`euc_char_render` unit test (a new function in `crowd.rs`'s test module):
+- `crowd_skin_model_vertex_is_vs_crowd_but_its_curvature`:
+  - `vs_crowd_skin_model`'s text is `vs_crowd`'s with only three changes: the name, the added
+    parameter `@location(6) curvature: f32,` after the tangent's, and `word, 0.0, world` for
+    `word, curvature, world`;
+  - `vs_crowd_skin_model_cut`'s is `vs_crowd_cut`'s with the same three.
+
+`euc_char_render/tests/crowd_skin.rs` (GPU):
+- `crowd_skin_is_validated_and_kept_per_member`:
+  - **refusals**: a path with NaN, 0 or −1 gives `InvalidSkin` (for an unknown member too, so the
+    order holds); an unknown member gives `UnknownCrowd`;
+  - **read-back**: `skin` reads back, and `None` removes it. A despawned member's id is refused;
+  - **batches**: with members of the headed bar in view, one with a profile, part 0's batch has
+    `skin: true` and part 1's `false`. With no profile, every batch is `false`. `stats().batches`
+    and every batch's part, first instance, count and `cut` equal the run with no profile;
+  - **the table**: after `Crowds::set_skin` with a family's new path, `Characters::wait_for_skin_lut`
+    returns and `skin_lut_pending()` is 0.
+- `a_crowd_skin_part_writes_its_character_twin_s_word_and_curvature`. CHAR-07's four
+  `(phase, facing)` poses of the headed bar, crowd member and twin both in family 5:
+  - CHAR-07's `compare` on Albedo, Normals and Depth: at most 1% of covered pixels differ, and
+    channels by at most 2/255;
+  - the decoded model words are equal on all but at most 1% of the pixels both cover. Head pixels
+    are `(SKIN_MODEL_ID, 5)` and bar pixels `(0, 0)`, in both;
+  - on every head pixel of both, the slot (`GBUFFER_NORMAL` w) is within one f16 step of
+    `curvature_slot(1.0 / 0.09)`, as `skin_word_carries_family_and_curvature` checks a
+    character's;
+  - the worst share, channel and slot error are printed.
+- `a_lit_crowd_face_matches_the_skin_model_twin`. The face as a crowd body, **with no character in
+  the scene**, lit by the sun alone. `Characters::wait_for_skin_lut` is called right after
+  `Crowds::set_skin`, before any frame:
+  - every skin pixel is within `FACE_RELATIVE` × expected + `FACE_FLOOR` of `tests/skin.rs`'s CPU
+    twin (`skin_lut_layer`, `skin_lut_sample`, the dielectric `brdf_cos`), in every channel;
+  - there are more than 400 skin pixels, and more than 5 lit past the terminator;
+  - the same face as a character, in a run of its own, has the same skin pixel count within 1%.
+  - The worst relative error is printed.
+- `crowd_skin_leaves_every_other_byte_alone`. **First**, the headed bar with no profile, in two
+  runs: never given a profile, and given one then `None`. Each run is checked with
+  `r.char.debug_view` `off` and with `profile`:
+  - the Albedo, Normals, Depth, Emissive and InstanceIds captures, a renderer shadow view and
+    CHAR-25's cascade are bit-identical to the first run's;
+  - `batches()` and `shadow_stats()` are equal, with every `skin` false.
+
+  **Then** two members of the headed bar side by side, A and B, and C, a member of CHAR-32's
+  split bar (a second mesh) apart. Two runs, A with a profile and A without:
+  - every pixel outside A's, and every shadow and cascade texel, is bit-identical between the two
+    runs. B shares A's skin batch in the first run;
+  - C's batches are equal in the two runs.
+- `a_cut_skin_part_keeps_its_cut_and_its_word`. The headed bar, part 0 with CHAR-35's checker
+  coverage at cutoff 0.5, crowd member and twin both in family 5 (the twin's part 0 cut with
+  `Characters::set_part_coverage`):
+  - CHAR-07's `compare` on Albedo, Normals and Depth: at most 1% and 2/255;
+  - in both, the cut keeps 30 to 70% of the head's pixels;
+  - every kept head pixel decodes `(SKIN_MODEL_ID, 5)`, with its slot within one f16 step of
+    `curvature_slot(1.0 / 0.09)`;
+  - the batch is `{ cut: true, skin: true }`.
+- `a_promoted_pedestrian_keeps_its_family`. ECS entities of the headed bar in a row, as
+  CHAR-32's promotion test promotes them (CHAR-26's mechanism), each with a `CrowdCharacter`, a
+  `SkinnedCharacter` of the twin mesh and a `CharacterSkin`. There are four, in families 3, 7, 11
+  and 15, and a fifth with no `CharacterSkin`. Steps: crowd, character, crowd, character, crowd:
+  - at each step, each entity's head centre decodes `(SKIN_MODEL_ID, family)`, and the fifth's
+    `(0, 0)`. Every entity is promoted twice, and there are 0 mismatches;
+  - on the family-7 entity, the head pixels of the last crowd frame and the first character frame
+    are each within the CPU twin's bound (`FACE_RELATIVE`, `FACE_FLOOR`);
+  - changing its `CharacterSkin` to family 9 while it is a crowd body shows `(1, 9)` the next
+    frame. Removing the component shows `(0, 0)` the next frame.
+- `profile_colours_crowd_skin_by_family`. Under `r.char.debug_view` `profile`: crowd members of
+  the headed bar in families 2 and 9 and one without a profile, and a character twin in family 2:
+  - the family-2 crowd head's albedo equals the family-2 character head's within 2/255, and
+    differs from the family-9 head's;
+  - the head of the member without a profile is grey (188 ± 2), as `profile_debug_view_colours_by_family`
+    has a character without skin;
+  - turning the view `off` restores each crowd body's own albedo, byte for byte.
+
+Existing tests: none changes (R14).
+
+**Settings.** None. `cargo run -p xtask -- check-settings` passes unchanged.
+
+**Done when.**
+- `cargo test -p euc_char_render`: unit tests, `crowd_skin`, `skin`, `crowd_cut_parts`,
+  `crowd_parts`, `crowds`, `crowd_variants`, `crowd_fade`, `crowd_switch`, `crowd_impostors`,
+  `crowd_shadows`, `ecs_tiers`, `ecs`, `parts`, `map_shadows`, and every existing test.
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_skin --test skin --test crowd_cut_parts`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_client --test crowd_frames --test population_tiers` (unchanged)
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - no existing test changed;
+  - no `Cargo.toml` or settings file changed;
+  - no existing WGSL text, bind group layout or pipeline changed;
+  - no file changed in `euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_materials`,
+    `euc_geometry`, `euc_geometry_build`, `euc_animation`, `euc_population` or `euc_client`;
+  - no golden, baseline, budget row or protected path changed.
+
+**Review.**
+- A frame with no profile takes exactly CHAR-35's path: the same words, batches, lists, runs and
+  draws, and no skin-model pipeline or slot 1 bind, with `profile` on or off.
+- Only a member's part-0 G-buffer entry carries the skin word. Shadow and map entries carry the
+  frame's word, as before.
+- A skin batch draws with `base_vertex` 0, slot 0 at the mesh, and slot 1 at the mesh's
+  curvature. The next batch restores slot 0. (With the R6 fallback: one buffer, and the PR says
+  so.)
+- The family's layer follows the last profile set through either handle. No lock is held across
+  the two handles.
+- A crowd-only scene hands `char.skin_lut` to lighting.
+- A promoted pedestrian's family comes from its one `CharacterSkin` in both forms.
+- Nothing is allocated per member per frame in `prepare`.
+
+
+**Built.** Provisional on: CHAR-32 and CHAR-35 (`review`), and through them CHAR-07, CHAR-08,
+CHAR-25, CHAR-26, CHAR-28, CHAR-29, CHAR-31 (`review`) and ANIM-11 (`review`). As the Change list
+says:
+- `euc_char_render`: in `crowd.rs` `Crowds::set_skin` and `skin`, the member's profile, the
+  link to the feature's `Characters` (set by `CharacterFeature::new` and `with_characters`, and
+  by `crowds()` for a feature made by `Default`; profiles set before the link are recorded when
+  it is made), each mesh's bind-pose curvature computed in `add_mesh`, the part-0 G-buffer word
+  with the family, `CrowdRenderBatch::skin`, `BatchDraw`'s first curvature,
+  `CROWD_SKIN_MODEL_WGSL` and `CROWD_SKIN_MODEL_CUT_WGSL` (`vs_crowd_skin_model` and
+  `vs_crowd_skin_model_cut`, copies of `vs_crowd` and `vs_crowd_cut` with the curvature at
+  location 6), and the curvature vertex layout. In `feature.rs` `Characters::record_skin_family`
+  (the family tail of `set_skin`, which `Crowds::set_skin` calls with the crowd lock released),
+  the `char.crowd_curvature` vertex buffer (written when a skin batch draws and a mesh was added,
+  freed with the feature's buffers), the pipelines `char.crowd_skin_model` and
+  `char.crowd_skin_model_cut`, `build_crowd` picking the pipeline by `(cut, skin)` and drawing a
+  skin batch with `base_vertex` 0 and the pool bound at its mesh, the skin table written when a
+  crowd skin batch draws and imported by `build_crowd` when no character has, and the crowd
+  extract reading `CharacterSkin`. `CharacterSkin`'s rustdoc and the crate doc.
+- Tests: `tests/crowd_skin.rs` (7 GPU tests) and the unit test
+  `crowd_skin_model_vertex_is_vs_crowd_but_its_curvature`. No existing test, WGSL text, bind
+  group layout, `Cargo.toml`, settings file or other crate changed: every existing
+  `euc_char_render` test passes unchanged (R14). The R6 fallback was not needed: the offset draw
+  passes on lavapipe and under the web profile with no validation error.
+
+Measured on lavapipe:
+- the headed bar against its character twin in family 5, CHAR-07's four poses (a 128 × 128 view
+  0.9 m from the posed head): 0.0000 of covered pixels differ and channels by at most 2 in
+  Albedo, Normals and Depth; the words differ on 0.0000 of the pixels both cover; every head
+  pixel's slot is within 0.00 f16 steps of `curvature_slot(1 / 0.09)`;
+- the face as a crowd body with no character in the scene: worst relative error 0.00235 against
+  the skin model's CPU twin (bound 0.0034), 602 skin pixels, 44 lit past the terminator; the same
+  face as a character has 602;
+- bytes: no profile, never given and given then `None`, with `r.char.debug_view` `off` and
+  `profile`: Albedo, Normals, Depth, Emissive and InstanceIds, the G-buffer's words and slots, a
+  shadow view and the cascade are bit-identical; with A's profile, 45 pixels change word and 0
+  pixels or texels change outside them, and the split bar's batches are equal;
+- the head cut by the checker: the crowd and the twin each keep 0.500 of the head, every kept
+  pixel `(1, 5)` with its slot, the batch `{ cut: true, skin: true }`;
+- five ECS pedestrians in families 3, 7, 11, 15 and none, crowd, character, crowd, character,
+  crowd: 10 promotions and 0 family mismatches; the family-7 head (314 pixels) is within the CPU
+  twin's bound on the last crowd frame and the first character frame; family 9 and no component
+  show the next frame;
+- `profile`: the family-2 crowd head [255, 225, 25] equals the family-2 character's, family 9 is
+  [250, 190, 212], a member without a profile is grey [187, 187, 187], and `off` restores the
+  crowd's albedo byte for byte.
+
+**⚠ PSO change.** Two new pipelines, `char.crowd_skin_model` and `char.crowd_skin_model_cut`,
+with a new vertex buffer layout (the curvature at slot 1, location 6). No new bind group layout.
+Every existing pipeline's shader text, layouts and states are unchanged. Character PSOs need a
+one-time re-cook (R16).
+
+Readings, recorded for a person:
+- `CharacterFeature` derives `Default`, so the link is made in `new`, `with_characters` and the
+  first `crowds()` call rather than in `Default` itself; a `Crowds` handle is only reachable
+  through `crowds()`, so every handle game code holds is linked.
+- The board (the eucalyptus MCP server) is not reachable from this container, so CHAR-33's board
+  status is left for the reviewer.
+
+Still open:
+- Person check (VER-23): on a real GPU with real crowd content, pedestrians' faces and hands read
+  as skin, as the promoted character's do. A promotion and a demotion show no shading pop on the
+  skin. The dissolve into the impostor (whose skin is its bake's) is not noticed at 80 m.
+- Person check (VER-20): `bench_crowd_p5` with skin on part 0 of a three-part mesh, on a GPU with
+  timestamps, against the LOD2 bone-texture row (≤ 0.20 ms, hard limit 0.40 ms). A skin batch
+  fetches one more vertex attribute.
+- The person checks of CHAR-07, CHAR-08, CHAR-25, CHAR-26, CHAR-28, CHAR-29, CHAR-31, CHAR-32 and
+  CHAR-35 carry forward.
+- Recorded for a person, not decided (R16): the PSO change above; the profile is the
+  pedestrian's (`CharacterSkin` or `Crowds::set_skin`), not the variant table's or the mesh's, so
+  a game that wants skin to follow the seed picks it in its hook; skin goes on the first part
+  only, as for characters; crowd impostors shade skin parts with the bake's albedo, with no
+  pre-integrated falloff; under `profile`, a crowd body's later parts and members without skin
+  stay grey, while a character's later parts show their material; `Characters::skin_family_conflicts`
+  does not count crowd members; curvature is the bind pose's, in mesh units, so a scaled member
+  keeps its unscaled curvature; skin batches draw with `base_vertex` 0 and the pool bound at the
+  mesh; `vs_crowd` now has three pinned copies (`vs_crowd_cut`, `vs_crowd_skin_model`,
+  `vs_crowd_skin_model_cut`), which ANIM-27 must change with it or fold into one function at the
+  cost of a re-cook.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Skin;
-Crowds; What to build 4 and 19).
+Crowds; What to build 4 and 19; Implementation status: CHAR-02, CHAR-32, CHAR-35).
 
 ### CHAR-34 Variant hair cards and face presets
 

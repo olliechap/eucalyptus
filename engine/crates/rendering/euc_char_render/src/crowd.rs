@@ -47,9 +47,12 @@ use euc_rhi::{
 use crate::anim_texture::SNAP_ULPS;
 use crate::casters::{CrowdMapCut, CrowdMapMember, CrowdMapMesh};
 use crate::lod::screen_distance;
+use crate::lut::valid_path;
 use crate::parts::{PartCoverage, PartDomain};
+use crate::skin::{skin_param, vertex_curvature, SKIN_MODEL_ID};
 use crate::{
-    AnimTexture, CharacterError, CharacterLod, CharacterLodChain, CharacterTier, CrowdClip,
+    AnimTexture, CharacterError, CharacterLod, CharacterLodChain, CharacterTier, Characters,
+    CrowdClip, SkinProfile,
 };
 
 /// The scope of geometry's impostor table that crowd groups live in ("CROW").
@@ -361,6 +364,103 @@ pub(crate) fn crowd_cut_wgsl() -> String {
     )
 }
 
+/// A skin crowd part's vertex stage (CHAR-33): `vs_crowd` with the mesh's bind-pose curvature
+/// from a second vertex buffer (`char.crowd_curvature`, location 6) as `CharOut`'s curvature.
+/// "Skin model" because [`CROWD_SKIN_WGSL`] names the crowd's joint skinning. A copy, so
+/// `vs_crowd`'s text and PSO stay as they are; a unit test keeps the two in step.
+const CROWD_SKIN_MODEL_WGSL: &str = r#"
+@vertex
+fn vs_crowd_skin_model(
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+    @location(5) tangent: vec4<f32>,
+    @location(6) curvature: f32,
+) -> CharOut {
+    let base = {CROWD_WORDS}u * instance;
+    let entry = visible[base];
+    // A fading member's entry carries its impostor's share (CHAR-28).
+    let slot = draw_slot(entry);
+    let cur = crowd_pick(visible[base + 1u], visible[base + 2u], bitcast<f32>(visible[base + 3u]));
+    let prev = crowd_pick(visible[base + 4u], visible[base + 5u], bitcast<f32>(visible[base + 6u]));
+    let word = visible[base + 7u];
+    let p = crowd_skin_point(cur, joints, weights, position);
+    let n = crowd_skin_normal(cur, joints, weights, normal);
+    let t = crowd_skin_tangent(cur, joints, weights, tangent);
+    let previous = crowd_skin_point(prev, joints, weights, position);
+    let world = instance_point(slot, p);
+    let v = finish(entry, world, prev_instance_point(slot, previous), instance_normal(slot, n), uv);
+    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, 0.0, word, curvature, world, vec2<u32>(0u, 0u), instance_tangent(slot, t), vec2<u32>(0u, 0u), 0.0);
+}
+"#;
+
+/// [`crowd_wgsl`] and `vs_crowd_skin_model` (CHAR-33), for `char.crowd_skin_model` only.
+pub(crate) fn crowd_skin_model_wgsl() -> String {
+    format!(
+        "{}{}",
+        crowd_wgsl(),
+        CROWD_SKIN_MODEL_WGSL.replace("{CROWD_WORDS}", &CROWD_WORDS.to_string())
+    )
+}
+
+/// A cut skin crowd part's vertex stage (CHAR-33): `vs_crowd_cut` (CHAR-35) with the curvature
+/// as `vs_crowd_skin_model` takes it. A copy; a unit test keeps it in step.
+const CROWD_SKIN_MODEL_CUT_WGSL: &str = r#"
+@vertex
+fn vs_crowd_skin_model_cut(
+    @builtin(instance_index) instance: u32,
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) joints: vec4<u32>,
+    @location(4) weights: vec4<f32>,
+    @location(5) tangent: vec4<f32>,
+    @location(6) curvature: f32,
+) -> CharOut {
+    let base = {CROWD_WORDS}u * instance;
+    let entry = visible[base];
+    // A fading member's entry carries its impostor's share (CHAR-28).
+    let slot = draw_slot(entry);
+    let cur = crowd_pick(visible[base + 1u], visible[base + 2u], bitcast<f32>(visible[base + 3u]));
+    let prev = crowd_pick(visible[base + 4u], visible[base + 5u], bitcast<f32>(visible[base + 6u]));
+    let word = visible[base + 7u];
+    let p = crowd_skin_point(cur, joints, weights, position);
+    let n = crowd_skin_normal(cur, joints, weights, normal);
+    let t = crowd_skin_tangent(cur, joints, weights, tangent);
+    let previous = crowd_skin_point(prev, joints, weights, position);
+    let world = instance_point(slot, p);
+    let v = finish(entry, world, prev_instance_point(slot, previous), instance_normal(slot, n), uv);
+    return CharOut(v.clip, v.normal, v.uv, v.cur_clip, v.prev_clip, v.ids, 0.0, word, curvature, world, vec2<u32>(0u, 0u), instance_tangent(slot, t), vec2<u32>(0u, 0u), crowd_cut.x);
+}
+"#;
+
+/// [`crowd_cut_wgsl`] and `vs_crowd_skin_model_cut` (CHAR-33), for
+/// `char.crowd_skin_model_cut` only.
+pub(crate) fn crowd_skin_model_cut_wgsl() -> String {
+    format!(
+        "{}{}",
+        crowd_cut_wgsl(),
+        CROWD_SKIN_MODEL_CUT_WGSL.replace("{CROWD_WORDS}", &CROWD_WORDS.to_string())
+    )
+}
+
+/// The crowd curvature vertex buffer's layout (CHAR-33): slot 1, one `f32` a vertex at
+/// location 6.
+pub(crate) fn crowd_curvature_layout() -> VertexBufferLayout {
+    VertexBufferLayout {
+        stride: 4,
+        step: VertexStepMode::Vertex,
+        attributes: vec![VertexAttribute {
+            location: 6,
+            format: VertexFormat::Float32,
+            offset: 0,
+        }],
+    }
+}
+
 /// [`CROWD_SKIN_WGSL`] with its snap constant, for a test's compute pass too.
 pub fn crowd_skin_wgsl() -> String {
     CROWD_SKIN_WGSL.replace("{SNAP_ULPS}", &format!("{SNAP_ULPS:?}"))
@@ -462,6 +562,8 @@ pub struct CrowdRenderBatch {
     pub instances: u32,
     /// The batch's part is alpha-cut (CHAR-35).
     pub cut: bool,
+    /// The batch draws part 0 and at least one of its members has a skin profile (CHAR-33).
+    pub skin: bool,
 }
 
 /// What a batch draws with, kept for `build`.
@@ -475,6 +577,8 @@ pub(crate) struct BatchDraw {
     /// An alpha-cut part's draw (CHAR-35): its coverage texture (`None`: alpha 1) and its
     /// cutoff record's offset in `char.crowd_cuts`.
     pub cut: Option<CutDraw>,
+    /// The mesh's first vertex in `char.crowd_curvature`, for a skin batch (CHAR-33).
+    pub curvature: u32,
 }
 
 /// What an alpha-cut crowd part's draw binds in group 3 (CHAR-35).
@@ -516,6 +620,8 @@ struct MeshEntry {
     outfit_impostors: BTreeMap<u16, ImpostorId>,
     /// Each part's coverage (CHAR-35), one a part.
     coverage: Vec<Option<PartCoverage>>,
+    /// Its first vertex's bind-pose curvature in [`CrowdState::curvature`] (CHAR-33).
+    first_curvature: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -558,6 +664,8 @@ struct Member {
     decided: bool,
     /// It was in a kept frustum at the last decision (CHAR-31).
     seen: bool,
+    /// Its skin profile, drawn on its first part (CHAR-33).
+    skin: Option<SkinProfile>,
     /// At the last decision: it held a body place in view, and the cap or its tier, not its
     /// distance, was turning it into its impostor (CHAR-31).
     holding: bool,
@@ -588,7 +696,7 @@ pub(crate) struct CrowdState {
     members: BTreeMap<u32, Member>,
     next_id: u32,
     stats: CrowdStats,
-    batches: Vec<CrowdRenderBatch>,
+    pub(crate) batches: Vec<CrowdRenderBatch>,
     /// Kept from frame to frame: the drawn members by (mesh, id), the list's bytes and the
     /// batches' draws.
     order: Vec<(u32, u32)>,
@@ -640,6 +748,13 @@ pub(crate) struct CrowdState {
     /// cut's index in `map_cuts`), and each cut's draw.
     pub(crate) map_cut_members: Vec<CrowdMapMember>,
     pub(crate) map_cuts: Vec<Option<CrowdMapCut>>,
+    /// Every mesh's bind-pose curvature per vertex, in mesh order (CHAR-33), and whether a mesh
+    /// was added since `char.crowd_curvature` was last written.
+    pub(crate) curvature: Vec<f32>,
+    pub(crate) curvature_dirty: bool,
+    /// The feature's characters, whose skin family register crowd profiles record into
+    /// (CHAR-33). Set by the feature; taken out of the lock before it is used.
+    characters: Option<Characters>,
 }
 
 /// A registered variant table (CHAR-26, CHAR-32).
@@ -742,6 +857,9 @@ impl Default for CrowdState {
             cut_records: Vec::new(),
             map_cut_members: Vec::new(),
             map_cuts: Vec::new(),
+            curvature: Vec::new(),
+            curvature_dirty: false,
+            characters: None,
         }
     }
 }
@@ -847,7 +965,10 @@ impl Crowds {
             .iter()
             .map(|r| (range.first_index + r.start, r.end - r.start))
             .collect();
+        // Each vertex's bind-pose curvature, as `Characters::add_mesh` computes it (CHAR-33).
+        let curvature = vertex_curvature(&mesh.positions, &mesh.normals, &mesh.indices);
         let mut state = self.lock();
+        let first_curvature = state.curvature.len() as u32;
         state.meshes.push(MeshEntry {
             atlas,
             geometry,
@@ -861,7 +982,10 @@ impl Crowds {
             coverage: vec![None; parts.len()],
             parts,
             outfit_impostors: BTreeMap::new(),
+            first_curvature,
         });
+        state.curvature.extend_from_slice(&curvature);
+        state.curvature_dirty = true;
         Ok(CrowdMeshId(state.meshes.len() as u32 - 1))
     }
 
@@ -929,6 +1053,7 @@ impl Crowds {
                 seen: false,
                 holding: false,
                 out_fade: false,
+                skin: None,
             },
         );
         state.apply_look(scene, id, look);
@@ -1127,6 +1252,66 @@ impl Crowds {
 
     pub fn cast_shadow(&self, id: CrowdId) -> Option<bool> {
         self.lock().members.get(&id.0).map(|m| m.cast_shadow)
+    }
+
+    /// Draws member `id`'s first mesh part with the skin model and `profile` (CHAR-33), or with
+    /// the standard model for `None`, as [`Characters::set_skin`] draws a character's first
+    /// part. The family picks the skin table layer, made from the mean free path of the last
+    /// profile set for that family through this or the feature's [`Characters`] handle, so
+    /// [`Characters::wait_for_skin_lut`] covers it. Albedo and roughness come from the part's
+    /// material (its outfit). Refuses a path that is not finite and positive (`InvalidSkin`),
+    /// then an unknown member (`UnknownCrowd`). The profile stays through form changes, seeds,
+    /// tiers and shadow changes; `despawn` drops it.
+    ///
+    /// On an ECS crowd body, its entity's `CharacterSkin` sets it, and its promoted character
+    /// reads the same component, so a pedestrian keeps its family in both forms.
+    pub fn set_skin(
+        &self,
+        id: CrowdId,
+        profile: Option<SkinProfile>,
+    ) -> Result<(), CharacterError> {
+        if profile.is_some_and(|p| !valid_path(p.mean_free_path_mm)) {
+            return Err(CharacterError::InvalidSkin);
+        }
+        let characters = {
+            let mut state = self.lock();
+            let member = state
+                .members
+                .get_mut(&id.0)
+                .ok_or(CharacterError::UnknownCrowd(id))?;
+            member.skin = profile;
+            state.characters.clone()
+        };
+        // The crowd lock is released before the characters' is taken.
+        if let (Some(characters), Some(profile)) = (characters, profile) {
+            characters.record_skin_family(profile);
+        }
+        Ok(())
+    }
+
+    /// The member's skin profile (CHAR-33), from [`Self::set_skin`] or its entity's
+    /// `CharacterSkin`.
+    pub fn skin(&self, id: CrowdId) -> Option<SkinProfile> {
+        self.lock().members.get(&id.0).and_then(|m| m.skin)
+    }
+
+    /// True once [`Self::link_characters`] has run.
+    pub(crate) fn linked(&self) -> bool {
+        self.lock().characters.is_some()
+    }
+
+    /// Links these crowds to the feature's characters, whose skin family register crowd
+    /// profiles record into (CHAR-33). Profiles set before the link are recorded now. Neither
+    /// lock is held while the other is taken.
+    pub(crate) fn link_characters(&self, characters: &Characters) {
+        let profiles: Vec<SkinProfile> = {
+            let mut state = self.lock();
+            state.characters = Some(characters.clone());
+            state.members.values().filter_map(|m| m.skin).collect()
+        };
+        for profile in profiles {
+            characters.record_skin_family(profile);
+        }
     }
 
     /// The last prepared frame's casting bodies and their instances in the renderer's shadow
@@ -2049,6 +2234,7 @@ impl CrowdState {
             _ => member.instance,
         };
         let slot = scene.slot(instance).unwrap_or(0);
+        let share_list = share;
         let share = if share { member.share } else { 0 };
         let cut = part.and_then(|k| self.cut_of(mesh_id, k as u32));
         let (first_index, index_count) = match part {
@@ -2059,6 +2245,14 @@ impl CrowdState {
                 .unwrap_or((mesh.first_index, mesh.index_count)),
             None => (mesh.first_index, mesh.index_count),
         };
+        // A G-buffer entry of a member's first part carries its skin word (CHAR-33); shadow
+        // lists keep the frame's word.
+        let skin = member
+            .skin
+            .filter(|_| share_list && part == Some(0))
+            .map(|p| euc_renderer::deferred::model_word(SKIN_MODEL_ID, skin_param(p.family)));
+        let has_skin = skin.is_some();
+        let model_word = model_word | skin.unwrap_or(0);
         let part = part.unwrap_or(0) as u32;
         let (Some(atlas), Some(entry)) = (
             self.atlases.get(mesh.atlas.0 as usize),
@@ -2072,7 +2266,8 @@ impl CrowdState {
         }
         match draws.last_mut() {
             Some(draw) if draw.batch.mesh.0 == mesh_id && draw.batch.part == part => {
-                draw.batch.instances += 1
+                draw.batch.instances += 1;
+                draw.batch.skin |= has_skin;
             }
             _ => draws.push(BatchDraw {
                 batch: CrowdRenderBatch {
@@ -2082,12 +2277,14 @@ impl CrowdState {
                     first_instance: k,
                     instances: 1,
                     cut: cut.is_some(),
+                    skin: has_skin,
                 },
                 first_index,
                 index_count,
                 base_vertex: mesh.base_vertex,
                 texture: atlas.texture,
                 cut,
+                curvature: mesh.first_curvature,
             }),
         }
         true
@@ -2863,6 +3060,33 @@ mod tests {
         assert_ne!(vs_crowd_cut, vs_crowd);
         assert!(CROWD_CUT_WGSL.contains("@group(3) @binding(3) var<uniform> crowd_cut: vec4<f32>;"));
         assert!(crowd_cut_wgsl().starts_with(&crowd_wgsl()));
+    }
+
+    #[test]
+    fn crowd_skin_model_vertex_is_vs_crowd_but_its_curvature() {
+        let skin = |text: &str, from: &str, to: &str| {
+            text.replace(&format!("fn {from}("), &format!("fn {to}("))
+                .replace(
+                    "    @location(5) tangent: vec4<f32>,\n",
+                    "    @location(5) tangent: vec4<f32>,\n    @location(6) curvature: f32,\n",
+                )
+                .replace("word, 0.0, world", "word, curvature, world")
+        };
+        let start = VS_CROWD_WGSL.find("@vertex\nfn vs_crowd(").unwrap();
+        let end = VS_CROWD_WGSL.find("// Depth only").unwrap();
+        let vs_crowd = VS_CROWD_WGSL[start..end].trim_end();
+        let vs_crowd_cut = CROWD_CUT_WGSL[CROWD_CUT_WGSL.find("@vertex").unwrap()..].trim_end();
+        let vs_skin = CROWD_SKIN_MODEL_WGSL.trim();
+        let vs_skin_cut = CROWD_SKIN_MODEL_CUT_WGSL.trim();
+        assert_eq!(vs_skin, skin(vs_crowd, "vs_crowd", "vs_crowd_skin_model"));
+        assert_eq!(
+            vs_skin_cut,
+            skin(vs_crowd_cut, "vs_crowd_cut", "vs_crowd_skin_model_cut")
+        );
+        assert_ne!(vs_skin, vs_crowd);
+        assert_ne!(vs_skin_cut, vs_crowd_cut);
+        assert!(crowd_skin_model_wgsl().starts_with(&crowd_wgsl()));
+        assert!(crowd_skin_model_cut_wgsl().starts_with(&crowd_cut_wgsl()));
     }
 
     #[test]

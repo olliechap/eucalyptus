@@ -43,7 +43,10 @@
 //! ([`Crowds::set_outfit_impostor`]); shadows draw the whole mesh (CHAR-32), split per part
 //! when a part is alpha-cut. A crowd mesh's part can take CHAR-20's coverage
 //! ([`Crowds::set_part_coverage`]): it is cut on bodies, in the renderer's shadow views and
-//! lighting's maps, on the promoted character, and in an impostor baked masked (CHAR-35).
+//! lighting's maps, on the promoted character, and in an impostor baked masked (CHAR-35). A
+//! member with a skin profile ([`Crowds::set_skin`], or its entity's [`CharacterSkin`]) draws
+//! its first part with the skin model, its family and its mesh's bind-pose curvature, as its
+//! promoted character does (CHAR-33).
 
 #![forbid(unsafe_code)]
 

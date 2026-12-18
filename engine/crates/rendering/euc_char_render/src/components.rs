@@ -59,6 +59,9 @@ pub struct CharacterMorphWeights(pub Vec<f32>);
 
 /// Draws a [`SkinnedCharacter`] with the skin shading model and this profile, as
 /// [`crate::Characters::set_skin`]. Without one the character uses the standard model.
+///
+/// On an entity with a [`CrowdCharacter`], its crowd body's first part draws with this profile
+/// too (CHAR-33).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CharacterSkin(pub SkinProfile);
 
