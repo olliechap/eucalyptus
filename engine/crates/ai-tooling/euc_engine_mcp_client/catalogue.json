@@ -3828,7 +3828,7 @@
     },
     {
       "name": "gameplay",
-      "summary": "Check the project's movement params and scenario assets, and run a movement scenario headless on the standard traversal course.",
+      "summary": "Check the project's gameplay assets (movement params, scenarios, items, inventory layouts and loot tables), run a movement scenario headless on the standard traversal course, and roll a loot table many times.",
       "tools": [
         {
           "examples": [
@@ -3951,6 +3951,62 @@
           "version": 1
         },
         {
+          "examples": [],
+          "input": {
+            "additionalProperties": false,
+            "properties": {
+              "rolls": {
+                "description": "How many times to roll it. Default 10,000.",
+                "maximum": 100000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "seed": {
+                "description": "The world seed the rolls draw from. Default 0.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "table": {
+                "description": "The loot table's id.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "table"
+            ],
+            "type": "object"
+          },
+          "name": "gameplay_simulate_loot",
+          "output": {
+            "properties": {
+              "items": {
+                "type": "object"
+              },
+              "rolls": {
+                "type": "integer"
+              },
+              "seed": {
+                "type": "integer"
+              },
+              "table": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "items",
+              "rolls",
+              "seed",
+              "table"
+            ],
+            "type": "object"
+          },
+          "permission": "asset.read",
+          "summary": "Reads the items (.item.ron) and loot tables (.loot.ron) under content/, rolls one table many times from a seed with the streams the game uses, and returns how many of each item the rolls gave. The same seed gives the same counts.",
+          "title": "Simulate a loot table",
+          "version": 1
+        },
+        {
           "examples": [
             {
               "args": {},
@@ -3961,11 +4017,14 @@
             "additionalProperties": false,
             "properties": {
               "asset_kinds": {
-                "description": "Which kinds to check. Default: both.",
+                "description": "Which kinds to check. Default: all.",
                 "items": {
                   "enum": [
                     "movement",
-                    "scenario"
+                    "scenario",
+                    "item",
+                    "inventory",
+                    "loot"
                   ]
                 },
                 "type": "array",
@@ -3995,7 +4054,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "Parses and checks every movement params file (.move.ron) and scenario file (.scenario.ron) under content/, and returns a finding for each that is broken: an out-of-range number, an unknown movement mode, a scenario that checks nothing.",
+          "summary": "Parses and checks every movement params file (.move.ron), scenario file (.scenario.ron), item (.item.ron), inventory layout (.inventory.ron) and loot table (.loot.ron) under content/, and returns a finding for each that is broken: an out-of-range number, an unknown movement mode, a scenario that checks nothing, a bad item id, a loot entry with no weight.",
           "title": "Validate gameplay assets",
           "version": 1
         }

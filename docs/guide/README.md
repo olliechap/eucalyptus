@@ -22,6 +22,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Walk a character, collide, walk to a clicked point | [Movement](movement.md) |
 | Follow the player with the camera, top-down or isometric | [Camera](camera.md) |
 | Have several places or rooms and move between them | [Places and rooms](places.md) |
+| Pick up, carry, equip and use items; roll loot | [Items, inventory and loot](items.md) |
 | Shade an isometric pixel scene: ramps, dither, shadows, light, sway | [Isometric style](iso-style.md) |
 | Play music and sound effects | [Audio](audio.md) |
 | Build for the browser and package a release | [Web build](web.md) |

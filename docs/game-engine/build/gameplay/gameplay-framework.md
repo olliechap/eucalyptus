@@ -1202,9 +1202,99 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | GAME-10 | todo |
+| P5 | L | GAME-10 | review |
 
-**Scope.** Items, inventory, loot tables. Gate: conservation property test.
+**Goal.** Items as data, slot inventories changed only by atomic transactions, and seeded loot
+tables, so a game can pick up, carry, equip, drop and use items and roll loot that replays the
+same, with items never duplicated or lost. Expanded from the outline (Scope: "Items, inventory,
+loot tables. Gate: conservation property test") on 2026-12-18 against `main` at `49a8789`; shape
+ruled by the Decision Maker (`reviews/p5/game17-ruling.md`).
+
+**Read first.** Module spec: What to build 13 and 14, Inventory transactions, Public API sketch
+(Inventory and items), Data formats, Testing (inventory conservation, loot χ²), invariants 2 and
+5, Agent surface, GAMEPLAY-D7. GAME-10 (`Carried`, `InteractAction::Pickup`, `in_reach`,
+`has_required`); weapons' ammo from `Carried`.
+
+**Change.** `euc_gameplay`: `src/inventory.rs` and `src/loot.rs` (new), `src/interaction.rs`
+(pickups into an `Inventory`, the shared `usable` check, the transaction queue after use
+requests), `src/scenario.rs` (`validate_gameplay_assets` for the three kinds),
+`src/agent_surface.rs` (`gameplay_simulate_loot`), `src/lib.rs`; `tests/inventory.rs` (new);
+`euc_engine_mcp_client/catalogue.json` regenerated. Docs: the module spec, `progress.md`,
+`docs/guide/items.md` (new) and the guide index, `docs/what-to-use.md`, `docs/agents.md`, the
+make-a-game skill's description, the ruling.
+
+**API.**
+
+```rust
+pub const ITEM_EXTENSION: &str = ".item.ron";  pub const INVENTORY_LAYOUT_EXTENSION: &str = ".inventory.ron";
+pub const LOOT_EXTENSION: &str = ".loot.ron";  pub const MAX_LOOT_DEPTH: usize = 8;  pub const MAX_LOOT_ROLLS: u32 = 64;
+pub const DROP_RANGE_M: f32 = 2.5;             pub const DROP_PROMPT: LocKey;
+pub struct ItemDef { pub id: String, pub name: LocKey, pub category: Option<String>, pub max_stack: u32,
+    pub weight_kg: f32, pub equip: Option<String> }            // from_ron, validate
+pub struct ItemId(pub u32);                                    // runtime only
+pub struct ItemCatalog;  // Resource: new(Vec<ItemDef>), id(&str), def, weight_g, defs, len, content_hash
+pub enum SlotKind { General, Equipment(String) }
+pub struct InventoryLayout { pub name: String, pub slots: Vec<SlotKind>, pub max_weight_kg: Option<f32> }
+pub struct Stack { pub item: ItemId, pub count: u32 }
+pub struct Inventory;    // Component: new(Arc<InventoryLayout>), layout, slots, slot, count, weight_g
+pub enum InventoryOp { Move { from, to, count }, Split { from, to, count }, Equip { from, to },
+    Drop { slot, count }, Consume { slot, count }, Pickup { source: Entity } }
+pub struct InventoryTxn { pub txn_id: u32, pub ops: Vec<InventoryOp> }   // MAX_OPS = 16
+pub enum InventoryError { NoInventory, NoCatalog, TooManyOps, BadSlot, EmptySlot, BadCount, NoRoom,
+    WrongSlot, OutOfReach, NothingTaken, UnknownItem, NoPlace }
+pub struct TxnApplied { pub dropped: Vec<Entity>, pub picked_up: Vec<(ItemId, u32)>, pub consumed: Vec<(ItemId, u32)> }
+pub struct InventoryTxnResult { owner, txn_id, result }   // events
+pub struct ItemEquipped { owner, slot, item }  pub struct ItemConsumed { owner, item, count }
+pub fn apply_txn(&mut World, Entity, &InventoryTxn) -> Result<TxnApplied, InventoryError>;
+pub fn submit_txn(&mut World, Entity, InventoryTxn);  pub fn apply_queued_txns(&mut World);
+pub fn give(&mut World, Entity, &str, u32) -> Result<u32, InventoryError>;   // and take
+pub enum LootKind { Item { id, min, max }, Table(String), Nothing }
+pub struct LootEntryDef { pub weight: u32, pub kind: LootKind, pub rarity: u8, pub required_tags: Vec<String> }
+pub struct LootTableDef { pub id: String, pub rolls: (u32, u32), pub entries: Vec<LootEntryDef> }
+pub struct LootTables;   // Resource: new(Vec<LootTableDef>, &ItemCatalog), table(&str), roll(..)
+pub struct LootCtx<'a> { pub tags: Option<&'a TagSet>, pub registry: Option<&'a TagRegistry> }
+pub struct LootDrop { pub item: ItemId, pub count: u32, pub rarity: u8 }
+pub fn loot_rng(world_seed: u64, container: EntityGuid, roll_index: u64) -> Rng;
+pub fn simulate_loot(&LootTables, &ItemCatalog, table: usize, rolls: u32, seed: u64) -> BTreeMap<String, u64>;
+```
+
+**Tests.** `tests/inventory.rs`: `give_stacks_then_fills_general_slots_within_weight`,
+`weight_capacity_is_exact_in_grams`, `a_transaction_is_all_or_nothing`,
+`equip_needs_a_matching_slot_and_sends_an_event`, `consume_removes_and_tells_the_game`,
+`pickups_need_reach_and_leave_what_does_not_fit`,
+`using_a_pickup_fills_the_inventory_and_queued_txns_run_in_owner_order`, the gate
+`random_transactions_conserve_items_and_respect_limits` (500 seeded worlds × 100 transactions of
+one to four random ops, with gives and takes between: the owner's inventory plus every pickup
+holds exactly what was there plus gives less takes and consumes; no stack past `max_stack`, no
+wrong item in an equipment slot, no weight past capacity; a refused transaction changes neither
+the inventory nor any pickup; over 10,000 applied and 10,000 refused),
+`loot_tables_are_checked_against_items_and_each_other`, `loot_rolls_follow_the_declared_weights`
+(1M rolls, χ² < 11.345 for 3 degrees of freedom, through a nested table),
+`loot_is_the_same_for_the_same_container_and_roll` (and required tags, rarity),
+`gameplay_assets_include_items_layouts_and_loot`. Unit: the catalog's sorting, ids and hash;
+items and layouts from RON; `simulate_loot_rolls_the_projects_table_the_same_way_twice` (tool).
+
+**Settings.** None change.
+
+**Done when.** `cargo test -p euc_gameplay` (with `--features tools` for the surface),
+`cargo test -p euc_engine_mcp_client` and `cargo run -p xtask -- ci` pass.
+
+**Review.** No float in a capacity check or a loot pick. Nothing outside a committed transaction
+changes an inventory but `give`, `take` and a pickup's use. `ItemId` is in no save or wire type.
+
+**Built (review).** As above, per the ruling. Choices made here:
+- **A module, not a crate**, so no `layers.ron` change; `Carried` stays for games without slots.
+- **Authority-side only.** The commit path has no client notion, like damage. Prediction by
+  `txn_id`, replication, decode fuzzing of `InventoryTxn` and the anti-dupe server path are GAME-62.
+- **A swap is a `Move` of a whole stack onto another item**, checked both ways for equipment slots;
+  a `Move` into an equipment slot is checked as an `Equip` is but sends no event.
+- **A `Pickup` op takes what fits and fails only when nothing fits**, as using a pickup does.
+- **`bench_inventory_txn`** (5 µs target) is not built: gameplay has no `euc_verify` bench rows
+  yet, so it is listed below rather than registered.
+
+Still open:
+- `bench_inventory_txn` as an ignored release bench with its baseline.
+- The eucalyptus MCP server did not connect, so the board was not updated.
 
 **Spec.** Task slicing step 6.
 
@@ -1214,7 +1304,7 @@ Still open:
 |---|---|---|---|
 | P5 | L | GAME-05 | todo |
 
-**Scope.** `euc_gameplay_abilities` with data tasks, costs, cooldowns.
+**Scope.** `euc_gameplay_abilities` with data tasks, costs, cooldowns. Also an item's `use_ability`: `InventoryOp::Consume` sends `ItemConsumed` until then (added by the GAME-17 ruling, `reviews/p5/game17-ruling.md` 4).
 
 **Spec.** Task slicing step 5.
 
@@ -2955,3 +3045,43 @@ subsystem blobs, cell deltas) in place of one JSON payload, with a migration and
 A schema change: person check (Human review required, save format and migration changes).
 
 **Spec.** Gameplay-framework Data formats and schemas (`.msav`).
+
+### GAME-62 Networked inventory
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | GAME-17, GAME-13 | todo |
+
+**Scope.** Filed by the GAME-17 ruling (`reviews/p5/game17-ruling.md` 1), in `euc_gameplay_net`
+following GAME-13's pattern. `Inventory` replicated, transactions predicted on the client by
+`txn_id` and replaced by the server's result, the server gate that keeps `apply_txn` off clients
+of a dedicated server (invariant 2), the anti-dupe path, fuzzing of `InventoryTxn` and
+`InventoryTxnResult` decode, and a check of the catalog's content hash between client and server.
+
+**Spec.** Gameplay-framework Inventory transactions, GAMEPLAY-D7.
+
+### GAME-63 Inventories in saves
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-17, GAME-16 | todo |
+
+**Scope.** Filed by the GAME-17 ruling (`reviews/p5/game17-ruling.md` 2). A pawn's `Inventory`
+and `Carried` in saves, by string item id and slot index, never `ItemId`; the next `SAVE_SCHEMA`
+with `skip_serializing_if` so older shapes load, an identity migration and a corpus file
+(GAME-16's guard). Coordinate the schema number with GAME-60 and GAME-61.
+
+**Spec.** Gameplay-framework Save/load in a streamed world.
+
+### GAME-64 Session-world agent commands
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-17 | todo |
+
+**Scope.** Filed by the GAME-17 ruling (`reviews/p5/game17-ruling.md` 3). The agent surface's
+session-world commands the spec lists and Implementation status marks not built:
+`gameplay.spawn_pawn`, `possess`, `give_item`, `movement_trace`, `save` and the rest, on an open
+session with `world.write` where they mutate.
+
+**Spec.** Gameplay-framework Agent surface.

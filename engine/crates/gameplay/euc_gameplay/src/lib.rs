@@ -59,6 +59,8 @@ mod frame_plugin;
 pub mod harness;
 mod intent;
 mod interaction;
+mod inventory;
+mod loot;
 mod loudness;
 mod movement;
 mod params;
@@ -120,6 +122,16 @@ pub use intent::{
 pub use interaction::{
     find_focus, request_use, run_interaction, Carried, InteractAction, InteractOutcome,
     Interactable, Interacted, Interactor, UseRequest, UseRequests,
+};
+pub use inventory::{
+    apply_queued_txns, apply_txn, give, submit_txn, take, Inventory, InventoryError,
+    InventoryLayout, InventoryOp, InventoryTxn, InventoryTxnResult, InventoryTxns, ItemCatalog,
+    ItemConsumed, ItemDef, ItemEquipped, ItemId, SlotKind, Stack, TxnApplied, DROP_PROMPT,
+    DROP_RANGE_M, INVENTORY_LAYOUT_EXTENSION, ITEM_EXTENSION,
+};
+pub use loot::{
+    loot_rng, simulate_loot, LootCtx, LootDrop, LootEntryDef, LootKind, LootTableDef, LootTables,
+    LOOT_EXTENSION, MAX_LOOT_DEPTH, MAX_LOOT_ROLLS,
 };
 pub use loudness::{emit_loudness, movement_noise_radius, FootstepState, MOVING_MPS};
 pub use movement::{

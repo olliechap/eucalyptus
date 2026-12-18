@@ -12,6 +12,7 @@ before writing it yourself, and record a real gap in your game's `docs/engine-im
 | Need | Use |
 |---|---|
 | A seeded random stream (dice, loot, spawns) | `euc_math::Rng` (PCG, seeded with SplitMix64; one `StreamId` per use) and `Rng::range_u32` for unbiased ranges |
+| Items, an inventory with slots and equipment, loot tables | `euc_gameplay`'s `ItemCatalog`, `Inventory`, `InventoryTxn` and `LootTables` (guide: [Items, inventory and loot](guide/items.md)); `Carried` for a plain count |
 | A fresh seed for a new run, on desktop and in the browser | `euc_platform::entropy_seed()` (outside the fixed tick; record it with the run) |
 | A random value from a position or an id, with no state | `euc_math::HashRng` |
 | Value, Perlin or simplex noise, fBm, domain warp | `euc_math::Noise` (`value2`, `perlin2`, `simplex2`, `fbm3`, `domain_warp3`) |

@@ -329,9 +329,11 @@ pub struct AssetFinding {
     pub message: String,
 }
 
-/// Checks movement params (`.move.ron`) and scenario (`.scenario.ron`) files: each parses and
-/// validates. `read` returns a file's text by its path. Returns the findings and the number of
-/// files checked.
+/// Checks movement params (`.move.ron`), scenario (`.scenario.ron`), item (`.item.ron`),
+/// inventory layout (`.inventory.ron`) and loot table (`.loot.ron`) files: each parses and
+/// validates on its own (a loot table's items and nested tables are checked when
+/// [`crate::LootTables`] is built). `read` returns a file's text by its path. Returns the
+/// findings and the number of files checked.
 pub fn validate_gameplay_assets(
     paths: &[String],
     read: impl Fn(&str) -> Result<String, String>,
@@ -339,20 +341,22 @@ pub fn validate_gameplay_assets(
     let mut findings = Vec::new();
     let mut checked = 0;
     for path in paths {
-        let is_move = path.ends_with(MOVE_PARAMS_EXTENSION);
-        let is_scenario = path.ends_with(SCENARIO_EXTENSION);
-        if !is_move && !is_scenario {
+        let check: fn(&str) -> Result<(), GameplayError> = if path.ends_with(MOVE_PARAMS_EXTENSION)
+        {
+            |t| MovementParams::from_ron(t).map(|_| ())
+        } else if path.ends_with(SCENARIO_EXTENSION) {
+            |t| Scenario::from_ron(t).map(|_| ())
+        } else if path.ends_with(crate::ITEM_EXTENSION) {
+            |t| crate::ItemDef::from_ron(t).map(|_| ())
+        } else if path.ends_with(crate::INVENTORY_LAYOUT_EXTENSION) {
+            |t| crate::InventoryLayout::from_ron(t).map(|_| ())
+        } else if path.ends_with(crate::LOOT_EXTENSION) {
+            |t| crate::LootTableDef::from_ron(t).map(|_| ())
+        } else {
             continue;
-        }
+        };
         checked += 1;
-        let result = read(path).and_then(|text| {
-            if is_move {
-                MovementParams::from_ron(&text).map(|_| ())
-            } else {
-                Scenario::from_ron(&text).map(|_| ())
-            }
-            .map_err(|e| e.to_string())
-        });
+        let result = read(path).and_then(|text| check(&text).map_err(|e| e.to_string()));
         if let Err(message) = result {
             findings.push(AssetFinding {
                 path: path.clone(),

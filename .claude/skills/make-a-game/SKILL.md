@@ -1,6 +1,6 @@
 ---
 name: make-a-game
-description: Use when building or changing a game on the Eucalyptus engine (a game repository that depends on euc_* crates), before writing any UI, input, camera, movement, places, shading, audio, web build or frame-check code, and when writing engine feedback.
+description: Use when building or changing a game on the Eucalyptus engine (a game repository that depends on euc_* crates), before writing any UI, input, camera, movement, places, items or loot, shading, audio, web build or frame-check code, and when writing engine feedback.
 ---
 
 # Making a game on Eucalyptus
