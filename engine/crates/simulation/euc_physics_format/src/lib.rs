@@ -27,6 +27,13 @@
 
 use std::cmp::Ordering;
 
+mod static_batch;
+pub use static_batch::{
+    canonical_static_batch, decode_static_batch, encode_static_batch, PartShape, StaticBatchData,
+    StaticBatchPart, BATCH_FORMAT_VERSION, BATCH_HEADER_LEN, BATCH_MAGIC, MAX_BATCH_BYTES,
+    MAX_BATCH_PARTS, MAX_BATCH_SHAPES,
+};
+
 pub const MAGIC: [u8; 4] = *b"MPHS";
 /// The version this build writes; it reads every version up to it.
 pub const FORMAT_VERSION: u16 = 1;

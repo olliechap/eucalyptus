@@ -165,6 +165,7 @@ fn a_feature_added_later_is_left_out_whole_until_it_settles() {
             time: 0.0,
         })
         .expect("frame")
+        .clone()
     };
     let full = frame(&mut r).passes;
     assert!(!full.is_empty());
@@ -265,6 +266,7 @@ fn a_rebuild_draws_with_the_last_pipelines_until_the_new_ones_settle() {
             time: 0.0,
         })
         .expect("frame")
+        .clone()
     };
     for _ in 0..10 {
         if r.settled() {

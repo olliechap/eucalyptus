@@ -930,7 +930,7 @@ impl SurfaceCacheDispatch {
             return;
         }
         rec.encoder().begin_compute_pass(&ComputePassDesc {
-            label: label.to_string(),
+            label: label.into(),
             timestamps,
         });
         rec.encoder().set_pipeline(pipeline);
