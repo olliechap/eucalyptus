@@ -391,6 +391,67 @@ pub struct ColorTargetDecl {
     pub store: StoreOp,
 }
 
+/// A pass's colour targets as recording holds them: inline up to the RHI's limit, so moving
+/// them from the compiled graph into the pass's context allocates nothing (REND-56). A pass
+/// that declares more keeps them in a list, and the RHI refuses its render pass as before.
+#[derive(Clone, Debug)]
+struct ColorTargets {
+    inline: [ColorTargetDecl; COLOR_TARGETS_INLINE],
+    len: usize,
+    /// Every target, when there are more than fit inline; empty (and unallocated) otherwise.
+    listed: Vec<ColorTargetDecl>,
+}
+
+/// The RHI's colour attachment limit.
+const COLOR_TARGETS_INLINE: usize = 8;
+
+impl ColorTargets {
+    /// Fills the unused inline slots.
+    const UNUSED: ColorTargetDecl = ColorTargetDecl {
+        slot: 0,
+        texture: GraphTexture { id: 0, version: 0 },
+        load: LoadOp::Load,
+        store: StoreOp::Store,
+    };
+
+    fn new(decls: &[ColorTargetDecl]) -> Self {
+        let mut targets = Self::default();
+        if decls.len() <= COLOR_TARGETS_INLINE {
+            targets.inline[..decls.len()].copy_from_slice(decls);
+            targets.len = decls.len();
+        } else {
+            targets.listed = decls.to_vec();
+        }
+        targets
+    }
+
+    fn as_slice(&self) -> &[ColorTargetDecl] {
+        if self.listed.is_empty() {
+            &self.inline[..self.len]
+        } else {
+            &self.listed
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [ColorTargetDecl] {
+        if self.listed.is_empty() {
+            &mut self.inline[..self.len]
+        } else {
+            &mut self.listed
+        }
+    }
+}
+
+impl Default for ColorTargets {
+    fn default() -> Self {
+        Self {
+            inline: [Self::UNUSED; COLOR_TARGETS_INLINE],
+            len: 0,
+            listed: Vec::new(),
+        }
+    }
+}
+
 /// A declared depth target.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DepthTargetDecl {
@@ -778,8 +839,16 @@ impl RenderGraph {
         let mut infos = std::mem::take(&mut self.infos);
         let (schedule, hit) =
             self.compile_parts(options, cache.as_deref_mut(), &mut decl_order, &mut infos)?;
-        let origins: Vec<Origin> = self.resources.iter().map(|r| r.origin).collect();
-        let compiled = CompiledGraph::assemble(schedule, origins, &mut infos, hit);
+        // Last frame's lists, given back through `GraphCache::recycle` (REND-56).
+        let mut lists = cache
+            .as_deref_mut()
+            .and_then(|cache| cache.lists.take())
+            .unwrap_or_default();
+        lists.origins.clear();
+        lists
+            .origins
+            .extend(self.resources.iter().map(|r| r.origin));
+        let compiled = CompiledGraph::assemble(schedule, lists, &mut infos, hit);
         if let Some(cache) = cache {
             // What is left of this frame's graph starts the next one (REND-53).
             for info in &mut infos {
@@ -1677,6 +1746,8 @@ impl Schedule {
 #[derive(Default)]
 pub struct GraphCache {
     kept: Option<(Vec<u8>, Arc<Schedule>)>,
+    /// The last executed graph's lists, for the next compile (REND-56).
+    lists: Option<GraphLists>,
     /// The last compiled graph, emptied, for [`RenderGraph::reusing`] (REND-53).
     spare: Option<RenderGraph>,
     /// This compile's key, written in place.
@@ -1706,6 +1777,39 @@ impl GraphCache {
     pub fn clear(&mut self) {
         self.kept = None;
     }
+
+    /// Takes back `executed`'s per-pass lists, so the next compile fills them in place
+    /// (REND-56).
+    pub fn recycle(&mut self, executed: &mut ExecutedGraph) {
+        if let Some(lists) = executed.lists.0.take() {
+            self.lists = Some(lists);
+        }
+    }
+}
+
+/// A compiled graph's per-pass lists, emptied after execution and given back to the
+/// [`GraphCache`] for the next compile (REND-56).
+#[derive(Default)]
+struct GraphLists {
+    origins: Vec<Origin>,
+    executors: Vec<Option<PassExecutor>>,
+    attachments: Vec<(ColorTargets, Option<DepthTargetDecl>)>,
+}
+
+/// [`GraphLists`] in an [`ExecutedGraph`]: a clone or a debug print leaves them out.
+#[derive(Default)]
+struct KeptLists(Option<GraphLists>);
+
+impl Clone for KeptLists {
+    fn clone(&self) -> Self {
+        Self(None)
+    }
+}
+
+impl std::fmt::Debug for KeptLists {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeptLists")
+    }
 }
 
 /// Writes what is hashed as bytes, so a key compares exactly rather than by a hash.
@@ -1727,23 +1831,29 @@ pub struct CompiledGraph {
     schedule: Arc<Schedule>,
     origins: Vec<Origin>,
     executors: Vec<Option<PassExecutor>>,
-    attachments: Vec<(Vec<ColorTargetDecl>, Option<DepthTargetDecl>)>,
+    attachments: Vec<(ColorTargets, Option<DepthTargetDecl>)>,
     cache_hit: bool,
 }
 
 impl CompiledGraph {
     fn assemble(
         schedule: Arc<Schedule>,
-        origins: Vec<Origin>,
+        lists: GraphLists,
         infos: &mut [PassInfo],
         cache_hit: bool,
     ) -> Self {
-        let mut executors = Vec::with_capacity(schedule.executed.len());
-        let mut attachments = Vec::with_capacity(schedule.executed.len());
+        let GraphLists {
+            origins,
+            mut executors,
+            mut attachments,
+        } = lists;
+        executors.clear();
+        attachments.clear();
         for &pass in &schedule.executed {
             let info = &mut infos[pass];
             executors.push(info.executor.take());
-            attachments.push((std::mem::take(&mut info.color), info.depth));
+            // Copied, so the info keeps its list for the next frame's builder (REND-56).
+            attachments.push((ColorTargets::new(&info.color), info.depth));
         }
         Self {
             schedule,
@@ -1767,21 +1877,29 @@ impl CompiledGraph {
 
     /// Names of the passes that run, in execution order.
     pub fn execution_order(&self) -> Vec<&str> {
+        self.executed_names().collect()
+    }
+
+    /// [`Self::execution_order`] without the list (REND-56).
+    pub fn executed_names(&self) -> impl ExactSizeIterator<Item = &str> + '_ {
         self.schedule
             .executed
             .iter()
             .map(|&i| self.schedule.names[i].as_str())
-            .collect()
     }
 
     /// Names of culled passes.
     pub fn culled(&self) -> Vec<&str> {
+        self.culled_names().collect()
+    }
+
+    /// [`Self::culled`] without the list (REND-56).
+    pub fn culled_names(&self) -> impl Iterator<Item = &str> + '_ {
         self.schedule
             .passes
             .iter()
             .filter(|p| p.culled)
             .map(|p| p.name.as_str())
-            .collect()
     }
 
     pub fn resources(&self) -> &[CompiledResource] {
@@ -1984,30 +2102,84 @@ impl CompiledGraph {
 
     /// Allocates physical resources from `pool` and records every pass into `encoder`.
     pub fn execute(
-        mut self,
+        self,
         device: &Device,
         encoder: &mut CommandEncoder,
         pool: &mut ResourcePool,
         frame: &FrameContext,
         timestamps: Option<&mut PassTimer>,
     ) -> Result<ExecutedGraph, RenderError> {
-        let resolved = self.resolve(device, pool, frame)?;
-        let items = self.record_items(&resolved, frame);
-        let finals = self.final_rhi_barriers(&resolved);
+        // What execution reuses from frame to frame (REND-56), back in the pool on every path.
+        let mut kept = std::mem::take(&mut pool.execution);
+        let result = self.execute_kept(device, encoder, pool, frame, timestamps, &mut kept);
+        pool.execution = kept;
+        result
+    }
+
+    /// [`Self::execute`] into the lists `kept` holds from frame to frame: the resolved handle
+    /// maps, each pass's barrier list, the recorded names and the exported map (REND-56).
+    fn execute_kept(
+        mut self,
+        device: &Device,
+        encoder: &mut CommandEncoder,
+        pool: &mut ResourcePool,
+        frame: &FrameContext,
+        mut timer: Option<&mut PassTimer>,
+        kept: &mut ExecutionScratch,
+    ) -> Result<ExecutedGraph, RenderError> {
+        let ExecutionScratch {
+            resolved,
+            slots,
+            barriers,
+            spare,
+        } = kept;
+        self.resolve_into(device, pool, frame, resolved, slots)?;
+        let mut executed = std::mem::take(spare);
+        executed.recorded.truncate(1);
+        if executed.recorded.is_empty() {
+            executed.recorded.push(Vec::new());
+        }
+        let names = &mut executed.recorded[0];
+        let mut recorded = 0;
+        let schedule = Arc::clone(&self.schedule);
         let (bind_groups, scratch) = pool.recording(1);
-        let names = record_into(
-            encoder,
-            items,
-            &resolved,
-            frame,
-            device,
-            bind_groups,
-            &mut scratch[0],
-            timestamps,
+        for (position, &pass) in schedule.executed.iter().enumerate() {
+            let item = self.record_item(&schedule, position, pass, resolved, frame, barriers);
+            let executor = self.executors[position].take();
+            record_pass(
+                encoder,
+                item,
+                executor,
+                resolved,
+                frame,
+                device,
+                bind_groups,
+                &mut scratch[0],
+                timer.as_deref_mut(),
+            );
+            let name = schedule.names[pass].as_str();
+            match names.get_mut(recorded) {
+                Some(kept) => {
+                    kept.clear();
+                    kept.push_str(name);
+                }
+                None => names.push(name.to_owned()),
+            }
+            recorded += 1;
+        }
+        names.truncate(recorded);
+        barriers.clear();
+        barriers.extend(
+            schedule
+                .final_barriers
+                .iter()
+                .filter_map(|b| to_rhi(b, resolved)),
         );
-        encoder.barriers(&finals);
-        let barrier_count = encoder.stats().barriers;
-        Ok(self.finish_execution(pool, &resolved, barrier_count, vec![names]))
+        encoder.barriers(barriers);
+        executed.barrier_count = encoder.stats().barriers;
+        self.fill_exports(pool, resolved, &mut executed);
+        executed.lists = self.into_lists();
+        Ok(executed)
     }
 
     /// [`Self::execute`] with passes recorded on `jobs` into up to `max_lists` command lists,
@@ -2023,7 +2195,8 @@ impl CompiledGraph {
         jobs: &JobSystem,
         max_lists: usize,
     ) -> Result<(ExecutedGraph, Vec<CommandList>), RenderError> {
-        let resolved = self.resolve(device, pool, frame)?;
+        let mut resolved = ResolvedResources::default();
+        self.resolve_into(device, pool, frame, &mut resolved, &mut Vec::new())?;
         let starts = self.list_starts(max_lists);
         self.close_splits_across(&starts);
         let mut items = self.record_items(&resolved, frame);
@@ -2082,10 +2255,12 @@ impl CompiledGraph {
             names.push(recorded_names);
             barrier_count += barriers;
         }
-        Ok((
-            self.finish_execution(pool, &resolved, barrier_count, names),
-            lists,
-        ))
+        let mut executed = std::mem::take(&mut pool.execution.spare);
+        executed.barrier_count = barrier_count;
+        executed.recorded = names;
+        self.fill_exports(pool, &resolved, &mut executed);
+        executed.lists = self.into_lists();
+        Ok((executed, lists))
     }
 
     /// Where each command list starts: about `max_lists` even runs of consecutive passes.
@@ -2148,14 +2323,20 @@ impl CompiledGraph {
         }
     }
 
-    fn resolve(
+    /// Resolves the graph's handles into `resolved`, cleared first; `slot_textures` is a list
+    /// kept with it (REND-56).
+    fn resolve_into(
         &self,
         device: &Device,
         pool: &mut ResourcePool,
         frame: &FrameContext,
-    ) -> Result<ResolvedResources, RenderError> {
-        let mut resolved = ResolvedResources::default();
-        let mut slot_textures = Vec::with_capacity(self.schedule.slots.len());
+        resolved: &mut ResolvedResources,
+        slot_textures: &mut Vec<Texture>,
+    ) -> Result<(), RenderError> {
+        resolved.textures.clear();
+        resolved.buffers.clear();
+        resolved.valid_history.clear();
+        slot_textures.clear();
         for slot in &self.schedule.slots {
             slot_textures.push(pool.acquire_texture(device, &slot.desc, slot.usage)?);
         }
@@ -2207,9 +2388,8 @@ impl CompiledGraph {
                         .rsplit_once('/')
                         .map_or(resource.name.as_str(), |(_, n)| n)
                         .trim_end_matches(".previous")
-                        .trim_end_matches(".current")
-                        .to_string();
-                    let pair = pool.history(device, view, &base, &desc, frame.frame_index)?;
+                        .trim_end_matches(".current");
+                    let pair = pool.history(device, view, base, &desc, frame.frame_index)?;
                     let (texture, valid) = if previous {
                         (pair.previous, pair.previous_valid)
                     } else {
@@ -2222,8 +2402,7 @@ impl CompiledGraph {
                 }
             }
         }
-
-        Ok(resolved)
+        Ok(())
     }
 
     /// What recording needs of each executed pass, in graph order. Takes the executors.
@@ -2238,34 +2417,72 @@ impl CompiledGraph {
             .iter()
             .enumerate()
             .map(|(position, &pass)| {
-                let view_id = schedule.pass_views[pass].map(|v| schedule.views[v]);
-                // Each pass records once: its attachment list moves into its context (REND-53).
-                let color = std::mem::take(&mut self.attachments[position].0);
-                let depth = self.attachments[position].1;
-                let viewport = color
-                    .iter()
-                    .map(|c| c.texture.id)
-                    .chain(depth.map(|d| d.texture.id))
-                    .find_map(|id| {
-                        schedule.resources[id as usize]
-                            .desc
-                            .and_then(|d| d.viewport)
-                    });
-                RecordItem {
-                    viewport,
-                    barriers: schedule.barriers[position]
-                        .iter()
-                        .filter_map(|b| to_rhi(b, resolved))
-                        .collect(),
-                    name: schedule.names[pass].clone(),
-                    view: view_id.and_then(|id| frame.views.iter().find(|v| v.id == id)),
-                    view_buffer: view_id.and_then(|id| frame.view_buffer(id)),
+                let mut barriers = Vec::new();
+                let PassRecord {
+                    name,
+                    view,
+                    view_buffer,
                     color,
                     depth,
-                    executor: self.executors[position].take(),
+                    viewport,
+                    ..
+                } = self.record_item(&schedule, position, pass, resolved, frame, &mut barriers);
+                let executor = self.executors[position].take();
+                RecordItem {
+                    barriers,
+                    name: name.to_owned(),
+                    view,
+                    view_buffer,
+                    color,
+                    depth,
+                    viewport,
+                    executor,
                 }
             })
             .collect()
+    }
+
+    /// What recording needs of the pass at `position`, its barriers in `barriers` (cleared
+    /// first). Takes the pass's attachment list; the caller takes its executor, which no
+    /// borrowed record holds (REND-56 review).
+    fn record_item<'s, 'f, 'b>(
+        &mut self,
+        schedule: &'s Schedule,
+        position: usize,
+        pass: usize,
+        resolved: &ResolvedResources,
+        frame: &'f FrameContext,
+        barriers: &'b mut Vec<Barrier>,
+    ) -> PassRecord<'s, 'f, 'b> {
+        let view_id = schedule.pass_views[pass].map(|v| schedule.views[v]);
+        // Each pass records once: its attachment list moves into its context (REND-53).
+        let color = std::mem::take(&mut self.attachments[position].0);
+        let depth = self.attachments[position].1;
+        let viewport = color
+            .as_slice()
+            .iter()
+            .map(|c| c.texture.id)
+            .chain(depth.map(|d| d.texture.id))
+            .find_map(|id| {
+                schedule.resources[id as usize]
+                    .desc
+                    .and_then(|d| d.viewport)
+            });
+        barriers.clear();
+        barriers.extend(
+            schedule.barriers[position]
+                .iter()
+                .filter_map(|b| to_rhi(b, resolved)),
+        );
+        PassRecord {
+            barriers,
+            name: &schedule.names[pass],
+            view: view_id.and_then(|id| frame.views.iter().find(|v| v.id == id)),
+            view_buffer: view_id.and_then(|id| frame.view_buffer(id)),
+            color,
+            depth,
+            viewport,
+        }
     }
 
     fn final_rhi_barriers(&self, resolved: &ResolvedResources) -> Vec<Barrier> {
@@ -2276,26 +2493,49 @@ impl CompiledGraph {
             .collect()
     }
 
-    fn finish_execution(
+    /// This graph's per-pass lists, emptied, for the next compile (REND-56).
+    fn into_lists(self) -> KeptLists {
+        let Self {
+            mut origins,
+            mut executors,
+            mut attachments,
+            ..
+        } = self;
+        origins.clear();
+        executors.clear();
+        attachments.clear();
+        KeptLists(Some(GraphLists {
+            origins,
+            executors,
+            attachments,
+        }))
+    }
+
+    /// Sets `executed`'s exported map to this frame's exports, reusing its keys: an export
+    /// this frame does not make stays as `None` (REND-56).
+    fn fill_exports(
         &self,
         pool: &mut ResourcePool,
         resolved: &ResolvedResources,
-        barrier_count: u32,
-        recorded: Vec<Vec<String>>,
-    ) -> ExecutedGraph {
-        let mut exported = HashMap::new();
+        executed: &mut ExecutedGraph,
+    ) {
+        for texture in executed.exported.values_mut() {
+            *texture = None;
+        }
         for (id, resource) in self.schedule.resources.iter().enumerate() {
             if resource.export.is_some()
-                && let Some(texture) = resolved.textures.get(&(id as u32))
+                && let Some(&texture) = resolved.textures.get(&(id as u32))
             {
-                exported.insert(resource.name.clone(), *texture);
-                pool.keep_until_next_frame(*texture);
+                match executed.exported.get_mut(resource.name.as_str()) {
+                    Some(kept) => *kept = Some(texture),
+                    None => {
+                        executed
+                            .exported
+                            .insert(resource.name.clone(), Some(texture));
+                    }
+                }
+                pool.keep_until_next_frame(texture);
             }
-        }
-        ExecutedGraph {
-            exported,
-            barrier_count,
-            recorded,
         }
     }
 }
@@ -2306,10 +2546,22 @@ struct RecordItem<'f> {
     name: String,
     view: Option<&'f View>,
     view_buffer: Option<Buffer>,
-    color: Vec<ColorTargetDecl>,
+    color: ColorTargets,
     depth: Option<DepthTargetDecl>,
     viewport: Option<[u32; 2]>,
     executor: Option<PassExecutor>,
+}
+
+/// One executed pass as recording borrows it: its barriers and name are kept by the caller
+/// and the schedule, so recording a pass copies neither (REND-56).
+struct PassRecord<'s, 'f, 'b> {
+    barriers: &'b [Barrier],
+    name: &'s str,
+    view: Option<&'f View>,
+    view_buffer: Option<Buffer>,
+    color: ColorTargets,
+    depth: Option<DepthTargetDecl>,
+    viewport: Option<[u32; 2]>,
 }
 
 /// Records `items` in order into `encoder`; returns their names.
@@ -2326,36 +2578,82 @@ fn record_into(
 ) -> Vec<String> {
     let mut names = Vec::with_capacity(items.len());
     for item in items {
-        encoder.barriers(&item.barriers);
-        if let Some(timer) = timer.as_deref_mut() {
-            timer.begin(encoder, &item.name);
-        }
-        encoder.begin_marker(&item.name);
-        if let Some(executor) = item.executor {
-            let mut context = PassContext {
-                encoder,
-                resources: resolved,
-                frame,
-                device,
-                view: item.view,
-                view_buffer: item.view_buffer,
-                color: item.color,
-                depth: item.depth,
-                viewport: item.viewport,
-                name: &item.name,
-                bind_groups,
-                scratch: &mut *scratch,
-            };
-            let _zone = frame.zone("euc.render.record");
-            executor(&mut context);
-        }
-        encoder.end_marker();
-        if let Some(timer) = timer.as_deref_mut() {
-            timer.end(encoder);
-        }
-        names.push(item.name);
+        let RecordItem {
+            barriers,
+            name,
+            view,
+            view_buffer,
+            color,
+            depth,
+            viewport,
+            executor,
+        } = item;
+        let record = PassRecord {
+            barriers: &barriers,
+            name: &name,
+            view,
+            view_buffer,
+            color,
+            depth,
+            viewport,
+        };
+        record_pass(
+            encoder,
+            record,
+            executor,
+            resolved,
+            frame,
+            device,
+            bind_groups,
+            scratch,
+            timer.as_deref_mut(),
+        );
+        names.push(name);
     }
     names
+}
+
+/// Records one pass into `encoder`: its barriers, marker, timer slot and executor.
+#[allow(clippy::too_many_arguments)]
+fn record_pass(
+    encoder: &mut CommandEncoder,
+    item: PassRecord<'_, '_, '_>,
+    executor: Option<PassExecutor>,
+    resolved: &ResolvedResources,
+    frame: &FrameContext,
+    device: &Device,
+    bind_groups: &BindGroupCache,
+    scratch: &mut RecordScratch,
+    timer: Option<&mut PassTimer>,
+) {
+    let mut timer = timer;
+    encoder.barriers(item.barriers);
+    if let Some(timer) = timer.as_deref_mut() {
+        timer.begin(encoder, item.name);
+    }
+    encoder.begin_marker(item.name);
+    if let Some(executor) = executor {
+        let mut context = PassContext {
+            encoder,
+            resources: resolved,
+            frame,
+            device,
+            view: item.view,
+            view_buffer: item.view_buffer,
+            color: item.color,
+            depth: item.depth,
+            viewport: item.viewport,
+            name: item.name,
+            bind_groups,
+            scratch,
+        };
+        let _zone = frame.zone("euc.render.record");
+        executor(&mut context);
+    }
+    encoder.end_marker();
+    if let Some(timer) = timer {
+        timer.end(encoder);
+    }
 }
 
 fn to_rhi(barrier: &GraphBarrier, resolved: &ResolvedResources) -> Option<Barrier> {
@@ -2395,17 +2693,21 @@ fn to_rhi(barrier: &GraphBarrier, resolved: &ResolvedResources) -> Option<Barrie
 /// Results of an executed graph.
 #[derive(Clone, Debug, Default)]
 pub struct ExecutedGraph {
-    exported: HashMap<String, Texture>,
+    /// By scoped name; `None` for an export an earlier frame made and this one did not, so the
+    /// keys are kept from frame to frame (REND-56).
+    exported: HashMap<String, Option<Texture>>,
     pub barrier_count: u32,
     /// The passes each command list recorded, in submit order: one list unless recorded in
     /// parallel.
     pub recorded: Vec<Vec<String>>,
+    /// The compiled graph's lists, for [`GraphCache::recycle`].
+    lists: KeptLists,
 }
 
 impl ExecutedGraph {
     /// The physical texture of an exported resource, by its scoped name (`view0/name`).
     pub fn exported(&self, name: &str) -> Option<Texture> {
-        self.exported.get(name).copied()
+        self.exported.get(name).copied().flatten()
     }
 }
 
@@ -2441,7 +2743,7 @@ pub struct PassContext<'a> {
     pub device: &'a Device,
     view: Option<&'a View>,
     view_buffer: Option<Buffer>,
-    color: Vec<ColorTargetDecl>,
+    color: ColorTargets,
     depth: Option<DepthTargetDecl>,
     /// The rectangle the attachments draw, from their descs ([`GraphTextureDesc::viewport`]).
     viewport: Option<[u32; 2]>,
@@ -2451,15 +2753,16 @@ pub struct PassContext<'a> {
 }
 
 /// What recording reuses from frame to frame, one per recording thread (REND-30): the render
-/// pass description's attachment list and label.
+/// pass description's attachment list. Its label borrows the pass name (REND-56).
 #[derive(Default)]
 pub(crate) struct RecordScratch {
     color: Vec<ColorAttachment>,
-    label: String,
 }
 
-impl PassContext<'_> {
-    pub fn pass_name(&self) -> &str {
+impl<'a> PassContext<'a> {
+    /// The pass's name as the graph holds it, for as long as the context: a pass description
+    /// can borrow it while the context records (REND-56).
+    pub fn pass_name(&self) -> &'a str {
         self.name
     }
 
@@ -2487,8 +2790,8 @@ impl PassContext<'_> {
         // The attachment list and label come from the thread's scratch and go back to it.
         let mut color = std::mem::take(&mut self.scratch.color);
         color.clear();
-        self.color.sort_by_key(|c| c.slot);
-        for decl in &self.color {
+        self.color.as_mut_slice().sort_by_key(|c| c.slot);
+        for decl in self.color.as_slice() {
             let Some(texture) = self.resources.texture(decl.texture) else {
                 self.scratch.color = color;
                 return false;
@@ -2516,17 +2819,16 @@ impl PassContext<'_> {
             }
             None => None,
         };
-        let mut label = std::mem::take(&mut self.scratch.label);
-        label.clear();
-        label.push_str(self.name);
+        // The pass's own name, borrowed: no copy (REND-56).
+        let name = self.name;
         let desc = RenderPassDesc {
-            label,
+            label: name.into(),
             color,
             depth,
             timestamps: None,
         };
         self.encoder.begin_render_pass(&desc);
-        (self.scratch.color, self.scratch.label) = (desc.color, desc.label);
+        self.scratch.color = desc.color;
         if let Some([w, h]) = self.viewport {
             self.encoder.set_viewport(0.0, 0.0, w as f32, h as f32);
             self.encoder.set_scissor(0, 0, w, h);
@@ -2595,6 +2897,8 @@ pub struct ResourcePool {
     textures: Vec<Pooled<Texture>>,
     buffers: Vec<Pooled<Buffer>>,
     history: HashMap<(ViewId, String), HistoryPair>,
+    /// A history key being looked up, its string kept from call to call (REND-56).
+    history_key: (ViewId, String),
     frame: u64,
     created: u64,
     buffers_created: u64,
@@ -2602,6 +2906,21 @@ pub struct ResourcePool {
     bind_groups: BindGroupCache,
     /// One recording scratch per command list recorded at once.
     scratch: Vec<RecordScratch>,
+    /// What execution keeps from frame to frame (REND-56).
+    execution: ExecutionScratch,
+}
+
+/// The lists a serial execution fills each frame, kept with the pool (REND-56).
+#[derive(Default)]
+struct ExecutionScratch {
+    resolved: ResolvedResources,
+    /// Each slot's texture, while resolving.
+    slots: Vec<Texture>,
+    /// The barriers of the pass being recorded, then the final ones.
+    barriers: Vec<Barrier>,
+    /// An [`ExecutedGraph`] given back with [`ResourcePool::recycle`], filled by the next
+    /// execution.
+    spare: ExecutedGraph,
 }
 
 struct Pooled<T> {
@@ -2657,6 +2976,12 @@ impl Drop for ResourcePool {
 impl ResourcePool {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Gives back an executed graph its caller is done with, so the next execution fills its
+    /// lists and names in place rather than making new ones (REND-56).
+    pub fn recycle(&mut self, executed: ExecutedGraph) {
+        self.execution.spare = executed;
     }
 
     /// Keeps `device`, which the pool's resources are made on, to free them on when dropped.
@@ -2781,17 +3106,31 @@ impl ResourcePool {
         frame: u64,
     ) -> Result<HistoryView, RenderError> {
         self.remember(device);
-        let key = (view, name.to_string());
+        let mut key = std::mem::take(&mut self.history_key);
+        key.0 = view;
+        key.1.clear();
+        key.1.push_str(name);
+        let result = self.history_keyed(device, &key, name, desc, frame);
+        self.history_key = key;
+        result
+    }
+
+    /// [`Self::history`] with its key made.
+    fn history_keyed(
+        &mut self,
+        device: &Device,
+        key: &(ViewId, String),
+        name: &str,
+        desc: &GraphTextureDesc,
+        frame: u64,
+    ) -> Result<HistoryView, RenderError> {
         let desc = &desc.physical();
-        let stale = self
-            .history
-            .get(&key)
-            .is_some_and(|pair| pair.desc != *desc);
-        if stale && let Some(pair) = self.history.remove(&key) {
+        let stale = self.history.get(key).is_some_and(|pair| pair.desc != *desc);
+        if stale && let Some(pair) = self.history.remove(key) {
             device.destroy_texture(pair.a);
             device.destroy_texture(pair.b);
         }
-        if !self.history.contains_key(&key) {
+        if !self.history.contains_key(key) {
             let target = if desc.format.is_depth() {
                 TextureUsage::DEPTH_STENCIL
             } else {
@@ -2826,7 +3165,7 @@ impl ResourcePool {
                 },
             );
         }
-        let Some(pair) = self.history.get_mut(&key) else {
+        let Some(pair) = self.history.get_mut(key) else {
             return Err(RenderError::GraphInvalid(format!("history {name} missing")));
         };
         pair.last_used = self.frame;
