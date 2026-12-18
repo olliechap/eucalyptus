@@ -712,6 +712,16 @@ impl Characters {
         self.lock().parts.get(&id.0).cloned().unwrap_or_default()
     }
 
+    /// The part count of a character's mesh (CHAR-32).
+    pub(crate) fn part_count(&self, id: CharacterId) -> usize {
+        let state = self.lock();
+        state
+            .characters
+            .get(&id.0)
+            .and_then(|c| state.meshes.get(c.mesh.0 as usize))
+            .map_or(0, |m| m.parts.len())
+    }
+
     /// Gives part `part` (0 is the character's own) a coverage ([`PartCoverage`]): a texture
     /// whose alpha multiplies the part's opacity, and a cutoff that makes an opaque part
     /// alpha-cut. `None` removes it. Refuses an unknown character, a part past its mesh's parts
@@ -1624,6 +1634,10 @@ impl CharacterFeature {
                         .and_then(|(mesh, seed)| self.crowds.look(mesh, seed));
                     if look != entry.look {
                         apply_character_look(scene, instance, look, c.material);
+                        let parts = x
+                            .appearance
+                            .and_then(|(mesh, seed)| self.crowds.look_parts(mesh, seed));
+                        apply_character_parts(&characters, scene, id, parts, c.material);
                         entry.look = look;
                     } else if was.material != c.material && look.is_none() {
                         let _ = scene.set_material(instance, c.material);
@@ -1692,6 +1706,10 @@ impl CharacterFeature {
                 .and_then(|(mesh, seed)| self.crowds.look(mesh, seed));
             if let (Some(instance), Some(_)) = (characters.instance(id), look) {
                 apply_character_look(scene, instance, look, c.material);
+                let parts = x
+                    .appearance
+                    .and_then(|(mesh, seed)| self.crowds.look_parts(mesh, seed));
+                apply_character_parts(&characters, scene, id, parts, c.material);
             }
             self.ecs.insert(
                 x.entity,
@@ -1770,6 +1788,28 @@ fn apply_character_look(
     {
         let _ = scene.set_overrides(instance, InstanceOverrides { tint, ..own });
     }
+}
+
+/// Puts a character's later parts in a crowd look's part materials (CHAR-32): the first
+/// `min(n, m)` of the crowd mesh's n and the character mesh's m parts, a character part past them
+/// in the look's part 0 material; without a look every part goes back to `material`. A one-part
+/// character mesh has nothing to set.
+fn apply_character_parts(
+    characters: &Characters,
+    scene: &mut GpuScene,
+    id: CharacterId,
+    parts: Option<Vec<MaterialId>>,
+    material: MaterialId,
+) {
+    let m = characters.part_count(id);
+    if m < 2 {
+        return;
+    }
+    let list: Vec<MaterialId> = match parts {
+        Some(p) if !p.is_empty() => (0..m).map(|k| *p.get(k).unwrap_or(&p[0])).collect(),
+        _ => vec![material; m],
+    };
+    let _ = characters.set_part_materials(scene, id, &list);
 }
 
 /// A draw and its index in the visible list.

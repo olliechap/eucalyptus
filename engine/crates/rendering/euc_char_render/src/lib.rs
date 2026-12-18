@@ -36,6 +36,11 @@
 //! over a band past the impostor distance (CHAR-28, `r.char.crowd_fade_pct`), and over
 //! `r.char.crowd_switch_frames` frames when `r.char.lod2_cap` or its tier turns it (CHAR-31),
 //! the cap staying a hard count ([`Crowds::switch_stats`]).
+//!
+//! A crowd mesh with submeshes (up to [`MAX_CROWD_PARTS`]) draws one instanced draw a part, each
+//! in the material its pedestrian's outfit gives ([`Crowds::add_part_variants`],
+//! [`Crowds::look_parts`]), and an outfit may have its own impostor bake
+//! ([`Crowds::set_outfit_impostor`]); shadows draw the whole mesh (CHAR-32).
 
 #![forbid(unsafe_code)]
 
@@ -75,7 +80,7 @@ pub use crowd::{
     CrowdImpostorStats, CrowdLook, CrowdMeshId, CrowdRenderBatch, CrowdShadowStats, CrowdStats,
     CrowdSwitchStats, CrowdVariantsId, Crowds, CROWD_GROUP_FADE_SHIFT, CROWD_GROUP_NO_SHADOW,
     CROWD_GROUP_VARIANT_SHIFT, CROWD_IMPOSTOR_SCOPE, CROWD_PASS, CROWD_SHADOW_PASS,
-    CROWD_SKIN_WGSL,
+    CROWD_SKIN_WGSL, MAX_CROWD_PARTS,
 };
 pub use euc_geometry::{
     morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,
