@@ -1340,6 +1340,19 @@ to NETC-19, binary plus zstd with the RON form left Open, captures allowed in a 
 |---|---|---|---|
 | P4 | M | NETC-03, ECS-23 | todo |
 
+**Conditions (PR 1087 ruling, 2026-12-15, `reviews/p4-architect-questions-2026-12-15-ruling.md`).** Each binds this WP:
+- **P2P is a 2-player relay in the host, approved,** with authentication from TRAN-47 (Noise IK
+  for listen servers). Until TRAN-47 lands, `PeerToPeer` runs only on loopback and dev tokens,
+  `netcode.rollback.topology`'s `p2p` choice stays without `live: true`, and the host's relay has
+  no authority: it forwards and compares checksums, never decides a frame.
+- **`RollbackHello` compares four things:** the wire version, the input schema hash, the session
+  config (`RollbackConfig`'s fields) and a simulation identity (a hash the game supplies of its
+  schedule and rules); any mismatch refuses the session.
+- **`RollbackLink::recv` does not allocate per message:** it fills a caller's buffer
+  (`fn recv(&mut self, buf: &mut [u8]) -> Option<(u8, usize)>`), and a test counts no
+  allocation in the steady state.
+
+
 **Scope.** `RollbackSession` for small deterministic games, separate from the shooter path. Gate:
 checksum test; a person reviews the determinism requirement.
 
@@ -1431,7 +1444,7 @@ pub struct RollbackReport {
     pub confirmed: u64, pub frame_advantage: f32,
 }
 pub struct DesyncInfo { pub frame: u64, pub player: u8, pub local: u64, pub remote: u64, pub local_state: String }
-pub trait RollbackLink { fn send(&mut self, to: Option<u8>, bytes: &[u8]); fn recv(&mut self) -> Option<(u8, Vec<u8>)>; }
+pub trait RollbackLink { fn send(&mut self, to: Option<u8>, bytes: &[u8]); fn recv(&mut self, buf: &mut [u8]) -> Option<(u8, usize)>; }
 
 impl RollbackSession {
     pub fn new(cfg: RollbackConfig, local: u8, world: &World, set: WorldRollbackSet,
