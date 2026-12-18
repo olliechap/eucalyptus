@@ -383,7 +383,9 @@ opusic-sys = { version = "=0.7.5", features = ["no-simd", "no-runtime-feature-de
 # the exact versions, and security patches come in with `cargo update -p`.
 # The transport's packet AEAD (TRAN-11; reviews/tran11-expansion-review.md), only through euc_tls.
 ring = { version = "0.17.14", default-features = false }
-rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# 0.23.48 deprecated ring's provider (no post-quantum key exchange); euc_tls allows that one call
+# until post-quantum key exchange is scheduled (TRAN-40).
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
 # Async TLS for the online services (ONLN-18; reviews/onln18-plan-review.md, licence and qa-lead

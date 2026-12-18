@@ -1,4 +1,4 @@
-component bandwidth::common::Pose 2279
-component bandwidth::common::Position 255429
-class golden_pawn 194381
-class golden_prop 84879
+component bandwidth::common::Pose 2397
+component bandwidth::common::Position 258901
+class golden_pawn 197397
+class golden_prop 85776

@@ -771,7 +771,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | UI-18 | todo |
+| P4 | M | UI-18 | review |
 
 **Goal.** Every glyph of the engine font's printable ASCII set has a distance field, and
 `bench_msdf` comes in under the module's 150 µs hard limit a glyph, on the way to its 60 µs
@@ -835,7 +835,8 @@ worst 0.65 of swash's unhinted coverage. UI-10's field tests unchanged and passi
 **Done when.** `cargo test -p euc_ui_core -p euc_ui -p euc_client`, `cargo test --release -p
 euc_ui_core --test bench_msdf -- --include-ignored`, `cargo run -p xtask -- instr --bench
 euc_ui_core:bench_msdf:bench_msdf`, `check-plan`, `check-settings`, `check-deps`, `check-server`
-and `cargo run -p xtask -- ci` pass, and `bench_msdf` is under 150 µs a glyph here.
+and `cargo run -p xtask -- ci` pass. (Until 2026-12-17 also: `bench_msdf` under 150 µs a glyph
+here; moved to UI-27 by the ruling below.)
 
 **Review.** No new crate, no layer edge, no setting. The 92 old fields keep their bytes (the
 hash); `K`'s and `N`'s bytes are new and listed for approval. No golden moves (no golden draws
@@ -925,6 +926,23 @@ Still open:
 - Person check (delegated, Decision Maker, 2026-11-29): the field bytes of `K` and `N` (`K_N_FIELDS`): approved for UI-19's marking, reviews/done-sweep/batch33-ruling.md P11. Approve the new field bytes of `K` and `N` (`K_N_FIELDS` in
   `tests/bench_msdf.rs`): they now draw from fields at `ui.msdf.min_px` and up, as every other
   glyph does.
+- **Ruling (delegated, Decision Maker, 2026-12-17).** The byte-exact CPU route is exhausted
+  (SIMD and every exact cut come to about 170 µs; AVX needs `unsafe` and still leaves about
+  160 µs), and UI-13's GPU fill is P7. The 150 µs clause leaves UI-19's Done when; UI-19's own
+  goals (a field for every glyph, `K` and `N`, the byte-exact cuts) are met, so it goes to
+  `review` for a person's mark, recorded at about 220 µs and 1.98 M instructions a glyph here.
+  The limit moves to UI-27, where field bytes may move; the budget row is not restated.
+- **SIMD route measured (2026-12-16), not built.** A person allowed baseline SIMD with the same
+  bytes (SSE2, NEON; 2026-12-13). Profiled first at main (`49a8789a4`), callgrind over the
+  whole bench: 2.08 M instructions a glyph; `QuadTerms::signed_distance` is 20% of them, the
+  distance pass's culls and channel bookkeeping in `generate_with` about half, `to_rgba8` and its
+  conversions about 7%, `sides_along` 5%, the candidate sort and copy 2.5%. Only the exact
+  distances (quadratics and lines, about a quarter) take two `f64` lanes, so even twice as fast
+  there saves about 12%, and with every other byte-exact cut listed above about 25%: about
+  170 µs against 150 µs (225 µs a glyph measured here, under load). Four lanes (AVX) need
+  runtime detection, which calls a `#[target_feature]` function and so needs `unsafe`, which the
+  crate forbids. So SIMD alone does not meet the limit; the routes left are the GPU fill (UI-13)
+  or field bytes that may move.
 - Not accepted (delegated, Decision Maker, 2026-11-29), reviews/done-sweep/batch33-ruling.md Q1: the Done when stands; UI-19 is reopened until `bench_msdf` is under 150 µs a glyph here (2,064,727 instructions a glyph at f176a02d, `extra-b33.log` L1032; about 1.2 M needed). Person check: accept `bench_msdf` over its 150 µs hard limit for now (about 220 µs a glyph
   here, 1.98 M instructions), with the work on jobs since UI-18, or hold UI-19 open until it
   meets the limit.
@@ -1361,6 +1379,28 @@ border width would also inset its layout box, and `stroke-width` is the property
 already read.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 5: MARK; built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
+
+### UI-27 The distance-field generator within its hard limit, bytes free to move
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | UI-19, UI-20 | todo |
+
+**Goal.** Filed by UI-19's ruling (Decision Maker, 2026-12-17). `bench_msdf` under the module's
+150 µs hard limit a glyph. Field bytes may change, but the generator stays deterministic: scalar
+`+ - * /` and `sqrt` (`f32` allowed), the same bytes on every machine, thread and worker count,
+and no `unsafe`. Candidates: msdfgen's newer error correction in place of the legacy clash pass,
+a coarse-to-fine far field, `f32` lanes.
+
+**Done when.** Every printable ASCII glyph within UI-10's bounds (mean 0.06, worst 0.65 against
+swash's unhinted coverage at 24, 48, 96 and 200 px) and a far-field bound (at most 0.25 texel
+within the range, so outlines and glows hold); goldens re-blessed with before and after images
+listed for approval; about 1.2 M instructions a glyph under `xtask instr` here, with the 150 µs
+wall-time row run by VER-20; `cargo run -p xtask -- ci`. If UI-27 cannot meet the limit, it
+passes to UI-13.
+
+**Spec.** [ui-runtime.md](../../modules/gameplay/ui-runtime.md) ("Text"; the `bench_msdf` budget
+row); UI-10, UI-19.
 
 ### UI-28 Linux screen readers (AT-SPI)
 
