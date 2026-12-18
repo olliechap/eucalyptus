@@ -3914,7 +3914,7 @@ reviewer's ruling.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | NETC-25 | todo |
+| P4 | S | NETC-25 | review |
 
 **Goal.** Decide with data. A tap held for one tick on a Single-fire weapon is lost when its
 frame runs synthesised: the next real frame no longer holds the button. The standard hardening
@@ -3927,6 +3927,56 @@ synthesised (its `synthesized` cause counts).
 with no lost press, and `cargo run -p xtask -- ci`.
 
 **Review.** An input-wire change: networking code gets a person's review.
+
+**Data (2026-12-16, for the plan ruling).** `one_tick_taps_at_one_percent_loss` (ignored, in
+`tests/input_pipeline.rs`) runs NETC-02's per-tick model for 200,000 ticks with a one-tick tap
+of a button every 11 ticks, at 1% loss, and counts taps whose tick ran on a synthesised frame:
+
+| lead, delay (ticks) | 1% independent loss | 1% in bursts (mean 4 packets) |
+|---|---|---|
+| 2, 1 | 2 of 18,172 lost | 141 of 18,172 lost (0.78%) |
+| 3, 1 | 0 | 108 (0.59%) |
+| 4, 2 | 0 | 109 (0.60%) |
+| 6, 4 | 0 | 104 (0.57%) |
+
+Independent loss almost never runs a tick synthesised (the redundant frames cover it); the same
+1% in bursts loses about one tap in 170 whatever the lead. So the WP's condition holds for bursty
+loss. Proposed plan for the ruling: each frame
+carries a 4-bit "presses since the last acked frame" count for each button the schema marks
+`tap` (none by default, so no frame grows), and the server, on the first real frame after a
+synthesised run, applies a press for each tapped button whose count rose while its frame was
+missing. Wire version bump; the anti-cheat input checks read the count as a press. For a person:
+rule on the plan (or on leaving it: 0.6% of taps under bursty 1% loss).
+
+**Ruling (delegated, Decision Maker, 2026-12-17).** Build it, as a wrapping counter rather than
+"presses since the last acked frame" (a count against the ack breaks when the ack is lost or
+late): 4 bits mod 16 per `tap` button, kept by the client with no ack state; on the first real
+frame after a synthesised run the server applies `(count − last real frame's count) mod 16`
+less that frame's own press, clamped to ⌈run/2⌉, with anything above counted for anti-cheat;
+the presses go through the normal fire-rate, claim and favour-cap path as `recovered_taps`.
+
+**Built (review).**
+- `euc_input`: `InputSchema::with_taps(names)` marks up to `MAX_TAP_BUTTONS` (16) buttons;
+  `InputFrame::tap_counts` (a nibble a tap button) is written after the buttons, one change bit
+  and the nibbles only when changed, only for a schema with taps; `count_taps` and `tap_count`.
+- `euc_netcode`: `InputHistory::set_tap_buttons` counts each pushed frame's presses from the
+  frame before it (the client plugin sets it from the schema); `ServerInputBuffer` recovers the
+  presses on the first real frame after a synthesised run (own press: down there and up in the
+  last real frame, which the run repeated), clamps them to ⌈run/2⌉ (`tap_overflow` counts the
+  rest) and puts each down on a real frame whose button is up after a tick it was up, so the game
+  sees it go down; one a tick at most, and a real press right after a recovered one waits a
+  tick so it is not read as a hold. Presses still waiting after 16 ticks are dropped.
+  `InputBufferStats::recovered_taps` and `tap_overflow`.
+- Deviations: no wire version bump. A schema without taps writes the same bytes and has the
+  same hash as before, so no golden, replay or fuzz seed moves; marking taps changes the schema
+  hash, which is how two ends that disagree are refused at connect. Recovered presses go into
+  the frame the game reads, so they take the normal fire path; anti-cheat is given the
+  `tap_overflow` count but no new finding yet.
+- Tests: `tap_counts_recover_taps_lost_to_bursty_loss` (bursty 1%, 40,000 ticks: taps lost
+  without counts, none with); `tap_counts_change_nothing_for_a_schema_without_taps`;
+  `tap_counts_survive_the_wire_and_wrap`; `forged_tap_counts_are_held_to_the_run`. The ignored
+  measurement now prints both: with counts, 0 taps lost in all eight runs of the table above.
+- Not done: a soak row, and an anti-cheat finding on `tap_overflow`.
 
 ### NETC-34 Verdict-only late claims
 

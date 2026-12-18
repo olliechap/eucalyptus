@@ -426,6 +426,8 @@ pub(crate) fn merge_backlog(
 pub(crate) struct Budget {
     scaled: i64,
     last: Option<u64>,
+    /// The last refill, scaled as `scaled` is: one send's budget (REPL-31).
+    refill: i64,
 }
 
 impl Budget {
@@ -441,6 +443,13 @@ impl Budget {
         let held = if self.last.is_some() { self.scaled } else { 0 };
         self.scaled = (held + refill).min(cap).max(floor);
         self.last = Some(tick);
+        self.refill = refill;
+    }
+
+    /// One send's budget in bits: what the last refill added, at the average rate for the
+    /// ticks since the send before (REPL-31's mass-enter share is half of it).
+    pub fn send_bits(&self, tick_rate: u16) -> u64 {
+        (self.refill.max(0) / i64::from(tick_rate.max(1))) as u64
     }
 
     /// The bits the budget holds now, below 0 in debt.
