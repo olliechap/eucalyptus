@@ -8,10 +8,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
 
 use euc_asset_pipeline::{
-    cook_texture, decode_exr, decode_jpeg_texture, decode_ktx2, decode_png, decode_texture,
-    decode_wav, encode_base64, encode_exr, encode_jpeg, encode_ktx2, encode_png, import_gltf_scene,
-    import_obj, import_sheet_manifest, import_sprite_sheet, make_glb, AssetError, Compression,
-    CookedTexture, FbxWorker, Pixels, SceneIr, SheetFrame, SpriteSheetIr, TextureIr, TextureUsage,
+    cook_texture, decode_exr, decode_heightmap, decode_jpeg_texture, decode_ktx2, decode_png,
+    decode_texture, decode_wav, encode_base64, encode_exr, encode_jpeg, encode_ktx2, encode_png,
+    import_gltf_scene, import_obj, import_sheet_manifest, import_sprite_sheet, make_glb,
+    AssetError, Compression, CookedTexture, FbxWorker, Pixels, SceneIr, SheetFrame, SpriteSheetIr,
+    TextureIr, TextureUsage,
 };
 use euc_memory::CountingAllocator;
 
@@ -171,6 +172,60 @@ fn png_fixture() -> Vec<u8> {
     encode_png(8, 8, &gradient(8, 8)).unwrap()
 }
 
+/// An 8x8 16-bit greyscale PNG, built chunk by chunk with its image data stored (uncompressed)
+/// in zlib, since the encoder this test links writes 8-bit RGBA only.
+fn heightmap_png_fixture() -> Vec<u8> {
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&8u32.to_be_bytes());
+    ihdr.extend_from_slice(&8u32.to_be_bytes());
+    ihdr.extend_from_slice(&[16, 0, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &ihdr);
+    let mut raw = Vec::new();
+    for y in 0..8u16 {
+        raw.push(0);
+        for x in 0..8u16 {
+            raw.extend_from_slice(&(x * 4000 + y * 300).to_be_bytes());
+        }
+    }
+    let len = raw.len() as u16;
+    let mut z = vec![0x78, 0x01, 0x01];
+    z.extend_from_slice(&len.to_le_bytes());
+    z.extend_from_slice(&(!len).to_le_bytes());
+    z.extend_from_slice(&raw);
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in &raw {
+        a = (a + u32::from(x)) % 65521;
+        b = (b + a) % 65521;
+    }
+    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
 fn exr_fixture() -> Vec<u8> {
     let pixels: Vec<f32> = gradient(4, 4)
         .iter()
@@ -312,6 +367,21 @@ fn every_importer(scale: usize, fbx: usize) {
     run("png", 0x504e_4721, scale, &png_fixture(), |b| {
         let _ = decode_png(b);
         let _ = decode_texture(b);
+    });
+    // Heightmaps (APIPE-11): a 16-bit PNG, and a RAW with and without its size.
+    run(
+        "heightmap png",
+        0x4847_4d31,
+        scale,
+        &heightmap_png_fixture(),
+        |b| {
+            let _ = decode_heightmap(b, None);
+        },
+    );
+    let raw: Vec<u8> = (0..64u16).flat_map(|v| (v * 1000).to_le_bytes()).collect();
+    run("heightmap raw", 0x4847_4d32, scale, &raw, |b| {
+        let _ = decode_heightmap(b, None);
+        let _ = decode_heightmap(b, Some((8, 8)));
     });
     run("exr", 0x4558_5221, scale, &exr_fixture(), |b| {
         let _ = decode_exr(b);
@@ -708,6 +778,9 @@ fn long_lists_in_a_manifest_stay_within_the_allocation_bound() {
 
 #[test]
 fn the_fixtures_import() {
+    let map = decode_heightmap(&heightmap_png_fixture(), None).unwrap();
+    assert_eq!((map.width, map.height), (8, 8));
+    assert_eq!(map.samples[9], 4000 + 300);
     assert!(import_gltf_scene("props/tri.gltf", &gltf_fixture(), &mut no_files).is_ok());
     let scene = import_gltf_scene("props/tri.glb", &glb_fixture(), &mut no_files).unwrap();
     assert_eq!(scene.meshes.len(), 1);

@@ -36,7 +36,10 @@
   folder share or an S3 bucket by age and size; `ddc lifecycle` prints the bucket rule.
 - APIPE-43 (review): textures marked `virtual: true` cook to `MVTX` pages (a sub-asset) and a
   small fallback texture; the VT format lives in `euc_asset_format::vt`, the page cook here.
-- **Missing:** ASTC, BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
+- APIPE-11 (review): heightmap files for terrain, a 16-bit greyscale PNG or a little-endian
+  RAW, read into plain samples (`decode_heightmap`); `euc_terrain_cook::heightmap_samples` turns
+  them into source heights.
+- **Missing:** ASTC (APIPE-55), BC1 to BC3 and Basis KTX2, USD and Alembic (licences open),
   FBX textures and morph targets, meshlets, audio import beyond WAV, streaming by distance, a REAPI remote cache, cook farm,
   the determinism sandbox, coverage-guided fuzzing, flipbook import (a frame sequence cooked into
   an atlas with gutters and a mip clamp at the 4 px frame level, for VFX-07's flipbooks; revisit
@@ -567,15 +570,53 @@ Still open:
 - Person check: APIPE-09: run two real machines against one network share and confirm the second cooks nothing.
 - When the farm lands, LGT-35's `light_bake` takes the lighting spec's job form (`{job_id}`, the bake run in the farm, Agent surface table); until then it runs to the end and returns its report (`reviews/done-sweep/sweep-all-d-ruling.md` row 6).
 
-### APIPE-11 ASTC and terrain and heightmap import
+### APIPE-11 Heightmap import for terrain
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | APIPE-06 | todo |
+| P5 | S | — | review |
 
-**Scope.** ASTC targets for consoles and mobile, heightmap import (16-bit PNG and RAW) for terrain.
+**Scope.** Heightmap import (16-bit greyscale PNG and RAW) for terrain. ASTC moved to APIPE-55.
 
-**Spec.** [Evolution path](../../modules/assets/asset-pipeline.md#evolution-path) v2.
+**Spec.** [Evolution path](../../modules/assets/asset-pipeline.md#evolution-path) v2;
+`reviews/apipe11-ruling.md`.
+
+**Ruling.** `reviews/apipe11-ruling.md` (Decision Maker for Ollie, 2026-12-18): ASTC split out
+to APIPE-55; decoding in `euc_asset_pipeline`, the lattice mapping in `euc_terrain_cook` with no
+crate edge between them; the API with tests and a doc example, no tool or subcommand; no
+settings. Two refinements by the implementer: a RAW decodes without the `import` feature (only
+a PNG needs the decoder), and the doc example starts from the decoded samples, since
+`euc_terrain_cook` does not link the pipeline (it names `decode_heightmap` in prose).
+
+**Built.**
+- `euc_asset_pipeline::decode_heightmap(bytes, raw_size) -> Heightmap { width, height,
+  samples: Vec<u16> }`, row by row, top row first. A PNG (by its signature) must be 16-bit
+  greyscale: 8-bit is refused with a note to export 16-bit, colour, alpha and palette PNGs at any
+  depth with their colour type; it needs `import`. Anything else is a little-endian RAW of
+  `raw_size`, or a square of exactly `2 · n²` bytes. Each side is 2 to `MAX_HEIGHTMAP_SIDE`
+  (16,385), checked from the header or byte count before anything is allocated.
+- `euc_terrain_cook::heightmap_samples(grid, resolution, origin, width, height, samples, min_m,
+  max_m) -> SourceSamples<f32>` for `TerrainSourceWriter::heights`: texel `(x, y)` is lattice
+  sample `origin + (x, y)` (rows toward +z), one texel a sample, `min_m + v / 65535 · (max_m −
+  min_m)` in `f64` rounded once. Refused: a resolution other than 129 or 513, a side past the
+  cap, a wrong sample count, a range not finite, flat, inverted or past `MAX_SOURCE_HEIGHT_M`,
+  samples off the lattice, and a heightmap that wholly covers no cell. Partly covered edge cells
+  are left to the writer's `partly_covered`. A new `TerrainCookError::Heightmap`. The writer's
+  record (`heightmap:<path>`, kept beside the file) makes a re-import keep sculpted cells.
+
+**Tests.** Pipeline: `raw_reads_little_endian_with_or_without_a_size`, `bad_raws_are_refused`,
+`a_16_bit_grey_png_reads_exactly`, `other_pngs_are_refused_with_their_reason` (8-bit, RGB16,
+grey with alpha, RGBA, palette), `an_oversized_png_header_is_refused_before_decoding`,
+`a_png_needs_the_importers` (without `import`), and the robustness runs `heightmap png` and
+`heightmap raw`. Terrain cook: `the_mapping_ends_are_exact` (with pinned bits),
+`each_texel_is_its_lattice_sample_in_every_cell` (257² into four cells, shared edges included),
+`an_origin_lands_in_its_cells_and_partial_cells_are_left` (1024²: 49 cells written, 15 partly
+covered), `bad_heightmaps_are_refused`, `a_reimport_keeps_a_sculpted_cell`,
+`imported_terrain_cooks_to_the_mapped_heights` (through the source files on disk and the tile
+cook, within one height step), and the doc example.
+
+**Still open.** Person check: a heightmap exported from a real terrain tool imports with the
+expected orientation and heights.
 
 ### APIPE-12 v3 cache service and predictive cooking
 
@@ -4365,3 +4406,21 @@ same. On lavapipe only the transcode path has run.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-a2-ruling.md` row 9: MARK WITH CARRY (VER-23: both upload paths on a device with ETC2); built in #1023 (`626c2fe69`), reviewed in `reviews/p4w-pr1023-review.md` (its conditions met); on the full ci at main (`ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok", not resumed, cargo deny run), after the green full ci at `b9124849d` (`ci-logs/p4w/batch-ci-b9124849-full.log`). Every dependency is `done`.
 
+### APIPE-55 ASTC textures
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | APIPE-50b | todo |
+
+**Goal.** Split from APIPE-11 by `reviews/apipe11-ruling.md`. ASTC targets for consoles and
+mobile: the encoder, append-only `MTEX` formats (APIPE-50a left room for them), the RHI upload
+path (APIPE-50b added the `texture_compression_astc` cap) and a cook target.
+
+**Gate.** Starts only for a measured reason, as the APIPE-50 ruling gated ASTC: a mobile,
+handheld or console target that needs it, or an ETC2 quality shortfall measured on a game's
+content. Its first step is its own ruling: an in-house encoder (as ETC2) or `astc-encoder`
+(Apache-2.0, C++ FFI), the footprints, HDR, and the target's name; that ruling decides the
+licence and the encoder.
+
+**Spec.** [Evolution path](../../modules/assets/asset-pipeline.md#evolution-path) v2; the module
+spec's open-source table (`astc-encoder`).
