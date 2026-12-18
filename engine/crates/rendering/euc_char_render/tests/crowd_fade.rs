@@ -649,6 +649,8 @@ fn a_fading_member_casts_its_body_and_takes_a_cap_place() {
 fn cap_run(margin_pct: i64) -> Option<(Vec<u32>, u32, Rig, Vec<CrowdId>)> {
     let mut rig = rig()?;
     rig.column(80.0);
+    // CHAR-31: the one-frame switch this test measures.
+    assert!(rig.set("r.char.crowd_switch_frames", SettingValue::Int(0)));
     assert!(rig.set("r.char.lod2_cap", SettingValue::Int(5)));
     assert!(rig.set("r.char.lod2_cap_margin_pct", SettingValue::Int(margin_pct)));
     let view = camera(96);

@@ -925,6 +925,9 @@ fn no_identity_pops_over_a_60_s_walk() {
     let t = table(64);
     rig.bind(&t);
     rig.set("r.char.lod2_cap", SettingValue::Int(8));
+    // CHAR-31: the one-frame switch this test measures (its two captures a frame would step a
+    // switch timer between them).
+    rig.set("r.char.crowd_switch_frames", SettingValue::Int(0));
     let all = seeds(26, 32);
     let rows: BTreeSet<u16> = all
         .iter()

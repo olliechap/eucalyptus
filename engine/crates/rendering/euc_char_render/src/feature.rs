@@ -1276,6 +1276,9 @@ pub struct CharacterFeature {
     /// Set once a crowd member faded or the cap margin kept a body: the cross-fade counters
     /// then stay (CHAR-28).
     crowd_band_latch: std::sync::atomic::AtomicBool,
+    /// Set once a crowd member switched on its timer, waited or had its out-fade cut: the
+    /// switch counters then stay (CHAR-31).
+    crowd_switch_latch: std::sync::atomic::AtomicBool,
     /// The last prepared frame, for the map counter.
     prepared_frame: u64,
     /// Crowd members spawned for ECS entities, by entity bits.
@@ -1349,6 +1352,7 @@ const KEYS: &[&str] = &[
     "r.char.lod2_cap",
     "r.char.crowd_fade_pct",
     "r.char.lod2_cap_margin_pct",
+    "r.char.crowd_switch_frames",
     "geo.skinning_method",
 ];
 
@@ -3033,6 +3037,10 @@ impl RenderFeature for CharacterFeature {
                 self.crowds.lock().cap_margin_pct = *pct as u32;
                 true
             }
+            ("r.char.crowd_switch_frames", SettingValue::Int(n)) if (0..=60).contains(n) => {
+                self.crowds.lock().switch_frames = *n as u32;
+                true
+            }
             (key, value) => self.shared.skinning().apply_setting(key, value),
         }
     }
@@ -3096,6 +3104,20 @@ impl RenderFeature for CharacterFeature {
             counters.extend([
                 ("crowd_fading", band.fading as u64),
                 ("crowd_cap_held", band.held as u64),
+            ]);
+        }
+        // The crowd switch fade's counters (CHAR-31), once a member has switched on its timer,
+        // waited or had its out-fade cut: a scene that never does reports what it did before.
+        let switches = self.crowds.switch_stats();
+        let switch_latch = &self.crowd_switch_latch;
+        if switches.switching > 0 || switches.waiting > 0 || switches.cut > 0 {
+            switch_latch.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if switch_latch.load(std::sync::atomic::Ordering::Relaxed) {
+            counters.extend([
+                ("crowd_switching", switches.switching as u64),
+                ("crowd_switch_waiting", switches.waiting as u64),
+                ("crowd_switch_cut", switches.cut as u64),
             ]);
         }
         counters

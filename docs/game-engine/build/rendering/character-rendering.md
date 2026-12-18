@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26); crowd switch fade (CHAR-31) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -43,12 +43,15 @@
 - Crowd appearance (CHAR-26, review): a crowd mesh's variant table (`CrowdVariantTable`, RON)
   picks each member's outfit and tint by its seed (`appearance_variant`); a promoted
   pedestrian's character wears the same, and impostor groups take its colour as a tint.
+- Crowd switch fade (CHAR-31, review): a crowd member the cap turns or whose tier makes it an
+  impostor dissolves over `r.char.crowd_switch_frames` frames with CHAR-28's screen door, and an
+  incoming body waits as its impostor so the cap stays hard.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, crowd meshes with parts
   (CHAR-32), skin on crowd bodies (CHAR-33), variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
-  settings other than the debug view, the `char.*` surface. Settings: 11 keys, 5 live
+  settings other than the debug view, the `char.*` surface. Settings: 12 keys, 6 live
   (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.lod2_cap`, `r.char.crowd_fade_pct`,
-  `r.char.lod2_cap_margin_pct`): `r.char.debug_view` is read, but it is a
+  `r.char.lod2_cap_margin_pct`, `r.char.crowd_switch_frames`): `r.char.debug_view` is read, but it is a
   `Session` setting, and those are not live until they arrive with Play.
 
 ## Work packages
@@ -3158,16 +3161,299 @@ Integration points: geometry, lighting-gi).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | CHAR-28 | todo |
+| P5 | S | CHAR-28, CHAR-29 | review |
 
-**Scope.** Filed by `reviews/p5/char28-expansion-ruling.md` (R2). CHAR-28 cross-fades a crowd
-member over a distance band and keeps bodies under `r.char.lod2_cap` by a margin, but a member
-the cap turns, or whose tier changes (for example Active to Minimal near the camera), still
-switches between its body and its impostor in one frame. Fade those switches over a short time
-with CHAR-28's complementary screen door: a per-member fade timer, a setting for its length, and
-a rule for how far fading bodies may run over the cap while they fade. Gate: a member the cap
-turns, and one made Minimal at 40 m, show no frame whose coverage loss exceeds one share step,
-and the bodies drawn never exceed the cap by more than the rule allows.
+**Goal.** A crowd member that `r.char.lod2_cap` turns, or whose tier makes it an impostor where
+its distance would not, dissolves between its body and its impostor over
+`r.char.crowd_switch_frames` frames. It uses CHAR-28's complementary screen door, and comes back
+the same way. The cap stays a hard count: an incoming body waits as its impostor until an
+outgoing one has faded. Ruling: `reviews/p5/next-wp-after-char26-ruling.md` (R1 to R16).
+
+**Read first.** The ruling. Module spec:
+- Implementation status (CHAR-08, CHAR-25, CHAR-28, CHAR-29, CHAR-26);
+- LOD selection, and its CHAR-28 paragraph;
+- Crowds; Invariants; Known traps; Human review required.
+
+CHAR-28 and CHAR-29 in this build spec, with their `Built` paragraphs, and
+`reviews/p5/char28-expansion-ruling.md` R3 to R8. Code:
+- `euc_char_render`:
+  - `src/crowd.rs`: `Member`, `CrowdState`, `Candidate`, `cap_key`, `Verdict`,
+    `crowd_band_share`, `decide`, `band_share`, `band_stats`, the defaults and the unit tests;
+  - `src/feature.rs`: `KEYS`, `update_scene`, `apply_setting`, `counters` and its latches;
+  - `tests/crowd_fade.rs`, `tests/crowd_impostors.rs`, `tests/ecs_tiers.rs`,
+    `tests/crowd_shadows.rs`, `tests/crowd_variants.rs`;
+- `euc_renderer/src/shaders.rs` (`DRAW_FADE_MAX_SLOT`, `draw_entry`);
+- `euc_geometry/src/impostor.rs` (`band_share`).
+
+**Change.**
+- `euc_char_render`:
+  - `src/crowd.rs`:
+    - `Member::switch_t` and `Member::decided`;
+    - `CrowdState::switch_frames`, `switch_stats` and `DEFAULT_CROWD_SWITCH_FRAMES`;
+    - `switch_share`;
+    - `decide`'s step 3: the timers, admission, waiting and cuts (R3 to R6);
+    - `Crowds::switch_share`, `switch_stats` and `CrowdSwitchStats`;
+    - the rustdoc of `CrowdForm::Impostor`, `band_share` and `CrowdBandStats::fading` (R7).
+  - `src/feature.rs`:
+    - the key in `KEYS` and `apply_setting` (R10);
+    - the three counters behind their latch (R9).
+  - `src/lib.rs`: exports, and the crate doc's list of what is built.
+- Tests:
+  - new: `euc_char_render/tests/crowd_switch.rs`, and unit tests in `src/crowd.rs`;
+  - R13's one-statement pins, only in tests that fail.
+- `docs/game-engine/modules/rendering/character-rendering.settings.ron`: R10's row.
+- Docs as Step 8 lists.
+
+No `Cargo.toml`, shader, crate, third-party dependency, golden, baseline or budget row changes.
+`euc_geometry`, `euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_animation`, `euc_population` and
+`euc_client` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render::crowd
+/// A crowd's cap and tier switches of the last decision (CHAR-31).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrowdSwitchStats {
+    /// Members drawn as both forms by their switch timer rather than their band.
+    pub switching: u32,
+    /// In view, members with a place under `r.char.lod2_cap` drawn as their impostor alone
+    /// until an outgoing body has faded.
+    pub waiting: u32,
+    /// Out-fades cut short for a player or a lowered cap.
+    pub cut: u32,
+}
+impl Crowds {
+    /// The member's timed share, 0..=16, at the last decision; `None` for an unknown id.
+    pub fn switch_share(&self, id: CrowdId) -> Option<u32>;
+    pub fn switch_stats(&self) -> CrowdSwitchStats;
+}
+/// The impostor's share in sixteenths `t` decisions into a switch of `frames` (R4):
+/// 0 at 0, 16 at `frames`, otherwise `clamp(t * 16 / frames, 1, 15)`.
+pub(crate) fn switch_share(t: u32, frames: u32) -> u32;
+pub(crate) const DEFAULT_CROWD_SWITCH_FRAMES: u32 = 16;
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and
+say so in the PR.
+
+**Steps.**
+1. **The setting and the timer.** Add R10's row, `KEYS`, `apply_setting`, `switch_share`, its
+   unit test, and the member fields, with no behaviour yet. Then run
+   `cargo test -p euc_char_render`. Every existing test must pass.
+2. **Step 3 of `decide`** (R3 to R6), and the stats. Run `cargo test -p euc_char_render`. Pin
+   exactly the tests R13 allows, one statement each, and record each name for the PR. Stop
+   under stop condition 3 if R13's limits are crossed.
+3. **The cap and tier tests**: `a_member_the_cap_turns_fades_out_then_the_newcomer_fades_in`,
+   `a_member_made_minimal_fades_out_and_back_in` and
+   `the_switch_loses_at_most_a_share_a_frame`.
+4. **Shadows and the at-once cases**: `a_switching_member_casts_its_body_whole` and
+   `players_new_and_unseen_members_switch_at_once`.
+5. **Counters** (R9): `switch_counters_appear_once_a_member_switches`.
+6. **ECS and the street**: `a_tier_component_change_fades_the_crowd_body` and
+   `a_p5_street_walk_keeps_the_cap_on_every_frame`.
+7. **Checks**: every command under Done when, the web profile run included.
+8. **Docs** (R15):
+   - Module spec:
+     - a new Implementation status paragraph, "Done (crowd fade at the cap and tier switches,
+       CHAR-31, in review)", after CHAR-26's, in the terms above. It carries the measured
+       numbers, R14's person check and its records, and "Provisional on CHAR-28 and CHAR-29
+       (and CHAR-07, CHAR-08, CHAR-25 and ANIM-11), all in review";
+     - in the CHAR-28 paragraph, "cap and tier switches still pop until CHAR-31" becomes "cap
+       and tier switches still pop until CHAR-31, below";
+     - in LOD selection, append to the "Crowd bodies and their impostors (CHAR-28)" paragraph:
+       "A member the cap turns, or whose tier makes it an impostor, dissolves the same way over
+       `r.char.crowd_switch_frames` frames, and a body coming in under the cap waits as its
+       impostor until one going out has faded, so the cap stays a hard count (CHAR-31).";
+     - "Still to do":
+       - drop "a fade at the crowd cap switch and at a tier change (CHAR-31)";
+       - add "a crowd switch fade timed in seconds rather than frames";
+       - add "a fade for crowd members that spawn or enter the view past the cap";
+       - add `r.char.crowd_switch_frames` to the list of settings that are read.
+
+     Do not edit the LOD table, "Risks and open questions", Design decisions, Human review
+     required, the CVars line or the Definition of done boxes.
+   - Build spec:
+     - this WP's Status and its `Built` paragraph;
+     - "Where the code stands": a bullet after CHAR-26's, "Crowd switch fade (CHAR-31,
+       review): a crowd member the cap turns or whose tier makes it an impostor dissolves over
+       `r.char.crowd_switch_frames` frames with CHAR-28's screen door, and an incoming body
+       waits as its impostor so the cap stays hard";
+     - the settings line becomes "Settings: 12 keys, 6 live", with `r.char.crowd_switch_frames`
+       added to the list;
+     - the Level now row gains "crowd switch fade (CHAR-31)".
+   - `progress.md` and `docs/what-to-use.md`, as the ruling's list says.
+
+**Tests.** Generated neutral data only: CHAR-28's tube, its atlas and its baked impostor, grey
+materials, and no names from any game. GPU tests return early with no adapter, and ran on
+lavapipe here. "The share" of a frame is the impostor's share of the member's pixels: 0 as a
+body, `band_share` when drawn as both, 16 as its impostor alone. "Holes and extras" are CHAR-28's
+`holes_and_extras` against a body twin (tier `Player`) and an impostor twin (tier `Minimal` from
+before its first frame). F is `r.char.crowd_switch_frames`.
+
+`euc_char_render` (unit, `src/crowd.rs`):
+- `switch_shares_step_at_most_a_share_a_frame`:
+  - at F 16, `switch_share(t, 16) == t` for t in 0..=16;
+  - at F 8: 0, 2, 4, …, 14, 16;
+  - at F 4: 0, 4, 8, 12, 16;
+  - for every F in 1..=60: it is monotone in t, 1..=15 strictly inside, 0 at 0 and 16 at F,
+    and consecutive values differ by at most `ceil(16 / F)`.
+
+`euc_char_render/tests/crowd_switch.rs` (GPU, on CHAR-28's rig with the column at 80 m unless
+said):
+- `a_member_the_cap_turns_fades_out_then_the_newcomer_fades_in`. `r.char.lod2_cap` is 1, and
+  there are two Active members in view, each with its two twins. Incumbent I is at 30 m.
+  Newcomer N starts at 50 m and moves to 20 m, more than the margin nearer. From that decision:
+  - I's share is exactly 1, 2, …, 15 on decisions 1 to 15, then 16 on decision 16;
+  - on decisions 1 to 15, N's share is 16 and `switch_stats().waiting == 1`;
+  - from decision 16, N's share is exactly 15, 14, …, 1, then 0 on decision 31 (N is admitted
+    on the decision I's body stops drawing);
+  - over all 31 decisions, `bodies()` is at most 1 every frame, and holes and extras are 0 for
+    both members every frame;
+  - `over_cap` counts I while it fades and not N while it waits;
+  - at F 0, the same move gives the CHAR-28 result in one frame.
+- `a_member_made_minimal_fades_out_and_back_in`. One Active member at 40 m; `set_tier(Minimal)`.
+  - Its share is exactly 1..=15, then 16; `form` is `Impostor` from the first of those frames.
+  - `set_tier(Active)` brings it back exactly 15..=1, then 0, with `form` `Body` only at 0.
+  - Holes and extras are 0 every frame.
+  - At F 4, the shares are 4, 8, 12, 16.
+  - Reduced to Minimal behaves the same. Minimal past the band does not fade, since its
+    distance share is already 16.
+- `the_switch_loses_at_most_a_share_a_frame`. As CHAR-28's `column_walk`, but the member stands
+  still and its tier toggles Active, Minimal, Active, with 20 frames after each toggle, in a
+  384 × 384 view. Then:
+  - the most pixels lost from one frame to the next is at most `max(ceil(n / 8), 4)`, where n is
+    |B △ I|;
+  - at F 0, the same run loses at least `ceil(n / 2)` in one frame;
+  - n is at least 24.
+- `a_switching_member_casts_its_body_whole`. With CHAR-28's shadow view and a member at share 8
+  of a tier switch:
+  - `shadow_stats()` is `{ casting: 1, shadow_drawn: 1 }`;
+  - its shadow depth equals its body twin's, texel for texel;
+  - `impostor.shadow_drawn` does not grow;
+  - its share 8 group's range has `shadows: false`;
+  - at 16, its casting group casts (`impostor.shadow_drawn` grows) and `shadow_drawn` is 0.
+- `players_new_and_unseen_members_switch_at_once`:
+  - under cap 1, with one member fading out and a player coming in, the player is a body on the
+    first frame, the out-fade is cut (`cut == 1`, its share 16), and `bodies()` is 1;
+  - a member spawned past the cap is its impostor alone on its first decision;
+  - a member out of every kept frustum that turns Minimal has share 16 on the next decision;
+  - lowering the cap below the holding count cuts the farthest out-fades first, and `bodies()`
+    never exceeds the cap;
+  - with no table, every member is a body at once, and the next decision with a table and a
+    kept view switches at once.
+- `switch_counters_appear_once_a_member_switches`:
+  - a scene that never switches on a timer reports exactly the counter names it reported before
+    CHAR-31;
+  - after one timed switch, `crowd_switching`, `crowd_switch_waiting` and `crowd_switch_cut`
+    appear;
+  - they stay, at 0, once nothing switches.
+- `a_tier_component_change_fades_the_crowd_body`, on an ECS world built as `tests/ecs_tiers.rs`
+  builds one. A crowd entity at 40 m gets `CharacterTier::Minimal`, then `Active` 20 frames
+  later. Its shares follow `a_member_made_minimal_fades_out_and_back_in`'s sequences.
+- `a_p5_street_walk_keeps_the_cap_on_every_frame`:
+  - 1,000 members of two meshes with impostors, between 5 and 200 m, 10% Minimal and 20%
+    Reduced, cap 200, a 320 × 180 view;
+  - the camera walks 0.5 m a frame for 90 frames, and every 10 frames 20 members toggle
+    Active ↔ Minimal;
+  - every frame: bodies in view (`stats().drawn`) are at most 200, and `cut` is 0;
+  - every member in a kept frustum on two consecutive frames changes its share by at most 1;
+  - `switching` and `waiting` are above 0 on some frame;
+  - at F 0, the same walk has at least one member whose share changes by more than 1 between
+    frames (printed and asserted);
+  - each run's lavapipe time is printed, not asserted.
+
+Existing tests: R13's pins only.
+
+**Settings.** `r.char.crowd_switch_frames` added, live (R10). `cargo run -p xtask --
+check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_char_render` (unit, `crowd_switch`, `crowd_fade`, `crowd_impostors`,
+  `crowd_shadows`, `crowd_variants`, `ecs_tiers`, `ecs`, `crowds`, and every existing test)
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_switch --test crowd_fade`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_geometry --test impostor` (unchanged)
+- `cargo test -p euc_client --test crowd_frames --test population_tiers` (unchanged)
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - every existing test passes, and the only edits to existing tests are R13's pins, each named
+    in the PR;
+  - `crowd_fade.rs`'s band tests pass unpinned;
+  - the only settings change is R10's row, and no `Cargo.toml` changed;
+  - no shader, `euc_geometry`, `euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_animation`,
+    `euc_population` or `euc_client` file changed;
+  - no golden, baseline, budget row or protected path changed.
+
+**Review.**
+- Distance is never timed: with `r.char.crowd_switch_frames` at any value, CHAR-28's band, and its
+  hard switch at `r.char.crowd_fade_pct` 0, are unchanged.
+- At 0, every decision is CHAR-28's.
+- Bodies drawn in view never exceed `r.char.lod2_cap` on any frame. Incoming bodies wait; only a
+  player or a lowered cap cuts an out-fade.
+- The drawn share is `max(distance share, timed share)`, so the timer and the band compose with
+  no jump.
+- A switching member casts as its body, whole, until its body stops drawing.
+- Players, new members, members entering or leaving the view, meshes with no impostor and slots
+  over `DRAW_FADE_MAX_SLOT` switch at once.
+- Nothing is allocated per member per frame in `decide`'s step 3.
+
+
+**Built.** Provisional on: CHAR-28 and CHAR-29 (`review`), and through them CHAR-07, CHAR-08 and
+CHAR-25 (`review`) and ANIM-11 (`review`); it sits on CHAR-26's code. As the Change list says:
+- `euc_char_render`: in `crowd.rs` `DEFAULT_CROWD_SWITCH_FRAMES`, `CrowdSwitchStats`,
+  `switch_share`, `Member::switch_t`, `timed`, `decided`, `seen`, `holding` and `out_fade`,
+  `CrowdState::switch_frames`, `decide`'s step 3 (`settle_switches`, `cut_out_fade`),
+  `Crowds::switch_share` and `switch_stats`, and the rustdoc of `CrowdForm::Impostor`,
+  `band_share` and `CrowdBandStats::fading`; in `feature.rs` the key, `apply_setting` (Int
+  0..=60) and the three counters behind their latch; the export in `lib.rs`.
+- Tests: the unit test `switch_shares_step_at_most_a_share_a_frame`; `tests/crowd_switch.rs` (8
+  GPU tests).
+- Existing tests pinned under R13, one statement each (`r.char.crowd_switch_frames` 0, with the
+  comment R13 gives), all of which pass at 0 with their assertions unchanged:
+  `an_impostor_member_looks_like_its_body` and `the_cap_keeps_the_nearest_bodies`
+  (`crowd_impostors.rs`), `cap_run` (`crowd_fade.rs`, for
+  `ten_members_at_the_cap_change_form_at_most_once`) and `no_identity_pops_over_a_60_s_walk`
+  (`crowd_variants.rs`: it captures twice a frame, so a timer would step between its albedo and
+  its id capture). Four, under R13's eight. CHAR-28's band tests pass unpinned.
+
+Measured on lavapipe:
+- a cap swap at cap 1: the incumbent's share 1, 2, …, 15 on decisions 1 to 15 and 16 from 16;
+  the newcomer 16 (waiting) on 1 to 15, then 15 down to 0 on decision 31; at most one body and
+  no hole or extra pixel on every decision; at 0 the same move swaps in one frame;
+- a tier switch: 1..=15 then 16 to Minimal and 15..=1 then 0 back, and 4, 8, 12, 16 at 4 frames;
+  holes and extras 0 on every frame;
+- at 384 × 384, |B △ I| 148 pixels: the most lost in one frame is 15 with the switch fade
+  (bound 19) and 138 at 0;
+- the street walk (1,000 members, two meshes, cap 200, 90 frames): at most 200 bodies on every
+  frame, no cut, and no member well inside the view stepped more than one sixteenth a frame;
+  at 0 a member stepped 16. About 3.6 s a run.
+
+Readings, recorded for a person:
+- The tests use CHAR-28's rig, whose impostor column is at 6 m: the cap swap is 3 m and 5 m to
+  2 m, and the tier switches are at 4 m, in place of the ruling's 30, 50, 20 and 40 m. The
+  street walk uses a column at 80 m.
+- A member that starts drawing a body without being a cap candidate (a Minimal member whose
+  timer has not reached its impostor's end and whose distance brings it back into its band) is
+  admitted after the candidates, or waits, the same way. Without it the street walk drew 201
+  bodies on one frame. R6 named only the candidates.
+- A timer at its impostor's end stays there when `r.char.crowd_switch_frames` changes, rather
+  than being clamped (R4 clamps); a timer inside a switch is clamped.
+- The "no table" case is tested through the no-view path (a member's first frame), which takes
+  the same branch of `decide`.
+- The street rig has a second crowd mesh (the tube again, with the same impostor).
+
+Still open:
+- Person check (VER-23): on a real GPU with real crowd content and TAA on, a camera walking the
+  P5 street at 60 fps and at 120 fps: cap swaps and a pedestrian turned Minimal at 40 m read as
+  dissolves; a newcomer's wait as its impostor is not noticed; the shadow's switch at the end
+  of the fade is not seen. CHAR-07's, CHAR-08's, CHAR-25's, CHAR-28's, CHAR-29's and CHAR-26's
+  person checks carry forward.
+- Recorded for a person, not decided (R14): the default of 16 frames; the timer counts frames,
+  not seconds, so its length depends on the frame rate; the cap stays hard, so a swap takes
+  2F − 1 decisions and a newcomer waits as its impostor; out-fades are cut for a player or a
+  lowered cap; members that spawn, enter the view or leave it switch at once.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (LOD
 selection; Crowds).

@@ -93,6 +93,23 @@
             spec: "LOD selection",
         ),
         (
+            // The spec gives no fade time at the crowd body limit or a tier change (CHAR-31).
+            // 16 frames steps the screen door one sixteenth a frame, about a quarter second at
+            // 60 fps. It counts frames, not seconds.
+            key: "r.char.crowd_switch_frames",
+            name: "Crowd switch fade",
+            help: "Frames over which a crowd character dissolves between its body and its impostor when the crowd body limit or its population tier changes its form. 0 switches at once.",
+            section: "Crowds",
+            kind: Int(min: 0, max: 60),
+            default: 16,
+            unit: "frames",
+            scope: Game,
+            cost: [Gpu],
+            phase: 5,
+            live: true,
+            spec: "LOD selection",
+        ),
+        (
             key: "r.char.sss",
             name: "Skin subsurface blur",
             help: "Blurs light under the skin of hero characters in screen space. Other characters use a cheaper lookup.",

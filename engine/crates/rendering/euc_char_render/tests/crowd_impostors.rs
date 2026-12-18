@@ -267,6 +267,8 @@ fn an_impostor_member_looks_like_its_body() {
     let Some(mut rig) = rig(true) else {
         return;
     };
+    // CHAR-31: the one-frame switch this test measures.
+    assert!(rig.set("r.char.crowd_switch_frames", SettingValue::Int(0)));
     const SIZE: u32 = 160;
     let view = camera(SIZE).looking_at(at(0.0, 1.0, -4.0));
     let background = rig.capture(&view, DebugView::Albedo);
@@ -421,6 +423,8 @@ fn the_cap_keeps_the_nearest_bodies() {
     let Some(mut rig) = rig(true) else {
         return;
     };
+    // CHAR-31: the one-frame switch this test measures.
+    assert!(rig.set("r.char.crowd_switch_frames", SettingValue::Int(0)));
     let view = camera(96);
     // Two at 40 m: the lower id is nearer in the order.
     let distances = [75.0, 25.0, 40.0, 70.0, 40.0, 55.0, 30.0, 65.0, 50.0, 60.0];

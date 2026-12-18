@@ -31,6 +31,11 @@
 //! An ECS character or crowd body takes its LOD table row from its [`CharacterTier`] component
 //! (CHAR-29), `Active` without one: a game marks its pawn `Player`, and
 //! `euc_client::install_population_tiers` writes population members' tiers.
+//!
+//! A crowd member dissolves between its body and its impostor with the renderer's screen door:
+//! over a band past the impostor distance (CHAR-28, `r.char.crowd_fade_pct`), and over
+//! `r.char.crowd_switch_frames` frames when `r.char.lod2_cap` or its tier turns it (CHAR-31),
+//! the cap staying a hard count ([`Crowds::switch_stats`]).
 
 #![forbid(unsafe_code)]
 
@@ -68,7 +73,7 @@ pub use components::{
 pub use crowd::{
     crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdBandStats, CrowdDesc, CrowdForm, CrowdId,
     CrowdImpostorStats, CrowdLook, CrowdMeshId, CrowdRenderBatch, CrowdShadowStats, CrowdStats,
-    CrowdVariantsId, Crowds, CROWD_GROUP_FADE_SHIFT, CROWD_GROUP_NO_SHADOW,
+    CrowdSwitchStats, CrowdVariantsId, Crowds, CROWD_GROUP_FADE_SHIFT, CROWD_GROUP_NO_SHADOW,
     CROWD_GROUP_VARIANT_SHIFT, CROWD_IMPOSTOR_SCOPE, CROWD_PASS, CROWD_SHADOW_PASS,
     CROWD_SKIN_WGSL,
 };

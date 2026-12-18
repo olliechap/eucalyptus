@@ -64,14 +64,19 @@ pub(crate) const DEFAULT_CROWD_FADE_PCT: u32 = 10;
 /// body to take its place under the cap (CHAR-28).
 pub(crate) const DEFAULT_LOD2_CAP_MARGIN_PCT: u32 = 10;
 
+/// `r.char.crowd_switch_frames`'s default: the decisions a crowd member takes to dissolve
+/// between its body and its impostor when the cap or its tier turns it (CHAR-31).
+pub(crate) const DEFAULT_CROWD_SWITCH_FRAMES: u32 = 16;
+
 /// How a crowd member is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CrowdForm {
     /// Skinned from its animation texture (CHAR-07).
     #[default]
     Body,
-    /// One quad of its mesh's impostor (CHAR-08). Inside its cross-fade band (CHAR-28) its
-    /// body is drawn too, dithered: see [`Crowds::band_share`].
+    /// One quad of its mesh's impostor (CHAR-08). Inside its cross-fade band (CHAR-28), or while
+    /// its body dissolves at a cap or tier switch (CHAR-31), its body is drawn too, dithered:
+    /// see [`Crowds::band_share`].
     Impostor,
 }
 
@@ -125,11 +130,24 @@ pub struct CrowdLook {
 /// The crowd cross-fade and cap margin of the last decision (CHAR-28).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CrowdBandStats {
-    /// Members drawn as both forms, inside their cross-fade band.
+    /// Members drawn as both forms, inside their cross-fade band or in a timed switch
+    /// (CHAR-31).
     pub fading: u32,
     /// In view, bodies the margin kept under `r.char.lod2_cap` that are farther than the
     /// nearest member the cap turned.
     pub held: u32,
+}
+
+/// A crowd's cap and tier switches of the last decision (CHAR-31).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrowdSwitchStats {
+    /// Members drawn as both forms by their switch timer rather than their band.
+    pub switching: u32,
+    /// In view, members with a place under `r.char.lod2_cap` drawn as their impostor alone
+    /// until an outgoing body has faded.
+    pub waiting: u32,
+    /// Out-fades cut short for a player or a lowered cap.
+    pub cut: u32,
 }
 
 /// Crowd shadows of the last prepared frame (CHAR-25).
@@ -456,12 +474,36 @@ struct Member {
     variant: Option<u16>,
     /// The impostor group it was placed in at the last decision.
     group: Option<u64>,
+    /// Its switch timer (CHAR-31): 0 at its body's end, `r.char.crowd_switch_frames` at its
+    /// impostor's.
+    switch_t: u32,
+    /// Its timed share at the last decision, 0..=16.
+    timed: u32,
+    /// A decision with a table and a kept view has seen it since it spawned (CHAR-31).
+    decided: bool,
+    /// It was in a kept frustum at the last decision (CHAR-31).
+    seen: bool,
+    /// At the last decision: it held a body place in view, and the cap or its tier, not its
+    /// distance, was turning it into its impostor (CHAR-31).
+    holding: bool,
+    out_fade: bool,
 }
 
 impl Member {
-    /// True when its body is drawn: a body, or an impostor inside its cross-fade band (CHAR-28).
+    /// True when its body is drawn: a body, or an impostor inside its cross-fade band (CHAR-28)
+    /// or in a timed switch (CHAR-31).
     fn draws_body(&self) -> bool {
         self.form == CrowdForm::Body || self.share > 0
+    }
+
+    /// Back at its body's end, undecided: its next decision switches at once (CHAR-31).
+    fn reset_switch(&mut self) {
+        self.switch_t = 0;
+        self.timed = 0;
+        self.decided = false;
+        self.seen = false;
+        self.holding = false;
+        self.out_fade = false;
     }
 }
 
@@ -487,8 +529,12 @@ pub(crate) struct CrowdState {
     /// `r.char.crowd_fade_pct` and `r.char.lod2_cap_margin_pct` (CHAR-28).
     pub(crate) fade_pct: u32,
     pub(crate) cap_margin_pct: u32,
+    /// `r.char.crowd_switch_frames` (CHAR-31), and the value the timers were last stepped with.
+    pub(crate) switch_frames: u32,
+    stepped_frames: u32,
     impostor_stats: CrowdImpostorStats,
     band_stats: CrowdBandStats,
+    switch_stats: CrowdSwitchStats,
     /// Variant tables (CHAR-26): each row's outfit and tint.
     variant_tables: Vec<Vec<(MaterialId, [f32; 3])>>,
     /// Kept between frames: every impostor group's placements by key.
@@ -496,6 +542,9 @@ pub(crate) struct CrowdState {
     /// Kept between frames: body candidates, and each member's verdict and share in id order.
     candidates: Vec<Candidate>,
     verdicts: Vec<(u32, Verdict, u32)>,
+    /// Kept between frames, in id order (CHAR-31): each member's distance share, whether it is
+    /// in a kept frustum, whether its mesh has an impostor, and its distance.
+    switch_rows: Vec<SwitchRow>,
     /// Kept from frame to frame (CHAR-25): one shadow view's members by (mesh, id), the shadow
     /// views' batch draws, and each shadow view's range of them.
     shadow_order: Vec<(u32, u32)>,
@@ -505,6 +554,17 @@ pub(crate) struct CrowdState {
     /// Casting bodies in id order and every mesh's draw, for lighting's maps.
     pub(crate) map_members: Vec<CrowdMapMember>,
     pub(crate) map_meshes: Vec<Option<CrowdMapMesh>>,
+}
+
+/// What step 1 of a decision learnt of a member for its switch timer (CHAR-31).
+#[derive(Clone, Copy, Debug)]
+struct SwitchRow {
+    /// The share an uncapped Active member would take at its distance: 0 before the impostor
+    /// column, its band share inside the band, 16 past it.
+    distance_share: u32,
+    seen: bool,
+    has: bool,
+    distance: f32,
 }
 
 /// A body candidate for `r.char.lod2_cap` (CHAR-08, CHAR-28).
@@ -558,12 +618,16 @@ impl Default for CrowdState {
             lod2_cap: DEFAULT_LOD2_CAP,
             fade_pct: DEFAULT_CROWD_FADE_PCT,
             cap_margin_pct: DEFAULT_LOD2_CAP_MARGIN_PCT,
+            switch_frames: DEFAULT_CROWD_SWITCH_FRAMES,
+            stepped_frames: DEFAULT_CROWD_SWITCH_FRAMES,
             impostor_stats: CrowdImpostorStats::default(),
             band_stats: CrowdBandStats::default(),
+            switch_stats: CrowdSwitchStats::default(),
             variant_tables: Vec::new(),
             group_scratch: BTreeMap::new(),
             candidates: Vec::new(),
             verdicts: Vec::new(),
+            switch_rows: Vec::new(),
             shadow_order: Vec::new(),
             shadow_draws: Vec::new(),
             shadow_views: Vec::new(),
@@ -720,6 +784,12 @@ impl Crowds {
                 seed: desc.seed,
                 variant: None,
                 group: None,
+                switch_t: 0,
+                timed: 0,
+                decided: false,
+                seen: false,
+                holding: false,
+                out_fade: false,
             },
         );
         state.apply_look(scene, id, look);
@@ -931,7 +1001,8 @@ impl Crowds {
     }
 
     /// The impostor's share of a member's pixels, in sixteenths, at the last decision: 1..=15
-    /// while it is drawn as both forms inside its cross-fade band (CHAR-28), otherwise 0.
+    /// while it is drawn as both forms, inside its cross-fade band (CHAR-28) or in a timed cap
+    /// or tier switch (CHAR-31), otherwise 0.
     pub fn band_share(&self, id: CrowdId) -> Option<u32> {
         self.lock().members.get(&id.0).map(|m| m.share)
     }
@@ -939,6 +1010,17 @@ impl Crowds {
     /// The last decision's fading members and the bodies the cap margin kept (CHAR-28).
     pub fn band_stats(&self) -> CrowdBandStats {
         self.lock().band_stats
+    }
+
+    /// The member's timed share, 0..=16, at the last decision (CHAR-31): how far its switch
+    /// timer has dissolved it toward its impostor; `None` for an unknown id.
+    pub fn switch_share(&self, id: CrowdId) -> Option<u32> {
+        self.lock().members.get(&id.0).map(|m| m.timed)
+    }
+
+    /// The last decision's cap and tier switches (CHAR-31).
+    pub fn switch_stats(&self) -> CrowdSwitchStats {
+        self.lock().switch_stats
     }
 
     /// Registers a variant table (CHAR-26) with one material per outfit, in the table's order.
@@ -1519,8 +1601,10 @@ impl CrowdState {
             member.share = 0;
             member.placed = false;
             member.group = None;
+            member.reset_switch();
         }
         self.band_stats = CrowdBandStats::default();
+        self.switch_stats = CrowdSwitchStats::default();
     }
 
     /// Removes every one of mesh `k`'s groups.
@@ -1607,9 +1691,11 @@ impl CrowdState {
                 member.share = 0;
                 member.placed = false;
                 member.group = None;
+                member.reset_switch();
             }
             self.impostor_stats = CrowdImpostorStats::default();
             self.band_stats = CrowdBandStats::default();
+            self.switch_stats = CrowdSwitchStats::default();
             return;
         };
         let origin = scene.origin();
@@ -1620,6 +1706,8 @@ impl CrowdState {
         candidates.clear();
         let mut verdicts = std::mem::take(&mut self.verdicts);
         verdicts.clear();
+        let mut rows = std::mem::take(&mut self.switch_rows);
+        rows.clear();
         // 1. The table: LOD3 members are impostors where their mesh has one, Active and Reduced
         //    ones inside the band past the column fading (CHAR-28); the others, and fading ones,
         //    in a kept frustum are body candidates for the cap.
@@ -1666,6 +1754,22 @@ impl CrowdState {
                 (Verdict::Body, 0)
             };
             verdicts.push((*id, verdict, share));
+            let slot = scene.slot(member.instance).unwrap_or(u32::MAX);
+            let distance_share =
+                if chain.classify(CharacterTier::Active, d) == CharacterLod::Impostor {
+                    match crowd_band_share(d, column, self.fade_pct, slot) {
+                        0 => 16,
+                        s => s,
+                    }
+                } else {
+                    0
+                };
+            rows.push(SwitchRow {
+                distance_share,
+                seen,
+                has: has && slot <= euc_renderer::shaders::DRAW_FADE_MAX_SLOT,
+                distance: d,
+            });
         }
         // 2. The cap: players first, then by key (an incumbent's distance less the margin),
         //    then by id; the rest turn where they can, and fading ones lose their bodies.
@@ -1716,14 +1820,19 @@ impl CrowdState {
                 member.placed = true;
             }
         }
-        for (member, (_, verdict, share)) in self.members.values_mut().zip(&verdicts) {
-            member.form = match verdict {
-                Verdict::Body => CrowdForm::Body,
-                Verdict::Far | Verdict::OverCap => CrowdForm::Impostor,
+        // 3. The switch timers (CHAR-31): each member's drawn share, in sixteenths of its
+        //    impostor (16 alone), from its untimed share, its distance share and its timer; then
+        //    the cap kept hard over the bodies drawn, incoming bodies waiting as impostors.
+        let switch_stats = self.settle_switches(&candidates, &mut verdicts, &rows);
+        for (member, (_, _, drawn)) in self.members.values_mut().zip(&verdicts) {
+            (member.form, member.share) = match *drawn {
+                0 => (CrowdForm::Body, 0),
+                16 => (CrowdForm::Impostor, 0),
+                s => (CrowdForm::Impostor, s),
             };
-            member.share = *share;
         }
         self.candidates = candidates;
+        self.switch_rows = rows;
         // A crowd mesh's impostor members are placed in groups, placements in id order: its
         // casting members alone with shadows on, those that cast none with shadows off
         // (CHAR-25), and its fading members by share at their share's opacity, casting none
@@ -1806,6 +1915,7 @@ impl CrowdState {
                         member.form = CrowdForm::Body;
                         member.share = 0;
                         member.group = None;
+                        member.reset_switch();
                         turned += 1;
                     }
                 }
@@ -1834,6 +1944,184 @@ impl CrowdState {
         self.verdicts = verdicts;
         self.impostor_stats = stats;
         self.band_stats = CrowdBandStats { fading, held };
+        self.switch_stats = switch_stats;
+    }
+
+    /// Step 3 of [`Self::decide`] (CHAR-31). On entry each verdict's share is the member's
+    /// untimed share as CHAR-28 decides it, as sixteenths (0 a body, 16 its impostor alone); on
+    /// return it is the drawn share. Timers step one decision toward their target; members
+    /// that are not timed take theirs at once. Bodies in view are then admitted in the cap's
+    /// order (`candidates`) while the holding and admitted bodies are fewer than
+    /// `r.char.lod2_cap`: a non-player that is not admitted waits as its impostor, and a player
+    /// cuts an out-fade, the farthest first, as a lowered cap does.
+    fn settle_switches(
+        &mut self,
+        candidates: &[Candidate],
+        verdicts: &mut [(u32, Verdict, u32)],
+        rows: &[SwitchRow],
+    ) -> CrowdSwitchStats {
+        let f = self.switch_frames;
+        let old = self.stepped_frames;
+        self.stepped_frames = f;
+        let mut out = CrowdSwitchStats::default();
+        let mut holding = 0usize;
+        // Timers, and the bodies that hold a place.
+        for ((member, v), row) in self.members.values_mut().zip(verdicts.iter_mut()).zip(rows) {
+            // A timer at its impostor's end stays there when the length changes.
+            member.switch_t = if member.switch_t == old && old > 0 {
+                f
+            } else {
+                member.switch_t.min(f)
+            };
+            let untimed = match (v.1, v.2) {
+                (Verdict::Body, _) => 0,
+                (_, 0) => 16,
+                (_, s) => s,
+            };
+            let d = row.distance_share;
+            let to_impostor = untimed == 16 && d < 16;
+            let target = if to_impostor { f } else { 0 };
+            let timed = f > 0
+                && row.has
+                && member.tier != CharacterTier::Player
+                && member.decided
+                && member.seen
+                && row.seen;
+            let drew_body = member.seen && member.draws_body();
+            let drawn = if timed {
+                if member.switch_t < target {
+                    member.switch_t += 1;
+                } else if member.switch_t > target {
+                    member.switch_t -= 1;
+                }
+                let t = switch_share(member.switch_t, f);
+                let base = if to_impostor { d } else { untimed };
+                let drawn = base.max(t);
+                if (1..=15).contains(&drawn) && drawn == t && drawn > base {
+                    out.switching += 1;
+                }
+                drawn
+            } else {
+                member.switch_t = target;
+                untimed
+            };
+            member.timed = switch_share(member.switch_t, f);
+            member.decided = true;
+            member.seen = row.seen;
+            member.out_fade = to_impostor;
+            v.2 = drawn;
+            if row.seen && row.has && drew_body && drawn < 16 {
+                holding += 1;
+                member.holding = true;
+            } else {
+                member.holding = false;
+            }
+        }
+        let cap = self.lod2_cap as usize;
+        // Admission in the cap's order: players first, then by key.
+        let mut admitted = 0usize;
+        for c in candidates {
+            let Ok(k) = verdicts.binary_search_by_key(&c.id, |v| v.0) else {
+                continue;
+            };
+            let row = rows[k];
+            let Some(member) = self.members.get_mut(&c.id) else {
+                continue;
+            };
+            if !row.has || verdicts[k].2 >= 16 || member.holding {
+                continue;
+            }
+            if holding + admitted < cap {
+                admitted += 1;
+                member.holding = true;
+                continue;
+            }
+            if c.not_player {
+                member.switch_t = f;
+                member.timed = 16;
+                verdicts[k].2 = 16;
+                out.waiting += 1;
+                continue;
+            }
+            // A player: cut the farthest out-fade to make room.
+            if self.cut_out_fade(verdicts, rows) {
+                holding -= 1;
+                out.cut += 1;
+                admitted += 1;
+            }
+            if let Some(member) = self.members.get_mut(&c.id) {
+                member.holding = true;
+            }
+        }
+        // A member that starts drawing a body without being a body candidate (one the cap or
+        // its tier is turning, whose distance brought it back into its band before its timer
+        // reached its impostor's end) is admitted the same way, after the candidates.
+        for ((member, v), row) in self.members.values_mut().zip(verdicts.iter_mut()).zip(rows) {
+            if !row.seen || !row.has || v.2 >= 16 || member.holding {
+                continue;
+            }
+            if holding + admitted < cap {
+                admitted += 1;
+                member.holding = true;
+            } else {
+                member.switch_t = f;
+                member.timed = 16;
+                v.2 = 16;
+                out.waiting += 1;
+            }
+        }
+        // A lowered cap: holding bodies alone over it lose their out-fades, the farthest first.
+        while holding + admitted > cap && self.cut_out_fade(verdicts, rows) {
+            holding -= 1;
+            out.cut += 1;
+        }
+        out
+    }
+
+    /// Cuts the out-fade of the holding non-player farthest by its cap key to its impostor
+    /// alone; false when no member is fading out.
+    fn cut_out_fade(&mut self, verdicts: &mut [(u32, Verdict, u32)], rows: &[SwitchRow]) -> bool {
+        let f = self.switch_frames;
+        let margin = self.cap_margin_pct;
+        let farthest = self
+            .members
+            .values()
+            .zip(verdicts.iter())
+            .zip(rows)
+            .enumerate()
+            .filter(|(_, ((m, v), _))| {
+                m.holding && m.out_fade && m.tier != CharacterTier::Player && v.2 < 16
+            })
+            .max_by(|(_, ((ma, _), ra)), (_, ((mb, _), rb))| {
+                cap_key(ra.distance, ma.placed, margin).total_cmp(&cap_key(
+                    rb.distance,
+                    mb.placed,
+                    margin,
+                ))
+            })
+            .map(|(k, ((_, v), _))| (k, v.0));
+        let Some((k, id)) = farthest else {
+            return false;
+        };
+        verdicts[k].2 = 16;
+        if let Some(m) = self.members.get_mut(&id) {
+            m.switch_t = f;
+            m.timed = 16;
+            m.holding = false;
+        }
+        true
+    }
+}
+
+/// The impostor's share in sixteenths `t` decisions into a switch of `frames` (CHAR-31): 0 at
+/// 0, 16 at `frames`, otherwise `clamp(t * 16 / frames, 1, 15)`.
+pub(crate) fn switch_share(t: u32, frames: u32) -> u32 {
+    if t == 0 || frames == 0 {
+        0
+    } else if t >= frames {
+        16
+    } else {
+        (t * 16 / frames).clamp(1, 15)
     }
 }
 
@@ -1969,6 +2257,33 @@ mod tests {
         let nan = cap_key(f32::NAN, true, 10);
         assert_eq!(nan.total_cmp(&1.0e30), std::cmp::Ordering::Greater);
         assert_eq!(nan.total_cmp(&f32::INFINITY), std::cmp::Ordering::Greater);
+    }
+
+    #[test]
+    fn switch_shares_step_at_most_a_share_a_frame() {
+        for t in 0..=16 {
+            assert_eq!(switch_share(t, 16), t);
+        }
+        let at = |f: u32| (0..=f).map(|t| switch_share(t, f)).collect::<Vec<_>>();
+        assert_eq!(at(8), [0, 2, 4, 6, 8, 10, 12, 14, 16]);
+        assert_eq!(at(4), [0, 4, 8, 12, 16]);
+        for f in 1..=60u32 {
+            let shares = at(f);
+            assert_eq!(shares[0], 0);
+            assert_eq!(shares[f as usize], 16);
+            for (t, share) in shares.iter().enumerate().take(f as usize).skip(1) {
+                assert!((1..=15).contains(share), "F {f}, t {t}: {share}");
+            }
+            for w in shares.windows(2) {
+                assert!(w[1] >= w[0], "F {f}: not monotone");
+                assert!(
+                    w[1] - w[0] <= 16u32.div_ceil(f),
+                    "F {f}: {} to {}",
+                    w[0],
+                    w[1]
+                );
+            }
+        }
     }
 
     #[test]
