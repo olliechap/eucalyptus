@@ -31,9 +31,13 @@ use rapier3d::parry::partitioning::{Bvh, BvhBuildStrategy};
 use rapier3d::parry::shape::SharedShape;
 
 use crate::convert::mquat;
+use crate::query_regions::{RegionPart, RegionParts};
+use crate::region::{HandleMaps, RegionGrid, RegionId};
 use rapier3d::parry::query::Ray as PRay;
 
-use crate::query::{LeafGroups, QueryEntry, QueryFilter, QueryTree, Ray, RayHit, SceneQuery};
+use crate::query::{
+    LeafGroups, QueryEntry, QueryFilter, QueryTree, Ray, RayHit, SceneQuery, NO_PART,
+};
 use crate::types::{
     BodyHandle, BodyKind, ColliderHandle, CollisionLayer, PhysicsError, PhysicsMaterialId,
 };
@@ -325,6 +329,21 @@ impl RewoundEntries {
     pub(crate) fn len(&self) -> usize {
         self.len
     }
+
+    /// The box around every hitbox over the whole interval and every removed cover in the
+    /// window; `None` when there are none.
+    pub(crate) fn bounds(&self) -> Option<Aabb> {
+        let a = self.interval.bvh.as_ref().map(|b| b.root_aabb());
+        let b = self
+            .cover
+            .as_ref()
+            .and_then(|c| c.bvh.as_ref())
+            .map(|b| b.root_aabb());
+        match (a, b) {
+            (Some(a), Some(b)) => Some(a.merged(&b)),
+            (a, b) => a.or(b),
+        }
+    }
 }
 
 /// Recorded poses of hit-relevant colliders for the last `physics.rewind_ticks` ticks, and the
@@ -362,6 +381,25 @@ pub struct RewindBuffer {
     /// The latest tick a dropped static's removal or change took effect, since the buffer was
     /// created (NETC-52).
     last_static_drop: Option<u64>,
+    /// A grid world's buffer (PHYS-06d): it records no colliders of its own, only the window's
+    /// ticks, and holds each region's buffer between operations.
+    regions: Option<Box<RegionBuffers>>,
+}
+
+/// Each region's own buffer, in its region's frame and with its region's handles, and the maps
+/// a view translates handles with.
+struct RegionBuffers {
+    grid: RegionGrid,
+    subs: BTreeMap<RegionId, SubBuffer>,
+    handles: Arc<HandleMaps>,
+}
+
+struct SubBuffer {
+    /// `None` while lent to its region's world.
+    buf: Option<RewindBuffer>,
+    /// The region was dropped: the buffer is kept for its window, and a world made again in
+    /// that region starts a buffer of its own.
+    dropped: bool,
 }
 
 impl RewindBuffer {
@@ -384,7 +422,142 @@ impl RewindBuffer {
             dropped: 0,
             dropped_statics: 0,
             last_static_drop: None,
+            regions: None,
         }
+    }
+
+    // ------------------------------------------------------------ regions (PHYS-06d)
+
+    /// Makes this the buffer of a grid world.
+    pub(crate) fn hold_regions(&mut self, grid: RegionGrid) {
+        self.regions = Some(Box::new(RegionBuffers {
+            grid,
+            subs: BTreeMap::new(),
+            handles: Arc::new(HandleMaps::default()),
+        }));
+    }
+
+    /// Takes region `id`'s buffer to lend it to the region's world. A dropped region's buffer
+    /// is not lent: the world there now is a new one, with a buffer of its own.
+    pub(crate) fn lend_region(&mut self, id: RegionId) -> Option<RewindBuffer> {
+        let subs = &mut self.regions.as_mut()?.subs;
+        let sub = subs.get_mut(&id)?;
+        if sub.dropped {
+            subs.remove(&id);
+            return None;
+        }
+        sub.buf.take()
+    }
+
+    /// Takes back region `id`'s buffer from its live world.
+    pub(crate) fn keep_region(&mut self, id: RegionId, buf: RewindBuffer) {
+        if let Some(r) = self.regions.as_mut() {
+            match r.subs.get_mut(&id) {
+                Some(sub) => {
+                    sub.buf = Some(buf);
+                    sub.dropped = false;
+                }
+                None => {
+                    r.subs.insert(
+                        id,
+                        SubBuffer {
+                            buf: Some(buf),
+                            dropped: false,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Keeps the buffer of a region whose world was dropped, for its window.
+    pub(crate) fn keep_dropped_region(&mut self, id: RegionId, buf: RewindBuffer) {
+        if let Some(r) = self.regions.as_mut() {
+            r.subs.insert(
+                id,
+                SubBuffer {
+                    buf: Some(buf),
+                    dropped: true,
+                },
+            );
+        }
+    }
+
+    /// Forgets dropped regions' buffers whose newest slot left the window, and every buffer
+    /// of a region `live` no longer has.
+    pub(crate) fn forget_regions_before(&mut self, oldest: u64, live: impl Fn(RegionId) -> bool) {
+        if let Some(r) = self.regions.as_mut() {
+            r.subs.retain(|id, sub| match &sub.buf {
+                Some(b) if sub.dropped => b.newest_tick() >= oldest,
+                Some(_) => live(*id),
+                None => false,
+            });
+        }
+    }
+
+    pub(crate) fn set_region_handles(&mut self, handles: Arc<HandleMaps>) {
+        if let Some(r) = self.regions.as_mut() {
+            r.handles = handles;
+        }
+    }
+
+    /// The region buffers that hold slots, in region order.
+    fn region_buffers(&self) -> impl Iterator<Item = (RegionId, &RewindBuffer)> + '_ {
+        self.regions
+            .iter()
+            .flat_map(|r| r.subs.iter())
+            .filter_map(|(id, s)| s.buf.as_ref().map(|b| (*id, b)))
+    }
+
+    /// [`Self::view_at`] on a grid world: one rewound part per region that has a live query
+    /// part or a buffer, each the region's own view in its frame.
+    fn regions_view_at(
+        &self,
+        regions: &RegionBuffers,
+        live: &RegionParts,
+        statics: &SceneQuery,
+        view_time: TickTime,
+    ) -> Result<RewoundView, PhysicsError> {
+        self.index_of(view_time)?;
+        let mut ids: Vec<RegionId> = live
+            .parts
+            .iter()
+            .map(|p| p.id)
+            .chain(regions.subs.keys().copied())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let empty = Arc::new(QueryTree::new(Vec::new()));
+        let mut parts = Vec::with_capacity(ids.len());
+        for id in ids {
+            // The region's live statics alone: a view holds no live dynamic collider.
+            let mut base = SceneQuery::empty(
+                regions.grid.origin(id),
+                view_time.tick,
+                statics.batch_bucket,
+            );
+            base.dynamics = Arc::clone(&empty);
+            if let Some(p) = live.part(id) {
+                base.statics = Arc::clone(&p.query.statics);
+            }
+            let sub = regions
+                .subs
+                .get(&id)
+                .and_then(|s| s.buf.as_ref())
+                .filter(|b| b.index_of(view_time).is_ok());
+            let q = match sub {
+                Some(b) => b.view_at(&base, view_time)?.query,
+                None => base,
+            };
+            parts.push(RegionPart::new(id, Arc::new(q)));
+        }
+        let mut query = SceneQuery::empty(statics.origin, view_time.tick, statics.batch_bucket);
+        query.regions = Some(Arc::new(RegionParts {
+            grid: regions.grid,
+            parts,
+            maps: Arc::clone(&live.maps),
+        }));
+        Ok(RewoundView { query, view_time })
     }
 
     /// Whether a view at `at` may be wrong because of a static not recorded: a removed or
@@ -395,6 +568,9 @@ impl RewindBuffer {
     pub fn misses_dropped_static(&self, at: TickTime) -> bool {
         self.last_static_drop
             .is_some_and(|tick| at.as_ticks_f64() < tick as f64)
+            || self
+                .region_buffers()
+                .any(|(_, b)| b.misses_dropped_static(at))
     }
 
     /// The oldest tick in the window. While the buffer is empty this is `newest_tick() + 1`.
@@ -435,7 +611,7 @@ impl RewindBuffer {
             + self.cover.len() * (size_of::<QueryEntry>() + ARC)
             + self.cover_tree.get().map_or(0, |t| t.memory_bytes() + ARC)
             + self.changed.capacity() * size_of::<Changed>();
-        RewindStats {
+        let mut stats = RewindStats {
             slots: self.slots.len() as u32,
             colliders: self.slots.back().map_or(0, |s| s.entries.len() as u32),
             removed_cover: self.cover.len() as u32,
@@ -443,7 +619,18 @@ impl RewindBuffer {
             dropped: self.dropped,
             dropped_statics: self.dropped_statics,
             memory_bytes: slots + table + cover,
+        };
+        // A grid world's buffer counts its regions' (PHYS-06d); its own slots hold nothing.
+        for (_, b) in self.region_buffers() {
+            let r = b.stats();
+            stats.colliders += r.colliders;
+            stats.removed_cover += r.removed_cover;
+            stats.changed_statics += r.changed_statics;
+            stats.dropped += r.dropped;
+            stats.dropped_statics += r.dropped_statics;
+            stats.memory_bytes += r.memory_bytes;
         }
+        stats
     }
 
     // ------------------------------------------------------------- recording
@@ -780,6 +967,10 @@ impl RewindBuffer {
         collider: ColliderHandle,
         view_time: TickTime,
     ) -> Option<(WorldPos, Quat)> {
+        if let Some(r) = &self.regions {
+            let (id, inner) = r.handles.collider_route(collider)?;
+            return r.subs.get(&id)?.buf.as_ref()?.pose_at(inner, view_time);
+        }
         let i = self.index_of(view_time).ok()?;
         let a = self.slots[i].find(collider)?;
         let b = self.slots.get(i + 1).and_then(|s| s.find(collider));
@@ -805,6 +996,9 @@ impl RewindBuffer {
         statics: &SceneQuery,
         view_time: TickTime,
     ) -> Result<RewoundView, PhysicsError> {
+        if let (Some(regions), Some(live)) = (&self.regions, &statics.regions) {
+            return self.regions_view_at(regions, live, statics, view_time);
+        }
         debug_assert_eq!(
             statics.origin(),
             self.origin,
@@ -855,6 +1049,7 @@ impl RewindBuffer {
                 dynamics: Arc::new(QueryTree::rewound(entries)),
                 moves: Arc::new(BTreeMap::new()),
                 batch_bucket: statics.batch_bucket,
+                regions: None,
             },
             view_time,
         })
@@ -977,6 +1172,7 @@ fn query_entry(collider: ColliderHandle, r: &ColliderRecord, pose: Pose) -> Quer
         hit_relevant: true,
         // Rewound entries answer hit checks only; no character moves against them.
         character: false,
+        part: NO_PART,
     }
 }
 
@@ -1082,6 +1278,7 @@ mod tests {
             dynamics: Arc::new(QueryTree::new(entries)),
             moves: Arc::new(BTreeMap::new()),
             batch_bucket: statics.batch_bucket,
+            regions: None,
         }
     }
 

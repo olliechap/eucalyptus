@@ -155,6 +155,25 @@ pub struct MoveResult {
     pub hits: MoveHits,
 }
 
+impl MoveResult {
+    /// Renames every body and collider the result names (PHYS-06d: a region's own handles to
+    /// the engine's).
+    pub(crate) fn map_handles(
+        &mut self,
+        body: impl Fn(BodyHandle) -> BodyHandle,
+        collider: impl Fn(ColliderHandle) -> ColliderHandle,
+    ) {
+        for hit in self.hits.items.iter_mut().flatten() {
+            hit.body = body(hit.body);
+            hit.collider = collider(hit.collider);
+        }
+        if let Some(g) = self.grounded.as_mut() {
+            g.body = body(g.body);
+            g.collider = collider(g.collider);
+        }
+    }
+}
+
 /// A character's shape and move settings, for ECS users of [`move_and_slide`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub struct KinematicCharacter {
@@ -706,6 +725,9 @@ pub fn move_and_slide(
         stepped_up: false,
         hits: MoveHits::default(),
     };
+    if let Some(parts) = &query.regions {
+        return parts.move_and_slide(shape, from, desired, settings, filter);
+    }
     let start = query.local(from);
     let desired = v3(desired);
     if !shape.valid() || !start.is_finite() || !desired.is_finite() {

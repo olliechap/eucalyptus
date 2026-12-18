@@ -355,6 +355,13 @@ impl ViewUniforms {
     /// The block as GPU bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(Self::SIZE as usize);
+        self.write_bytes(&mut out);
+        out
+    }
+
+    /// Appends the block's GPU bytes to `out`, so a caller can keep one list from frame to
+    /// frame (REND-56).
+    pub fn write_bytes(&self, out: &mut Vec<u8>) {
         for m in [
             &self.view_proj,
             &self.inv_view_proj,
@@ -362,7 +369,7 @@ impl ViewUniforms {
             &self.view,
             &self.proj,
         ] {
-            m.to_bytes(&mut out);
+            m.to_bytes(out);
         }
         for v in [self.camera_pos, self.viewport, self.params, self.jitter] {
             for f in v {
@@ -382,7 +389,6 @@ impl ViewUniforms {
                 out.extend(f.to_le_bytes());
             }
         }
-        out
     }
 }
 

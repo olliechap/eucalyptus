@@ -1761,7 +1761,8 @@ fn debug_draw_line_counts_on_a_fixture_scene() {
         shapes,
         DebugCounts {
             shapes: 3 * 12,
-            contacts: 0
+            contacts: 0,
+            batches: 0,
         }
     );
     assert_eq!(draw.lines().len(), 36);

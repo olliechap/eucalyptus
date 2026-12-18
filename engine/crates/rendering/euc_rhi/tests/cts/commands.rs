@@ -23,7 +23,7 @@ fn render_pass_helpers_build_the_expected_attachments() {
     );
     assert_eq!(DepthAttachment::load(texture).load, LoadOp::Load);
     let pass = ComputePassDesc::new("cts.pass");
-    assert_eq!((pass.label.as_str(), pass.timestamps), ("cts.pass", None));
+    assert_eq!((&*pass.label, pass.timestamps), ("cts.pass", None));
     let region = TextureRegion::full(5, 3);
     assert_eq!(
         (region.mip, region.origin, region.extent, region.aspect),

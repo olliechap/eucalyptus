@@ -313,6 +313,12 @@ struct GpuChunk {
 }
 
 struct Inner {
+    /// Chunk ids the last retire destroyed, kept so retiring allocates nothing (REND-56).
+    retired: Vec<u32>,
+    /// The chunk ids a submit closes, then maps again, kept likewise (REND-56).
+    ids: Vec<u32>,
+    /// The chunks a submit closes, with their used bytes, kept likewise (REND-56).
+    closing: Vec<(Arc<GpuChunk>, u64)>,
     core: StagingCore,
     gpu: Vec<Option<Arc<GpuChunk>>>,
     /// Device-path copies for the next submit.
@@ -427,6 +433,9 @@ impl StagingRing {
             )),
             frame: AtomicU64::new(0),
             inner: Mutex::new(Inner {
+                retired: Vec::new(),
+                ids: Vec::new(),
+                closing: Vec::new(),
                 core: StagingCore::new(desc.cap_bytes).with_backing(backing),
                 gpu: Vec::new(),
                 pending: None,
@@ -766,19 +775,18 @@ impl StagingRing {
     /// Inside the submit lock, before `queue.submit`: closes every open chunk, waits for its
     /// fills, unmaps it (or sends it, write-through), and returns the pending upload list.
     pub(crate) fn before_submit(&self) -> Option<wgpu::CommandBuffer> {
-        let (closing, pending) = {
-            let mut inner = self.lock();
+        let (mut closing, pending) = {
+            let mut guard = self.lock();
+            let inner = &mut *guard;
             if !inner.core.has_open() && inner.pending.is_none() {
                 return None;
             }
-            let ids = inner.core.begin_submit();
-            let closing: Vec<(Arc<GpuChunk>, u64)> = ids
-                .iter()
-                .filter_map(|&id| {
-                    let used = inner.core.used(id);
-                    inner.gpu[id as usize].clone().map(|chunk| (chunk, used))
-                })
-                .collect();
+            inner.core.begin_submit(&mut inner.ids);
+            let mut closing = std::mem::take(&mut inner.closing);
+            closing.extend(inner.ids.iter().filter_map(|&id| {
+                let used = inner.core.used(id);
+                inner.gpu[id as usize].clone().map(|chunk| (chunk, used))
+            }));
             inner.pending_dsts.clear();
             (closing, inner.pending.take())
         };
@@ -798,6 +806,8 @@ impl StagingRing {
                 None => chunk.buffer.unmap(),
             }
         }
+        closing.clear();
+        self.lock().closing = closing;
         pending.map(wgpu::CommandEncoder::finish)
     }
 
@@ -805,9 +815,12 @@ impl StagingRing {
     /// maps the unpinned ones again.
     pub(crate) fn after_submit(&self, serial: u64) {
         let mut inner = self.lock();
-        for id in inner.core.end_submit(serial) {
+        let mut ids = std::mem::take(&mut inner.ids);
+        inner.core.end_submit(serial, &mut ids);
+        for &id in &ids {
             self.map_again(&mut inner, id);
         }
+        inner.ids = ids;
     }
 
     /// At the frame's end (inside the submit lock): pinned chunks take `submitted` and are
@@ -849,8 +862,10 @@ impl StagingRing {
                 }
             }
         });
-        let destroyed = core.retire(completed);
+        let mut destroyed = std::mem::take(&mut inner.retired);
+        inner.core.retire(completed, &mut destroyed);
         Self::destroy_chunks(inner, &destroyed);
+        inner.retired = destroyed;
     }
 
     fn map_again(&self, inner: &mut Inner, id: u32) {
