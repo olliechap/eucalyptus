@@ -167,7 +167,10 @@ const MAX_BATCH_LEAD: u32 = 1 << 16;
 
 /// Which of the join's `SpawnBatch`es have arrived. `blob` is unordered, so the batch that
 /// says `remaining` 0 can come before an earlier one: the join is over when every `seq` up to
-/// that batch's has arrived.
+/// that batch's has arrived. After it, a mass enter's catch-up round (REPL-31) goes on from
+/// the next `seq` with a `remaining` of its own: the server starts one only once every batch
+/// of the last round is acked, so no batch of a new round arrives before the last round is
+/// over.
 #[derive(Debug, Default)]
 struct JoinProgress {
     /// The lowest `seq` not received.
@@ -179,13 +182,18 @@ struct JoinProgress {
     /// The newest batch received, and its `remaining`.
     newest: Option<(u32, u32)>,
     done: bool,
+    /// The join's first round is over: [`ReplicationClient::catching_up`] is `None` from then.
+    joined: bool,
+    /// Rounds after the join (REPL-31).
+    rounds: u32,
 }
 
 impl JoinProgress {
     /// Whether a batch of `seq` and `remaining` can follow what has arrived.
     fn check(&self, seq: u32, remaining: u32) -> Result<(), ReplicationError> {
         if self.done {
-            return Err(protocol("a `SpawnBatch` after the join's last"));
+            // A new round starts where the last ended (REPL-31).
+            return self.next_round().check(seq, remaining);
         }
         // `take` counts `next` up past every batch received, so the last `u32` would overflow
         // it: a debug build would panic and a release build would wrap and forget duplicates.
@@ -212,8 +220,25 @@ impl JoinProgress {
         Ok(())
     }
 
+    /// The state a new round starts from once a round is over: every `seq` below `next`
+    /// arrived, and no last yet.
+    fn next_round(&self) -> JoinProgress {
+        JoinProgress {
+            next: self.next,
+            ahead: BTreeSet::new(),
+            last: None,
+            newest: None,
+            done: false,
+            joined: self.joined,
+            rounds: self.rounds + 1,
+        }
+    }
+
     /// Records a checked batch.
     fn take(&mut self, seq: u32, remaining: u32) {
+        if self.done {
+            *self = self.next_round();
+        }
         if remaining == 0 {
             self.last = Some(seq);
         }
@@ -230,6 +255,7 @@ impl JoinProgress {
         }
         if self.last.is_some_and(|k| self.next > k) {
             self.done = true;
+            self.joined = true;
             self.ahead.clear();
         }
     }
@@ -310,8 +336,11 @@ impl ReplicationClient {
     /// screen only: nothing should gate on the number. Entities too large to send are not
     /// counted, and ones that enter the client's view after its first send are ordinary
     /// spawns, in neither. `None` while playing a replay.
+    ///
+    /// A mass enter's catch-up round after the join (REPL-31) does not count: the client is
+    /// playing, and those entities appear as their batches arrive.
     pub fn catching_up(&self) -> Option<u32> {
-        if self.join.done {
+        if self.join.done || self.join.joined {
             return None;
         }
         Some(
@@ -779,6 +808,7 @@ impl ReplicationClient {
         self.on_event(world, &hello.encode(), report)?;
         // A replay has no join: a log holds no `SpawnBatch`.
         self.join.done = true;
+        self.join.joined = true;
         Ok(())
     }
 

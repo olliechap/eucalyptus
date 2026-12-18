@@ -15,6 +15,14 @@ impl Wiped {
     }
 }
 
+impl Wiped {
+    /// The bytes, handed on unwiped: the caller takes over wiping them (a reply the client
+    /// decodes, ONLN-30).
+    pub(crate) fn into_bytes(mut self) -> Vec<u8> {
+        std::mem::take(&mut self.bytes)
+    }
+}
+
 impl std::ops::Deref for Wiped {
     type Target = [u8];
     fn deref(&self) -> &[u8] {

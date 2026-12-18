@@ -2294,7 +2294,7 @@ status, the Resolutions stay a person's):
   `Added<LevelNetSlot>` to its stable id in `NetEntityMap`, state for a stable id not yet bound
   held newest-per-entity up to `STABLE_PENDING` (4,096) entities and applied at binding (older
   pending entries dropped and counted), the destroyed set and `StableDestroyed`, the `Hello`
-  hash, and the recorder change. `WIRE_VERSION` 7, with the wire goldens re-pinned.
+  hash, and the recorder change. `WIRE_VERSION` 8 (REPL-31 took 7), with the wire goldens re-pinned.
 - No new setting: `STABLE_PENDING` is a named constant (PR 1087 ruling).
 
 **API.**
@@ -2328,7 +2328,7 @@ spec's two-argument form is recorded as a deviation.
   every tick at 5 % loss with stable and dynamic entities mixed.
 - Replay: a recording with stable entities plays back with their ids unchanged and refuses a
   world with another table.
-- Wire goldens re-pinned at version 7.
+- Wire goldens re-pinned at version 8.
 - A map change re-runs the `Hello`; a `Hello` that differs only in the stable hash is refused.
 
 **Settings.** None (`STABLE_PENDING` is a constant).
@@ -3514,7 +3514,7 @@ is not `recovered`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | REPL-10 | todo |
+| P4 | M | REPL-10 | review |
 
 **Goal.** When one send's enters exceed a stated byte threshold (a teleport into a dense area),
 they go through REPL-10's catch-up path instead of `Spawn`s on `events` in debt. The P4
@@ -3533,6 +3533,43 @@ still goes on `events` with no ack round trip.
 **Done when.** `cargo test -p euc_replication`; `cargo run -p xtask -- ci`.
 
 **Review.** An entity born near the client still reaches it within the spawn-to-visible bound.
+
+**Built.** `MASS_ENTER_SHARE` (1/2) in `server.rs`: after the join's first walk, a send whose
+enters' `Spawn`s together exceed half of one send's budget (the client's refill for one send,
+less what this send already wrote) orders them: the client's own and `EnterPromptly` ones first, then by REPL-07's
+weight, then by NetEntity. They go on `events` while their bits fit the share, the first of the
+others always. The rest are paced through the catch-up path: queued for `SpawnBatch`es on
+`blob` under REPL-10's share and in-flight cap, this same send. A join still sending takes them
+into its queue. A closed join opens a new catch-up round, but only once every batch of the last
+round is acked; until then they are held to the next send's enters, which are judged again. A
+full-state source (its budget is always spent) and the join itself are not paced, and enters
+that fit the share change nothing.
+- `EnterPromptly` (new, `ids.rs`): a server-side marker read when an entity gets its NetEntity,
+  so the entity enters every view on `events`. Netcode's `PredictionContext::spawn` adds it
+  with `SpawnKey` on the server, since replication cannot name netcode's type.
+- Wire version 7: the client accepts a catch-up round after the join's last batch. Its `seq`
+  goes on from the last, with a `remaining` of its own (`JoinProgress::next_round`).
+  `catching_up` is `None` after the first round: a later round is not a loading screen.
+- `SendReport::mass_enter_paced` and `mass_enter_held`, and `JoinStatus::rounds`.
+
+Tests (`tests/mass_enter.rs`):
+- 600 entities entering at once put 11 `Spawn`s on `events`, pace 589 and converge. The client
+  never reports catching up. There is one round, no overdraft, and the budget never goes below 0.
+- A second mass enter opens a second round.
+- Three enters go on `events` in the same step, with no batch or ack round trip.
+- The client's own entity and two `EnterPromptly` ones enter at once from inside a mass enter.
+- Two enters a tick for 120 ticks pace nothing.
+
+Other tests: the payload pins (`tests/deltas.rs`) moved only through wire version 7, re-pinned
+with each value before REPL-31 in a comment; with the pacing off (`faults::set_mass_enter_off`)
+the pinned runs are unchanged, and the older switch proofs run with it off. The bandwidth golden
+paces only its spawn at t=0. The tests whose world spawns in bulk with a client already
+connected (join, oracle, delivery) now see that client's mass enter and wait for it or count it.
+The replay golden and fuzz seeds were re-blessed for the version byte alone.
+
+**For a person.** Networking code, so a person reviews it. Points to check: the new round's
+gate (every batch of the last acked), the held enters, wire version 7 (REPL-18 moves to 8),
+and whether the first walk should stay unpaced.
 
 ### REPL-34 Cargo-fuzz targets for the RPC and batch decoders
 
