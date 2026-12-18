@@ -1406,10 +1406,10 @@ and cascading despawn rules per relation.
 both done; ECS-12a's access model needs nothing new, because relations change only through
 `insert`, `remove`, `despawn` and commands and are read by ordinary queries. Split: ECS-13 keeps
 relations, the reverse index, despawn policies, wildcard reads and whole-world rollback; world
-snapshots are ECS-40 and several targets per kind ECS-41.
+snapshots are ECS-43 and several targets per kind ECS-44.
 
 - **API.** `DespawnPolicy { Cascade, Orphan, Forbid }`; `RelationKind: 'static` with
-  `const NAME: &'static str` (unique per world, orders kinds, ECS-40's column name) and
+  `const NAME: &'static str` (unique per world, orders kinds, ECS-43's column name) and
   `const ON_DESPAWN: DespawnPolicy`; `Relation<R>` (`new(target)`, `target()`), the source's
   component, one target per kind, retargeted with `insert` and dropped with `remove`;
   `Related<R>` (`sources()`), the target's, kept by the engine, sorted by entity index, present
@@ -1445,7 +1445,7 @@ snapshots are ECS-40 and several targets per kind ECS-41.
 - **Commands, rollback, restores.** Commands apply in queue order, a refused deferred operation is
   dropped like every deferred error, and `insert` flushes reservations before its check.
   `relation::<R>()` adds both types to a whole-world rollback set as built-in ops; a restore copies
-  them and runs no hook; a capture refuses an unlisted kind. Until ECS-40 the RON and binary
+  them and runs no hook; a capture refuses an unlisted kind. Until ECS-43 the RON and binary
   restores leave no relations, and the determinism hash does not see them.
 - **Hierarchy v2.** `ChildOf`/`Children` stay as they are (19 files in 11 crates use them by name
   and pattern, with a pinned snapshot column and a cycle check). The hierarchy appears in the
@@ -1512,9 +1512,9 @@ Unchanged and passing: `child_despawn_cascades`, `world_without_hierarchy_snapsh
 for `euc_script`, `euc_vfx` (with `tests/attach.rs`), `euc_netcode`, `euc_animation`,
 `euc_physics` and `euc_anticheat`.
 
-**Still open.** Relations in world snapshots (ECS-40) and several targets per kind (ECS-41). The
+**Still open.** Relations in world snapshots (ECS-43) and several targets per kind (ECS-44). The
 benches have not run on the console-baseline machine. The full `cargo run -p xtask -- ci` is for
-review. No crate uses relations yet; none may before ECS-40.
+review. No crate uses relations yet; none may before ECS-43.
 
 **Settings.** None.
 
@@ -2904,7 +2904,7 @@ Filed by REPL-19's expansion, which depends on it.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Data formats: Entity templates; Agent surface).
 
-### ECS-40 Relations in world snapshots
+### ECS-43 Relations in world snapshots
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -2922,11 +2922,11 @@ relations. ECS-14 checks, when it is expanded, whether shard handoff needs this.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Relations; Data formats); ECS-13, ECS-16.
 
-### ECS-41 More than one target per kind
+### ECS-44 More than one target per kind
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P7 | M | ECS-40 | todo |
+| P7 | M | ECS-43 | todo |
 
 **Scope.** Filed by `reviews/ecs13-ruling.md` section 7. Flecs-style pairs: one source holds
 several targets of one relation kind. Start only when a module spec names a consumer. Until then,

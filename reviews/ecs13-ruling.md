@@ -13,8 +13,8 @@ are read by ordinary queries, so ECS-12a's access model needs nothing new.
 ## 2. Split
 
 One PR cannot also carry world snapshots. **ECS-13** (P5, L) keeps relations, the reverse index,
-despawn policies, wildcard reads and whole-world rollback; **ECS-40** (P5, M) puts relations in
-world snapshots; **ECS-41** (P7, M) allows several targets per kind (section 7). Until ECS-40,
+despawn policies, wildcard reads and whole-world rollback; **ECS-43** (P5, M) puts relations in
+world snapshots; **ECS-44** (P7, M) allows several targets per kind (section 7). Until ECS-43,
 snapshots do not carry relations (as for any unregistered component) and no engine crate uses them.
 
 ## 3. API (ECS-13)
@@ -22,7 +22,7 @@ snapshots do not carry relations (as for any unregistered component) and no engi
 ```rust
 pub enum DespawnPolicy { Cascade, Orphan, Forbid }
 pub trait RelationKind: 'static {
-    const NAME: &'static str;            // unique per world; orders kinds; ECS-40's column name
+    const NAME: &'static str;            // unique per world; orders kinds; ECS-43's column name
     const ON_DESPAWN: DespawnPolicy;     // what despawning a target does to its sources
 }
 pub struct Relation<R: RelationKind> { target: Entity, _kind: PhantomData<fn() -> R> }
@@ -89,7 +89,7 @@ after the outermost despawn (ECS-17).
 
 **Rollback and restores.** `WorldRollbackSetBuilder::relation::<R>()` adds both types as built-in
 ops (no registration); `restore_world` copies them and runs no hook; a capture refuses an unlisted
-kind. `RollbackSet` cannot take the immutable `Relation<R>`. Until ECS-40 the RON and binary
+kind. `RollbackSet` cannot take the immutable `Relation<R>`. Until ECS-43 the RON and binary
 restores leave no relations and no `Related<R>`, and the determinism hash does not see them.
 
 ## 4. Hierarchy v2
@@ -148,10 +148,10 @@ allocate nothing. These stay unchanged and passing: `child_despawn_cascades`,
 **Done when.** `cargo test -p euc_ecs --all-features`; `cargo test` for `euc_script`, `euc_vfx`,
 `euc_netcode`, `euc_animation`, `euc_physics` and `euc_anticheat`; `cargo run -p xtask -- ci`. In
 the same PR: module spec Implementation status ("Built (ECS-13)"; Still to do drops `Relation<R>`,
-adds "relations are not in world snapshots (ECS-40)"), Entity lifecycle item 4 (policies and order),
+adds "relations are not in world snapshots (ECS-43)"), Entity lifecycle item 4 (policies and order),
 the Relations sketch (section 3, with a note citing this ruling) and Performance budgets; the ECS
 row in `progress.md`; ECS-13's text from sections 3 to 6 and 8 with the row `P5 | L | ECS-12a, ECS-17`;
-ECS-40 and ECS-41 added; status `review`.
+ECS-43 and ECS-44 added; status `review`.
 
 **Review.** No reverse index outside `Related<R>`, and no relation special case outside the hook
 table and the one cascade. Order is by `NAME` and entity index only. An unhooked or mutable insert
@@ -159,7 +159,7 @@ costs what it did. No new `unsafe`, crates or settings.
 
 ## 7. Follow-up WPs (ECS-39 is the highest number in use)
 
-**ECS-40 Relations in world snapshots** (P5, M, ECS-13, todo). A built-in column per hooked kind,
+**ECS-43 Relations in world snapshots** (P5, M, ECS-13, todo). A built-in column per hooked kind,
 named `R::NAME`, written only while a live entity holds it, rows the target's `to_bits` in 16 hex
 digits (as `ChildOf`), in `schema_hash`. Restores check it first (target alive in the header, not
 self; else `EcsError::Snapshot`, world unchanged), then insert through the hooks in index order.
@@ -167,21 +167,21 @@ self; else `EcsError::Snapshot`, world unchanged), then insert through the hooks
 keeps relations; `NAME` may not equal a reflected name. No-relation worlds snapshot byte for byte as
 before (pinned); MSNP stays version 1; the state view and hash see relations.
 
-**ECS-41 More than one target per kind** (P7, M, ECS-40, todo). Flecs-style pairs: one source holds
+**ECS-44 More than one target per kind** (P7, M, ECS-43, todo). Flecs-style pairs: one source holds
 several targets of one kind. Start only when a module spec names a consumer. Until then, a game uses
 one kind per role or an intermediate entity.
 
-ECS-14 keeps its row; when it is expanded, check whether shard handoff needs ECS-40.
+ECS-14 keeps its row; when it is expanded, check whether shard handoff needs ECS-43.
 
 ## 8. The implementer must not
 
 - Rename, move or re-type `ChildOf`/`Children`, change their hooks, check, column, MSNP version or
   order, or edit any crate outside `euc_ecs`.
-- Add relation snapshots, reflection or restores (ECS-40), many targets (ECS-41), query filter
+- Add relation snapshots, reflection or restores (ECS-43), many targets (ECS-44), query filter
   types, runtime-typed kinds, or cycle checks beyond self.
 - Keep relation state in a world-side map, iterate a `HashMap`, or clone a `Related<R>` per link.
 - Run public hooks for relation upkeep, or change ECS-17's hook order or restore muting.
 - Add a public, documented `Component` item, a setting, a crate or `unsafe`; treat dropped deferred
-  errors differently from others; use relations in another crate before ECS-40.
+  errors differently from others; use relations in another crate before ECS-43.
 - Mark ECS-13 `done`, change ECS-14's row, or mark an Open section Decided.
 

@@ -82,7 +82,7 @@ pub trait RelationKind: 'static {
 /// world.get_mut::<Relation<Likes>>(e);
 /// ```
 ///
-/// World snapshots (RON, MSNP) do not carry relations yet (ECS-40); whole-world rollback does,
+/// World snapshots (RON, MSNP) do not carry relations yet (ECS-43); whole-world rollback does,
 /// through [`crate::WorldRollbackSetBuilder::relation`].
 pub struct Relation<R: RelationKind> {
     target: Entity,
