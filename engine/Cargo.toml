@@ -284,9 +284,9 @@ windows-sys = "0.61"
 # are not linked. A game or the studio that wants titled decorations turns `wayland-csd-adwaita`
 # on itself and carries the advisory in its own deny.toml.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
-wgpu = "30"
+wgpu = "31"
 # The native Vulkan backend's bindings (RHI-10a), loading the Vulkan library at run time; the same
-# minor line wgpu 30 builds on, so the lock gains no crate.
+# minor line wgpu 31 builds on, so the lock gains no crate.
 ash = "0.38"
 raw-window-handle = "0.6"
 pollster = "1"

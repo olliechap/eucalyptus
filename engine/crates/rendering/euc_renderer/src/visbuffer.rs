@@ -73,6 +73,12 @@ pub const VISBUFFER_FEATURE: &str = "renderer.visbuffer";
 pub const VIS_RASTER_PASS: &str = "renderer.vis_raster";
 /// The tile classification, at `MaterialClassify`.
 pub const VIS_CLASSIFY_PASS: &str = "renderer.vis_classify";
+/// The classify pass's three compute steps' labels, as `{VIS_CLASSIFY_PASS}.{step}` (REND-56).
+const VIS_CLASSIFY_STEPS: [&str; 3] = [
+    "renderer.vis_classify.0",
+    "renderer.vis_classify.1",
+    "renderer.vis_classify.2",
+];
 /// The default material's resolve, at `MaterialResolve`.
 pub const VIS_RESOLVE_PASS: &str = "renderer.vis_resolve";
 /// Per view, storage: one cursor per bin while the classification writes tiles.
@@ -851,10 +857,9 @@ impl RenderFeature for VisBufferFeature {
                         if x == 0 || y == 0 {
                             continue;
                         }
+                        // The step's label is a constant: no string is made each frame (REND-56).
                         ctx.encoder
-                            .begin_compute_pass(&ComputePassDesc::new(format!(
-                                "{VIS_CLASSIFY_PASS}.{step}"
-                            )));
+                            .begin_compute_pass(&ComputePassDesc::new(VIS_CLASSIFY_STEPS[step]));
                         ctx.encoder.set_pipeline(pipeline);
                         ctx.bind_sequential(
                             0,

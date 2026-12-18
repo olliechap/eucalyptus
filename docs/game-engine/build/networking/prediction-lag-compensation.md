@@ -4622,4 +4622,4 @@ make: whether to ship (a) on these figures, with or without the stop at the clie
 the cap or the class, or take another option. One seed only so far. The largest class correction is early in the run
 (client 14, frame 106) in both the 10 s smoke and the full (a) run. The code pin inventory gains
 `Prediction.lead_stops` and `Prediction::lead_stops_at` as `pending: SCRIPT-32b`, the class of the
-other prediction hooks, and `pending_max` rises from 194 to 196; that cap change needs review.
+other prediction hooks, and `pending_max` rises from 195 to 197; that cap change needs review.
