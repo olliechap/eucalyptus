@@ -290,7 +290,13 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | — | todo |
+| P6 | L | — | blocked: no consumer |
+
+**Ruling (2026-12-15, `reviews/p4-architect-questions-2026-12-15-ruling.md`).** Not at P4: moved to P6 and blocked, since nothing consumes it
+(REPL-10's blobs ride MNP's `blob` channel, and online services are HTTPS). TRAN-07 no longer
+depends on it. If it is ever built, it is sans-IO `quinn-proto` driven by transport's own loop on
+the MNP socket, with no async runtime.
+
 
 **Goal.** `euc_transport_quic` (feature-gated) carries control RPCs and blob transfers between client
 and server, beside the game datagrams; online services are reached over HTTPS (ONLN).
@@ -336,7 +342,7 @@ the P3b work packages waiting at `review`. Every dependency is `done`.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | L | TRAN-05 | todo |
+| P4 | L | — | todo |
 
 **Scope.** Relays for co-op sessions and hole punching, tested against an emulated NAT in network
 namespaces.
@@ -2634,3 +2640,22 @@ still wiping the buffer it parsed.
 2. Every decode path rejects hostile bytes without panic.
 3. Crypto changes and handshake changes get a person's review.
 4. Servers build without window or input device code.
+
+### TRAN-47 Noise IK for listen servers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4m | M | TRAN-10 | todo |
+
+**Scope.** Outline. Filed by the PR 1087 ruling (`reviews/p4-architect-questions-2026-12-15-ruling.md`). A listen server or LAN host with no
+backend to mint connect tokens authenticates and keys its connections with a Noise IK handshake
+(packet types 8 to 15, which TRAN-10 left free), so NETC-09's `PeerToPeer` rollback can leave
+loopback and dev tokens. Until this lands, P2P stays on loopback and dev tokens,
+`netcode.rollback.topology`'s `p2p` choice is not live, and the host's relay has no authority.
+The expansion decides the crate (`snow` is the spec's candidate; its licence and AGENTS.md line
+land with it), how the host's static key reaches the joiner (LAN discovery, invite code), the key
+store and its rotation, replay and rate limits on the handshake, and the fuzz target. Networking
+and crypto code: a person reviews it.
+
+**Spec.** Transport: the Noise IK path (Security, listen servers and LAN), Task slicing step 4,
+and the `snow` row of the third-party table.
