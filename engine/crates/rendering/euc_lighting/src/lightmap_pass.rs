@@ -787,7 +787,7 @@ pub(crate) fn add_pass(
                 };
                 let stamps = timer.pass(ctx.pass_name());
                 ctx.encoder.begin_render_pass(&RenderPassDesc {
-                    label: ctx.pass_name().to_string(),
+                    label: ctx.pass_name().into(),
                     color: vec![ColorAttachment::clear(target, [0.0; 4])],
                     depth: Some(DepthAttachment {
                         read_only: true,
