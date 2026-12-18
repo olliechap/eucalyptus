@@ -7,9 +7,11 @@
 //! coordinates"). This file holds the grid's arithmetic and the engine-side handle slots;
 //! the world keeps the regions.
 
+use std::collections::BTreeMap;
+
 use euc_math::{DVec3, WorldPos};
 
-use crate::types::{finite_pos, PhysicsError};
+use crate::types::{finite_pos, BodyHandle, ColliderHandle, PhysicsError};
 
 /// How far past its core a region's frame still reaches: a body that leaves its region's core
 /// by less than this stays in that region. Half a region plus the margin fits
@@ -193,5 +195,102 @@ impl<T: Copy> Slots<T> {
 
     pub(crate) fn len(&self) -> usize {
         self.slots.len() - self.free.len()
+    }
+}
+
+/// Each region's own body and collider handles against the engine's, both ways (PHYS-06d): what
+/// a grid world's scene queries and rewound views translate filters and results with. Handles
+/// removed inside the rewind window stay as `retired`, with the tick they went at, so a rewound
+/// view can still name a collider that has since gone or moved to another region.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct HandleMaps {
+    bodies: BTreeMap<(RegionId, BodyHandle), BodyHandle>,
+    colliders: BTreeMap<(RegionId, ColliderHandle), ColliderHandle>,
+    body_routes: BTreeMap<BodyHandle, (RegionId, BodyHandle)>,
+    collider_routes: BTreeMap<ColliderHandle, (RegionId, ColliderHandle)>,
+    retired_bodies: BTreeMap<(RegionId, BodyHandle), (BodyHandle, u64)>,
+    retired_colliders: BTreeMap<(RegionId, ColliderHandle), (ColliderHandle, u64)>,
+}
+
+impl HandleMaps {
+    pub(crate) fn add_body(&mut self, region: RegionId, inner: BodyHandle, body: BodyHandle) {
+        self.bodies.insert((region, inner), body);
+        self.body_routes.insert(body, (region, inner));
+    }
+
+    pub(crate) fn add_collider(
+        &mut self,
+        region: RegionId,
+        inner: ColliderHandle,
+        collider: ColliderHandle,
+    ) {
+        self.colliders.insert((region, inner), collider);
+        self.collider_routes.insert(collider, (region, inner));
+    }
+
+    /// Takes `body` out of the live maps; it stays retired from `tick`.
+    pub(crate) fn retire_body(&mut self, body: BodyHandle, tick: u64) {
+        if let Some(key) = self.body_routes.remove(&body) {
+            self.bodies.remove(&key);
+            self.retired_bodies.insert(key, (body, tick));
+        }
+    }
+
+    pub(crate) fn retire_collider(&mut self, collider: ColliderHandle, tick: u64) {
+        if let Some(key) = self.collider_routes.remove(&collider) {
+            self.colliders.remove(&key);
+            self.retired_colliders.insert(key, (collider, tick));
+        }
+    }
+
+    /// Forgets retired handles that went before `oldest`, and every retired handle of a region
+    /// that is made again (its new world hands out the same handles from the start).
+    pub(crate) fn prune(&mut self, oldest: u64) {
+        self.retired_bodies.retain(|_, (_, t)| *t >= oldest);
+        self.retired_colliders.retain(|_, (_, t)| *t >= oldest);
+    }
+
+    pub(crate) fn forget_region(&mut self, region: RegionId) {
+        self.retired_bodies.retain(|(r, _), _| *r != region);
+        self.retired_colliders.retain(|(r, _), _| *r != region);
+    }
+
+    /// The engine's handle of a region's body, live or retired.
+    pub(crate) fn body(&self, region: RegionId, inner: BodyHandle) -> Option<BodyHandle> {
+        let key = (region, inner);
+        self.bodies
+            .get(&key)
+            .copied()
+            .or_else(|| self.retired_bodies.get(&key).map(|(h, _)| *h))
+    }
+
+    pub(crate) fn collider(
+        &self,
+        region: RegionId,
+        inner: ColliderHandle,
+    ) -> Option<ColliderHandle> {
+        let key = (region, inner);
+        self.colliders
+            .get(&key)
+            .copied()
+            .or_else(|| self.retired_colliders.get(&key).map(|(h, _)| *h))
+    }
+
+    /// Where a live engine body is: its region and the region's handle.
+    pub(crate) fn body_route(&self, body: BodyHandle) -> Option<(RegionId, BodyHandle)> {
+        self.body_routes.get(&body).copied()
+    }
+
+    /// Where an engine collider is: live first, then retired (a rewound view's collider).
+    pub(crate) fn collider_route(
+        &self,
+        collider: ColliderHandle,
+    ) -> Option<(RegionId, ColliderHandle)> {
+        self.collider_routes.get(&collider).copied().or_else(|| {
+            self.retired_colliders
+                .iter()
+                .find(|(_, (h, _))| *h == collider)
+                .map(|(k, _)| *k)
+        })
     }
 }

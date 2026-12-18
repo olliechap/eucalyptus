@@ -1152,7 +1152,7 @@ impl PhysicsWorld {
 
     pub fn create_body(&mut self, desc: &BodyDesc) -> Result<BodyHandle, PhysicsError> {
         if self.grid.is_some() {
-            return self.grid_create_body(desc);
+            return self.lent(|w| w.grid_create_body(desc));
         }
         let local = self.local("position", desc.position)?;
         let rotation = unit_quat("rotation", desc.rotation)?;
@@ -1242,7 +1242,7 @@ impl PhysicsWorld {
     /// Removes a body with its colliders and joints.
     pub fn destroy_body(&mut self, body: BodyHandle) -> Result<(), PhysicsError> {
         if self.grid.is_some() {
-            return self.grid_destroy_body(body);
+            return self.lent(|w| w.grid_destroy_body(body));
         }
         let meta = *self.meta(body)?;
         let cover = self.cover_entries(body, None);
@@ -1479,7 +1479,7 @@ impl PhysicsWorld {
         rotation: Quat,
     ) -> Result<(), PhysicsError> {
         if self.grid.is_some() {
-            return self.grid_teleport_body(body, position, rotation);
+            return self.lent(|w| w.grid_teleport_body(body, position, rotation));
         }
         let kind = self.meta(body)?.kind;
         let local = self.local("position", position)?;
@@ -1511,7 +1511,7 @@ impl PhysicsWorld {
         desc: &ColliderDesc,
     ) -> Result<ColliderHandle, PhysicsError> {
         if self.grid.is_some() {
-            return self.grid_attach_collider(body, desc);
+            return self.lent(|w| w.grid_attach_collider(body, desc));
         }
         let meta = *self.meta(body)?;
         desc.validate_triangle_materials()?;
@@ -1663,7 +1663,7 @@ impl PhysicsWorld {
 
     pub fn detach_collider(&mut self, collider: ColliderHandle) -> Result<(), PhysicsError> {
         if self.grid.is_some() {
-            return self.grid_detach_collider(collider);
+            return self.lent(|w| w.grid_detach_collider(collider));
         }
         let meta = self
             .state
@@ -1893,7 +1893,7 @@ impl PhysicsWorld {
     /// batched queries. Results never depend on the worker count.
     pub fn step(&mut self, jobs: &JobSystem, dt: f64) {
         if self.grid.is_some() {
-            self.grid_step(jobs, dt);
+            self.lent(|w| w.grid_step(jobs, dt));
             return;
         }
         let _ = jobs;
@@ -1981,7 +1981,7 @@ impl PhysicsWorld {
     /// where they named `from`.
     pub(crate) fn rebind_body(&mut self, body: BodyHandle, from: Entity, to: Entity) {
         if self.grid.is_some() {
-            self.grid_rebind_body(body, from, to);
+            self.lent(|w| w.grid_rebind_body(body, from, to));
             return;
         }
         let st = &mut self.state;
@@ -2714,6 +2714,9 @@ impl PhysicsWorld {
     /// The query snapshot for the current state. Rebuilt lazily after any change, so it is
     /// valid before the first step and between steps.
     pub fn query(&self) -> Arc<SceneQuery> {
+        if self.grid.is_some() {
+            return self.grid_query();
+        }
         let mut published = lock(&self.published);
         if let Some(q) = &published.query {
             return Arc::clone(q);
@@ -2734,6 +2737,7 @@ impl PhysicsWorld {
             dynamics,
             moves: Arc::new(self.state.moves.clone()),
             batch_bucket: self.desc.batch_ray_bucket as usize,
+            regions: None,
         });
         published.query = Some(Arc::clone(&q));
         q
@@ -2873,8 +2877,10 @@ impl PhysicsWorld {
                 self.pipeline = rp::PhysicsPipeline::new();
             }
             (Content::Bodies(states), false) => self.restore_bodies(states)?,
-            (Content::Grid(snap), true) => self.grid_restore_full(snap)?,
-            (Content::Bodies(states), true) => self.grid_restore_bodies(states, snapshot.tick)?,
+            (Content::Grid(snap), true) => self.lent(|w| w.grid_restore_full(snap))?,
+            (Content::Bodies(states), true) => {
+                self.lent(|w| w.grid_restore_bodies(states, snapshot.tick))?
+            }
             // The layouts of a world with a grid and one without always differ.
             (Content::Grid(_), false) | (Content::Full(_), true) => {
                 return Err(PhysicsError::SnapshotMismatch);
