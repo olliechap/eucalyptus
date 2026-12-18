@@ -3743,7 +3743,7 @@
             "additionalProperties": false,
             "properties": {
               "coarse": {
-                "description": "Read the per-region values only. They are all there is until the wetness clipmap is built.",
+                "description": "Read the per-region values blended between region centres, open sky, without the shelter mask: what server gameplay reads. Default false.",
                 "type": "boolean"
               },
               "pos": {
@@ -3768,7 +3768,7 @@
           },
           "name": "env_wetness_sample",
           "permission": "world.read",
-          "summary": "Returns how wet, puddled, snowy and muddy the ground is at a position, and its exposure to the sky, from the per-region values blended between region centres.",
+          "summary": "Returns how wet, puddled, snowy and muddy the ground is at a position, and its exposure to the sky. Where the world has a shelter mask over the position, the value is for that spot's exposure and puddle capacity; elsewhere it is the per-region values blended between region centres.",
           "title": "Sample the ground's wetness",
           "version": 1
         },

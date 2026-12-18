@@ -3,7 +3,10 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+// The IO scheduler's clock type: std's on native, one that works in a browser on wasm32.
+use web_time::Instant;
 
 use euc_io::{Deadline, Io, IoPriority, IoRequest, RequestHandle, RequestStatus, StreamCategory};
 

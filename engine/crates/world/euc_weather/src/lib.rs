@@ -1,7 +1,8 @@
 //! Time and weather: the world clock and calendar ([`WorldClock`], [`SeasonCalendar`]), the
 //! sun, moon and stars ([`celestial`], [`CelestialState`]), the
 //! kernel plugin that moves the clock on the fixed tick ([`WeatherPlugin`]), and the
-//! [`WindField`].
+//! [`WindField`], surface wetness ([`SurfaceWetness`]) with its shelter mask ([`ShelterMap`])
+//! and the client's [`WetnessClipmap`].
 //!
 //! The wind is a pure function of world position, height above the ground, game time and a
 //! [`WindProfile`]. It has a prevailing direction and speed, a height profile that picks up with
@@ -20,11 +21,13 @@ pub use state::{RegionId, WeatherKind, WeatherState};
 mod agent_surface;
 mod celestial;
 mod climate;
+mod clipmap;
 mod clock;
 mod front;
 mod grid;
 mod plugin;
 mod script_api;
+mod shelter;
 mod state;
 mod wetness;
 
@@ -38,6 +41,7 @@ pub use celestial::{
 pub use climate::{
     ClimateProfile, Curve24h, SeasonTable, WindRose, CLIMATE_PROFILE_VERSION, HOUR_BUCKETS,
 };
+pub use clipmap::{ClipLevel, WetnessClipmap, CLIPMAP_LEVELS, CLIPMAP_SIDE, CLIPMAP_TEXEL_M};
 pub use clock::{
     Season, SeasonCalendar, WorldClock, DAYS_PER_YEAR, DEFAULT_TIME_SCALE, MAX_TIME_SCALE,
     SECONDS_PER_DAY, SECONDS_PER_YEAR, TIME_SCALE_SETTING,
@@ -56,8 +60,13 @@ pub use plugin::{
     install_weather, tick_weather, WeatherPlugin, WEATHER_PLUGIN, WEATHER_TICK_ORDER,
 };
 pub use script_api::{register_script_api, time, wind};
+pub use shelter::{
+    ShelterKind, ShelterMap, ShelterMask, SHELTER_KIND, SHELTER_MAGIC, SHELTER_MAX_SIDE,
+    SHELTER_VERSION,
+};
 pub use wetness::{
-    SurfaceSample, SurfaceWetness, WetnessDrivers, WetnessModel, WETNESS_CATCH_UP_LIMIT_S,
+    SurfaceSample, SurfaceWetness, WetnessDrivers, WetnessModel, WetnessSettings, EXPOSURE_CLASSES,
+    SERVER_PRECISE_WETNESS_SETTING, WETNESS_CATCH_UP_LIMIT_S, WETNESS_HZ_SETTING,
     WETNESS_STEP_MAX_S, WETNESS_STEP_MIN_S,
 };
 
@@ -94,6 +103,9 @@ pub enum EnvError {
     /// A resolved setting has the wrong type or is out of range.
     #[error("setting {key} has a bad value: {value}")]
     BadSetting { key: &'static str, value: String },
+    /// A shelter mask blob or mask breaks the `SHLT` layout's rules or does not fit the grid.
+    #[error("bad shelter mask: {0}")]
+    BadShelter(String),
     /// A script API function needs a resource the world does not hold.
     #[error("the world has no {0} resource")]
     MissingResource(&'static str),

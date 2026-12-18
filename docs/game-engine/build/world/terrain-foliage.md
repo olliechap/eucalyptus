@@ -4513,6 +4513,21 @@ Still open:
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-11): `reviews/done-sweep/sweep-all-e-ruling.md` row 5: MARK WITH CARRY (VER-20: the stroke and paint benches on reference hardware); built in #994 (`a9407c3c9`); retro read in the ruling; on the full ci at `cd1860b3d` (main `d8f65f61f` with #1033; `ci-logs/p4m/b19-cd1860b3-full-ci.log`, "ci ok"). Every dependency is `done`.
 
 
+### TERR-39 Cook the shelter mask
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WTHR-09 | todo |
+
+**Scope.** Filed by `reviews/wthr09-ruling.md`. Cook `SHLT` per leaf cell in `euc_terrain_cook`
+from terrain, canopy and static meshes, with puddle capacity from curvature and camber. The
+blob layout is time and weather's (`euc_weather::ShelterMask`, `SHLT` v1; the time-weather
+spec's "Data formats and schemas" bullet), streamed as the `"shelter"` cell payload. Until then
+P5 roofs stay wet.
+
+**Spec.** [time-weather.md](../../modules/world/time-weather.md) (Interface requests, to
+terrain-foliage: cook `ShelterMask`); this module's cook.
+
 ## Module rules for implementers
 
 1. Terrain sampling is deterministic on CPU and agrees across tile edges.

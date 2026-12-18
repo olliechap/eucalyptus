@@ -6,9 +6,11 @@ use euc_ecs::World;
 use euc_kernel::{App, EnginePlugin, FramePhase};
 
 use crate::celestial::{celestial, CelestialSettings, CelestialState};
+use crate::clipmap::{WetnessClipmap, CLIPMAP_LEVELS, CLIPMAP_SIDE};
 use crate::clock::{time_scale_setting, SeasonCalendar, WorldClock};
 use crate::grid::WeatherGrid;
-use crate::wetness::{SurfaceWetness, WetnessDrivers};
+use crate::shelter::ShelterMap;
+use crate::wetness::{SurfaceWetness, WetnessDrivers, WetnessSettings};
 use crate::EnvError;
 use crate::WindField;
 
@@ -30,11 +32,13 @@ pub fn tick_weather(world: &mut World, nominal_tick_dt: f64) {
     clock.advance(nominal_tick_dt);
     let clock = *clock;
     refresh_sky(world, &clock);
-    update_grid(world, &clock);
+    update_grid(world, &clock, nominal_tick_dt);
 }
 
-/// Moves the [`WeatherGrid`], where the world has one, to `clock`'s time.
-fn update_grid(world: &mut World, clock: &WorldClock) {
+/// Moves the [`WeatherGrid`], where the world has one, to `clock`'s time. `tick_dt` is the
+/// tick's nominal length, 0 when the clock did not tick: it sets the slice of exposure classes
+/// and clipmap rows refreshed.
+fn update_grid(world: &mut World, clock: &WorldClock, tick_dt: f64) {
     let calendar = world
         .resource::<SeasonCalendar>()
         .copied()
@@ -68,8 +72,28 @@ fn update_grid(world: &mut World, clock: &WorldClock) {
                     wind.prevailing(clock.seconds()).1
                 }),
         };
+        let settings = world
+            .resource::<WetnessSettings>()
+            .copied()
+            .unwrap_or_default();
         if let Some(grid) = world.resource::<WeatherGrid>() {
             wetness.update(grid, drivers);
+            // WTHR-09: a slice of regions' exposure classes, round-robin at the wetness rate.
+            let regions = wetness.class_slice(grid.region_count(), settings.refresh_hz, tick_dt);
+            wetness.update_classes(grid, drivers, regions);
+        }
+        // A client's clipmap, where the renderer put one, refreshes at the same rate.
+        if let Some(mut clipmap) = world.remove_resource::<WetnessClipmap>() {
+            let rows = if tick_dt.is_finite() && tick_dt > 0.0 {
+                (f64::from(CLIPMAP_SIDE * CLIPMAP_LEVELS as u32)
+                    * f64::from(settings.refresh_hz)
+                    * tick_dt)
+                    .ceil() as u32
+            } else {
+                0
+            };
+            clipmap.refresh(&wetness, world.resource::<ShelterMap>(), rows);
+            world.insert_resource(clipmap);
         }
         world.insert_resource(wetness);
     }
@@ -99,9 +123,12 @@ pub fn install_weather(world: &mut World, clock: WorldClock) {
     if world.resource::<CelestialSettings>().is_none() {
         world.insert_resource(CelestialSettings::default());
     }
+    if world.resource::<WetnessSettings>().is_none() {
+        world.insert_resource(WetnessSettings::default());
+    }
     if let Some(clock) = world.resource::<WorldClock>().copied() {
         refresh_sky(world, &clock);
-        update_grid(world, &clock);
+        update_grid(world, &clock, 0.0);
     }
     world.register_reflect_resource::<WorldClock>();
     world.register_reflect_resource::<SeasonCalendar>();
@@ -113,6 +140,7 @@ pub fn install_weather(world: &mut World, clock: WorldClock) {
 pub struct WeatherPlugin {
     world: Arc<Mutex<World>>,
     clock: WorldClock,
+    wetness: WetnessSettings,
 }
 
 impl WeatherPlugin {
@@ -122,11 +150,13 @@ impl WeatherPlugin {
         Self {
             world,
             clock: WorldClock::default(),
+            wetness: WetnessSettings::default(),
         }
     }
 
     /// The plugin for a game's resolved settings: the clock it inserts runs at the game's
-    /// `env.time_scale`.
+    /// `env.time_scale`, and the [`WetnessSettings`] it inserts are the game's
+    /// `env.wetness_hz` and `env.server_precise_wetness`. Settings already in the world win.
     pub fn from_settings(
         world: Arc<Mutex<World>>,
         values: &euc_reflect::settings::Resolved,
@@ -135,6 +165,7 @@ impl WeatherPlugin {
         if let Some(scale) = time_scale_setting(values)? {
             plugin.clock.time_scale = scale;
         }
+        plugin.wetness = WetnessSettings::from_settings(values)?;
         Ok(plugin)
     }
 
@@ -152,6 +183,9 @@ impl EnginePlugin for WeatherPlugin {
 
     fn build(&self, app: &mut App) {
         if let Ok(mut world) = self.world.lock() {
+            if world.resource::<WetnessSettings>().is_none() {
+                world.insert_resource(self.wetness);
+            }
             install_weather(&mut world, self.clock);
         }
         let world = Arc::clone(&self.world);
