@@ -85,6 +85,7 @@ pub use frame::{
     ActionEdge, AimAssistDelta, AxisDesc, InputBitReader, InputBitWriter, InputFrame,
     InputFrameFlags, InputSchema, SubTick, ViewAngles, AIM_ASSIST_MAX_RAD, INPUT_FRAME_VERSION,
     INPUT_SCHEMA_NAME, MAX_EDGES_PER_FRAME, MAX_NET_AXES, MAX_NET_BUTTONS, MAX_REDUNDANT_FRAMES,
+    MAX_TAP_BUTTONS,
 };
 pub use frame_record::{
     InputFrameRecorder, InputFrameRecording, InputSource, RecordingDiff, RecordingSource,

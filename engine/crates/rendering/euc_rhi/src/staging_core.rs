@@ -472,21 +472,27 @@ impl StagingCore {
         !self.open.is_empty()
     }
 
-    /// Closes every open chunk ahead of a submit; returns them.
-    pub fn begin_submit(&mut self) -> Vec<u32> {
+    /// Closes every open chunk ahead of a submit; `closed` (cleared first) gets them. The
+    /// lists keep their memory, so a steady submit allocates nothing (REND-56).
+    pub fn begin_submit(&mut self, closed: &mut Vec<u32>) {
         self.bump = None;
         for &id in &self.open {
             self.chunks[id as usize].state = ChunkState::Closing;
         }
         self.closing.extend_from_slice(&self.open);
-        std::mem::take(&mut self.open)
+        closed.clear();
+        closed.extend_from_slice(&self.open);
+        self.open.clear();
     }
 
     /// Tags the closed chunks with the submit's serial. Returns the unpinned ones, to map now;
     /// pinned chunks wait for `end_frame`.
-    pub fn end_submit(&mut self, serial: u64) -> Vec<u32> {
-        let mut map = Vec::new();
-        for id in std::mem::take(&mut self.closing) {
+    ///
+    /// `map` is cleared first and filled, as [`Self::begin_submit`]'s list is (REND-56).
+    pub fn end_submit(&mut self, serial: u64, map: &mut Vec<u32>) {
+        map.clear();
+        for index in 0..self.closing.len() {
+            let id = self.closing[index];
             let chunk = &mut self.chunks[id as usize];
             if chunk.pinned {
                 chunk.state = ChunkState::ClosedPinned;
@@ -499,7 +505,7 @@ impl StagingCore {
                 map.push(id);
             }
         }
-        map
+        self.closing.clear();
     }
 
     /// Ends the frame: pinned chunks take `submitted` (the newest serial) and are returned to
@@ -562,11 +568,12 @@ impl StagingCore {
     }
 
     /// Frees chunks whose serial is `<= completed` and that are mapped again: pooled ones go
-    /// back to the free list, the rest are destroyed (and returned). A lost mapping destroys
+    /// back to the free list, the rest are destroyed (and listed in `destroyed`, which is cleared first and kept by the caller, so a steady
+    /// frame's retiring allocates nothing: REND-56). A lost mapping destroys
     /// the chunk once its serial completes. This is the only path back to the free list.
-    pub fn retire(&mut self, completed: u64) -> Vec<u32> {
+    pub fn retire(&mut self, completed: u64, destroyed: &mut Vec<u32>) {
         self.retired_at = self.retired_at.max(completed);
-        let mut destroyed = Vec::new();
+        destroyed.clear();
         let mut waiting = std::mem::take(&mut self.in_flight);
         waiting.retain(|&id| {
             let chunk = self.chunks[id as usize];
@@ -590,10 +597,9 @@ impl StagingCore {
             false
         });
         self.in_flight = waiting;
-        for &id in &destroyed {
+        for &id in destroyed.iter() {
             self.destroy(id);
         }
-        destroyed
     }
 
     /// Destroys every free pooled chunk; returns them.
@@ -778,6 +784,30 @@ pub fn check_texture_upload(desc: &TextureDesc, region: &TextureRegion) -> Resul
 }
 
 #[cfg(test)]
+impl StagingCore {
+    /// [`StagingCore::begin_submit`] into a new list, for the tests.
+    pub(crate) fn begin_submit_list(&mut self) -> Vec<u32> {
+        let mut closed = Vec::new();
+        self.begin_submit(&mut closed);
+        closed
+    }
+
+    /// [`StagingCore::end_submit`] into a new list, for the tests.
+    pub(crate) fn end_submit_list(&mut self, serial: u64) -> Vec<u32> {
+        let mut map = Vec::new();
+        self.end_submit(serial, &mut map);
+        map
+    }
+
+    /// [`StagingCore::retire`] into a new list, for the tests.
+    pub(crate) fn retire_list(&mut self, completed: u64) -> Vec<u32> {
+        let mut destroyed = Vec::new();
+        self.retire(completed, &mut destroyed);
+        destroyed
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::{BTreeSet, HashMap};
@@ -803,9 +833,9 @@ mod tests {
         }
 
         fn submit(&mut self) -> u64 {
-            self.core.begin_submit();
+            self.core.begin_submit_list();
             self.submitted += 1;
-            let map = self.core.end_submit(self.submitted);
+            let map = self.core.end_submit_list(self.submitted);
             self.to_map.extend(map);
             self.submitted
         }
@@ -822,7 +852,7 @@ mod tests {
             for id in std::mem::take(&mut self.to_map) {
                 self.core.mapped(id, true);
             }
-            self.core.retire(self.completed)
+            self.core.retire_list(self.completed)
         }
     }
 
@@ -1013,9 +1043,9 @@ mod tests {
                         epoch.pinned |= kind != SliceKind::Device;
                     }
                     3 => {
-                        core.begin_submit();
+                        core.begin_submit_list();
                         submitted += 1;
-                        for id in core.end_submit(submitted) {
+                        for id in core.end_submit_list(submitted) {
                             maps.push((id, core.chunks[id as usize].generation));
                         }
                         for epoch in epochs.values_mut().filter(|e| e.closed_at.is_none()) {
@@ -1078,7 +1108,7 @@ mod tests {
                     }
                     _ => {
                         let before: Vec<u32> = core.chunks.iter().map(|c| c.generation).collect();
-                        core.retire(completed);
+                        core.retire_list(completed);
                         // (b), (f): every chunk whose epoch ended had its serial complete and
                         // its mapping back (or lost).
                         for (id, &generation) in before.iter().enumerate() {
@@ -1165,12 +1195,12 @@ mod tests {
         // Too big for A's room: B.
         let b = core.alloc(2 * MIB, 4, SliceKind::InStream).unwrap();
         assert_ne!(a.chunk, b.chunk);
-        core.begin_submit();
-        assert_eq!(core.end_submit(1), vec![a.chunk]);
+        core.begin_submit_list();
+        assert_eq!(core.end_submit_list(1), vec![a.chunk]);
         assert_eq!(core.chunks[a.chunk as usize].serial, 1);
         assert_eq!(core.chunks[b.chunk as usize].serial, 0);
-        core.begin_submit();
-        assert!(core.end_submit(2).is_empty());
+        core.begin_submit_list();
+        assert!(core.end_submit_list(2).is_empty());
         assert_eq!(core.chunks[b.chunk as usize].serial, 0);
         let end = core.end_frame(2);
         assert_eq!(end.map, vec![b.chunk]);
@@ -1238,7 +1268,7 @@ mod tests {
         m.to_map.clear();
         m.core.mapped(a.chunk, false);
         m.completed = serial;
-        assert_eq!(m.core.retire(serial), vec![a.chunk]);
+        assert_eq!(m.core.retire_list(serial), vec![a.chunk]);
         let stats = m.core.stats();
         assert_eq!((stats.lost, stats.pooled_chunks), (1, 0));
         let b = m.core.alloc(MIB, 4, SliceKind::Device).unwrap();

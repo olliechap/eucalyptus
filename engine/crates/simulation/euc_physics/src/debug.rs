@@ -62,11 +62,13 @@ impl DebugView {
 pub struct DebugCounts {
     pub shapes: usize,
     pub contacts: usize,
+    /// Lines of static batches' bounds (PHYS-06b), with `shapes` on.
+    pub batches: usize,
 }
 
 impl DebugCounts {
     pub fn total(&self) -> usize {
-        self.shapes + self.contacts
+        self.shapes + self.contacts + self.batches
     }
 }
 

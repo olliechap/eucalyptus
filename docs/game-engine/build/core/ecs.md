@@ -2545,7 +2545,7 @@ test -p euc_ecs --lib chunk::` to the step, and make a change under `euc_ecs/src
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ECS-08 | todo |
+| P4 | M | ECS-08 | review |
 
 **Goal.** Off the P3b → P4 gate unless a person puts it on. Filed by the ECS-08 done ruling (`reviews/done-sweep/batch16-ruling-a.md`
 A3). The logged release medians (`ci-logs/done-sweep/extra-b16.log`:10 to :41) are past their hard limits by far: iteration
@@ -2557,6 +2557,58 @@ bring the row to a person with the numbers.
 
 **Tests.** Each row's bench, logged in release, within its hard limit or with its new limit
 approved.
+
+**Built.** Three fixes from profiling (callgrind on the row loops), with no change to any API or
+behaviour:
+- **A spare chunk.** A column keeps at most one empty chunk after its last row
+  (`TypedCol::push` and `pop`). Before, an entity built by inserting one component at a time
+  passed through archetypes that it left empty, and each pass allocated and zeroed a 16 KiB
+  block and then freed it: about 70 % of `bench_spawn_batch`'s instructions.
+- **A despawn boxes nothing.** `Archetype::drop_row` drops a despawned row's values in their
+  columns (`Column::swap_remove_drop`) instead of boxing each one to throw it away, and
+  `remove_from_storage` no longer clones the sparse type list for every despawn.
+- **The row path inlines.** Each `fetch`, `has` and `keep`, `QueryIter::row`, `next_before`
+  and `next`, and `RowsMut::take` are `#[inline]`, and `TypedCol::get` divides by its chunk
+  capacity as a constant for `T` (`chunk_capacity` is a `const fn`). An insert's `Vec<Part>`
+  has room for the part it adds.
+
+**Measured** (release medians of 15, `cargo test --release -p euc_ecs --test bench -- --ignored
+--test-threads=1`, this 4-core cloud container, before on `main` and after on this branch):
+
+| Row | Hard limit | Before | After |
+|---|---|---|---|
+| `bench_iter_simple` | 0.6 ms | 11.6 ms | 9.0 ms |
+| `bench_par_iter_simple` | 0.12 ms | 3.6 ms | 2.8 ms |
+| `bench_spawn_batch` | 6 ms | 663 ms | 126 ms |
+| `bench_despawn_batch` | 4 ms | 18.1 ms | 10.3 ms |
+| `bench_despawn_tracked` | 4 ms | 23.3 ms | 13.6 ms |
+| `bench_snapshot` | 8 ms | 213 ms | 210 ms |
+
+The other rows are unchanged (within noise), and these rows were already in their limits:
+`bench_rollback_restore` 0.050 ms, `bench_rollback_capture_10k_x8` 0.28 ms,
+`bench_rollback_restore_10k_x8` 0.61 ms, `bench_world_rollback_8` 0.35 ms,
+`bench_world_capture_p1` 0.013 ms, `bench_schedule_500_systems` 302 ns, `bench_sparse_toggle`
+17 ns. Two other rows are past their limits too: `bench_archetype_move` at 192 ns (limit 120) and
+`bench_random_get` at 43 ns (limit 50, inside).
+
+**For a person.** These rows still miss, and each needs a decision:
+1. **Iteration is past what this machine can do.** A plain `Vec` loop doing the same work
+   (1M rows, read 32 B, write 32 B) takes 1.39 ms here, so the 0.6 ms limit is below this
+   machine's floor. The 14-worker parallel row cannot be run on 4 cores. The ECS loop is still
+   about 6.5 times the plain loop: about 80 instructions a row against 6. Closing that needs
+   chunk-wise iteration, filed as ECS-42. The question for a person is whether the limits
+   should be stated against a plain-loop floor measured on the runner, or kept as absolute
+   numbers for the console-baseline machine.
+2. **The binary snapshot is RON text in a header.** `snapshot_binary` wraps `snapshot_ron`,
+   so the 8 ms row measures text encoding. Meeting it needs the column-blob format that the
+   spec's Data formats section describes, filed as ECS-40.
+3. **A spawn moves every component once per insert.** `bench_spawn_batch` inserts five
+   components one at a time, so each entity makes five archetype moves that box and unbox its
+   values. Meeting 6 ms needs a bundle insert that places an entity in its final archetype in
+   one move, filed as ECS-41.
+
+**Tests.** `cargo test -p euc_ecs` passes unchanged, including the chunk-address and memory
+tests.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Performance budgets).
 
@@ -2780,6 +2832,49 @@ values, refusing an unregistered type. A template's default values are encoded o
 Filed by REPL-19's expansion, which depends on it.
 
 **Spec.** [ecs.md](../../modules/core/ecs.md) (Data formats: Entity templates; Agent surface).
+
+### ECS-40 A binary snapshot of column blobs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-30 | todo |
+
+**Scope.** Filed by ECS-30. `World::snapshot_binary` writes `snapshot_ron`'s text behind an
+`MSNP` header, so `bench_snapshot` (100k entities × 6 components, 8 ms hard limit) measures text
+encoding at about 210 ms. Write the format the spec's Data formats section describes: per
+archetype, the component id list, then each column as a blob in `euc_reflect`'s binary encoding,
+as `MSNP` version 2, with version 1 still read. Restore decodes every row before it changes the
+world (ECS-31's rule).
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (Data formats: WorldSnapshot (binary); Performance budgets).
+
+### ECS-41 Spawn a bundle in one archetype move
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-30 | todo |
+
+**Scope.** Filed by ECS-30. An entity built by inserting five components one at a time makes five
+archetype moves, each boxing and unboxing every value it already has, so `bench_spawn_batch` is
+126 ms against a 6 ms limit. Add a bundle insert (`World::insert_bundle` and `Commands`'s spawn
+with a bundle) that finds the final archetype once and writes each value straight into its
+column, and move the bench to it.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (Commands; Performance budgets).
+
+### ECS-42 Chunk-wise query iteration
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | ECS-30 | todo |
+
+**Scope.** Filed by ECS-30. A query's row loop costs about 80 instructions a row, against 6 for a
+plain slice loop, because each row checks presence, finds its chunk and stamps its change tick
+one by one. For table columns, iterate each chunk as slices (with the change ticks written as one
+slice) and keep the per-row path only for sparse columns and filters. Target: `bench_iter_simple`
+within 1.5 times a plain loop on the same runner.
+
+**Spec.** [ecs.md](../../modules/core/ecs.md) (Queries; Performance budgets).
 
 ## Module rules for implementers
 

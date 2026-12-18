@@ -455,6 +455,9 @@ async fn request_device(
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
+            default_queue: wgpu::QueueDescriptor {
+                label: Some(&desc.label),
+            },
         })
         .await
         .map_err(|err| RhiError::Device(err.to_string()))
@@ -1152,6 +1155,9 @@ pub(crate) struct Shared {
     pub(crate) timeline: Arc<Timeline>,
     errors: Arc<ErrorLog>,
     retired: Mutex<Vec<(u64, Retired)>>,
+    /// The resources [`Device::collect_garbage`] frees this call, kept between calls so a
+    /// steady frame's collection allocates nothing (REND-56).
+    retired_ready: Mutex<Vec<Retired>>,
     frame_serials: Mutex<VecDeque<u64>>,
     max_frames_in_flight: AtomicU32,
     /// The newest frame passed to [`Device::end_frame`], for a device-lost report.
@@ -1424,6 +1430,7 @@ impl Device {
                 timeline,
                 errors,
                 retired: Mutex::new(Vec::new()),
+                retired_ready: Mutex::new(Vec::new()),
                 frame_serials: Mutex::new(VecDeque::new()),
                 max_frames_in_flight: AtomicU32::new(u32::from(
                     desc.max_frames_in_flight.clamp(1, 3),
@@ -1937,6 +1944,11 @@ impl Device {
                 format: desc.format.to_wgpu(),
                 usage: desc.usage.to_wgpu(),
                 view_formats: &[],
+                // A cube is bound as a cube on every backend (GLES and WebGL pick a binding view
+                // dimension at creation, wgpu 31); others keep wgpu's own inference, which is
+                // the same as `default_view_dimension`.
+                texture_binding_view_dimension: matches!(desc.dimension, TextureDimension::Cube)
+                    .then(|| default_view_dimension(desc).to_wgpu()),
             })
         })?;
         let view = desc.usage.has_view_usage().then(|| {
@@ -2290,6 +2302,7 @@ impl Device {
                 mip_level_count: desc.mip_count,
                 base_array_layer: desc.base_layer,
                 array_layer_count: desc.layer_count,
+                swizzle: wgpu::TextureComponentSwizzle::default(),
             })
         })
     }
@@ -3052,20 +3065,28 @@ impl Device {
         self.staging().retire(done);
         self.readback_ring().retire(done);
         let pipelines = self.shared.pipelines.collect(done);
-        let ready: Vec<Retired> = match self.shared.retired.lock() {
-            Ok(mut retired) => {
-                let (ready, waiting): (Vec<_>, Vec<_>) =
-                    retired.drain(..).partition(|(serial, _)| *serial <= done);
-                *retired = waiting;
-                ready.into_iter().map(|(_, item)| item).collect()
-            }
-            Err(_) => return pipelines,
+        // Only this function takes `retired_ready`, and it takes it before `retired`.
+        let Ok(mut ready) = self.shared.retired_ready.lock() else {
+            return pipelines;
         };
+        ready.clear();
+        match self.shared.retired.lock() {
+            // In place, in retiring order: what is done moves to the kept list, the rest stays
+            // (no list is built per call, REND-56).
+            Ok(mut retired) => retired.retain(|&(serial, item)| {
+                let finished = serial <= done;
+                if finished {
+                    ready.push(item);
+                }
+                !finished
+            }),
+            Err(_) => return pipelines,
+        }
         if ready.is_empty() {
             return pipelines;
         }
         let mut resources = self.resources_mut();
-        for item in &ready {
+        for item in ready.iter() {
             match *item {
                 Retired::Buffer(h) => {
                     if let Some(entry) = resources.buffers.free(h) {
