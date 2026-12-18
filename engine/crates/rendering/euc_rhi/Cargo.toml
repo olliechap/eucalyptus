@@ -54,6 +54,10 @@ libc = { workspace = true }
 name = "record_alloc"
 harness = false
 
+[[test]]
+name = "label_retire_alloc"
+harness = false
+
 [features]
 # The fuzz targets' entry points (`euc_rhi::fuzzing`); only `engine/fuzz` turns it on.
 fuzzing = []

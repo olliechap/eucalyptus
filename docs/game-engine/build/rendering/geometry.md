@@ -626,9 +626,130 @@ Still open:
 |---|---|---|---|
 | P4 | L | GEOM-06, IO-06 | todo |
 
-**Scope.** Page packing and `GeometryPageTable` streaming through `euc_io`.
+**PR 1087 ruling (2026-12-15, `reviews/p4-architect-questions-2026-12-15-ruling.md`).** Approved with no conditions.
 
-**Spec.** Task slicing step 6.
+
+**Goal.** A cooked `ClusterMesh` is stored as a small always-resident root (header, the
+coarsest clusters) and fixed-size streaming pages of finer clusters, with quantised vertices and
+8-bit local indices. At run time a `GeometryPageTable` keeps a GPU pool of page slots and a table
+from `(mesh, page)` to slot, reads pages through `euc_io` by priority and deadline, places them
+and evicts the least recently used, so a mesh can always be drawn at its coarsest resident cut.
+This WP builds the stored form, the residency and the uploads; nothing draws a `ClusterMesh` yet
+(GEOM-08's GPU traversal is the first consumer and the GPU feedback's writer). Requests come
+through one entry point that GEOM-08's feedback will call; here a CPU twin of the cut asks.
+Expanded from the outline against `main` at `2b25b29c7`.
+
+**Read first.** Module spec: Streaming geometry pages, What to build items 5, 7, 9 and 10, Data
+formats (`ClusterMesh` cooked layout), Performance budgets (page pool, `geo.page_latency_frames`,
+coarser-than-target at 300 km/h), Test plan (Streaming, Fuzz), Known traps. `euc_geometry_format`
+(`lib.rs`: `ClusterMesh`, `Cluster`, `Cut`, `select`; `codec.rs`: `MCLM` v1);
+`euc_geometry_build` (`build_cluster_mesh_with`: levels and groups); `euc_asset_pipeline`
+(`cluster_cook.rs`: the cook step and its report). The pattern to copy for reads and residency:
+`euc_renderer_vt` (`io.rs`: `IoPageSource`, `VtOpen`; `cache.rs`: `PageCache`; `system.rs`:
+ranks, in-flight caps, cancel after 30 frames; `tests/drive.rs`). `euc_io`: `IoSource::AssetRange`,
+`IoPriority`, `Deadline`, `ResidencyManager`. IO-06's Decisions (one detail number a level).
+
+**Change.**
+- `euc_geometry_format`: `MCLM` version 2 (`codec.rs`; version 1 is still read, as one root page
+  holding everything, so cooked caches and tests keep working). New `page.rs`: `PageLayout`
+  (the root's and each page's byte range, each page's clusters and the pages it depends on),
+  `GeometryPage` (decoded: cluster records, quantised positions on the mesh's grid, octahedral
+  normals 2 × 16 bits, uv0 quantised per cluster 2 × 16 bits, a local vertex list and 8-bit local
+  triangles per cluster), `pack_pages` (clusters into pages in DAG order: coarsest level first,
+  a group never split across pages, each page at most `PAGE_BYTES` = 128 KiB; the root holds the
+  roots and the coarsest levels that fit in `ROOT_BYTES` = 16 KiB), `decode_page` (refuses
+  anything outside the page and never panics; a fuzz target), and `ClusterMesh::page_of(cluster)`.
+  The selection rule does not change.
+- `euc_geometry_build`: `build_cluster_mesh_with` writes version 2 through `pack_pages`, with
+  positions on `geo.build.position_precision_m`'s grid (made live here). The cook report row
+  gains `pages` and `bytes` (the spec's report fields).
+- `euc_geometry`: new `streaming.rs`: `GeometryPageTable` (CPU mirror and GPU: a pool buffer of
+  `geo.pool_mb` in page slots, a table buffer of slot words a mesh, residency by LRU over the
+  last frame each page was used, root pages and pages used in the last 8 frames protected),
+  `GeometryStreamer` (mesh registration by `AssetId`, reading the root at registration, then
+  pages by `IoSource::AssetRange`, ranked by priority, at most `geo.max_page_requests_per_frame`
+  a frame and `geo.max_pages_in_flight` in flight, reads no request has wanted for 30 frames
+  cancelled), `PageRequest` and the `request` entry point, `prefetch(id, max_error, deadline)`,
+  and a `PageSource` trait like the virtual texture's (an IO source, and a test's model). The
+  upload of an arrived page goes into its slot through the frame's command list; the table
+  points at it from the next frame. A page whose dependencies are not resident is not placed
+  (its clusters could not fall back to a parent).
+- `euc_geometry` gains `euc_io` and `euc_asset_db` (both lower layers; the spec's Depends on
+  already lists io-streaming and asset-database). No new crate, no third-party dependency.
+- Settings: `geo.pool_mb` and `geo.max_page_requests_per_frame` made live;
+  `geo.max_pages_in_flight` (new, 1 to 1024, default 128, live) and
+  `geo.build.position_precision_m` made live.
+
+**API.**
+
+```rust
+// euc_geometry_format
+pub const PAGE_BYTES: usize = 128 * 1024;
+pub const ROOT_BYTES: usize = 16 * 1024;
+pub struct PageLayout { pub root: (u64, u64), pub pages: Vec<PageInfo> }
+pub struct PageInfo { pub range: (u64, u64), pub clusters: std::ops::Range<u32>, pub depends_on: Vec<u32> }
+pub fn pack_pages(mesh: &ClusterMesh, grid_m: f32) -> Result<(Vec<u8>, PageLayout), FormatError>;
+pub fn decode_page(bytes: &[u8], info: &PageInfo) -> Result<GeometryPage, FormatError>;
+impl ClusterMesh { pub fn page_of(&self, cluster: u32) -> Option<u32>; }   // None: in the root
+
+// euc_geometry::streaming
+pub struct PageKey { pub mesh: GeometryId, pub page: u32 }
+pub struct PageRequest { pub key: PageKey, pub priority: f32, pub deadline_frames: u32 }
+pub trait PageSource { fn request(&mut self, ...); fn cancel(&mut self, key: PageKey); fn poll(&mut self, out: &mut Vec<PageArrival>); }
+impl GeometryStreamer {
+    pub fn new(settings: StreamSettings) -> Self;
+    pub fn register(&mut self, asset: AssetId, layout: PageLayout, root: GeometryPage) -> GeometryId;
+    pub fn unregister(&mut self, id: GeometryId);
+    pub fn request(&mut self, requests: &[PageRequest]);          // GEOM-08's feedback, a CPU cut
+    pub fn prefetch(&mut self, id: GeometryId, max_error: f32, deadline_frames: u32);
+    pub fn update(&mut self, frame: u64, source: &mut dyn PageSource) -> &PageFrame; // placed, evicted, table rows
+    pub fn residency(&self, id: GeometryId) -> MeshResidency;     // resident pages / total, coarsest cut resident
+    pub fn stats(&self) -> PageTableStats;                        // requests, uploads, evictions, latency
+}
+impl GeometryPageTable { pub fn bindings(&self) -> PageTableBindings; pub fn pool_capacity_pages(&self) -> u32; }
+pub fn cut_requests(mesh: &ClusterMesh, layout: &PageLayout, resident: &dyn Fn(u32) -> bool,
+                    cut: &Cut, out: &mut Vec<PageRequest>);       // the CPU twin of GEOM-08's feedback
+```
+
+**Steps.**
+1. Pages in the format: `pack_pages`, `decode_page`, `MCLM` v2 with the layout after the header,
+   v1 still decoded. Unit tests first: round trip within the grid, a group never split, root
+   within 16 KiB, dependencies only on coarser pages, version 1 still read.
+2. The builder and the cook step write v2; the cook report's `pages` and `bytes`.
+3. `GeometryStreamer` on the CPU with a model page source: ranks, caps, deadlines, cancel,
+   LRU with the protected set, dependencies before dependants, `residency`.
+4. `GeometryPageTable` on the GPU: pool and table buffers, uploads of arrived pages, a table
+   row per mesh; `bindings` for GEOM-08.
+5. `cut_requests`: the pages a `Cut::View` wants that are not resident, by projected error.
+6. The drive: `tests/stream_drive.rs`, a CPU twin at 300 km/h over a route lined with cooked
+   meshes (a rock and a building-sized mesh, instanced along it) against the
+   `console_baseline` modelled device, as REND-04's drive.
+
+**Tests.**
+- Units (format): `pages_round_trip_on_the_grid`, `a_group_stays_in_one_page`,
+  `the_root_fits_and_holds_the_roots`, `pages_depend_only_on_coarser_pages`,
+  `version_1_is_read_as_one_root`; a fuzz target `decode_page`.
+- `euc_geometry/tests/streaming.rs`: `the_root_is_resident_at_registration`,
+  `a_cut_asks_for_its_pages_coarse_first`, `requests_past_the_cap_wait`,
+  `unwanted_reads_are_cancelled_after_30_frames`, `eviction_keeps_roots_and_recent_pages`,
+  `a_page_waits_for_its_dependencies`, `decisions_replay` (a fixed request and arrival stream
+  gives the same residency hash).
+- `tests/streaming_gpu.rs` (lavapipe): an arrived page's bytes are in its slot and the table
+  names the slot the next frame; an evicted slot's row is cleared.
+- `tests/stream_drive.rs`: `drive_300_streams_pages_in_time`: `geo.page_latency_frames` p95 for
+  pages within 50 m against 3 (limit 6); frames drawing a coarser cut than wanted against 0.5%
+  (limit 2%); evict-and-ask-again of the same page under 1% a second.
+
+**Settings.** `geo.pool_mb`, `geo.max_page_requests_per_frame` and
+`geo.build.position_precision_m` made `live: true`; `geo.max_pages_in_flight` new (live).
+
+**Done when.** `cargo test -p euc_geometry_format -p euc_geometry_build -p euc_geometry
+-p euc_asset_pipeline`; the drive within its limits; `cargo run -p xtask -- ci`.
+
+**Review.** The cut rule (`select`) is unchanged and a v2 mesh selects the same clusters as v1
+for any cut. No per-frame allocation in `update` once warm. The decoder refuses every
+out-of-range offset. The pool and table are charged to the residency manager like the virtual
+texture atlas.
 
 ### GEOM-08 Persistent traversal and cluster culling
 

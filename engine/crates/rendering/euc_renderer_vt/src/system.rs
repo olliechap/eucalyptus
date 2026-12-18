@@ -496,6 +496,8 @@ impl Texture {
 struct Runtime {
     producer: Box<dyn VtPageProducer>,
     area: Option<VtWorldArea>,
+    /// [`VirtualTextureDesc::max_composed_per_frame`].
+    cap: Option<u32>,
     /// Resident pages to compose again.
     stale: BTreeSet<PageKey>,
     /// Handed out by the last update and not yet given to the producer.
@@ -682,6 +684,7 @@ impl VirtualTextureSystem {
             Runtime {
                 producer,
                 area: desc.area,
+                cap: desc.max_composed_per_frame,
                 stale: BTreeSet::new(),
                 pending: Vec::new(),
             },
@@ -813,17 +816,20 @@ impl VirtualTextureSystem {
 
     /// Composes runtime textures' pages: the missing ones `wanted` names (by rank) get a slot,
     /// then stale ones are drawn again in theirs, at most `r.vt.max_composed_per_frame` a
-    /// texture.
+    /// texture, or the texture's own cap when it is lower.
     fn compose_runtime(
         &mut self,
         frame: u64,
         wanted: BTreeMap<VirtualTextureId, Vec<Rank>>,
         seen: &BTreeSet<PageKey>,
     ) {
-        let cap = self.settings.max_composed_per_frame as usize;
+        let renderer_cap = self.settings.max_composed_per_frame as usize;
         let mut deferred = 0;
         let ids: Vec<VirtualTextureId> = self.runtime.keys().copied().collect();
         for id in ids {
+            let cap = self.runtime[&id]
+                .cap
+                .map_or(renderer_cap, |own| renderer_cap.min(own as usize));
             let Some(layout) = self.textures.get(&id).map(|t| t.header.layout) else {
                 continue;
             };

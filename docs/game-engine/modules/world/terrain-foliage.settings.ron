@@ -93,6 +93,41 @@
             spec: "Collision, nav and surface exports",
         ),
         (
+            // TERR-06: the ground is shaded from three runtime virtual textures (albedo and
+            // height, normal, ORM) composed on the GPU. Off, nothing is made and every pixel
+            // blends its layers, as before TERR-06.
+            key: "terrain.vt",
+            name: "Terrain virtual texture",
+            help: "Shades the ground from layers composed once into a page cache instead of blending them for every pixel each frame. Off blends per pixel.",
+            section: "Virtual texture",
+            kind: Toggle,
+            default: true,
+            scope: Game,
+            cost: [Gpu, Vram],
+            restart: true,
+            phase: 4,
+            live: true,
+            spec: "Terrain virtual texture",
+        ),
+        (
+            // TERR-06: each texture is 131,072 texels a side (1,024 pages of 128), so the ground
+            // it covers around the eye is that over this a side: 1,024 m at the default, from
+            // 512 m at 256 to 8,192 m at 16. Ground past it blends per pixel.
+            key: "terrain.vt_texels_per_m",
+            name: "Virtual texture density",
+            help: "Texels per metre of the terrain virtual texture's finest level. Higher is sharper close up and covers less ground around the camera; the rest blends per pixel.",
+            section: "Virtual texture",
+            kind: Int(min: 16, max: 256),
+            default: 128,
+            unit: "texels/m",
+            scope: Game,
+            cost: [Gpu],
+            restart: true,
+            phase: 4,
+            live: true,
+            spec: "Terrain virtual texture",
+        ),
+        (
             key: "terrain.vt_cache_size",
             name: "Virtual texture cache",
             help: "Texels per side of the terrain page cache, for each channel group (albedo and height, normal, ORM). Larger keeps more detail resident.",
@@ -117,6 +152,7 @@
             scope: Game,
             cost: [Gpu],
             phase: 4,
+            live: true,
             spec: "Data formats and schemas",
         ),
         (

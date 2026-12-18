@@ -1506,6 +1506,11 @@ impl GpuScene {
         &self.forward_light
     }
 
+    /// The forward light to change in place, reusing its list (REND-56).
+    pub fn forward_light_mut(&mut self) -> &mut ForwardLight {
+        &mut self.forward_light
+    }
+
     /// The registered shading models besides the standard one (CHAR-02), which lighting
     /// dispatches on.
     pub fn shading_models(&self) -> &ShadingModelTable {

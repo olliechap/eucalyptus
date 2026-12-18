@@ -64,6 +64,11 @@ impl ForwardLight {
 
     /// The lights the shader sees: the first four with a direction, normalised.
     pub fn packed(&self) -> Vec<ForwardDirectional> {
+        self.packed_lights().collect()
+    }
+
+    /// [`Self::packed`] without the list (REND-56).
+    fn packed_lights(&self) -> impl Iterator<Item = ForwardDirectional> + '_ {
         self.directional
             .iter()
             .filter(|d| d.direction.length() >= 1e-6)
@@ -72,15 +77,12 @@ impl ForwardLight {
                 direction: d.direction.normalize_or_zero(),
                 color: d.color,
             })
-            .collect()
     }
 
     /// The uniform block `FORWARD_LIGHT_WGSL` reads: counts, the two sky radiances, then four
     /// `(direction, colour)` pairs, each a `vec4`.
     pub fn to_bytes(&self) -> [u8; 176] {
-        let packed = self.packed();
         let mut words = [0u32; 44];
-        words[0] = packed.len() as u32;
         let mut put = |at: usize, v: [f32; 3]| {
             for (i, c) in v.into_iter().enumerate() {
                 words[at + i] = c.to_bits();
@@ -88,10 +90,13 @@ impl ForwardLight {
         };
         put(4, self.sky_up);
         put(8, self.sky_down);
-        for (i, d) in packed.iter().enumerate() {
+        let mut count = 0;
+        for (i, d) in self.packed_lights().enumerate() {
             put(12 + 8 * i, [d.direction.x, d.direction.y, d.direction.z]);
             put(16 + 8 * i, d.color);
+            count += 1;
         }
+        words[0] = count;
         let mut out = [0u8; 176];
         for (chunk, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
             chunk.copy_from_slice(&w.to_le_bytes());

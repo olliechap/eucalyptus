@@ -195,6 +195,32 @@ fn missing_pages_compose_coarse_first_up_to_the_cap() {
 }
 
 #[test]
+fn a_textures_own_cap_holds_below_the_renderers() {
+    let mut system = VirtualTextureSystem::new(
+        VtSettings {
+            max_composed_per_frame: 10,
+            ..settings()
+        },
+        VtPageFormat::Rgba8Unorm,
+    );
+    let (low, _) = recorder(false);
+    let (high, _) = recorder(false);
+    let low = system
+        .create_runtime(&desc().with_compose_cap(3), low)
+        .unwrap();
+    let high = system
+        .create_runtime(&desc().with_compose_cap(500), high)
+        .unwrap();
+    frame(&mut system, 0, &[]);
+    let mut words = ask_all(low, 0);
+    words.extend(ask_all(high, 0));
+    let composed = frame(&mut system, 1, &words);
+    let count = |id| composed.iter().filter(|r| r.key.vt == id).count();
+    assert_eq!(count(low), 3, "its own cap");
+    assert_eq!(count(high), 10, "the renderer's cap still applies");
+}
+
+#[test]
 fn invalidate_composes_a_region_again_in_its_own_slots() {
     let mut system = VirtualTextureSystem::new(settings(), VtPageFormat::Rgba8Unorm);
     let (producer, _) = recorder(false);

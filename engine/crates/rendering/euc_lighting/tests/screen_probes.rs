@@ -915,7 +915,7 @@ fn render(r: &mut euc_renderer::Renderer, eye: WorldPos) -> Vec<String> {
         .expect("render");
     report
         .passes
-        .into_iter()
+        .iter()
         .map(|p| p.rsplit('/').next().unwrap_or_default().to_string())
         .collect()
 }
