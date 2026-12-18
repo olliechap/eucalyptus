@@ -345,7 +345,7 @@ Roadmap: P1 **v1** · P2 ↑ · P3 ↑ rollback snapshots · P4 v2 · P5 ↑ · 
 - type info (nested types too), system access names, anchors and query type names are the world's own copies as well, and `World::system_desc` reads a system's access (SCRIPT-17, done).
 
 **To do**
-- **P1 debt:** iteration, spawn and snapshot are past their hard limits in the perf-gate benchmarks (ECS-08); a parallel query iterator; benchmarks proven on the console-baseline machine; Miri (not published for toolchain 1.99.0).
+- **P1 debt:** iteration, spawn and snapshot are past their hard limits in the perf-gate benchmarks (ECS-08; spawn 663 to 126 ms, despawn 18 to 10 ms and iteration 11.6 to 9.0 ms in ECS-30, review, with the rest filed as ECS-40 to ECS-42); a parallel query iterator; benchmarks proven on the console-baseline machine; Miri (not published for toolchain 1.99.0).
 - **P3:** rollback-grade snapshots, with compression through `euc_compress`.
 - **P4 (v2):** in-house chunked storage, deterministic scheduler, per-world budgets.
 - **P5–P7 (v3):** `Relation<R>` (pairs, wildcard queries), GPU-mirrored columns, cross-shard handoff.
