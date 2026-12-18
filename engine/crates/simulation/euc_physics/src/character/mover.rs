@@ -2223,6 +2223,7 @@ impl<'a> Ctx<'a> {
             entity: e.entity,
             material: e.material_of(stop.part),
             user_tag: e.user_tag,
+            part: e.part,
             penetrating: stop.at.d < 0.0,
         }
     }

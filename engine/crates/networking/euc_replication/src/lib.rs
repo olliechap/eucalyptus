@@ -171,8 +171,9 @@ pub use digest::{DigestSampler, SnapshotDigest, DIGEST_RING};
 pub use euc_replication_macros::{rpc, Replicated};
 pub use host::{replication_channels, ReplicationChannels, ReplicationHost};
 pub use ids::{
-    Authority, ByteCount, ClientReplicationStats, ComponentNetId, EntityBytes, NetClass,
-    NetClassDesc, NetEntity, NetId, NetReplicate, Owner, OwnerChange, ShardId, TOP_ENTITIES,
+    Authority, ByteCount, ClientReplicationStats, ComponentNetId, EnterPromptly, EntityBytes,
+    NetClass, NetClassDesc, NetEntity, NetId, NetReplicate, Owner, OwnerChange, ShardId,
+    TOP_ENTITIES,
 };
 pub use plugin::{NetRole, ReplayPlayer, ReplicationPlugin, REPLICATION_PLUGIN};
 #[cfg(feature = "test-faults")]

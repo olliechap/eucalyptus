@@ -2435,7 +2435,7 @@ person's review (module rule 4).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | S | — | todo |
+| P4 | S | — | review |
 
 **Goal.** Filed by the TRAN-35 crate ruling (`reviews/tran35-crate-ruling.md`, question 4). A WP
 that **needs a person's decision**: it changes nothing until a person rules. rustls 0.23.48
@@ -2450,6 +2450,21 @@ or pin rustls below 0.23.48 for now; then this WP makes the change in `euc_tls` 
 **Done when.** The ruling is recorded; `cargo run -p xtask -- ci` passes with cargo-deny.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) (`euc_tls`); TELE-03.
+
+**Built (review, on the recommended option; the ruling is still a person's).** Stay on ring:
+`euc_tls::provider()` builds ring's provider under an `#[allow(deprecated)]` held to that one
+call, with TELE-03's revisit conditions in its comment; rustls moves to 0.23.49 (the floor in
+`engine/Cargo.toml` and `Cargo.lock`). No behaviour, cipher suite or key exchange changes: the
+provider is the same struct. ring's provider cannot be built without the deprecated function
+(its random and key providers are private), so the other two ways to stay on ring are a fork or
+a pin below 0.23.48, which would hold back rustls' security fixes. Checks: `cargo clippy -p
+euc_tls --all-features --all-targets -D warnings`, `cargo test -p euc_tls --all-features`, `cargo
+deny check` (advisories, bans, licences, sources ok). **Ruling (delegated, Decision Maker, 2026-12-17).** Stay on ring: rustls 0.23.49 with the one
+allowed `default_provider()` call in `euc_tls::provider()`; no pin below 0.23.48 (it would hold
+back rustls' security fixes) and no other provider (aws-lc-rs is banned; ring also serves wasm32
+and the packet AEAD). The deprecation is about post-quantum key exchange, which bounds TLS
+(telemetry, online services), not game traffic. Only rustls moves in `Cargo.lock`. Post-quantum
+key exchange is filed as TRAN-48.
 
 ### TRAN-41 The dedicated server reads `net.trusted_gateways`
 
@@ -2633,6 +2648,24 @@ still wiping the buffer it parsed.
 
 **Spec.** [transport.md](../../modules/networking/transport.md) ("WebTransport gateway"); TLS
 (`euc_tls`).
+
+### TRAN-48 Hybrid post-quantum key exchange in `euc_tls`
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | TRAN-40 | todo |
+
+**Goal.** Filed by TRAN-40's ruling (Decision Maker, 2026-12-17). `euc_tls` offers hybrid
+X25519MLKEM768 first, keeping ring's provider: a `SupportedKxGroup` of ring's X25519 and a
+RustCrypto `ml-kem` (MIT OR Apache-2.0) placed first in the provider's `kx_groups`, on native
+and wasm32. **Needs a crate ruling** for `ml-kem` before any code. Taken sooner if rustls 0.24
+drops ring.
+
+**Done when.** The crate ruling is recorded; a handshake against a peer offering only
+X25519MLKEM768 and one offering only X25519 both pass; wasm32 builds; `cargo run -p xtask -- ci`
+passes with cargo-deny.
+
+**Spec.** [transport.md](../../modules/networking/transport.md) (`euc_tls`); TELE-03, TRAN-40.
 
 ## Module rules for implementers
 

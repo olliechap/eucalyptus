@@ -3608,7 +3608,7 @@ counts return to their starting values.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P4 | M | ENV-20 | todo |
+| P4m | M | ENV-20, VER-20 | todo |
 
 **Goal.** Filed by the ENV-20 done ruling (`reviews/done-sweep/batch36-ruling-b.md`, B5, F1), which moved ENV-20's unmet budget here. `bench_water_sample` ≤ 150 ns and `bench_water_batch` ≤ 4 µs at 12 waves on the reference runner, with targets of 80 ns and 2 µs. ENV-20's bound and bit-identity tests stay unchanged. At 356e91b5 on the 4-vCPU container they measured 333.07 ns and 10.30 µs (`ci-logs/sweep2/extra-b36.log` L560, L557). Routes, from ENV-20's Still open:
 - a per-target x86-64-v3 build of the kernel, if the build module allows it;
@@ -3617,6 +3617,16 @@ counts return to their starting values.
 - ENV-07's cascade carrying the wind sea.
 
 **Done when.** VER-20's run of ENV-02's water line, recorded, under the hard limits, or a person's ruling on the budget rows.
+
+**Ruling (delegated, Decision Maker, 2026-12-17).** Keep the budget rows; do not restate them
+from a shared-container number. ENV-30 stays open, moves to P4m and depends on VER-20's reference-runner run,
+which picks the next step: if the sample is over, the rotation pass for the third Newton step
+with its bound restated (measured, not widened to pass); if the batch is over on an x86-64-v3
+build (BUILD-47), the wind sea moves to ENV-07's cascade; only if both still miss does a person
+restate the rows. Runtime dispatch is out (it needs `unsafe`). Done now: the 12-wave budget in
+the module spec and in `docs/guide/water.md`, and `bench_water_batch_by_waves` (printed, not
+recorded) at 6, 12 and 24 waves: 6.29, 7.87 and 12.59 µs a 64-point batch here (4-vCPU container
+under load; the 12-wave batch 7.86 µs and the sample 200 ns in the same run).
 
 **Spec.** [environment.md](../../modules/rendering/environment.md), ENV-20.
 
