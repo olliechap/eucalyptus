@@ -79,6 +79,13 @@ deny = [
     { crate = "rustls-native-certs", wrappers = ["rustls-platform-verifier", "wtransport"], reason = "TRAN-35: the OS trust store only through euc_tls's verifier; wtransport's client path is unused" },
     { crate = "sdl3-sys", wrappers = ["euc_platform"], reason = "PLAT-10: desktop gamepads only, inside euc_platform (delegated review 2026-11-01)" },
     { crate = "sdl3-src", wrappers = ["sdl3-sys"], reason = "PLAT-10: SDL is built from source by sdl3-sys" },
+    { crate = "accesskit", wrappers = ["euc_platform", "accesskit_winit", "accesskit_consumer", "accesskit_windows", "accesskit_macos", "accesskit_ios"], reason = "UI-12: the screen-reader tree only through euc_platform's accessibility feature (reviews/ui12-ruling.md)" },
+    { crate = "accesskit_winit", wrappers = ["euc_platform"], reason = "UI-12: screen readers only through euc_platform's accessibility feature" },
+    { crate = "accesskit_consumer", wrappers = ["euc_platform", "accesskit_windows", "accesskit_macos", "accesskit_ios"], reason = "UI-12: AccessKit's tree checker, under its adapters and euc_platform's tests" },
+    { crate = "accesskit_windows", wrappers = ["accesskit_winit"], reason = "UI-12" },
+    { crate = "accesskit_macos", wrappers = ["accesskit_winit"], reason = "UI-12" },
+    { crate = "accesskit_ios", wrappers = ["accesskit_winit"], reason = "UI-12: in the lock for iOS only; the engine does not ship iOS" },
+    { crate = "accesskit_unix", reason = "UI-12: needs an async runtime; Linux waits on UI-27" },
 ]
 
 # zstd (IO-05 decision): libzstd is built from zstd-sys's vendored sources with prebuilt bindings,

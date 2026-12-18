@@ -18,6 +18,7 @@ use euc_kernel::{
 };
 use euc_math::{Quat, WorldPos};
 use euc_memory::{FrameOwner, MemorySystem};
+use euc_platform::a11y::ScreenReaderBridge;
 #[cfg(target_arch = "wasm32")]
 use euc_platform::page::{self, PageRequests};
 use euc_platform::page::{PageEvent, PagePause};
@@ -39,7 +40,7 @@ use euc_settings::{
     PlayerSettingsDesc, RebindProgress, ScreenCommand, ScreenEffect, ScreenState,
 };
 use euc_telemetry::TelemetryClient;
-use euc_ui::{ReactiveCx, UiFrameOutput, UiTree};
+use euc_ui::{A11yTracker, ReactiveCx, UiFrameOutput, UiTree, SCREEN_READER_KEY};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 #[cfg(not(target_arch = "wasm32"))]
@@ -337,6 +338,8 @@ pub(crate) struct OpenWindow {
     /// No saved settings were found: the device's quality pick runs.
     first_launch: bool,
     pub(crate) window: Arc<Window>,
+    /// The window's screen-reader bridge (UI-12), inactive with `ui.screen_reader` off.
+    screen_reader: ScreenReaderBridge,
 }
 
 impl OpenWindow {
@@ -354,6 +357,7 @@ impl OpenWindow {
             mut settings,
             first_launch,
             window,
+            screen_reader,
         } = self;
         let mut gpu_facts = None;
         if first_launch {
@@ -392,6 +396,7 @@ impl OpenWindow {
         let parts = WindowParts { window, swapchain };
         let mut client = Client::finish(desc, settings, &device, output_format, Some(parts))?;
         client.gpu_facts = gpu_facts;
+        client.screen_reader = screen_reader;
         // A preset the player picks from here on outranks the late recommendation (SET-15).
         client.gpu_since = client.settings.quality_edits();
         #[cfg(feature = "world")]
@@ -523,6 +528,13 @@ pub struct Client {
     frame_error: Option<String>,
     /// Called at the end of each [`Client::apply_settings`] (GAME-52).
     settings_listeners: Vec<SettingsListener>,
+    /// The window's screen readers (UI-12): inactive offscreen, headless, with
+    /// `ui.screen_reader` off, and where the platform has no bridge.
+    screen_reader: ScreenReaderBridge,
+    /// What the bridge has been sent of the tree [`Client::update_ui`] mirrors.
+    a11y: A11yTracker,
+    /// The bridge's requests, taken each UI frame.
+    a11y_requests: Vec<euc_ui::A11yRequest>,
 }
 
 /// A listener [`Client::on_settings_applied`] keeps: it reads the player's settings by key.
@@ -706,9 +718,30 @@ impl Client {
                 None => attributes.with_append(true),
             }
         };
+        // Screen readers (UI-12): AccessKit's adapter must exist before the window first shows,
+        // so a window that gets one opens hidden and shows once it is made.
+        let screen_reader = !desc.offscreen
+            && ScreenReaderBridge::SUPPORTED
+            && settings
+                .value(SCREEN_READER_KEY)
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+        let shown = attributes.visible;
+        let attributes = if screen_reader {
+            attributes.with_visible(false)
+        } else {
+            attributes
+        };
         let window = event_loop
             .create_window(attributes)
             .map_err(|e| format!("could not open a window: {e}"))?;
+        let screen_reader = if screen_reader {
+            let bridge = ScreenReaderBridge::new(event_loop, &window, &desc.title);
+            window.set_visible(shown);
+            bridge
+        } else {
+            ScreenReaderBridge::inactive()
+        };
         let window = Arc::new(window);
         #[cfg(target_arch = "wasm32")]
         crate::web::take_touch(&window);
@@ -725,6 +758,7 @@ impl Client {
             settings,
             first_launch: report.first_launch,
             window,
+            screen_reader,
         })
     }
 
@@ -914,6 +948,9 @@ impl Client {
             unready_said: false,
             frame_error: None,
             settings_listeners: Vec::new(),
+            screen_reader: ScreenReaderBridge::inactive(),
+            a11y: A11yTracker::new(),
+            a11y_requests: Vec::new(),
             frames: 0,
             frame_shots: desc.offscreen && !desc.shots.is_empty(),
             shots: desc.shots,
@@ -1165,10 +1202,29 @@ impl Client {
             ui.set_field_jobs(Some(Arc::clone(&self.jobs)));
         }
         self.overlay.apply(ui);
-        let input = self.input.ui_frame(dt);
+        let mut input = self.input.ui_frame(dt);
+        // A screen reader's requests are frame input, as a key or click is (UI-12).
+        self.screen_reader.take_requests(&mut self.a11y_requests);
+        input.a11y.append(&mut self.a11y_requests);
         let out = ui.update(cx, &input);
+        if self.screen_reader.take_full_request() {
+            self.a11y.reset();
+        }
+        // The tree is built only while a screen reader is connected.
+        if self.screen_reader.is_active()
+            && let Some(update) = self.a11y.update(ui)
+        {
+            self.screen_reader.update(update);
+        }
         self.features.ui.submit(ui);
         out
+    }
+
+    /// Passes a window event to the screen-reader bridge (UI-12), before anything else sees it.
+    pub(crate) fn screen_reader_event(&mut self, event: &winit::event::WindowEvent) {
+        if let Some(parts) = &self.window {
+            self.screen_reader.window_event(&parts.window, event);
+        }
     }
 
     /// Marks `point` now, for a game that steps its own simulation: the client marks the input

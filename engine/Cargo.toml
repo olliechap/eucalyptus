@@ -289,6 +289,14 @@ wgpu = "31"
 # minor line wgpu 31 builds on, so the lock gains no crate.
 ash = "0.38"
 raw-window-handle = "0.6"
+# Screen readers (UI-12, reviews/ui12-ruling.md): AccessKit's tree types (MIT OR Apache-2.0) and its
+# winit adapter (Apache-2.0), used only through euc_platform's `accessibility` feature. The adapter
+# goes without its defaults, so AccessKit's Unix backend (`accesskit_unix`, which needs an async
+# runtime) is never linked; only the Windows and macOS adapters are (deny.toml bans it until UI-27).
+accesskit = "0.25"
+accesskit_winit = { version = "0.34", default-features = false, features = ["rwh_06"] }
+# The tests read AccessKit updates back into a checked tree (UI-12), a dev-dependency only.
+accesskit_consumer = "0.39"
 pollster = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # KTX2 containers: BCn and uncompressed levels (Apache-2.0).

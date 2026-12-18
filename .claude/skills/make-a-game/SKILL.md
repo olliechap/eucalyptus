@@ -46,6 +46,10 @@ Test the simulation alone, draw offscreen in tests (`Client::headless`), and use
 `--replay` and `--record` for screenshots (guide page `checking-frames.md`). Show the person a
 screenshot when the change is visual.
 
+For each UI screen, a test asserts `euc_ui::a11y_audit(&ui.accessibility_tree())` is empty, so
+icon-only buttons, meters and meaningful images carry a screen-reader name (guide page `ui.md`,
+"Make menus readable by screen readers").
+
 For the browser, use `xtask web` (guide page `web.md`): `--smoke`, or `--smoke --no-browser`
 where there is no Chromium. If the game keeps a page of its own, check it with `--page <file>`
 too, not with a script of your own.
