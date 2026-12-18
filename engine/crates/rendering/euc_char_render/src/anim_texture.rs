@@ -245,6 +245,36 @@ impl AnimTexture {
         }
     }
 
+    /// The palette a fading crowd body draws (ANIM-27): `mix(from, to, 1 − weight)` per float
+    /// of [`Self::sample_rows`]`(from_clip, from_phase)` and `sample_rows(clip, phase)`, into
+    /// `out`, in `vs_crowd`'s order. `scratch` holds the outgoing clip's rows. `weight` is
+    /// clamped to 0..=1 (NaN is 0), so weight 1 is the outgoing clip's palette exactly.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_clip_fade(
+        &self,
+        clip: Option<CrowdClip>,
+        phase: f32,
+        from_clip: Option<CrowdClip>,
+        from_phase: f32,
+        weight: f32,
+        scratch: &mut Vec<[f32; 12]>,
+        out: &mut Vec<[f32; 12]>,
+    ) {
+        let weight = if weight.is_nan() {
+            0.0
+        } else {
+            weight.clamp(0.0, 1.0)
+        };
+        self.sample_rows(from_clip, from_phase, scratch);
+        self.sample_rows(clip, phase, out);
+        let t = 1.0 - weight;
+        for (to, from) in out.iter_mut().zip(scratch.iter()) {
+            for k in 0..12 {
+                to[k] = mix(from[k], to[k], t);
+            }
+        }
+    }
+
     /// The `.manimtex` v1 bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out =
@@ -585,5 +615,35 @@ mod tests {
         // None of the refusals changed the atlas.
         assert_eq!(t.clips().len(), 1);
         assert_eq!(t.rows(), 2);
+    }
+
+    #[test]
+    fn clip_fade_rows_mix_the_two_samples() {
+        let t = sample();
+        let (a, b) = (t.clip(0xA1), t.clip(0xB2));
+        let (mut out, mut scratch) = (Vec::new(), Vec::new());
+        let (mut from, mut to) = (Vec::new(), Vec::new());
+        for (to_phase, from_phase) in [(0.0f32, 0.3f32), (0.6, 0.875), (0.95, 0.125)] {
+            t.sample_rows(a, to_phase, &mut to);
+            t.sample_rows(b, from_phase, &mut from);
+            for w in [1.0f32, 0.75, 0.5, 0.25] {
+                t.sample_clip_fade(a, to_phase, b, from_phase, w, &mut scratch, &mut out);
+                assert_eq!(out.len(), 3);
+                for (j, m) in out.iter().enumerate() {
+                    for k in 0..12 {
+                        let want = mix(from[j][k], to[j][k], 1.0 - w);
+                        assert_eq!(m[k].to_bits(), want.to_bits(), "w {w}, joint {j}, {k}");
+                    }
+                }
+                if w == 1.0 {
+                    assert_eq!(out, from, "weight 1 is the outgoing clip's palette");
+                }
+            }
+        }
+        // An unknown clip is the bind row on that side.
+        t.sample_clip_fade(a, 0.5, t.clip(0x77), 0.2, 1.0, &mut scratch, &mut out);
+        assert!(out.iter().all(|m| *m == IDENTITY));
+        t.sample_clip_fade(None, 0.5, b, 0.2, 0.0, &mut scratch, &mut out);
+        assert!(out.iter().all(|m| *m == IDENTITY));
     }
 }

@@ -47,6 +47,9 @@
 //! member with a skin profile ([`Crowds::set_skin`], or its entity's [`CharacterSkin`]) draws
 //! its first part with the skin model, its family and its mesh's bind-pose curvature, as its
 //! promoted character does (CHAR-33).
+//! A member fading out of a clip ([`Crowds::set_fade_from`], or its entity's [`CrowdClipFade`])
+//! draws the mix of its two clips' palettes, blended once a frame into rows its atlas reserves
+//! and read as a one-frame clip, with no shader change (ANIM-27).
 
 #![forbid(unsafe_code)]
 
@@ -78,15 +81,15 @@ pub use appearance::{
     VARIANT_TABLE_VERSION,
 };
 pub use components::{
-    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdFrame,
+    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdClipFade, CrowdFrame,
     SkinnedCharacter,
 };
 pub use crowd::{
-    crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdBandStats, CrowdDesc, CrowdForm, CrowdId,
-    CrowdImpostorStats, CrowdLook, CrowdMeshId, CrowdRenderBatch, CrowdShadowStats, CrowdStats,
-    CrowdSwitchStats, CrowdVariantsId, Crowds, CROWD_GROUP_FADE_SHIFT, CROWD_GROUP_NO_SHADOW,
-    CROWD_GROUP_VARIANT_SHIFT, CROWD_IMPOSTOR_SCOPE, CROWD_PASS, CROWD_SHADOW_PASS,
-    CROWD_SKIN_WGSL, MAX_CROWD_PARTS,
+    crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdBandStats, CrowdClipFadeStats, CrowdDesc,
+    CrowdFadeFrom, CrowdForm, CrowdId, CrowdImpostorStats, CrowdLook, CrowdMeshId,
+    CrowdRenderBatch, CrowdShadowStats, CrowdStats, CrowdSwitchStats, CrowdVariantsId, Crowds,
+    CROWD_CLIP_FADE_ROWS, CROWD_GROUP_FADE_SHIFT, CROWD_GROUP_NO_SHADOW, CROWD_GROUP_VARIANT_SHIFT,
+    CROWD_IMPOSTOR_SCOPE, CROWD_PASS, CROWD_SHADOW_PASS, CROWD_SKIN_WGSL, MAX_CROWD_PARTS,
 };
 pub use euc_geometry::{
     morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,

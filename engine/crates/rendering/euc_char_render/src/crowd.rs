@@ -28,6 +28,12 @@
 //! buffer ([`CROWD_SHADOW_PASS`]), and into lighting's maps through the character hook
 //! (`crate::casters`). A casting impostor member is placed in its mesh's group with shadows on;
 //! one that does not cast, in a second group whose key has [`CROWD_GROUP_NO_SHADOW`].
+//!
+//! A member fading out of a clip ([`Crowds::set_fade_from`], ANIM-27) draws the mix of its two
+//! clips' palettes. Each atlas is [`CROWD_CLIP_FADE_ROWS`] rows a half taller; once a frame
+//! `prepare` blends each fader's palettes on the CPU into a row of this frame's half, and its
+//! entry names that row as a one-frame clip, while last frame's words read the other half. Faders
+//! past the half draw their frame's clip.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -44,7 +50,7 @@ use euc_rhi::{
     VertexFormat, VertexStepMode,
 };
 
-use crate::anim_texture::SNAP_ULPS;
+use crate::anim_texture::{MAX_ANIMTEX_DIM, SNAP_ULPS};
 use crate::casters::{CrowdMapCut, CrowdMapMember, CrowdMapMesh};
 use crate::lod::screen_distance;
 use crate::lut::valid_path;
@@ -592,9 +598,55 @@ pub(crate) struct CutDraw {
 /// alignment (CHAR-35).
 pub(crate) const CROWD_CUT_RECORD: usize = 256;
 
+/// The fading bodies one atlas blends in a frame (ANIM-27). An atlas reserves twice as many
+/// rows below its own, one half written a frame so last frame's blends stay for motion vectors.
+/// A fixed capacity of the texture, made when the atlas is added, so a constant and not a
+/// setting: with the P5 LOD2 cap of 200 bodies and quarter-second fades every few seconds, a
+/// handful fade at once. Fades past it draw their frame's clip and are counted.
+pub const CROWD_CLIP_FADE_ROWS: u32 = 32;
+
+/// Rows a half of an atlas's clip-fade reserve holds for an atlas of `rows` rows: up to
+/// [`CROWD_CLIP_FADE_ROWS`], as many as fit under [`MAX_ANIMTEX_DIM`] (ANIM-27).
+pub(crate) fn fade_half_rows(rows: u32) -> u32 {
+    (MAX_ANIMTEX_DIM.saturating_sub(rows) / 2).min(CROWD_CLIP_FADE_ROWS)
+}
+
+/// The clip a crowd member fades out of (ANIM-27): drawn as the mix of its palette and its
+/// frame's, `weight` of the way toward this one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdFadeFrom {
+    /// `None`, or one past the atlas: no blend (the member draws its frame's clip and counts in
+    /// [`CrowdClipFadeStats::unbaked`]).
+    pub clip: Option<CrowdClip>,
+    pub phase: f32,
+    /// The outgoing clip's share: 1 draws it alone, 0 (or NaN) is no fade; above 1 is 1.
+    pub weight: f32,
+}
+
+/// Clip fades in the last prepared frame (ANIM-27).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrowdClipFadeStats {
+    /// Members with a fade whose form draws a body.
+    pub fading: u32,
+    /// Those drawn blended.
+    pub blended: u32,
+    /// Those whose atlas's half was full: drawn with their frame's clip.
+    pub over_rows: u32,
+    /// Those with a clip not in their atlas: drawn with their frame's clip.
+    pub unbaked: u32,
+    /// Bytes of every atlas's reserved rows.
+    pub reserve_bytes: u64,
+}
+
 struct AtlasEntry {
     atlas: Arc<AnimTexture>,
     texture: Texture,
+    /// Rows a half of its clip-fade reserve holds (ANIM-27); the reserve's two halves follow
+    /// the atlas's own rows.
+    fade_half_rows: u32,
+    /// This frame's blended rows in the half being written, and their texels.
+    fade_used: u32,
+    fade_texels: Vec<u8>,
 }
 
 struct MeshEntry {
@@ -666,6 +718,11 @@ struct Member {
     seen: bool,
     /// Its skin profile, drawn on its first part (CHAR-33).
     skin: Option<SkinProfile>,
+    /// The clip it fades out of (ANIM-27).
+    fade: Option<CrowdFadeFrom>,
+    /// This frame's blend row (ANIM-27), and last frame's, for motion vectors.
+    blend: Option<u32>,
+    last_blend: Option<u32>,
     /// At the last decision: it held a body place in view, and the cap or its tier, not its
     /// distance, was turning it into its impostor (CHAR-31).
     holding: bool,
@@ -755,6 +812,12 @@ pub(crate) struct CrowdState {
     /// The feature's characters, whose skin family register crowd profiles record into
     /// (CHAR-33). Set by the feature; taken out of the lock before it is used.
     characters: Option<Characters>,
+    /// The reserve half written this frame, the last frame's clip-fade stats, and the rows
+    /// sampled for a blend (ANIM-27).
+    fade_half: u32,
+    clip_fade_stats: CrowdClipFadeStats,
+    fade_scratch: Vec<[f32; 12]>,
+    fade_rows: Vec<[f32; 12]>,
 }
 
 /// A registered variant table (CHAR-26, CHAR-32).
@@ -860,6 +923,10 @@ impl Default for CrowdState {
             curvature: Vec::new(),
             curvature_dirty: false,
             characters: None,
+            fade_half: 0,
+            clip_fade_stats: CrowdClipFadeStats::default(),
+            fade_scratch: Vec::new(),
+            fade_rows: Vec::new(),
         }
     }
 }
@@ -885,16 +952,22 @@ impl Crowds {
         atlas: AnimTexture,
     ) -> Result<CrowdAtlasId, CharacterError> {
         let (width, height) = atlas.extent();
-        let bytes: Vec<u8> = atlas
-            .texels()
-            .iter()
-            .flat_map(|f| f.to_le_bytes())
-            .collect();
+        // The clip-fade reserve (ANIM-27): identity rows below the atlas's own, so a stray read
+        // draws the bind pose.
+        let half = fade_half_rows(height);
+        let mut texels = atlas.texels();
+        let identity = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0f32,
+        ];
+        for _ in 0..2 * half * u32::from(atlas.joints()) {
+            texels.extend_from_slice(&identity);
+        }
+        let bytes: Vec<u8> = texels.iter().flat_map(|f| f.to_le_bytes()).collect();
         let texture = device.create_texture_with_levels(
             &TextureDesc::d2(
                 "char.crowd_atlas",
                 width,
-                height,
+                height + 2 * half,
                 Format::Rgba32Float,
                 TextureUsage::SAMPLED,
             ),
@@ -904,6 +977,9 @@ impl Crowds {
         state.atlases.push(AtlasEntry {
             atlas: Arc::new(atlas),
             texture,
+            fade_half_rows: half,
+            fade_used: 0,
+            fade_texels: Vec::new(),
         });
         Ok(CrowdAtlasId(state.atlases.len() as u32 - 1))
     }
@@ -1054,6 +1130,9 @@ impl Crowds {
                 holding: false,
                 out_fade: false,
                 skin: None,
+                fade: None,
+                blend: None,
+                last_blend: None,
             },
         );
         state.apply_look(scene, id, look);
@@ -1071,7 +1150,8 @@ impl Crowds {
     }
 
     /// Sets the clip (`None`, or one past the atlas: the bind pose) and the phase in 0..1 (it
-    /// wraps) a member draws from the next frame. A clip change draws with no motion.
+    /// wraps) a member draws from the next frame. A clip change draws with no motion, unless
+    /// [`Self::set_fade_from`] fades from the clip it had (ANIM-27).
     pub fn set_frame(
         &self,
         id: CrowdId,
@@ -1293,6 +1373,38 @@ impl Crowds {
     /// `CharacterSkin`.
     pub fn skin(&self, id: CrowdId) -> Option<SkinProfile> {
         self.lock().members.get(&id.0).and_then(|m| m.skin)
+    }
+
+    /// Fades member `id` out of `from` (ANIM-27) from the next frame, or stops a fade for
+    /// `None`: it draws the mix of `from`'s palette and its frame's clip's, `from.weight` of the
+    /// way toward `from`, in every list that draws or casts it, blended on the CPU into a row
+    /// its atlas reserves ([`CROWD_CLIP_FADE_ROWS`] a frame an atlas; past that, and for a clip
+    /// not in the atlas, it draws its frame's clip and is counted in
+    /// [`Self::clip_fade_stats`]). The fade stays through frames, moves, seeds, tiers, shadows,
+    /// skins and form changes; `despawn` drops it. On an ECS crowd body its entity's
+    /// `CrowdClipFade` sets it. Refuses an unknown member (`UnknownCrowd`).
+    pub fn set_fade_from(
+        &self,
+        id: CrowdId,
+        from: Option<CrowdFadeFrom>,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let member = state
+            .members
+            .get_mut(&id.0)
+            .ok_or(CharacterError::UnknownCrowd(id))?;
+        member.fade = from;
+        Ok(())
+    }
+
+    /// The clip member `id` fades out of (ANIM-27).
+    pub fn fade_from(&self, id: CrowdId) -> Option<CrowdFadeFrom> {
+        self.lock().members.get(&id.0).and_then(|m| m.fade)
+    }
+
+    /// Clip fades in the last prepared frame (ANIM-27).
+    pub fn clip_fade_stats(&self) -> CrowdClipFadeStats {
+        self.lock().clip_fade_stats
     }
 
     /// True once [`Self::link_characters`] has run.
@@ -1699,11 +1811,34 @@ fn member_sphere(state: &CrowdState, scene: &GpuScene, member: &Member) -> Optio
     } else {
         0
     };
-    let (center, radius) = mesh.spheres[index];
+    let (mut center, mut radius) = mesh.spheres[index];
+    // A blending member (ANIM-27) lies between its two clips: the sphere holding both.
+    if let Some(from) = member
+        .fade
+        .and_then(|f| f.clip)
+        .filter(|_| member.blend.is_some())
+    {
+        let other = (usize::from(from.0) + 1).min(mesh.spheres.len() - 1);
+        (center, radius) = enclosing_sphere((center, radius), mesh.spheres[other]);
+    }
     let rows = scene.transform(member.instance)?.to_affine_rows();
     let (_, _, scale) = scene.pose(member.instance)?;
     let largest = scale.x.abs().max(scale.y.abs()).max(scale.z.abs());
     Some((affine_point(&rows, center), radius * largest))
+}
+
+/// The smallest sphere holding spheres `a` and `b` (ANIM-27).
+fn enclosing_sphere(a: (Vec3, f32), b: (Vec3, f32)) -> (Vec3, f32) {
+    let d = (b.0 - a.0).length();
+    if d + b.1 <= a.1 {
+        return a;
+    }
+    if d + a.1 <= b.1 {
+        return b;
+    }
+    let radius = (d + a.1 + b.1) * 0.5;
+    let centre = a.0 + (b.0 - a.0) * ((radius - a.1) / d.max(1e-12));
+    (centre, radius)
 }
 
 /// Mesh `k`'s impostor group: its casting members (`g` 0), those that cast none (1), or those
@@ -1863,6 +1998,7 @@ impl CrowdState {
     /// [`Self::words`] and the batches into [`Self::draws`]. `model_word` is the word each
     /// member draws with (the profile view's bit, or 0).
     pub(crate) fn prepare(&mut self, scene: &GpuScene, views: &[View], model_word: u32) {
+        self.blend_clip_fades();
         let origin = scene.origin();
         let frustums: Vec<[[f32; 4]; 6]> = views
             .iter()
@@ -2154,6 +2290,7 @@ impl CrowdState {
                     .is_some_and(|a| a.atlas.clip_info(*c).is_some())
             });
             member.last = Some((clip, member.phase));
+            member.last_blend = member.blend;
             member.snap = false;
         }
         self.stats = CrowdStats {
@@ -2165,6 +2302,104 @@ impl CrowdState {
             atlas_bytes: self.atlases.iter().map(|a| a.atlas.resident_bytes()).sum(),
         };
         self.order = order;
+    }
+
+    /// The rows each atlas blended this frame (ANIM-27): its texture, its width, the first row
+    /// written, the rows and their texels, for the feature to upload.
+    pub(crate) fn fade_uploads(&self) -> impl Iterator<Item = (Texture, u32, u32, u32, &[u8])> {
+        let half = self.fade_half;
+        self.atlases
+            .iter()
+            .filter(|a| a.fade_used > 0)
+            .map(move |a| {
+                (
+                    a.texture,
+                    a.atlas.extent().0,
+                    a.atlas.rows() + half * a.fade_half_rows,
+                    a.fade_used,
+                    &a.fade_texels[..],
+                )
+            })
+    }
+
+    /// Blends this frame's clip fades (ANIM-27): every member with a fade whose form draws a
+    /// body, in id order, gets a row of its atlas's half for this frame, up to the half's size,
+    /// holding the mix of its two clips' palettes. Its entries then name that row as a one-frame
+    /// clip. Rows are given before culling, so a culled fader holds one too.
+    fn blend_clip_fades(&mut self) {
+        let any = self
+            .members
+            .values()
+            .any(|m| m.fade.is_some() || m.blend.is_some());
+        let reserve_bytes = self
+            .atlases
+            .iter()
+            .map(|a| u64::from(2 * a.fade_half_rows) * u64::from(a.atlas.joints()) * 48)
+            .sum();
+        let mut stats = CrowdClipFadeStats {
+            reserve_bytes,
+            ..CrowdClipFadeStats::default()
+        };
+        if !any {
+            self.clip_fade_stats = stats;
+            return;
+        }
+        self.fade_half ^= 1;
+        for atlas in &mut self.atlases {
+            atlas.fade_used = 0;
+            atlas.fade_texels.clear();
+        }
+        let half = self.fade_half;
+        let (mut scratch, mut rows) = (
+            std::mem::take(&mut self.fade_scratch),
+            std::mem::take(&mut self.fade_rows),
+        );
+        for member in self.members.values_mut() {
+            member.blend = None;
+            let Some(fade) = member.fade else { continue };
+            let weight = fade.weight.min(1.0);
+            if weight.is_nan() || weight <= 0.0 || !member.draws_body() {
+                continue;
+            }
+            stats.fading += 1;
+            let Some(atlas) = self
+                .meshes
+                .get(member.mesh.0 as usize)
+                .and_then(|m| self.atlases.get_mut(m.atlas.0 as usize))
+            else {
+                continue;
+            };
+            let known =
+                |c: Option<CrowdClip>| c.is_some_and(|c| atlas.atlas.clip_info(c).is_some());
+            if !(known(member.clip) && known(fade.clip)) {
+                stats.unbaked += 1;
+                continue;
+            }
+            if atlas.fade_used >= atlas.fade_half_rows {
+                stats.over_rows += 1;
+                continue;
+            }
+            atlas.atlas.sample_clip_fade(
+                member.clip,
+                member.phase,
+                fade.clip,
+                fade.phase,
+                weight,
+                &mut scratch,
+                &mut rows,
+            );
+            for entry in &rows {
+                for v in entry {
+                    atlas.fade_texels.extend(v.to_le_bytes());
+                }
+            }
+            member.blend = Some(atlas.atlas.rows() + half * atlas.fade_half_rows + atlas.fade_used);
+            atlas.fade_used += 1;
+            stats.blended += 1;
+        }
+        self.fade_scratch = scratch;
+        self.fade_rows = rows;
+        self.clip_fade_stats = stats;
     }
 
     /// A member's eight words in the crowd list: `slot`, one of its parts' (a fading draw entry
@@ -2180,12 +2415,32 @@ impl CrowdState {
         let mesh = self.meshes.get(member.mesh.0 as usize)?;
         let atlas = self.atlases.get(mesh.atlas.0 as usize)?;
         let clip = member.clip.filter(|_| baked(self, mesh, member.clip));
-        let (first, frames) = atlas.atlas.clip_rows(clip);
-        let phase = word_phase(member.phase);
+        // A blending member (ANIM-27) names its blend row as a one-frame clip.
+        let (first, frames, phase) = match member.blend {
+            Some(row) => (row, 1, 0.0),
+            None => {
+                let (first, frames) = atlas.atlas.clip_rows(clip);
+                (first, frames, word_phase(member.phase))
+            }
+        };
+        // Last frame's pose continues into this one when the clip is the same or, while it
+        // blends, the clip it fades out of; a last-frame blend is read from the half this frame
+        // does not write.
+        let from = member
+            .fade
+            .and_then(|f| f.clip)
+            .filter(|_| member.blend.is_some());
         let (prev_first, prev_frames, prev_phase) = match member.last {
-            Some((last_clip, last_phase)) if !member.snap && last_clip == clip => {
-                let (f, n) = atlas.atlas.clip_rows(last_clip);
-                (f, n, word_phase(last_phase))
+            Some((last_clip, last_phase))
+                if !member.snap && (last_clip == clip || (from.is_some() && last_clip == from)) =>
+            {
+                match member.last_blend {
+                    Some(row) => (row, 1, 0.0),
+                    None => {
+                        let (f, n) = atlas.atlas.clip_rows(last_clip);
+                        (f, n, word_phase(last_phase))
+                    }
+                }
             }
             _ => (first, frames, phase),
         };
@@ -3250,5 +3505,41 @@ mod tests {
         // A phase that is not a number reads as 0, and a clip past the atlas as the bind row.
         assert!(crowd_posed_mesh(&mesh, &atlas, swing, f32::NAN).is_ok());
         assert!(crowd_posed_mesh(&mesh, &atlas, Some(CrowdClip(9)), 0.5).is_ok());
+    }
+
+    #[test]
+    fn fade_reserve_fits_the_texture_limit() {
+        assert_eq!(MAX_ANIMTEX_DIM, 8192);
+        assert_eq!(2 * fade_half_rows(100), 64);
+        assert_eq!(fade_half_rows(100), CROWD_CLIP_FADE_ROWS);
+        assert_eq!(2 * fade_half_rows(8186), 6);
+        assert_eq!(fade_half_rows(8192), 0);
+        assert_eq!(fade_half_rows(9000), 0);
+    }
+
+    #[test]
+    fn fade_spheres_hold_both_clips() {
+        let spheres = clip_spheres(&atlas(), &tube());
+        let mut pairs: Vec<((Vec3, f32), (Vec3, f32))> = Vec::new();
+        for &a in &spheres {
+            for &b in &spheres {
+                pairs.push((a, b));
+            }
+        }
+        // And apart, nested and equal.
+        let far = (Vec3::new(3.0, 1.0, -2.0), 0.4);
+        let inside = (spheres[0].0, spheres[0].1 * 0.25);
+        pairs.extend([(spheres[0], far), (far, spheres[0]), (spheres[0], inside)]);
+        pairs.push((inside, spheres[0]));
+        for (a, b) in pairs {
+            let (c, r) = enclosing_sphere(a, b);
+            for s in [a, b] {
+                assert!(
+                    (s.0 - c).length() + s.1 <= r + 1e-5,
+                    "{s:?} leaves {c:?} r {r} (pair {a:?} {b:?})"
+                );
+            }
+            assert!(r <= ((b.0 - a.0).length() + a.1 + b.1) * 0.5 + 1e-5 || r == a.1.max(b.1));
+        }
     }
 }

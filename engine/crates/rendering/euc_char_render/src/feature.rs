@@ -67,21 +67,21 @@ use euc_rhi::{
     BindingResource, BindingType, BlendMode, Buffer, BufferDesc, BufferUsage, ColorTarget,
     CullMode, DepthState, Device, Format, GraphicsPipelineDesc, IndexFormat, LoadOp, PipelineDesc,
     PipelineHandle, RasterState, Sampler, SamplerDesc, SamplerKind, ShaderStages, StoreOp, Texture,
-    TextureDesc, TextureRegion, TextureState, TextureUsage, VertexAttribute, VertexBufferLayout,
-    VertexFormat, VertexStepMode,
+    TextureAspect, TextureDesc, TextureRegion, TextureState, TextureUsage, VertexAttribute,
+    VertexBufferLayout, VertexFormat, VertexStepMode,
 };
 
 use crate::casters::{
     self, CharacterCasters, CrowdMapFrame, MapDraw, MapFrame, MapPipelines, MapShared, Planes,
 };
 use crate::components::{
-    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdFrame,
+    CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdClipFade, CrowdFrame,
     SkinnedCharacter,
 };
 use crate::crowd::{
     crowd_curvature_layout, crowd_cut_wgsl, crowd_skin_model_cut_wgsl, crowd_skin_model_wgsl,
-    crowd_vertex_layout, crowd_wgsl, CrowdDesc, CrowdId, CrowdLook, CrowdMeshId, Crowds,
-    CROWD_CUT_RECORD, CROWD_PASS, CROWD_SHADOW_PASS, CROWD_WORDS,
+    crowd_vertex_layout, crowd_wgsl, CrowdDesc, CrowdFadeFrom, CrowdId, CrowdLook, CrowdMeshId,
+    Crowds, CROWD_CUT_RECORD, CROWD_PASS, CROWD_SHADOW_PASS, CROWD_WORDS,
 };
 use crate::eye::{EyeProfile, EYE_MODEL_ID, EYE_SURFACE_WGSL, IRIS_DEPTH_MAX_MM};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
@@ -430,6 +430,19 @@ struct State {
     parts: BTreeMap<u32, Vec<InstanceId>>,
     /// Each part's coverage ([`Characters::set_part_coverage`]), by character and part index.
     coverage: BTreeMap<(u32, u32), PartCoverage>,
+}
+
+/// A `CrowdClipFade`'s fade for a member of `mesh`, its key found as the frame's is (ANIM-27).
+fn fade_from(
+    crowds: &Crowds,
+    mesh: CrowdMeshId,
+    fade: Option<CrowdClipFade>,
+) -> Option<CrowdFadeFrom> {
+    fade.map(|f| CrowdFadeFrom {
+        clip: crowds.clip(mesh, f.clip_key),
+        phase: f.phase,
+        weight: f.weight,
+    })
 }
 
 /// Sets `profile`'s family's mean free path and asks for its table layer and the default
@@ -1429,6 +1442,8 @@ struct ExtractedCrowd {
     tier: CharacterTier,
     /// Its `CharacterSkin` component, the one its promoted character reads (CHAR-33).
     skin: Option<SkinProfile>,
+    /// Its `CrowdClipFade` component (ANIM-27).
+    fade: Option<CrowdClipFade>,
 }
 
 /// The feature's slot of the render world.
@@ -1522,6 +1537,9 @@ impl CharacterFeature {
                     if was.skin != x.skin {
                         let _ = crowds.set_skin(id, x.skin);
                     }
+                    if was.fade != x.fade || was.crowd.mesh != c.mesh {
+                        let _ = crowds.set_fade_from(id, fade_from(&crowds, c.mesh, x.fade));
+                    }
                     // A snap (a teleport, a respawn) is no motion on the frame that draws it.
                     if was.snaps != x.snaps {
                         let _ = crowds.teleport(scene, id, x.position, x.rotation, c.scale);
@@ -1552,6 +1570,9 @@ impl CharacterFeature {
             let _ = crowds.set_tier(id, x.tier);
             if x.skin.is_some() {
                 let _ = crowds.set_skin(id, x.skin);
+            }
+            if x.fade.is_some() {
+                let _ = crowds.set_fade_from(id, fade_from(&crowds, c.mesh, x.fade));
             }
             self.ecs_crowds.insert(x.entity, EcsCrowd { id, last: *x });
         }
@@ -3091,10 +3112,11 @@ impl RenderFeature for CharacterFeature {
             &CrowdFrame,
             Option<&CharacterTier>,
             Option<&CharacterSkin>,
+            Option<&CrowdClipFade>,
         )>::new(world);
         let mut crowds: Vec<ExtractedCrowd> = query
             .iter(world)
-            .map(|(entity, crowd, transform, frame, tier, skin)| {
+            .map(|(entity, crowd, transform, frame, tier, skin, fade)| {
                 let drawn = drawn_transform(world, entity).unwrap_or(*transform);
                 ExtractedCrowd {
                     entity: entity.to_bits(),
@@ -3105,6 +3127,7 @@ impl RenderFeature for CharacterFeature {
                     snaps: drawn_snaps(world, entity),
                     tier: tier.copied().unwrap_or_default(),
                     skin: skin.map(|s| s.0),
+                    fade: fade.copied(),
                 }
             })
             .collect();
@@ -3327,6 +3350,20 @@ impl RenderFeature for CharacterFeature {
             let model_word = if profile_debug { PROFILE_DEBUG_BIT } else { 0 };
             let mut crowd = self.crowds.lock();
             crowd.prepare(ctx.scene, ctx.views, model_word);
+            // Clip fades (ANIM-27): each atlas's blended rows, in this frame's half.
+            for (texture, width, row, rows, texels) in crowd.fade_uploads() {
+                device.write_texture(
+                    texture,
+                    &TextureRegion {
+                        mip: 0,
+                        origin: [0, row, 0],
+                        extent: [width, rows, 1],
+                        aspect: TextureAspect::All,
+                    },
+                    texels,
+                    None,
+                )?;
+            }
             if !crowd.words.is_empty() {
                 let entries = (crowd.words.len() / (CROWD_WORDS * 4)) as u32;
                 let buffer = grow(

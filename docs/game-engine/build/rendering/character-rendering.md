@@ -55,6 +55,9 @@
 - Skin on crowd bodies (CHAR-33, review): a crowd member with a skin profile
   (`Crowds::set_skin`, or its entity's `CharacterSkin`) draws its first part with skin model 1,
   its family and its bind-pose curvature, as its promoted character does.
+- Crowd clip crossfades (ANIM-27, review): a fading crowd body draws the mix of its two clips'
+  palettes, blended once a frame into rows its atlas reserves and read as a one-frame clip; no
+  shader change.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 12 keys, 6 live

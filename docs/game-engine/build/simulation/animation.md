@@ -22,6 +22,8 @@
   viewer or a pin, and `PhaseOnly` crowds advance a clip phase (ANIM-07, done). Crowd characters
   (`CrowdAnim`) get a graph seeked to their phase within the quarter distance and go back to a
   phase past a band once settled, capped per tick, with a 1,000-pedestrian bench (ANIM-11, review).
+  `PhaseOnly` crossfades from one clip to another over a time, with no graph, and crowd bodies
+  draw the blend (ANIM-27, review).
   Motion matching's core: a `MotionDatabase` of foot, hip and trajectory features built from clips
   at load, an exact search bounded by boxes of rows, a `MotionMatcher` with 10% hysteresis and
   crossfades, and `anim.motion_match` under `anim.motion_queries_per_tick` (ANIM-10, review).
@@ -1553,18 +1555,445 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | ANIM-11 | todo |
+| P5 | M | ANIM-11, CHAR-07, CHAR-33 | review |
 
-**Scope.** `PhaseOnly::set_clip` cuts from one clip to the next, so a pedestrian that stops to
-idle or starts to walk pops on screen. Give the crowd form a crossfade without a graph: the
-outgoing clip, its phase and a weight easing to 0 over a time, advanced in the crowd step, with
-`drawn_phase` and `clip_key` for both, and a demotion that starts no fade. Character rendering's
-`CrowdInstance` must carry the second clip and the weight (a CHAR change to file with it). Who
-changes a crowd character's clip (population by activity, or a tiny graph) is the spec's Open
-question and is not decided here. Filed by `reviews/p5/anim11-ruling.md` (R2).
+**Goal.** `PhaseOnly::set_clip` cuts, so a pedestrian that stops to idle or starts to walk pops.
+Give the crowd form a crossfade without a graph:
+- `PhaseOnly::crossfade_to(clip, phase, time_s)` keeps the outgoing clip, its phase and rate and
+  a weight falling linearly from 1 to 0, advanced wherever a phase advances, with
+  `drawn_fade(alpha)` beside `drawn_phase(alpha)`;
+- a demotion starts no fade, and a promotion drops one, counted;
+- a fading crowd body draws the mix of its two clips' palettes. `prepare` blends them on the CPU
+  into rows its atlas reserves, and `vs_crowd` reads them as a one-frame clip. Every path draws
+  the blend: shadows, maps, cut and skin parts, and the band and switch dissolves;
+- `euc_client` carries it from `PhaseOnly` to a new `CrowdClipFade` component.
+
+No WGSL, pipeline, layout or list layout changes, and a frame with no fade is CHAR-33's bit for
+bit. Nothing in the engine calls `crossfade_to`: who changes a crowd clip is the spec's Open
+question, and it is not decided here. Ruling: `reviews/p5/anim27-expansion-ruling.md` (R1 to
+R18).
+
+**Read first.**
+- The ruling; `reviews/p5/anim11-ruling.md` (R2, R4, R5); `reviews/p5/anim10-crossfade-weights-ruling.md`
+  (Q1); `reviews/p5/char33-expansion-ruling.md` (R11, R14, R16).
+- Animation module spec: Implementation status (ANIM-07, ANIM-11), Crowds, Integration points,
+  Invariants, Risks and open questions (the PhaseOnly clip question). This build spec's ANIM-11.
+- Character-rendering module spec: Implementation status (CHAR-07, CHAR-25, CHAR-33), How it
+  works: Crowds, Performance budgets.
+- Code:
+  - `euc_animation`: `src/lod.rs` (`PhaseOnly`), `src/crowd.rs` (`CrowdStep::run`, `promote`,
+    `demote`), `src/ecs.rs` (`AnimStats`), `tests/crowd.rs` (helpers, `crowd_hash`,
+    `crossing`, `drawn_phase_runs_between_ticks_and_wraps`);
+  - `euc_char_render`:
+    - `src/anim_texture.rs` (all of it);
+    - `src/crowd.rs`: `CROWD_SKIN_WGSL`'s `crowd_pick`, `VS_CROWD_WGSL`, `Crowds::add_atlas`,
+      `set_frame`, `Member`, `member_sphere`, `entry_words`, `push_entry`, `prepare`;
+    - `src/feature.rs`: `ExtractedCrowd`, `extract`, `sync_crowds`, `prepare`'s crowd block;
+    - `src/casters.rs` (`CrowdMapMember`);
+    - `tests/crowds.rs` (rig, `add_bar`, `compare`, `assert_twins`,
+      `motion_vectors_follow_the_phase_and_snaps_have_none`), `tests/crowd_shadows.rs` (rig,
+      `crowd_bodies_cast_like_their_character_twin`, `a_crowd_only_scene_casts_and_out_of_view_members_too`),
+      `tests/crowd_cut_parts.rs` (the checker);
+  - `euc_client`: `src/crowd_frames.rs`, `tests/crowd_frames.rs`;
+  - `euc_rhi`: `Device::write_texture`, `TextureRegion`.
+
+**Change.**
+- `euc_animation`:
+  - `src/lod.rs`: `PhaseOnly`'s fade (an inline private field), `crossfade_to`, `fade_clip`,
+    `fade_weight`, `drawn_fade`, `DrawnClipFade`; `advance` advances and ends the fade; `set_clip`
+    clears it; rustdoc (R3, R4);
+  - `src/crowd.rs`: the counts and the drop on promotion; the module doc (R5);
+  - `src/ecs.rs`: `AnimStats::crowd_fading` and `crowd_fades_dropped`;
+  - `src/lib.rs`: re-export `DrawnClipFade`.
+- `euc_char_render`:
+  - `src/anim_texture.rs`: `sample_clip_fade` (R6);
+  - `src/crowd.rs`:
+    - `CROWD_CLIP_FADE_ROWS`, `CrowdFadeFrom`, `CrowdClipFadeStats`;
+    - `set_fade_from`, `fade_from`, `clip_fade_stats`;
+    - the reserve in `add_atlas` (R7);
+    - in `prepare`: the row assignment and blend, the halves, the entry words and last-frame rule,
+      and the two-clip sphere (R8, R9);
+    - rustdoc of `set_frame` and the module doc;
+  - `src/feature.rs`: the extract's `CrowdClipFade`, `sync_crowds`, and the reserved rows'
+    `write_texture` in `prepare` (R7, R11);
+  - `src/components.rs`: `CrowdClipFade`; one sentence in `CrowdFrame`'s rustdoc;
+  - `src/lib.rs`: re-exports and the crate doc's list.
+- `euc_client`: `src/crowd_frames.rs`: `write_crowd_frames` writes and removes `CrowdClipFade`;
+  the module doc (R11).
+- Tests:
+  - new: `euc_animation/tests/crowd_clip_fades.rs`, `euc_char_render/tests/crowd_clip_fades.rs`;
+  - new functions in `anim_texture.rs`'s and `crowd.rs`'s test modules;
+  - new functions appended to `euc_client/tests/crowd_frames.rs`.
+
+  No existing test changes.
+- Docs as Step 9 lists.
+
+No `Cargo.toml`, settings file, crate, third-party dependency, golden, baseline or budget row
+changes. No WGSL text, pipeline, bind group layout, vertex layout or `CROWD_WORDS` changes.
+`euc_rhi`, `euc_renderer`, `euc_geometry`, `euc_lighting`, `euc_materials` and `euc_population` are
+not changed.
+
+**API.**
+
+```rust
+// euc_animation (lod.rs)
+impl PhaseOnly {
+    /// Crossfades from the clip it plays to `clip`, played from `phase` at `self.rate`, over
+    /// `time_s` seconds (ANIM-27). The outgoing clip keeps its phase, its drawn step and the rate
+    /// it had, and its weight falls linearly from 1 to 0; the fade ends the tick after it reaches
+    /// 0. Back to the outgoing clip mid-fade, the two swap and the weight becomes 1 − weight
+    /// (`phase` is ignored). To a third clip, the oldest is dropped. A `time_s` that is not finite
+    /// and above 0 cuts, as `set_clip`. The clip must be on the same skeleton (not checked). Who
+    /// calls it is the module spec's Open question; nothing in the engine does.
+    pub fn crossfade_to(&mut self, clip: Arc<AnimClip>, phase: f32, time_s: f32);
+    pub fn fade_clip(&self) -> Option<&Arc<AnimClip>>;
+    /// The outgoing clip's weight after the last advance; 0 with no fade.
+    pub fn fade_weight(&self) -> f32;
+    /// The outgoing clip as a frame between ticks draws it: its key, its phase the way it played
+    /// and its weight, from the last tick (`alpha` 0) to this one (1). `None` with no fade.
+    pub fn drawn_fade(&self, alpha: f32) -> Option<DrawnClipFade>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawnClipFade { pub clip_key: u64, pub phase: f32, pub weight: f32 }
+
+pub struct AnimStats {
+    // …, then:
+    /// PhaseOnly characters with a clip fade after this tick's advance (ANIM-27).
+    pub crowd_fading: u32,
+    /// Crowd characters given a graph this tick while their PhaseOnly faded; the fade is dropped.
+    pub crowd_fades_dropped: u32,
+}
+
+// euc_char_render
+pub const CROWD_CLIP_FADE_ROWS: u32 = 32;
+pub struct CrowdFadeFrom { pub clip: Option<CrowdClip>, pub phase: f32, pub weight: f32 }
+pub struct CrowdClipFadeStats { pub fading: u32, pub blended: u32, pub over_rows: u32,
+                                pub unbaked: u32, pub reserve_bytes: u64 }
+impl Crowds {
+    pub fn set_fade_from(&self, id: CrowdId, from: Option<CrowdFadeFrom>) -> Result<(), CharacterError>;
+    pub fn fade_from(&self, id: CrowdId) -> Option<CrowdFadeFrom>;
+    pub fn clip_fade_stats(&self) -> CrowdClipFadeStats;
+}
+impl AnimTexture {
+    pub fn sample_clip_fade(&self, clip: Option<CrowdClip>, phase: f32,
+                            from_clip: Option<CrowdClip>, from_phase: f32, weight: f32,
+                            scratch: &mut Vec<[f32; 12]>, out: &mut Vec<[f32; 12]>);
+}
+/// ECS: the clip a crowd body fades out of, by key (written by `euc_client`).
+pub struct CrowdClipFade { pub clip_key: u64, pub phase: f32, pub weight: f32 }
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and say
+so in the PR. Do not use "cross-fade" in new renderer names (CHAR-28 has it).
+
+**Steps.**
+1. **The fade** (R3, R4): `PhaseOnly`'s field, `crossfade_to`, `advance`, `set_clip`,
+   `drawn_fade` and the accessors. Then the first four tests of
+   `euc_animation/tests/crowd_clip_fades.rs`. Run `cargo test -p euc_animation`; every existing
+   test must pass unchanged.
+2. **The crowd step** (R5): the counters and the drop. Then
+   `the_crowd_step_fades_drops_on_promotion_and_demotes_clean` and
+   `crowd_fades_are_deterministic_across_worker_counts`.
+3. **The blend** (R6): `sample_clip_fade` and its unit test.
+4. **The reserve and the rows** (R7, R8): `add_atlas`, the halves, the row assignment, the blend
+   in `prepare`, the write, the spheres, the stats, `set_fade_from`. Then the reserve and sphere
+   unit tests, `a_fading_body_draws_the_blend_of_its_clips` and
+   `fades_over_the_rows_draw_their_frame_s_clip`. If `write_texture` refuses the region, or a
+   row past the clip table does not draw, stop (stop 1 or 6).
+5. **Motion** (R9): the last-frame rule. Then `motion_vectors_follow_a_clip_fade`.
+6. **Every path and every byte** (R12): `clip_fades_leave_every_other_byte_alone`,
+   `a_fading_body_casts_its_blend` and `fading_cut_and_skin_parts_keep_their_batches`. Run
+   `cargo test -p euc_char_render`.
+7. **ECS and glue** (R11): the extract, `sync_crowds`, `write_crowd_frames`. Then
+   `crowd_clip_fade_components_drive_the_fade` and the `euc_client` tests.
+8. **Checks**: every command under Done when, the web profile runs included.
+9. **Docs** (R17, R18):
+   - Animation module spec:
+     - a new Implementation status paragraph after ANIM-11's: "Built, in review (crowd clip
+       crossfades, ANIM-27)", saying what is built, the drop on promotion, the counters, the
+       measured numbers, and "who calls `crossfade_to` is the Open question below; nothing in
+       the engine does". Provisional on ANIM-11, CHAR-07 and CHAR-33;
+     - "Still to do": "Crowd clip crossfades without a graph (ANIM-27), and who chooses a crowd
+       character's clip (the Open question below)" becomes "Who chooses a crowd character's clip
+       (the Open question below), and crowd clip fades blended in pose space";
+     - Crowds: after the sentence on `clip_key` and `drawn_phase`, add "`PhaseOnly::crossfade_to`
+       fades from one clip to another without a graph: the outgoing clip keeps its phase and rate
+       and its weight falls linearly to 0, a demotion starts no fade and a promotion drops one;
+       a renderer reads `drawn_fade` beside `drawn_phase` (ANIM-27)";
+     - the Integration points row for character rendering: after `drawn_phase`, add "and
+       `drawn_fade`".
+
+     Not the Open question, its lean, Design decisions, Invariants, the Public API sketch, Data
+     formats, Performance budgets or the Definition of done boxes.
+   - Character-rendering module spec:
+     - a new Implementation status paragraph after CHAR-33's: "Done (crowd clip crossfades,
+       ANIM-27, in review)". It carries:
+       - the reserve, the blend and the rows, with no WGSL, PSO or list change;
+       - the measured numbers;
+       - R17's person checks and records, including that `vs_crowd`'s three copies were not
+         changed and CHAR-33's note on them binds the next WP that changes `vs_crowd`;
+       - "Provisional on ANIM-11, CHAR-07 and CHAR-33 (and CHAR-08, CHAR-25, CHAR-26, CHAR-28,
+         CHAR-29, CHAR-31, CHAR-32 and CHAR-35), all in review".
+     - "Still to do": after "packed-half palettes", add ", crowd clip fades blended in pose space,
+       more than 32 fading bodies an atlas a frame".
+
+     Not CHAR-07's, CHAR-33's or any other existing paragraph, the LOD table, Risks and open
+     questions, Design decisions, Human review required, Known traps, Invariants, Data formats,
+     the Public API sketch or the Definition of done boxes.
+   - This build spec: this WP's Status and its `Built` paragraph; "Where the code stands": after
+     ANIM-11's sentence, "`PhaseOnly` crossfades from one clip to another over a time, with no
+     graph, and crowd bodies draw the blend (ANIM-27, review)".
+   - Character-rendering build spec, "Where the code stands": a bullet after CHAR-33's, "Crowd clip
+     crossfades (ANIM-27, review): a fading crowd body draws the mix of its two clips' palettes,
+     blended once a frame into rows its atlas reserves and read as a one-frame clip; no shader
+     change".
+   - `progress.md` and `docs/what-to-use.md`, as the ruling's table says.
+
+**Tests.** Generated neutral data only: CHAR-07's bar with its `swing` (key 11) and `lift` (key
+22) clips, CHAR-35's checker, animation's `biped` and `biped_cycle` clips, and grey materials. No
+names from any game. GPU tests return early with no adapter, and ran on lavapipe here. Fade timing
+uses `dt` = 1/64 s and `time_s` = 0.25 s, so the weights are exact binary fractions (16 ticks).
+
+`euc_animation/tests/crowd_clip_fades.rs`:
+- `a_crossfade_starts_where_the_clip_was_drawn`. A PhaseOnly on clip A (1.0 s), advanced 10
+  ticks, then `crossfade_to(B, 0.4, 0.25)`:
+  - at alphas 0, 0.5 and 1, `drawn_fade` is A's key, with the phase bit for bit equal to
+    `drawn_phase(alpha)` before the call, and weight 1.0;
+  - `drawn_phase` is 0.4 at every alpha, and `clip_key` is B's.
+- `crossfade_weights_fall_linearly_and_the_fade_ends`. Each tick n = 1..=16: the weight is exactly
+  `1 − n/16`. After tick 16 the fade still exists at weight 0, and after tick 17 `drawn_fade` is
+  `None` and `fade_weight()` is 0. On every tick:
+  - the outgoing phase equals, bit for bit, the phase of a twin PhaseOnly left on A;
+  - the incoming's equals a twin given `set_clip(B, 0.4)` at the same moment.
+
+  After the call, setting `rate` to 2.0 changes only the incoming's advance.
+- `drawn_fade_runs_between_ticks`. Across a fade with A's phase passing 1.0: at alpha 0 the
+  drawn weight and phase are the last tick's, at alpha 1 this tick's, and in between linear, with
+  the phase wrapping the way it played (as `drawn_phase_runs_between_ticks_and_wraps`).
+- `crossfade_cases`:
+  - a `time_s` of 0, −1, NaN and ∞ leaves the PhaseOnly field for field equal (`phase`, `rate`,
+    `clip_key`, `drawn_phase` at 0.5, `drawn_fade`) to a twin given `set_clip`;
+  - `set_clip` during a fade clears it;
+  - back to A at weight 0.75: B is the outgoing at weight 0.25, both phases are kept, and
+    `drawn_fade` and `drawn_phase` describe the same two clips with the weights swapped;
+  - to a third clip C at weight 0.5: B (the incoming) is the outgoing at weight 1, and A is gone;
+  - to B while playing B: allowed, fading from B at its phase.
+- `the_crowd_step_fades_drops_on_promotion_and_demotes_clean`. `CrowdAnim` characters past
+  100 m, with a viewer, as `tests/crowd.rs` sets them up:
+  - fades started on 5 of them advance under `anim.evaluate` bit for bit as twins advanced by
+    hand, and `crowd_fading` is 5 until they end, then 0;
+  - a plain `PhaseOnly` (no `CrowdAnim`) fades too;
+  - moving a fading one inside 80 m promotes it that tick: `crowd_fades_dropped` is 1, and the
+    graph's node phase is the incoming phase (ANIM-11's seek);
+  - moving it back past 96 m demotes it once settled, and the new PhaseOnly has no fade.
+- `crowd_fades_are_deterministic_across_worker_counts`. ANIM-11's crossing setup
+  (`tests/crowd.rs`'s `crossing`, copied), plus every tick the character at index
+  `(tick × 7919) mod n` crossfading between two clips over 0.25 s. The per-tick hash includes each
+  PhaseOnly's phase, its fade's phase and its weight bits:
+  - the hashes are identical on 0, 1, 2 and 4 workers and in deterministic mode;
+  - at least 200 fades start and at least one is dropped by a promotion.
+
+`euc_char_render` unit tests (new functions):
+- in `anim_texture.rs`: `clip_fade_rows_mix_the_two_samples`. For weights 1.0, 0.75, 0.5 and 0.25
+  and three phase pairs, every float of `sample_clip_fade` equals `mix(from, to, 1 − w)` of the
+  two `sample_rows` bit for bit. At weight 1 it equals `sample_rows(from_clip, from_phase)` bit
+  for bit, and an unknown clip is the bind row on that side, as `sample_rows` has it.
+- in `crowd.rs`: `fade_reserve_fits_the_texture_limit`. An atlas of 100 rows reserves 64 (32 a
+  half); one of 8,186 reserves 6 (3 a half); one of 8,192 reserves 0.
+- in `crowd.rs`: `fade_spheres_hold_both_clips`. For pairs of CHAR-07's clip spheres, the two-clip
+  sphere holds each: centre distance plus radius is at most its radius plus 1e-5.
+
+`euc_char_render/tests/crowd_clip_fades.rs` (GPU; CHAR-07's rig and bar, copied):
+- `a_fading_body_draws_the_blend_of_its_clips`. A member with frame (`lift`, 0.6) and
+  `set_fade_from(swing, 0.3, w)` for w in 1.0, 0.75, 0.5 and 0.25, at facings 0 and 2.2:
+  - against a character twin posed with `sample_clip_fade`'s rows (`set_pose_rows`), CHAR-07's
+    `assert_twins` (at most 1% and 2/255);
+  - at w = 1, the same bound against a plain member drawing (`swing`, 0.3);
+  - `clip_fade_stats()` is `{ fading: 1, blended: 1, over_rows: 0, unbaked: 0 }`;
+  - the worst share and channel are printed.
+- `fades_over_the_rows_draw_their_frame_s_clip`:
+  - 34 fading members of one atlas in view: `{ fading: 34, blended: 32, over_rows: 2 }`, and the
+    two with the highest ids draw pixels bit-identical to the same frame with their fades
+    cleared;
+  - an atlas whose rows leave a reserve of 6: 4 faders give `blended: 3, over_rows: 1`;
+  - an atlas of 8,192 rows: every fader is over the rows and draws bit-identically to no fade;
+  - a fade whose clip is not in the atlas counts in `unbaked` and draws its frame's clip;
+  - `reserve_bytes` is the sum of each atlas's reserved rows × joints × 48.
+- `motion_vectors_follow_a_clip_fade`. CHAR-07's `still` and `moving` checks:
+  - plain `swing` at 0.0, then frame (`lift`, 0.6) with fade (`swing`, 0.2, 1.0): moving, and
+    within 2/255 of the motion of a plain `swing` going from 0.0 to 0.2;
+  - weight 0.5 next frame: moving;
+  - frame (`lift`, 0.65) with no fade after a blended frame (`lift`, 0.62, `swing` at 0.05): moving;
+  - a fade to a clip that is neither last frame's clip nor its outgoing (a cut): still;
+  - a teleport during a fade: still;
+  - a fader over the rows at its fade's first frame: still.
+- `clip_fades_leave_every_other_byte_alone`. **First**, CHAR-07's bar and CHAR-35's checker-cut
+  mesh, with a skin profile on one member (CHAR-33), in three runs: never faded; faded then
+  `None`; faded with weight 0. Each is checked with `r.char.debug_view` `off` and `profile`:
+  - the Albedo, Normals, Depth, Emissive, InstanceIds and MotionVectors captures, a renderer
+    shadow view and CHAR-25's cascade are bit-identical to the first run's;
+  - `batches()`, `stats()` and `shadow_stats()` are equal.
+
+  **Then** two members side by side, A fading at weight 0.5 and B not, against the same frame
+  with A not fading:
+  - every pixel covered by A in neither run is bit-identical, in every capture;
+  - `batches()`, `stats()` and `shadow_stats()` are equal.
+- `a_fading_body_casts_its_blend`. `crowd_shadows.rs`'s hook rig: a fader at weight 0.5 against a
+  character twin posed with the blend, in the cascade: IoU at least 0.995, depth gap at most
+  1e-4. The same with the fader out of every view (a map member only): it casts its blend, with
+  the same bounds, and `clip_fade_stats().blended` is 1.
+- `fading_cut_and_skin_parts_keep_their_batches`. CHAR-35's checker-cut mesh with a skin profile,
+  fading at 0.5:
+  - `batches()` are the no-fade run's (`cut` and `skin` included);
+  - the cut part keeps 30 to 70% of its pixels;
+  - its skin pixels decode `(SKIN_MODEL_ID, family)`.
+- `crowd_clip_fade_components_drive_the_fade`. ECS entities with `CrowdCharacter`, `CrowdFrame`
+  and `CrowdClipFade`:
+  - `fade_from(id)` equals the component, with the key mapped to the atlas's clip;
+  - a changed weight follows the next frame;
+  - removing the component gives `None` the next frame;
+  - a key the atlas lacks gives `clip: None` and counts in `unbaked`.
+
+Appended to `euc_client/tests/crowd_frames.rs` (new functions after the last one; the file's
+helpers reused):
+- `crowd_clip_fades_follow_phase_only`. An entity with `CrowdCharacter` and a PhaseOnly given
+  `crossfade_to`:
+  - at `TickAlpha` 0.25 and 1.0, `write_crowd_frames` writes a `CrowdClipFade` equal field for
+    field to `drawn_fade(alpha)`;
+  - after the fade ends the component is gone;
+  - a PhaseOnly without a fade has none;
+  - removing the PhaseOnly removes both components;
+  - the return value counts `CrowdFrame`s only.
+- `a_crowd_crossfade_moves_no_joint_more_than_its_share`. `bake_crowd_atlas` of `walk`
+  (`biped_cycle`, 1.0 s, swing 0.6) and `idle` (2.0 s, swing 0.1). A PhaseOnly on `walk` at
+  phase 0.25 calls `crossfade_to(idle, 0.0, 0.25)`, then 20 ticks at 1/64 s. Each tick, rows are
+  `sample_clip_fade` of the drawn frame and fade at alpha 1:
+  - every joint's translation (as `worst_translation` measures it) moves at most
+    `max(Δout, Δin) + Δw × |out − in| + 1e-5` m, where `Δout` and `Δin` are the two clips' own
+    rows' moves between the same phases, and `|out − in|` is their difference at the tick before;
+  - the same run with `set_clip` instead has one tick that moves at least twice the fade's worst
+    tick.
+  - Both worst ticks are printed.
+- `crowd_crossfade_rows_against_a_pose_blend`. At weights 0.25, 0.5 and 0.75 and four walk
+  phases, the row blend against animation's pose blend (the outgoing pose `blend_toward` the
+  incoming by `1 − w`, written with `write_palette` as `reference` writes it):
+  - `worst_translation` at most `FADE_POSE_M`, which is 1.3 × the measured worst, in the
+    `BETWEEN_FRAMES_M` pattern;
+  - and at most 0.25 × `worst_translation` of the two clips' own rows at the same phases.
+  - Both numbers are printed.
+- `a_fading_pedestrian_blends_on_the_gpu` (returns early with no adapter). The file's GPU rig: a
+  pedestrian past 100 m, crossfaded by test code under `AnimationPlugin` and
+  `install_crowd_frames`. During the fade, `Crowds::fade_from` is `Some` and
+  `clip_fade_stats().blended` is 1. After it ends, both are back to `None` and 0.
+
+Existing tests: none changes (R15).
+
+**Settings.** None. `cargo run -p xtask -- check-settings` passes unchanged.
+
+**Done when.**
+- `cargo test -p euc_animation`: unit tests, `crowd_clip_fades`, `crowd`, `crowd_alloc`, `lod`,
+  and every existing test.
+- `cargo test -p euc_char_render`: unit tests, `crowd_clip_fades`, `crowds`, `crowd_skin`,
+  `crowd_cut_parts`, `crowd_parts`, `crowd_variants`, `crowd_fade`, `crowd_switch`,
+  `crowd_impostors`, `crowd_shadows`, `ecs_tiers`, `ecs`, `map_shadows`, and every existing test.
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_clip_fades --test crowds --test crowd_shadows`
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_client --test crowd_frames`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_client --test crowd_frames --test population_tiers`
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - no existing test function, helper or expectation changed; `euc_client/tests/crowd_frames.rs`
+    only gained functions at its end;
+  - no `Cargo.toml` or settings file changed;
+  - no WGSL constant, pipeline, bind group layout, vertex layout or `CROWD_WORDS` changed;
+  - no file changed in `euc_rhi`, `euc_renderer`, `euc_geometry`, `euc_lighting`, `euc_materials`
+    or `euc_population`;
+  - no golden, baseline, budget row or protected path changed;
+  - nothing outside tests calls `crossfade_to`.
+
+**Review.**
+- A frame with no fade takes exactly CHAR-33's path: the same words, batches, binds and draws,
+  and no texture write.
+- `crossfade_to` and `advance` allocate nothing, and the fade lives inline in `PhaseOnly`.
+- At weight 1 the blended rows are the outgoing clip's rows exactly, so a fade's first frame does
+  not pop.
+- Each fading member gets one row a frame, in (mesh, id) order, and the half it writes is not the
+  half last frame's motion reads.
+- A fading member is culled by the sphere of both its clips.
+- No lock is held across `Crowds` and `Characters`. `prepare` allocates nothing per member per
+  frame (the two row scratch vectors are kept).
+- The Open question's text, its lean, ANIM-D5 and Invariant 7 are unchanged, and no engine code
+  chooses a crowd clip.
+
+**Built (review).** As the Change list says, in `euc_animation`, `euc_char_render` and
+`euc_client` only. No WGSL text, pipeline, bind group layout, vertex layout or `CROWD_WORDS`
+changed, so there is no PSO change and no re-cook; `vs_crowd`'s three pinned copies are left
+alone, and CHAR-33's note on them binds the next WP that changes `vs_crowd`. No `Cargo.toml`,
+settings file, golden, baseline or budget row changed, and no existing test was edited:
+`euc_client/tests/crowd_frames.rs` only gained functions at its end. Nothing outside tests calls
+`crossfade_to`, and the Open question on who chooses a crowd clip is untouched.
+
+Provisional on: ANIM-11, CHAR-07 and CHAR-33 (`review`), and through CHAR-33 on CHAR-08,
+CHAR-25, CHAR-26, CHAR-28, CHAR-29, CHAR-31, CHAR-32 and CHAR-35 (`review`).
+
+Measured (lavapipe, this container):
+- the weights are exactly `1 − n/16` over 16 ticks of 1/64 s, the fade is gone on tick 17, and
+  the fade hashes are identical on 0, 1, 2 and 4 workers and in deterministic mode
+  (245 fades started over 1,200 ticks, 6 dropped by a promotion);
+- per tick, no joint moves more than its share (`max(Δout, Δin) + Δw × |out − in|`); the
+  crossfade's worst tick moves a joint 0.0609 m against the cut's 0.7338 m;
+- the row blend against animation's pose blend: worst 0.0607 m (`FADE_POSE_M` is 1.3 times
+  that), at most 0.102 of the two clips' own difference (stop 10's limit is 0.25);
+- a fading body against a character twin posed with the same rows: 0.0000 of covered pixels
+  differ, channels by 2 (bound 1% and 2/255); at weight 1 it matches a plain member of the
+  outgoing clip within the same bound;
+- the cascade: IoU 1.0000 and depth gap 0 against the twin, in view and with the fader out of
+  every view;
+- the motion of a fade's first frame equals a plain member's of the outgoing clip (0 channels);
+- a fading cut skin head keeps 0.500 of its pixels, every one `(SKIN_MODEL_ID, 5)`, and its
+  batches are the no-fade run's;
+- a fade, a fade then `None`, and a fade at weight 0 leave every capture, the shadow view, the
+  cascade, `batches()`, `stats()` and `shadow_stats()` bit for bit as never fading (debug view
+  `off` and `profile`); A fading beside B changes none of the pixels A does not cover (993 of A's);
+- the reserve is 64 rows an atlas (`joints × 48` bytes a row: 6,144 bytes for the bar's two
+  joints), 6 rows for an atlas of 8,186 rows and none for one of 8,192.
+
+Readings inside the ruling:
+- Rows go to faders in member id order within each atlas (the members are kept by id), to every
+  fader whose form draws a body, before culling, so a culled fader that casts into a map still
+  draws its blend there. This is the ruling's fallback to the "(mesh, id) order" line; with one
+  mesh an atlas, as every test and the street have, the two are the same.
+- A fade whose clip is not in the atlas (`Crowds::clip` gives `None` for an unknown key) counts
+  in `unbaked` and draws its frame's clip.
+- The blend samples the member's phase as set, not the crowd list's quantised phase word.
+- The test atlases add a third clip (`sway`, key 44) for the cut case and a padding clip for the
+  reserve cases. `euc_client`'s GPU test adds a two-clip atlas to the file's `Gpu`, whose own
+  atlas has one clip.
+
+Still open:
+- Person check (VER-23): on a real GPU with real crowd content, a pedestrian crossfading between
+  walk and idle (a game's own call) shows no pop and no visible limb shortening mid-fade, at the
+  distances crowd bodies draw. The palette mix's measured difference from a pose blend above is
+  the number to judge against.
+- Person check (VER-20): `bench_crowd_p5` with a tenth of the bodies fading, on a GPU with
+  timestamps, against the LOD2 row (≤ 0.20 ms, hard limit 0.40 ms), with the CPU cost of
+  `prepare` with 32 fading bodies an atlas beside it; and `bench_phase_only` with no fades and
+  with a tenth fading, against the P5 row (0.03 / 0.06 ms). Neither was run here.
+- The person checks of ANIM-11, CHAR-07 and CHAR-33, and through CHAR-33 those of CHAR-08,
+  CHAR-25, CHAR-26, CHAR-28, CHAR-29, CHAR-31, CHAR-32 and CHAR-35, carry forward.
+- Recorded for a person, not decided (R17): a crowd crossfade mixes palettes, not local poses,
+  so a large turn between the clips is cut across mid-fade; at most 32 bodies an atlas blend in a
+  frame and the rest cut, and the reserve counts in the 32 MB "Animation textures resident" row;
+  a promotion mid-fade drops the fade (`AnimStats::crowd_fades_dropped`), so the pose can step by
+  the remaining weight; a crossfade to a third clip mid-fade drops the oldest with a step of its
+  drawn weight; nothing in the engine calls `crossfade_to`.
+- The eucalyptus MCP server did not connect, so the task board was not updated.
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (Crowds; Open question on PhaseOnly
-clips).
+clips); [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
+Implementation status: CHAR-07, CHAR-25, CHAR-33).
 
 ### ANIM-28 Inertialised motion-matching transitions
 
