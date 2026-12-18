@@ -162,9 +162,9 @@ fn srgb_view(
 ) -> Option<wgpu::TextureFormat> {
     let srgb = raw.add_srgb_suffix();
     (wants_srgb
-        && !raw.is_srgb()
+        && !raw.has_srgb_suffix()
         && srgb != raw
-        && !formats.iter().any(|f| f.is_srgb())
+        && !formats.iter().any(|f| f.has_srgb_suffix())
         && Format::from_wgpu(srgb).is_some())
     .then_some(srgb)
 }
@@ -203,7 +203,7 @@ impl Swapchain {
                 caps.formats
                     .iter()
                     .copied()
-                    .find(|f| f.is_srgb() && Format::from_wgpu(*f).is_some())
+                    .find(|f| f.has_srgb_suffix() && Format::from_wgpu(*f).is_some())
             })
             .or_else(|| {
                 caps.formats
