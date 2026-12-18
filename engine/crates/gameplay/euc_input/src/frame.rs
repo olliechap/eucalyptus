@@ -41,6 +41,9 @@ pub const MAX_NET_BUTTONS: usize = 64;
 pub const MAX_EDGES_PER_FRAME: usize = 3;
 /// The most net axes a schema holds.
 pub const MAX_NET_AXES: usize = 16;
+/// Buttons a schema may mark as taps ([`InputSchema::with_taps`]), each with a 4-bit press
+/// counter on the wire (NETC-33).
+pub const MAX_TAP_BUTTONS: usize = 16;
 /// The most frames [`InputFrame::write_redundant`] packs.
 pub const MAX_REDUNDANT_FRAMES: usize = 15;
 /// Aim assist per tick is clamped to this many radians on each angle.
@@ -87,6 +90,8 @@ pub struct AxisDesc {
 pub struct InputSchema {
     buttons: Vec<String>,
     axes: Vec<AxisDesc>,
+    /// A bit per button marked a tap (NETC-33); 0 for none.
+    taps: u64,
     hash: u64,
 }
 
@@ -136,8 +141,43 @@ impl InputSchema {
                     bits: *bits,
                 })
                 .collect(),
+            taps: 0,
             hash: hash.0,
         })
+    }
+
+    /// The schema with these buttons marked taps (NETC-33): each frame carries a 4-bit
+    /// wrapping count of their presses, so a press made while the server ran the client's
+    /// ticks on synthesised frames is applied when real input returns. At most
+    /// [`MAX_TAP_BUTTONS`]. A schema with no taps writes the same frames and has the same hash
+    /// as before; marking taps changes the hash, so both ends must agree.
+    pub fn with_taps(mut self, names: &[&str]) -> Result<Self, InputError> {
+        let mut taps = 0u64;
+        for name in names {
+            let index = self
+                .button_index(name)
+                .ok_or_else(|| InputError::Encode(format!("tap {name} is not a button")))?;
+            taps |= 1u64 << index;
+        }
+        if taps.count_ones() as usize > MAX_TAP_BUTTONS {
+            return Err(InputError::Encode(format!(
+                "{} taps; at most {MAX_TAP_BUTTONS}",
+                taps.count_ones()
+            )));
+        }
+        if taps != 0 {
+            let mut hash = Fnv(self.hash);
+            hash.write(b"taps\0");
+            hash.write(&taps.to_le_bytes());
+            self.hash = hash.0;
+        }
+        self.taps = taps;
+        Ok(self)
+    }
+
+    /// The buttons marked taps, a bit each.
+    pub fn tap_mask(&self) -> u64 {
+        self.taps
     }
 
     pub fn buttons(&self) -> &[String] {
@@ -254,6 +294,24 @@ pub struct InputFrame {
     pub aim_assist: AimAssistDelta,
     pub device_kind: DeviceKind,
     pub flags: InputFrameFlags,
+    /// A 4-bit wrapping press count per tap button of the schema, in button order, the
+    /// lowest nibble first (NETC-33; [`InputFrame::count_taps`]). 0 for a schema with none.
+    pub tap_counts: u64,
+}
+
+/// The nibbles `tap_counts` uses for `taps` tap buttons.
+fn tap_bits(taps: u64) -> u32 {
+    taps.count_ones() * 4
+}
+
+/// The mask of the nibbles in use.
+fn tap_counts_mask(taps: u64) -> u64 {
+    let bits = tap_bits(taps);
+    if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    }
 }
 
 impl InputFrame {
@@ -268,7 +326,43 @@ impl InputFrame {
             aim_assist: AimAssistDelta::default(),
             device_kind: DeviceKind::Keyboard,
             flags: InputFrameFlags::default(),
+            tap_counts: 0,
         }
+    }
+
+    /// Sets this frame's tap counts (NETC-33) from `prev`'s, the frame before it: each tap
+    /// button's count grows by its pressed edges this frame or, with no edge for it, by one
+    /// where it is down here and was up in `prev`. Wraps at 16.
+    pub fn count_taps(&mut self, prev: Option<&InputFrame>, taps: u64) {
+        let mut out = 0u64;
+        let mut nibble = 0;
+        for button in 0..64u8 {
+            if taps & (1u64 << button) == 0 {
+                continue;
+            }
+            let before = prev.map_or(0, |p| (p.tap_counts >> nibble) & 0xf);
+            let edges = self.edges.iter().filter(|e| e.button == button).count();
+            let presses = if edges > 0 {
+                self.edges
+                    .iter()
+                    .filter(|e| e.button == button && e.pressed)
+                    .count() as u64
+            } else {
+                u64::from(self.button(button) && !prev.is_some_and(|p| p.button(button)))
+            };
+            out |= ((before + presses) & 0xf) << nibble;
+            nibble += 4;
+        }
+        self.tap_counts = out;
+    }
+
+    /// Tap button `button`'s count in this frame, if the schema marks it a tap.
+    pub fn tap_count(&self, button: u8, taps: u64) -> Option<u8> {
+        if button >= 64 || taps & (1u64 << button) == 0 {
+            return None;
+        }
+        let nibble = (taps & ((1u64 << button) - 1)).count_ones() * 4;
+        Some(((self.tap_counts >> nibble) & 0xf) as u8)
     }
 
     pub fn button(&self, index: u8) -> bool {
@@ -290,6 +384,7 @@ impl InputFrame {
     pub fn quantized(&self, schema: &InputSchema) -> InputFrame {
         let mut q = self.clone();
         q.buttons &= schema.button_mask();
+        q.tap_counts &= tap_counts_mask(schema.taps);
         for (v, desc) in q.axes.iter_mut().zip(schema.axes()) {
             *v = signed_dequantize(
                 signed_quantize(*v, 1.0, desc.bits.into()),
@@ -357,6 +452,16 @@ impl InputFrame {
         w.write_bits(u64::from(buttons != prev_buttons), 1)?;
         if buttons != prev_buttons {
             w.write_bits(buttons, schema.buttons().len() as u32)?;
+        }
+        // Tap counts (NETC-33), only for a schema with taps.
+        if schema.taps != 0 {
+            let mask = tap_counts_mask(schema.taps);
+            let counts = self.tap_counts & mask;
+            let changed = counts != prev.map_or(0, |p| p.tap_counts & mask);
+            w.write_bits(u64::from(changed), 1)?;
+            if changed {
+                w.write_bits(counts, tap_bits(schema.taps))?;
+            }
         }
         // Edges.
         w.write_bits(self.edges.len() as u64, 2)?;
@@ -444,6 +549,20 @@ impl InputFrame {
         } else {
             prev_buttons
         };
+        let tap_counts = if schema.taps == 0 {
+            0
+        } else {
+            let prev_counts = prev.map_or(0, |p| p.tap_counts & tap_counts_mask(schema.taps));
+            if r.read_bits(1)? == 1 {
+                let counts = r.read_bits(tap_bits(schema.taps))?;
+                if counts == prev_counts {
+                    return Err(malformed("tap counts flagged changed but equal"));
+                }
+                counts
+            } else {
+                prev_counts
+            }
+        };
         let edge_count = r.read_bits(2)? as usize;
         let mut edges = Vec::with_capacity(edge_count);
         for _ in 0..edge_count {
@@ -525,6 +644,7 @@ impl InputFrame {
             aim_assist,
             device_kind,
             flags,
+            tap_counts,
         })
     }
 

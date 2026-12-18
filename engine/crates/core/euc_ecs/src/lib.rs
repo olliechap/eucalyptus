@@ -3169,14 +3169,13 @@ impl World {
     }
 
     fn remove_from_storage(&mut self, entity: Entity) {
-        let types = self.sparse_types.clone();
-        for ty in types {
-            if let Some(set) = self.sparse.get_mut(&ty) {
+        for ty in &self.sparse_types {
+            if let Some(set) = self.sparse.get_mut(ty) {
                 set.remove(entity.index);
             }
         }
         if let Some(loc) = self.location[entity.index as usize].take() {
-            let (swapped, _) = self.archetypes[loc.archetype as usize].take_row(loc.row as usize);
+            let swapped = self.archetypes[loc.archetype as usize].drop_row(loc.row as usize);
             if let Some(swapped) = swapped {
                 self.location[swapped.index as usize] = Some(loc);
             }

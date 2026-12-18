@@ -21,8 +21,15 @@ pub enum TlsError {
 }
 
 /// The provider every config uses: ring, never aws-lc-rs.
+///
+/// rustls 0.23.48 deprecates ring's provider because ring has no post-quantum key exchange.
+/// TELE-03's ruling keeps ring until post-quantum key exchange is scheduled or ring stops
+/// getting fixes (TRAN-40), and this is the only place it is built, so the allowance is held
+/// to this call.
 pub(crate) fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    #[allow(deprecated)]
+    let ring = rustls::crypto::ring::default_provider();
+    Arc::new(ring)
 }
 
 pub(crate) fn config_error(err: impl std::fmt::Display) -> TlsError {

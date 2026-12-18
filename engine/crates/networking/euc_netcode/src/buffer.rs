@@ -188,7 +188,16 @@ pub struct InputBufferStats {
     /// loss measure: a client send that carries two new ticks counts its older one here too, so
     /// it grows at 0% loss (8,924 in a 10-minute loopback run).
     pub recovered: u64,
+    /// Tap presses (NETC-33) made on ticks the server ran synthesised and applied once real
+    /// input returned.
+    pub recovered_taps: u64,
+    /// Tap presses a client's counts claimed beyond what its synthesised run could hold (at
+    /// most one press every two ticks): refused, and for anti-cheat a sign of a forged count.
+    pub tap_overflow: u64,
 }
+
+/// Ticks a recovered tap press waits for its button to be up before it is dropped (NETC-33).
+const TAP_PENDING_TICKS: u8 = 16;
 
 /// One client's input jitter buffer on the server.
 #[derive(Clone, Debug)]
@@ -242,6 +251,14 @@ pub struct ServerInputBuffer {
     takes: u64,
     messages_this_tick: u32,
     stats: InputBufferStats,
+    /// Recovered tap presses still to apply, per button, and the ticks they have waited
+    /// (NETC-33).
+    tap_pending: [u8; 64],
+    tap_waited: u8,
+    /// The buttons of the frame the last take handed out, and those of them a recovered tap
+    /// put down.
+    given_buttons: u64,
+    given_taps: u64,
 }
 
 impl ServerInputBuffer {
@@ -291,6 +308,10 @@ impl ServerInputBuffer {
             takes: 0,
             messages_this_tick: 0,
             stats: InputBufferStats::default(),
+            tap_pending: [0; 64],
+            tap_waited: 0,
+            given_buttons: 0,
+            given_taps: 0,
         })
     }
 
@@ -534,14 +555,21 @@ impl ServerInputBuffer {
                 self.taken_margin = self.margins[slot];
                 self.taken_first_index = Some(self.first_index[slot]);
                 self.stats.real += 1;
+                let run = self.stats.synthesized_streak;
                 self.stats.synthesized_streak = 0;
                 self.last_real_tick = tick;
+                if run > 0 {
+                    self.recover_taps(&frame, run);
+                }
                 // Reuses the kept copy's vectors.
                 match &mut self.last_real {
                     Some(kept) => kept.clone_from(&frame),
                     None => self.last_real = Some(frame.clone()),
                 }
                 self.last_synthesized = None;
+                let mut frame = frame;
+                self.apply_taps(&mut frame);
+                self.given_buttons = frame.buttons;
                 TakenInput::Real(frame)
             }
             _ => {
@@ -557,6 +585,8 @@ impl ServerInputBuffer {
                     .longest_synthesized_streak
                     .max(self.stats.synthesized_streak);
                 self.last_synthesized = Some(frame.clone());
+                self.given_buttons = frame.buttons;
+                self.given_taps = 0;
                 TakenInput::Synthesized(frame)
             }
         };
@@ -572,6 +602,70 @@ impl ServerInputBuffer {
             (self.target - TARGET_FALL_PER_TICK).max(raw)
         };
         Ok(taken)
+    }
+
+    /// On the first real frame after `run` synthesised ticks: the tap presses its counts say
+    /// were made in the run (NETC-33). Each tap button's count less the last real frame's, mod
+    /// 16, less this frame's own press (down here, up in the last real frame, which the
+    /// synthesised ticks repeated), at most one press every two ticks of the run; more is
+    /// counted in `tap_overflow`.
+    fn recover_taps(&mut self, frame: &InputFrame, run: u32) {
+        let taps = self.schema.tap_mask();
+        let Some(last) = self.last_real.as_ref().filter(|_| taps != 0) else {
+            return;
+        };
+        let cap = run.div_ceil(2).min(15) as u8;
+        for button in 0..64u8 {
+            let (Some(now), Some(before)) =
+                (frame.tap_count(button, taps), last.tap_count(button, taps))
+            else {
+                continue;
+            };
+            let pressed = now.wrapping_sub(before) & 0xf;
+            let own = u8::from(frame.button(button) && !last.button(button));
+            let missed = pressed.saturating_sub(own);
+            if missed > cap {
+                self.stats.tap_overflow += u64::from(missed - cap);
+            }
+            let slot = &mut self.tap_pending[usize::from(button)];
+            *slot = slot.saturating_add(missed.min(cap)).min(15);
+            self.tap_waited = 0;
+        }
+    }
+
+    /// Applies waiting tap presses to a real frame: a press goes on a tick where the frame has
+    /// its button up and the frame handed out before had it up too, so the game sees it go down;
+    /// presses still waiting after [`TAP_PENDING_TICKS`] are dropped.
+    fn apply_taps(&mut self, frame: &mut InputFrame) {
+        // A real press right after a recovered one would read as a hold: it waits a tick.
+        let collided = self.given_taps & frame.buttons;
+        self.given_taps = 0;
+        for button in 0..64u8 {
+            if collided & (1u64 << button) != 0 {
+                frame.set_button(button, false);
+                let pending = &mut self.tap_pending[usize::from(button)];
+                *pending = pending.saturating_add(1).min(15);
+                // Applied again below as if recovered, so it is not counted twice.
+                self.stats.recovered_taps -= 1;
+            }
+        }
+        if self.tap_pending.iter().all(|&n| n == 0) {
+            return;
+        }
+        for button in 0..64u8 {
+            let pending = &mut self.tap_pending[usize::from(button)];
+            if *pending > 0 && !frame.button(button) && self.given_buttons & (1u64 << button) == 0 {
+                frame.set_button(button, true);
+                *pending -= 1;
+                self.stats.recovered_taps += 1;
+                self.given_taps |= 1u64 << button;
+            }
+        }
+        self.tap_waited = self.tap_waited.saturating_add(1);
+        if self.tap_waited > TAP_PENDING_TICKS {
+            self.tap_pending = [0; 64];
+            self.tap_waited = 0;
+        }
     }
 
     fn synthesize(&self, tick: u64) -> InputFrame {
