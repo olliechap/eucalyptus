@@ -2064,7 +2064,7 @@ mod tests {
     fn the_header_round_trips_its_reserved_bytes() {
         let header = PackageHeader {
             version: VERSION,
-            flags: u16::MAX & !REQUIRED_FLAGS,
+            flags: !REQUIRED_FLAGS,
             asset_count: u32::MAX,
             sub_count: u32::MAX,
             block_count: u32::MAX,
