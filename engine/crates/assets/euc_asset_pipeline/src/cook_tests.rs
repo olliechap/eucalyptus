@@ -5210,3 +5210,77 @@ fn meshes_with_lods_cook_into_levels_that_stream() {
     // The two packages differ in build id.
     assert_ne!(reader.header().build_id, plain_reader.header().build_id);
 }
+
+/// TILE-05: a package cooked from a project holding a chunked tilemap carries the file as it
+/// is, under its own type, with its path in the path table, so a range read of the path from
+/// the package gives that range of the file, as from the folder.
+#[test]
+fn a_package_carries_tile_chunks() {
+    use crate::content::{Content, ContentSource};
+    use euc_io::{Deadline, IoPriority, IoRequest, IoSource, LoadingScope, StreamCategory};
+
+    const MAP: &str = "maps/world.tilechunks";
+    let project = Project::new("tile-chunks");
+    // A header-shaped start, then bytes that do not repeat, long enough to span blocks.
+    let mut bytes = b"MTCH".to_vec();
+    bytes.extend((0..300_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
+    project.write(MAP, &bytes);
+    let mut db = project.db();
+    let out = project.0.join("out");
+    let report = project
+        .cooker()
+        .cook(
+            &mut db,
+            &CookTarget::editor(),
+            CookMode::Playtest,
+            Some(&out),
+        )
+        .unwrap();
+    assert!(report.errors().is_empty(), "{:?}", report.errors());
+    let record = db.get(db.by_path(MAP).expect("a record")).unwrap();
+    assert_eq!(record.type_id, types::TILE_CHUNKS);
+    assert_eq!(
+        crate::cook::importer_for(MAP),
+        Some((
+            types::TILE_CHUNKS,
+            "tilechunks",
+            crate::TILE_CHUNKS_IMPORTER_VERSION
+        ))
+    );
+
+    let folder = Content::open(ContentSource::Folder(project.content())).unwrap();
+    let package = Content::open(ContentSource::at(out.join("editor"))).unwrap();
+    assert!(package.is_cooked());
+    let scope = LoadingScope::begin("test");
+    for content in [&folder, &package] {
+        assert!(content.exists(MAP));
+        assert_eq!(content.read(MAP).unwrap(), bytes, "packed as it is");
+        for (offset, len) in [
+            (0u64, 32u64),
+            (1000, 4096),
+            (131_000, 70_000),
+            (299_990, 14),
+        ] {
+            let read = content
+                .io()
+                .request(IoRequest {
+                    source: IoSource::Path {
+                        path: MAP.into(),
+                        offset,
+                        len: Some(len),
+                    },
+                    priority: IoPriority::Near,
+                    deadline: Deadline::Asap,
+                    category: StreamCategory::World,
+                    tag: "tile.chunk".into(),
+                })
+                .wait(&scope)
+                .unwrap();
+            assert_eq!(
+                read,
+                bytes[offset as usize..(offset + len) as usize],
+                "{offset}+{len}"
+            );
+        }
+    }
+}

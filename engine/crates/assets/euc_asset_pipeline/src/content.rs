@@ -18,7 +18,8 @@
 //! of [`Content::sounds`], are read together.
 //!
 //! [`Content::read`] gives the bytes of a file the cook packs as it is: a data file (`.ron`),
-//! a baked voxel field (`.voxbaked`, APIPE-49), or a plain file with an asset record (a font,
+//! a baked voxel field (`.voxbaked`, APIPE-49), a chunked tilemap (`.tilechunks`, TILE-05, read
+//! whole or by range through [`Content::io`]), or a plain file with an asset record (a font,
 //! a script, a style sheet). Files an importer
 //! reads are cooked into other formats, so asking `read` for one is an error in both modes.
 
@@ -662,13 +663,18 @@ impl Content {
         }
     }
 
-    /// The bytes of a data file, a plain file or a baked voxel field (`.voxbaked`, APIPE-49),
-    /// each packed as it is (see the module notes).
+    /// The bytes of a data file, a plain file, a baked voxel field (`.voxbaked`, APIPE-49) or a
+    /// chunked tilemap (`.tilechunks`, TILE-05), each packed as it is (see the module notes).
     pub fn read(&self, path: &str) -> Result<Vec<u8>, AssetError> {
         let scope = LoadingScope::begin(format!("content {path}"));
         match self.locate(
             path,
-            &[types::DATA, types::FILE, types::VOXEL_BAKED],
+            &[
+                types::DATA,
+                types::FILE,
+                types::VOXEL_BAKED,
+                types::TILE_CHUNKS,
+            ],
             "read",
         )? {
             Found::Folder => self.fetch_path(path, StreamCategory::Misc, &scope),
@@ -1084,6 +1090,7 @@ impl Content {
                     types::DATA,
                     types::FILE,
                     types::VOXEL_BAKED,
+                    types::TILE_CHUNKS,
                 ];
                 let type_id = known
                     .into_iter()
