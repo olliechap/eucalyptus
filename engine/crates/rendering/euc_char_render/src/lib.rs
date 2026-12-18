@@ -18,6 +18,11 @@
 //! and a phase, skinned in the vertex shader and drawn one instanced draw per crowd mesh in the
 //! `char.crowd` pass. An ECS entity with a [`CrowdCharacter`] and a [`CrowdFrame`] is drawn that
 //! way, and as a character only while it has no `CrowdFrame`.
+//!
+//! Far and over-cap crowd members (past the LOD table's impostor distance, or past
+//! `r.char.lod2_cap`) draw as geometry's impostors instead (CHAR-08): a crowd mesh names an
+//! impostor baked from [`crowd_posed_mesh`] ([`Crowds::use_impostors`],
+//! [`Crowds::set_impostor`]), and its far members are placements of it.
 
 #![forbid(unsafe_code)]
 
@@ -48,8 +53,9 @@ pub use components::{
     SkinnedCharacter,
 };
 pub use crowd::{
-    crowd_skin_wgsl, CrowdAtlasId, CrowdDesc, CrowdId, CrowdMeshId, CrowdRenderBatch, CrowdStats,
-    Crowds, CROWD_PASS, CROWD_SKIN_WGSL,
+    crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdDesc, CrowdForm, CrowdId,
+    CrowdImpostorStats, CrowdMeshId, CrowdRenderBatch, CrowdStats, Crowds, CROWD_IMPOSTOR_SCOPE,
+    CROWD_PASS, CROWD_SKIN_WGSL,
 };
 pub use euc_geometry::{
     morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,
@@ -116,6 +122,8 @@ pub enum CharacterError {
     UnknownAtlas(CrowdAtlasId),
     #[error("a crowd mesh uses joint {mesh}, but its animation texture has {atlas} joints")]
     CrowdJoints { mesh: u32, atlas: u16 },
+    #[error("crowd impostors need a table: call Crowds::use_impostors first")]
+    NoImpostorTable,
     #[error(transparent)]
     AnimTexture(#[from] AnimTextureError),
     #[error(transparent)]

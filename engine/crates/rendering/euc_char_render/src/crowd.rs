@@ -10,10 +10,21 @@
 //!
 //! Members draw opaque, with one standard material each, and cast no shadow: appearance from the
 //! agent seed is CHAR-26, crowd shadows CHAR-25, and atlases in the cook CHAR-27.
+//!
+//! Far and over-cap members draw as impostors (CHAR-08, the table's LOD3). A crowd mesh may name
+//! an impostor in geometry's [`Impostors`] table ([`Crowds::use_impostors`],
+//! [`Crowds::set_impostor`]), baked by geometry's baker from [`crowd_posed_mesh`]. Each frame,
+//! in `update_scene`, every member takes a [`CrowdForm`] from the LOD table (its
+//! [`CharacterTier`] against its screen-size distance from the last prepared frame's main view)
+//! and `r.char.lod2_cap`: past the cap, the farthest bodies become impostors. Impostor members
+//! are written as one placement group a crowd mesh, in [`CROWD_IMPOSTOR_SCOPE`], with no
+//! shadows; `prepare` draws only bodies. The decision is a frame late, and a member is drawn as
+//! one form in every frame, whatever order the two features prepare in.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use euc_geometry::{ImpostorId, ImpostorPlacement, ImpostorRange, Impostors};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_renderer::mesh::{SKINNED_STRIDE, SKINNED_TANGENT_OFFSET};
 use euc_renderer::{
@@ -26,7 +37,38 @@ use euc_rhi::{
 };
 
 use crate::anim_texture::SNAP_ULPS;
-use crate::{AnimTexture, CharacterError, CrowdClip};
+use crate::lod::screen_distance;
+use crate::{
+    AnimTexture, CharacterError, CharacterLod, CharacterLodChain, CharacterTier, CrowdClip,
+};
+
+/// The scope of geometry's impostor table that crowd groups live in ("CROW").
+pub const CROWD_IMPOSTOR_SCOPE: u32 = 0x4352_4F57;
+
+/// `r.char.lod2_cap`'s default: most crowd bodies drawn a frame.
+pub(crate) const DEFAULT_LOD2_CAP: u32 = 400;
+
+/// How a crowd member is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CrowdForm {
+    /// Skinned from its animation texture (CHAR-07).
+    #[default]
+    Body,
+    /// One quad of its mesh's impostor (CHAR-08).
+    Impostor,
+}
+
+/// How the last decision split the members (CHAR-08).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrowdImpostorStats {
+    /// Members drawn as impostors.
+    pub impostors: u32,
+    /// Of those, members the table would draw as bodies but `r.char.lod2_cap` turned.
+    pub over_cap: u32,
+    /// Members that would be impostors but stayed bodies: their mesh has no impostor, or its
+    /// group was refused.
+    pub no_impostor: u32,
+}
 
 /// The pass crowd bodies draw in, timed under this name.
 pub const CROWD_PASS: &str = "char.crowd";
@@ -283,6 +325,10 @@ struct MeshEntry {
     base_vertex: i32,
     /// Model-space spheres holding every skinned vertex: the bind row's, then each clip's.
     spheres: Vec<(Vec3, f32)>,
+    /// The impostor its far members draw as (CHAR-08).
+    impostor: Option<ImpostorId>,
+    /// Whether the impostor table holds a group for it.
+    grouped: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -295,9 +341,14 @@ struct Member {
     last: Option<(Option<CrowdClip>, f32)>,
     /// A teleport since the last frame: draw with no motion.
     snap: bool,
+    /// The transform it was given, for its impostor placement.
+    position: WorldPos,
+    rotation: Quat,
+    scale: Vec3,
+    tier: CharacterTier,
+    form: CrowdForm,
 }
 
-#[derive(Default)]
 pub(crate) struct CrowdState {
     atlases: Vec<AtlasEntry>,
     meshes: Vec<MeshEntry>,
@@ -310,6 +361,51 @@ pub(crate) struct CrowdState {
     order: Vec<(u32, u32)>,
     pub(crate) words: Vec<u8>,
     pub(crate) draws: Vec<BatchDraw>,
+    /// Geometry's impostor table, scoped to [`CROWD_IMPOSTOR_SCOPE`] (CHAR-08).
+    impostors: Option<Impostors>,
+    /// The last prepared frame's main view and its non-shadow views' frustums.
+    kept_main: Option<View>,
+    kept_frustums: Vec<[[f32; 4]; 6]>,
+    /// `r.char.lod2_cap`.
+    pub(crate) lod2_cap: u32,
+    impostor_stats: CrowdImpostorStats,
+    /// Kept between frames: body candidates as (not a player, distance, id), and each
+    /// member's verdict in id order.
+    candidates: Vec<(bool, f32, u32)>,
+    verdicts: Vec<(u32, Verdict)>,
+}
+
+/// What the decision made of a member.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Body,
+    /// The table puts it at LOD3 and its mesh has an impostor.
+    Far,
+    /// A body candidate past `r.char.lod2_cap` whose mesh has an impostor.
+    OverCap,
+}
+
+impl Default for CrowdState {
+    fn default() -> Self {
+        Self {
+            atlases: Vec::new(),
+            meshes: Vec::new(),
+            members: BTreeMap::new(),
+            next_id: 0,
+            stats: CrowdStats::default(),
+            batches: Vec::new(),
+            order: Vec::new(),
+            words: Vec::new(),
+            draws: Vec::new(),
+            impostors: None,
+            kept_main: None,
+            kept_frustums: Vec::new(),
+            lod2_cap: DEFAULT_LOD2_CAP,
+            impostor_stats: CrowdImpostorStats::default(),
+            candidates: Vec::new(),
+            verdicts: Vec::new(),
+        }
+    }
 }
 
 /// The handle game code uses to make and move crowd bodies: atlases, meshes and members. Changes
@@ -410,6 +506,8 @@ impl Crowds {
             index_count: range.index_count,
             base_vertex: range.base_vertex,
             spheres,
+            impostor: None,
+            grouped: false,
         });
         Ok(CrowdMeshId(state.meshes.len() as u32 - 1))
     }
@@ -442,6 +540,11 @@ impl Crowds {
                 phase: 0.0,
                 last: None,
                 snap: false,
+                position: desc.position,
+                rotation: desc.rotation,
+                scale: desc.scale,
+                tier: CharacterTier::Active,
+                form: CrowdForm::Body,
             },
         );
         Ok(CrowdId(id))
@@ -481,8 +584,13 @@ impl Crowds {
         rotation: Quat,
         scale: Vec3,
     ) -> Result<(), CharacterError> {
-        let instance = self.instance(id).ok_or(CharacterError::UnknownCrowd(id))?;
-        scene.set_transform(instance, position, rotation, scale)?;
+        let mut state = self.lock();
+        let member = state
+            .members
+            .get_mut(&id.0)
+            .ok_or(CharacterError::UnknownCrowd(id))?;
+        scene.set_transform(member.instance, position, rotation, scale)?;
+        (member.position, member.rotation, member.scale) = (position, rotation, scale);
         Ok(())
     }
 
@@ -502,6 +610,7 @@ impl Crowds {
             .ok_or(CharacterError::UnknownCrowd(id))?;
         member.snap = true;
         scene.teleport(member.instance, position, rotation, scale)?;
+        (member.position, member.rotation, member.scale) = (position, rotation, scale);
         Ok(())
     }
 
@@ -550,9 +659,92 @@ impl Crowds {
             .collect()
     }
 
-    /// Frees every atlas's texture (REND-55).
+    /// Draws far and over-cap members through `impostors`, scoped to [`CROWD_IMPOSTOR_SCOPE`]
+    /// (CHAR-08). Replaces an earlier table, whose crowd groups are removed. The app adds one
+    /// `euc_geometry::ImpostorFeature` on the same table, as for HLOD and foliage:
+    ///
+    /// ```ignore
+    /// let impostors = Impostors::new();
+    /// feature.crowds().use_impostors(impostors.clone());
+    /// renderer.add_feature(Box::new(ImpostorFeature::new(impostors)));
+    /// ```
+    pub fn use_impostors(&self, impostors: Impostors) {
+        let mut state = self.lock();
+        state.remove_groups();
+        state.impostors = Some(impostors.scoped(CROWD_IMPOSTOR_SCOPE));
+    }
+
+    /// Draws `mesh`'s impostor members as `impostor`, baked from [`crowd_posed_mesh`] in the
+    /// mesh's model space; `None` keeps them bodies. The id is not checked against the table: a
+    /// group the table refuses leaves its members bodies, counted in
+    /// [`CrowdImpostorStats::no_impostor`].
+    pub fn set_impostor(
+        &self,
+        mesh: CrowdMeshId,
+        impostor: Option<ImpostorId>,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        if state.impostors.is_none() {
+            return Err(CharacterError::NoImpostorTable);
+        }
+        let entry = state
+            .meshes
+            .get_mut(mesh.0 as usize)
+            .ok_or(CharacterError::UnknownCrowdMesh(mesh))?;
+        entry.impostor = impostor;
+        Ok(())
+    }
+
+    /// The impostor `mesh` draws its far members as.
+    pub fn impostor(&self, mesh: CrowdMeshId) -> Option<ImpostorId> {
+        self.lock().meshes.get(mesh.0 as usize)?.impostor
+    }
+
+    /// Sets the row of the LOD table a member uses: `Active` at spawn, `Minimal` is an impostor
+    /// at any distance, `Player` never is.
+    pub fn set_tier(&self, id: CrowdId, tier: CharacterTier) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let member = state
+            .members
+            .get_mut(&id.0)
+            .ok_or(CharacterError::UnknownCrowd(id))?;
+        member.tier = tier;
+        Ok(())
+    }
+
+    pub fn tier(&self, id: CrowdId) -> Option<CharacterTier> {
+        self.lock().members.get(&id.0).map(|m| m.tier)
+    }
+
+    /// The form decided for the last frame (from the frame before's main view).
+    pub fn form(&self, id: CrowdId) -> Option<CrowdForm> {
+        self.lock().members.get(&id.0).map(|m| m.form)
+    }
+
+    /// How the last decision split the members.
+    pub fn impostor_stats(&self) -> CrowdImpostorStats {
+        self.lock().impostor_stats
+    }
+
+    /// The members `mesh`'s impostor group holds, in id order, as last decided.
+    pub fn impostor_members(&self, mesh: CrowdMeshId) -> Vec<CrowdId> {
+        self.lock()
+            .members
+            .iter()
+            .filter(|(_, m)| m.mesh == mesh && m.form == CrowdForm::Impostor)
+            .map(|(id, _)| CrowdId(*id))
+            .collect()
+    }
+
+    /// True once [`Self::use_impostors`] was called.
+    pub(crate) fn has_impostors(&self) -> bool {
+        self.lock().impostors.is_some()
+    }
+
+    /// Frees every atlas's texture (REND-55) and removes the crowd's impostor groups.
     pub(crate) fn destroy(&self, device: &Device) {
         let mut state = self.lock();
+        state.remove_groups();
         for atlas in state.atlases.drain(..) {
             device.destroy_texture(atlas.texture);
         }
@@ -701,6 +893,14 @@ impl CrowdState {
             .map(|v| v.view_proj(origin).frustum_planes())
             .collect();
         let any_view = views.iter().any(|v| v.kind != ViewKind::Shadow);
+        // Kept for the next frame's decision (CHAR-08): the main view as `classify` finds it.
+        self.kept_main = views
+            .iter()
+            .find(|v| v.kind == ViewKind::Main)
+            .or_else(|| views.iter().find(|v| v.kind != ViewKind::Shadow))
+            .cloned();
+        self.kept_frustums.clear();
+        self.kept_frustums.extend_from_slice(&frustums);
         let mut order = std::mem::take(&mut self.order);
         order.clear();
         let (mut unbaked, mut culled) = (0u32, 0u32);
@@ -710,6 +910,10 @@ impl CrowdState {
             let Some(mesh) = self.meshes.get(member.mesh.0 as usize) else {
                 continue;
             };
+            // An impostor member is geometry's to draw; it still remembers its phase below.
+            if member.form == CrowdForm::Impostor {
+                continue;
+            }
             if !baked(self, mesh, member.clip) {
                 unbaked += 1;
             }
@@ -803,5 +1007,380 @@ impl CrowdState {
     /// The batch index each crowd mesh drew in last frame, for the `batch` debug view.
     pub(crate) fn batch_of(&self, mesh: CrowdMeshId) -> Option<usize> {
         self.batches.iter().position(|b| b.mesh == mesh)
+    }
+}
+
+impl CrowdState {
+    /// Removes every crowd group from the impostor table.
+    fn remove_groups(&mut self) {
+        if let Some(table) = &self.impostors {
+            for (k, mesh) in self.meshes.iter_mut().enumerate() {
+                if mesh.grouped {
+                    table.remove_group(k as u64);
+                    mesh.grouped = false;
+                }
+            }
+        }
+        for member in self.members.values_mut() {
+            member.form = CrowdForm::Body;
+        }
+    }
+
+    /// Decides every member's form for the coming frame from the last prepared frame's main
+    /// view, the LOD table and `r.char.lod2_cap`, and writes the impostor groups (CHAR-08). With
+    /// no table or no prepared frame yet, every member is a body.
+    pub(crate) fn decide(&mut self, scene: &GpuScene, chain: &CharacterLodChain) {
+        self.members.retain(|_, m| scene.slot(m.instance).is_some());
+        let (Some(table), Some(main)) = (self.impostors.clone(), self.kept_main.clone()) else {
+            for member in self.members.values_mut() {
+                member.form = CrowdForm::Body;
+            }
+            self.impostor_stats = CrowdImpostorStats::default();
+            return;
+        };
+        let origin = scene.origin();
+        let camera = main.position.relative_to(origin);
+        let mut stats = CrowdImpostorStats::default();
+        let mut candidates = std::mem::take(&mut self.candidates);
+        candidates.clear();
+        let mut verdicts = std::mem::take(&mut self.verdicts);
+        verdicts.clear();
+        // 1. The table: LOD3 members are impostors where their mesh has one; the others in a
+        //    kept frustum are body candidates for the cap.
+        for (id, member) in &self.members {
+            let has = self
+                .meshes
+                .get(member.mesh.0 as usize)
+                .is_some_and(|m| m.impostor.is_some());
+            let sphere = member_sphere(self, scene, member);
+            let d = sphere.map_or(0.0, |(c, _)| screen_distance(&main, (c - camera).length()));
+            let verdict = if chain.classify(member.tier, d) == CharacterLod::Impostor {
+                if has {
+                    Verdict::Far
+                } else {
+                    stats.no_impostor += 1;
+                    Verdict::Body
+                }
+            } else {
+                let seen = self.kept_frustums.is_empty()
+                    || sphere
+                        .is_none_or(|s| self.kept_frustums.iter().any(|f| sphere_in_frustum(f, s)));
+                if seen {
+                    candidates.push((member.tier != CharacterTier::Player, d, *id));
+                }
+                Verdict::Body
+            };
+            verdicts.push((*id, verdict));
+        }
+        // 2. The cap: players first, then nearest, then by id; the rest turn where they can.
+        candidates
+            .sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+        for &(_, _, id) in candidates.iter().skip(self.lod2_cap as usize) {
+            let Ok(k) = verdicts.binary_search_by_key(&id, |v| v.0) else {
+                continue;
+            };
+            let has = self
+                .members
+                .get(&id)
+                .and_then(|m| self.meshes.get(m.mesh.0 as usize))
+                .is_some_and(|m| m.impostor.is_some());
+            if has {
+                verdicts[k].1 = Verdict::OverCap;
+            } else {
+                stats.no_impostor += 1;
+            }
+        }
+        for (member, (_, verdict)) in self.members.values_mut().zip(&verdicts) {
+            member.form = match verdict {
+                Verdict::Body => CrowdForm::Body,
+                Verdict::Far | Verdict::OverCap => CrowdForm::Impostor,
+            };
+        }
+        self.candidates = candidates;
+        // One group a crowd mesh with impostor members, placements in id order.
+        for k in 0..self.meshes.len() {
+            let Some(impostor) = self.meshes[k].impostor else {
+                if self.meshes[k].grouped {
+                    table.remove_group(k as u64);
+                    self.meshes[k].grouped = false;
+                }
+                continue;
+            };
+            let placements: Vec<ImpostorPlacement> = self
+                .members
+                .values()
+                .filter(|m| m.mesh.0 as usize == k && m.form == CrowdForm::Impostor)
+                .map(|m| ImpostorPlacement {
+                    impostor,
+                    position: m.position,
+                    rotation: m.rotation,
+                    scale: m.scale,
+                })
+                .collect();
+            if placements.is_empty() {
+                if self.meshes[k].grouped {
+                    table.remove_group(k as u64);
+                    self.meshes[k].grouped = false;
+                }
+                continue;
+            }
+            let count = placements.len() as u32;
+            let written = table.set_group(k as u64, placements).and_then(|()| {
+                table.set_range(
+                    k as u64,
+                    ImpostorRange {
+                        min_distance: 0.0,
+                        max_distance: 0.0,
+                        shadows: false,
+                    },
+                )
+            });
+            match written {
+                Ok(()) => {
+                    self.meshes[k].grouped = true;
+                    stats.impostors += count;
+                }
+                Err(_) => {
+                    // The impostor was removed from the table: these members stay bodies.
+                    table.remove_group(k as u64);
+                    self.meshes[k].grouped = false;
+                    for member in self.members.values_mut() {
+                        if member.mesh.0 as usize == k && member.form == CrowdForm::Impostor {
+                            member.form = CrowdForm::Body;
+                        }
+                    }
+                    stats.no_impostor += count;
+                }
+            }
+        }
+        // Over-cap members still drawn as impostors (a refused group turned its members back).
+        stats.over_cap = self
+            .members
+            .values()
+            .zip(&verdicts)
+            .filter(|(m, (_, v))| *v == Verdict::OverCap && m.form == CrowdForm::Impostor)
+            .count() as u32;
+        self.verdicts = verdicts;
+        self.impostor_stats = stats;
+    }
+}
+
+/// The renderer's `affine_vector` (`normal` false) or `affine_normal` (true: the cofactor of
+/// the 3 × 3 part, signed by its determinant), as `crowd_skin_tangent` and `crowd_skin_normal`
+/// use them.
+fn affine_direction(m: &[f32; 12], d: Vec3, normal: bool) -> Vec3 {
+    if !normal {
+        return Vec3::new(
+            m[0] * d.x + m[1] * d.y + m[2] * d.z,
+            m[4] * d.x + m[5] * d.y + m[6] * d.z,
+            m[8] * d.x + m[9] * d.y + m[10] * d.z,
+        );
+    }
+    let c0 = Vec3::new(m[0], m[4], m[8]);
+    let c1 = Vec3::new(m[1], m[5], m[9]);
+    let c2 = Vec3::new(m[2], m[6], m[10]);
+    let out = c1.cross(c2) * d.x + c2.cross(c0) * d.y + c0.cross(c1) * d.z;
+    out * c0.dot(c1.cross(c2)).signum()
+}
+
+/// A direction skinned with the rows, weights over their sum, then normalised; a vertex with no
+/// weight or a zero result keeps its own direction.
+fn skin_direction(
+    rows: &[[f32; 12]],
+    joints: [u16; 4],
+    weights: [f32; 4],
+    d: Vec3,
+    normal: bool,
+) -> Vec3 {
+    let sum = weights.iter().sum::<f32>();
+    if sum <= f32::EPSILON {
+        return d;
+    }
+    let mut out = Vec3::ZERO;
+    for i in 0..4 {
+        if let Some(m) = rows.get(usize::from(joints[i])) {
+            out += affine_direction(m, d, normal) * (weights[i] / sum);
+        }
+    }
+    let length = out.length();
+    if length > f32::EPSILON && length.is_finite() {
+        out * (1.0 / length)
+    } else {
+        d
+    }
+}
+
+/// `mesh` posed at `clip` and `phase` by the CPU twin of `vs_crowd`, unskinned: what to bake a
+/// crowd mesh's impostor from with geometry's baker (CHAR-08). Positions, normals and tangents
+/// are skinned with [`AnimTexture::sample_rows`]' palette, weights over their sum; joints and
+/// weights are emptied; uvs, colours, indices and parts are copied. Refuses an unskinned mesh
+/// and a joint past the atlas; never panics.
+pub fn crowd_posed_mesh(
+    mesh: &MeshData,
+    atlas: &AnimTexture,
+    clip: Option<CrowdClip>,
+    phase: f32,
+) -> Result<MeshData, CharacterError> {
+    if !mesh.is_skinned() {
+        return Err(CharacterError::NotSkinned);
+    }
+    let joints = atlas.joints();
+    if let Some(&bad) = mesh.joints.iter().flatten().find(|&&j| j >= joints) {
+        return Err(CharacterError::CrowdJoints {
+            mesh: u32::from(bad),
+            atlas: joints,
+        });
+    }
+    let mut rows = Vec::new();
+    atlas.sample_rows(clip, word_phase(phase), &mut rows);
+    let influence = |v: usize| {
+        (
+            mesh.joints.get(v).copied().unwrap_or_default(),
+            mesh.weights.get(v).copied().unwrap_or_default(),
+        )
+    };
+    let mut posed = mesh.clone();
+    for (v, p) in posed.positions.iter_mut().enumerate() {
+        let (j, w) = influence(v);
+        let q = skin_point(&rows, j, w, Vec3::new(p[0], p[1], p[2]));
+        *p = [q.x, q.y, q.z];
+    }
+    for (v, n) in posed.normals.iter_mut().enumerate() {
+        let (j, w) = influence(v);
+        let q = skin_direction(&rows, j, w, Vec3::new(n[0], n[1], n[2]), true);
+        *n = [q.x, q.y, q.z];
+    }
+    for (v, t) in posed.tangents.iter_mut().enumerate() {
+        let (j, w) = influence(v);
+        let q = skin_direction(&rows, j, w, Vec3::new(t[0], t[1], t[2]), false);
+        *t = [q.x, q.y, q.z, t[3]];
+    }
+    posed.joints.clear();
+    posed.weights.clear();
+    Ok(posed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Joint rows: joint 0 lifted by `lift`, joint 1 turned by `angle` about Z at 1 m.
+    fn rows(angle: f32, lift: f32) -> [[f32; 12]; 2] {
+        let (s, c) = (angle.sin(), angle.cos());
+        // Rotation about Z through (0, 1, 0): p' = R (p - pivot) + pivot.
+        [
+            [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, lift, 0.0, 0.0, 1.0, 0.0],
+            [c, -s, 0.0, s, s, c, 0.0, 1.0 - c + lift, 0.0, 0.0, 1.0, 0.0],
+        ]
+    }
+
+    /// A 2 m tube of eight sides: the lower half on joint 0, the upper on joint 1, the middle
+    /// ring shared, one ring whose weights do not sum to one.
+    fn tube() -> MeshData {
+        let mut mesh = MeshData::default();
+        let rings: [(f32, [u16; 4], [f32; 4]); 5] = [
+            (0.0, [0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+            (0.5, [0, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+            (1.0, [0, 1, 0, 0], [0.5, 0.5, 0.0, 0.0]),
+            (1.4, [0, 1, 0, 0], [0.1, 0.3, 0.0, 0.0]),
+            (2.0, [1, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]),
+        ];
+        for (y, joints, weights) in rings {
+            for k in 0..8 {
+                let a = std::f32::consts::TAU * k as f32 / 8.0;
+                mesh.positions.push([0.2 * a.cos(), y, 0.2 * a.sin()]);
+                mesh.uvs.push([k as f32 / 8.0, y * 0.5]);
+                mesh.joints.push(joints);
+                mesh.weights.push(weights);
+            }
+        }
+        for ring in 0..rings.len() as u32 - 1 {
+            for k in 0..8 {
+                let a = ring * 8 + k;
+                let b = ring * 8 + (k + 1) % 8;
+                mesh.indices.extend([a, a + 8, b, b, a + 8, b + 8]);
+            }
+        }
+        mesh.normals = mesh.computed_normals();
+        mesh.tangents = vec![[1.0, 0.0, 0.0, -1.0]; mesh.positions.len()];
+        // One submesh over every index.
+        #[allow(clippy::single_range_in_vec_init)]
+        {
+            mesh.submeshes = vec![0..mesh.indices.len() as u32];
+        }
+        mesh
+    }
+
+    fn atlas() -> AnimTexture {
+        let mut atlas = AnimTexture::new(2, 30.0).unwrap();
+        let swing: Vec<[f32; 12]> = (0..8)
+            .flat_map(|f| rows(0.7 * (std::f32::consts::TAU * f as f32 / 8.0).sin(), 0.0))
+            .collect();
+        atlas.add_clip(11, 8.0 / 30.0, 8, &swing).unwrap();
+        let lift: Vec<[f32; 12]> = (0..5)
+            .flat_map(|f| rows(0.2, 0.3 * (std::f32::consts::TAU * f as f32 / 5.0).sin()))
+            .collect();
+        atlas.add_clip(22, 5.0 / 30.0, 5, &lift).unwrap();
+        atlas
+    }
+
+    #[test]
+    fn posed_meshes_follow_the_twin() {
+        let mesh = tube();
+        let atlas = atlas();
+        let spheres = clip_spheres(&atlas, &mesh);
+        let swing = atlas.clip(11);
+        let lift = atlas.clip(22);
+        for (clip, phase) in [(swing, 0.3), (lift, 0.75), (swing, 0.9)] {
+            let posed = crowd_posed_mesh(&mesh, &atlas, clip, phase).unwrap();
+            let mut palette = Vec::new();
+            atlas.sample_rows(clip, phase, &mut palette);
+            let (center, radius) = spheres[clip.map_or(0, |c| usize::from(c.0) + 1)];
+            for v in 0..mesh.positions.len() {
+                let p = mesh.positions[v];
+                let want = skin_point(
+                    &palette,
+                    mesh.joints[v],
+                    mesh.weights[v],
+                    Vec3::new(p[0], p[1], p[2]),
+                );
+                let got = posed.positions[v];
+                assert_eq!(got, [want.x, want.y, want.z], "vertex {v}");
+                let q = Vec3::new(got[0], got[1], got[2]);
+                assert!(
+                    (q - center).length() <= radius,
+                    "vertex {v} leaves its clip sphere"
+                );
+                let n = posed.normals[v];
+                let t = posed.tangents[v];
+                assert!((Vec3::new(n[0], n[1], n[2]).length() - 1.0).abs() < 1e-5);
+                assert!((Vec3::new(t[0], t[1], t[2]).length() - 1.0).abs() < 1e-5);
+                assert_eq!(t[3], -1.0);
+            }
+            assert!(posed.joints.is_empty() && posed.weights.is_empty());
+            assert_eq!(posed.uvs, mesh.uvs);
+            assert_eq!(posed.indices, mesh.indices);
+            assert_eq!(posed.submeshes, mesh.submeshes);
+        }
+        // The upper end swings: the posed mesh is not the bind pose.
+        let posed = crowd_posed_mesh(&mesh, &atlas, swing, 0.25).unwrap();
+        assert_ne!(posed.positions, mesh.positions);
+
+        let mut unskinned = mesh.clone();
+        unskinned.joints.clear();
+        unskinned.weights.clear();
+        assert!(matches!(
+            crowd_posed_mesh(&unskinned, &atlas, swing, 0.0),
+            Err(CharacterError::NotSkinned)
+        ));
+        let mut past = mesh.clone();
+        past.joints[3] = [2, 0, 0, 0];
+        assert!(matches!(
+            crowd_posed_mesh(&past, &atlas, swing, 0.0),
+            Err(CharacterError::CrowdJoints { mesh: 2, atlas: 2 })
+        ));
+        // A phase that is not a number reads as 0, and a clip past the atlas as the bind row.
+        assert!(crowd_posed_mesh(&mesh, &atlas, swing, f32::NAN).is_ok());
+        assert!(crowd_posed_mesh(&mesh, &atlas, Some(CrowdClip(9)), 0.5).is_ok());
     }
 }

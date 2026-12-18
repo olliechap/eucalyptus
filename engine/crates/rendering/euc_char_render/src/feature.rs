@@ -1327,6 +1327,7 @@ const KEYS: &[&str] = &[
     "r.char.debug_view",
     "r.char.lod_distances_m",
     "r.char.hero_cap",
+    "r.char.lod2_cap",
     "geo.skinning_method",
 ];
 
@@ -2522,6 +2523,11 @@ impl RenderFeature for CharacterFeature {
             .map_or((&[][..], &[][..]), |x| (&x.characters[..], &x.crowds[..]));
         self.sync_ecs(scene, extracted);
         self.sync_crowds(scene, crowds);
+        // Crowd members' forms for this frame, from the last frame's main view (CHAR-08):
+        // decided before any feature prepares, so geometry's impostor feature sees the groups
+        // whatever order the two prepare in.
+        let chain = self.shared.lock().chain;
+        self.crowds.lock().decide(scene, &chain);
         self.apply_crowd_debug_view(scene);
         let shared = self.shared.clone();
         let mut state = shared.lock();
@@ -2789,6 +2795,10 @@ impl RenderFeature for CharacterFeature {
                 self.shared.lock().chain.hero_cap = *cap as u32;
                 true
             }
+            ("r.char.lod2_cap", SettingValue::Int(cap)) if (0..=2000).contains(cap) => {
+                self.crowds.lock().lod2_cap = *cap as u32;
+                true
+            }
             (key, value) => self.shared.skinning().apply_setting(key, value),
         }
     }
@@ -2814,6 +2824,15 @@ impl RenderFeature for CharacterFeature {
                 ("crowd_drawn", crowd.drawn as u64),
                 ("crowd_batches", crowd.batches as u64),
                 ("crowd_unbaked", crowd.unbaked as u64),
+            ]);
+        }
+        // Crowd impostors' counters (CHAR-08), once a game has given the crowd a table.
+        if self.crowds.has_impostors() {
+            let split = self.crowds.impostor_stats();
+            counters.extend([
+                ("crowd_impostors", split.impostors as u64),
+                ("crowd_over_cap", split.over_cap as u64),
+                ("crowd_no_impostor", split.no_impostor as u64),
             ]);
         }
         counters

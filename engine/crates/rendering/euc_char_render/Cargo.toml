@@ -35,6 +35,9 @@ euc_lighting = { workspace = true }
 euc_verify = { workspace = true }
 # `bench_character_parts` (CHAR-22): timed with the shared bench harness (VER-26).
 euc_verify_harness = { workspace = true }
+# Crowd impostors baked in tests (CHAR-08).
+euc_geometry_build = { workspace = true }
+euc_geometry_format = { workspace = true }
 
 [lints.rust]
 unsafe_code = "forbid"

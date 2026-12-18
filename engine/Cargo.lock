@@ -1309,6 +1309,8 @@ dependencies = [
  "euc_asset_pipeline",
  "euc_ecs",
  "euc_geometry",
+ "euc_geometry_build",
+ "euc_geometry_format",
  "euc_lighting",
  "euc_math",
  "euc_physics",
