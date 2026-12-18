@@ -303,6 +303,9 @@ fn a_member_is_a_body_or_an_impostor_never_both() {
     let (Some(mut a), Some(mut b)) = (rig(true), rig(true)) else {
         return;
     };
+    // The hard switch: no cross-fade band past 80 m (CHAR-28).
+    assert!(a.set("r.char.crowd_fade_pct", SettingValue::Int(0)));
+    assert!(b.set("r.char.crowd_fade_pct", SettingValue::Int(0)));
     const SIZE: u32 = 128;
     let view = camera(SIZE);
     let walker = a.spawn(at(0.0, 0.0, -60.0), Quat::IDENTITY);

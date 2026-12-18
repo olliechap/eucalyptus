@@ -213,6 +213,11 @@ fn fs_character(in: CharOut, @builtin(front_facing) front: bool) -> GBufferOut {
     if (in.fade > 0.0 && fade_noise(in.clip.xy) < in.fade) {
         discard;
     }
+    // A crowd body in its cross-fade band (CHAR-28) keeps the pixels its impostor drops; every
+    // other draw has a share of 0.
+    if (mesh_faded_out(in.clip.xy, in.ids.y >> 8u)) {
+        discard;
+    }
     // An alpha-cut part (CHAR-20) drops what is below its cutoff; every other draw has 0.
     if (in.cutoff > 0.0 && char_opacity(in.ids.x, coverage, 0.0) < in.cutoff) {
         discard;
@@ -1268,6 +1273,9 @@ pub struct CharacterFeature {
     /// Set once a crowd body cast into a shadow view or a map: the crowd shadow counters then
     /// stay (CHAR-25).
     crowd_shadow_latch: std::sync::atomic::AtomicBool,
+    /// Set once a crowd member faded or the cap margin kept a body: the cross-fade counters
+    /// then stay (CHAR-28).
+    crowd_band_latch: std::sync::atomic::AtomicBool,
     /// The last prepared frame, for the map counter.
     prepared_frame: u64,
     /// Crowd members spawned for ECS entities, by entity bits.
@@ -1339,6 +1347,8 @@ const KEYS: &[&str] = &[
     "r.char.lod_distances_m",
     "r.char.hero_cap",
     "r.char.lod2_cap",
+    "r.char.crowd_fade_pct",
+    "r.char.lod2_cap_margin_pct",
     "geo.skinning_method",
 ];
 
@@ -2961,6 +2971,14 @@ impl RenderFeature for CharacterFeature {
                 self.crowds.lock().lod2_cap = *cap as u32;
                 true
             }
+            ("r.char.crowd_fade_pct", SettingValue::Int(pct)) if (0..=50).contains(pct) => {
+                self.crowds.lock().fade_pct = *pct as u32;
+                true
+            }
+            ("r.char.lod2_cap_margin_pct", SettingValue::Int(pct)) if (0..=50).contains(pct) => {
+                self.crowds.lock().cap_margin_pct = *pct as u32;
+                true
+            }
             (key, value) => self.shared.skinning().apply_setting(key, value),
         }
     }
@@ -3011,6 +3029,19 @@ impl RenderFeature for CharacterFeature {
                     self.crowds.shadow_stats().shadow_drawn as u64,
                 ),
                 ("crowd_map_drawn", map_drawn),
+            ]);
+        }
+        // The crowd cross-fade's counters (CHAR-28), once a member has faded or the cap margin
+        // has kept a body: a scene that never does reports what it did before.
+        let band = self.crowds.band_stats();
+        let band_latch = &self.crowd_band_latch;
+        if band.fading > 0 || band.held > 0 {
+            band_latch.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if band_latch.load(std::sync::atomic::Ordering::Relaxed) {
+            counters.extend([
+                ("crowd_fading", band.fading as u64),
+                ("crowd_cap_held", band.held as u64),
             ]);
         }
         counters

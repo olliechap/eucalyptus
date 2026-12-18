@@ -62,6 +62,37 @@
             spec: "Data formats and schemas",
         ),
         (
+            // The spec gives no crowd cross-fade width (CHAR-28). 10% of the impostor distance
+            // is 8 m at the spec's 80 m, geometry's `geo.imposter_fade_m` default.
+            key: "r.char.crowd_fade_pct",
+            name: "Crowd impostor cross-fade",
+            help: "Width of the band past the impostor distance over which a crowd body dissolves into its impostor, as a share of that distance. 0 switches at once.",
+            section: "Crowds",
+            kind: Int(min: 0, max: 50),
+            default: 10,
+            unit: "%",
+            scope: Game,
+            cost: [Gpu],
+            phase: 5,
+            live: true,
+            spec: "LOD selection",
+        ),
+        (
+            // The spec gives no margin at the crowd body limit (CHAR-28). At 10% a pedestrian
+            // must be a tenth nearer than a body to take its place.
+            key: "r.char.lod2_cap_margin_pct",
+            name: "Crowd body limit margin",
+            help: "How much nearer a crowd character must be than one already drawn as a body to take its place under the crowd body limit. Higher values swap bodies and impostors less often.",
+            section: "Crowds",
+            kind: Int(min: 0, max: 50),
+            default: 10,
+            unit: "%",
+            scope: Game,
+            phase: 5,
+            live: true,
+            spec: "LOD selection",
+        ),
+        (
             key: "r.char.sss",
             name: "Skin subsurface blur",
             help: "Blurs light under the skin of hero characters in screen space. Other characters use a cheaper lookup.",

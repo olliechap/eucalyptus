@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -37,11 +37,15 @@
 - Population tiers (CHAR-29, review): ECS characters and crowd bodies take their LOD table row
   from a `CharacterTier` component, which `euc_client`'s `client.population_tiers` writes from
   `PopulationMember.tier` and a game sets to `Player` on its pawn.
+- Crowd cross-fade (CHAR-28, review): a crowd member past the impostor distance is drawn as both
+  forms over `r.char.crowd_fade_pct` of it, split by the renderer's screen door, casting as its
+  body; bodies keep their place under `r.char.lod2_cap` by `r.char.lod2_cap_margin_pct`.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, crowd appearance from
   the seed (CHAR-26), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
-  settings other than the debug view, the `char.*` surface. Settings: 9 keys, 3 live
-  (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.lod2_cap`): `r.char.debug_view` is read, but it is a
+  settings other than the debug view, the `char.*` surface. Settings: 11 keys, 5 live
+  (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.lod2_cap`, `r.char.crowd_fade_pct`,
+  `r.char.lod2_cap_margin_pct`): `r.char.debug_view` is read, but it is a
   `Session` setting, and those are not live until they arrive with Play.
 
 ## Work packages
@@ -2040,20 +2044,327 @@ Performance budgets).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | S | CHAR-08 | todo |
+| P5 | S | CHAR-08, CHAR-25 | review |
 
-**Scope.** Filed by `reviews/p5/next-wp-after-anim10-ruling.md` (R2). CHAR-08 switches a member
-between its body and its impostor in one frame, with no margin at the LOD2 cap. Add a screen-door
-cross-fade band at the impostor distance, as geometry's instance switch has (GEOM-24), with the
-body and its impostor each keeping the texels the other drops. Add a margin at the cap, so two
-members at nearly equal distance do not trade forms every frame. Any new number is a setting in
-`character-rendering.settings.ron`, without `live` until read, and no table distance changes.
-Gate: a member walking through the switch shows no frame where its coverage drops by more than
-the band allows, and ten members at equal distance around the cap change form at most once each
-over 300 frames. Shadows in the band: CHAR-25 casts each member by its one form (a body's depth or its impostor group's). Whether both forms cast inside the band, or the shadow switches at its middle, is chosen when this is expanded. The fade does not reach shadows, as for characters.
+**Goal.** A crowd member no longer switches between its body and its impostor in one frame:
+- **The band.** An Active or Reduced member past the impostor distance is drawn as both forms
+  over a band `r.char.crowd_fade_pct` of that distance wide. The renderer's screen door splits
+  each pixel between them in sixteenths, as geometry's instances do (GEOM-25), so each form keeps
+  exactly the pixels the other drops. In the band the member casts as its body, whole; past it,
+  as its impostor.
+- **The margin.** A body keeps its place under `r.char.lod2_cap` until a member
+  `r.char.lod2_cap_margin_pct` nearer than it needs one, so members at nearly equal distance do
+  not trade forms.
 
-**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (LOD selection;
-Crowds).
+The table, its distances and the cap are unchanged. Ruling:
+`reviews/p5/char28-expansion-ruling.md` (R1 to R16).
+
+**Read first.** The ruling. Module spec: Implementation status (CHAR-08, CHAR-25, CHAR-29); LOD
+selection; Crowds; Invariants; Known traps; Human review required. In this build spec: CHAR-08,
+CHAR-25 and CHAR-29, with their `Built` paragraphs. GEOM-24 to GEOM-26 in the geometry build
+spec. Code:
+- `euc_char_render`:
+  - `src/crowd.rs`: `CrowdForm`, `CrowdImpostorStats`, `MeshEntry::grouped`, `Member`,
+    `CrowdState`, `Verdict`, `group_key`, `prepare`, `entry_words`, `push_entry`,
+    `remove_groups`, `remove_mesh_groups`, `decide`, `VS_CROWD_WGSL`;
+  - `src/feature.rs`: `DRAW_WGSL` (`vs_deformed`, `fs_character`), `KEYS`, `update_scene`,
+    `apply_setting`, `counters` (CHAR-25's latch);
+  - `src/lod.rs`: `classify`, `distances_m`;
+  - `tests/crowd_impostors.rs` (`rig`, `Rig::set`, `capture`, `covered`,
+    `a_member_is_a_body_or_an_impostor_never_both`) and `tests/crowd_shadows.rs`
+    (`shadow_depth`, `crowd_counter_names`);
+- `euc_geometry`: `band_share`, `Impostors::set_group`, `set_range` and `set_opacity`,
+  `ImpostorRange`, and in `src/impostor.rs` the WGSL `door`, `faded_out`, `fs_impostor` and
+  `fs_impostor_shadow`;
+- `euc_renderer::shaders`: `DRAW_FADE`, `draw_entry`, `draw_slot`, `draw_fade`, `screen_door`,
+  `mesh_faded_out`, `finish`, `fs_gbuffer`.
+
+**Change.**
+- `euc_char_render`:
+  - `src/crowd.rs`:
+    - each member's share and `placed`;
+    - in `decide`, the shares (R3), the cap key (R7), fading under the cap (R6), the fading groups
+      (R4) and `held`;
+    - `prepare`'s body test (R5) and `entry_words`' share;
+    - `grouped` over 17 groups;
+    - `draw_slot` in `vs_crowd` and `vs_crowd_depth`;
+    - the API below, `cap_key`, the default constants, and the module doc;
+    - two unit tests.
+  - `src/feature.rs`:
+    - the `fs_character` discard;
+    - the two keys in `KEYS` and `apply_setting`;
+    - the counters and their latch;
+    - the module doc's sentence on crowd fades.
+  - `src/lib.rs`: the exports, and the crate doc's list of what is built.
+- Tests: new `euc_char_render/tests/crowd_fade.rs`; R11's two statements in
+  `a_member_is_a_body_or_an_impostor_never_both`. No other test changes.
+- Settings: the two rows of R12, `live: true`.
+- Docs, as Step 7 lists.
+
+No `Cargo.toml`, crate, third-party dependency, golden, baseline or budget row changes.
+`euc_geometry`, `euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_animation` and `euc_client` are
+not changed.
+
+**API.**
+
+```rust
+// euc_char_render::crowd
+/// Shift of the impostor's share (1..=15, sixteenths) in the key of a crowd mesh's group of
+/// members fading in their cross-fade band (CHAR-28). Such groups never cast.
+pub const CROWD_GROUP_FADE_SHIFT: u32 = 33;
+/// The cross-fade band and the cap margin at the last decision (CHAR-28).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrowdBandStats {
+    /// Members drawn as both forms, in their band.
+    pub fading: u32,
+    /// Bodies the margin kept under `r.char.lod2_cap` over a nearer newcomer.
+    pub held: u32,
+}
+impl Crowds {
+    /// The impostor's share, in sixteenths, of a member drawn as both forms at the last
+    /// decision; 0 when it is drawn as one.
+    pub fn band_share(&self, id: CrowdId) -> Option<u32>;
+    pub fn band_stats(&self) -> CrowdBandStats;
+}
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and
+say so in the PR.
+
+**Steps.**
+1. **The settings and the pure parts** (R3, R7, R12): the keys, the constants, `cap_key`, and
+   the share helper (`band_share(d - D, D * pct / 100.0, slot)`). Then the unit tests, and
+   `cargo test -p euc_char_render`. Every existing test must pass unchanged at this step.
+2. **The band** (R3 to R6): shares in `decide`, fading groups, `prepare` and the words, the
+   shader lines. Then R11's two statements, and `a_member_walking_through_the_band_keeps_its_
+   pixels` and `the_band_loses_at_most_a_share_a_frame`.
+3. **Shadows and the cap** (R6, R8): the body test in the shadow lists and `map_members`, and
+   fading under the cap. Then `a_fading_member_casts_its_body_and_takes_a_cap_place`.
+4. **The margin** (R7): `placed`, the key, `held`. Then
+   `ten_members_at_the_cap_change_form_at_most_once`, the gate.
+5. **Counters** (R10). Then the counter part of the shadow test.
+6. **Checks**: every command under Done when, the web profile run included.
+7. **Docs** (R15):
+   - **Module spec.**
+     - A new Implementation status paragraph, "Done (crowd cross-fade and cap margin, CHAR-28,
+       in review)", in the terms above, with the measured numbers. It records the items of
+       ruling R14 for a person, and is provisional on CHAR-07, CHAR-08 and CHAR-25 (and
+       ANIM-11).
+     - In the CHAR-08 paragraph, after "stay bodies", add: "(with a cross-fade band past the
+       impostor distance and a margin at the cap since CHAR-28, below)".
+     - "Still to do":
+       - "a cross-fade and a cap margin at the crowd impostor switch (CHAR-28)" becomes "a fade
+         at the crowd cap switch and at a tier change (CHAR-31)";
+       - the list of read `r.char.*` settings gains `r.char.crowd_fade_pct` and
+         `r.char.lod2_cap_margin_pct`.
+     - "LOD selection", after the P5 budgets paragraph, one paragraph: "Crowd bodies and their
+       impostors (CHAR-28): an Active or Reduced crowd member past the impostor distance is drawn
+       as both forms over a band `r.char.crowd_fade_pct` of that distance wide, split pixel by
+       pixel by the renderer's screen door as geometry's instances are, and casts as its body
+       until it leaves the band. A body keeps its place under `r.char.lod2_cap` until a member
+       `r.char.lod2_cap_margin_pct` nearer needs it. Neither changes the table."
+
+     Do not edit the LOD table, the Data formats CVars line, "Risks and open questions", Design
+     decisions, Human review required or the Definition of done boxes.
+   - **Build spec.**
+     - This WP's Status and its `Built` paragraph.
+     - "Where the code stands":
+       - a bullet;
+       - "Settings: 9 keys, 3 live (…)" becomes "Settings: 11 keys, 5 live
+         (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.lod2_cap`,
+         `r.char.crowd_fade_pct`, `r.char.lod2_cap_margin_pct`)".
+     - The Level now row gains "crowd cross-fade (CHAR-28)".
+     - CHAR-31 appended after CHAR-30.
+   - **`progress.md` and `docs/what-to-use.md`**, as the ruling's list says.
+
+**Tests.** Generated neutral data only: `crowd_impostors.rs`'s bent tube, atlas, bake and rig
+(copied into the new file, with `crowd_shadows.rs`'s `shadow_depth` and `crowd_counter_names`),
+grey materials, no names from any game. GPU tests return early with no adapter. Views are 60°
+(the reference field of view), so screen-size distances are distances to the tube's sphere
+centre. Unless a test says otherwise, `r.char.lod_distances_m` is set to "1, 2, 6". That puts
+the impostor column at 6 m, and the default band at 6 to 6.6 m, where a 2 m tube in a 256 × 256
+view is about 70 rows tall.
+
+Coverage comes from captures:
+- an `Albedo` capture's pixels that differ from the empty scene's;
+- a body's pixels are those of the `InstanceIds` capture that differ from the empty scene's.
+  The G-buffer holds `slot + 1` for a body and 0 for an impostor, as for nothing.
+
+Twins:
+- B, the body: a rig whose member is `Player`, so it is a body at any distance;
+- I, the impostor: a rig whose member is `Minimal`, so it is an impostor at any distance;
+- F, the fading member: an `Active` member.
+
+All three have the same transform, clip, frozen phase and heading.
+
+`euc_char_render` (unit, `src/crowd.rs`):
+- `cap_keys_favour_incumbents_by_the_margin`:
+  - with 10%, an incumbent at 50 m keys at 45 m: a newcomer at 44.9 m sorts before it, one at
+    45.1 m after it;
+  - with 0%, the key is the distance;
+  - a NaN distance sorts after every finite one under `total_cmp`.
+- `crowd_band_shares_follow_geometry`, for D = 80 and 10%:
+  - 0 at 79.9 m;
+  - 1 at 80 m;
+  - 8 at 84 m;
+  - 15 at 87.9 m;
+  - 0 at 88 m;
+  - 0 for every distance at 0%, and with D at 0;
+  - 0 for a slot above `DRAW_FADE_MAX_SLOT`.
+
+`euc_char_render/tests/crowd_fade.rs` (GPU):
+- `a_member_walking_through_the_band_keeps_its_pixels`: F, B and I walk from 5.6 m to 7.0 m and
+  back, 0.02 m a frame, in lockstep (140 frames). On every frame:
+  - **No hole.** Every pixel both B and I cover is covered in F.
+  - **Nothing extra.** Every pixel covered in F is covered by B or I.
+  - **The form and the share.**
+    - `form` is `Body` and `band_share` 0 before 6 m;
+    - `form` is `Impostor` from 6 m;
+    - `band_share` equals `euc_geometry::band_share(d - 6.0, 0.6, slot)` at the member's
+      distance;
+    - the share never changes by more than 1 between frames;
+    - `form` changes exactly twice.
+  - **The split.** Where B and I both cover at least 500 pixels, the share of them F draws as its
+    body is within 0.08 of `(16 - s) / 16`, with s the share. It is 1 for a `Body` frame, and 0
+    for an `Impostor` frame past the band.
+  - On frames with a share, `band_stats().fading` is 1, `impostor_members` holds the member,
+    and its body is in the batch.
+  - The PR prints the B ∩ I, B \ I and I \ B pixel counts at 6.3 m.
+- `the_band_loses_at_most_a_share_a_frame` (**the Scope's coverage gate**). F, B and I stand still
+  at 6.2 m. B and I are captured once. The column walks instead: `r.char.lod_distances_m` is set to
+  "1, 2, X" for X from 7.0 down to 5.4 and back, 0.02 a frame (160 frames), so the member passes
+  through the whole band both ways.
+  - With n = |B △ I|, assert n ≥ 24. Otherwise the test cannot see a pop: stop condition 6.
+  - On every frame, the no-hole and nothing-extra checks above hold.
+  - On every frame, `lost`, the pixels covered last frame and not this one, is at most
+    `max(ceil(n / 8), 4)`. A share step moves about n/16.
+  - The same walk with `r.char.crowd_fade_pct` 0 has a frame with `lost` ≥ `ceil(n / 2)`: the
+    hard switch the band removes.
+  - The PR prints the largest `lost` of each run.
+- `a_fading_member_casts_its_body_and_takes_a_cap_place`, with a shadow view on the member, as
+  `crowd_shadows.rs` makes one.
+  - **Shadows.**
+    - At 6.3 m (share 8): `shadow_stats()` is `{ casting: 1, shadow_drawn: 1 }`, and geometry's
+      `impostor.shadow_drawn` does not grow over a frame.
+    - At 6.3 m, the shadow view's depth equals B's exactly. The fade does not reach the shadow.
+    - At 6.3 m, `set_range` on key `mesh | 8 << CROWD_GROUP_FADE_SHIFT` is accepted and on
+      `mesh` is refused, and the scope has one group.
+    - At 6.7 m: `band_share` is 0, `shadow_stats().casting` is 0, and `impostor.shadow_drawn`
+      grows.
+    - With `set_cast_shadow(false)` at 6.3 m: still one group at the same key, and casting 0.
+  - **The cap.**
+    - A member at 3 m and F at 6.3 m. With `r.char.lod2_cap` at 2, `stats().drawn` is 2,
+      `band_stats().fading` is 1, `impostor_stats().impostors` is 1, and `drawn + culled +
+      impostors == members + fading`.
+    - With the cap at 1, F's `band_share` is 0, `fading` is 0, `over_cap` is 0 and `drawn` is 1.
+  - **Tiers.** At 6.3 m, a `Minimal` member's `band_share` is 0, a `Player`'s form is `Body`,
+    and a `Reduced` one's share is 8.
+  - **Settings.**
+    - `r.char.crowd_fade_pct` at 0 makes F at 6.3 m an impostor alone.
+    - `r.char.crowd_fade_pct` at 50 makes it fade at 8.9 m.
+    - For both keys, 0 and 50 are accepted, and -1, 51 and `Float(10.0)` are refused.
+  - **Counters.**
+    - Before any member has faded, with the table and no shadow view, `crowd_counter_names` is
+      CHAR-08's seven exactly.
+    - After a frame with F in its band, `crowd_fading` (1) and `crowd_cap_held` (0) appear.
+    - They stay, at 0, once F leaves the band.
+- `ten_members_at_the_cap_change_form_at_most_once` (**the Scope's cap gate**):
+  - Ten members on a 40 m arc in one 96 × 96 view (headings −13.5° to 13.5°, 3° apart), at the
+    default column, with `r.char.lod2_cap` at 5.
+  - Each frame, member k's distance is `40 × (1 + 0.01 × sin(2π t / 23 + 0.7 k))`.
+  - Over 300 frames after the first:
+    - each member's `form` changes at most once;
+    - from the second decision on, exactly 5 are bodies on every frame (`stats().drawn` 5,
+      `impostor_stats().over_cap` 5);
+    - `band_stats().held` is above 0 on some frame.
+  - The same run with `r.char.lod2_cap_margin_pct` at 0 has more than 20 form changes, so the
+    test can see the trade it prevents.
+  - Then, at the default margin:
+    - an impostor member moved to 30 m is a body on the next frame, and exactly one incumbent
+      becomes an impostor;
+    - one moved to 37 m (within the margin) stays an impostor;
+    - one set to `Player` is a body on the next frame.
+
+`euc_char_render/tests/crowd_impostors.rs`: R11's two statements.
+
+**Settings.** `r.char.crowd_fade_pct` (Int 0 to 50, default 10, `%`) and
+`r.char.lod2_cap_margin_pct` (Int 0 to 50, default 10, `%`) are added with `live: true`, as R12
+writes them. No other row changes. `cargo run -p xtask -- check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_char_render` (unit, `crowd_fade`, `crowd_impostors`, `crowd_shadows`, `ecs`,
+  `ecs_tiers`, `crowds`, `bench_crowd`, and every existing test)
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_fade --test crowd_impostors --test crowds`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_geometry --test impostor` (unchanged)
+- `cargo test -p euc_client --test crowd_frames --test population_tiers` (unchanged)
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - the only edit to an existing test is R11's two statements, and no expectation changed;
+  - no `Cargo.toml` changed;
+  - `euc_geometry`, `euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_animation` and
+    `euc_client` are untouched;
+  - the settings file gained exactly the two rows;
+  - no golden, baseline, budget row or protected path changed.
+
+**Review.**
+- Each pixel both forms cover shows exactly one. The body drops `screen_door < s/16` through
+  `mesh_faded_out`, and the impostor's group at opacity `s/16` keeps exactly those. The share is
+  decided once a frame in `decide`.
+- Character draws and non-fading bodies take the new discard with a share of 0.
+- Fading groups never cast. The shadow view lists and `map_members` carry plain entries, so no
+  fade reaches a shadow.
+- The cap stays a hard count. Players come first, and fading bodies take places.
+- With both settings at 0, forms, groups, keys, stats and counters are CHAR-08's and CHAR-25's.
+- The table's rows, distances and cap default are unchanged, and no Open section is edited.
+- Nothing is allocated per member per frame beyond the placements each group is handed, as
+  CHAR-08's groups are.
+
+**Built.** Provisional on: CHAR-07, CHAR-08 and CHAR-25 (`review`), and through CHAR-07 ANIM-11
+(`review`); it sits on CHAR-29's code. As the Change list says, in `euc_char_render` only:
+- `crowd.rs`: each member's `share` and `placed`; `decide` gives Active and Reduced members past
+  the column their share from `euc_geometry::band_share` (`crowd_band_share`), sorts body
+  candidates by `cap_key` (an incumbent's distance less the margin), drops the share of a fading
+  member past the cap, counts `held`, and writes up to 17 groups a mesh (fading ones keyed
+  `mesh | s << CROWD_GROUP_FADE_SHIFT`, at opacity `s / 16`, casting none); `prepare` draws a body
+  for a `Body` member or a fading one, the G-buffer list's word 0 a `draw_entry(slot, 0, share)`
+  and the shadow lists' and `map_members`' plain slots; `vs_crowd` and `vs_crowd_depth` read
+  `draw_slot`. `Crowds::band_share`, `Crowds::band_stats` and `CrowdBandStats` are new.
+- `feature.rs`: `fs_character`'s `mesh_faded_out` discard, the two keys in `KEYS` and
+  `apply_setting` (0..=50, `Int` only), and `crowd_fading` and `crowd_cap_held` behind their
+  latch.
+- Tests: two unit tests (`cap_keys_favour_incumbents_by_the_margin`,
+  `crowd_band_shares_follow_geometry`), `tests/crowd_fade.rs` (4 GPU tests), and R11's two
+  statements in `a_member_is_a_body_or_an_impostor_never_both`. No other test changed.
+
+Measured on lavapipe:
+- the walk through the band (256 × 256): no hole and nothing extra on any of 141 frames; at
+  6.3 m the twins share 1162 pixels, 26 are the body's alone and 2 the impostor's alone; the
+  body's share of the common pixels is within 0.0065 of `(16 - s) / 16` on every frame;
+- the column walk: |B △ I| is 27 pixels; the most pixels lost in a frame is 4 with the band
+  (the bound is 4) and 21 with `r.char.crowd_fade_pct` at 0;
+- the cap: with the margin, none of the ten members changes form over 300 frames and `held`
+  reaches 5; with margin 0 they change form 262 times.
+
+Two readings, recorded for a person:
+- The walk test's "the share never changes by more than 1 between frames" is read on the
+  impostor's share of the member's pixels (0 as a body, the share in the band, 16 past it):
+  geometry's `band_share` steps from 15 to 0 at the band's far end, which is one sixteenth of
+  the pixels.
+- The column walk runs in a 384 × 384 view, as stop condition 6 allows: at 256 × 256 the
+  twins differ by 33 pixels and one frame lost 6, over the bound of 5, from the screen door's
+  spread over so few pixels.
+
+Person check for VER-23 (R14): on a real GPU with TAA, the band reads as a dissolve, the shadow
+swap at the band's far end is not seen, and bodies and impostors do not visibly trade places at
+the cap. CHAR-07's, CHAR-08's, CHAR-25's and CHAR-29's person checks carry forward. Recorded for
+a person, not decided: the two defaults (10% band, 10% margin); fading bodies count under
+`r.char.lod2_cap`; the shadow switches at the band's far end; cap and tier switches still pop
+until CHAR-31; incumbency survives a camera cut.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (LOD
+selection; Crowds).
 
 ### CHAR-29 Population tiers on ECS characters and crowd bodies
 
@@ -2358,6 +2669,24 @@ still starts.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
 Integration points: geometry, lighting-gi).
+
+### CHAR-31 Crowd fade at the cap and tier switches
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-28 | todo |
+
+**Scope.** Filed by `reviews/p5/char28-expansion-ruling.md` (R2). CHAR-28 cross-fades a crowd
+member over a distance band and keeps bodies under `r.char.lod2_cap` by a margin, but a member
+the cap turns, or whose tier changes (for example Active to Minimal near the camera), still
+switches between its body and its impostor in one frame. Fade those switches over a short time
+with CHAR-28's complementary screen door: a per-member fade timer, a setting for its length, and
+a rule for how far fading bodies may run over the cap while they fade. Gate: a member the cap
+turns, and one made Minimal at 40 m, show no frame whose coverage loss exceeds one share step,
+and the bodies drawn never exceed the cap by more than the rule allows.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (LOD
+selection; Crowds).
 
 ## Module rules for implementers
 
