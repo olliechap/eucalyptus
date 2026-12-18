@@ -246,6 +246,9 @@ impl AssetDb {
             ..OpenStats::default()
         };
         let mut duplicates = Vec::new();
+        // Every sidecar's edges go in as one batch, and the cook cycles come from one full
+        // pass at the end rather than upkeep per sidecar.
+        db.graph.begin_batch();
         for meta_path in metas {
             let source = meta_path.with_extension("");
             let Some(rel) = relative(content_root, &source) else {
@@ -295,6 +298,7 @@ impl AssetDb {
             }
             db.insert_from_meta(&rel, meta);
         }
+        db.graph.end_batch_full();
         if write {
             IndexCache::save(content_root, &fresh);
         }
@@ -1266,8 +1270,9 @@ impl WriteTxn<'_> {
             }
         }
 
-        // Then the index.
+        // Then the index, with every edge change in one batch of cycle upkeep.
         let changed: Vec<AssetId> = staged.keys().copied().collect();
+        db.graph.begin_batch();
         for (id, from, to) in moves {
             db.by_path.remove(&from);
             db.redirects.insert(from.clone(), id);
@@ -1322,6 +1327,7 @@ impl WriteTxn<'_> {
                 }
             }
         }
+        db.graph.end_batch();
         let on_save = if db.settings.validate_on_save {
             let live: Vec<AssetId> = changed
                 .iter()
