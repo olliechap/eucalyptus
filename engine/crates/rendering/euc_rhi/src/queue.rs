@@ -335,7 +335,9 @@ impl Timeline {
             }
             breadcrumbs.push_back(slot);
         }
-        if let Ok(mut indices) = self.indices.lock() {
+        // wgpu 31: `None` is a submission that never reached the driver (a lost device), so
+        // there is no index to wait on; a wait for its serial polls the device as a whole.
+        if let (Some(index), Ok(mut indices)) = (index, self.indices.lock()) {
             indices.push_back((serial, index));
             while indices.len() > 64 {
                 indices.pop_front();
