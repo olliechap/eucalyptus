@@ -210,9 +210,43 @@ pub(crate) struct HandleMaps {
     collider_routes: BTreeMap<ColliderHandle, (RegionId, ColliderHandle)>,
     retired_bodies: BTreeMap<(RegionId, BodyHandle), (BodyHandle, u64)>,
     retired_colliders: BTreeMap<(RegionId, ColliderHandle), (ColliderHandle, u64)>,
+    /// Static batches' home regions by their handles' index (PHYS-06b): each batch's body
+    /// generation and part count. A batch's handles are its own in every region, so they pass
+    /// through the maps unchanged.
+    batches: BTreeMap<u32, Vec<(u32, u32, RegionId)>>,
 }
 
 impl HandleMaps {
+    /// A static batch's handles live in `region` (PHYS-06b).
+    pub(crate) fn add_batch(&mut self, region: RegionId, body: BodyHandle, parts: u32) {
+        self.batches
+            .entry(body.index())
+            .or_default()
+            .push((body.generation(), parts, region));
+    }
+
+    pub(crate) fn remove_batch(&mut self, body: BodyHandle) {
+        if let Some(v) = self.batches.get_mut(&body.index()) {
+            v.retain(|(g, _, _)| *g != body.generation());
+            if v.is_empty() {
+                self.batches.remove(&body.index());
+            }
+        }
+    }
+
+    /// The home region of the batch a body or part handle names: the body has the batch's
+    /// generation, part `i` the generation after it plus `i`.
+    fn batch_region(&self, index: u32, generation: u32, part: bool) -> Option<RegionId> {
+        self.batches.get(&index)?.iter().find_map(|(g, parts, r)| {
+            let ok = if part {
+                generation.wrapping_sub(g.wrapping_add(1)) < *parts
+            } else {
+                generation == *g
+            };
+            ok.then_some(*r)
+        })
+    }
+
     pub(crate) fn add_body(&mut self, region: RegionId, inner: BodyHandle, body: BodyHandle) {
         self.bodies.insert((region, inner), body);
         self.body_routes.insert(body, (region, inner));
@@ -257,6 +291,9 @@ impl HandleMaps {
 
     /// The engine's handle of a region's body, live or retired.
     pub(crate) fn body(&self, region: RegionId, inner: BodyHandle) -> Option<BodyHandle> {
+        if crate::static_batch::is_batch_index(inner.index()) {
+            return Some(inner);
+        }
         let key = (region, inner);
         self.bodies
             .get(&key)
@@ -269,6 +306,9 @@ impl HandleMaps {
         region: RegionId,
         inner: ColliderHandle,
     ) -> Option<ColliderHandle> {
+        if crate::static_batch::is_batch_index(inner.index()) {
+            return Some(inner);
+        }
         let key = (region, inner);
         self.colliders
             .get(&key)
@@ -278,6 +318,11 @@ impl HandleMaps {
 
     /// Where a live engine body is: its region and the region's handle.
     pub(crate) fn body_route(&self, body: BodyHandle) -> Option<(RegionId, BodyHandle)> {
+        if crate::static_batch::is_batch_index(body.index()) {
+            return self
+                .batch_region(body.index(), body.generation(), false)
+                .map(|r| (r, body));
+        }
         self.body_routes.get(&body).copied()
     }
 
@@ -286,6 +331,11 @@ impl HandleMaps {
         &self,
         collider: ColliderHandle,
     ) -> Option<(RegionId, ColliderHandle)> {
+        if crate::static_batch::is_batch_index(collider.index()) {
+            return self
+                .batch_region(collider.index(), collider.generation(), true)
+                .map(|r| (r, collider));
+        }
         self.collider_routes.get(&collider).copied().or_else(|| {
             self.retired_colliders
                 .iter()

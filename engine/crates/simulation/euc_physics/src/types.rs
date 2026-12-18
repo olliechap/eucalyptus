@@ -59,6 +59,10 @@ handle!(
     /// A joint between two bodies, or between a body and the world.
     JointHandle
 );
+handle!(
+    /// A static collider batch in one [`crate::PhysicsWorld`] (PHYS-06b).
+    StaticBatchId
+);
 
 /// Errors at the crate boundary. Bad content and bad input come back as values.
 #[derive(Error, Debug, Clone, PartialEq)]

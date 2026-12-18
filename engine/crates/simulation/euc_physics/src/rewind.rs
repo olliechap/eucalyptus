@@ -35,7 +35,9 @@ use crate::query_regions::{RegionPart, RegionParts};
 use crate::region::{HandleMaps, RegionGrid, RegionId};
 use rapier3d::parry::query::Ray as PRay;
 
-use crate::query::{LeafGroups, QueryEntry, QueryFilter, QueryTree, Ray, RayHit, SceneQuery};
+use crate::query::{
+    LeafGroups, QueryEntry, QueryFilter, QueryTree, Ray, RayHit, SceneQuery, NO_PART,
+};
 use crate::types::{
     BodyHandle, BodyKind, ColliderHandle, CollisionLayer, PhysicsError, PhysicsMaterialId,
 };
@@ -1170,6 +1172,7 @@ fn query_entry(collider: ColliderHandle, r: &ColliderRecord, pose: Pose) -> Quer
         hit_relevant: true,
         // Rewound entries answer hit checks only; no character moves against them.
         character: false,
+        part: NO_PART,
     }
 }
 

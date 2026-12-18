@@ -1,0 +1,405 @@
+//! Static collider batches (PHYS-06b): a cell's static colliders as one prebuilt unit.
+//!
+//! [`PreparedStaticBatch::prepare`] runs on any thread and touches no world. It builds the
+//! batch's backend shapes, one backend compound per layer and material for its primitive and
+//! convex parts (a cooked convex decomposition's hulls go into it too), a backend shape of its
+//! own for each triangle mesh or height field part (a backend compound holds no composite
+//! children), and the query tree over every part. [`crate::PhysicsWorld::insert_static_batch`]
+//! then adds one fixed backend body with those colliders and one leaf to the world's top-level
+//! static query tree: no work in proportion to the batch's parts.
+//!
+//! A batch's query entries carry handles taken from the content hash of its bytes, so they are
+//! known before the batch meets a world and are the same on every machine. The body's index is
+//! `0x8000_0000 | h0` (the top bit marks a batch handle, which no backend arena reaches) with
+//! generation `h1`; part `i`'s collider has the same index and generation `h1 + 1 + i`.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use euc_math::{DVec3, Quat, Vec3, WorldPos};
+use euc_physics_format::{canonical_static_batch, encode_static_batch, PartShape, StaticBatchData};
+use rapier3d::math::{Pose, Vector};
+use rapier3d::parry::shape::SharedShape;
+
+use crate::convert::{rot, shared_shape};
+use crate::cooked::{backend_shape, CookedShapeRef};
+use crate::query::{QueryEntry, QueryTree};
+use crate::region::{RegionGrid, RegionId, SEAM_MARGIN_M};
+use crate::types::{
+    unit_quat, BodyHandle, BodyKind, ColliderHandle, CollisionLayer, LayerMask, PhysicsError,
+    PhysicsMaterialId, ShapeRef,
+};
+
+/// The top bit of a handle's index: a static batch's body or part (PHYS-06b).
+pub(crate) const BATCH_INDEX_BIT: u32 = 0x8000_0000;
+
+/// Whether a body or collider handle index names a static batch's body or part.
+pub(crate) fn is_batch_index(index: u32) -> bool {
+    index & BATCH_INDEX_BIT != 0
+}
+
+/// One backend collider of a batch, posed relative to the batch origin.
+pub(crate) struct BatchCollider {
+    pub shape: SharedShape,
+    pub pose: Pose,
+    pub layer: CollisionLayer,
+    pub material: PhysicsMaterialId,
+}
+
+pub(crate) struct Prepared {
+    pub origin: WorldPos,
+    /// The point the query entries are posed from: the home region's origin on a grid, the
+    /// world origin `(0, 0, 0)` without one.
+    pub frame: WorldPos,
+    pub grid: Option<RegionGrid>,
+    pub home: RegionId,
+    pub min: WorldPos,
+    pub max: WorldPos,
+    pub body: BodyHandle,
+    pub parts: u32,
+    pub layers: LayerMask,
+    pub tree: Arc<QueryTree>,
+    pub colliders: Vec<BatchCollider>,
+    pub memory: usize,
+}
+
+/// A static collider batch built and ready to insert: `Send + Sync`, cheap to clone, and
+/// insertable into any number of worlds built with the grid (or no grid) it was prepared for.
+#[derive(Clone)]
+pub struct PreparedStaticBatch(pub(crate) Arc<Prepared>);
+
+impl std::fmt::Debug for PreparedStaticBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedStaticBatch")
+            .field("origin", &self.0.origin)
+            .field("parts", &self.0.parts)
+            .field("colliders", &self.0.colliders.len())
+            .finish()
+    }
+}
+
+fn bad(why: impl Into<String>) -> PhysicsError {
+    PhysicsError::InvalidShape(format!("static batch: {}", why.into()))
+}
+
+/// What a part's shape is to the backend: a child of its layer's compound, several children
+/// (a cooked convex decomposition), or a collider of its own.
+enum Backend {
+    Child(SharedShape),
+    Children(Vec<(Pose, SharedShape)>),
+    Own(SharedShape),
+}
+
+impl PreparedStaticBatch {
+    /// Checks and builds a batch. `grid` is the region grid of the worlds it will go into, or
+    /// `None` for worlds without one. On a grid the batch must lie within its home region's
+    /// core plus [`SEAM_MARGIN_M`] on x and z (the home region is the one whose core holds the
+    /// batch origin). Deterministic: the same data gives the same batch on any thread.
+    pub fn prepare(
+        data: &StaticBatchData,
+        grid: Option<&RegionGrid>,
+    ) -> Result<PreparedStaticBatch, PhysicsError> {
+        let canon = canonical_static_batch(data).map_err(|e| bad(e.to_string()))?;
+        if !canon.origin.iter().all(|v| v.is_finite()) {
+            return Err(bad("the origin is not finite"));
+        }
+        if canon.parts.is_empty() {
+            return Err(bad("no parts"));
+        }
+        let bytes = encode_static_batch(&canon).map_err(|e| bad(e.to_string()))?;
+        let hash = blake3::hash(&bytes);
+        let h = hash.as_bytes();
+        let h0 = u32::from_le_bytes([h[0], h[1], h[2], h[3]]);
+        let h1 = u32::from_le_bytes([h[4], h[5], h[6], h[7]]);
+        let index = BATCH_INDEX_BIT | (h0 & !BATCH_INDEX_BIT);
+        let body = BodyHandle::new(index, h1);
+
+        let origin = WorldPos(DVec3::new(
+            canon.origin[0],
+            canon.origin[1],
+            canon.origin[2],
+        ));
+        let (frame, home) = match grid {
+            Some(g) => {
+                let home = g.region_of(origin);
+                (g.origin(home), home)
+            }
+            None => (WorldPos::ORIGIN, RegionId::ZERO),
+        };
+
+        let mut cooked = Vec::with_capacity(canon.shapes.len());
+        for (i, s) in canon.shapes.iter().enumerate() {
+            let c = CookedShapeRef::decode(s).map_err(|e| bad(format!("shape {i}: {e}")))?;
+            let shape = backend_shape(&c)?;
+            crate::convert::check_caps(&*shape.0).map_err(|e| bad(format!("shape {i}: {e}")))?;
+            cooked.push((c, shape));
+        }
+
+        // The batch origin in the entries' frame, in f64.
+        let at = origin.0;
+        let fr = frame.0;
+        let mut entries = Vec::with_capacity(canon.parts.len());
+        let mut groups: BTreeMap<(u8, u16), Vec<(Pose, SharedShape)>> = BTreeMap::new();
+        let mut colliders = Vec::new();
+        let mut layers = LayerMask::NONE;
+        for (i, p) in canon.parts.iter().enumerate() {
+            let what = |w: &str| format!("part {i}: {w}");
+            let layer = CollisionLayer::new(p.layer).ok_or_else(|| bad(what("layer")))?;
+            let material = PhysicsMaterialId(p.material);
+            let [x, y, z, w] = p.rotation;
+            let q = unit_quat("rotation", Quat { x, y, z, w })
+                .map_err(|e| bad(what(&e.to_string())))?;
+            let [tx, ty, tz] = p.translation;
+            let local = Pose::from_parts(Vector::new(tx, ty, tz), rot(q));
+            let (shape, backend, triangle_materials) = match p.shape {
+                PartShape::Cooked(s) => {
+                    let (c, shape) = &cooked[s as usize];
+                    let backend = if let Some(compound) = shape.as_compound() {
+                        Backend::Children(
+                            compound
+                                .shapes()
+                                .iter()
+                                .map(|(pose, child)| (local * *pose, child.clone()))
+                                .collect(),
+                        )
+                    } else if shape.as_trimesh().is_some() || shape.as_heightfield().is_some() {
+                        Backend::Own(shape.clone())
+                    } else {
+                        Backend::Child(shape.clone())
+                    };
+                    (shape.clone(), backend, c.triangle_materials().cloned())
+                }
+                prim => {
+                    let s =
+                        shared_shape(&primitive(prim)).map_err(|e| bad(what(&e.to_string())))?;
+                    (s.clone(), Backend::Child(s), None)
+                }
+            };
+            match backend {
+                Backend::Child(s) => groups
+                    .entry((p.layer, p.material))
+                    .or_default()
+                    .push((local, s)),
+                Backend::Children(c) => groups.entry((p.layer, p.material)).or_default().extend(c),
+                Backend::Own(s) => colliders.push(BatchCollider {
+                    shape: s,
+                    pose: local,
+                    layer,
+                    material,
+                }),
+            }
+            layers = layers.with(layer);
+            // The part's pose in the entries' frame: the sum in f64, then rounded once.
+            let t = DVec3::new(
+                at.x - fr.x + f64::from(tx),
+                at.y - fr.y + f64::from(ty),
+                at.z - fr.z + f64::from(tz),
+            );
+            let pose = Pose::from_parts(Vector::new(t.x as f32, t.y as f32, t.z as f32), rot(q));
+            let part = i as u32;
+            entries.push(QueryEntry {
+                collider: ColliderHandle::new(index, h1.wrapping_add(1).wrapping_add(part)),
+                body,
+                kind: BodyKind::Static,
+                entity: None,
+                aabb: shape.compute_aabb(&pose),
+                shape,
+                pose,
+                layer,
+                sensor: false,
+                user_tag: p.user_tag,
+                material,
+                triangle_materials,
+                hit_relevant: false,
+                character: false,
+                part,
+            });
+        }
+        // One compound per layer and material, in that order, before the parts of their own.
+        let mut compounds: Vec<BatchCollider> = groups
+            .into_iter()
+            .map(|((layer, material), shapes)| {
+                let layer = CollisionLayer::new(layer).unwrap_or_default();
+                let shape = if shapes.len() == 1 && shapes[0].0 == Pose::IDENTITY {
+                    shapes[0].1.clone()
+                } else {
+                    SharedShape::compound(shapes)
+                };
+                BatchCollider {
+                    shape,
+                    pose: Pose::IDENTITY,
+                    layer,
+                    material: PhysicsMaterialId(material),
+                }
+            })
+            .collect();
+        compounds.append(&mut colliders);
+
+        let parts = entries.len() as u32;
+        let tree = QueryTree::new(entries);
+        let aabb = tree.bounds().ok_or_else(|| bad("no parts"))?;
+        let min = frame.offset(Vec3::new(aabb.mins.x, aabb.mins.y, aabb.mins.z));
+        let max = frame.offset(Vec3::new(aabb.maxs.x, aabb.maxs.y, aabb.maxs.z));
+        if let Some(g) = grid {
+            let (lo, hi) = g.bounds(home);
+            let m = SEAM_MARGIN_M;
+            let inside = min.0.x >= lo.0.x - m
+                && max.0.x <= hi.0.x + m
+                && min.0.z >= lo.0.z - m
+                && max.0.z <= hi.0.z + m;
+            if !inside {
+                return Err(bad(format!(
+                    "its bounds {min:?} to {max:?} leave region {home:?}'s core plus the \
+                     {SEAM_MARGIN_M} m margin"
+                )));
+            }
+        }
+        let memory = std::mem::size_of::<Prepared>()
+            + tree.memory_bytes()
+            + compounds.len() * std::mem::size_of::<BatchCollider>()
+            + canon.shapes.iter().map(Vec::len).sum::<usize>()
+            // A compound's own hierarchy, about two nodes per child.
+            + canon.parts.len() * 2 * 64;
+        Ok(PreparedStaticBatch(Arc::new(Prepared {
+            origin,
+            frame,
+            grid: grid.copied(),
+            home,
+            min,
+            max,
+            body,
+            parts,
+            layers,
+            tree: Arc::new(tree),
+            colliders: compounds,
+            memory,
+        })))
+    }
+
+    /// The batch's bounds in world space.
+    pub fn bounds(&self) -> (WorldPos, WorldPos) {
+        (self.0.min, self.0.max)
+    }
+
+    /// About how many bytes the prepared batch holds: its query tree, its backend shapes and
+    /// the cooked shapes' bytes.
+    pub fn memory_bytes(&self) -> usize {
+        self.0.memory
+    }
+
+    /// How many parts the batch has.
+    pub fn parts(&self) -> u32 {
+        self.0.parts
+    }
+
+    /// The handle every query hit on this batch names as its body.
+    pub fn body(&self) -> BodyHandle {
+        self.0.body
+    }
+
+    /// The collider handle a query hit on part `part` names.
+    pub fn part_collider(&self, part: u32) -> ColliderHandle {
+        let b = self.0.body;
+        ColliderHandle::new(b.index(), b.generation().wrapping_add(1).wrapping_add(part))
+    }
+
+    /// Whether this batch's handles and another's could name the same part: the same index
+    /// and overlapping generation runs. Identical content always does.
+    pub(crate) fn clashes(&self, other: &Prepared) -> bool {
+        let (a, b) = (&*self.0, other);
+        if a.body.index() != b.body.index() {
+            return false;
+        }
+        // Each run is `generation ..= generation + parts`, wrapping.
+        let within = |start: u32, len: u32, x: u32| x.wrapping_sub(start) <= len;
+        within(a.body.generation(), a.parts, b.body.generation())
+            || within(b.body.generation(), b.parts, a.body.generation())
+    }
+
+    /// The batch's query tree posed for a world whose origin is `origin`: shared when that is
+    /// the frame it was prepared in, otherwise moved (a cost in its parts, only for a world
+    /// without a grid whose origin is not `(0, 0, 0)`).
+    pub(crate) fn tree_for(&self, origin: WorldPos) -> Arc<QueryTree> {
+        if origin == self.0.frame {
+            return Arc::clone(&self.0.tree);
+        }
+        let d = self.0.frame.0;
+        let o = origin.0;
+        let shift = Vector::new((d.x - o.x) as f32, (d.y - o.y) as f32, (d.z - o.z) as f32);
+        Arc::new(self.0.tree.shifted(shift))
+    }
+}
+
+/// A primitive part's shape as a [`ShapeRef`].
+fn primitive(shape: PartShape) -> ShapeRef {
+    match shape {
+        PartShape::Ball(radius) => ShapeRef::Sphere { radius },
+        PartShape::Cuboid([x, y, z]) => ShapeRef::Box {
+            half_extents: Vec3::new(x, y, z),
+        },
+        PartShape::Capsule {
+            half_height,
+            radius,
+        } => ShapeRef::Capsule {
+            half_height,
+            radius,
+        },
+        PartShape::Cylinder {
+            half_height,
+            radius,
+        } => ShapeRef::Cylinder {
+            half_height,
+            radius,
+        },
+        PartShape::Cooked(_) => unreachable!("a cooked part is not a primitive"),
+    }
+}
+
+#[allow(dead_code)]
+fn _assert_send_sync() {
+    fn ok<T: Send + Sync>() {}
+    ok::<PreparedStaticBatch>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use euc_physics_format::StaticBatchPart;
+
+    fn data(n: usize) -> StaticBatchData {
+        StaticBatchData {
+            origin: [10.0, 0.0, -5.0],
+            shapes: Vec::new(),
+            parts: (0..n)
+                .map(|i| StaticBatchPart {
+                    shape: PartShape::Cuboid([0.5, 0.5, 0.5]),
+                    translation: [i as f32 * 2.0, 0.0, 0.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    material: (i % 3) as u16,
+                    layer: (i % 2) as u8,
+                    user_tag: i as u32,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn groups_by_layer_and_material() {
+        let b = PreparedStaticBatch::prepare(&data(12), None).unwrap();
+        assert_eq!(b.0.colliders.len(), 6);
+        assert_eq!(b.parts(), 12);
+        assert!(is_batch_index(b.body().index()));
+        let (min, max) = b.bounds();
+        assert!((min.0.x - 9.5).abs() < 1e-5 && (max.0.x - 32.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn same_content_clashes() {
+        let a = PreparedStaticBatch::prepare(&data(4), None).unwrap();
+        let b = PreparedStaticBatch::prepare(&data(4), None).unwrap();
+        assert!(a.clashes(&b.0));
+        assert_eq!(a.body(), b.body());
+        let c = PreparedStaticBatch::prepare(&data(5), None).unwrap();
+        assert!(!a.clashes(&c.0));
+    }
+}
