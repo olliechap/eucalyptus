@@ -20,8 +20,10 @@
 
 use std::collections::BTreeMap;
 
+pub mod charts;
 pub mod fallback;
 pub mod impostor;
+pub mod sample;
 
 pub use euc_geometry_format::{Cluster, ClusterMesh, Cut, FallbackMesh, FormatError, Sphere};
 pub use fallback::{build_fallback, FallbackStats};

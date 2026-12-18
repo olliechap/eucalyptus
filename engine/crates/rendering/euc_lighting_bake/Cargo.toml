@@ -29,6 +29,9 @@ euc_asset_format = { workspace = true }
 euc_asset_pipeline = { workspace = true, features = ["mesh"] }
 # Each bake is a cached, double-cook-checked cook step (asset pipeline's step harness, APIPE-09).
 euc_ddc = { workspace = true }
+# The chart layout behind lightmap UVs lives in geometry's build crate, shared with the world
+# cook's HLOD atlases (WPART-16); a lower layer.
+euc_geometry_build = { workspace = true }
 # The probe volume format the runtime reads (`ProbeVolume`, `ShL2`); lighting spec, Crate(s).
 euc_lighting = { workspace = true }
 euc_math = { workspace = true }

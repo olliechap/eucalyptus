@@ -12,8 +12,8 @@ use euc_reflect::{Patch, PatchOp, Path, Value};
 use euc_verify_harness::fuzz::{round_trip, AllocProbe, Fuzzer, Target};
 use euc_world::{
     expand_instances, CellDelta, CellId, DataLayerId, DataLayerKind, DataLayerTable, EntityPayload,
-    GridDesc, HlodDesc, HlodImpostor, InstanceList, InstanceTransform, LevelPayload, ManifestLayer,
-    PartitionRole, PayloadRecord, StaticMesh, StaticMeshes, WorldManifest,
+    GridDesc, HlodAtlas, HlodDesc, HlodImpostor, InstanceList, InstanceTransform, LevelPayload,
+    ManifestLayer, PartitionRole, PayloadRecord, StaticMesh, StaticMeshes, WorldManifest,
 };
 use euc_world_cook::{
     EntityPayloadBuilder, InstanceDesc, InstanceListBuilder, InstanceOverride, LevelBuilder,
@@ -160,6 +160,9 @@ fn hlod_descs() -> Vec<Vec<u8>> {
         bounds_max: [100.0, 30.0, 100.0],
         materials: vec![AssetId::NONE, AssetId(3)],
         impostors: Vec::new(),
+        atlas: AssetId::NONE,
+        atlas_px: 0,
+        emissive_scale: 0.0,
     };
     let impostor = |asset, x| HlodImpostor {
         asset: AssetId(asset),
@@ -174,7 +177,41 @@ fn hlod_descs() -> Vec<Vec<u8>> {
         impostors: vec![impostor(8, -4.0), impostor(8, 2.0), impostor(9, 0.0)],
         ..mesh.clone()
     };
-    vec![mesh.encode().unwrap(), impostors.encode().unwrap()]
+    // WPART-16: a proxy with a baked atlas names no material.
+    let atlas = HlodDesc {
+        materials: Vec::new(),
+        atlas: AssetId(0xA7),
+        atlas_px: 256,
+        emissive_scale: 2.5,
+        ..mesh.clone()
+    };
+    vec![
+        mesh.encode().unwrap(),
+        impostors.encode().unwrap(),
+        atlas.encode().unwrap(),
+    ]
+}
+
+/// Atlas containers (`MHAT`, WPART-16), with and without an emissive texture.
+fn hlod_atlases() -> Vec<Vec<u8>> {
+    let blob = |fill: u8, len: usize| {
+        let mut out = b"MTEX".to_vec();
+        out.resize(len, fill);
+        out
+    };
+    let (a, n, o, e) = (blob(1, 24), blob(2, 20), blob(3, 12), blob(4, 9));
+    let full = HlodAtlas {
+        px: 128,
+        albedo: &a,
+        normal: &n,
+        orm: &o,
+        emissive: Some(&e),
+    };
+    let plain = HlodAtlas {
+        emissive: None,
+        ..full
+    };
+    vec![full.encode(), plain.encode()]
 }
 
 fn cell_deltas() -> Vec<Vec<u8>> {
@@ -283,6 +320,7 @@ fn fuzz_decoders() {
     let lists = instance_lists();
     let level_seeds: Vec<Vec<u8>> = levels.values().cloned().collect();
     let hlods = hlod_descs();
+    let atlases = hlod_atlases();
     let deltas = cell_deltas();
     let manifest_seeds = manifests();
     let tables = layer_tables();
@@ -301,6 +339,9 @@ fn fuzz_decoders() {
     }
     for seed in &hlods {
         assert!(HlodDesc::decode(seed).is_ok());
+    }
+    for seed in &atlases {
+        assert!(HlodAtlas::parse(seed).is_ok());
     }
     for seed in &deltas {
         assert!(CellDelta::decode(seed).is_ok());
@@ -343,6 +384,13 @@ fn fuzz_decoders() {
             round_trip(bytes, HlodDesc::decode, |d| {
                 d.encode().expect("a decoded descriptor encodes")
             });
+        }))
+        .target(Target::new("world_hlod_atlas", atlases, |bytes| {
+            // Read in place, so no round trip through an owned value: what parses writes
+            // back to exactly its bytes.
+            if let Ok(atlas) = HlodAtlas::parse(bytes) {
+                assert_eq!(atlas.encode(), bytes, "an atlas writes back its own bytes");
+            }
         }))
         .target(Target::new("world_cell_delta", deltas, |bytes| {
             round_trip(bytes, CellDelta::decode, |d| {

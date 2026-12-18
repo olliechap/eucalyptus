@@ -28,7 +28,11 @@ one cooked mesh within a triangle budget, with a descriptor (`HlodDesc`), and li
 manifest. `HlodCooker` (WPART-19, done) cooks the same proxies through the derived-data
 cache, one step per proxy, so an edit rebuilds only the proxies above it. From level 2 up an object
 with an impostor asset is placed in the descriptor, not merged (WPART-20, done); geometry's
-baker (GEOM-05, done) makes that asset, and nothing in this cook calls it yet. The HLOD runtime (WPART-09, done) keeps the proxies near the
+baker (GEOM-05, done) makes that asset, and nothing in this cook calls it yet. With
+`world.hlod_atlas_px` above 0 (it ships 0) the cook merges a proxy's materials before
+simplifying and bakes it a CPU material atlas (albedo, normal, orm, emissive; `MHLD` v3, the
+`hlod_atlas` payload in `MHAT`), which the runtime reads with the proxy (WPART-16, review);
+nothing draws it yet (WPART-42). The HLOD runtime (WPART-09, done) keeps the proxies near the
 sources resident, shows one for each region whose content is not live, and holds a released cell
 until its proxy is on screen; a render feature to draw them is not built. `WorldPartition` reads
 its settings, moves the origin, counts cells, pop-ins, holes and deadlines, keeps a timeline, and
@@ -44,7 +48,7 @@ module is first needed at P4, when the P4 game's 11 km × 11 km world frame has 
 loading screens. The other work packages are outlines; each is expanded into a full WP against
 the code as it stands when it starts.
 
-Settings: 24 keys, 10 live (WPART-14). Each WP makes the keys it reads live.
+Settings: 27 keys, 12 live (WPART-14 and later). Each WP makes the keys it reads live.
 
 ## Work packages
 
@@ -3142,19 +3146,170 @@ Still open:
 
 **Spec.** Task slicing step 12; What to build item 13; Evolution path v2.
 
-### WPART-16 In-house spatial index and scene-aware HLOD
+### WPART-16 Scene-aware HLOD: baked material atlases
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | WPART-12, WPART-09 | todo |
+| P5 | L | WPART-09, WPART-20, WPART-28, LGT-20, GEOM-05 | review |
 
-**Scope.** HLOD with baked atlases and night emissive masks; GPU screen-size estimation for
-desirability. The incremental in-house index this WP was also to build came with WPART-12, which
-did not wrap `rstar`; what is left of it here is tuning against the P5 city (a tighter node
-test, smaller entries) if the reference machine's `bench_sphere_query` asks for it, so the size
-below is likely high.
+**Ruling.** Expanded from the outline "In-house spatial index and scene-aware HLOD" by
+`reviews/wpart16-ruling.md` (Decision Maker, delegated, 2026-12-18). D1 splits it: this WP is
+the atlas cook, its formats and the runtime's read; drawing is WPART-42, the night mask
+WPART-43, GPU desirability the outline WPART-44. Index tuning leaves it and is not filed
+(VER-20 files a WP if the reference bench misses). The text below is the ruling's.
 
-**Spec.** Evolution path v2.
+**Goal.** D2 to D5: a proxy with a mesh can carry a CPU-baked atlas, cached and streamed with it.
+
+**Read first:** the ruling; module spec "HLOD", Evolution v2, invariant 6; WPART-08, 19, 20, 27
+Built; `euc_lighting_bake/src/uv.rs`; `euc_geometry_build/src/impostor.rs` (`Texture`,
+`decode_texel`); `euc_asset_pipeline` `cook_texture_with`, `decode_material`, `texture_preview`.
+
+**Change.** `euc_geometry_build`: `charts.rs` (new, moved), `sample.rs` (lifted).
+`euc_lighting_bake`: `uv.rs` calls it. `euc_world`: `hlod.rs`, `hlod_runtime.rs`, `lib.rs`,
+`tests/hlod.rs`, `tests/fuzz.rs`. `euc_world_cook`: `hlod.rs`, `hlod_atlas.rs` (new),
+`hlod_cache.rs`, `world_command.rs`, `lib.rs`, tests. The settings file.
+`euc_world_render/tests/common` only gains the new fields.
+
+**API** (binding names):
+```rust
+// euc_world. MHLD v3 header +24 B: atlas id, emissive_scale f32, atlas_px u16, 2 zero bytes. MHAT: magic,
+// version u16, side u16, flags u16 (bit 0 emissive), 2 zero, four u32 lengths, the MTEX blobs; exact length.
+pub const HLOD_DESC_VERSION: u16 = 3; pub const HLOD_ATLAS_KIND: u64; // payload_kind_hash("hlod_atlas")
+pub const HLOD_ATLAS_MAGIC: [u8; 4] = *b"MHAT"; pub const HLOD_ATLAS_VERSION: u16 = 1;
+pub struct HlodDesc { /* v2, and: */ pub atlas: AssetId, pub atlas_px: u16, pub emissive_scale: f32 }
+pub struct HlodAtlas<'a> { pub px: u16, pub albedo: &'a [u8], pub normal: &'a [u8], pub orm: &'a [u8],
+    pub emissive: Option<&'a [u8]> } // each an MTEX, not decoded here; parse never panics
+impl<'a> HlodAtlas<'a> { pub fn parse(b: &'a [u8]) -> Result<Self, WorldError>; pub fn encode(&self) -> Vec<u8>; }
+impl HlodRuntime { pub fn atlas_bytes(&self, cell: CellId) -> Option<&[u8]>; }
+// euc_world_cook
+pub trait HlodMaterials: Sync { fn cooked_material(&self, id: AssetId) -> Result<HlodMaterialBytes, String>; }
+pub struct HlodMaterialBytes { pub material: Vec<u8>, pub textures: Vec<(AssetId, Vec<u8>)> } // content_hash()
+impl HlodMaterials for BTreeMap<AssetId, HlodMaterialBytes> {} pub struct NoHlodMaterials;
+// HlodSource + material_hashes: Vec<ContentHash>; HlodSettings + atlas_px: u16 (0: none);
+// HlodProxy + atlas_id, atlas: Vec<u8>; HlodProxyStats + charts, texels_baked, texels_unmatched;
+// HlodCooker + materials: &dyn HlodMaterials; build_hlod(.., meshes, materials, settings);
+// cook_world_hlod(.., out, settings: &HlodSettings); HlodError + StaleMaterial { guid, material }, Atlas { cell, reason }
+pub const HLOD_ATLAS_PADDING_PX: u32 = 4; pub const HLOD_STEP_VERSION: u32 = 3;
+pub fn hlod_atlas_id(world: AssetId, cell: CellId) -> AssetId; // derive(world, "hlod/<cell>/atlas")
+```
+
+**Steps.** 1. Move the layout core with its unit tests; `generate_lightmap_uvs` keeps API and
+bytes. 2. Atlas proxies merge positions and normals in one group (D3), then `simplify_mesh`.
+3. Charts: `texels_per_m` 1024, `max_resolution` = `atlas_px`, padding 4 (the full side at the
+largest scale); split vertices at seams. 4. Bake set: the unsimplified merged triangles with
+their samplers (an object's material, `material_hashes` checked as `mesh_hash` is; a child's
+decoded atlas) in a uniform grid of sorted vectors. 5. Per texel centre in a proxy triangle: P
+and N; the nearest hit along ±N within `max(2·error_m, two texels, 0.05 m)`, else the nearest
+point within it, else unmatched (counted). Sample at the texel's footprint mip. 6. Dilate by the
+padding; the rest the atlas mean. 7. Cook, pack `MHAT`, list `hlod_atlas`; an atlas proxy lists
+no materials as dependencies, still its impostors. 8. The recipe adds material hashes,
+`atlas_px`, `TEXTURE_PROCESSOR_VERSION`. 9. Runtime: a proxy is resident only when its atlas
+parses and matches `desc.atlas` and `atlas_px`, else given up like a bad descriptor.
+10. `cook_world_hlod` reads cooked materials and textures from the cook.
+
+**Tests.** `euc_world`: `a_v3_descriptor_with_an_atlas_reads_back`,
+`version_2_descriptors_are_refused`, `an_atlas_descriptor_with_materials_or_no_mesh_is_refused`,
+`an_atlas_container_reads_back_and_refuses_damage` (20,000 seeded cases), fuzz target
+`world_hlod_atlas`; `tests/hlod.rs`: `atlas_payloads_are_never_part_of_a_cells_own_load`,
+`a_proxy_with_an_atlas_is_resident_only_once_its_atlas_is_in`,
+`a_proxy_whose_atlas_disagrees_with_its_descriptor_is_given_up`.
+`euc_world_cook/tests/hlod_atlas.rs`:
+`an_atlas_proxy_is_one_submesh_with_its_charts_inside_the_square` (no texel claimed twice);
+**the gate** `the_atlas_matches_the_materials_it_was_baked_from` (generated houses, constant
+walls, a 4 m checker roof: level 1 ≥ 98% of wall texels within 6/255 and ≥ 90% of checker texels
+a texel clear of an edge within 12/255; level 2 ≥ 95% of wall texels within 10/255);
+`a_level_2_atlas_is_baked_from_its_childrens_atlases` (no child material read);
+`the_normal_atlas_keeps_the_shape_the_simplifier_took_away` (a 5,000-triangle sphere cut to
+~200: mean angle to the radial normal ≤ 3°, at most half the face normals');
+`materials_share_edges_once_the_atlas_is_on`; `orm_is_baked_and_emission_only_where_a_source_emits`;
+`atlas_px_zero_builds_todays_proxies`; `atlases_do_not_depend_on_source_order_or_worker_count`;
+`a_material_whose_bytes_changed_is_refused`; `bad_atlas_settings_are_refused`;
+`an_atlas_at_512_is_about_a_megabyte` (≤ 1.1 MB; emissive ≤ 0.36 MB more).
+`tests/hlod_cache.rs`: the one-building gate with atlases on,
+`a_changed_texture_rebuilds_the_proxies_above_every_object_that_uses_it`,
+`every_atlas_step_double_cooks_to_the_same_bytes`. `tests/world_command.rs`:
+`world_hlod_writes_atlases_from_the_cooks_materials`. Every lighting-bake and impostor test
+unchanged.
+
+**Settings and docs.** D10: `world.hlod_atlas_px` (Int 0 to 4096, default 0, restart, phase 5,
+not live); the cook refuses all but 0 or a power of two from 64. Implementation status (a Review
+paragraph; WPART-08's "no baked material atlas" points here), "Where the code stands",
+`progress.md` row 11; the `xatlas` row is a person's.
+
+**Done when.** `cargo test -p euc_geometry_build -p euc_lighting_bake -p euc_world -p euc_world_cook`;
+`cargo run -p xtask -- check-settings`, `check-deps`, `check-server`; `cargo run -p xtask -- ci`.
+
+**Review.** No GPU, `HashMap` or new third-party crate; `euc_world` gains no dependency;
+lightmap and impostor bytes unchanged; a parent reads no child material; the gate fails with a
+mean-colour bake.
+
+**Spec.** [world-partition.md](../../modules/world/world-partition.md) (HLOD, Evolution path v2,
+invariant 6).
+
+**Built.** `euc_geometry_build::charts` (new) is LGT-20's chart layout, moved from
+`euc_lighting_bake/src/uv.rs`: `layout_charts(positions, indices, &ChartSettings)` gives a
+`ChartLayout` (side, chart count, remap, indices, UVs), with the skyline packer, `pack`,
+`round4` and `overlap` public; the skyline and hull unit tests moved with it.
+`generate_lightmap_uvs` keeps its API and checks and calls it: the pinned lightmap and UV hashes
+(`the_lightmap_bytes_are_pinned`) and every lighting-bake test pass unchanged, and a by-hand pin
+of nine meshes and settings (grid, a 300-triangle soup, a heightfield; three densities) gave the
+same bytes before and after the move. `euc_geometry_build::sample` (new) is the impostor
+baker's sampler made public (`Texture` with its box-filtered mips, `level_for`, bilinear
+`sample`, `srgb_table`, `srgb_encode`, `unorm8`, `decode_texel`); `impostor.rs` imports it and
+every impostor test passes unchanged. `euc_lighting_bake` and `euc_world_cook` now depend on
+`euc_geometry_build` (a lower layer, no new third-party crate).
+
+`euc_world`: `HlodDesc` is `MHLD` version 3 (96-byte header: atlas id at 72, emissive scale at
+88, atlas side at 92, two zero bytes); version 2 is refused. With an atlas the proxy has a mesh,
+no material and a side that is a power of two from 64 to 4096; without one, side and scale are
+0. `HlodAtlas` reads and writes `MHAT` version 1 in place (28-byte header; each texture must be
+non-empty and start with `MTEX`; never panics). `HLOD_ATLAS_KIND` (`hlod_atlas`) is an HLOD kind
+(`is_hlod_kind`), so a cell's own load never reads it, and `HlodRuntime` reads it with the
+proxy's other payloads: a proxy is resident only when the atlas payload is the one its
+descriptor names and parses at its side; otherwise, or with an atlas beside a descriptor that
+names none, it is given up like a bad descriptor. `HlodRuntime::atlas_bytes` hands it on.
+
+`euc_world_cook`: with `HlodSettings::atlas_px` above 0, `build_proxy` merges every material of
+a proxy into one group (an object's submeshes share its vertices, and source UVs are dropped
+so vertices that differ by them weld), simplifies it, and `hlod_atlas.rs` bakes: charts at
+1,024 texels a metre and padding 4 into the full side; the proxy mesh split at seams, one
+submesh, `uv0` the atlas's, no material. The bake set is every merged triangle before
+simplification with its sampler (an object's cooked material, decoded with `decode_material`
+and its textures' top levels, hash-checked against `HlodSource::material_hashes` before it is
+decoded; a child proxy's decoded atlas), in a uniform grid of ascending triangle lists. Each
+texel centre inside a proxy triangle (first claim wins) takes the nearest hit along its normal
+either way within `max(2·error, two texels, 0.05 m)`, else the nearest point within it, else it
+is counted unmatched; it samples albedo (base colour × texture), orm (occlusion, roughness,
+metallic; alpha 0), emission (factor × texture) and the source's interpolated normal (or the
+child's normal atlas) at the mip of its footprint. Four passes of dilation, then the mean of
+the baked texels. `cook_texture` (block, full mips, default BC7 quality) cooks albedo and
+emissive as BC7 sRGB and normal and orm as BC7 linear; the emissive texture is written only
+where something emits, over `emissive_scale`, the largest emission. The manifest lists the atlas
+as the cell's `hlod_atlas` payload and no material. `HLOD_STEP_VERSION` is 3: the packed proxy
+carries the atlas and the three new counters, the recipe the atlas side, the texture cook's
+version and, with atlases on, each object's material hashes. `cook_world_hlod` takes the
+settings (the `eucalyptus-cook-world` binary passes the defaults: no atlas) and reads each
+object's cooked material and its textures from its own cook; a material inside a scene is named
+`path#material/Name`. `world.hlod_atlas_px` is in the settings file (default 0, not live).
+
+Measured in the debug test build on the 4-core container (not the reference machine, VER-20's):
+`an_atlas_at_512_is_about_a_megabyte`'s two cooks of a level 1 proxy with a 512 atlas take a few
+seconds each; a 512 atlas of one house is 1.05 to 1.1 MB, and an emissive texture adds ≤ 0.36 MB.
+
+Tests: every test the ruling names, as named. Beyond them: `euc_geometry_build` `charts` unit
+tests (a cube is six charts that never overlap; bad meshes and settings refused);
+`euc_world_cook` `hlod_cache` unit test
+`a_packed_atlas_proxy_unpacks_to_itself_and_its_atlas_must_be_its_own`; and
+`an_edit_to_one_building_rebuilds_only_the_proxies_above_it_with_atlases_on` is the
+one-building gate with atlases on. The atlas tests run on a three- or four-level grid of 128 m
+leaves to keep a debug run short.
+
+Still open:
+- Person check (delegated to review): MHLD v3 and MHAT v1.
+- Nothing draws an atlas yet (WPART-42), so `world.hlod_atlas_px` ships 0; the night mask is
+  WPART-43.
+- Cook time on the reference machine and resident bytes on real content: VER-20 and VER-23
+  (D7).
 
 ### WPART-17 Batched server cell membership
 
@@ -4143,6 +4298,74 @@ hard-coded reserve fails it; `cargo test -p euc_world` passes.
 **Built.** `a_cells_arena_opens_as_it_activates_and_is_released_when_it_unloads` asserts `euc_memory::cell_arena_reserve(&CellArenaConfig::default())` instead of `64 << 20`, so the file passes natively and under `--cfg euc_web_memory`. `cargo run -p xtask -- web-memory-test` runs `cargo test -p euc_world --test cell_arenas` with `RUSTFLAGS="--cfg euc_web_memory"` in `<target>/web-memory`, so the flag does not rebuild the workspace's target, and the pre-merge pipeline runs it as "test cell arenas web memory", in a commit of its own (`ci/pre-merge.ron` is a qa-lead path: the review records the sign-off). Checked: it passes (6 tests); with the hard-coded reserve restored it fails; `cargo test -p euc_world` passes.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-13): `reviews/done-sweep/sweep4-ruling.md` row 4: MARK; built in #1057 (`58b090058`), reviewed in `reviews/p4w-pr1057-review.md` (APPROVE WITH CONDITIONS; its conditions met: C1 by the segmented gate below, C2 by the browser net smoke there and `ci-logs/p4w/batchA-web-net-gateway-adeab88.log`, `refused_datagram_size=0`); the pre-merge step "test cell arenas web memory" passes in the base (6 tests, "web-memory-test ok"), and `cargo test -p euc_world` in its test step; the restored hard-coded reserve fails it (`ci-logs/p4w/batchA-gate-b999c0f34.log`); qa-lead's sign-off of the `ci/pre-merge.ron` step is in the review; on the green base ci at #1057's head `adeab886b`, segmented (`reviews/done-sweep/sweep4-ruling.md`, "The base"): `ci-logs/p4w/batchA-affected-adeab88.log` (`xtask ci --affected --base origin/main` with `EUC_REQUIRE_GPU=1`; a change outside the crates, so every crate tested; every step from lockfile through the build plan check passed, the test step with the Khronos validation layer on; Miri skipped as not installed, which `xtask miri` allows when the change touches none of its paths; it stopped at the provenance check, which needs the full history, in a shallow clone), then `ci-logs/p4w/batchA-tail-adeab88.log` (provenance check through wasm tests at the same HEAD, each step's own ok line; browser smoke and browser net smoke in Chrome, 37 wasm tests) and `ci-logs/p4w/batchA-deny-adeab88.log` (cargo deny: advisories, bans, licences and sources ok); main `58b090058`'s tree differs from `adeab886b`'s only by #1058's docs, whose readers the marking's gate ran. Every dependency is `done`.
+
+### WPART-42 Textured HLOD proxies
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-16, WPART-31 | todo |
+
+**Goal.** Filed by `reviews/wpart16-ruling.md` D1. `euc_world_render` draws atlas proxies
+textured; atlases become the default.
+
+**Change.** `proxies.rs`: `ProxyMesh` gains `uv0`; `sync` reads `atlas_bytes`,
+`HlodAtlas::parse`, `CookedTexture::decode`, checks side and formats; one that fails is counted
+and drawn untextured. `feature.rs`: `upload_cooked_texture`, a bind group a proxy, trilinear
+clamp; WGSL multiplies the record's constants by the samples, normal from the atlas; a proxy
+without one binds 1×1 white; shadows unchanged. `HlodDrawCounters::{atlases, atlas_failures}`,
+`HlodFeatureCounters::atlas_bytes`; `world.hlod_atlas_px` default 512.
+
+**Tests.** CPU decode and counters; lavapipe `a_textured_proxy_writes_its_atlas_into_the_gbuffer`
+(FLIP mean ≤ 0.01 against the atlas sampled on the CPU), WPART-27's IoU test with atlases (1.000,
+mean ≤ 2/255), the eight goldens re-blessed.
+
+**Done when.** `cargo test -p euc_world_render`; `xtask ci`.
+
+**Still open:** Person check: the goldens (qa-lead, delegable); carried to VER-23: the real-GPU
+run and resident bytes on real content.
+
+### WPART-43 HLOD night emissive masks
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | WPART-42, WPART-10 | todo |
+
+**Goal.** Filed by `reviews/wpart16-ruling.md` D1 and D8. Objects of the world's night layer (a
+`TimeOfDay` layer the world file names) are never merged; their emission where they lie on the
+proxy surface becomes the mask in `orm.a`, with one `night_radiance` a proxy, lit by the layer's
+state ramped over the HLOD fade. Wired now: the game passes that state. Later, unchanged here:
+WTHR-15 drives the layer from the clock. Interiors never feed HLOD; the mask is how lit rooms
+reach the skyline unloaded.
+
+**Change.** `HlodSource::night: bool` (never merged; lights the mask); world file
+`hlod_night_layer: Option<u32>` (a `TimeOfDay` layer; its objects become night sources);
+`orm.a` the mask; `HlodDesc` v4 `night_radiance: [f32; 3]` (Σ emission / Σ mask; zero without
+night sources); parents carry children's masks; step version 4. `HlodProxies::set_night(on:
+bool)` once a tick, ramped over `HlodConfig::fade_ticks`, interpolated in `set_alpha`; WGSL adds
+`orm.a × night_radiance × level`.
+
+**Tests.** `night_objects_light_the_mask_and_never_the_mesh`,
+`a_proxy_without_night_objects_has_no_night_radiance`, `a_parent_carries_its_childrens_night_lights`,
+`the_night_layer_must_be_a_time_of_day_layer`, `an_edit_to_a_night_object_rebuilds_only_its_chain`,
+`the_night_level_ramps_over_the_fade`; lavapipe `night_lights_show_only_with_the_night_layer_on`.
+No new setting.
+
+**Done when.** `cargo test -p euc_world_cook -p euc_world_render`; `xtask ci`. Person check
+(delegated to review): MHLD v4.
+
+### WPART-44 GPU-assisted HLOD desirability
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | M | WPART-09, WPART-14 | todo |
+
+**Scope.** Filed as an outline by `reviews/wpart16-ruling.md` D1 and D9. Occlusion-aware
+priority from a readback like VT feedback (RHI-22); client only, reordering requests among what
+is already wanted, never changing what is wanted, held or shown. WPART-09's CPU
+size-over-distance test stays the rule for what is shown. Servers run no HLOD; streaming is
+never networked (WORLD-D8). Trigger: the P5 game's numbers show occluded cells costing budget.
+
+**Spec.** Evolution path v2 (GPU-assisted desirability).
 
 ## Module rules for implementers
 

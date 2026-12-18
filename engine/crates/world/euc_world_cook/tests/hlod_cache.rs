@@ -12,7 +12,8 @@ use euc_ddc::{DerivedDataCache, FolderShare, StepRunner};
 use euc_math::{Rng, StreamId, Vec3};
 use euc_world::{CellId, GridDesc};
 use euc_world_cook::{
-    build_hlod, HlodCook, HlodCooker, HlodError, HlodMeshes, HlodSettings, HlodSource,
+    build_hlod, HlodCook, HlodCooker, HlodError, HlodMaterialBytes, HlodMeshes, HlodSettings,
+    HlodSource, NoHlodMaterials,
 };
 
 mod common;
@@ -76,6 +77,7 @@ fn cooker<'a>(
         grid,
         world: WORLD,
         meshes: library,
+        materials: &NoHlodMaterials,
         settings,
         runner,
         workers: 4,
@@ -141,7 +143,15 @@ fn a_second_cook_reads_every_proxy_from_the_cache_and_no_mesh() {
         .all(|w| w[0].morton_key() < w[1].morton_key()));
     assert!(library.take_reads() > 0);
     // The cached cook is the plain cook, bit for bit.
-    let plain = build_hlod(&grid, WORLD, &sources, &library.meshes, &tight()).unwrap();
+    let plain = build_hlod(
+        &grid,
+        WORLD,
+        &sources,
+        &library.meshes,
+        &NoHlodMaterials,
+        &tight(),
+    )
+    .unwrap();
     assert_eq!(first.build, plain);
 
     let second = cooker.cook(&sources).unwrap();
@@ -216,6 +226,7 @@ fn an_edit_to_one_building_rebuilds_only_the_proxies_above_it() {
         WORLD,
         &sources,
         &library.meshes,
+        &NoHlodMaterials,
         &HlodSettings::default(),
     )
     .unwrap();
@@ -260,7 +271,15 @@ fn an_edit_under_a_tight_budget_stays_on_its_chain() {
     for (new, old) in after.build.proxies.iter().zip(&before.build.proxies) {
         assert!(new == old || chain.contains(&new.cell), "{}", new.cell);
     }
-    let plain = build_hlod(&grid, WORLD, &sources, &library.meshes, &tight()).unwrap();
+    let plain = build_hlod(
+        &grid,
+        WORLD,
+        &sources,
+        &library.meshes,
+        &NoHlodMaterials,
+        &tight(),
+    )
+    .unwrap();
     assert_eq!(after.build, plain);
 }
 
@@ -300,6 +319,7 @@ fn adding_and_removing_an_object_rebuilds_its_chain() {
         WORLD,
         &sources,
         &library.meshes,
+        &NoHlodMaterials,
         &HlodSettings::default(),
     )
     .unwrap();
@@ -374,7 +394,15 @@ fn the_cached_cook_is_bit_identical_for_any_input_order_and_worker_count() {
     let grid = GridDesc::default();
     let library = Library::new();
     let mut sources = town(&grid, &library.meshes, 0x0B17, 160);
-    let expected = build_hlod(&grid, WORLD, &sources, &library.meshes, &tight()).unwrap();
+    let expected = build_hlod(
+        &grid,
+        WORLD,
+        &sources,
+        &library.meshes,
+        &NoHlodMaterials,
+        &tight(),
+    )
+    .unwrap();
     assert!(expected.proxies.iter().any(|p| p.stats.triangles_in > 400));
     let mut rng = Rng::stream(0x0D_E2, StreamId(5));
     for (round, workers) in [1usize, 2, 3, 8, 64].into_iter().enumerate() {
@@ -508,4 +536,181 @@ fn a_failed_step_names_its_cell_and_caches_nothing() {
         7
     );
     assert_eq!(cooker.cook(&[]).unwrap(), HlodCook::default());
+}
+
+// --- WPART-16: the same gates with baked material atlases on ---
+
+/// A grid of four levels: leaves of 128 m up to level 3 cells of 1 km.
+fn atlas_grid() -> GridDesc {
+    GridDesc::new(128.0, 4, 6, 64.0).unwrap()
+}
+
+fn with_atlas() -> HlodSettings {
+    HlodSettings {
+        atlas_px: 64,
+        ..HlodSettings::default()
+    }
+}
+
+/// Atlas houses in a few leaf cells spread over the grid: the odd ones roofed with the
+/// checker, the even ones with paint alone.
+fn atlas_town(
+    grid: &GridDesc,
+    lib: &BTreeMap<AssetId, Vec<u8>>,
+    materials: &BTreeMap<AssetId, HlodMaterialBytes>,
+) -> Vec<HlodSource> {
+    let mut out = Vec::new();
+    for (guid, (x, z)) in [
+        (8.0, 8.0),
+        (264.0, 8.0),
+        (520.0, 264.0),
+        (-248.0, -248.0),
+        (1032.0, 8.0),
+        (8.0, 1032.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut house = atlas_source(grid, lib, materials, guid as u64 + 1, at(x, 0.0, z));
+        if guid % 2 == 0 {
+            house.materials = vec![WALL_PAINT, WALL_PAINT];
+            house.material_hashes = vec![materials[&WALL_PAINT].content_hash(); 2];
+        }
+        out.push(house);
+    }
+    out
+}
+
+#[test]
+fn an_edit_to_one_building_rebuilds_only_the_proxies_above_it_with_atlases_on() {
+    let grid = atlas_grid();
+    let (lib, materials) = (atlas_meshes(), atlas_materials());
+    let scratch = Scratch::new("atlas-edit");
+    let runner = scratch.runner();
+    let mut sources = atlas_town(&grid, &lib, &materials);
+    let cooker = HlodCooker {
+        grid: &grid,
+        world: WORLD,
+        meshes: &lib,
+        materials: &materials,
+        settings: with_atlas(),
+        runner: &runner,
+        workers: 4,
+    };
+    let before = cooker.cook(&sources).unwrap();
+    assert!(before.build.proxies.iter().all(|p| !p.atlas.is_empty()));
+    sources[0].scale = Vec3::new(1.0, 1.5, 1.0);
+    let chain = ancestors(&grid, sources[0].cell);
+    assert_eq!(chain.len(), 3);
+    let after = cooker.cook(&sources).unwrap();
+    assert_eq!(cells(&after), chain);
+    for (new, old) in after.build.proxies.iter().zip(&before.build.proxies) {
+        assert_eq!(new == old, !chain.contains(&new.cell), "{}", new.cell);
+    }
+    let plain = build_hlod(&grid, WORLD, &sources, &lib, &materials, &with_atlas()).unwrap();
+    assert_eq!(after.build, plain);
+}
+
+#[test]
+fn a_changed_texture_rebuilds_the_proxies_above_every_object_that_uses_it() {
+    let grid = atlas_grid();
+    let lib = atlas_meshes();
+    let mut materials = atlas_materials();
+    let scratch = Scratch::new("atlas-texture");
+    let runner = scratch.runner();
+    let sources = atlas_town(&grid, &lib, &materials);
+    let cook = |materials: &BTreeMap<AssetId, HlodMaterialBytes>, sources: &[HlodSource]| {
+        HlodCooker {
+            grid: &grid,
+            world: WORLD,
+            meshes: &lib,
+            materials,
+            settings: with_atlas(),
+            runner: &runner,
+            workers: 2,
+        }
+        .cook(sources)
+        .unwrap()
+    };
+    let before = cook(&materials, &sources);
+    // The checker is painted again: its texture's bytes, and so the roof's hash, change.
+    let mut checker = checker_material();
+    let (_, texture) = &mut checker.textures[0];
+    let repainted = {
+        let mut cooked = euc_asset_pipeline::CookedTexture::decode(texture).unwrap();
+        for texel in cooked.mips[0].chunks_mut(4) {
+            texel[0] = 255 - texel[0];
+        }
+        cooked.encode()
+    };
+    *texture = repainted;
+    materials.insert(CHECKER_ROOF, checker);
+    let mut edited = sources.clone();
+    for source in &mut edited {
+        for (material, hash) in source.materials.iter().zip(&mut source.material_hashes) {
+            if *material == CHECKER_ROOF {
+                *hash = materials[&CHECKER_ROOF].content_hash();
+            }
+        }
+    }
+    let users: Vec<&HlodSource> = edited
+        .iter()
+        .filter(|s| s.materials.contains(&CHECKER_ROOF))
+        .collect();
+    assert_eq!(users.len(), 3);
+    let expected: BTreeSet<CellId> = users
+        .iter()
+        .flat_map(|s| ancestors(&grid, s.cell))
+        .collect();
+    let after = cook(&materials, &edited);
+    assert_eq!(cells(&after), expected);
+    for (new, old) in after.build.proxies.iter().zip(&before.build.proxies) {
+        assert_eq!(
+            new.atlas == old.atlas,
+            !expected.contains(&new.cell),
+            "{}",
+            new.cell
+        );
+    }
+    // The old hashes against the new bytes are refused, not baked.
+    let stale = HlodCooker {
+        grid: &grid,
+        world: WORLD,
+        meshes: &lib,
+        materials: &materials,
+        settings: HlodSettings {
+            max_triangles: 1234,
+            ..with_atlas()
+        },
+        runner: &runner,
+        workers: 1,
+    }
+    .cook(&sources)
+    .unwrap_err();
+    assert!(matches!(stale, HlodError::Step { .. }), "{stale}");
+}
+
+#[test]
+fn every_atlas_step_double_cooks_to_the_same_bytes() {
+    let grid = atlas_grid();
+    let (lib, materials) = (atlas_meshes(), atlas_materials());
+    let scratch = Scratch::new("atlas-double");
+    let runner = scratch.runner();
+    let sources = atlas_town(&grid, &lib, &materials);
+    let cooker = HlodCooker {
+        grid: &grid,
+        world: WORLD,
+        meshes: &lib,
+        materials: &materials,
+        settings: with_atlas(),
+        runner: &runner,
+        workers: 3,
+    };
+    assert_eq!(cooker.double_cook(&sources).unwrap(), Vec::<CellId>::new());
+    let cooked = cooker.cook(&sources).unwrap();
+    assert!(cooked.build.proxies.iter().all(|p| !p.atlas.is_empty()));
+    // A second cook is all cache hits, with every atlas as it was.
+    let again = cooker.cook(&sources).unwrap();
+    assert!(again.rebuilt.is_empty());
+    assert_eq!(again.build, cooked.build);
 }
