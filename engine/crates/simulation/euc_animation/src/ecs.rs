@@ -7,8 +7,9 @@
 //! 1. Evaluate the graph (kernel jobs, or the calling thread with `anim.deterministic`). The
 //!    root motion goes to the entity's [`RootMotionDelta`] for gameplay's next movement step,
 //!    and notifies are sent as [`AnimNotifyEvent`]s. A character at a reduced rate
-//!    ([`crate::AnimLod`]) runs only on its turn and blends between evaluations otherwise;
-//!    crowd [`PhaseOnly`] phases advance.
+//!    ([`crate::AnimLod`]) runs only on its turn and blends between evaluations otherwise.
+//!    Before that, crowd characters move between a clip phase and a graph and their
+//!    [`crate::PhaseOnly`] phases advance (`crowd.rs`, ANIM-11).
 //! 2. Gather foot probes for entities with a [`FootIk`] (within `anim.ik_budget_per_tick`) and
 //!    raycast them through physics as one batch ([`cast_foot_probes`]), before any solve.
 //! 3. Solve foot IK on the gathered hits (kernel jobs again), keeping the goals as [`IkGoals`].
@@ -47,7 +48,7 @@ use crate::pose::{Placement, SkinningPalette};
 use crate::tick_pose::{drawn_parts, record_poses, register_previous_pose};
 use crate::{
     AnimConfig, AnimError, AnimExternalStep, AnimGraphInstance, AnimLod, AnimLodClock, AnimLodPin,
-    AnimLodState, AnimLodViewer, MotionWarp, PhaseOnly, Pose,
+    AnimLodState, AnimLodViewer, MotionWarp, Pose,
 };
 
 /// System names, for ordering other systems around them.
@@ -112,6 +113,14 @@ pub struct AnimStats {
     /// Riders `anim.mounts` could not seat or lean this tick (they keep their last transform;
     /// [`crate::RiderSeat`]).
     pub mount_errors: u32,
+    /// Crowd characters given a graph this tick ([`crate::CrowdAnim`], ANIM-11).
+    pub crowd_promoted: u32,
+    /// Crowd characters returned to a phase this tick.
+    pub crowd_demoted: u32,
+    /// Crowd characters due a graph but over `anim.crowd_promotions_per_tick`; they wait.
+    pub crowd_promotions_deferred: u32,
+    /// Crowd characters due a phase whose graph is not settled yet; they wait.
+    pub crowd_demotions_waiting: u32,
 }
 
 impl Resource for AnimStats {}
@@ -143,7 +152,10 @@ impl AnimationPlugin {
                 reads: &[PHYSICS_ACCESS, TRANSFORM_ACCESS],
                 writes: &[ANIM_ACCESS],
             },
-            evaluate_system,
+            {
+                let mut crowd = crate::crowd::CrowdStep::default();
+                move |world: &mut World| evaluate_system(world, &mut crowd)
+            },
         );
         world.add_system_between(
             EVALUATE,
@@ -247,7 +259,7 @@ pub fn model_placement_of(world: &World, entity: Entity) -> Placement {
 
 // `entities_with` is deprecated for typed queries (ECS-02); this crate moves later.
 #[allow(deprecated)]
-fn evaluate_system(world: &mut World) {
+fn evaluate_system(world: &mut World, crowd_step: &mut crate::crowd::CrowdStep) {
     // Before anything writes this tick's pose: the last tick's becomes the previous one, for
     // drawn characters only (ANIM-16).
     record_poses(world);
@@ -260,14 +272,8 @@ fn evaluate_system(world: &mut World) {
     let viewer = world.resource::<AnimLodViewer>().map(|v| v.0);
     let mut stats = AnimStats::default();
 
-    let mut crowd = world.entities_with::<PhaseOnly>();
-    crowd.sort_by_key(|e| e.to_bits());
-    for entity in crowd {
-        if let Some(p) = world.get_mut::<PhaseOnly>(entity) {
-            p.advance(dt);
-            stats.lods[AnimLod::PhaseOnly.index()] += 1;
-        }
-    }
+    // Crowd characters first: a promoted one is evaluated below on this tick (ANIM-11).
+    crowd_step.run(world, &config, dt, viewer, &mut stats);
 
     let mut reloads = world.entities_with::<AnimGraphReload>();
     reloads.sort_by_key(|e| e.to_bits());

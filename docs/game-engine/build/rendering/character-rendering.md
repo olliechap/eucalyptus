@@ -200,7 +200,7 @@ GPU pass against the oracle), and the three contract tests.
 | P5 | L | CHAR-05 | todo |
 
 **Scope.** `CrowdRenderBatch` with baked animation textures (cook and vertex shader). Gate: 200
-instances inside the hard limit.
+instances inside the hard limit. Reads each crowd entity's `PhaseOnly::clip_key` (mapped to its atlas row at cook) and `PhaseOnly::drawn_phase` through the client's extract glue; no edge to `euc_animation` (ANIM-11).
 
 **Spec.** Task slicing step 6.
 

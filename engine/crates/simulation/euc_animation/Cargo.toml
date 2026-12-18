@@ -39,6 +39,11 @@ euc_memory = { workspace = true }
 name = "socket_alloc"
 harness = false
 
+# The crowd step allocates nothing per character (ANIM-11).
+[[test]]
+name = "crowd_alloc"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

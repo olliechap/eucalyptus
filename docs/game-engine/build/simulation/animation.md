@@ -19,12 +19,14 @@
   `state_view` reflects graph state, evaluation opens `euc.animation.*` zones, skeletons and IK
   goals draw as debug lines, and `anim_*` tools drive characters in sessions (ANIM-02, done).
   Far characters evaluate at half or quarter rate and blend between turns, by distance to the
-  viewer or a pin, and `PhaseOnly` crowds advance a clip phase (ANIM-07, done).
+  viewer or a pin, and `PhaseOnly` crowds advance a clip phase (ANIM-07, done). Crowd characters
+  (`CrowdAnim`) get a graph seeked to their phase within the quarter distance and go back to a
+  phase past a band once settled, capped per tick, with a 1,000-pedestrian bench (ANIM-11, review).
 - **Missing:** montages and slots, sockets and retargeting, ACL and `.mclip`, cook processors and
   graph hot reload, `AnimNetState`, motion matching, look-at, hand and full-body IK, physical
   animation, facial weights. FABRIK, warp targets, the mount attachment and rider lean are
   ANIM-09 (review).
-  Settings: 10 keys, 6 live.
+  Settings: 12 keys, 9 live.
 
 ## Work packages
 
@@ -326,11 +328,259 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | ANIM-07 | todo |
+| P5 | M | ANIM-07 | review |
 
-**Scope.** PhaseOnly evaluation for crowds, paired with character rendering's animation textures.
+**Goal.** A thousand crowd pedestrians cost a phase each: a crowd character advances one clip's
+phase with no graph, gets a graph from its archetype when it comes within the quarter-rate
+distance (or is pinned), seeked to its phase so its pose does not pop, and goes back to a phase
+past a hysteresis band once its graph is settled. The crowd tick for 1,000 pedestrians is gated at
+0.06 ms by `bench_phase_only`, and a crowd renderer can read each pedestrian's clip key and drawn
+phase without a crate edge. Ruling: `reviews/p5/anim11-ruling.md` (R1 to R10).
 
-**Spec.** Task slicing step 8.
+**Read first.** `reviews/p5/anim11-ruling.md`. Module spec: LOD policy (item 17), "Crowds",
+"Performance budgets" (the two PhaseOnly rows), Invariant 7, ANIM-D5, the Open question on who
+chooses clips (stays open), Implementation status (ANIM-07, ANIM-16, ANIM-18, ANIM-22). Character
+rendering spec: "Crowds", `CrowdInstance`, the animation interface request; CHAR-07 (outline).
+Code: `euc_animation/src/lod.rs`, `src/ecs.rs` (`evaluate_system`, `AnimStats`, the mounts
+system's closure-with-state pattern), `src/instance.rs` (`new`, `NodeRt`, `advance`, `node_phase`,
+`follow`'s direct writes of eased values), `src/graph.rs` (`BoundGraph`, a machine's default state
+and its states' `subtree`), `src/tick_pose.rs`, `src/settings.rs`, `src/fixture.rs` (`walker`,
+`WALKER_GRAPH`), `src/math.rs` (`Fnv`); `tests/lod.rs`, `tests/socket_alloc.rs` (the counting
+allocator model); `euc_verify/src/budgets.rs` (bench names in "How measured").
+
+**Change.** `euc_animation` only, plus docs and the baseline file:
+- `src/crowd.rs` (new): `CrowdAnim` and the crowd step's state (cached query, scratch lists).
+- `src/lod.rs`: `PhaseOnly` (private `clip`, cached key, last step), `crowd_clip_key`.
+- `src/instance.rs`: `seek_node`; crate-private helpers to set a parameter with its eased value
+  and to tell whether the instance is settled (R5).
+- `src/ecs.rs`: `anim.evaluate` becomes a closure owning the crowd step's state (the system name
+  and anchors do not change); the crowd step replaces the `entities_with::<PhaseOnly>()` loop;
+  `AnimStats` gains four counters.
+- `src/settings.rs`: two keys. `src/lib.rs`: exports and crate docs.
+- `tests/crowd.rs` (new), `tests/crowd_alloc.rs` (new, `harness = false` in `Cargo.toml`),
+  `tests/lod.rs` (`bench_phase_only` rewritten).
+- Docs as listed in Steps 8. `verify/baselines/reference/euc_animation.json` through
+  `budgets-sync --write` only.
+No new crate, crate edge or dependency; no change to rendering, population, gameplay or ECS crates.
+
+**API.**
+
+```rust
+// lod.rs
+pub struct PhaseOnly { pub phase: f32, pub rate: f32, /* clip, key, last step: private */ }
+impl PhaseOnly {
+    pub fn new(clip: Arc<AnimClip>, phase: f32, rate: f32) -> Self;      // unchanged
+    pub fn clip(&self) -> &Arc<AnimClip>;
+    pub fn set_clip(&mut self, clip: Arc<AnimClip>, phase: f32);        // cuts; drawn step 0
+    pub fn advance(&mut self, dt: f32);                                 // unchanged
+    pub fn clip_key(&self) -> u64;                                      // crowd_clip_key of the clip
+    pub fn drawn_phase(&self, alpha: f32) -> f32;                       // between ticks, wrapped
+    pub fn sample_pose(&self, skeleton: &Skeleton, out: &mut Pose) -> Result<(), AnimError>;
+}
+/// FNV-1a 64 over `name` (UTF-8), one 0x00 byte, then `skeleton_hash` little-endian.
+pub fn crowd_clip_key(name: &str, skeleton_hash: u64) -> u64;
+pub fn advance_phase_only(crowd: &mut [PhaseOnly], dt: f32);            // unchanged
+
+// crowd.rs
+#[derive(Clone, Debug)]
+pub struct CrowdAnim { /* graph, node index, clip, rate, params: private */ }   // Component
+impl CrowdAnim {
+    /// `node` is a clip or blend-space node the graph evaluates in its default states; the clip
+    /// is on the graph's skeleton.
+    pub fn new(graph: Arc<BoundGraph>, node: &str, clip: Arc<AnimClip>, rate: f32)
+        -> Result<Self, AnimError>;
+    /// A parameter value the graph starts with on promotion (an eased float starts eased to it).
+    pub fn with_param(self, name: &str, value: ParamValue) -> Result<Self, AnimError>;
+    pub fn graph(&self) -> &Arc<BoundGraph>;
+    pub fn node(&self) -> &str;
+    pub fn clip(&self) -> &Arc<AnimClip>;
+    pub fn rate(&self) -> f32;
+    pub fn phase_only(&self, phase: f32) -> PhaseOnly;
+    /// The instance a promotion builds: parameters set, `node` seeked to `phase`.
+    pub fn instance_at(&self, phase: f32) -> AnimGraphInstance;
+}
+
+// instance.rs
+impl AnimGraphInstance {
+    /// Sets a clip or blend-space node's phase (looping: wrapped; else clamped) and marks it
+    /// started, so the next advance continues from it.
+    pub fn seek_node(&mut self, node: &str, phase: f32) -> Result<(), AnimError>;
+}
+
+// ecs.rs, new AnimStats fields
+pub crowd_promoted: u32,             // crowd characters given a graph this tick
+pub crowd_demoted: u32,              // returned to PhaseOnly this tick
+pub crowd_promotions_deferred: u32,  // due but over anim.crowd_promotions_per_tick
+pub crowd_demotions_waiting: u32,    // due but their graph is not settled
+
+// settings.rs, new AnimConfig fields
+pub crowd_demote_margin_m: f32,      // anim.crowd_demote_margin_m, 16
+pub crowd_promotions_per_tick: u32,  // anim.crowd_promotions_per_tick, 8
+```
+
+**Steps.**
+1. `PhaseOnly`: make `clip` private, cache `clip_key`, keep the signed step of the last
+   `advance` for `drawn_phase` (`(phase - step × (1 − alpha)).rem_euclid(1.0)`); `set_clip` resets
+   the step. `sample_pose` samples at `phase × duration` and holds the root as the graph does for an
+   in-place clip (`strip_root` when the skeleton has a root-motion joint).
+2. `seek_node` (R4). Crate-private: set a parameter and its eased value together; `is_settled`
+   (every machine in its default state with no crossfade, no montage on any slot, not driven, not
+   predicted).
+3. `CrowdAnim::new` refuses: an unknown node; a node that is not a clip or blend space; a node not
+   in the subtree of the root's default states (followed through lerps, additive, layered and slot
+   inputs and nested machines' default states); a clip whose skeleton hash differs from the graph's
+   (`SkeletonMismatch`); a non-finite rate. `with_param` refuses an unknown name (`UnknownParam`)
+   or the wrong kind (`ParamKind`). `instance_at` builds `AnimGraphInstance::new`, applies the
+   parameters with their eased values and seeks the node.
+4. The crowd step (R5), first in `anim.evaluate` after `record_poses` and the clock: a cached
+   `QueryState` over the crowd, scratch lists kept in the system's state; decide each character
+   (pin, viewer, distance with the margin); promote up to the cap, nearest first, from the
+   pre-advance phase; demote settled characters past the margin (phase plus owed time; remove the
+   listed components); advance every PhaseOnly that stays; count `lods[3]` and the four new
+   counters. A steady tick allocates nothing per character.
+5. Settings: the two keys in `animation.settings.ron` (`live: true`), `SETTING_KEYS`,
+   `AnimConfig::apply_from` (margin clamped 0..=200, cap 1..=256).
+6. Budget table (R7): the two "How measured" cells; `cargo run -p xtask -- budgets-sync --write`;
+   rewrite `bench_phase_only` (R7's world, 1,000 characters, one `run_schedule` a sample; print the
+   empty-world run beside it).
+7. Tests below.
+8. Docs: module spec Implementation status (a "Built (crowd PhaseOnly at scale, ANIM-11)"
+   paragraph), Still to do (drop "Crowd PhaseOnly at scale ..."), the Crowds section (promotion
+   gives a graph at the rate the LOD policy gives, R3; the band, the cap, the settled rule, the
+   accessors), Data formats (the two cvars and the `clip_key` formula), the Integration row for
+   character rendering (`PhaseOnly::clip_key` and `drawn_phase`, read in extract by the client's
+   glue, no crate edge), the two budget rows; this build spec's "Where the code stands" and its
+   settings count (12 keys, 9 live); ANIM-14's Scope names `bench_phase_only_2k`; the new outline
+   ANIM-27; one sentence in CHAR-07's Scope (character-rendering build spec): "Reads each crowd
+   entity's `PhaseOnly::clip_key` (mapped to its atlas row at cook) and `PhaseOnly::drawn_phase`
+   through the client's extract glue; no edge to `euc_animation` (ANIM-11)."; `progress.md` row 27
+   (Animation): "crowd PhaseOnly promotion to a seeked graph and back, with a 1,000-pedestrian
+   bench (ANIM-11, review)". Do not edit the Open question, its lean or ANIM-D5.
+
+**Tests.** `tests/crowd.rs` uses the fixture walker as the archetype: `CrowdAnim::new(walker
+graph, "moves", walk clip, 1.0).with_param("speed", Float(1.4))`, with the walk clip built as
+`tests/lod.rs`'s `walk_clip()` (same biped, same skeleton hash), a viewer at the origin, default
+settings (promote at ≤ 80 m, demote past 96 m, cap 8), 60 Hz. "Twin" is a `PhaseOnly` without
+`CrowdAnim` at 1,000 m with the same clip, phase and rate. Pose comparison is `tests/lod.rs`'s
+`close` (translation and `|dot| − 1` each under the tolerance).
+- `a_crowd_character_gets_a_graph_inside_the_quarter_distance`: at 120 m, 30 ticks with no
+  instance and `lods[3] == 1`; moved to 79 m, the next tick it has an `AnimGraphInstance` and an
+  `AnimLodState` at Quarter, no `PhaseOnly`, and `crowd_promoted == 1`; one at 5 m is promoted at
+  Full (no `AnimLodState`).
+- `promotion_seeks_the_phase_without_a_pop`: start phases 0.0, 0.37 and 0.99 (the wrap). Full
+  case (5 m): on the promotion tick and each of the 60 after, the pose is `close` to the twin's
+  `sample_pose` within 1e-4, and `node_phase("moves")` equals the twin's phase within 1e-5. Quarter
+  case (60 m): on the promotion tick the pose is `close` to the twin's within 1e-4; over the 16
+  ticks after, no joint turns more in one tick than 1.25 × the twin's largest per-tick joint turn
+  over the same ticks, plus 1e-4 rad.
+- `demotion_waits_past_the_margin_and_keeps_the_phase`: promoted at 60 m; at 90 m, 120 ticks with
+  no demotion; at 97 m, the next tick it has a `PhaseOnly` whose phase is the twin's within 1e-4
+  (wrap-aware), and no `AnimGraphInstance`, `Pose`, `AnimLodState`, `PreviousPose`,
+  `SkinningPalette`, `AnimNotifies` or `RootMotionDelta`; `CrowdAnim` stays.
+- `no_flips_inside_the_band`: its distance swings between 70 and 95 m (period 2 s) for 600 ticks:
+  1 promotion and 0 demotions in total.
+- `demotion_waits_for_the_default_state`: promoted, then `still` set true for 30 ticks, then moved
+  to 200 m: still a graph for 60 ticks with `crowd_demotions_waiting == 1` each tick; `still` set
+  false: demoted no sooner than 12 ticks (the 0.2 s crossfade) and within 24.
+- `promotions_are_capped_and_nearest_first`: 40 characters at 41 to 80 m, 1 m apart, on spread
+  directions, the viewer inserted on tick 1: ticks 1 to 5 promote exactly the 8 nearest left each
+  tick (41 to 48 m first), `crowd_promotions_deferred` 32, 24, 16, 8, 0; with
+  `anim.crowd_promotions_per_tick` = 3 through `AnimConfig::apply_from`, 3 a tick.
+- `pins_and_the_missing_viewer_decide_for_crowds`: no viewer: a crowd character at 2 m stays
+  PhaseOnly for 60 ticks; one pinned `Full` at 300 m is promoted and evaluates at Full. With a
+  viewer: pinned `PhaseOnly` at 2 m stays PhaseOnly; a promoted one given `AnimLodPin(PhaseOnly)`
+  is demoted on its next tick.
+- `phase_only_crowds_never_build_a_graph` (Invariant 7): 1,000 characters at 100 to 299 m for 600
+  ticks: no entity has an `AnimGraphInstance`, `evaluated == 0`, `crowd_promoted == 0` and
+  `lods[3] == 1000` on every tick.
+- `crowds_are_deterministic_across_worker_counts`: 256 characters on a 16 × 16 grid 8 m apart, the
+  viewer crossing it at 6 m/s for 1,200 ticks; `SimJobs` of 0, 1, 2 and 4 workers with
+  `anim.deterministic` off, and once on: per tick, a hash over every crowd entity in entity order
+  of (entity bits, promoted or not, phase bits or pose bits) is identical in all five runs, and
+  each run has at least 50 promotions and 50 demotions.
+- `crowd_anim_checks_what_it_names`: unknown node; a `Machine` node; a node only in a non-default
+  state (a two-state graph written in the test); a clip of another skeleton (`SkeletonMismatch`);
+  an unknown parameter (`UnknownParam`); a bool given to a float (`ParamKind`). Each refused.
+- `seek_node_sets_a_phase_and_refuses_other_nodes`: on a walker instance, `seek_node("moves",
+  1.3)` gives `node_phase` 0.3, and one evaluation of `dt` later 0.3 + `dt` / the space's length
+  within 1e-6; `seek_node("main", 0.5)` is refused and changes nothing.
+- `drawn_phase_runs_between_ticks_and_wraps`: phase 0.95, a step of 0.1: after `advance`,
+  `drawn_phase(0.0) == 0.95`, `drawn_phase(0.5) == 0.0` and `drawn_phase(1.0) == 0.05`, each within
+  1e-6; a negative rate wraps the other way; after `set_clip`, `drawn_phase(a) == phase` for any
+  `a`.
+- `clip_key_is_the_documented_hash`: `clip_key()` equals an FNV-1a 64 computed in the test over
+  the name, a 0x00 byte and the skeleton hash's little-endian bytes, and `crowd_clip_key` of the
+  same.
+- `crowd_settings_are_read`: defaults 16 m and 8; `apply_from` with both keys sets them, and
+  out-of-range values clamp.
+- `tests/crowd_alloc.rs` `crowd_ticks_allocate_nothing_per_character` (`harness = false`, the
+  `socket_alloc.rs` counting allocator): after 60 warm-up ticks, the allocations of each of 600
+  steady `run_schedule` ticks with 1,000 PhaseOnly crowd characters (no promotion or demotion)
+  equal those with 1.
+- `tests/lod.rs`: the existing four tests pass unchanged; `bench_phase_only` rewritten as R7.
+
+**Settings.** Add to `animation.settings.ron`, both `live: true`:
+`anim.crowd_demote_margin_m` (name "Crowd demotion margin", help "A crowd character with a graph
+goes back to a clip phase only this far past the quarter-rate distance, so it does not switch back
+and forth at the edge.", section "LOD", `Int(min: 0, max: 200)`, default 16, unit "m", scope Game,
+cost [Cpu], phase 5, spec "Crowds") and `anim.crowd_promotions_per_tick` (name "Crowd promotions
+per tick", help "Most crowd characters given a graph in one tick, nearest first. The rest wait for
+a later tick.", section "Budgets", `Int(min: 1, max: 256)`, default 8, unit "characters", scope
+Game, cost [Cpu], phase 5, spec "Crowds").
+
+**Done when.**
+- `cargo test -p euc_animation`
+- `cargo test --release -p euc_animation --test lod -- --ignored --test-threads=1 bench_phase_only`
+  with `EUC_VERIFY_BENCH_LOG` set, its median under 0.06 ms; then the perf gate's judgement for
+  this crate (`cargo run -p euc_verify --bin euc-verify -- run --trigger nightly --only gate.perf
+  --changed-file engine/crates/simulation/euc_animation/src/crowd.rs`), both logged in the PR.
+- `cargo run -p xtask -- budgets-sync --check`, `cargo run -p xtask -- check-settings`,
+  `cargo run -p xtask -- check-plan`, `cargo run -p xtask -- check-server`
+- `cargo run -p xtask -- ci`
+- A reviewer can check: no `AnimGraphInstance` is built for a character that is not promoted
+  (`CrowdAnim` holds an `Arc<BoundGraph>` only); the crowd step runs in entity order with sorted
+  promotion candidates; the only baseline change is R7's two rows.
+
+**Review.**
+- The crowd step allocates nothing per character in a steady tick, and the alloc test compares
+  1,000 against 1, not against zero.
+- Promotion goes through the ordinary graph path on its tick (no `dt = 0` special case); the seek
+  is from the pre-advance phase.
+- Demotion is refused while the graph is not settled, and the components R5 lists are removed.
+- No viewer: nothing promoted or demoted by distance; pins still work.
+- The budget rows, the baseline file and the bench agree: `bench_phase_only` is the P5 row at
+  1,000 characters through the system; `bench_phase_only_2k` is the P7 row and has no bench yet.
+- `clip_key`'s formula is documented in the module spec and matches the test's hand computation.
+- No clip-choosing logic, no edit to the Open question, its lean or ANIM-D5; nothing in
+  `euc_char_render`, `euc_population` or `euc_client`.
+
+**Built.** As above, by the ruling. Results: `tests/crowd.rs` (14 tests) and
+`tests/crowd_alloc.rs` pass; the whole crate's tests pass; clippy is clean. `bench_phase_only`
+in release in the build container: median 0.011 ms for a tick of 1,000 crowd characters through
+the system (target 0.03 ms, limit 0.06 ms); the same tick with no crowd, 0.0007 ms, so the row
+measures the crowd, not the scheduler. `budgets-sync --write` changed exactly the two rows of R7
+(`bench_phase_only` now the P5 row, `bench_phase_only_2k` added for P7, no samples). Choices
+inside the ruling:
+- The crowd step reads and advances phases in one query pass (`PhaseOnly`, transform and pin
+  together) instead of one entity lookup per component, which took the first version's 0.052 ms
+  to 0.011 ms. Phases advance in query order (each is independent); promotions and demotions
+  still run in sorted order (demotions by entity, promotions nearest first).
+- A demoted character's phase is advanced on its demotion tick too (it takes the node's phase
+  plus the time owed, then this tick's advance), so it matches a full-rate twin on that tick, as
+  the demotion test requires.
+- `demotion_waits_for_the_default_state`'s lower bound is 9 ticks, not 12: at 200 m the graph runs
+  at Quarter, and its first turn after `still` clears carries up to 3 ticks of time from before.
+
+Still open:
+- `gate.perf` was not judged by `euc-verify run --trigger nightly --only gate.perf`: that runs
+  every ignored bench in the workspace, which did not fit beside the stream's CI run; the bench's
+  own median (0.011 ms against the 0.06 ms hard limit) is logged above.
+- Person check (delegated, Decision Maker, at review): the `verify/baselines/reference/euc_animation.json`
+  diff (R7).
+- The eucalyptus MCP server did not connect, so the task board was not updated.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Crowds, LOD policy, Performance
+budgets; Task slicing step 8).
 
 ### ANIM-12 Physical blend and facial weights
 
@@ -358,7 +608,8 @@ Still open:
 |---|---|---|---|
 | P7 | L | ANIM-10, ANIM-11 | todo |
 
-**Scope.** Learned motion-matching projection, 2,000 PhaseOnly pedestrians, a 128 Hz server row.
+**Scope.** Learned motion-matching projection, 2,000 PhaseOnly pedestrians
+(`bench_phase_only_2k`, the P7 budget row), a 128 Hz server row.
 
 **Spec.** Evolution path v3.
 
@@ -951,6 +1202,23 @@ Still open:
 - Under loss, the ticks between a server change and the correction keep their first prediction in the owner's history (netcode corrects from the newest server state); only their record differs, the present is corrected.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-08): `reviews/done-sweep/batch45-ruling-a.md` A2, #925 (`acf1285b`): merged tree = the approved head ab7c234f; the wire read at merge (`p4m-pr925-review.md` §2 to §5); Still open accepted as recorded; record `reviews/done-sweep/ANIM-26.md`, on the full ci at 356e91b5 (`ci-logs/sweep2/main-356e91b5-ci.log`, "ci ok", with Miri, GPU tests on llvmpipe; `engine/` unchanged to 6964c53d). Every dependency is `done`.
+
+### ANIM-27 Crowd clip crossfades
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ANIM-11 | todo |
+
+**Scope.** `PhaseOnly::set_clip` cuts from one clip to the next, so a pedestrian that stops to
+idle or starts to walk pops on screen. Give the crowd form a crossfade without a graph: the
+outgoing clip, its phase and a weight easing to 0 over a time, advanced in the crowd step, with
+`drawn_phase` and `clip_key` for both, and a demotion that starts no fade. Character rendering's
+`CrowdInstance` must carry the second clip and the weight (a CHAR change to file with it). Who
+changes a crowd character's clip (population by activity, or a tiny graph) is the spec's Open
+question and is not decided here. Filed by `reviews/p5/anim11-ruling.md` (R2).
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Crowds; Open question on PhaseOnly
+clips).
 
 ## Module rules for implementers
 

@@ -7,7 +7,7 @@ use euc_reflect::CVarRegistry;
 use crate::AnimLodDistances;
 
 /// Settings this crate reads by key.
-pub const SETTING_KEYS: [&str; 7] = [
+pub const SETTING_KEYS: [&str; 9] = [
     "anim.root_motion",
     "anim.net_restore_fade_s",
     "anim.ik_budget_per_tick",
@@ -15,6 +15,8 @@ pub const SETTING_KEYS: [&str; 7] = [
     "anim.lod_distances_m.full",
     "anim.lod_distances_m.half",
     "anim.lod_distances_m.quarter",
+    "anim.crowd_demote_margin_m",
+    "anim.crowd_promotions_per_tick",
 ];
 
 /// Runtime switches for the animation systems.
@@ -33,6 +35,12 @@ pub struct AnimConfig {
     /// `anim.net_restore_fade_s`: seconds a networked instance fades from its drawn pose when
     /// [`crate::AnimGraphInstance::restore`] corrects it.
     pub net_restore_fade_s: f32,
+    /// `anim.crowd_demote_margin_m`: a crowd character with a graph goes back to a clip phase
+    /// only this far past the quarter-rate distance (ANIM-11).
+    pub crowd_demote_margin_m: f32,
+    /// `anim.crowd_promotions_per_tick`: most crowd characters given a graph in one tick,
+    /// nearest first.
+    pub crowd_promotions_per_tick: u32,
 }
 
 impl Default for AnimConfig {
@@ -43,6 +51,8 @@ impl Default for AnimConfig {
             deterministic: false,
             lod: AnimLodDistances::default(),
             net_restore_fade_s: 0.25,
+            crowd_demote_margin_m: 16.0,
+            crowd_promotions_per_tick: 8,
         }
     }
 }
@@ -85,6 +95,18 @@ impl AnimConfig {
             .filter(|v| v.is_finite())
         {
             self.net_restore_fade_s = s.clamp(0.0, 1.0) as f32;
+        }
+        if let Some(m) = get("anim.crowd_demote_margin_m")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+        {
+            self.crowd_demote_margin_m = m.clamp(0.0, 200.0) as f32;
+        }
+        if let Some(n) = get("anim.crowd_promotions_per_tick")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+        {
+            self.crowd_promotions_per_tick = n.clamp(1.0, 256.0) as u32;
         }
         for (key, slot) in [
             ("anim.lod_distances_m.full", &mut self.lod.full),

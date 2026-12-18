@@ -49,6 +49,7 @@
 mod agent_surface;
 mod aim;
 mod clip;
+mod crowd;
 mod debug;
 mod ecs;
 mod error;
@@ -79,6 +80,7 @@ pub use clip::{
     notifies_crossed, AnimClip, AnimNotify, AnimTag, ClipNotify, RootMotionDelta, MAX_CLIP_SECONDS,
     MAX_LOOPS_PER_TICK, MAX_MORPH_FLOATS,
 };
+pub use crowd::CrowdAnim;
 pub use debug::{
     draw_ik_goals, draw_skeleton, AnimGraphState, IkGoals, MachineState, MontageView, ParamState,
     IK_GOAL_SIZE,
@@ -102,8 +104,8 @@ pub use ik::{
 };
 pub use instance::{AnimGraphInstance, HotReloadReport, MontageState, ParamBlock, ParamValue};
 pub use lod::{
-    advance_phase_only, AnimLod, AnimLodClock, AnimLodDistances, AnimLodPin, AnimLodState,
-    AnimLodViewer, PhaseOnly,
+    advance_phase_only, crowd_clip_key, AnimLod, AnimLodClock, AnimLodDistances, AnimLodPin,
+    AnimLodState, AnimLodViewer, PhaseOnly,
 };
 pub use math::Mat3x4;
 pub use mclip::{

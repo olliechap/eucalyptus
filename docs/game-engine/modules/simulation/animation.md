@@ -102,7 +102,9 @@ Tests: `tests/fabrik.rs` (`fabrik_reaches_target_within_1mm`, `fabrik_keeps_bone
 
 **Done (`anim_predict` allocates nothing in steady state, ANIM-23, done).** `gameplay_net.anim_predict` keeps a cached query and scratch lists in its system state, writes `AnimNotifies`, its `NetAnimPredict` record and `NetAnimStats` in place, and inserts each only once. `write_anim_params` checks a parameter's kind before it writes, so a movement parameter the graph does not declare costs no error string. In steady state the system's only allocations are the ECS event box of each `AnimNotifyEvent` it sends; a correction still clones the instance once (R9). Test: `euc_gameplay_net/tests/anim_predict_alloc.rs`, counting between probe systems on either side of it.
 
-**Still to do.** Blending from a ragdoll back into animation. The `anim_play_montage` tool. IK retargeting (copying hand and foot goals) for proportions more than 15% apart. ACL variable bit rate (needs a person's decision on a C++ binding). Registering the clip and graph processors with the asset pipeline once it has a processor interface, and the studio's graph editor calling hot reload. Remote pawns' poses between ticks (they are `NoTickInterpolation`). Motion matching. FABRIK joint limits and full-body IK; components that drive aim offsets, look-at and hand IK from gameplay, and an aim offset graph node. Physical animation, facial weights and lipsync. Crowd PhaseOnly at scale (promotion to a graph that seeks to the phase). Mount and dismount in gameplay (ANIM-25). Seating a predicted pawn, and the lean of remote riders from a client's own mount data (after ANIM-26). An in-game debug view that draws the skeleton and goal lines.
+**Built, in review (crowd PhaseOnly at scale, ANIM-11).** A crowd character carries a `CrowdAnim` (the graph it gets when close, the node of that graph whose phase is the crowd phase, the clip and rate it plays without a graph, and the parameter values the graph starts with; it holds the shared `BoundGraph`, never an instance). `anim.evaluate` moves it between its two forms first thing each tick, on the calling thread: within `anim.lod_distances_m.quarter` (80 m) it gets a graph, built by `CrowdAnim::instance_at` with its parameters set at once (an eased float starts eased) and its node seeked (`AnimGraphInstance::seek_node`) to the phase from before this tick's advance; the graph step then evaluates it that tick on the ordinary path, so its pose is the clip at the phase a phase-only twin reaches. Its rate then follows the LOD policy (a promotion at 79 m runs at Quarter). It goes back to a `PhaseOnly` only past the quarter distance plus `anim.crowd_demote_margin_m` (16 m) and only once its graph is settled (every machine in its default state with no crossfade, no montage, not driven, predicted or externally stepped); the phase takes the node's phase plus the time a reduced-rate character still owes, and the graph's components (`AnimGraphInstance`, `Pose`, `AnimLodState`, `PreviousPose`, `SkinningPalette`, `AnimNotifies`, `RootMotionDelta`, `IkGoals`, `AnimHotReloaded`) go. `AnimLodPin(PhaseOnly)` keeps a crowd character a phase at any distance (population's Minimal tier, through the game's hooks); any other pin gives it a graph and keeps it. With no viewer (a server) nothing moves by distance. At most `anim.crowd_promotions_per_tick` (8) are promoted a tick, nearest first; `AnimStats` counts promotions, demotions, deferred promotions and waiting demotions. The step keeps cached queries and scratch lists, so a steady tick allocates nothing per character. For a crowd renderer, `PhaseOnly` offers `clip_key` (`crowd_clip_key`, below) and `drawn_phase(alpha)`, read in extract with no crate edge, and `sample_pose`, the CPU reference of what an animation texture draws; its clip is private (`clip()`, `set_clip`). Ruling: `reviews/p5/anim11-ruling.md`. Tests: `tests/crowd.rs` (promotion inside the quarter distance; no pop at Full and Quarter for three start phases; the band and the kept phase on demotion; no flips while swinging between 70 and 95 m; demotion waits for the default state; the cap, nearest first; pins and no viewer; 1,000 characters for 600 ticks build no graph; identical per-tick hashes on 0, 1, 2 and 4 workers and deterministic mode with at least 50 promotions and demotions; `CrowdAnim` refusals; `seek_node`; `drawn_phase`; the clip key; the settings) and `tests/crowd_alloc.rs` (1,000 characters allocate what one does); `bench_phase_only` times a tick of 1,000 crowd characters through the system.
+
+**Still to do.** Blending from a ragdoll back into animation. The `anim_play_montage` tool. IK retargeting (copying hand and foot goals) for proportions more than 15% apart. ACL variable bit rate (needs a person's decision on a C++ binding). Registering the clip and graph processors with the asset pipeline once it has a processor interface, and the studio's graph editor calling hot reload. Remote pawns' poses between ticks (they are `NoTickInterpolation`). Motion matching. FABRIK joint limits and full-body IK; components that drive aim offsets, look-at and hand IK from gameplay, and an aim offset graph node. Physical animation, facial weights and lipsync. Crowd clip crossfades without a graph (ANIM-27), and who chooses a crowd character's clip (the Open question below). Mount and dismount in gameplay (ANIM-25). Seating a predicted pawn, and the lean of remote riders from a client's own mount data (after ANIM-26). An in-game debug view that draws the skeleton and goal lines.
 
 ## Purpose and scope
 
@@ -231,8 +233,13 @@ Resolution (delegated review, 2026-11-25): the grids (R14). The root delta is on
 ### Crowds
 
 PhaseOnly LOD does not allocate a graph instance. The entity carries `clip`, `phase` and `rate`.
-Character rendering's animation texture uses that phase directly. Promotion to Full builds a graph
-instance from the archetype default and seeks to `phase`, so the pose does not pop.
+Character rendering's animation texture uses that phase directly. Promotion gives the character a
+graph instance from its archetype (`CrowdAnim`) seeked to `phase`, so the pose does not pop; the
+graph then runs at the rate the LOD policy gives (Full, Half or Quarter by distance or pin). A
+crowd character is promoted within the quarter-rate distance and returns to PhaseOnly past it plus
+`anim.crowd_demote_margin_m`, once its graph is back in its default states; promotions are capped
+per tick (`anim.crowd_promotions_per_tick`), nearest first. A crowd renderer reads
+`PhaseOnly::clip_key` and `PhaseOnly::drawn_phase` from the entity in extract (ANIM-11).
 
 ### Memory and jobs
 
@@ -427,7 +434,12 @@ impl FootIk {
 - **Notifies** live in the clip source (time, kind, payload) and survive compression.
 - **`AnimNetState` on the wire**: the component as above, quantised already (no further
   quantisation). About 20 bytes before replication's delta encoding.
-- **CVars owned**: `anim.lod_distances_m` ([8, 25, 80]), `anim.motion_queries_per_tick` (8),
+- **Crowd clip key**: `PhaseOnly::clip_key` is FNV-1a 64 (offset `0xcbf29ce484222325`, prime
+  `0x100000001b3`) over the clip's name in UTF-8, one `0x00` byte, then the `.mclip` header's
+  `skeleton_hash` as 8 little-endian bytes (`crowd_clip_key`). A render cook computes it without
+  linking animation and maps it to its animation-texture row.
+- **CVars owned**: `anim.lod_distances_m` ([8, 25, 80]), `anim.crowd_demote_margin_m` (16 m),
+  `anim.crowd_promotions_per_tick` (8), `anim.motion_queries_per_tick` (8),
   `anim.ik_budget_per_tick` (32 solvers), `anim.deterministic` (true on server and in replays),
   `anim.root_motion` (true), `anim.physical_blend_default` (0), `anim.face_channels` (52).
 
@@ -440,7 +452,7 @@ impl FootIk {
 | [ecs](../core/ecs.md) | `Component`, schedules, `Events` | `AnimGraphInstance`, `AnimNetState`, `Pose` storage, `AnimNotify` events, `LipsyncLine` and `VisemeFrame` components |
 | [asset-pipeline](../assets/asset-pipeline.md) | `Processor`, `CookTarget` | Clip, graph and motion-database processors |
 | [geometry](../rendering/geometry.md) | — | `SkinningPalette` (`[Mat3x4]` current and previous) written in extract |
-| [character-rendering](../rendering/character-rendering.md) | — | Facial weights, crowd `phase`, cooked `.mclip` layout the groom cook parses |
+| [character-rendering](../rendering/character-rendering.md) | — | Facial weights, crowd `phase` (`PhaseOnly::clip_key` and `drawn_phase`, read in extract by the client's glue, no crate edge), cooked `.mclip` layout the groom cook parses |
 | [behavior](../game-ai/behavior.md) | Stance and aim parameters written by behaviour | `AnimNotify::ActionFinished`, graph parameter block |
 | [gameplay-framework](../gameplay/gameplay-framework.md) | Montage requests, movement speed, warp targets | `RootMotionDelta`, notifies, deterministic `evaluate` for prediction |
 | [replication](../networking/replication.md) | — (no crate edge; gameplay registers `AnimNetState` for replication) | `AnimNetState` as the replicated animation component |
@@ -472,8 +484,8 @@ client simulation budget is the "client critical path" row. Motion matching is a
 | Client critical path, 64 Full-LOD characters, IK on | ≤ 0.80 ms | 1.20 ms | `bench_city_anim` |
 | Motion query | ≤ 30 µs | 50 µs | `bench_motion_query` |
 | Motion queries per tick | ≤ 8 | 8 | cvar hard cap |
-| PhaseOnly advance, P7 (v3) 2,000 pedestrians | ≤ 0.05 ms | 0.10 ms | `bench_phase_only` |
-| PhaseOnly advance, P5 (v2) 1,000 pedestrians | ≤ 0.03 ms | 0.06 ms | same bench, smaller n |
+| PhaseOnly advance, P7 (v3) 2,000 pedestrians | ≤ 0.05 ms | 0.10 ms | `bench_phase_only_2k` |
+| PhaseOnly advance, P5 (v2) 1,000 pedestrians | ≤ 0.03 ms | 0.06 ms | `bench_phase_only` |
 | Palette extract, 64 skeletons | ≤ 0.10 ms | 0.20 ms | Tracy `euc.animation.palette` |
 | `AnimNetState` size before delta compression | ≤ 24 B | 32 B | sizeof + schema test |
 | Server, 150 players, 60 Hz, graphs only (P6) | ≤ 1.2 ms | 1.8 ms | `bench_server_players` |
