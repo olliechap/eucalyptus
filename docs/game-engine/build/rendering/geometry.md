@@ -45,7 +45,7 @@
 - Impostor rendering (GEOM-16, review): `Impostors` holds registered impostors and keyed,
   fadeable groups of placements; `ImpostorFeature` draws each main view's placements into the
   G-buffer as camera-facing quads that blend the three frames around the view with depth
-  parallax; `geo.imposters` live.
+  parallax; `geo.imposters` live; groups take a tint (`Impostors::set_tint`, CHAR-26, review).
 - Impostor shadows (GEOM-22, done): shadow views draw each placement's depth with the same
   frames and coverage, biased in shadow texels; `geo.imposter_shadows` live.
 - Impostor placements culled on the GPU (GEOM-23, done): groups of 256 placements or more

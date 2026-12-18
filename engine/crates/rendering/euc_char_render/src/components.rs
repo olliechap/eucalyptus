@@ -70,11 +70,15 @@ pub struct CharacterSkin(pub SkinProfile);
 pub struct CrowdCharacter {
     /// A mesh added with [`crate::Crowds::add_mesh`].
     pub mesh: CrowdMeshId,
-    /// A standard material from the GPU scene, drawn opaque (CHAR-26 brings the rest).
+    /// A standard material from the GPU scene, drawn opaque (CHAR-32 brings the rest).
     pub material: MaterialId,
     pub scale: Vec3,
     /// Whether it casts shadows, as a body and as an impostor (CHAR-25).
     pub cast_shadow: bool,
+    /// Its agent's `appearance_seed` (CHAR-26): with a variant table bound to `mesh`, it wears
+    /// the row the seed picks, as a crowd body, an impostor and, with a `SkinnedCharacter`, as a
+    /// character. A game sets it in its population hook when it spawns the pedestrian.
+    pub seed: Option<u64>,
 }
 
 impl CrowdCharacter {
@@ -85,6 +89,7 @@ impl CrowdCharacter {
             material,
             scale: Vec3::ONE,
             cast_shadow: true,
+            seed: None,
         }
     }
 }

@@ -79,8 +79,8 @@ use crate::components::{
     SkinnedCharacter,
 };
 use crate::crowd::{
-    crowd_vertex_layout, crowd_wgsl, CrowdDesc, CrowdId, Crowds, CROWD_PASS, CROWD_SHADOW_PASS,
-    CROWD_WORDS,
+    crowd_vertex_layout, crowd_wgsl, CrowdDesc, CrowdId, CrowdLook, CrowdMeshId, Crowds,
+    CROWD_PASS, CROWD_SHADOW_PASS, CROWD_WORDS,
 };
 use crate::eye::{EyeProfile, EYE_MODEL_ID, EYE_SURFACE_WGSL, IRIS_DEPTH_MAX_MM};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
@@ -1367,6 +1367,9 @@ struct ExtractedCharacter {
     snaps: u32,
     /// Its `CharacterTier` component, `Active` without one (CHAR-29).
     tier: CharacterTier,
+    /// The crowd mesh and seed of its `CrowdCharacter`, when it has one with a seed: its
+    /// character form wears the same look (CHAR-26).
+    appearance: Option<(CrowdMeshId, u64)>,
 }
 
 /// One ECS crowd body as extract copied it.
@@ -1400,6 +1403,8 @@ struct EcsCrowd {
 struct EcsCharacter {
     id: CharacterId,
     last: ExtractedCharacter,
+    /// The look last applied (CHAR-26).
+    look: Option<CrowdLook>,
 }
 
 impl CharacterFeature {
@@ -1453,6 +1458,9 @@ impl CharacterFeature {
                     if was.crowd.cast_shadow != c.cast_shadow {
                         let _ = crowds.set_cast_shadow(id, c.cast_shadow);
                     }
+                    if was.crowd.seed != c.seed {
+                        let _ = crowds.set_seed(scene, id, c.seed);
+                    }
                     if was.tier != x.tier {
                         let _ = crowds.set_tier(id, x.tier);
                     }
@@ -1477,6 +1485,7 @@ impl CharacterFeature {
                 rotation: x.rotation,
                 scale: c.scale,
                 cast_shadow: c.cast_shadow,
+                seed: c.seed,
             };
             let Ok(id) = crowds.spawn(scene, desc) else {
                 continue;
@@ -1506,10 +1515,12 @@ impl CharacterFeature {
             self.debug_view,
             CharacterDebugView::Off | CharacterDebugView::Profile
         ) {
-            for (instance, overrides) in
-                std::mem::take(&mut self.saved_crowd_overrides).into_values()
-            {
-                let _ = scene.set_overrides(instance, overrides);
+            let state = self.crowds.lock();
+            for (id, (instance, overrides)) in std::mem::take(&mut self.saved_crowd_overrides) {
+                // A look's tint is its current one, even if the seed changed under the view
+                // (CHAR-26).
+                let tint = state.look_tint(id).unwrap_or(overrides.tint);
+                let _ = scene.set_overrides(instance, InstanceOverrides { tint, ..overrides });
             }
             return;
         }
@@ -1604,7 +1615,13 @@ impl CharacterFeature {
                     let Some(instance) = characters.instance(id) else {
                         continue;
                     };
-                    if was.material != c.material {
+                    let look = x
+                        .appearance
+                        .and_then(|(mesh, seed)| self.crowds.look(mesh, seed));
+                    if look != entry.look {
+                        apply_character_look(scene, instance, look, c.material);
+                        entry.look = look;
+                    } else if was.material != c.material && look.is_none() {
                         let _ = scene.set_material(instance, c.material);
                     }
                     if entry.last.rows != x.rows {
@@ -1666,11 +1683,18 @@ impl CharacterFeature {
             let _ = characters.set_fade(id, c.fade);
             let _ = characters.set_skin(id, x.skin);
             let _ = characters.set_tier(id, x.tier);
+            let look = x
+                .appearance
+                .and_then(|(mesh, seed)| self.crowds.look(mesh, seed));
+            if let (Some(instance), Some(_)) = (characters.instance(id), look) {
+                apply_character_look(scene, instance, look, c.material);
+            }
             self.ecs.insert(
                 x.entity,
                 EcsCharacter {
                     id,
                     last: x.clone(),
+                    look,
                 },
             );
         }
@@ -1692,8 +1716,15 @@ impl CharacterFeature {
     /// when the view is turned off.
     fn apply_debug_view(&mut self, scene: &mut GpuScene, state: &State) {
         if self.debug_view == CharacterDebugView::Off {
-            for (instance, overrides) in std::mem::take(&mut self.saved_overrides).into_values() {
-                let _ = scene.set_overrides(instance, overrides);
+            for (id, (instance, overrides)) in std::mem::take(&mut self.saved_overrides) {
+                // An ECS character's look puts back the tint it last applied (CHAR-26).
+                let tint = self
+                    .ecs
+                    .values()
+                    .find(|e| e.id.0 == id)
+                    .and_then(|e| e.look)
+                    .map_or(overrides.tint, |l| l.tint);
+                let _ = scene.set_overrides(instance, InstanceOverrides { tint, ..overrides });
             }
             return;
         }
@@ -1715,6 +1746,25 @@ impl CharacterFeature {
                 let _ = scene.set_overrides(entry.instance, tinted);
             }
         }
+    }
+}
+
+/// Puts a character's instance in `look`, or back in `material` with a tint of 1 (CHAR-26),
+/// keeping its other overrides.
+fn apply_character_look(
+    scene: &mut GpuScene,
+    instance: InstanceId,
+    look: Option<CrowdLook>,
+    material: MaterialId,
+) {
+    let (material, tint) = look.map_or((material, [1.0; 4]), |l| (l.material, l.tint));
+    if scene.material_of(instance) != Some(material) {
+        let _ = scene.set_material(instance, material);
+    }
+    if let Some(own) = scene.overrides(instance)
+        && own.tint != tint
+    {
+        let _ = scene.set_overrides(instance, InstanceOverrides { tint, ..own });
     }
 }
 
@@ -2619,28 +2669,32 @@ impl RenderFeature for CharacterFeature {
                 Option<&CharacterMorphWeights>,
                 Option<&CharacterSkin>,
                 Option<&CharacterTier>,
+                Option<&CrowdCharacter>,
             ),
             Without<CrowdFrame>,
         >::new(world);
         let mut characters: Vec<ExtractedCharacter> = query
             .iter(world)
-            .map(|(entity, character, transform, pose, morphs, skin, tier)| {
-                // The drawn pose, as every presentation reader takes it: between the
-                // tick's two poses at the frame's alpha (REND-17), plus the render-only
-                // offset of the nearest of the entity and its ancestors (NETC-13, NETC-15).
-                let drawn = drawn_transform(world, entity).unwrap_or(*transform);
-                ExtractedCharacter {
-                    entity: entity.to_bits(),
-                    character: *character,
-                    position: drawn.position,
-                    rotation: drawn.rotation,
-                    rows: pose.map(|p| p.rows.clone()),
-                    morph_weights: morphs.map(|m| m.0.clone()),
-                    skin: skin.map(|s| s.0),
-                    snaps: drawn_snaps(world, entity),
-                    tier: tier.copied().unwrap_or_default(),
-                }
-            })
+            .map(
+                |(entity, character, transform, pose, morphs, skin, tier, crowd)| {
+                    // The drawn pose, as every presentation reader takes it: between the
+                    // tick's two poses at the frame's alpha (REND-17), plus the render-only
+                    // offset of the nearest of the entity and its ancestors (NETC-13, NETC-15).
+                    let drawn = drawn_transform(world, entity).unwrap_or(*transform);
+                    ExtractedCharacter {
+                        entity: entity.to_bits(),
+                        character: *character,
+                        position: drawn.position,
+                        rotation: drawn.rotation,
+                        rows: pose.map(|p| p.rows.clone()),
+                        morph_weights: morphs.map(|m| m.0.clone()),
+                        skin: skin.map(|s| s.0),
+                        snaps: drawn_snaps(world, entity),
+                        tier: tier.copied().unwrap_or_default(),
+                        appearance: crowd.and_then(|c| Some((c.mesh, c.seed?))),
+                    }
+                },
+            )
             .collect();
         characters.sort_by_key(|c| c.entity);
         // Crowd bodies (CHAR-07): an entity with a `CrowdFrame` draws as one, and not as a
@@ -3142,6 +3196,65 @@ mod tests {
         assert_eq!(character_tier(minimal_crowd), None);
         assert_eq!(got.characters.len(), 2);
         assert_eq!(got.crowds.len(), 2);
+    }
+
+    /// A character with a seeded `CrowdCharacter` extracts its crowd mesh and seed, so its
+    /// character form wears the crowd body's look (CHAR-26).
+    #[test]
+    fn extraction_reads_the_seed() {
+        use euc_ecs::WorldDesc;
+        use euc_math::DVec3;
+        let mut world = World::new(WorldDesc::default());
+        let character = SkinnedCharacter::new(CharacterMeshId(0), MaterialId(0));
+        let mesh = crate::CrowdMeshId(3);
+        let seeded = CrowdCharacter {
+            seed: Some(77),
+            ..CrowdCharacter::new(mesh, MaterialId(0))
+        };
+        let frame = CrowdFrame {
+            clip_key: 1,
+            phase: 0.0,
+            facing: 0.0,
+        };
+        let spawn = |world: &mut World, x: f64, crowd: Option<CrowdCharacter>| {
+            let e = world.spawn();
+            world
+                .insert(e, WorldTransform::at(WorldPos(DVec3::new(x, 0.0, 0.0))))
+                .unwrap();
+            world.insert(e, character).unwrap();
+            if let Some(c) = crowd {
+                world.insert(e, c).unwrap();
+            }
+            e
+        };
+        let promoted = spawn(&mut world, 1.0, Some(seeded));
+        let body = spawn(&mut world, 2.0, Some(seeded));
+        world.insert(body, frame).unwrap();
+        let seedless = spawn(
+            &mut world,
+            3.0,
+            Some(CrowdCharacter::new(mesh, MaterialId(0))),
+        );
+        let plain = spawn(&mut world, 4.0, None);
+        let mut out = RenderWorld::new();
+        CharacterFeature::new().extract(&world, &mut out);
+        let got = out.get::<CharacterExtract>().unwrap();
+        let appearance = |e: Entity| {
+            got.characters
+                .iter()
+                .find(|c| c.entity == e.to_bits())
+                .map(|c| c.appearance)
+        };
+        assert_eq!(appearance(promoted), Some(Some((mesh, 77))));
+        assert_eq!(appearance(seedless), Some(None));
+        assert_eq!(appearance(plain), Some(None));
+        assert_eq!(appearance(body), None);
+        let crowd = got
+            .crowds
+            .iter()
+            .find(|c| c.entity == body.to_bits())
+            .unwrap();
+        assert_eq!(crowd.crowd.seed, Some(77));
     }
 
     /// Extraction draws a tracked character between its tick's two poses at the frame's alpha

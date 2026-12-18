@@ -28,15 +28,15 @@
 //! (`crate::casters`). A casting impostor member is placed in its mesh's group with shadows on;
 //! one that does not cast, in a second group whose key has [`CROWD_GROUP_NO_SHADOW`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use euc_geometry::{ImpostorId, ImpostorPlacement, ImpostorRange, Impostors};
 use euc_math::{Quat, Vec3, WorldPos};
 use euc_renderer::mesh::{SKINNED_STRIDE, SKINNED_TANGENT_OFFSET};
 use euc_renderer::{
-    GeometryId, GpuScene, InstanceDesc, InstanceId, Mat4Ext, MaterialId, MeshData, RenderError,
-    View, ViewId, ViewKind, FLAG_HIDDEN,
+    GeometryId, GpuScene, InstanceDesc, InstanceId, InstanceOverrides, Mat4Ext, MaterialId,
+    MeshData, RenderError, View, ViewId, ViewKind, FLAG_HIDDEN, MATERIAL_FLAG_TRANSLUCENT,
 };
 use euc_rhi::{
     Device, Format, Texture, TextureDesc, TextureUsage, VertexAttribute, VertexBufferLayout,
@@ -103,8 +103,24 @@ pub const CROWD_GROUP_NO_SHADOW: u64 = 1 << 32;
 /// `mesh | s << CROWD_GROUP_FADE_SHIFT`, at opacity `s / 16`, casting no shadow.
 pub const CROWD_GROUP_FADE_SHIFT: u32 = 33;
 
-/// Groups a crowd mesh can have: casting, not casting, and one a fading share (1..=15).
-const MESH_GROUPS: usize = 17;
+/// Shift of a variant's bits in a crowd impostor group key (CHAR-26): members wearing row `v` of
+/// their mesh's variant table are in groups keyed as CHAR-28 keys them plus
+/// `(v + 1) << CROWD_GROUP_VARIANT_SHIFT`, tinted with the row's colour. Members without a look
+/// keep CHAR-28's keys.
+pub const CROWD_GROUP_VARIANT_SHIFT: u32 = 40;
+
+/// A variant table registered with [`Crowds::add_variants`] (CHAR-26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CrowdVariantsId(pub u32);
+
+/// What a seeded pedestrian wears (CHAR-26): its row of its mesh's variant table, the row's
+/// outfit material and its tint (alpha 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdLook {
+    pub variant: u16,
+    pub material: MaterialId,
+    pub tint: [f32; 4],
+}
 
 /// The crowd cross-fade and cap margin of the last decision (CHAR-28).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -332,6 +348,9 @@ pub struct CrowdDesc {
     pub scale: Vec3,
     /// Whether it casts shadows, as a body and as an impostor (CHAR-25).
     pub cast_shadow: bool,
+    /// Its agent's `appearance_seed` (CHAR-26): with a variant table bound to its mesh, it
+    /// wears the row the seed picks instead of `material`.
+    pub seed: Option<u64>,
 }
 
 impl CrowdDesc {
@@ -344,6 +363,7 @@ impl CrowdDesc {
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
             cast_shadow: true,
+            seed: None,
         }
     }
 }
@@ -399,9 +419,12 @@ struct MeshEntry {
     spheres: Vec<(Vec3, f32)>,
     /// The impostor its far members draw as (CHAR-08).
     impostor: Option<ImpostorId>,
-    /// Whether the impostor table holds its group of casting members, then of members that cast
-    /// no shadow (CHAR-25), then of each fading share 1..=15 (CHAR-28).
-    grouped: [bool; MESH_GROUPS],
+    /// The keys of its impostor groups the table holds: casting members, members that cast no
+    /// shadow (CHAR-25), each fading share 1..=15 (CHAR-28), each for every variant worn
+    /// (CHAR-26).
+    grouped: BTreeSet<u64>,
+    /// Its variant table (CHAR-26).
+    variants: Option<CrowdVariantsId>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -426,6 +449,13 @@ struct Member {
     share: u32,
     /// Whether it held a place under `r.char.lod2_cap` at the last decision (CHAR-28).
     placed: bool,
+    /// Its `CrowdDesc::material`, drawn without a look (CHAR-26).
+    material: MaterialId,
+    seed: Option<u64>,
+    /// The row it wears, while it has a look.
+    variant: Option<u16>,
+    /// The impostor group it was placed in at the last decision.
+    group: Option<u64>,
 }
 
 impl Member {
@@ -459,6 +489,10 @@ pub(crate) struct CrowdState {
     pub(crate) cap_margin_pct: u32,
     impostor_stats: CrowdImpostorStats,
     band_stats: CrowdBandStats,
+    /// Variant tables (CHAR-26): each row's outfit and tint.
+    variant_tables: Vec<Vec<(MaterialId, [f32; 3])>>,
+    /// Kept between frames: every impostor group's placements by key.
+    group_scratch: BTreeMap<u64, Vec<ImpostorPlacement>>,
     /// Kept between frames: body candidates, and each member's verdict and share in id order.
     candidates: Vec<Candidate>,
     verdicts: Vec<(u32, Verdict, u32)>,
@@ -526,6 +560,8 @@ impl Default for CrowdState {
             cap_margin_pct: DEFAULT_LOD2_CAP_MARGIN_PCT,
             impostor_stats: CrowdImpostorStats::default(),
             band_stats: CrowdBandStats::default(),
+            variant_tables: Vec::new(),
+            group_scratch: BTreeMap::new(),
             candidates: Vec::new(),
             verdicts: Vec::new(),
             shadow_order: Vec::new(),
@@ -637,7 +673,8 @@ impl Crowds {
             base_vertex: range.base_vertex,
             spheres,
             impostor: None,
-            grouped: [false; MESH_GROUPS],
+            grouped: BTreeSet::new(),
+            variants: None,
         });
         Ok(CrowdMeshId(state.meshes.len() as u32 - 1))
     }
@@ -659,6 +696,7 @@ impl Crowds {
             material: desc.material,
             flags: FLAG_HIDDEN,
         })?;
+        let look = desc.seed.and_then(|seed| state.look_of(desc.mesh, seed));
         let id = state.next_id;
         state.next_id += 1;
         state.members.insert(
@@ -678,8 +716,13 @@ impl Crowds {
                 cast_shadow: desc.cast_shadow,
                 share: 0,
                 placed: false,
+                material: desc.material,
+                seed: desc.seed,
+                variant: None,
+                group: None,
             },
         );
+        state.apply_look(scene, id, look);
         Ok(CrowdId(id))
     }
 
@@ -898,6 +941,121 @@ impl Crowds {
         self.lock().band_stats
     }
 
+    /// Registers a variant table (CHAR-26) with one material per outfit, in the table's order.
+    /// Refused when the table does not validate, the count differs, an outfit is not a material
+    /// of `scene`, or an outfit is translucent: a crowd body draws opaque, so its promoted
+    /// character would differ.
+    pub fn add_variants(
+        &self,
+        scene: &GpuScene,
+        table: &crate::CrowdVariantTable,
+        outfits: &[MaterialId],
+    ) -> Result<CrowdVariantsId, CharacterError> {
+        table.validate()?;
+        if outfits.len() != table.outfits.len() {
+            return Err(CharacterError::Variants(format!(
+                "{} materials for {} outfits",
+                outfits.len(),
+                table.outfits.len()
+            )));
+        }
+        for (k, m) in outfits.iter().enumerate() {
+            if scene.material(*m).is_none() {
+                return Err(CharacterError::Variants(format!(
+                    "outfit {k}'s material {m:?} is not in the scene"
+                )));
+            }
+            if scene.material_flags(*m) & MATERIAL_FLAG_TRANSLUCENT != 0 {
+                return Err(CharacterError::Variants(format!(
+                    "outfit {k}'s material {m:?} is translucent"
+                )));
+            }
+        }
+        let rows = table
+            .variants
+            .iter()
+            .map(|r| {
+                (
+                    outfits[usize::from(r.outfit)],
+                    [r.tint.0, r.tint.1, r.tint.2],
+                )
+            })
+            .collect();
+        let mut state = self.lock();
+        state.variant_tables.push(rows);
+        Ok(CrowdVariantsId(state.variant_tables.len() as u32 - 1))
+    }
+
+    /// Binds a variant table to a crowd mesh, its archetype (CHAR-26); `None` unbinds it. Its
+    /// seeded members wear their rows at once. Bake the mesh's impostor with a white base
+    /// colour: its groups are tinted with each row's colour. Seed every member of such a mesh:
+    /// an unseeded one draws its own material as a body and the white bake as an impostor.
+    pub fn set_variants(
+        &self,
+        scene: &mut GpuScene,
+        mesh: CrowdMeshId,
+        variants: Option<CrowdVariantsId>,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        if let Some(v) = variants
+            && state.variant_tables.get(v.0 as usize).is_none()
+        {
+            return Err(CharacterError::UnknownVariants(v));
+        }
+        state
+            .meshes
+            .get_mut(mesh.0 as usize)
+            .ok_or(CharacterError::UnknownCrowdMesh(mesh))?
+            .variants = variants;
+        state.apply_mesh_looks(scene, mesh);
+        Ok(())
+    }
+
+    /// The variant table bound to `mesh`.
+    pub fn variants(&self, mesh: CrowdMeshId) -> Option<CrowdVariantsId> {
+        self.lock().meshes.get(mesh.0 as usize)?.variants
+    }
+
+    /// What a pedestrian seeded `seed` wears on `mesh`: `None` when the mesh is unknown or has no
+    /// table. Every form resolves it here; a game that promotes a pedestrian to a character by
+    /// hand sets this material and tint on `Characters::instance`.
+    pub fn look(&self, mesh: CrowdMeshId, seed: u64) -> Option<CrowdLook> {
+        self.lock().look_of(mesh, seed)
+    }
+
+    /// Sets a member's seed, and so its look, at once (CHAR-26).
+    pub fn set_seed(
+        &self,
+        scene: &mut GpuScene,
+        id: CrowdId,
+        seed: Option<u64>,
+    ) -> Result<(), CharacterError> {
+        let mut state = self.lock();
+        let member = state
+            .members
+            .get_mut(&id.0)
+            .ok_or(CharacterError::UnknownCrowd(id))?;
+        member.seed = seed;
+        let mesh = member.mesh;
+        let look = seed.and_then(|s| state.look_of(mesh, s));
+        state.apply_look(scene, id.0, look);
+        Ok(())
+    }
+
+    pub fn seed(&self, id: CrowdId) -> Option<u64> {
+        self.lock().members.get(&id.0)?.seed
+    }
+
+    /// The row a member wears, while it has a look.
+    pub fn variant(&self, id: CrowdId) -> Option<u16> {
+        self.lock().members.get(&id.0)?.variant
+    }
+
+    /// The key of the impostor group a member was placed in at the last decision.
+    pub fn impostor_group(&self, id: CrowdId) -> Option<u64> {
+        self.lock().members.get(&id.0)?.group
+    }
+
     /// The members `mesh`'s impostor group holds, in id order, as last decided.
     pub fn impostor_members(&self, mesh: CrowdMeshId) -> Vec<CrowdId> {
         self.lock()
@@ -958,6 +1116,12 @@ fn group_key(k: usize, g: usize) -> u64 {
         1 => k as u64 | CROWD_GROUP_NO_SHADOW,
         _ => k as u64 | ((g - 1) as u64) << CROWD_GROUP_FADE_SHIFT,
     }
+}
+
+/// Mesh `k`'s impostor group `g` (as [`group_key`]) for members wearing `variant` of its table,
+/// or CHAR-28's key without one (CHAR-26).
+pub(crate) fn crowd_group_key(k: usize, g: usize, variant: Option<u16>) -> u64 {
+    group_key(k, g) | variant.map_or(0, |v| (u64::from(v) + 1) << CROWD_GROUP_VARIANT_SHIFT)
 }
 
 /// The impostor's share in sixteenths of a member `distance` screen-size metres away, with its
@@ -1344,12 +1508,9 @@ impl CrowdState {
     /// Removes every crowd group from the impostor table.
     fn remove_groups(&mut self) {
         if let Some(table) = &self.impostors {
-            for (k, mesh) in self.meshes.iter_mut().enumerate() {
-                for (g, grouped) in mesh.grouped.iter_mut().enumerate() {
-                    if *grouped {
-                        table.remove_group(group_key(k, g));
-                        *grouped = false;
-                    }
+            for mesh in &mut self.meshes {
+                for key in std::mem::take(&mut mesh.grouped) {
+                    table.remove_group(key);
                 }
             }
         }
@@ -1357,18 +1518,81 @@ impl CrowdState {
             member.form = CrowdForm::Body;
             member.share = 0;
             member.placed = false;
+            member.group = None;
         }
         self.band_stats = CrowdBandStats::default();
     }
 
     /// Removes every one of mesh `k`'s groups.
     fn remove_mesh_groups(&mut self, table: &Impostors, k: usize) {
-        for g in 0..MESH_GROUPS {
-            if self.meshes[k].grouped[g] {
-                table.remove_group(group_key(k, g));
-                self.meshes[k].grouped[g] = false;
-            }
+        for key in std::mem::take(&mut self.meshes[k].grouped) {
+            table.remove_group(key);
         }
+    }
+
+    /// What a member of `mesh` seeded `seed` wears: its row of the mesh's table (CHAR-26).
+    pub(crate) fn look_of(&self, mesh: CrowdMeshId, seed: u64) -> Option<CrowdLook> {
+        let table = self.meshes.get(mesh.0 as usize)?.variants?;
+        let rows = self.variant_tables.get(table.0 as usize)?;
+        let variant = crate::appearance_variant(seed, u16::try_from(rows.len()).ok()?)?;
+        let (material, tint) = rows[usize::from(variant)];
+        Some(CrowdLook {
+            variant,
+            material,
+            tint: [tint[0], tint[1], tint[2], 1.0],
+        })
+    }
+
+    /// Puts member `id` in `look`, or back in its own material with a tint of 1 without one,
+    /// at once: its instance's material and tint, keeping its other overrides.
+    fn apply_look(&mut self, scene: &mut GpuScene, id: u32, look: Option<CrowdLook>) {
+        let Some(member) = self.members.get_mut(&id) else {
+            return;
+        };
+        let (material, tint) = look.map_or((member.material, [1.0; 4]), |l| (l.material, l.tint));
+        member.variant = look.map(|l| l.variant);
+        if scene.material_of(member.instance) != Some(material) {
+            let _ = scene.set_material(member.instance, material);
+        }
+        if let Some(own) = scene.overrides(member.instance)
+            && own.tint != tint
+        {
+            let _ = scene.set_overrides(member.instance, InstanceOverrides { tint, ..own });
+        }
+    }
+
+    /// Applies every member of `mesh`'s look again, after its table changed.
+    fn apply_mesh_looks(&mut self, scene: &mut GpuScene, mesh: CrowdMeshId) {
+        let ids: Vec<(u32, Option<u64>)> = self
+            .members
+            .iter()
+            .filter(|(_, m)| m.mesh == mesh)
+            .map(|(id, m)| (*id, m.seed))
+            .collect();
+        for (id, seed) in ids {
+            let look = seed.and_then(|s| self.look_of(mesh, s));
+            self.apply_look(scene, id, look);
+        }
+    }
+
+    /// The colour of row `v` of mesh `k`'s table: its outfit's base colour times its tint, the
+    /// tint of its impostor groups (CHAR-26).
+    fn variant_colour(&self, scene: &GpuScene, k: usize, v: usize) -> [f32; 3] {
+        let row = self.meshes[k]
+            .variants
+            .and_then(|t| self.variant_tables.get(t.0 as usize))
+            .and_then(|rows| rows.get(v));
+        let Some(&(material, tint)) = row else {
+            return [1.0; 3];
+        };
+        let base = scene.material(material).unwrap_or_default().base_color;
+        [base[0] * tint[0], base[1] * tint[1], base[2] * tint[2]]
+    }
+
+    /// The tint a member's look gives it (CHAR-26), for the debug views to put back.
+    pub(crate) fn look_tint(&self, id: u32) -> Option<[f32; 4]> {
+        let m = self.members.get(&id)?;
+        self.look_of(m.mesh, m.seed?).map(|l| l.tint)
     }
 
     /// Decides every member's form for the coming frame from the last prepared frame's main
@@ -1382,6 +1606,7 @@ impl CrowdState {
                 member.form = CrowdForm::Body;
                 member.share = 0;
                 member.placed = false;
+                member.group = None;
             }
             self.impostor_stats = CrowdImpostorStats::default();
             self.band_stats = CrowdBandStats::default();
@@ -1499,47 +1724,50 @@ impl CrowdState {
             member.share = *share;
         }
         self.candidates = candidates;
-        // Up to seventeen groups a crowd mesh with impostor members, placements in id order: its
+        // A crowd mesh's impostor members are placed in groups, placements in id order: its
         // casting members alone with shadows on, those that cast none with shadows off
         // (CHAR-25), and its fading members by share at their share's opacity, casting none
-        // (CHAR-28).
-        for k in 0..self.meshes.len() {
-            let Some(impostor) = self.meshes[k].impostor else {
-                self.remove_mesh_groups(&table, k);
+        // (CHAR-28); each again per variant worn, tinted with the variant's colour (CHAR-26).
+        let mut groups = std::mem::take(&mut self.group_scratch);
+        groups.clear();
+        for member in self.members.values_mut() {
+            member.group = None;
+            let k = member.mesh.0 as usize;
+            let Some(impostor) = self.meshes.get(k).and_then(|m| m.impostor) else {
                 continue;
             };
-            let mut refused = false;
-            let mut count = 0u32;
-            for g in 0..MESH_GROUPS {
-                let casting = g == 0;
-                let placements: Vec<ImpostorPlacement> = self
-                    .members
-                    .values()
-                    .filter(|m| {
-                        m.mesh.0 as usize == k
-                            && m.form == CrowdForm::Impostor
-                            && match g {
-                                0 | 1 => m.share == 0 && m.cast_shadow == casting,
-                                _ => m.share as usize == g - 1,
-                            }
-                    })
-                    .map(|m| ImpostorPlacement {
-                        impostor,
-                        position: m.position,
-                        rotation: m.rotation,
-                        scale: m.scale,
-                    })
-                    .collect();
-                let key = group_key(k, g);
-                if placements.is_empty() || refused {
-                    if self.meshes[k].grouped[g] {
-                        table.remove_group(key);
-                        self.meshes[k].grouped[g] = false;
-                    }
-                    continue;
-                }
-                let n = placements.len() as u32;
-                let written = table.set_group(key, placements).and_then(|()| {
+            if member.form != CrowdForm::Impostor {
+                continue;
+            }
+            let g = match (member.share, member.cast_shadow) {
+                (0, true) => 0,
+                (0, false) => 1,
+                (s, _) => s as usize + 1,
+            };
+            let key = crowd_group_key(k, g, member.variant);
+            member.group = Some(key);
+            groups.entry(key).or_default().push(ImpostorPlacement {
+                impostor,
+                position: member.position,
+                rotation: member.rotation,
+                scale: member.scale,
+            });
+        }
+        let mut refused = vec![false; self.meshes.len()];
+        let mut written: Vec<BTreeSet<u64>> = vec![BTreeSet::new(); self.meshes.len()];
+        let mut counts = vec![0u32; self.meshes.len()];
+        for (&key, placements) in &mut groups {
+            let k = (key & 0xffff_ffff) as usize;
+            if refused[k] {
+                continue;
+            }
+            let share = (key >> CROWD_GROUP_FADE_SHIFT) & 15;
+            let casting = share == 0 && key & CROWD_GROUP_NO_SHADOW == 0;
+            let variant = (key >> CROWD_GROUP_VARIANT_SHIFT) as usize;
+            let n = placements.len() as u32;
+            let ok = table
+                .set_group(key, std::mem::take(placements))
+                .and_then(|()| {
                     table.set_range(
                         key,
                         ImpostorRange {
@@ -1548,33 +1776,48 @@ impl CrowdState {
                             shadows: casting,
                         },
                     )
+                })
+                .and_then(|()| match variant {
+                    0 => Ok(()),
+                    v => table.set_tint(key, self.variant_colour(scene, k, v - 1)),
                 });
-                match written {
-                    Ok(()) => {
-                        if g >= 2 {
-                            table.set_opacity(key, (g - 1) as f32 / 16.0);
-                        }
-                        self.meshes[k].grouped[g] = true;
-                        count += n;
+            match ok {
+                Ok(()) => {
+                    if share > 0 {
+                        table.set_opacity(key, share as f32 / 16.0);
                     }
-                    Err(_) => refused = true,
+                    written[k].insert(key);
+                    counts[k] += n;
                 }
+                Err(_) => refused[k] = true,
             }
-            if refused {
+        }
+        self.group_scratch = groups;
+        for k in 0..self.meshes.len() {
+            if refused[k] {
                 // The impostor was removed from the table: these members stay bodies.
+                for key in &written[k] {
+                    table.remove_group(*key);
+                }
                 self.remove_mesh_groups(&table, k);
                 let mut turned = 0u32;
                 for member in self.members.values_mut() {
                     if member.mesh.0 as usize == k && member.form == CrowdForm::Impostor {
                         member.form = CrowdForm::Body;
                         member.share = 0;
+                        member.group = None;
                         turned += 1;
                     }
                 }
                 stats.no_impostor += turned;
-            } else {
-                stats.impostors += count;
+                continue;
             }
+            let old = std::mem::take(&mut self.meshes[k].grouped);
+            for key in old.difference(&written[k]) {
+                table.remove_group(*key);
+            }
+            self.meshes[k].grouped = std::mem::take(&mut written[k]);
+            stats.impostors += counts[k];
         }
         // Over-cap members still drawn as impostors (a refused group turned its members back).
         stats.over_cap = self
@@ -1692,6 +1935,22 @@ pub fn crowd_posed_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variant_group_keys_are_distinct_and_keep_char_28_keys() {
+        // Casting, not casting, and a fading share 1..=15 (CHAR-28): 17 groups a mesh.
+        let mut keys = std::collections::BTreeSet::new();
+        for k in 0..4 {
+            for g in 0..17 {
+                assert_eq!(crowd_group_key(k, g, None), group_key(k, g));
+                assert!(keys.insert(crowd_group_key(k, g, None)));
+                for v in 0..=255u16 {
+                    assert!(keys.insert(crowd_group_key(k, g, Some(v))), "{k} {g} {v}");
+                }
+            }
+        }
+        assert_eq!(keys.len(), 4 * 17 * 257);
+    }
 
     #[test]
     fn cap_keys_favour_incumbents_by_the_margin() {

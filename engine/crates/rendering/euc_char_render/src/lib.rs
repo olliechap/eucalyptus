@@ -37,6 +37,7 @@
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod anim_texture;
+mod appearance;
 mod casters;
 mod components;
 mod crowd;
@@ -56,15 +57,20 @@ pub use anim_texture::{
     AnimTexture, AnimTextureClip, AnimTextureError, CrowdClip, ANIMTEX_MAGIC, ANIMTEX_VERSION,
     CROWD_BAKE_HZ, MAX_ANIMTEX_DIM,
 };
+pub use appearance::{
+    appearance_variant, CrowdVariant, CrowdVariantTable, APPEARANCE_SALT, MAX_VARIANTS,
+    VARIANT_TABLE_VERSION,
+};
 pub use components::{
     CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdFrame,
     SkinnedCharacter,
 };
 pub use crowd::{
     crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdBandStats, CrowdDesc, CrowdForm, CrowdId,
-    CrowdImpostorStats, CrowdMeshId, CrowdRenderBatch, CrowdShadowStats, CrowdStats, Crowds,
-    CROWD_GROUP_FADE_SHIFT, CROWD_GROUP_NO_SHADOW, CROWD_IMPOSTOR_SCOPE, CROWD_PASS,
-    CROWD_SHADOW_PASS, CROWD_SKIN_WGSL,
+    CrowdImpostorStats, CrowdLook, CrowdMeshId, CrowdRenderBatch, CrowdShadowStats, CrowdStats,
+    CrowdVariantsId, Crowds, CROWD_GROUP_FADE_SHIFT, CROWD_GROUP_NO_SHADOW,
+    CROWD_GROUP_VARIANT_SHIFT, CROWD_IMPOSTOR_SCOPE, CROWD_PASS, CROWD_SHADOW_PASS,
+    CROWD_SKIN_WGSL,
 };
 pub use euc_geometry::{
     morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,
@@ -133,6 +139,10 @@ pub enum CharacterError {
     CrowdJoints { mesh: u32, atlas: u16 },
     #[error("crowd impostors need a table: call Crowds::use_impostors first")]
     NoImpostorTable,
+    #[error("unknown crowd variant table {0:?}")]
+    UnknownVariants(CrowdVariantsId),
+    #[error("{0}")]
+    Variants(String),
     #[error(transparent)]
     AnimTexture(#[from] AnimTextureError),
     #[error(transparent)]

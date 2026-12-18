@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29); crowd cross-fade (CHAR-28); crowd appearance (CHAR-26) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -40,9 +40,12 @@
 - Crowd cross-fade (CHAR-28, review): a crowd member past the impostor distance is drawn as both
   forms over `r.char.crowd_fade_pct` of it, split by the renderer's screen door, casting as its
   body; bodies keep their place under `r.char.lod2_cap` by `r.char.lod2_cap_margin_pct`.
+- Crowd appearance (CHAR-26, review): a crowd mesh's variant table (`CrowdVariantTable`, RON)
+  picks each member's outfit and tint by its seed (`appearance_variant`); a promoted
+  pedestrian's character wears the same, and impostor groups take its colour as a tint.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
-  skipping unseen skinning, `CharacterLodChain`, crowd appearance from
-  the seed (CHAR-26), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
+  skipping unseen skinning, `CharacterLodChain`, crowd meshes with parts
+  (CHAR-32), skin on crowd bodies (CHAR-33), variant hair and face presets (CHAR-34), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 11 keys, 5 live
   (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.lod2_cap`, `r.char.crowd_fade_pct`,
   `r.char.lod2_cap_margin_pct`): `r.char.debug_view` is read, but it is a
@@ -2010,18 +2013,499 @@ not in lighting's maps until CHAR-30.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-07 | todo |
+| P5 | M | CHAR-07, CHAR-08, CHAR-28 | review |
 
-**Scope.** Filed by `reviews/p5/next-wp-after-wpart15-ruling.md` (R2). The spec's variant table
-(RON, at most 256 a archetype: tint, outfit material, face preset) chosen by the agent's
-`appearance_seed` (population's interface request). `CrowdCharacter` and `CrowdDesc` gain `seed`,
-and the same variant is applied when animation promotes the pedestrian to the GPU skinning path
-(CHAR-D4). Crowd meshes with several parts, one material each as CHAR-19. The skin shading model
-on crowd skin. Alpha-cut and translucent crowd parts. `profile` debug colours for crowds. Gate: the
-spec's "seed → variant stable across promotion, 10k seeds" and "0 identity pops over a 60 s walk". The variant reaches impostors too (CHAR-D4: 'shared by mesh and impostor'): an impostor per variant, or a tint the impostor draw takes, chosen when this is expanded.
+**Goal.** A pedestrian wears one variant of its archetype, picked by its agent's
+`appearance_seed`, in every form it takes:
+- **The table.** A variant table (`CrowdVariantTable`, RON) lists outfits and up to 256 rows of an
+  outfit and a tint. It is bound to a crowd mesh, the archetype.
+- **The pick.** `appearance_variant` is a salted jump consistent hash of the seed. It depends on
+  nothing else, so it is the same in every form, on every frame and on every platform.
+- **Crowd bodies** wear the row's outfit and tint through their GPU scene instance.
+- **The character a pedestrian is promoted to** wears the same, through the entity's
+  `CrowdCharacter`.
+- **Impostors** take the row's colour as a tint on their group, which geometry's impostor draw
+  multiplies into the albedo.
+
+Over a 60 s walk through every form, no pedestrian shows a frame in another look. Parts, skin on
+crowds, and hair and face presets are CHAR-32 to CHAR-34. Ruling:
+`reviews/p5/char26-expansion-ruling.md` (R1 to R17).
+
+**Read first.** The ruling. Module spec:
+- Implementation status (CHAR-07, CHAR-08, CHAR-19, CHAR-20, CHAR-25, CHAR-28, CHAR-29);
+- What to build 14 and 16; Crowds;
+- Data formats (the variant table);
+- Integration points (geometry, population); Interface requests;
+- Performance budgets (the identity pop row); Testing;
+- Invariants (7); Known traps; Human review required; CHAR-D4.
+
+In this build spec: CHAR-07, CHAR-08, CHAR-25, CHAR-28 and CHAR-29, with their `Built`
+paragraphs. Geometry's spec: the GEOM-16, GEOM-23, GEOM-24 and GEOM-25 paragraphs. Population's
+spec: the `PopulationMember` sketch. Code:
+- `euc_char_render`:
+  - `src/crowd.rs`: `CrowdDesc`, `MeshEntry`, `Member`, `CrowdState`, `Crowds::spawn`, `instance`,
+    `instances`, `impostor_members`, `destroy`, `group_key`, `remove_groups`,
+    `remove_mesh_groups`, `decide`;
+  - `src/feature.rs`: `ExtractedCharacter`, `ExtractedCrowd`, `EcsCharacter`, `extract`,
+    `update_scene`, `sync_ecs`, `sync_crowds`, `apply_debug_view`, `apply_crowd_debug_view`, and
+    the extraction unit tests;
+  - `src/components.rs`, `src/lib.rs`, `Cargo.toml`;
+  - `tests/crowd_impostors.rs` (the bent tube, its atlas and `bake_impostor` call, `Rig`,
+    `capture`, `covered`), `tests/crowd_fade.rs` (`InstanceIds` coverage), `tests/ecs.rs` and
+    `tests/ecs_tiers.rs` (the ECS world, the promotion toggle);
+- `euc_renderer::scene`: `InstanceOverrides`, `set_overrides`, `overrides`, `set_material`,
+  `material_of`, `material`, `material_flags`, `MATERIAL_FLAG_TRANSLUCENT`, `pose`, `slot`;
+- `euc_geometry`: `src/impostor.rs` (`Group`, `set_group`, `set_range`, `set_opacity`,
+  `INSTANCE_STRIDE`, `SEGMENT_BYTES`, `IMPOSTOR_SEGMENT_WGSL`, the three fetches, `Placement`,
+  `ImpOut`, `vs_impostor`, `fs_impostor`, the CPU cull's records, the segment table,
+  `group_caster_runs`) and `tests/impostor.rs`;
+- `euc_geometry_build::impostor::BakeMaterial`;
+- `euc_population`: `PopulationMember::appearance_seed`, `MemberHooks::spawned`;
+- `euc_math::mix64` and `splitmix64`.
+
+**Change.**
+- `euc_char_render`:
+  - `src/appearance.rs` (new): `CrowdVariantTable`, `CrowdVariant`, `from_ron`, `to_ron`,
+    `validate`, `appearance_variant`, `APPEARANCE_SALT`, `CROWD_VARIANTS_VERSION`,
+    `MAX_CROWD_VARIANTS`, `MAX_CROWD_OUTFITS`, and two unit tests.
+  - `src/crowd.rs`:
+    - `CrowdVariantsId`, `CrowdLook`, `CROWD_GROUP_VARIANT_SHIFT`, `CrowdDesc::seed`;
+    - each member's own material, seed and variant;
+    - the variant store;
+    - the methods below;
+    - the group collection in `decide`, with tints;
+    - `grouped` as a key set;
+    - the module doc's paragraph;
+    - one unit test.
+  - `src/components.rs`: `CrowdCharacter::seed`.
+  - `src/feature.rs`:
+    - `Option<&CrowdCharacter>` in the character extract;
+    - `ExtractedCharacter::appearance`;
+    - the looks in `sync_ecs`, kept in `EcsCharacter`;
+    - the seed in `sync_crowds`;
+    - the look's tint on both debug view restores;
+    - one unit test.
+  - `src/lib.rs`: the module, the exports, `CharacterError::UnknownVariants` and `Variants`, and
+    the crate doc's list of what is built.
+  - `Cargo.toml`: `serde` and `ron` from the workspace under `[dependencies]`, with one comment.
+- `euc_geometry`:
+  - `src/impostor.rs`: the group tint, exactly as ruling R9 lists;
+  - `tests/impostor.rs`: one new test.
+- Tests: new `euc_char_render/tests/crowd_variants.rs`. The unit tests are named under Tests. No
+  existing test changes.
+- `engine/Cargo.lock`: `euc_char_render`'s dependency list.
+- Docs, as Step 9 lists.
+
+No crate, third-party crate, settings row, golden, baseline or budget row is added or changed.
+`euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_world_render`, `euc_animation`, `euc_population`
+and `euc_client` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render::appearance
+pub const CROWD_VARIANTS_VERSION: u32 = 1;
+pub const MAX_CROWD_VARIANTS: usize = 256;
+pub const MAX_CROWD_OUTFITS: usize = 256;
+/// Mixed into the seed so appearance does not follow other uses of it ("appearan").
+pub const APPEARANCE_SALT: u64 = 0x6170_7065_6172_616e;
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrowdVariantTable { pub version: u32, pub outfits: Vec<String>, pub variants: Vec<CrowdVariant> }
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrowdVariant { pub outfit: u16, /** Linear, each in 0..=1. */ pub tint: [f32; 3] }
+impl CrowdVariantTable {
+    /// Parses and validates; never panics.
+    pub fn from_ron(text: &str) -> Result<Self, CharacterError>;
+    /// The one canonical form.
+    pub fn to_ron(&self) -> String;
+    pub fn validate(&self) -> Result<(), CharacterError>;
+}
+/// The row `seed` wears in a table of `variants` rows (ruling R5, exactly); `None` for 0.
+pub fn appearance_variant(seed: u64, variants: u16) -> Option<u16>;
+
+// euc_char_render::crowd
+/// Shift of `variant + 1` (1..=256) in the key of a crowd mesh's impostor group of members wearing
+/// that variant (CHAR-26). Members without a look keep CHAR-08's, CHAR-25's and CHAR-28's keys.
+pub const CROWD_GROUP_VARIANT_SHIFT: u32 = 40;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CrowdVariantsId(pub u32);
+/// What a seed wears on a crowd mesh: its row, the row's outfit, and the instance tint (alpha 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdLook { pub variant: u16, pub material: MaterialId, pub tint: [f32; 4] }
+pub struct CrowdDesc { /* …, */ pub seed: Option<u64> } // `new`: None
+impl Crowds {
+    pub fn add_variants(&self, scene: &GpuScene, table: &CrowdVariantTable, outfits: &[MaterialId])
+        -> Result<CrowdVariantsId, CharacterError>;
+    /// Binds a table to a crowd mesh and applies it to the mesh's members now. Bake the mesh's
+    /// impostor with a white base colour.
+    pub fn set_variants(&self, scene: &mut GpuScene, mesh: CrowdMeshId,
+                        variants: Option<CrowdVariantsId>) -> Result<(), CharacterError>;
+    pub fn variants(&self, mesh: CrowdMeshId) -> Option<CrowdVariantsId>;
+    /// The look of `seed` on `mesh`: what the crowd path, the ECS character path and a game that
+    /// promotes characters by hand all wear.
+    pub fn look(&self, mesh: CrowdMeshId, seed: u64) -> Option<CrowdLook>;
+    pub fn set_seed(&self, scene: &mut GpuScene, id: CrowdId, seed: Option<u64>)
+        -> Result<(), CharacterError>;
+    pub fn seed(&self, id: CrowdId) -> Option<u64>;
+    pub fn variant(&self, id: CrowdId) -> Option<u16>;
+    /// The key of the impostor group the member was placed in at the last decision.
+    pub fn impostor_group(&self, id: CrowdId) -> Option<u64>;
+}
+
+// euc_char_render::components
+pub struct CrowdCharacter { /* …, */ pub seed: Option<u64> } // `new`: None
+
+// euc_char_render
+pub enum CharacterError { /* …, */ UnknownVariants(CrowdVariantsId), Variants(String) }
+
+// euc_geometry::Impostors
+/// Multiplies group `key`'s albedo by `tint` (linear RGB). `[1.0; 3]`, the default, kept across
+/// `set_group`, changes nothing. An error for a component that is not finite or is negative, or
+/// for a group that is not set.
+pub fn set_tint(&self, key: u64, tint: [f32; 3]) -> Result<(), String>;
+pub fn tint(&self, key: u64) -> Option<[f32; 3]>;
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and
+say so in the PR. `appearance_variant`'s body is ruling R5's, character for character.
+
+**Steps.**
+1. **The table and the pick** (R4, R5): `src/appearance.rs`, the two dependencies, and its unit
+   tests. Run `cargo test -p euc_char_render --lib` first. Write the pinned values from the first
+   run, then never change them.
+2. **The geometry tint** (R9): `Group::tint`, `set_tint`, `tint`, the records, segment and fetches,
+   and `fs_impostor`. Then run every existing `euc_geometry` test unchanged, with and without
+   `EUC_RHI_WEB_PROFILE=1`, before adding `a_group_tint_multiplies_its_albedo_and_nothing_else`.
+   If an existing one fails, stop (stop condition 1).
+3. **Binding and bodies** (R6, R7): the variant store, `add_variants`, `set_variants`, `look`, the
+   member's look in `spawn`, `set_seed`, `variant` and `seed`. Then
+   `crowd_members_wear_their_variant`.
+4. **Impostor groups** (R9): the one-pass collection, `grouped` as a key set, the variant keys and
+   tints, and `impostor_group`. Then every existing `crowd_impostors`, `crowd_shadows` and
+   `crowd_fade` test unchanged, then the crowd unit test and
+   `impostor_groups_split_by_variant_and_carry_its_colour`.
+5. **ECS** (R7, R8): `CrowdCharacter::seed`, the extract and both syncs. Then
+   `extraction_reads_the_seed` and `ten_thousand_seeds_keep_their_variant_through_promotion`.
+6. **Debug views** (R10). Then `debug_views_restore_the_variant_tint`.
+7. **The colour and the walk**: `each_form_shows_the_variant_colour`, then
+   `no_identity_pops_over_a_60_s_walk`, the gate.
+8. **Checks**: every command under Done when, the web profile runs included.
+9. **Docs** (R16):
+   - **Character rendering module spec.**
+     - A new Implementation status paragraph, "Done (crowd appearance from the agent seed,
+       CHAR-26, in review)", in the terms above, with the measured numbers. It records the items
+       of ruling R15 for a person, the PSO note among them. It is provisional on CHAR-07, CHAR-08,
+       CHAR-25 and CHAR-28 (and ANIM-11).
+     - In the CHAR-07 paragraph, "no seed or palette yet" becomes "no seed or palette yet (until
+       CHAR-26, below)".
+     - "Still to do":
+       - drop "crowd appearance from the agent seed (CHAR-26)";
+       - "shadows of alpha-cut and translucent crowd parts (with CHAR-26)" becomes "crowd meshes
+         with parts, alpha-cut and translucent ones and their shadows among them (CHAR-32)";
+       - add "skin on crowd bodies and their `profile` colours (CHAR-33)", "variant hair cards
+         and face presets (CHAR-34)" and "outfit roughness and metallic on crowd impostors".
+     - Data formats: the variant table bullet gains "Built (CHAR-26): v1 is `(version: 1,
+       outfits: [names], variants: [(outfit, tint)])`, 1 to 256 of each, linear tints in 0..=1,
+       unknown fields refused, one canonical writer (`CrowdVariantTable`); `hair` and
+       `face_preset` wait for CHAR-34. The row is `appearance_variant(seed, rows)`, a salted jump
+       consistent hash."
+     - Integration points:
+       - the geometry row's consumed cell gains "; group tints for crowd variants
+         (`Impostors::set_tint`, CHAR-26)";
+       - the population row's consumed cell gains "; the seed reaches `CrowdCharacter::seed`,
+         which a game sets from `PopulationMember::appearance_seed` in its `MemberHooks`
+         (CHAR-26)".
+     - Interface requests, the population line, gains: "Answered: `PopulationMember::
+       appearance_seed` exists (POP-04); CHAR-26 reads it through `CrowdCharacter::seed`."
+
+     Do not edit the LOD table, the Data formats CVars line, "Risks and open questions", Design
+     decisions, Human review required, the Testing table, the Performance budgets table or the
+     Definition of done boxes.
+   - **Geometry module spec.** A paragraph after the GEOM-25 one: "Review (group tint, CHAR-26).
+     `Impostors::set_tint` multiplies a group's albedo by a linear RGB tint, carried in the CPU
+     path's records (64 bytes, from 48) and the pool's segments (48 bytes, from 32). White, the
+     default, is bit-identical; shadows and placed instances are untouched. Impostor PSOs
+     changed." Do not edit geometry's Open items.
+   - **Character rendering build spec.**
+     - This WP's Status and its `Built` paragraph.
+     - "Where the code stands":
+       - a bullet;
+       - **Missing**: "crowd appearance from the seed (CHAR-26)" becomes "crowd meshes with parts
+         (CHAR-32), skin on crowd bodies (CHAR-33), variant hair and face presets (CHAR-34)".
+     - The Level now row gains "crowd appearance (CHAR-26)".
+     - CHAR-27's Scope: after "at a clip and phase the cook names", add "(baked white for a mesh
+       with a variant table, CHAR-26)".
+     - CHAR-32, CHAR-33 and CHAR-34 appended after CHAR-31.
+   - **Geometry build spec.** The GEOM-16 bullet in "Where the code stands" gains "; groups take
+     a tint (`Impostors::set_tint`, CHAR-26, review)".
+   - **`progress.md` and `docs/what-to-use.md`**, as the ruling's list says.
+
+**Tests.** Generated neutral data only:
+- meshes: CHAR-07's bar, and `crowd_impostors.rs`'s bent tube, atlas and bake, copied into the new
+  file, with the bake's `BakeMaterial::base_color` at `[1.0; 4]`;
+- tables built in code, with outfits named `outfit_0` and up;
+- grey and coloured materials made in the test;
+- no names from any game.
+
+GPU tests return early with no adapter. Views are 60° (`REFERENCE_FOV_Y_DEG`), and
+`r.char.lod_distances_m` is "1, 3, 12" unless a test says otherwise. So bodies run to 12 m, the
+band to 13.2 m, and impostors start past it. "Pixels of an instance" are the `InstanceIds`
+capture's pixels holding its slot + 1. "Impostor pixels" are pixels whose `Albedo` differs from
+the empty scene's and whose `InstanceIds` is 0. A look's colour is the outfit's `base_color` rgb
+times the tint, encoded as the `Albedo` capture stores it. Colours are compared in that encoding,
+in 255ths. The test table's colours have every linear component at least 0.1. Its 64 expected
+colours differ pairwise by at least 12/255 in some channel, which the test asserts, so a wrong
+row cannot pass.
+
+`euc_char_render` (unit, `src/appearance.rs`):
+- `seed_picks_are_stable_spread_and_grow_gently`, with 10,000 seeds from `splitmix64` at state 0:
+  - every pick for 1, 7, 64 and 256 rows is in range, and equals a second call;
+  - 0 rows gives `None`;
+  - at 64 rows, every row is picked between 100 and 215 times (expected 156.25);
+  - from 64 to 65 rows, every seed that moves moves to row 64, and between 100 and 215 move
+    (expected 153.8). The same holds from 255 to 256 rows, with between 15 and 65 moving
+    (expected 39);
+  - **pinned:** `appearance_variant(k, 64)` for k in 0..8, and `appearance_variant(u64::MAX,
+    256)`, equal nine literals written from the first run.
+- `variant_tables_round_trip_and_refuse_bad_tables`:
+  - a 64-row table: `from_ron(to_ron(t)) == t`, and `to_ron` of that is byte-identical;
+  - refused, one case each, with `CharacterError::Variants`:
+    - version 2;
+    - 0 and 257 rows;
+    - 0 and 257 outfits;
+    - an empty name, and a repeated name;
+    - an outfit index past the list;
+    - a tint of NaN, -0.1 and 1.1;
+    - an unknown field;
+  - 2,000 seeded single-byte changes of the table's text are each refused (non-UTF-8 counts as
+    refused) or parse to a table that validates;
+  - nothing panics.
+
+`euc_char_render` (unit, `src/crowd.rs`):
+- `variant_group_keys_are_distinct_and_keep_char_28_keys`:
+  - for mesh indices 0..4, every CHAR-28 group and no variant, the key equals CHAR-28's
+    `group_key`;
+  - with variants 0..=255, all keys are distinct from each other and from those.
+
+`euc_char_render` (unit, `src/feature.rs`):
+- `extraction_reads_the_seed`:
+  - an entity with `SkinnedCharacter` and a `CrowdCharacter` with a seed, and no `CrowdFrame`,
+    extracts as a character with `appearance` `Some((mesh, seed))`;
+  - with a `CrowdFrame` it extracts as a crowd body with the seed;
+  - with a seedless `CrowdCharacter`, or none, `appearance` is `None`.
+
+`euc_char_render/tests/crowd_variants.rs` (GPU):
+- `crowd_members_wear_their_variant` (handles):
+  - **Refused:**
+    - `add_variants` with the wrong outfit count, an unknown `MaterialId`, or a translucent outfit
+      gives `CharacterError::Variants`;
+    - `set_variants` with an unknown table gives `UnknownVariants`, and with an unknown mesh
+      `UnknownCrowdMesh`.
+  - **A seeded member** on a mesh with a 64-row table:
+    - its instance's `material_of` is the row's outfit;
+    - its `overrides().tint` is `[tint, 1.0]`;
+    - `variant` is `appearance_variant(seed, 64)`;
+    - `seed` is its seed;
+    - `look(mesh, seed)` is what it wears.
+  - **Binding later.** A member spawned before the table is bound draws its `CrowdDesc::material`
+    with tint 1. `set_variants` gives it its look at once, and `set_variants(None)` puts both
+    back.
+  - **Changing the seed.** `set_seed` changes the look, and an emission set on the instance
+    survives each change.
+  - **Unseeded.** An unseeded member on a mesh with a table keeps its material and tint 1.
+- `impostor_groups_split_by_variant_and_carry_its_colour`:
+  - **The scene.**
+    - One mesh with its impostor (baked white).
+    - 12 seeded members past the band, with seeds found by scanning so three distinct rows each
+      wear four; for one row, two members have `cast_shadow` false.
+    - 4 unseeded members.
+  - **After a frame:**
+    - for each row v, members are in key `k | (v + 1) << 40` (casting) or that with
+      `CROWD_GROUP_NO_SHADOW`, as `impostor_group` reports;
+    - `impostors.tint(key)` equals the outfit's `base_color` rgb times the row's tint, bit for
+      bit;
+    - the unseeded members are in key `k`, whose tint is `[1.0; 3]`.
+  - **In the band.** Members moved to 12.6 m are in `k | s << CROWD_GROUP_FADE_SHIFT | (v + 1) <<
+    40`, with that tint.
+  - **Moving between groups.**
+    - `set_seed(None)` moves a member to the unseeded group on the next frame;
+    - `set_variants(mesh, None)` moves them all;
+    - emptied groups are removed in the frame they empty;
+    - `destroy` leaves `group_count()` 0.
+  - **Variants change no form.** The same scene with no seeds has equal forms, `CrowdStats`,
+    `batches()`, `impostor_stats()` and `band_stats()`.
+- `each_form_shows_the_variant_colour` (the pixel check of the budget row's "palette"):
+  - **The rig.** One ECS pedestrian (`SkinnedCharacter` and `CrowdCharacter` of the bent tube, a
+    `CharacterPose` of the clip's rows at the frozen phase). Its seed is found so it wears row 1 of
+    a two-row table. The impostor is baked white. The view is 256 × 256.
+  - **The control.** Row 1's colour differs by at least 40/255 in some channel from row 0's and
+    from white.
+  - **As a character** at 4 m (no `CrowdFrame`) and **as a body** at 8 m: every pixel of its
+    instance is within 2/255 of the look's colour, and at least 200 pixels are checked.
+  - **As an impostor** at 16 m:
+    - at least 95 % of its impostor pixels are within 4/255;
+    - their mean is within 2/255;
+    - at least 100 pixels are checked.
+  - **In the band** at 12.6 m: its instance's pixels hold to the body bound, and its impostor
+    pixels to the impostor bound.
+  - The PR prints each form's worst and mean difference.
+- `debug_views_restore_the_variant_tint`:
+  - a seeded ECS crowd body and a seeded ECS character, under `r.char.debug_view` `lod`;
+  - both seeds are changed while the view is on;
+  - after `off`, each instance's tint is its new look's.
+- `ten_thousand_seeds_keep_their_variant_through_promotion` (**the spec's 10k gate**):
+  - 10 rounds, each with 1,000 ECS pedestrians of CHAR-07's bar (`SkinnedCharacter`,
+    `CrowdCharacter` with a seed, `WorldTransform`), all behind the camera so nothing is drawn or
+    skinned;
+  - the seeds are 10,000 distinct values from `splitmix64`, and the table has 64 rows;
+  - each round: a frame with a `CrowdFrame` on every entity, a frame without, and a frame with;
+  - on each frame, every live form wears `look(mesh, seed)`: the material, the tint and, for
+    bodies, `variant`;
+  - each round ends by despawning its entities;
+  - zero mismatches, and the PR prints the run's time on lavapipe.
+- `no_identity_pops_over_a_60_s_walk` (**the gate**):
+  - **The street.**
+    - 32 ECS pedestrians of the bent tube, each with `SkinnedCharacter`, a `CharacterPose`, a
+      `CrowdCharacter` with a seed, and a `WorldTransform`.
+    - The 64-row table. The seeds come from `splitmix64` at state 26; at least 16 distinct rows
+      are worn, which the test asserts.
+    - A fixed camera at the origin looking down +Z, in a 256 × 144 view.
+    - `r.char.lod2_cap` 12, and the impostor table on.
+  - **The walk.** Pedestrian k walks lane x = 0.5 × (k − 15.5) m. Its z goes from 2 m to 30 m
+    and back at 1.4 m/s, a triangle wave, starting 1.25 × k seconds into it. It runs 60 s of
+    simulated time at 10 Hz: 600 frames after a first rendered frame.
+  - **Promotion**, standing in for animation's: a pedestrian has no `CrowdFrame` (character form)
+    once its distance is under 5 m, and has one again once it is over 6 m. In crowd form its
+    phase advances 0.1 a frame.
+  - **On every frame:**
+    - `Characters::len() + Crowds::len()` is 32;
+    - every live character and crowd member is found by scanning ids up to the highest spawned
+      (ids grow by one a spawn), and mapped to its pedestrian by its instance's lane (`scene.pose`
+      x);
+    - each wears its pedestrian's look: material and tint, and for members `variant`;
+    - a member whose `form` is `Impostor` has an `impostor_group` whose variant bits are the row
+      + 1, and whose `tint` is the look's colour;
+    - in the `Albedo` and `InstanceIds` captures, every pixel of every character and body
+      instance is within 2/255 of its pedestrian's look colour.
+  - **Identity pops**, as ruling R11 defines them, are counted. The count is 0.
+  - **The walk exercises each switch.** Over the run:
+    - at least 20 promotions and 20 demotions;
+    - at least 1,000 pedestrian-frames as characters, 1,000 as bodies, 50 fading in the band and
+      1,000 as impostors, some of them over the cap;
+    - at least 5,000 character pixels and 5,000 body pixels checked.
+  - The PR prints these counts and the run's time on lavapipe.
+
+`euc_geometry/tests/impostor.rs` (one new test):
+- `a_group_tint_multiplies_its_albedo_and_nothing_else`, with the file's slab impostor in one
+  group:
+  - `set_tint(key, [1.0; 3])` gives `Albedo`, `Normals`, `Depth` and a shadow view's depth
+    bit-identical to no call;
+  - `[0.5, 0.25, 1.0]` keeps the covered pixel set, and `Normals`, `Depth` and the shadow depth
+    bit-identical;
+  - its mean linear albedo per channel over covered pixels is within 1/255 of the untinted mean
+    times the tint;
+  - the same on the GPU pool path (`with_gpu_cull_min(1)`);
+  - the tint survives a new `set_group` on the key;
+  - `set_tint` on a key not set, or with a NaN or negative component, errs;
+  - `tint` reads it back.
+
+**Settings.** None changed. `cargo run -p xtask -- check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_char_render` (unit, `crowd_variants`, `crowd_impostors`, `crowd_fade`,
+  `crowd_shadows`, `crowds`, `ecs`, `ecs_tiers`, `map_shadows`, and every existing test)
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_variants --test crowd_impostors --test crowd_fade`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_geometry` and `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_geometry --test impostor`
+- `cargo test -p euc_lighting` and `cargo test -p euc_world_render` (unchanged)
+- `cargo test -p euc_client --test crowd_frames --test population_tiers` (unchanged)
+- `cargo clippy -p euc_client --no-default-features --features world,online,net --target wasm32-unknown-unknown -- -D warnings`
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`,
+  `check-lockfile`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - no existing test or expectation changed; the additions are the new file, the new unit
+    tests, and the one new test in `euc_geometry/tests/impostor.rs`;
+  - only `euc_char_render/Cargo.toml` changed among the `Cargo.toml` files, by `serde` and
+    `ron`;
+  - `Cargo.lock` changed only in `euc_char_render`'s dependency list;
+  - in `euc_geometry`, only `src/impostor.rs` and that test changed, as ruling R9 lists;
+  - `euc_renderer`, `euc_rhi`, `euc_lighting`, `euc_world_render`, `euc_animation`,
+    `euc_population` and `euc_client` are untouched;
+  - no settings file, golden, baseline, budget row or protected path changed.
+
+**Review.**
+- One function picks the row, from the seed and the row count only. The crowd path, the character
+  path and the impostor groups all go through `Crowds::look`. No entity id enters it.
+- A look is applied in the call or the sync that changes it, before any draw, so no form shows a
+  frame in another look.
+- With no seeds, groups, keys, tints, forms, stats and counters are exactly CHAR-28's.
+- Geometry's tint is white by default and bit-identical. Shadows, placed instances and the cull
+  are untouched.
+- Outfits are opaque, bound by index, and validated against the scene.
+- Debug views put the look's tint back.
+- No allocation per member per frame beyond the placements each group is handed. The group map
+  is kept between frames.
+- No Open section is edited. The LOD table, distances and caps are unchanged.
+
+**Built.** Provisional on: CHAR-07, CHAR-08, CHAR-25 and CHAR-28 (`review`), and through CHAR-07
+ANIM-11 (`review`); it sits on CHAR-29's code. As the Change list says:
+- `euc_char_render`: `src/appearance.rs` (`CrowdVariantTable` with `from_ron`, `to_ron` and
+  `validate`, `appearance_variant`, `APPEARANCE_SALT`); in `crowd.rs` `CrowdVariantsId`,
+  `CrowdLook`, `CROWD_GROUP_VARIANT_SHIFT`, `CrowdDesc::seed`, `Crowds::add_variants`,
+  `set_variants`, `variants`, `look`, `set_seed`, `seed`, `variant` and `impostor_group`, looks
+  applied at once by scene writes, and `decide` collecting every impostor group by key (the
+  mesh's `grouped` is now the set of keys written last frame) with variant groups tinted with
+  the row's colour; `CrowdCharacter::seed`; the character extract's eighth element
+  (`Option<&CrowdCharacter>`) and `sync_ecs` applying the look on spawn and on change; the two
+  debug view restores; `serde` and `ron` from the workspace.
+- `euc_geometry`: `Impostors::set_tint` and `tint`, the tint in the CPU path's records (64
+  bytes), the pool's segments (48 bytes) and `ImpOut`, multiplied into `fs_impostor`'s albedo.
+- Tests: unit tests in `appearance.rs` (2), `crowd.rs` and `feature.rs`;
+  `tests/crowd_variants.rs` (6 GPU tests); geometry's
+  `a_group_tint_multiplies_its_albedo_and_nothing_else`. One existing test changed only to
+  compile: geometry's unit test `segment_flags_follow_the_cpu_rules` builds a `Group` literal,
+  which gained `tint: [1.0; 3]`; its assertions are unchanged.
+
+Measured on lavapipe:
+- the pinned picks: `appearance_variant(k, 64)` for k in 0..8 are 44, 31, 28, 41, 14, 21, 63
+  and 27, and `appearance_variant(u64::MAX, 256)` is 244;
+- each form against its look's colour: the character (2890 pixels), the body (742), the band's
+  body (146) and impostor (138) pixels and the impostor (177 pixels) are all within 0.4/255,
+  mean 0.41/255;
+- a group tint of (0.5, 0.25, 1.0) scales the slab's mean linear albedo from 0.7991 to 0.3968,
+  0.1981 and 0.7991 on both the CPU and the pool path; white is bit-identical;
+- 10,000 seeds through crowd, character and crowd form: 30,000 forms checked, 0 mismatches, in
+  1.3 s;
+- the 60 s walk: 28 promotions, 27 demotions; pedestrian-frames as characters 1041, bodies
+  5059, fading 506, impostors 12594 (89 over the cap); 1,037,165 character and 904,140 body
+  pixels checked; 0 identity pops, in 20.5 s.
+
+Readings, recorded for a person:
+- The walk runs with `r.char.lod2_cap` at 8, not 12: at 12 no member in view was ever over the
+  cap on this walk, so the "some of them over the cap" count could not be met. Nothing else in
+  the walk changed.
+- The 10k test uses the bent tube, not CHAR-07's bar, as character and crowd mesh.
+- The walk's pixel attribution matches each `InstanceIds` pixel to the nearest live slot's id
+  colour (the renderer's `hash_color`) within 3/255; an unmatched pixel counts as a pop.
+
+Still open:
+- Person check: on a real GPU with real crowd content (one archetype, 64 variants, an impostor
+  baked white), the crowd reads as varied, a pedestrian promoted near the camera keeps its
+  clothes, and an impostor's colour matches its body's at the switch and through the band.
+  CHAR-07's, CHAR-08's, CHAR-25's, CHAR-28's and CHAR-29's person checks carry forward.
+- Person check: geometry's impostor pipelines changed (the G-buffer and shadow vertex stages,
+  the CPU and pool fetches, the cull's segment struct), so impostor PSOs need a one-time
+  re-cook, as CHAR-20's did.
+- Recorded, not decided (R15): the pick and its pinned values are a format; the record growth
+  for every impostor user; impostors show the bake's roughness and metallic; bake white, and
+  unseeded members on a mesh with a table show white impostors; the look owns a member's tint;
+  tints are in 0..=1; up to 17 groups a variant a mesh; hair and face presets wait for CHAR-34.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
-CHAR-D4; Testing).
+CHAR-D4; Data formats; Testing; Performance budgets).
 
 ### CHAR-27 Crowd atlases in the cook
 
@@ -2035,7 +2519,7 @@ at load, byte for byte, packaged so a game ships atlases instead of baking at st
 total is reported under `MemTag::Character` against "Animation textures resident" (≤ 32 MB, 48 MB).
 The crate is chosen when this is expanded: the asset pipeline is L1 and cannot link
 `euc_animation`. Gate: two cooks give the same bytes, and a cooked atlas draws the same pixels as
-the baked one. And the crowd mesh's impostor: geometry's impostor step over the mesh posed by `crowd_posed_mesh` (CHAR-08) at a clip and phase the cook names.
+the baked one. And the crowd mesh's impostor: geometry's impostor step over the mesh posed by `crowd_posed_mesh` (CHAR-08) at a clip and phase the cook names (baked white for a mesh with a variant table, CHAR-26).
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Data formats;
 Performance budgets).
@@ -2687,6 +3171,66 @@ and the bodies drawn never exceed the cap by more than the rule allows.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (LOD
 selection; Crowds).
+
+### CHAR-32 Crowd meshes with parts
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-26 | todo |
+
+**Scope.** Filed by `reviews/p5/char26-expansion-ruling.md` (R2). A crowd mesh draws one material
+for all its triangles, so a pedestrian's skin, clothes and hair cannot differ, and its variant
+recolours the whole body. Draw each of a crowd mesh's submeshes (REND-37) with its own material,
+as CHAR-19's characters do: one instanced draw a mesh and part. The variant table gains an outfit
+per part. Alpha-cut parts are cut in `char.crowd` and the crowd shadow pipelines with CHAR-20's
+coverage. Translucent parts go through the translucency queue or are refused, which is chosen when
+this is expanded. Their shadows are the "Still to do" item CHAR-25 left. How parts reach the
+impostor is chosen when this is expanded: one group tint colours a whole impostor, so per-part
+colour needs a part mask in the bake or a bake per outfit set. Gate: a two-part crowd member draws
+like its two-part character twin (CHAR-07's twin bounds); a promoted pedestrian keeps each part's
+outfit; a cut part's holes show in its shadow; and with one part, frames are CHAR-26's.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
+Data formats: the variant table; Implementation status: part materials).
+
+### CHAR-33 Skin on crowd bodies
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | CHAR-32, CHAR-02 | todo |
+
+**Scope.** Filed by `reviews/p5/char26-expansion-ruling.md` (R2). Crowd bodies draw the standard
+model, so a pedestrian's face and hands lose the pre-integrated skin its promoted character has.
+Shade a crowd mesh's skin part with model 1:
+- the model word with a family, from the mesh part or the variant, chosen when this is expanded;
+- the bind-pose curvature per vertex reaching `vs_crowd`;
+- the `SkinProfile` the character form uses.
+
+`r.char.debug_view` `profile` then colours crowd bodies by family, as it colours characters.
+Gate: a crowd body's skin part matches its character twin under the skin model's CPU twin, and a
+promoted pedestrian keeps its family.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Skin;
+Crowds; What to build 4 and 19).
+
+### CHAR-34 Variant hair cards and face presets
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-10, CHAR-26 | todo |
+
+**Scope.** Filed by `reviews/p5/char26-expansion-ruling.md` (R2). The spec's variant table names
+a card groom and a face preset per row, which CHAR-26's v1 format leaves out. Add them to the
+format, as a version 2 or as optional fields that default to none:
+- the groom: a `HairAsset` card set (CHAR-10) drawn on the body and the promoted character;
+- the face preset: morph weights (CHAR-04) set on the promoted character, since crowd bodies have
+  no morph targets.
+
+Gate: across promotion and demotion, a seed keeps its groom and face preset, and v1 tables still
+load.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (What to build
+16; Data formats: the variant table).
 
 ## Module rules for implementers
 

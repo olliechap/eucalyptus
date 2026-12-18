@@ -27,6 +27,9 @@ euc_reflect = { workspace = true }
 euc_renderer = { workspace = true }
 euc_rhi = { workspace = true }
 thiserror = { workspace = true }
+# Crowd variant tables are RON assets (CHAR-26).
+ron = { workspace = true }
+serde = { workspace = true }
 
 [dev-dependencies]
 # The skin tests light characters and read the G-buffer back (CHAR-02).

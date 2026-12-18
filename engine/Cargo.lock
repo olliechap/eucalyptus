@@ -1319,6 +1319,8 @@ dependencies = [
  "euc_rhi",
  "euc_verify",
  "euc_verify_harness",
+ "ron",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
 ]
