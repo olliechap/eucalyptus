@@ -26,7 +26,7 @@
 
 **Done (dialogue).** `dialogue` plays text boxes: a `Dialogue` is lines, each following the last on the next row, after a scroll or on a new page (`Break`), ending with a wait or a hold (`End`); names in braces (`{PLAYER}`) are filled by `Dialogue::fill`, and `append` joins dialogues. `TextBox` reveals a character every few ticks (faster while a button is held), waits for the player, scrolls and clears, on the fixed tick, and says what rows to draw and when to show the "more" marker. A 2D game played every sign, person and battle message through it. A dialogue can end in a question (`End::Choice` with options, a default and an optional cancel answer; `End::yes_no` makes the common one): the box holds its last page open in `TextBoxState::Choosing`, `TextBox::choice` gives the options and the selected one for the game to draw, and `TextBox::answer` takes up, down, a direct selection (for a game driving its own `MenuCursor`), accept or cancel and returns the picked index; `fill` fills option text too, which comes from the caller (NARR-01, done).
 
-**Done (spoken dialogue, NARR-04, done).** `conversation` plays spoken conversations and barks on the fixed tick, with no mixer and no widgets. A `DialogueGraph` (versioned RON, checked on load: edges in range, choices with options and a default among them, lines with a duration) is nodes: a `Line` (`DialogueLine`: id, `SpeakerId`, `LocKey` text, an optional voice `SoundEventId` from `euc_audio_types`, duration), a `Choice` (options with their next node, a default, an optional timeout that takes the default) and an `Event` (a gameplay event by name). `DialogueRunner::start` takes the graph and a cast of speakers to entities, and refuses a second conversation while one runs. Each tick it raises `DialogueEvent`s for the game: a `SubtitleLine` on the tick a line starts, the voice for the client's audio bridge `narrative.subtitle_lead_s` later, the open choice's options, gameplay events, and `Finished`. A loop of event nodes ends the conversation instead of spinning. Barks (`BarkSet`: lines with weights and the context tags they need) are a weighted draw on the `narrative.bark` stream of the mission seed among the lines whose tags pass and whose `narrative.bark_cooldown_s` has run out; they queue behind each other (at most 4 waiting), are refused while a conversation runs, and a conversation cuts the one playing. Both settings are live (`DialogueSettings::from_settings`). Tests: `tests/conversation.rs` (a branch on the choice, a timed-out choice, bark cooldowns and tags, barks against conversations, seeded draws, graph checks, settings). Not done: condition nodes and blackboard reads, dynamic slots, viseme clips, utility-scored bark selection (barks draw by weight), `bench_barks`, the `.mdlgb` cook, replication of the active line, and the mission integration test, which waits for missions (NARR-02).
+**Done (spoken dialogue, NARR-04, done).** `conversation` plays spoken conversations and barks on the fixed tick, with no mixer and no widgets. A `DialogueGraph` (versioned RON, checked on load: edges in range, choices with options and a default among them, lines with a duration) is nodes: a `Line` (`DialogueLine`: id, `SpeakerId`, `LocKey` text, an optional voice `SoundEventId` from `euc_audio_types`, duration), a `Choice` (options with their next node, a default, an optional timeout that takes the default) and an `Event` (a gameplay event by name). `DialogueRunner::start` takes the graph and a cast of speakers to entities, and refuses a second conversation while one runs. Each tick it raises `DialogueEvent`s for the game: a `SubtitleLine` on the tick a line starts, the voice for the client's audio bridge `narrative.subtitle_lead_s` later, the open choice's options, gameplay events, and `Finished`. A loop of event nodes ends the conversation instead of spinning. Barks (`BarkSet`: lines with weights and the context tags they need) are a weighted draw on the `narrative.bark` stream of the mission seed among the lines whose tags pass and whose `narrative.bark_cooldown_s` has run out; they queue behind each other (at most 4 waiting), are refused while a conversation runs, and a conversation cuts the one playing. Both settings are live (`DialogueSettings::from_settings`). Tests: `tests/conversation.rs` (a branch on the choice, a timed-out choice, bark cooldowns and tags, barks against conversations, seeded draws, graph checks, settings). Not done: blackboard reads, dynamic slots, viseme clips, utility-scored bark selection (barks draw by weight), `bench_barks`, the `.mdlgb` cook and replication of the active line. Condition nodes and the mission integration test followed in NARR-09.
 
 **Done (missions, NARR-02, done).** `quest` holds missions. A `QuestSource` (versioned `.mquest` RON: title `LocKey`, data layer, `FailurePolicy`, `ObjectiveDef`s with a need and an optional flag, nodes with their effects and editor positions, and `(from, to)` edges) cooks with `QuestSource::cook` into a `QuestGraph` for a `MissionId` (an `AssetId`). The cook refuses a newer version, shared node ids, edges to missing nodes or twice over, anything but one start node, a start with inputs, a node the start cannot reach, an objective node naming a missing objective or one that already has a node, a gate with no inputs or a count out of range, a branch with no options, an end with outputs, and a repeated checkpoint id; a cycle (Kahn's sort) is `NarrativeError::Cycle` naming a node on it. Names in a source (`"vault_door"`) hash to `QuestKey`s. Nodes are `Start`, `Objective` (shown when it arms; counts its predicate's events, or the held amount for an item, to the need), `Trigger`, `Gate` (`All`, `Any`, `Count`), `Branch` (option `i` follows its `i`th edge and turns the others off), `Checkpoint`, `Succeed` and `Fail`; predicates are overlap, interact, item, clock window, weather, dialogue finished and named gameplay events. `QuestEffect` is the closed enum (`GiveItem`, `SetTag`, `StartSequence`, `PushOverride`, `SetLayer`, `Checkpoint`, `FailMission`) and, with `QuestEvent`, an ECS event. `MissionJournal::apply_event` wakes only the armed nodes subscribed to the event through a sorted predicate index, then pops a dirty queue of successors in topological order, and appends the latched nodes' effects in node-id order; a fail wins over a succeed on the same event, and active objectives fail when the mission ends. The journal does not apply effects. It is allocation-free on the idle path; a checkpoint snapshot allocates. The cooked `.mqst` is magic, version, the blake3 of the body (the replay id; editor positions are not in it), then the mission header, objectives, node table with effects and edge table; loading checks the hash and runs the cook's checks again, and rebuilds the topological order and predicate index. Tests: `tests/quest.rs` (a mission through objectives, a gate, a checkpoint and both sides of a branch; idle events; the cook's refusals and cycles; the `.mqst` round trip and damaged files; and the journal against a naive model that sweeps the whole graph, over 400 random graphs of 80 events). Not done: objective timers and spatial markers, item checks at arming time (an item objective counts from the next item event), the plugin that feeds gameplay events in and effects out, co-op journals, `bench_quest_idle` and `bench_quest_burst`, and the mission integration test for spoken dialogue.
 
@@ -48,7 +48,9 @@
 
 **Done (fast passes and points standings, NARR-19, done).** A cylinder gate is taken by a racer whose tick passes right through it (starting and ending outside), at the segment's entry point and the same sub-tick precision as every gate, by the test pickups use; a segment ending inside is judged as before, so no existing result or golden changes. In a points challenge `standings` ranks finishers not yet placed by score, then time, then slot, the order their places will take. Tests: `tests/challenge_gates.rs`.
 
-**Still to do.** Game-defined tracks, time-dilation and letterbox tracks, triggers, condition and dynamic-slot dialogue nodes, and visemes.
+**Done (branching dialogue, scene overrides and voice lines, NARR-09, review).** Dialogue format version 2 (`.mdlg`; version 1 files load and play as before, and refuse version 2 features, naming the node) adds `Condition` nodes (the first arm whose `DialogueCondition` holds, else `otherwise`), `Lines` nodes (one line drawn by weight among the variants whose condition holds, on a `narrative.dialogue` stream of the runner's seed so barks never move it; with one passing the stream is not touched, with none the node is passed over), options offered only when their condition holds (decided when the choice opens), choice ids whose answers are raised as `DialogueEvent::Chose`, and a `VoiceChannel` on each line. The version 2 check refuses unreachable nodes, empty or oversized variant and arm lists, bad weights, conditions deeper than 8 or with an empty `All` or `Any`, a default option with a condition, and repeated choice and line ids, never panicking. `DialogueCondition` is a closed enum (`Fact`, `Objective`, `Mission`, `Chose`, `All`, `Any`, `Not`) read through `DialogueFacts`: the game's `FactTable` resource and the `MissionJournal` (`WorldFacts`), the conversation's own answers first. `Voice` carries the line id and channel, and `VoiceCut` is raised when a line whose voice was raised stops early (a conversation over a bark, `skip_line`, `stop`); `stop` raises `Stopped`, not `Finished`. `Choices` lists the offered options with their authored indices. The `narrative.dialogue` system (`Conversations`, `start_conversation`, `choose_in_conversation`) ticks the runner with the world's facts and sends its events, with answers, event nodes and finishes also as `QuestEvent`s, so a mission waits on a conversation. `scene` holds named scene overrides: `.mscene` sets of data layer states and population profile names in a `SceneOverrideLibrary`, claimed by the game (`SceneOverrides::claim` by slot), the mission (the `PushOverride` keys of its latched nodes while it is active, derived from the journal every time, so fail, success, retry, restore and load need no saved state) and the playing sequence (`Sequence::overrides`, sequence format version 3). Later owners win (game, then mission, then sequence). The `narrative.scene` system resolves claims when they change and sends `SceneChange` events; `apply_layers` makes a `DataLayerTable` follow, putting each layer back when its claim ends (by state for a `Manual` or already overridden layer, by clearing the override for a conditioned one). The `narrative.sequence` system plays a mission's `StartSequence` from a `SequenceLibrary`, sends `SequenceEvent`s and each effect key as a `QuestEffect`, and stops a mission's sequence when the mission fails; `play_sequence` and `skip_sequence` (obeying `narrative.skip_enabled`, now live) are the game's. Run the systems as mission, dialogue, sequence, scene. Tests: `tests/dialogue_graph.rs`, `tests/scene.rs`, `tests/dialogue_mission.rs` (a mission waiting on a conversation's choice, saved at its checkpoint and reloaded into a fresh world to the same journal hash; overrides popping on skip and fail; per-tick hashes equal across runs) and `tests/scene_alloc.rs` (idle runs of the three systems allocate nothing).
+
+**Still to do.** Game-defined tracks, time-dilation and letterbox tracks, triggers, dynamic-slot dialogue nodes (NARR-11), visemes on voiced lines (NARR-21), the cooked dialogue and loc-key checks (NARR-20), population overrides through population (NARR-22), bark priority and scoring and brains' bark requests (NARR-23), and phone and pager messages (NARR-10).
 
 ## Purpose and scope
 
@@ -270,15 +272,34 @@ pub struct DialogueLine {
 }
 
 #[derive(Reflect)]
-pub struct DialogueGraph { /* nodes: Line, Choice, Condition, DynamicSlot, Event */ }
+pub struct DialogueGraph { /* nodes: Line, Lines, Choice, Condition, Event; DynamicSlot (NARR-11) */ }
+
+/// Closed set of predicates, read through `DialogueFacts` (as built, NARR-09).
+pub enum DialogueCondition {
+    Fact { key: QuestKey, cmp: Cmp, value: i64 },
+    Objective { id: ObjectiveId, state: ObjectiveState },
+    Mission(MissionState),
+    Chose { choice: ChoiceId, option: u32 },
+    All(Vec<DialogueCondition>),
+    Any(Vec<DialogueCondition>),
+    Not(Box<DialogueCondition>),
+}
+
+pub trait DialogueFacts {
+    fn fact(&self, key: QuestKey) -> Option<i64>;
+    fn objective(&self, id: ObjectiveId) -> Option<ObjectiveState>;
+    fn mission(&self) -> Option<MissionState>;
+    fn chose(&self, choice: ChoiceId) -> Option<u32>;
+}
 
 #[derive(Resource)]
 pub struct DialogueRunner { /* foreground, bark queue, cooldowns */ }
 
 impl DialogueRunner {
     /// Start a conversation. Fails if a foreground conversation is already running.
-    pub fn start(&mut self, graph: AssetRef<DialogueGraph>, speaker: Entity) -> Result<(), NarrativeError>;
-    pub fn choose(&mut self, choice: ChoiceId) -> Result<(), NarrativeError>;
+    pub fn start(&mut self, graph: Arc<DialogueGraph>, cast: &[(SpeakerId, Entity)]) -> Result<(), NarrativeError>;
+    /// An authored option index the open choice offered.
+    pub fn choose(&mut self, index: usize) -> Result<(), NarrativeError>;
     pub fn active_line(&self) -> Option<&DialogueLine>;
 }
 
@@ -324,6 +345,20 @@ impl Sequencer {
     pub fn camera(&self) -> Option<&CinematicCamera>;
 }
 
+// ---------- Scene overrides (as built, NARR-09) ----------
+pub struct SceneOverrideDef { pub name: String, pub layers: Vec<LayerOverride>, pub population: Vec<QuestKey> }
+pub enum OverrideOwner { Game(u32), Mission, Sequence } // later wins
+pub enum SceneChange { Layer { layer: QuestKey, state: Option<LayerState> }, Population { name: QuestKey, on: bool } }
+
+#[derive(Resource)]
+pub struct SceneOverrides { /* claims, resolution, what apply_layers set */ }
+
+impl SceneOverrides {
+    pub fn claim(&mut self, slot: u32, overrides: &[QuestKey]);
+    pub fn release(&mut self, slot: u32);
+    pub fn apply_layers(&mut self, table: &mut DataLayerTable, tick: u64) -> LayerApply;
+}
+
 // ---------- Phone ----------
 #[derive(Reflect)]
 pub struct PhoneThread { pub id: u32, pub messages: Vec<PhoneMessage> }
@@ -339,8 +374,9 @@ pub struct NarrativePlugin;
 ## Data formats and schemas
 
 - **Quest source (`.mquest`, RON)**: nodes `{id, kind, predicates, effects, editor_pos}`, edges, mission header. Cooked `.mqst`: header `{magic "MQST", version, content_hash}`, predicate index, effect table, topological order. Blake3 of the cooked bytes is the mission's replay id.
-- **Dialogue source (`.mdlg`, RON)** and cooked `.mdlgb`: line table (ids, `LocKey`, `SoundEventId`, viseme `AssetId`, duration), choice edges, dynamic-slot records. Every dynamic slot must have a fallback line or cook fails.
-- **Sequence source (`.mseq`, RON)** and cooked `.mseqb`: track list, spline knots (`WorldPos` + quat + fov + time), cut keys, checkpoint marks. Camera knots use `f64` world positions.
+- **Dialogue source (`.mdlg`, RON)**, version 2 as built (NARR-09: `Line`, `Lines`, `Choice` with an optional id and option conditions, `Condition`, `Event`; lines with a voice channel), and cooked `.mdlgb` (NARR-20): line table (ids, `LocKey`, `SoundEventId`, viseme `AssetId`, duration), choice edges, dynamic-slot records. Every dynamic slot must have a fallback line or cook fails.
+- **Sequence source (`.mseq`, RON)**, version 3 as built (version 3 adds `overrides`, the named scene overrides that hold while it plays), and cooked `.mseqb`: track list, spline knots (`WorldPos` + quat + fov + time), cut keys, checkpoint marks. Camera knots use `f64` world positions.
+- **Scene overrides (`.mscene`, RON)**: `(version: 1, overrides: [(name, layers: [(layer, state)], population: [names])])`; at most 64 layers and 16 population names a set, no layer twice, names unique (NARR-09).
 - **Phone (`.mphone`, RON)**: threads and messages with `deliver_when` predicates.
 - **Viseme clip**: owned by the audio cook (`[(t_ms u16, viseme_id u8)]`), referenced here. Narrative does not re-encode it.
 - **Journal in `SaveGame`**: reflected `MissionJournal` blob written through gameplay's `SaveParticipant`, schema version, migration via `euc_reflect`.
@@ -355,11 +391,11 @@ pub struct NarrativePlugin;
 | [gameplay-framework](gameplay-framework.md) | `Pawn`, `Inventory`, `Item`, tags, `Attribute`, gameplay events, `SaveParticipant`, authority-only `Inventories::give` | A `SaveParticipant` that saves `MissionJournal` as a versioned blob; `GiveItem` effects applied through `Inventories::give`, not a direct inventory write |
 | [input](input.md) | `ContextStack` push for the `SkipCinematic` context | — |
 | [ui-runtime](ui-runtime.md) | `SubtitleLine`, choice and phone widgets (`LocKey` itself comes from reflection) | Active line, choice list, phone thread model, objective text |
-| [audio-engine](../audio/audio-engine.md) | `SoundEventId` (`euc_audio_types`); viseme timings from the dialogue cook | Event ids and `MusicState` ids for the client audio bridge. No mixer calls on the server |
+| [audio-engine](../audio/audio-engine.md) | `SoundEventId` (`euc_audio_types`); viseme timings from the dialogue cook | Event ids and `MusicState` ids for the client audio bridge: `DialogueEvent::Voice` (line id and channel) and `VoiceCut` to stop a cut line. No mixer calls on the server |
 | [animation](../simulation/animation.md) | `AnimGraph` parameter writes on sequence tracks (by id); the lipsync driver, started with a `LipsyncLine` (the line's `VisemeClip` and start time) | — (animation samples the visemes) |
 | [behavior](../game-ai/behavior.md) | `IntentGate::submit` and `poll` (budget gate, model, `IntentSafetyFilter`), `IntentRequest` with `max_chars` and `banned_topics`, `IntentResponse`, `Blackboard` reads for conditions | Dynamic-slot requests; accepted free text plays only through the dynamic-slot path (subtitled, flagged as generated); barks do not write the blackboard |
-| [world-partition](../world/world-partition.md) | `DataLayer` / `set_layer_state`, `StreamingSource`, `is_region_ready` | Cinematic `StreamingSource`, mission layer id |
-| [population](../game-ai/population.md) | `PopulationOverrides`, `PopulationOverride`, `TrafficController::force_phase` | Overrides for the active beat, popped on end, skip and fail |
+| [world-partition](../world/world-partition.md) | `DataLayer` / `set_layer_state`, `StreamingSource`, `is_region_ready` | Cinematic `StreamingSource`, mission layer id; scene override layer states applied to a `DataLayerTable` by `SceneOverrides::apply_layers` |
+| [population](../game-ai/population.md) | `PopulationOverrides`, `PopulationOverride`, `TrafficController::force_phase` | Overrides for the active beat, popped on end, skip and fail; until NARR-22 these are `SceneChange::Population` events the game applies |
 | [time-weather](../world/time-weather.md) | `WorldClock`, `WeatherState` for predicates | — |
 | [replication](../networking/replication.md) | `#[replicated]` on the journal's wire form `NetJournal`, through `euc_replication` and `euc_transport` (downward edges; NARR-07) | The journal's progress and the active line id as replicated state |
 | graph-tools (studio) | — | `QuestGraph` and `DialogueGraph` data. The `GraphModel` adapter lives in the editor crate |

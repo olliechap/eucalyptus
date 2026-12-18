@@ -949,7 +949,9 @@ edge the population spec's Depends on already names.
 |---|---|---|---|
 | P5 | M | POP-06, WPART-13 | todo |
 
-**Scope.** Daily schedules, saved state, designer overrides. Gate: save round trip.
+**Scope.** Daily schedules, saved state, designer overrides. Gate: save round trip. Provides
+`PopulationOverrides::push` and `pop` and `PopulationOverride` as the population spec's API
+sketch names them; narrative's scene overrides bind to them in NARR-22.
 
 **Spec.** Task slicing step 7.
 

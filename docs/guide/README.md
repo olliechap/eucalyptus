@@ -28,6 +28,7 @@ write it yourself, and file the gap (see [Engine feedback](engine-feedback.md)).
 | Give a character abilities with costs, cooldowns and timed steps | [Abilities](abilities.md) |
 | Stream a 2D map larger than memory around the camera | [Stream a large 2D map](big-maps.md) |
 | Shade an isometric pixel scene: ramps, dither, shadows, light, sway | [Isometric style](iso-style.md) |
+| Run conversations with choices, barks and voice lines; cutscenes that switch data layers | [Dialogue and scenes](dialogue.md) |
 | Play music and sound effects | [Audio](audio.md) |
 | Ask where the water is for boats and swimming, and how many waves to use | [Water and waves](water.md) |
 | Build for the browser and package a release | [Web build](web.md) |
