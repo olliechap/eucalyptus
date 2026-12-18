@@ -129,7 +129,7 @@ impl CardCaptureDispatch {
         for (n, job) in self.jobs.iter().enumerate() {
             let offset = n as u64 * STRIDE;
             rec.encoder().begin_render_pass(&RenderPassDesc {
-                label: SURFACE_CACHE_CAPTURE_PASS.to_string(),
+                label: SURFACE_CACHE_CAPTURE_PASS.into(),
                 color: self
                     .scratch
                     .iter()

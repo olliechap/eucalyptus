@@ -58,6 +58,8 @@
 
 **Done (recording without allocating, RHI-32, done).** Recording allocates nothing of the RHI's own once frames repeat. A render pass draws into the view its texture keeps for that mip and layer, made the first time a pass targets it and freed with the texture. Checks read a buffer's or texture's description where the device keeps it and copy a label only for an error message. A pass's attachment lists are arrays on the stack, up to `MAX_COLOR_ATTACHMENTS` (8, WebGPU's limit; a pass with more is logged and skipped), and the open pass is not boxed. An encoder takes its lists (breadcrumbs, tracked texture states, open splits, readback writes) from the last submitted list, and a breadcrumb reuses a kept mark's name and pipeline list; the timeline's 64-submit breadcrumb ring copies each submit's marks over its oldest slot's. In the renderer's `bench_frame_steady_state` a steady deferred frame's pass executors allocate 33 times where they allocated 171 (131 in release), and all 33 are `wgpu` 30's own per-pass work (attachment lists, the label's copy, the boxed pass, each pass's new command list), which only a `wgpu` change or the native backends can remove; invariant 6 holds for the RHI's code and not yet for `wgpu`'s. `tests/record_alloc.rs` fails if the RHI allocates per command.
 
+**Review (labels that are not copied, and kept retire lists, REND-56, review).** `RenderPassDesc<'a>` and `ComputePassDesc<'a>` take their label as `Cow<'a, str>`: a pass named at run time is borrowed (`label: ctx.pass_name().into()`), a literal compiles unchanged, a `String` is passed with `.into()`, and `into_owned` gives a `'static` description to keep past the borrow. The label, borrowed or owned, reaches `wgpu`, the pass's breadcrumb, the crash report and validation messages unchanged (`tests/cts/labels.rs` runs each check both ways). No engine crate makes a pass label each frame with `format!`, `to_string` or `to_owned`: `euc_renderer/tests/pass_labels.rs` reads every crate's sources for it (pipeline and bind group labels, made at creation, are not passes). The device's `collect_garbage` moves finished items into a list it keeps and clears each call, in place of a partition that built a new list every frame; the staging ring's and the readback ring's `retire`, and the staging and readback cores' `begin_submit`, `end_submit` and frame end, fill lists the caller keeps; the readback ring keeps the lists of chunks it maps, unmaps (`sync_maps`, a released read) and destroys (`take_chunks`, a trimmed chunk), each taken out while its work runs outside the ring's lock and put back empty; the Vulkan backend's resources and staging keep theirs the same way. `tests/label_retire_alloc.rs` holds recording with borrowed labels to a literal label's count, a warm `collect_garbage` that frees an item to 0 allocations (freeing a buffer also runs `wgpu`'s own destroy, 2 allocations on wgpu 31, printed and not held), taking a read to its bytes alone (1) and the `collect_garbage` after a read to 0.
+
 **Done (releasing superseded pipelines, RHI-25, done).** Each `PipelineCache::get_or_create*` (and `prewarm`) takes a hold on its pipeline, and `PipelineCache::release` gives one back. A pipeline with no holds is released: binding it logs one `InvalidHandle` and skips the draws, in every build; its status reads `Failed`; asking for the same description takes it back until it is freed. `Device::collect_garbage` (run by `end_frame` and `wait_idle`) frees it only once no unsubmitted command list has bound it and the newest submit that did has completed, so nothing recorded or in flight loses its pipeline. Handles carry a slot generation, so a reused slot never answers to an old handle. A shader module is freed with its last pipeline. The on-disk key index keeps a freed pipeline's key. `PipelineCacheStats` reports `released`, `freed` and `shader_modules`, and `memory_report().pipelines` counts live pipelines. A caller that never releases keeps its pipelines for the device's life, as before. The materials runtime releases what hot reload and material changes supersede, so 100 reloads leave the device's pipeline count flat.
 
 **Done (crash marker survives a lost device, RHI-31, done).** A frame that lost the device no longer clears the pipeline cache's crash marker, nor does dropping the lost device, so a blob that resets the driver is not handed over again.
@@ -538,12 +540,23 @@ pub trait BytecodeSource: Send + Sync {
 }
 
 // ---------- Command encoding ----------
+// Pass descriptions borrow their label (REND-56): a pass named at run time costs no copy.
+pub struct RenderPassDesc<'a> {
+    pub label: Cow<'a, str>,
+    pub color: Vec<ColorAttachment>,
+    pub depth: Option<DepthAttachment>,
+    pub timestamps: Option<PassTimestamps>,
+}
+pub struct ComputePassDesc<'a> { pub label: Cow<'a, str>, pub timestamps: Option<PassTimestamps> }
+impl<'a> ComputePassDesc<'a> { pub fn new(label: impl Into<Cow<'a, str>>) -> Self; }
+impl RenderPassDesc<'_> { pub fn into_owned(self) -> RenderPassDesc<'static>; } // ComputePassDesc too
 pub struct CommandEncoder { /* thread-local pool slot */ }
 pub struct CommandList { /* closed, immutable, Send */ }
 
 impl CommandEncoder {
     pub fn barriers(&mut self, barriers: &[Barrier]);
-    pub fn begin_render_pass(&mut self, desc: &RenderPassDesc);
+    pub fn begin_render_pass(&mut self, desc: &RenderPassDesc<'_>); // label: Cow<'a, str>, borrowed (REND-56)
+    pub fn begin_compute_pass(&mut self, desc: &ComputePassDesc<'_>);
     pub fn end_render_pass(&mut self);
     pub fn set_pipeline(&mut self, p: PipelineHandle);
     pub fn push_constants(&mut self, data: &[u8]);       // <= 128 bytes
