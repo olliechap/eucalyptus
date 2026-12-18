@@ -3345,9 +3345,17 @@ fn write_rich_sheet(project: &Project) -> crate::SpriteSheetIr {
             frame([0, 0, 4, 4], [0, 0], [4, 4], 100),
             frame([6, 0, 2, 2], [2, 2], [4, 4], 120),
         ],
+        // A hurt box on every frame, and a muzzle point on frame 1 alone (hidden from frame 2),
+        // so the merged duplicate (frames 0 and 2) keeps its one table frame.
         serde_json::json!({ "frameTags": [hop.take(), {
             "name": "hop/1", "from": 2, "to": 3, "direction": "pingpong", "repeat": "2"
-        }] }),
+        }], "slices": [
+            { "name": "hurt", "keys": [{ "frame": 0, "bounds": { "x": 1, "y": 0, "w": 2, "h": 4 } }] },
+            { "name": "muzzle", "keys": [
+                { "frame": 1, "bounds": { "x": 3, "y": 1, "w": 1, "h": 1 }, "pivot": { "x": 0, "y": 0 } },
+                { "frame": 2, "bounds": { "x": 0, "y": 0, "w": 0, "h": 0 } }
+            ] }
+        ] }),
     );
     let json = serde_json::to_vec_pretty(&doc).unwrap();
     project.write("chars/hero.sheet.json", &json);
@@ -3396,7 +3404,18 @@ fn msheet_and_aseprite_cook_the_same_record() {
     };
     // The duplicate frame was merged.
     assert_eq!(frames.len(), 3);
+    // Its marks came through: a hurt box on each frame, the muzzle on table frame 1 alone.
+    let names: Vec<(u32, &str)> = ir
+        .marks
+        .iter()
+        .map(|m| (m.frame, m.name.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [(0, "hurt"), (1, "hurt"), (1, "muzzle"), (2, "hurt")]
+    );
     let manifest = crate::SheetManifest::from_ir(&ir, "hero.png");
+    assert_eq!(manifest.format, 2);
     project.write("chars/hero.msheet", manifest.to_ron().as_bytes());
     let report = dev_cook(&project, &project.cooker());
     assert!(report.errors().is_empty(), "{:?}", report.errors());
@@ -3502,10 +3521,11 @@ fn msheet_keys_on_its_own_input() {
     let target = CookTarget::editor();
     let json = cooker.source_key_hex(&db, &target, "chars/hero.sheet.json");
     let msheet = cooker.source_key_hex(&db, &target, "chars/hero.msheet");
-    // The key this test gives on `main` before APIPE-18 (at `178b609e`).
+    // The key APIPE-54 moved by its sprite sheet importer version 3 (before it, from APIPE-18
+    // at `178b609e`, `e76e688f…eab46`); the `.msheet` beside it does not move it.
     assert_eq!(
         json,
-        "e76e688f73698a5e54c64e1693c9439385fd8834022147dba338aff0869eab46"
+        "c2181285b9497d33b92d3afe5164446e7a8046f04fd3330e0208a935d4c99064"
     );
     assert_ne!(msheet, json);
 }
