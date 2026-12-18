@@ -78,6 +78,18 @@ thread_local! {
     static DELIVERY_RULE_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static JOIN_ACKS_FORGOTTEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PRUNED_HEAL_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MASS_ENTER_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Turns REPL-31's mass-enter pacing off on this thread (`true`) or back on: every `Spawn` then
+/// goes on `events` as before REPL-31. Only for tests that show what the pacing changes, and the
+/// pin proof.
+pub fn set_mass_enter_off(off: bool) {
+    MASS_ENTER_OFF.with(|c| c.set(off));
+}
+
+pub(crate) fn mass_enter_off() -> bool {
+    MASS_ENTER_OFF.with(|c| c.get())
 }
 
 /// Turns the client's heal for a pruned buffered state (REPL-23, from REPL-33's N5) off on

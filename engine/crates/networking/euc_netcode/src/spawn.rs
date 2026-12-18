@@ -204,6 +204,9 @@ impl PredictionContext<'_> {
             }
             let e = world.spawn();
             let _ = world.insert(e, SpawnKey { key });
+            // A keyed spawn enters every view on `events`, never paced by a mass enter: its
+            // client is waiting to match it (REPL-31).
+            let _ = world.insert(e, euc_replication::EnterPromptly);
             // An owned spawn is predicted from its spawn tick, as the client's copy is, so the
             // systems after the spawning one step it on both sides alike (NETC-16).
             match owner {
