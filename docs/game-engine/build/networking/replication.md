@@ -2211,6 +2211,17 @@ inputs to those facts, so the caches key on the full facts value, not on "owns i
 |---|---|---|---|
 | P4 | M | REPL-03, WPART-11 | todo |
 
+**Conditions (PR 1087 ruling, 2026-12-15, `reviews/p4-architect-questions-2026-12-15-ruling.md`).** Each binds this WP:
+- **Hello.** The stable table hash is its own u64 `Hello` field, appended after the existing
+  ones (the template table hash is another, REPL-19). The wire version is checked first; the
+  hash must match exactly, with no wildcard value, and nothing about it is exchanged after the
+  handshake. A map change re-runs the `Hello`.
+- **Despawns** of stable ids are coalesced per send: one message per client per send carries
+  every stable id destroyed since the last.
+- **`repl.stable_pending` is a constant,** `STABLE_PENDING` (4,096) in `euc_replication`, not a
+  setting; the Change and Settings lines below say so.
+
+
 **Scope.** `NetEntity::stable(level, local)` and `LevelInstanceId`. Each level instance gets an
 index range at or above 2^21 (REPL-03 keeps dynamic indices below it), and `local` is the
 entity's index in the level's cooked, sorted guid table (the ECS-09 resolution under
@@ -2281,11 +2292,10 @@ status, the Resolutions stay a person's):
   entity with `LevelNetSlot` and `NetReplicate` as holding its stable id (never allocated or
   freed, no `Spawn`; its first send to a client is a full-state baseline), the client binding
   `Added<LevelNetSlot>` to its stable id in `NetEntityMap`, state for a stable id not yet bound
-  held newest-per-entity up to `repl.stable_pending` entities and applied at binding (older
+  held newest-per-entity up to `STABLE_PENDING` (4,096) entities and applied at binding (older
   pending entries dropped and counted), the destroyed set and `StableDestroyed`, the `Hello`
   hash, and the recorder change. `WIRE_VERSION` 7, with the wire goldens re-pinned.
-- Setting `repl.stable_pending` (new, Int 0 to 65,536, default 4,096, live) in
-  `replication.settings.ron`.
+- No new setting: `STABLE_PENDING` is a named constant (PR 1087 ruling).
 
 **API.**
 
@@ -2319,8 +2329,9 @@ spec's two-argument form is recorded as a deviation.
 - Replay: a recording with stable entities plays back with their ids unchanged and refuses a
   world with another table.
 - Wire goldens re-pinned at version 7.
+- A map change re-runs the `Hello`; a `Hello` that differs only in the stable hash is refused.
 
-**Settings.** `repl.stable_pending` (new, live).
+**Settings.** None (`STABLE_PENDING` is a constant).
 
 **Done when.** `cargo test -p euc_replication -p euc_world -p euc_world_cook`;
 `cargo run -p xtask -- ci`.
@@ -2332,6 +2343,15 @@ spec's two-argument form is recorded as a deviation.
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
 | P4 | M | REPL-04, ECS-38 | todo |
+
+**Conditions (PR 1087 ruling, 2026-12-15, `reviews/p4-architect-questions-2026-12-15-ruling.md`).** Each binds this WP:
+- **Hello.** `template_table_hash` is its own u64 `Hello` field, appended after the existing ones
+  and after REPL-18's stable hash. The wire version is checked first; the hash must match
+  exactly, with no wildcard value, and nothing about it is exchanged after the handshake. A map
+  change re-runs the `Hello`.
+- **Replays.** A recording's header carries the template table hash; playback refuses another.
+- **ECS-38** stays at layer 0, and a template's defaults are its canonical encoding.
+
 
 **Scope.**
 - `Spawn` names a template and carries its state as a delta against the template's defaults.
@@ -3500,6 +3520,12 @@ is not `recovered`.
 they go through REPL-10's catch-up path instead of `Spawn`s on `events` in debt. The P4
 streamed-roads soak is its first fixture. Filed by the REPL-10 ruling
 (`reviews/repl10-plan-review.md`, C13).
+
+**Ruling (2026-12-15, `reviews/p4-architect-questions-2026-12-15-ruling.md`).** The threshold is
+a named constant, not a setting: `MASS_ENTER_SHARE`, one half of one send's byte budget. Enters
+owned by the client and `SpawnKey` entities always go on `events`. Other enters go on `events` in
+weight order up to the share; the first always goes, and the rest take the catch-up path. Steady
+play diverts nothing. With data, the share may later be set anywhere in [1/4, 1].
 
 **Tests.** A mass enter past the threshold is paced under the budget and converges; one under it
 still goes on `events` with no ack round trip.

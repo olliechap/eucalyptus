@@ -2765,6 +2765,12 @@ single-threaded build the mark changes nothing. The ruling is `reviews/kern33-th
 |---|---|---|---|
 | P4 | M | ECS-22 | todo |
 
+**Conditions (PR 1087 ruling, 2026-12-15, `reviews/p4-architect-questions-2026-12-15-ruling.md`).** `euc_ecs` keeps entity templates at
+layer 0 (no networking or asset dependency), and a template's defaults have one canonical
+encoding, so the hash REPL-19 puts in the `Hello` is the same on every build of the same
+templates.
+
+
 **Scope.** The spec's "Entity templates": the RON and cooked asset form of a bundle (component
 values by reflected type path), loaded through the asset pipeline, and
 `World::spawn_template(&EntityTemplate)` (and `SpawnCommands::spawn_template`) that inserts its

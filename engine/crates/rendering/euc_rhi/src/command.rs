@@ -10,6 +10,7 @@
 //! [`CommandEncoder::barriers`] validates the list against what this encoder has seen and then
 //! drops it.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
@@ -123,25 +124,48 @@ pub struct PassTimestamps {
     pub end: Option<GpuTimestamp>,
 }
 
+/// A render pass to begin. The label is borrowed where it can be (REND-56): a pass name the
+/// graph already holds costs no allocation; an owned `String` still works through `.into()`.
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct RenderPassDesc {
-    pub label: String,
+pub struct RenderPassDesc<'a> {
+    pub label: Cow<'a, str>,
     pub color: Vec<ColorAttachment>,
     pub depth: Option<DepthAttachment>,
     pub timestamps: Option<PassTimestamps>,
 }
 
+/// A compute pass to begin; its label is borrowed where it can be, as [`RenderPassDesc`]'s.
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct ComputePassDesc {
-    pub label: String,
+pub struct ComputePassDesc<'a> {
+    pub label: Cow<'a, str>,
     pub timestamps: Option<PassTimestamps>,
 }
 
-impl ComputePassDesc {
-    pub fn new(label: impl Into<String>) -> Self {
+impl<'a> ComputePassDesc<'a> {
+    pub fn new(label: impl Into<Cow<'a, str>>) -> Self {
         Self {
             label: label.into(),
             timestamps: None,
+        }
+    }
+
+    /// The same description with its label owned, to keep past the borrow it was made from.
+    pub fn into_owned(self) -> ComputePassDesc<'static> {
+        ComputePassDesc {
+            label: Cow::Owned(self.label.into_owned()),
+            timestamps: self.timestamps,
+        }
+    }
+}
+
+impl RenderPassDesc<'_> {
+    /// The same description with its label owned, to keep past the borrow it was made from.
+    pub fn into_owned(self) -> RenderPassDesc<'static> {
+        RenderPassDesc {
+            label: Cow::Owned(self.label.into_owned()),
+            color: self.color,
+            depth: self.depth,
+            timestamps: self.timestamps,
         }
     }
 }
@@ -838,7 +862,7 @@ impl CommandEncoder {
     /// Records without allocating in the RHI (RHI-32): each attachment's view is the one kept
     /// with its texture ([`crate::Device`] makes it the first time a pass targets that mip and
     /// layer), and the attachment lists live on the stack, up to `MAX_COLOR_ATTACHMENTS`.
-    pub fn begin_render_pass(&mut self, desc: &RenderPassDesc) {
+    pub fn begin_render_pass(&mut self, desc: &RenderPassDesc<'_>) {
         if !self.require_no_pass("begin_render_pass") {
             return;
         }
@@ -986,7 +1010,7 @@ impl CommandEncoder {
     }
 
     /// Starts a compute pass. Dispatches go into it until [`Self::end_compute_pass`].
-    pub fn begin_compute_pass(&mut self, desc: &ComputePassDesc) {
+    pub fn begin_compute_pass(&mut self, desc: &ComputePassDesc<'_>) {
         if !self.require_no_pass("begin_compute_pass") {
             return;
         }
@@ -2244,7 +2268,7 @@ mod tests {
     use super::*;
     use crate::{Format, TextureDesc};
 
-    fn clear(target: ViewRef, byte: u8) -> RenderPassDesc {
+    fn clear(target: ViewRef, byte: u8) -> RenderPassDesc<'static> {
         let c = f64::from(byte) / 255.0;
         RenderPassDesc {
             label: "clear".into(),
