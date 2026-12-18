@@ -85,7 +85,7 @@ deny = [
     { crate = "accesskit_windows", wrappers = ["accesskit_winit"], reason = "UI-12" },
     { crate = "accesskit_macos", wrappers = ["accesskit_winit"], reason = "UI-12" },
     { crate = "accesskit_ios", wrappers = ["accesskit_winit"], reason = "UI-12: in the lock for iOS only; the engine does not ship iOS" },
-    { crate = "accesskit_unix", reason = "UI-12: needs an async runtime; Linux waits on UI-27" },
+    { crate = "accesskit_unix", reason = "UI-12: needs an async runtime; Linux waits on UI-28" },
 ]
 
 # zstd (IO-05 decision): libzstd is built from zstd-sys's vendored sources with prebuilt bindings,

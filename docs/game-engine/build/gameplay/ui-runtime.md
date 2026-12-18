@@ -427,7 +427,7 @@ Gate: locale-switch budget; missing-key lint.
 
 **Scope.** An accessibility tree and the platform bridge. Gate: sample-menu audit.
 
-**Ruling.** reviews/ui12-ruling.md (Decision Maker, 2026-12-18): the model in `euc_platform::a11y`, AccessKit through `euc_platform`'s `accessibility` feature with the Windows and macOS adapters only, requests as UI frame input, `ui.screen_reader`, the audit and its tool, and the follow-ups UI-27 to UI-30.
+**Ruling.** reviews/ui12-ruling.md (Decision Maker, 2026-12-18): the model in `euc_platform::a11y`, AccessKit through `euc_platform`'s `accessibility` feature with the Windows and macOS adapters only, requests as UI frame input, `ui.screen_reader`, the audit and its tool, and the follow-ups UI-28 to UI-31.
 
 **Spec.** Task slicing step 9; [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility"; [platform.md](../../modules/core/platform.md) Implementation status.
 
@@ -452,7 +452,7 @@ Gate: locale-switch budget; missing-key lint.
 - Person check: the screen-reader role mapping (the table in the ui-runtime spec's "Accessibility", its "Human review required").
 - `cargo check -p euc_client` for `x86_64-pc-windows-msvc` and `aarch64-apple-darwin` could not run in the Linux container: `libmimalloc-sys`'s build script needs an MSVC toolchain (`lib.exe`) and an Apple clang (`-arch`), which the container does not have. `euc_platform`'s adapter code checks on both targets; the client's use of it is `cfg`-free and builds on Linux.
 - `cargo run -p xtask -- ci` was not run in full (hours); the targeted checks under Done when were.
-- Orca on Linux is carried by UI-27, not a condition of this WP.
+- Orca on Linux is carried by UI-28, not a condition of this WP.
 
 ### UI-13 v3: GPU atlas fill and dense world UI
 
@@ -1362,7 +1362,7 @@ already read.
 
 **Done.** Marked done by delegated review (Decision Maker, 2026-12-12): `reviews/done-sweep/sweep2-d-ruling.md` row 5: MARK; built in #1052 (`15e8fcc03`); no PR review on record: retro read in that ruling; on the green base ci at main `fd4d204c1`, segmented per the AUD-20 precedent (`ci-logs/p4m/b19-1c2cecae-ci.log`, every step through the provenance check, and `ci-logs/p4m/b19-4198fb19-tail.log`, rustdoc to cargo deny at `fd4d204c1`'s tree; "ci ok", every pre-merge step run, not resumed, cargo deny run). Every dependency is `done`.
 
-### UI-27 Linux screen readers (AT-SPI)
+### UI-28 Linux screen readers (AT-SPI)
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -1372,7 +1372,7 @@ already read.
 
 **Spec.** reviews/ui12-ruling.md point 15; [ui-runtime.md](../../modules/gameplay/ui-runtime.md) "Accessibility".
 
-### UI-28 Screen readers in the browser
+### UI-29 Screen readers in the browser
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -1382,7 +1382,7 @@ already read.
 
 **Spec.** reviews/ui12-ruling.md points 8 and 15.
 
-### UI-29 Text editing by assistive technology
+### UI-30 Text editing by assistive technology
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -1392,7 +1392,7 @@ already read.
 
 **Spec.** reviews/ui12-ruling.md point 15.
 
-### UI-30 Menu narration
+### UI-31 Menu narration
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|

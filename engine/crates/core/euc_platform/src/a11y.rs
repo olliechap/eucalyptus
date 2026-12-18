@@ -8,7 +8,7 @@
 //! [`ScreenReaderBridge`] (feature `window`) mirrors the tree to the OS through AccessKit with the
 //! `accessibility` feature, on Windows (UI Automation) and macOS (NSAccessibility). Elsewhere, and
 //! without the feature, it is the same type and does nothing, so callers carry no `cfg`. Linux
-//! waits on UI-27 (AccessKit's Unix adapter needs an async runtime) and the browser on UI-28.
+//! waits on UI-28 (AccessKit's Unix adapter needs an async runtime) and the browser on UI-29.
 //! [`to_accesskit`] and [`request_from_accesskit`] build on every target with the feature, so
 //! Linux tests check them.
 

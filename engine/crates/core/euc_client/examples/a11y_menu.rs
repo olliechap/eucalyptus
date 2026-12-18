@@ -10,7 +10,7 @@
 //! reader's own activate presses a button, and its up and down move the slider. Each command
 //! the menu sends prints, so a press by the reader shows the same line a key press does. Esc
 //! leaves the menu; closing the window quits. With `ui.screen_reader` off, the reader sees an empty
-//! window. Linux (Orca) waits on UI-27.
+//! window. Linux (Orca) waits on UI-28.
 
 use std::path::Path;
 

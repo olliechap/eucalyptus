@@ -30,7 +30,7 @@ test-net = []
 test-crash-gate = []
 # Screen readers (UI-12): `a11y::ScreenReaderBridge` over AccessKit's winit adapter, on Windows
 # (UI Automation) and macOS (NSAccessibility). Elsewhere the bridge is the same type and does
-# nothing; Linux waits on UI-27 and the browser on UI-28. The plain-data tree in `a11y` needs no
+# nothing; Linux waits on UI-28 and the browser on UI-29. The plain-data tree in `a11y` needs no
 # feature.
 accessibility = ["window", "dep:accesskit", "dep:accesskit_winit"]
 

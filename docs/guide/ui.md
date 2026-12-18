@@ -99,7 +99,7 @@ On Windows (NVDA, Narrator) and macOS (VoiceOver) a screen reader reads and driv
 and the focus as it moves. The reader's own commands (activate, focus, up and down on a slider)
 arrive as the same `UiCommand`s a key or click makes, so the game does nothing new for them. The
 player's `ui.screen_reader` setting (on by default, at the next start) turns it off. Linux and
-the browser are not built yet (UI-27, UI-28).
+the browser are not built yet (UI-28, UI-29).
 
 What the game does:
 
