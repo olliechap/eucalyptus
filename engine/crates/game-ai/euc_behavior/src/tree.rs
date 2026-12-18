@@ -237,11 +237,15 @@ impl BtTask for ConstTask {
 }
 
 /// Leaf tasks by name. Starts with `wait`, `set`, `succeed`, `fail`, `move_to`, `attack`,
-/// `reload` and `find_threat`; games register their own.
+/// `reload`, `engage`, `suppress`, `find_threat` and the civilian library's `idle`, `wander`,
+/// `notice`, `flee`, `cower` and `call_police`; games register their own, and their utility
+/// scorers.
 #[derive(Clone)]
 pub struct BtTaskRegistry {
     tasks: Vec<(String, Arc<dyn BtTask>)>,
     by_name: BTreeMap<String, u16>,
+    /// Utility consideration inputs games register (BEH-11).
+    scorers: Vec<(String, Arc<dyn crate::UtilityScorer>)>,
 }
 
 impl std::fmt::Debug for BtTaskRegistry {
@@ -255,6 +259,7 @@ impl Default for BtTaskRegistry {
         let mut r = Self {
             tasks: Vec::new(),
             by_name: BTreeMap::new(),
+            scorers: Vec::new(),
         };
         r.register("wait", WaitTask);
         r.register("set", SetTask);
@@ -266,6 +271,7 @@ impl Default for BtTaskRegistry {
         r.register("engage", crate::tasks::Engage);
         r.register("suppress", crate::tasks::Suppress);
         r.register("find_threat", crate::tasks::FindThreat);
+        crate::civilian::register(&mut r);
         r
     }
 }
@@ -299,6 +305,26 @@ impl BtTaskRegistry {
 
     pub fn name(&self, index: u16) -> Option<&str> {
         self.tasks.get(usize::from(index)).map(|t| t.0.as_str())
+    }
+
+    /// Registers a utility consideration input under `name`, replacing one already there.
+    pub fn register_scorer(&mut self, name: &str, scorer: impl crate::UtilityScorer) {
+        let scorer: Arc<dyn crate::UtilityScorer> = Arc::new(scorer);
+        match self.scorers.iter_mut().find(|(n, _)| n == name) {
+            Some(slot) => slot.1 = scorer,
+            None => self.scorers.push((name.into(), scorer)),
+        }
+    }
+
+    pub fn scorer_index(&self, name: &str) -> Option<u16> {
+        self.scorers
+            .iter()
+            .position(|(n, _)| n == name)
+            .map(|i| i as u16)
+    }
+
+    pub fn scorer(&self, index: u16) -> Option<&Arc<dyn crate::UtilityScorer>> {
+        self.scorers.get(usize::from(index)).map(|s| &s.1)
     }
 }
 
