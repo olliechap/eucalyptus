@@ -23,6 +23,10 @@
 //! `r.char.lod2_cap`) draw as geometry's impostors instead (CHAR-08): a crowd mesh names an
 //! impostor baked from [`crowd_posed_mesh`] ([`Crowds::use_impostors`],
 //! [`Crowds::set_impostor`]), and its far members are placements of it.
+//!
+//! Crowd members cast shadows as characters do (CHAR-25, [`CrowdDesc::cast_shadow`]): bodies
+//! depth only into the renderer's shadow views ([`CROWD_SHADOW_PASS`]) and into lighting's maps
+//! through [`CharacterFeature::casters`], and impostor members through their group's shadows.
 
 #![forbid(unsafe_code)]
 
@@ -54,8 +58,8 @@ pub use components::{
 };
 pub use crowd::{
     crowd_posed_mesh, crowd_skin_wgsl, CrowdAtlasId, CrowdDesc, CrowdForm, CrowdId,
-    CrowdImpostorStats, CrowdMeshId, CrowdRenderBatch, CrowdStats, Crowds, CROWD_IMPOSTOR_SCOPE,
-    CROWD_PASS, CROWD_SKIN_WGSL,
+    CrowdImpostorStats, CrowdMeshId, CrowdRenderBatch, CrowdShadowStats, CrowdStats, Crowds,
+    CROWD_GROUP_NO_SHADOW, CROWD_IMPOSTOR_SCOPE, CROWD_PASS, CROWD_SHADOW_PASS, CROWD_SKIN_WGSL,
 };
 pub use euc_geometry::{
     morph_point, skin_normal, skin_normal_dq, skin_point, skin_point_dq, MorphTarget, MorphTargets,

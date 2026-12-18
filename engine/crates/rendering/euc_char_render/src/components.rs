@@ -73,15 +73,18 @@ pub struct CrowdCharacter {
     /// A standard material from the GPU scene, drawn opaque (CHAR-26 brings the rest).
     pub material: MaterialId,
     pub scale: Vec3,
+    /// Whether it casts shadows, as a body and as an impostor (CHAR-25).
+    pub cast_shadow: bool,
 }
 
 impl CrowdCharacter {
-    /// An unscaled crowd body.
+    /// An unscaled crowd body that casts shadows.
     pub fn new(mesh: CrowdMeshId, material: MaterialId) -> Self {
         Self {
             mesh,
             material,
             scale: Vec3::ONE,
+            cast_shadow: true,
         }
     }
 }

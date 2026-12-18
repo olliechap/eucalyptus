@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -31,8 +31,11 @@
   while animation runs a pedestrian as a `PhaseOnly`.
 - Crowd impostors (CHAR-08, review): crowd meshes name an impostor in geometry's table, members
   drawn as a body or an impostor by the LOD table and `r.char.lod2_cap`, decided in `update_scene`.
+- Crowd shadows (CHAR-25, review): crowd bodies cast depth-only into the renderer's shadow views
+  (`char.crowd_shadow`) and lighting's maps (CHAR-21's hook, culled per map, a crowd-only scene
+  included), and impostor groups cast as their members do.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
-  skipping unseen skinning, `CharacterLodChain`, crowd shadows (CHAR-25), crowd appearance from
+  skipping unseen skinning, `CharacterLodChain`, crowd appearance from
   the seed (CHAR-26), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
   settings other than the debug view, the `char.*` surface. Settings: 9 keys, 3 live
   (`r.char.lod_distances_m`, `r.char.hero_cap`, `r.char.lod2_cap`): `r.char.debug_view` is read, but it is a
@@ -1725,17 +1728,276 @@ VER-42's allow-list.
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-07, CHAR-21 | todo |
+| P5 | M | CHAR-07, CHAR-08, CHAR-21 | review |
 
-**Scope.** Filed by `reviews/p5/next-wp-after-wpart15-ruling.md` (R2). Crowd bodies cast into the
-renderer's shadow depth and into lighting's sun cascades and spot and point maps, through
-CHAR-21's `MapCasters` hook, with a depth-only `vs_crowd`. Culling counts shadow views and maps as
-`classify` does for characters. `CrowdCharacter` and `CrowdDesc` gain `cast_shadow`. Gate: a crowd
-body's shadow in a sun cascade covers the texels its character twin's does, within CHAR-07's
-image tolerance, and a demoted pedestrian keeps its shadow. Crowd impostors' groups (CHAR-08) turn their shadows on at the same time (`ImpostorRange::shadows`), so near bodies and far impostors cast alike.
+**Goal.** Crowd bodies and their impostors cast shadows, as characters do. A body that casts
+(`CrowdDesc::cast_shadow`, `CrowdCharacter::cast_shadow`, true by default) is drawn depth-only
+in three places:
+- each of the renderer's shadow views that it touches (`char.crowd_shadow`);
+- each of lighting's maps that it touches, through CHAR-21's `MapCasters` hook;
+- for its impostor, geometry's impostor shadows, since the group's `ImpostorRange::shadows`
+  now follows its members.
 
-**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds; Frame
-placement).
+A pedestrian keeps its shadow when animation demotes it from a character to a crowd body.
+Ruling: `reviews/p5/next-wp-after-char08-ruling.md` (R1 to R14).
+
+**Read first.** The ruling. Module spec: Implementation status (CHAR-07, CHAR-08, CHAR-21);
+"Crowds"; "Frame placement"; Integration points (geometry, lighting-gi); Invariants; Known
+traps. CHAR-07, CHAR-08 and CHAR-21 in this build spec, with their `Built` paragraphs. GEOM-22
+and WPART-31. Code:
+- `euc_char_render`:
+  - `src/crowd.rs`: `CrowdState::prepare` and `decide`, `remove_groups`, `Member`,
+    `MeshEntry`, `CrowdDesc`, `VS_CROWD_WGSL`;
+  - `src/casters.rs` (all of it);
+  - `src/feature.rs`: `prepare` (its early return, `publish_map_frame`), `build_crowd`,
+    `build_characters` (the `char.shadow_depth` pass), `register` (`make`, the `char.crowd`
+    pipeline), `sync_crowds`, `counters`;
+  - `src/components.rs`;
+  - `tests/map_shadows.rs`, `tests/crowds.rs`, `tests/crowd_impostors.rs`, `tests/ecs.rs`;
+- `euc_geometry`: `src/map_casters.rs`; `src/impostor.rs` (`ImpostorRange`, `group_casters`,
+  `GroupCasters::cast` and `GroupDraws::record`, the data-buffer pattern);
+- `euc_lighting/src/feature.rs`: `with_casters`, `with_impostors`, where `cast` is called,
+  `shadow_feature_casters`.
+
+**Change.**
+- `euc_char_render`:
+  - `src/crowd.rs`:
+    - `cast_shadow` on `CrowdDesc` and each member;
+    - `set_cast_shadow`, `cast_shadow` and `shadow_stats`;
+    - the shadow view lists and their draws (R4), and `vs_crowd_depth`;
+    - the two groups a mesh in `decide` and `remove_groups` (R6);
+    - `CROWD_SHADOW_PASS`, `CROWD_GROUP_NO_SHADOW` and `CrowdShadowStats`.
+  - `src/casters.rs`: `CrowdMapFrame`, the crowd branch of `cast`, `casters` and `record`, the
+    crowd map count, and `MapPipelines`' crowd pipeline and layout (R5).
+  - `src/feature.rs`:
+    - the `char.crowd_depth` and `char.crowd_map_depth` pipelines;
+    - the `char.crowd_shadow` pass in `build_crowd`;
+    - publishing the crowd map frame before `prepare`'s early return;
+    - `cast_shadow` in `sync_crowds`;
+    - the counters and their latch (R7).
+  - `src/components.rs`: `CrowdCharacter::cast_shadow`.
+  - `src/lib.rs`: exports, and the crate doc's list of what is built.
+- Tests:
+  - new: `euc_char_render/tests/crowd_shadows.rs`, and unit tests in `src/casters.rs`;
+  - the one statement in `impostor_groups_cast_no_shadow_and_go_on_destroy` (R8).
+
+  No other existing test changes.
+- Docs as Step 8 lists.
+
+No `Cargo.toml`, settings file, crate, third-party dependency, golden, baseline or budget row
+changes. `euc_geometry`, `euc_lighting`, `euc_renderer`, `euc_rhi`, `euc_animation` and
+`euc_client` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render::crowd
+/// The pass crowd bodies cast into the renderer's shadow views in.
+pub const CROWD_SHADOW_PASS: &str = "char.crowd_shadow";
+/// Key bit of a crowd mesh's impostor group for members that cast no shadow.
+pub const CROWD_GROUP_NO_SHADOW: u64 = 1 << 32;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CrowdShadowStats { pub casting: u32, pub shadow_drawn: u32 }
+pub struct CrowdDesc { /* …, */ pub cast_shadow: bool } // `new`: true
+impl Crowds {
+    pub fn set_cast_shadow(&self, id: CrowdId, cast: bool) -> Result<(), CharacterError>;
+    pub fn cast_shadow(&self, id: CrowdId) -> Option<bool>;
+    /// Last prepared frame's casting bodies and their instances in the renderer's shadow views.
+    pub fn shadow_stats(&self) -> CrowdShadowStats;
+}
+
+// euc_char_render::components
+pub struct CrowdCharacter { /* …, */ pub cast_shadow: bool } // `new`: true
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and
+say so in the PR.
+
+**Steps.**
+1. **Who casts** (R3): the fields, `set_cast_shadow`, `cast_shadow` and `sync_crowds`. Run
+   `cargo test -p euc_char_render` first. Every existing test must pass, except
+   `impostor_groups_cast_no_shadow_and_go_on_destroy` before its R8 statement, if crowd groups
+   already cast at this step. They should not until step 4.
+2. **Shadow views** (R4): the lists, `vs_crowd_depth`, `char.crowd_depth` and the pass. Then
+   `crowd_bodies_cast_into_shadow_views`.
+3. **Lighting's maps** (R5): the published frame, the hook's crowd branch, `char.crowd_map_depth`,
+   and the casters unit tests. Then `crowd_bodies_cast_like_their_character_twin` and
+   `a_crowd_only_scene_casts_and_out_of_view_members_too`.
+4. **Impostor groups** (R6) and the R8 statement. Then
+   `crowd_impostors_cast_as_their_members_do`.
+5. **Stats and counters** (R7). Then `shadow_counters_appear_once_a_crowd_casts`.
+6. **ECS and the street**: `a_demoted_pedestrian_keeps_its_shadow` and
+   `shadows_change_no_form_on_a_p5_street`.
+7. **Checks**: every command under Done when, the web profile run included.
+8. **Docs** (R13):
+   - Module spec:
+     - a new Implementation status paragraph, "Done (crowd shadows, CHAR-25, in review)", in
+       the terms above, with the measured IoU and depth numbers. It records:
+       - shadow views and maps culled per view and per map on the CPU;
+       - `vs_crowd_depth`, with no motion;
+       - impostor groups split by `cast_shadow`;
+       - the two items of ruling R12, for a person.
+     - In the CHAR-07 paragraph, "and no shadows" becomes "and no shadows (until CHAR-25,
+       below)". In the CHAR-08 paragraph, "with shadows off" becomes "with shadows off (until
+       CHAR-25, below)". This follows CHAR-20's "until CHAR-21, below".
+     - "Still to do": drop "crowd shadows (CHAR-25)". Add:
+       - crowd impostors' shadows in the client's lighting maps (CHAR-30);
+       - shadows of alpha-cut and translucent crowd parts (with CHAR-26);
+       - a fade for crowd shadows;
+       - a cap on out-of-view casting bodies.
+     - Integration points:
+       - the geometry row's "(CHAR-08)" becomes "(CHAR-08; their groups cast as their members
+         do, CHAR-25)";
+       - the lighting-gi row's "Character rendering provides" cell gains "; characters and crowd
+         bodies as casters in lighting's maps through geometry's `MapCasters` hook (CHAR-21,
+         CHAR-25)".
+
+     Do not edit "Risks and open questions", Design decisions or the Definition of done boxes.
+   - Build spec:
+     - this WP's Status and its `Built` paragraph;
+     - "Where the code stands": a crowd shadow bullet, and "crowd shadows (CHAR-25)" dropped
+       from **Missing**;
+     - the Level now row gains "crowd shadows (CHAR-25)";
+     - the CHAR-28 Scope sentence;
+     - CHAR-30 appended after CHAR-29.
+   - `progress.md` and `docs/what-to-use.md`, as the ruling's list says.
+
+**Tests.** Generated neutral data only: CHAR-07's bar and CHAR-08's tube, generated atlases,
+grey materials, no names from any game. GPU tests return early with no adapter, and ran on
+lavapipe here. Captures are depth (reverse-Z, 0 where nothing cast): the renderer's shadow view
+through `Renderer::capture(view)`, and lighting's cascade through
+`read_capture_layer(…, CASCADE_SHADOWS, 0)` as `tests/map_shadows.rs` reads it. "Coverage" is
+texels above 0.
+
+`euc_char_render` (unit, `src/casters.rs`):
+- `crowd_casters_are_culled_per_map_and_packed_after_padding`:
+  - three members of two meshes against three boxes;
+  - each map keeps exactly the members whose sphere touches it, sorted by (mesh, id);
+  - runs start at `pad_to`'s record index after 20 bytes of another hook's data, and hold each
+    member's eight words unchanged;
+  - `casters` sums characters and crowd instances;
+  - a sphere that is not finite is kept in every map;
+  - a frame made at another origin is shifted before culling.
+
+`euc_char_render/tests/crowd_shadows.rs` (GPU):
+- `crowd_bodies_cast_into_shadow_views`:
+  - a bar member at a frozen clip and phase, and its character twin posed with
+    `sample_rows`, as CHAR-07's twin test poses it;
+  - each drawn alone with a camera and a `View::shadow` sized so the member spans at least 40
+    texels;
+  - the two shadow views' coverage IoU is at least 0.995, and depths where both cover are
+    within 1e-4;
+  - the report has `view1/char.crowd_shadow`;
+  - `shadow_stats()` is `{ casting: 1, shadow_drawn: 1 }`;
+  - a second member outside the shadow view's frustum is not in its list;
+  - with `set_cast_shadow(false)`, the shadow view is empty and the pass is not added;
+  - `CrowdStats` and `batches()` equal a run with no shadow view.
+- `crowd_bodies_cast_like_their_character_twin`, on `tests/map_shadows.rs`'s cascade rig
+  (one cascade, 1024 texels, the character hook):
+  - the same member and twin;
+  - cascade coverage IoU is at least 0.995, and depths where both cover are within 1e-4;
+  - `shadow_feature_casters` is 1 for each;
+  - a member with `cast_shadow` false casts nothing;
+  - with no hook, nothing casts.
+- `a_crowd_only_scene_casts_and_out_of_view_members_too`:
+  - with no character at all, a member in view casts in the cascade on the first frame;
+  - a member outside the camera's frustum but inside the cascade:
+    - is counted in `CrowdStats::culled`;
+    - casts in the cascade in the same frame;
+    - is counted in `crowd_map_drawn`.
+- `crowd_impostors_cast_as_their_members_do`, with CHAR-08's tube and its impostor, a member
+  past 80 m:
+  - in a shadow view, `impostor.shadow_drawn` is above 0;
+  - its shadow view coverage against the same member drawn as a body (tier `Active`, near
+    camera, same transform) has IoU at least 0.85;
+  - with lighting given `with_impostors` on the table, the member casts in the cascade;
+  - with `set_cast_shadow(false)`:
+    - the member's group key has `CROWD_GROUP_NO_SHADOW`;
+    - `impostor.shadow_drawn` is 0;
+  - two members of one mesh, one casting and one not, make two groups, and the scope's
+    `placement_count` is 2;
+  - `destroy` removes both groups.
+- `shadow_counters_appear_once_a_crowd_casts`:
+  - with no shadow view and no lighting, the `crowd_` counter names are CHAR-08's exactly;
+  - after one frame with a shadow view, `crowd_shadow_drawn` and `crowd_map_drawn` appear;
+  - they stay, at 0, when the shadow view goes.
+- `a_demoted_pedestrian_keeps_its_shadow`, with an ECS world built as `tests/ecs.rs` builds
+  one, on the cascade rig. One entity has:
+  - `SkinnedCharacter::new` with a `CharacterPose` of the same rows;
+  - `CrowdCharacter::new`;
+  - a `WorldTransform`.
+
+  A `CrowdFrame` is inserted and removed every 3 frames over 18 frames. Then:
+  - every frame's cascade coverage is at least 0.95 of the character form's;
+  - coverage IoU between the two forms at the same pose is at least 0.995;
+  - with `CrowdCharacter::cast_shadow` false, the crowd frames cast nothing.
+- `shadows_change_no_form_on_a_p5_street`: 1,000 members of two meshes with impostors,
+  between 5 and 200 m, cap 200, one 640 × 360 view. The run is made twice, once with a shadow
+  view and the cascade rig and once without. Then:
+  - forms, `impostor_stats`, `CrowdStats` and `batches()` are equal;
+  - `shadow_stats().casting` is the body count;
+  - the frame's lavapipe time for each run is printed, not asserted.
+
+`euc_char_render/tests/crowd_impostors.rs`: the one statement of R8.
+
+**Settings.** None changed. `cargo run -p xtask -- check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_char_render` (unit, `crowd_shadows`, `crowd_impostors`, `crowds`, `ecs`,
+  `map_shadows`, `bench_crowd`, and every existing test)
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test crowd_shadows --test crowds --test map_shadows`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_geometry --test impostor` (unchanged)
+- `cargo test -p euc_client --test crowd_frames` (unchanged)
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - every existing `euc_char_render` test passes with no expectation changed, and the only
+    edit to an existing test is R8's one statement;
+  - no `Cargo.toml` and no settings file changed;
+  - `euc_geometry`, `euc_lighting`, `euc_renderer`, `euc_rhi`, `euc_animation` and
+    `euc_client` are untouched;
+  - no golden, baseline, budget row or protected path changed.
+
+**Review.**
+- Crowd bodies cast in the renderer's shadow views and in lighting's maps with the same
+  skinned position the G-buffer draws, and with the same bias as characters in each place.
+- A crowd-only scene casts. The crowd branch does not depend on character draws existing.
+- The G-buffer list, `CrowdStats`, `batches()` and every form are unchanged by shadows.
+- Impostor groups follow their members' `cast_shadow`. A crowd whose members all cast has
+  CHAR-08's groups and keys exactly.
+- Members' scene instances keep `FLAG_HIDDEN` and no `FLAG_CAST_SHADOW`.
+- The hook never locks the crowd state. Kept buffers are reused, with nothing allocated per
+  member per frame in `prepare`.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
+Frame placement; Integration points).
+
+**Built.** Provisional on: CHAR-07 and CHAR-08 (`review`), and through CHAR-07 ANIM-11
+(`review`). As the API above: `CrowdDesc::cast_shadow`, `CrowdCharacter::cast_shadow`,
+`Crowds::set_cast_shadow`, `cast_shadow` and `shadow_stats`, `CrowdShadowStats`,
+`CROWD_SHADOW_PASS` and `CROWD_GROUP_NO_SHADOW`, all exported. Shadow view lists follow the
+G-buffer list in `char.crowd_words`; the hook's crowd part (`casters::crowd_runs`) packs each
+map's entries into lighting's data buffer and is drawn with `char.crowd_map_depth`. Tests:
+`tests/crowd_shadows.rs` (seven, on lavapipe), the unit test
+`crowd_casters_are_culled_per_map_and_packed_after_padding`, and R8's one statement in
+`impostor_groups_cast_no_shadow_and_go_on_destroy`; no other test changed. Two spellings differ
+from the WP, not the meaning: geometry's counters add up over frames, so the impostor test
+compares `impostor.shadow_drawn` before and after a frame instead of against 0; and the group key
+is checked through `set_range`, which only a group that exists accepts. Measured on lavapipe: a
+body against its character twin, coverage IoU 1.0 and depth difference 0 in a shadow view (1,861
+texels) and in a sun cascade (779 texels); an impostor's shadow against its body's, IoU 0.995; a
+body above the camera's frustum casts 712 cascade texels in its first frame; a pedestrian
+promoted and demoted every three frames over 18 frames keeps 1.0 of its character form's cascade
+coverage on every frame; on a 1,000-member street with cap 200 the forms, `impostor_stats`,
+`CrowdStats` and `batches()` are equal with and without shadows, 200 bodies cast and 178 are in
+the shadow view, about 79 ms a frame with shadows against 73 ms without at 640 × 360 on
+lavapipe. Person check for VER-23: on a real GPU, a street of crowd bodies and impostors under a
+low sun, with real crowd content: shadows hold through the 80 m switch and through a demotion,
+and the cascade cost of 200 casting bodies against the 1.5 ms character row. Recorded for a
+person, not decided (R12): bodies out of view that cast are not counted against
+`r.char.lod2_cap`; in `euc_client` games crowd impostors cast in the renderer's shadow views but
+not in lighting's maps until CHAR-30.
 
 ### CHAR-26 Crowd appearance from the agent seed
 
@@ -1785,7 +2047,7 @@ members at nearly equal distance do not trade forms every frame. Any new number 
 `character-rendering.settings.ron`, without `live` until read, and no table distance changes.
 Gate: a member walking through the switch shows no frame where its coverage drops by more than
 the band allows, and ten members at equal distance around the cap change form at most once each
-over 300 frames.
+over 300 frames. Shadows in the band: CHAR-25 casts each member by its one form (a body's depth or its impostor group's). Whether both forms cast inside the band, or the shadow switches at its middle, is chosen when this is expanded. The fade does not reach shadows, as for characters.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (LOD selection;
 Crowds).
@@ -1805,6 +2067,26 @@ cells for ECS entities, each tier through a promotion and a demotion.
 
 **Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (LOD selection;
 Integration points: population).
+
+### CHAR-30 Crowd impostor shadows in the client's lighting maps
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | CHAR-25 | todo |
+
+**Scope.** Filed by `reviews/p5/next-wp-after-char08-ruling.md` (R2). `euc_client`'s lighting
+takes the character hook but not geometry's impostor table, so in a client game crowd
+impostors (CHAR-08) cast in the renderer's shadow views but not in lighting's sun cascades and
+local maps, and a pedestrian's shadow leaves the cascade at the 80 m switch. Give the client a
+way to take one impostor table for the impostor feature and for lighting
+(`LightingFeature::with_impostors`), without breaking a game that adds its own
+`ImpostorFeature` (`add_feature` refuses a duplicate). How the client is told is chosen when
+this is expanded. Gate: in a client game with crowd impostors, a member walking out through
+80 m keeps its cascade shadow on every frame, and a game that adds its own impostor feature
+still starts.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (Crowds;
+Integration points: geometry, lighting-gi).
 
 ## Module rules for implementers
 

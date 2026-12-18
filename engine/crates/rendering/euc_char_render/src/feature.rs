@@ -71,13 +71,16 @@ use euc_rhi::{
     VertexFormat, VertexStepMode,
 };
 
-use crate::casters::{self, CharacterCasters, MapDraw, MapFrame, MapPipelines, MapShared, Planes};
+use crate::casters::{
+    self, CharacterCasters, CrowdMapFrame, MapDraw, MapFrame, MapPipelines, MapShared, Planes,
+};
 use crate::components::{
     CharacterMorphWeights, CharacterPose, CharacterSkin, CrowdCharacter, CrowdFrame,
     SkinnedCharacter,
 };
 use crate::crowd::{
-    crowd_vertex_layout, crowd_wgsl, CrowdDesc, CrowdId, Crowds, CROWD_PASS, CROWD_WORDS,
+    crowd_vertex_layout, crowd_wgsl, CrowdDesc, CrowdId, Crowds, CROWD_PASS, CROWD_SHADOW_PASS,
+    CROWD_WORDS,
 };
 use crate::eye::{EyeProfile, EYE_MODEL_ID, EYE_SURFACE_WGSL, IRIS_DEPTH_MAX_MM};
 use crate::lod::{screen_distance, CharacterLod, CharacterLodChain, CharacterTier};
@@ -1231,6 +1234,8 @@ struct Gpu {
     crowd: PipelineHandle,
     crowd_layout: BindGroupLayout,
     crowd_words: Option<(Buffer, u32)>,
+    /// Crowd bodies into the renderer's shadow views, depth only (CHAR-25).
+    crowd_depth: PipelineHandle,
     /// Every mesh's vertex curvature, in mesh order.
     curvature: Option<(Buffer, u32)>,
     /// The skin table, made when the first skinned character is drawn.
@@ -1259,6 +1264,11 @@ pub struct CharacterFeature {
     crowds: Crowds,
     crowd_timings: PassTimings,
     crowd_timed_frame: Option<u64>,
+    /// Set once a crowd body cast into a shadow view or a map: the crowd shadow counters then
+    /// stay (CHAR-25).
+    crowd_shadow_latch: std::sync::atomic::AtomicBool,
+    /// The last prepared frame, for the map counter.
+    prepared_frame: u64,
     /// Crowd members spawned for ECS entities, by entity bits.
     ecs_crowds: BTreeMap<u64, EcsCrowd>,
     /// Each crowd member's own overrides while a debug view colours it.
@@ -1425,6 +1435,9 @@ impl CharacterFeature {
                         let _ = scene.set_material(instance, c.material);
                     }
                     let _ = crowds.set_frame(id, clip, x.frame.phase);
+                    if was.crowd.cast_shadow != c.cast_shadow {
+                        let _ = crowds.set_cast_shadow(id, c.cast_shadow);
+                    }
                     // A snap (a teleport, a respawn) is no motion on the frame that draws it.
                     if was.snaps != x.snaps {
                         let _ = crowds.teleport(scene, id, x.position, x.rotation, c.scale);
@@ -1445,6 +1458,7 @@ impl CharacterFeature {
                 position: x.position,
                 rotation: x.rotation,
                 scale: c.scale,
+                cast_shadow: c.cast_shadow,
             };
             let Ok(id) = crowds.spawn(scene, desc) else {
                 continue;
@@ -2082,11 +2096,15 @@ impl CharacterFeature {
     }
 
     /// Crowd bodies in `view` (CHAR-07): one instanced draw per batch, in the timed
-    /// `char.crowd` pass after `char.gbuffer`, only when a batch exists. Shadow views draw none
-    /// (CHAR-25).
+    /// `char.crowd` pass after `char.gbuffer`, only when a batch exists. A shadow view draws its
+    /// own list of casting bodies depth only (CHAR-25).
     fn build_crowd(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
         let Some(gpu) = &self.gpu else { return };
-        if view.kind == ViewKind::Shadow || graph.texture(GBUFFER_ALBEDO).is_none() {
+        if view.kind == ViewKind::Shadow {
+            self.build_crowd_shadow(view, graph, ctx);
+            return;
+        }
+        if graph.texture(GBUFFER_ALBEDO).is_none() {
             return;
         }
         let Some((words, _)) = gpu.crowd_words else {
@@ -2192,6 +2210,82 @@ impl CharacterFeature {
                         timings.end(ctx.encoder, CROWD_PASS);
                         timings.resolve(ctx.encoder, CROWD_PASS);
                     }
+                })
+            },
+        );
+    }
+}
+
+impl CharacterFeature {
+    /// Casting crowd bodies in shadow view `view` (CHAR-25): `char.crowd_shadow`, depth only
+    /// into the shadow depth, one instanced draw per batch of the view's own list.
+    fn build_crowd_shadow(&mut self, view: &View, graph: &mut RenderGraph, ctx: &BuildContext<'_>) {
+        let Some(gpu) = &self.gpu else { return };
+        if graph.texture(SHADOW_DEPTH).is_none() {
+            return;
+        }
+        let Some((words, _)) = gpu.crowd_words else {
+            return;
+        };
+        let draws = self.crowds.lock().shadow_draws_of(view.id).to_vec();
+        if draws.is_empty() {
+            return;
+        }
+        let scene_group = ctx.scene_group;
+        let view_layout = ctx.view_layout;
+        let vertices = ctx.scene.meshes().skinned_vertices();
+        let indices = ctx.scene.meshes().indices();
+        let (pipeline, layout) = (gpu.crowd_depth, gpu.crowd_layout);
+        graph.add_pass(
+            CROWD_SHADOW_PASS,
+            InsertionPoint::VisibilityBuffer,
+            PassKind::Raster,
+            move |pass| {
+                if let Some(depth) = pass.texture(SHADOW_DEPTH) {
+                    pass.depth_target(depth, LoadOp::Load, StoreOp::Store);
+                }
+                Box::new(move |ctx| {
+                    let Some(view) = ctx.view_uniforms() else {
+                        return;
+                    };
+                    if !ctx.begin_render_pass() {
+                        return;
+                    }
+                    ctx.encoder.set_pipeline(pipeline);
+                    ctx.bind_sequential(
+                        0,
+                        "renderer.view",
+                        view_layout,
+                        [BindingResource::buffer(view)],
+                    );
+                    ctx.encoder.set_bind_group(1, scene_group);
+                    ctx.encoder.set_vertex_buffer(0, vertices, 0);
+                    ctx.encoder.set_index_buffer(indices, 0, IndexFormat::U32);
+                    for draw in &draws {
+                        ctx.bind(
+                            2,
+                            "char.crowd",
+                            layout,
+                            [
+                                BindGroupEntry {
+                                    binding: 0,
+                                    resource: BindingResource::buffer(words),
+                                },
+                                BindGroupEntry {
+                                    binding: 2,
+                                    resource: BindingResource::Texture(draw.texture),
+                                },
+                            ],
+                        );
+                        ctx.encoder.draw_indexed(
+                            draw.index_count,
+                            draw.batch.instances,
+                            draw.first_index,
+                            draw.base_vertex,
+                            draw.batch.first_instance,
+                        );
+                    }
+                    ctx.end_render_pass();
                 })
             },
         );
@@ -2431,6 +2525,32 @@ impl RenderFeature for CharacterFeature {
             };
             create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))?
         };
+        // Crowd bodies depth only (CHAR-25): into the renderer's shadow views with no bias, as
+        // `char.depth`, and into lighting's maps with the shadow raster bias, as `char.map_depth`.
+        let make_crowd_depth = |label: &str, bias: bool| {
+            let mut desc = GraphicsPipelineDesc::new(
+                label,
+                ctx.shaders.stage(&crowd_source, "vs_crowd_depth"),
+            );
+            desc.vertex_buffers = vec![crowd_vertex_layout()];
+            desc.layouts = vec![ctx.view_layout, scene_layout, crowd_layout];
+            desc.depth = Some(if bias {
+                DepthState {
+                    bias: -SHADOW_CONSTANT_BIAS,
+                    bias_slope_scale: -SHADOW_SLOPE_BIAS,
+                    ..DepthState::reverse_z(Format::Depth32Float, true)
+                }
+            } else {
+                DepthState::reverse_z(Format::Depth32Float, true)
+            });
+            desc.raster = RasterState {
+                cull: CullMode::None,
+                ..RasterState::default()
+            };
+            create_pipeline(device, ctx.shaders, PipelineDesc::Graphics(desc))
+        };
+        let crowd_depth = make_crowd_depth("char.crowd_depth", false)?;
+        let crowd_map_depth = make_crowd_depth("char.crowd_map_depth", true)?;
         self.crowd_timings.create(device, &[CROWD_PASS]);
         self.timings.create(device, &[GBUFFER_PASS]);
         casters::lock(&self.map).pipelines = Some(MapPipelines {
@@ -2440,6 +2560,8 @@ impl RenderFeature for CharacterFeature {
             normal_layout,
             normal_sampler,
             flat_normal,
+            crowd_depth: crowd_map_depth,
+            crowd_layout,
         });
         self.gpu = Some(Gpu {
             gbuffer,
@@ -2456,6 +2578,7 @@ impl RenderFeature for CharacterFeature {
             crowd,
             crowd_layout,
             crowd_words: None,
+            crowd_depth,
             curvature: None,
             lut: None,
             lut_layers: [None; SKIN_LUT_FAMILIES as usize],
@@ -2560,11 +2683,13 @@ impl RenderFeature for CharacterFeature {
         };
         let device = ctx.device;
         let skinning = self.shared.skinning();
+        self.prepared_frame = ctx.frame;
         // Last frame's lighting maps, and nothing for the hook until this frame's draws are
         // made (CHAR-21).
         let maps = {
             let mut map = casters::lock(&self.map);
             map.frame = None;
+            map.crowd = None;
             map.last_planes(ctx.frame, ctx.scene.origin())
         };
         // Characters whose instance was despawned behind the handle's back are dropped.
@@ -2743,6 +2868,22 @@ impl RenderFeature for CharacterFeature {
                 )?;
                 device.write_buffer(buffer, 0, &crowd.words)?;
             }
+            // Casting bodies for lighting's maps (CHAR-25), before the return for no
+            // character draws, so a crowd-only scene casts.
+            if !crowd.map_members.is_empty() {
+                casters::lock(&self.map).crowd = Some(CrowdMapFrame {
+                    frame: ctx.frame,
+                    origin: ctx.scene.origin(),
+                    members: crowd.map_members.clone(),
+                    meshes: crowd.map_meshes.clone(),
+                    vertices: ctx.scene.meshes().skinned_vertices(),
+                    indices: ctx.scene.meshes().indices(),
+                });
+            }
+            if crowd.shadow_stats.shadow_drawn > 0 {
+                self.crowd_shadow_latch
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         if self.draws.is_empty() {
             return Ok(());
@@ -2833,6 +2974,22 @@ impl RenderFeature for CharacterFeature {
                 ("crowd_impostors", split.impostors as u64),
                 ("crowd_over_cap", split.over_cap as u64),
                 ("crowd_no_impostor", split.no_impostor as u64),
+            ]);
+        }
+        // Crowd shadows' counters (CHAR-25), once a crowd body has cast into a shadow view or a
+        // lighting map: a scene that never draws one reports what it did before.
+        let map_drawn = casters::lock(&self.map).crowd_drawn(self.prepared_frame);
+        let latch = &self.crowd_shadow_latch;
+        if map_drawn > 0 {
+            latch.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if latch.load(std::sync::atomic::Ordering::Relaxed) {
+            counters.extend([
+                (
+                    "crowd_shadow_drawn",
+                    self.crowds.shadow_stats().shadow_drawn as u64,
+                ),
+                ("crowd_map_drawn", map_drawn),
             ]);
         }
         counters

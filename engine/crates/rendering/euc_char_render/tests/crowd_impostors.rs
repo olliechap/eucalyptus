@@ -596,6 +596,10 @@ fn impostor_groups_cast_no_shadow_and_go_on_destroy() {
     };
     let view = camera(96);
     let members = row_of(&mut rig, &[90.0, 100.0]);
+    // CHAR-25: members that do not cast.
+    members
+        .iter()
+        .for_each(|m| rig.crowds.set_cast_shadow(*m, false).unwrap());
     let shadow = View::shadow(ViewId(1), at(0.0, 30.0, -95.0), 20.0, 60.0, 64)
         .looking_at(at(0.0, 0.0, -95.0));
     for _ in 0..3 {
