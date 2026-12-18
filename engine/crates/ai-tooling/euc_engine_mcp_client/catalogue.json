@@ -3951,7 +3951,16 @@
           "version": 1
         },
         {
-          "examples": [],
+          "examples": [
+            {
+              "args": {
+                "rolls": 1000,
+                "seed": 7,
+                "table": "chest_common"
+              },
+              "title": "Roll a table 1,000 times from seed 7"
+            }
+          ],
           "input": {
             "additionalProperties": false,
             "properties": {

@@ -351,6 +351,10 @@ impl AgentSurface for GameplaySurface {
                 Permission::AssetRead,
             )
             .output(serde_json::json!({"type": "object", "properties": {"items": {"type": "object"}, "rolls": {"type": "integer"}, "seed": {"type": "integer"}, "table": {"type": "string"}}, "required": ["items", "rolls", "seed", "table"]}))
+            .example(
+                "Roll a table 1,000 times from seed 7",
+                json!({ "table": "chest_common", "rolls": 1000, "seed": 7 }),
+            )
             .input(json!({
                 "type": "object",
                 "properties": {
