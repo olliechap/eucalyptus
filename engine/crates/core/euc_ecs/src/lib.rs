@@ -20,6 +20,7 @@ mod guid_mint;
 mod hierarchy;
 mod hooks;
 mod query;
+mod relation;
 mod removals;
 mod rollback;
 mod schedule;
@@ -37,6 +38,7 @@ pub use query::{
     Access, Added, Changed, ChunkView, QueryData, QueryFilter, QueryIter, QueryState,
     ReadOnlyQueryData, With, Without,
 };
+pub use relation::{DespawnPolicy, Related, Relation, RelationKind};
 pub use removals::Removal;
 pub use rollback::{ColumnRestore, ColumnSnapshot, RollbackSet, RollbackSetBuilder};
 pub use schedule::{Ambiguity, OrderTarget, ScheduleReport, SetConfig, SystemSet};
@@ -272,6 +274,12 @@ pub trait Component: Send + Sync + 'static {
     /// Before a value leaves the entity (a remove or a despawn), after `on_replace`, while it
     /// is still stored.
     fn on_remove(_ctx: HookContext<'_>) {}
+
+    /// Engine-internal: set only by `Relation<R>` and `Related<R>` (ECS-13), whose kind joins
+    /// the hook table at their first store. Read only for an immutable type, so others pay
+    /// nothing.
+    #[doc(hidden)]
+    const RELATION: Option<fn(&mut World)> = None;
 }
 
 /// A post-monomorphisation check that `T` may be written in place.
@@ -429,6 +437,20 @@ pub enum EcsError {
     /// The engine maintains this component; it cannot be inserted or removed.
     #[error("{0} is maintained by the engine and cannot be inserted or removed")]
     EngineMaintained(&'static str),
+    /// A relation's target is its source (ECS-13). `entity` is `Entity::to_bits`.
+    #[error("entity {entity} cannot relate to itself through {relation}")]
+    RelationToSelf { relation: &'static str, entity: u64 },
+    /// A despawn that would leave a live `Forbid` source relating to an entity it removes
+    /// (ECS-13); nothing changed. `target` and `source_entity` are `Entity::to_bits` (not
+    /// `source`, which `thiserror` reserves for an error's cause).
+    #[error(
+        "entity {source_entity} relates to {target} through {relation}, which forbids despawning it"
+    )]
+    DespawnForbidden {
+        relation: &'static str,
+        target: u64,
+        source_entity: u64,
+    },
     /// The guid minter has minted its last counter value; its owner takes a new minter id.
     #[error("guid minter {minter_id} is exhausted; take a new minter id")]
     GuidMinterExhausted { minter_id: u32 },
@@ -980,6 +1002,11 @@ pub struct World {
     timeline: u64,
     /// The copies' interners, the host's when the host made this world (SCRIPT-23).
     interners: Interners,
+    /// Set once a relation kind joins the hook table (ECS-13), so a world without one pays one
+    /// branch per despawned entity.
+    relation_kinds: bool,
+    /// Set once a `Forbid` kind joins the hook table: only then does a despawn walk first.
+    forbid_kinds: bool,
 }
 
 impl World {
@@ -1030,6 +1057,8 @@ impl World {
             removal_capacity: removals::clamp_capacity(desc.removal_log_capacity),
             timeline: 0,
             interners: Interners::OWN,
+            relation_kinds: false,
+            forbid_kinds: false,
         };
         // By `TypeId`, so no `ComponentId` is allocated and no world's ids shift.
         world.hook::<EntityGuid>(guid::GUID_HOOKS);
@@ -1229,6 +1258,10 @@ impl World {
     pub fn despawn(&mut self, entity: Entity) -> Result<(), EcsError> {
         // A despawn frees a slot, which would move the ids already reserved.
         self.flush_reserved();
+        // A refused despawn changes nothing after the flush (ECS-13).
+        if self.forbid_kinds {
+            self.check_forbid(entity)?;
+        }
         let outcome = self.despawn_cascade(entity);
         // After the whole cascade, so no hook's commands run in the middle of it (ECS-17).
         self.flush_hook_commands();
@@ -1247,12 +1280,23 @@ impl World {
         if self.removals.is_some() {
             self.record_despawn(entity);
         }
+        // Relation sources, kind by kind in `NAME` order, taken while the entity is alive.
+        let dying = if self.relation_kinds {
+            self.dying_sources(entity)
+        } else {
+            Vec::new()
+        };
         self.alive[entity.index as usize] = false;
         self.live -= 1;
+        // The one ordered cascade (ECS-13): the hierarchy first, as kind `ChildOf`, then each
+        // relation kind's policy in `NAME` order, sources in index order, depth-first.
         for kid in kids {
             if self.is_alive(kid) {
                 let _ = self.despawn_cascade(kid);
             }
+        }
+        if !dying.is_empty() {
+            self.apply_policies(entity, dying);
         }
         self.remove_from_storage(entity);
         Ok(())
@@ -1260,6 +1304,13 @@ impl World {
 
     pub fn insert<T: Component>(&mut self, entity: Entity, component: T) -> Result<(), EcsError> {
         self.flush_reserved();
+        // A relation kind joins the hook table at its first store (ECS-13); gone at compile
+        // time for every other type.
+        if !T::MUTABLE
+            && let Some(register) = T::RELATION
+        {
+            register(self);
+        }
         // Only an immutable type can be hooked (`World::hook`), so for every mutable component
         // this branch is gone at compile time and its insert pays nothing for hooks.
         if !T::MUTABLE
@@ -1307,6 +1358,19 @@ impl World {
         // `Children` is the engine's: the hierarchy changes through `ChildOf` (ECS-16).
         if !T::MUTABLE && TypeId::of::<T>() == TypeId::of::<Children>() {
             return Err(EcsError::EngineMaintained("Children"));
+        }
+        // `Related<R>` is the engine's too: relations change through `Relation<R>` (ECS-13).
+        if !T::MUTABLE
+            && let Some(register) = T::RELATION
+        {
+            register(self);
+            if self
+                .hook_for(TypeId::of::<T>())
+                .and_then(|hook| hook.relation)
+                .is_some_and(|entry| entry.reverse)
+            {
+                return Err(EcsError::EngineMaintained(std::any::type_name::<T>()));
+            }
         }
         if T::HOOKED {
             return self.remove_public::<T>(entity);
@@ -1379,6 +1443,12 @@ impl World {
 
     pub fn get_mut<T: Component>(&mut self, entity: Entity) -> Option<&mut T> {
         let () = AssertMutable::<T>::OK;
+        self.write_in_place(entity)
+    }
+
+    /// [`Self::get_mut`] without the mutability check, for the engine's own upkeep of an
+    /// immutable type it maintains (`Related<R>`, ECS-13): stamps the value changed.
+    pub(crate) fn write_in_place<T: Component>(&mut self, entity: Entity) -> Option<&mut T> {
         if !self.is_alive(entity) || self.get::<T>(entity).is_none() {
             return None;
         }
