@@ -4,7 +4,10 @@
 //! (the header with [`FLAG_SIGNED`] set and its signature field zeroed, the tables, the path
 //! table and the padding), and the header's Merkle root over the blocks. The root covers the
 //! data and the hash covers the rest, so changing any byte of the file breaks either the
-//! signature or the root.
+//! signature or the root. The header is hashed as it was read: its reserved bytes past the last
+//! known field ([`crate::package::HEADER_FIELDS_END`] to [`HEADER_SIZE`]), zero in every package
+//! this build writes, are kept and signed (IO-23), so a field a later build adds there is signed
+//! too. Every honest package hashes the same message as before IO-23.
 //!
 //! Keys belong to packaging (`euc_package`): it implements [`PackageSigner`] for its signing
 //! key, so secret key files are read in one place. This crate only verifies.
@@ -49,7 +52,8 @@ impl VerifyingKey {
     }
 }
 
-/// The message a package's signature covers.
+/// The message a package's signature covers. The header is the one the reader parsed, reserved
+/// bytes included, re-serialised byte for byte; it is never read again from the file.
 fn message(reader: &PackageReader) -> Result<Vec<u8>, IoError> {
     let mut header = reader.header().clone();
     header.flags |= FLAG_SIGNED;
@@ -64,7 +68,8 @@ fn message(reader: &PackageReader) -> Result<Vec<u8>, IoError> {
 
 /// Signs the package at `path` in place: checks every block and the Merkle root first, then
 /// writes the signature and [`FLAG_SIGNED`] into its header. Signing again replaces the
-/// signature.
+/// signature. The header is written back as it was read, with only the flag and the signature
+/// changed, so reserved bytes and flags this build does not know are kept (IO-23).
 pub fn sign_package(path: &Path, key: &SigningKeyRef) -> Result<(), IoError> {
     let reader = PackageReader::open(path, VerifyMode::Never)?;
     let check = reader.verify_all()?;
