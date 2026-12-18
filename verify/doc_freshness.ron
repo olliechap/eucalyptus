@@ -207,7 +207,6 @@
             "gameplay_possess",
             "gameplay_save",
             "gameplay_set_mode",
-            "gameplay_simulate_loot",
             "gameplay_spawn_pawn",
         ],
         "gameplay/input.md": [
