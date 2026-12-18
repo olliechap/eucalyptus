@@ -1111,10 +1111,90 @@ xtask -- ci` (corrected by the plan ruling).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | WPART-13 | todo |
+| P5 | M | WPART-13 | review |
 
-**Scope.** World-state saves with world partition's cell deltas. Gate: round trip, migration corpus,
-stress.
+**Goal.** World-state saves in a streamed world are complete and gated: the file is compressed,
+every schema and container format a build reads is pinned by a checked-in corpus, every saved
+part round-trips, and saves taken while cells stream load back as they were. Expanded from the
+outline (Scope: "World-state saves with world partition's cell deltas. Gate: round trip,
+migration corpus, stress") on 2026-12-18 against `main` at `49a8789`. The cell deltas themselves
+were built by GAME-45 (done); scope and format ruled by the Decision Maker
+(`reviews/p5/game16-ruling.md`).
+
+**Read first.** Module spec: "Save/load in a streamed world", Data formats (`.msav`), Testing
+(Save/load, Save stress), Human review required. GAME-31, GAME-43 and GAME-45 above.
+`euc_gameplay/src/save.rs`, `tests/save_cells.rs`, `tests/fuzz.rs`; `euc_compress`
+(`compress_zstd`, `zstd_frame_content_size`, `BlockDecoder`, the 128 KiB window limit).
+
+**Change.** `euc_gameplay`: `src/save.rs` (format 2), `src/lib.rs` (exports), `Cargo.toml`
+(`euc_compress`); tests `tests/save_format.rs` (new), `tests/save_roundtrip.rs` (new),
+`tests/save_cells.rs` (the stress test), `tests/fuzz.rs`; the corpus `tests/save_corpus/`. The
+module spec, `progress.md`, the ruling.
+
+**API.**
+
+```rust
+pub const SAVE_FORMAT: u16 = 2;                       // was 1
+pub const SAVE_CHUNK: usize = 64 * 1024;              // payload bytes per frame
+pub const MAX_SAVE_PAYLOAD: u64 = 256 * 1024 * 1024;  // decoded-size cap
+impl SaveCodec { pub fn encode_payload(&self, schema: u32, payload: &[u8]) -> Result<Vec<u8>, SaveError>; } // now writes format 2
+```
+
+**Format 2.** The header as before (magic, format, schema, stored length), then the decoded
+length (`u64`), a table of each frame's stored length (`u32`), the frames (the JSON payload cut
+into 64 KiB chunks, each one zstd frame at level 3 through `euc_compress`), then blake3 over every
+byte before it. The hash is checked first; the decoded length is capped at 256 MiB; every frame
+must state its chunk's size (64 KiB, the last the rest) and the table must add up to the frames
+before anything is allocated. Anything else is `SaveError::Corrupt`. Format 1 (the JSON stored as
+it is) still loads; nothing writes it. `SAVE_SCHEMA` stays 4.
+
+**Tests.** `tests/save_format.rs`: `format_2_writes_one_frame_per_chunk_and_reads_back`,
+`format_1_still_loads`, `the_hash_is_checked_before_anything_is_decompressed`,
+`a_damaged_frame_table_or_frame_is_refused_as_corrupt` (over the cap, a table cut short, a
+shorter decoded length, a sum that does not add up, swapped lengths, a frame cut short, a short
+chunk in front of another), `the_corpus_holds_a_file_for_every_schema_and_format` (the guard: a
+rise in `SAVE_SCHEMA` or `SAVE_FORMAT` without a corpus file fails; `EUC_BLESS=1` writes a missing
+one) and `every_corpus_file_loads_to_what_it_should` (each file against its `.expected.json`,
+and saved and loaded again unchanged). `tests/save_roundtrip.rs`:
+`every_saved_part_round_trips_through_a_file_and_a_fresh_world` (300 seeded worlds of authored
+and minted persistent entities with transforms, movement and respawn points, tombstones and a
+participant's blob; captured, written, read, restored into a fresh world and captured again:
+equal saves and equal bytes). `tests/save_cells.rs` (feature `world`, run by the existing
+pre-merge step): `saves_taken_while_cells_stream_load_back_as_they_were` (120 seeded steps of a
+player wandering between two cells, with edits and destroys on live cells and a save every third
+step, some with a cell part-way through streaming; each save loads into a fresh world and
+partition and, once both cells have streamed back, holds each prop as it was). `tests/fuzz.rs`:
+format-1 seeds (so mutations reach the JSON and the migrations) and a three-frame format-2 seed;
+the target's allocation bound is 8,192 per input byte (a valid file decodes to under 5,100 times
+its length).
+
+**Settings.** None change.
+
+**Done when.** `cargo test -p euc_gameplay`, `cargo test -p euc_gameplay --features world --test
+save_cells` and `cargo run -p xtask -- ci` pass.
+
+**Review.** Nothing allocates the stated decoded size before every frame has stated its chunk's
+size. No corpus file is rewritten by `EUC_BLESS`. zstd is reached only through `euc_compress`.
+
+**Built (review).** As above. Choices made here and by the ruling:
+- **Chunked frames, not one frame.** `euc_compress` refuses frames whose window is over 128 KiB,
+  so one level-3 frame of a payload of a few MB would not decode; 64 KiB chunks, as `.mpak` uses,
+  keep the window small and let the background-saves WP compress chunks on jobs.
+- **One compressed payload, not the spec's zstd sections.** Per-section compression comes with
+  the reflect-binary payload (GAME-61).
+- **The corpus starts hand-written.** There are no releases, so schemas 1 to 4 in format 1 are
+  built by hand from what each earlier build wrote, and schema 4 in format 2 by this build. Each
+  future rise in `SAVE_SCHEMA` or `SAVE_FORMAT` adds a file written by the build that made it.
+- **Stress is correctness only.** The spec's "no hitch > 2 ms" half needs the save off the main
+  thread (GAME-60). Every load is into a fresh world and partition (GAME-45).
+- **The round trip covers what a pawn save holds.** A rider's seat (`RideSave`) needs mounts and
+  is covered by ANIM-25's tests; cell content round-trips in `tests/save_cells.rs`.
+
+Still open:
+- Person check (delegated, Decision Maker, 2026-12-18): met, `reviews/p5/game16-ruling.md` 2.
+  The save format change ("Save format and migration changes", Human review required): format 2,
+  level 3, 64 KiB chunks, the 256 MiB cap.
+- The eucalyptus MCP server did not connect, so the board was not updated.
 
 **Spec.** Task slicing step 8.
 
@@ -2848,3 +2928,30 @@ nothing. A cancelled move, a fade-in and a move past its midpoint all return fal
 1. Players, bots and NPCs share one path for movement, weapons and damage.
 2. Every gameplay random draw is seeded; client and server agree.
 3. Game rules and content are data in the game; the engine ships neutral examples.
+
+### GAME-60 Background saves
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-16 | todo |
+
+**Scope.** Filed by the GAME-16 ruling (`reviews/p5/game16-ruling.md` 1). A save takes its snapshot
+in one sync point of at most 2 ms and encodes, compresses (GAME-16's 64 KiB chunks, one per job)
+and writes on kernel jobs; deltas of cells not loaded since the last save stay compressed in
+memory. Gate: `bench_save_snapshot` (2 ms target, 4 ms hard limit) and the timing half of the
+spec's Save stress row (no main-thread hitch over 2 ms while saving during heavy streaming).
+
+**Spec.** Gameplay-framework "Save/load in a streamed world", Performance budgets.
+
+### GAME-61 Reflect-binary save payload
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-16 | todo |
+
+**Scope.** Filed by the GAME-16 ruling (`reviews/p5/game16-ruling.md` 1). The `.msav` payload as the
+spec's Data formats line describes it: zstd-compressed sections (global as reflect binary,
+subsystem blobs, cell deltas) in place of one JSON payload, with a migration and a corpus file.
+A schema change: person check (Human review required, save format and migration changes).
+
+**Spec.** Gameplay-framework Data formats and schemas (`.msav`).

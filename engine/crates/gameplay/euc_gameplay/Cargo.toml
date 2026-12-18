@@ -38,6 +38,8 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 blake3 = { workspace = true }
+# Save payloads are zstd frames (GAME-16); zstd only through euc_compress.
+euc_compress = { workspace = true }
 euc_world = { workspace = true, optional = true }
 
 [lints.rust]

@@ -148,8 +148,9 @@ pub use save::{
     persist_unidentified, restore_save, restore_save_with, CellDelta, CellStore, DirSaveStorage,
     GlobalSave, MemorySaveStorage, Migration, PawnSave, Persistent, Restored, RideSave, SaveCodec,
     SaveError, SaveGame, SaveHeader, SaveKind, SaveOutcome, SaveParticipant, SaveStorage,
-    SaveTicket, SavedCells, Saves, SubsystemBlob, Tombstones, MIGRATE_ADD_TOMBSTONES,
-    MIGRATE_CELL_TOMBSTONES, MIGRATE_SAVE_IDS_TO_GUIDS, SAVE_FORMAT, SAVE_MINTER_ID, SAVE_SCHEMA,
+    SaveTicket, SavedCells, Saves, SubsystemBlob, Tombstones, MAX_SAVE_PAYLOAD,
+    MIGRATE_ADD_TOMBSTONES, MIGRATE_CELL_TOMBSTONES, MIGRATE_SAVE_IDS_TO_GUIDS, SAVE_CHUNK,
+    SAVE_FORMAT, SAVE_MINTER_ID, SAVE_SCHEMA,
 };
 pub use scenario::{
     run_scenario, validate_gameplay_assets, AssetFinding, Expect, Lane, Scenario, ScenarioReport,

@@ -1466,6 +1466,7 @@ dependencies = [
  "euc_asset_db",
  "euc_audio_types",
  "euc_behavior",
+ "euc_compress",
  "euc_ecs",
  "euc_gameplay_camera",
  "euc_gameplay_stamina",
