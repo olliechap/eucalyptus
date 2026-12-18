@@ -752,6 +752,7 @@ fn frame_timing_measures_the_whole_frame_a_feature_asks_for() {
             time: 0.0,
         })
         .unwrap()
+        .clone()
     };
     // Off unless asked for, and nothing lands.
     assert!(!r.timing_frames());

@@ -46,6 +46,7 @@ fn render(r: &mut Renderer, view: &View) -> Vec<String> {
     })
     .expect("frame")
     .passes
+    .clone()
 }
 
 fn counter(r: &Renderer, name: &str) -> u64 {

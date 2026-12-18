@@ -116,7 +116,7 @@ pub(crate) fn draw_fullscreen_targets(
         return;
     };
     ctx.encoder.begin_render_pass(&RenderPassDesc {
-        label: ctx.pass_name().to_string(),
+        label: ctx.pass_name().into(),
         color,
         depth: None,
         timestamps,
