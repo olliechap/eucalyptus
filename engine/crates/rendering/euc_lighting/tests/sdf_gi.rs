@@ -260,6 +260,7 @@ impl Rig {
             .render(&FrameInput { views, time: 0.0 })
             .expect("render")
             .passes
+            .clone()
     }
 
     fn render(&mut self, frames: u32) -> Vec<String> {
