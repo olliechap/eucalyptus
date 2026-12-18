@@ -12,7 +12,7 @@ use euc_ecs::Component;
 use euc_math::Vec3;
 use euc_renderer::MaterialId;
 
-use crate::{CharacterMeshId, CrowdMeshId, SkinProfile};
+use crate::{CharacterMeshId, CharacterTier, CrowdMeshId, SkinProfile};
 
 /// Draws the entity as a skinned character at its `WorldTransform`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -103,6 +103,10 @@ pub struct CrowdFrame {
 impl Component for SkinnedCharacter {}
 impl Component for CrowdCharacter {}
 impl Component for CrowdFrame {}
+/// An entity with a [`SkinnedCharacter`] or a [`CrowdCharacter`] takes the LOD table row of its
+/// `CharacterTier` component, and `Active` without one (CHAR-29). The game writes `Player` on its
+/// player's pawn; `euc_client::install_population_tiers` writes population members' tiers.
+impl Component for CharacterTier {}
 impl Component for CharacterSkin {}
 impl Component for CharacterPose {}
 impl Component for CharacterMorphWeights {}

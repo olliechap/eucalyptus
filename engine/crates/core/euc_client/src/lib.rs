@@ -87,6 +87,8 @@ mod overlay;
 #[cfg(feature = "mono-font")]
 mod panel_sample;
 mod play;
+#[cfg(all(feature = "world", not(target_arch = "wasm32")))]
+mod population_tiers;
 #[cfg(feature = "online")]
 mod region;
 #[cfg(feature = "online")]
@@ -141,6 +143,11 @@ pub use online_events::{online_call, online_failure, report_online_error};
 pub use overlay::OVERLAY_NODE_ID;
 #[cfg(feature = "mono-font")]
 pub use panel_sample::{PanelSample, PANEL_SAMPLE_STYLE};
+#[cfg(all(feature = "world", not(target_arch = "wasm32")))]
+pub use population_tiers::{
+    character_tier, install_population_tiers, write_population_tiers, PopulationTierScratch,
+    POPULATION_TIERS,
+};
 #[cfg(feature = "online")]
 pub use region::region_choice;
 #[cfg(feature = "online")]

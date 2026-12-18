@@ -4,7 +4,7 @@
 |---|---|
 | Module spec | [rendering/character-rendering.md](../../modules/rendering/character-rendering.md) |
 | Crates | `euc_char_render` (L3) |
-| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25) |
+| Level now | P2 (skinned hero); crowds from animation textures (CHAR-07); crowd impostors (CHAR-08); crowd shadows (CHAR-25); population tiers (CHAR-29) |
 | Next level | v1 for the 3D slice's cast (P3a), skin, hair and crowds (P5), 150-participant LOD (P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
 
@@ -34,6 +34,9 @@
 - Crowd shadows (CHAR-25, review): crowd bodies cast depth-only into the renderer's shadow views
   (`char.crowd_shadow`) and lighting's maps (CHAR-21's hook, culled per map, a crowd-only scene
   included), and impostor groups cast as their members do.
+- Population tiers (CHAR-29, review): ECS characters and crowd bodies take their LOD table row
+  from a `CharacterTier` component, which `euc_client`'s `client.population_tiers` writes from
+  `PopulationMember.tier` and a game sets to `Player` on its pawn.
 - **Missing:** the hero subsurface blur, dual-quaternion skinning, occlusion culling and LOD,
   skipping unseen skinning, `CharacterLodChain`, crowd appearance from
   the seed (CHAR-26), crowd atlases in the cook (CHAR-27), hair, cloth, the `r.char.*`
@@ -2056,17 +2059,285 @@ Crowds).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | M | CHAR-08 | todo |
+| P5 | M | CHAR-05, CHAR-07, CHAR-08, POP-04 | review |
 
-**Scope.** Filed by `reviews/p5/next-wp-after-anim10-ruling.md` (R2). ECS characters and crowd
-bodies take their `CharacterTier` from population's `PopulationMember.tier` (ECS only: character
-rendering links no population crate), so a Minimal pedestrian draws as an impostor at any
-distance and a Reduced one skips LOD0, as the LOD selection table says. A player's pawn is
-`Player`. The bridge's crate is chosen when this is expanded, as CHAR-18's was. Gate: the table's
-cells for ECS entities, each tier through a promotion and a demotion.
+**Goal.** ECS characters and crowd bodies take their LOD table row from a `CharacterTier`
+component. `euc_client`'s `client.population_tiers` writes it from population's
+`PopulationMember.tier`, and a game marks its player's pawn `Player`. Then:
+- a Minimal pedestrian in crowd form is an impostor at any distance;
+- a Reduced one never takes LOD0;
+- the pawn keeps the player row;
+- the tier follows a pedestrian through every promotion and demotion between its character and
+  crowd forms, from the first frame of each.
 
-**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (LOD selection;
-Integration points: population).
+Character rendering still links no population crate. Ruling:
+`reviews/p5/char29-expansion-ruling.md` (R1 to R14).
+
+**Read first.** The ruling. Module spec: Implementation status (CHAR-05, CHAR-07, CHAR-08,
+CHAR-18); LOD selection; the Public API sketch's `CharacterQuery`; Integration points
+(population, animation); Invariants; Known traps. In this build spec: CHAR-05, CHAR-07, CHAR-08
+and CHAR-18, with their `Built` paragraphs. Population's spec: Fidelity tiers and the
+`PopulationMember` sketch. Animation's spec: the ANIM-11 paragraph (`AnimLodPin`). The runtime
+kernel spec: "Game client". Code:
+- `euc_char_render`:
+  - `src/lod.rs`: `CharacterTier`, `classify`, `assign`;
+  - `src/feature.rs`: `extract`, `ExtractedCharacter`, `ExtractedCrowd`, `update_scene`,
+    `sync_ecs`, `sync_crowds`, `classify`, `Characters::set_tier` and `spawn`, and the
+    extraction unit tests;
+  - `src/crowd.rs`: `Crowds::set_tier`, `CrowdState::prepare` (`kept_main`) and `decide`;
+  - `src/components.rs`;
+  - `tests/ecs.rs` (`crowd_setup`, `cube_impostor`,
+    `ecs_crowd_members_take_impostor_form_past_the_distance`) and `tests/crowd_impostors.rs`
+    (how `r.char.lod2_cap` is set);
+- `euc_client`: `src/character_poses.rs`, `src/crowd_frames.rs`, `src/lib.rs`, `Cargo.toml`
+  and `tests/crowd_frames.rs`;
+- `euc_population`: `src/member.rs`, `src/agent.rs` (`PopTier`), `src/plugin.rs`
+  (`install_population`, `population_tick`), `tests/tiers.rs` (its world and planner);
+- `euc_ecs`: `add_fn_system_to`, `schedule_report`, and `ExecutorMode::Deterministic`.
+
+**Change.**
+- `euc_char_render`:
+  - `src/components.rs`: `impl Component for CharacterTier`, and the module doc.
+  - `src/feature.rs`:
+    - `tier` on both extracted structs, read in both extract queries;
+    - `set_tier` on spawn and on change in `sync_ecs` and `sync_crowds`;
+    - `Characters::set_tier`'s rustdoc;
+    - the unit test `extraction_reads_the_tier`.
+  - `src/crowd.rs`: `Crowds::set_tier`'s rustdoc only.
+  - `src/lib.rs`: the crate doc's list of what is built.
+- `euc_client`:
+  - `Cargo.toml`: `world` gains `dep:euc_population`, declared in a new
+    `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` table; native dev-dependency
+    `euc_world`; a `[[test]]` row for `population_tiers` with `required-features = ["world"]`.
+  - New `src/population_tiers.rs`.
+  - `src/lib.rs`: the module and re-exports, gated
+    `#[cfg(all(feature = "world", not(target_arch = "wasm32")))]`.
+- Tests: new `euc_char_render/tests/ecs_tiers.rs` and `euc_client/tests/population_tiers.rs`.
+  No existing test changes.
+- `engine/Cargo.lock`: `euc_client`'s dependency list.
+- Docs, as Step 6 lists.
+
+No `layers.ron`, `engine/ci`, `deny.toml`, settings file, third-party crate, golden, baseline or
+budget row changes. `euc_population`, `euc_animation`, `euc_ecs`, `euc_geometry`,
+`euc_renderer`, `euc_rhi` and `euc_char_render/Cargo.toml` are not changed.
+
+**API.**
+
+```rust
+// euc_char_render (components.rs): the LOD table row of an entity's SkinnedCharacter or
+// CrowdCharacter. Absent: Active. The game writes `Player` on its pawn;
+// `euc_client::install_population_tiers` writes the rest from population (CHAR-29).
+impl Component for CharacterTier {}
+
+// euc_client, feature `world`, not on wasm32 (population_tiers.rs)
+/// The `Extract` system that writes character entities' `CharacterTier` from population.
+pub const POPULATION_TIERS: &str = "client.population_tiers";
+/// The LOD table row of a population tier: Active, Reduced and Minimal as themselves; Virtual
+/// (never on a live entity) as Minimal.
+pub fn character_tier(tier: euc_population::PopTier) -> euc_char_render::CharacterTier;
+/// What `write_population_tiers` reuses from frame to frame.
+#[derive(Debug, Default)]
+pub struct PopulationTierScratch { /* private */ }
+/// Writes the `CharacterTier` of every entity with a `PopulationMember` and a
+/// `SkinnedCharacter` or `CrowdCharacter`, in entity order, where it is missing or differs.
+/// Leaves `Player` alone and never removes the component. Returns how many it wrote.
+pub fn write_population_tiers(world: &mut World, scratch: &mut PopulationTierScratch) -> u32;
+/// Adds `POPULATION_TIERS` to `Extract`, once per world, with no ordering anchor.
+pub fn install_population_tiers(world: &mut World);
+```
+
+If a name or signature must differ to fit the code, change the spelling, not the meaning, and
+say so in the PR.
+
+**Steps.**
+1. **The component and the extract** (R3, R4): `impl Component`, `tier` on both extracted
+   structs, and the extract queries. Then `extraction_reads_the_tier`, and
+   `cargo test -p euc_char_render`. Every existing test must pass unchanged.
+2. **The sync** (R4): `set_tier` on spawn and on change in both syncs. Then
+   `tests/ecs_tiers.rs` in the order listed under Tests. Run `a_tier_follows_the_pedestrian_
+   through_promotion_and_demotion` last: it is the gate.
+3. **The client's dependency** (R5): the `Cargo.toml` lines, then
+   `cargo tree -p euc_client -e normal` (native: `euc_population` listed) and
+   `cargo tree -p euc_client --target wasm32-unknown-unknown --no-default-features --features world,online,net -e normal`
+   (no `euc_population`). Then `cargo run -p xtask -- check-deps`, `check-server` and
+   `check-lockfile`. If any fails, stop (stop condition 2).
+4. **The bridge** (R6): `src/population_tiers.rs` and `src/lib.rs`. Then
+   `euc_client/tests/population_tiers.rs`, and the ci wasm32 step
+   `cargo clippy -p euc_client --no-default-features --features world,online,net --target wasm32-unknown-unknown -- -D warnings`.
+5. **Checks**: every command under Done when, the web profile run included.
+6. **Docs** (R13):
+   - **Module spec.**
+     - A new Implementation status paragraph, "Done (population tiers on ECS characters and
+       crowd bodies, CHAR-29, in review)", in the terms above. It records the three items of
+       ruling R12 for a person, and is provisional on CHAR-07 and CHAR-08 (and ANIM-11).
+     - In the CHAR-05 paragraph, "ECS characters have no tier field yet, so they are `Active`"
+       gains "(until CHAR-29, below)".
+     - In the CHAR-08 paragraph, "ECS members stay `Active` until CHAR-29" becomes "ECS
+       members take their entity's `CharacterTier` (CHAR-29, below)".
+     - "Still to do": drop "tiers from population on ECS characters and crowd bodies
+       (CHAR-29)".
+     - The Integration points population row's "Character rendering consumes" cell gains: ";
+       the tier reaches extract as a `CharacterTier` component, which `euc_client`'s
+       `client.population_tiers` writes (CHAR-29)".
+
+     Do not edit the LOD table, "Risks and open questions", Design decisions, Human review
+     required or the Definition of done boxes.
+   - **Runtime kernel spec** (`docs/game-engine/modules/core/runtime-kernel.md`): a paragraph
+     "Review (population tiers, CHAR-29)" after the CHAR-07 paragraph. It says:
+     - natively, `world` links `euc_population`, a target dependency left out of wasm32
+       because population does not build there;
+     - `install_population_tiers` adds `client.population_tiers` to `Extract`, an exclusive
+       system with no anchor, which writes each character entity's `CharacterTier` from
+       `PopulationMember.tier` and leaves `Player` alone;
+     - the test is `tests/population_tiers.rs`.
+   - **Build spec**:
+     - this WP's Status and its `Built` paragraph;
+     - "Where the code stands": a bullet;
+     - the Level now row gains "population tiers (CHAR-29)".
+   - **`progress.md` and `docs/what-to-use.md`**, as the ruling's list says.
+
+**Tests.** Generated neutral data only: `tests/ecs.rs`'s cube mesh, atlas and `cube_impostor`
+(copied into the new file), grey materials, no names from any game. GPU tests return early with
+no adapter, and ran on lavapipe here. The views are 60° (`REFERENCE_FOV_Y_DEG`), so the
+table's metres are screen-size metres. The four column distances are 4, 15, 50 and 120 m,
+measured to each cube's centre along the view.
+
+The table's cells:
+
+```text
+            4 m       15 m      50 m       120 m
+Active      Hero      Near      Crowd      Impostor
+Reduced     Near      Crowd     Crowd      Impostor
+Minimal     Impostor  Impostor  Impostor   Impostor
+Player      Hero      Hero      Near       Crowd
+```
+
+`euc_char_render` (unit, `src/feature.rs`):
+- `extraction_reads_the_tier`: an entity without a `CharacterTier` extracts as `Active`, as
+  a character and as a crowd body; one with `Minimal` extracts as `Minimal` in each; one with a
+  `CrowdFrame` appears only in the crowd list, with its tier.
+
+`euc_char_render/tests/ecs_tiers.rs` (GPU):
+- `ecs_characters_take_their_tier_row`:
+  - 16 ECS characters, one per tier and column, plus one at 4 m with no `CharacterTier`;
+  - after one frame, `Characters::lod` is the table's cell for each, and the extra entity is
+    `Hero`;
+  - `Characters::tier` equals each entity's component;
+  - the 16 tiers then rotate (Active → Reduced → Minimal → Player → Active), and after one frame
+    every LOD is its new cell;
+  - removing one component makes that character `Active` on the next frame;
+  - with `hero_cap` 1 (`set_lod_chain`), the `Player` at 15 m keeps `Hero`, and the `Active`
+    one at 4 m drops to `Near`.
+- `ecs_crowd_bodies_take_their_tier_row`:
+  - the same 16 placements as crowd bodies (`CrowdCharacter` and `CrowdFrame`), with the
+    crowd mesh's impostor in geometry's table;
+  - after a first frame, `Crowds::form` is `Impostor` exactly for the LOD3 cells (Active and
+    Reduced at 120 m, and every Minimal), and `impostor_stats().impostors` is 6;
+  - no `Player` member is an impostor;
+  - with `r.char.lod2_cap` at 1 and these three members in view, the `Player` at 50 m stays a
+    body, and the `Active` at 4 m and `Reduced` at 15 m become impostors, counted in
+    `over_cap`.
+- `a_tier_follows_the_pedestrian_through_promotion_and_demotion` (**the gate**):
+  - for each tier, one entity with `SkinnedCharacter::new`, `CrowdCharacter::new`, that
+    `CharacterTier` and a `WorldTransform` at 15 m, the crowd mesh with its impostor;
+  - after one rendered frame, a `CrowdFrame` is inserted and removed every 3 frames over 24
+    frames;
+  - on every frame in character form, the live character (the last spawned id) has
+    `tier == Some(t)` and `lod` equal to the 15 m cell;
+  - on every frame in crowd form, the first included, the live member has `tier == Some(t)`,
+    and its form is `Impostor` if and only if `t` is `Minimal`;
+  - the same run at 120 m: every crowd-form frame is `Impostor` for Active, Reduced and Minimal,
+    and `Body` for Player;
+  - a tier changed from `Active` to `Minimal` while in crowd form gives `Impostor` on the next
+    frame, and the following promotion gives a character at `Impostor` LOD.
+
+`euc_client/tests/population_tiers.rs` (`required-features = ["world"]`):
+- `tiers_follow_population_members` (CPU):
+  - entities with a `PopulationMember` of each `PopTier` and a `SkinnedCharacter` or
+    `CrowdCharacter` get `character_tier`'s value, with `Virtual` as `Minimal`;
+  - a member with neither component gets none;
+  - an entity with a game's `CharacterTier::Reduced` and no member is untouched;
+  - a `Minimal` member with `Player` stays `Player`; once `Player` is removed, the next run
+    writes `Minimal`;
+  - a changed `member.tier` is written on the next run;
+  - a run with nothing changed returns 0.
+- `population_tick_retiers_reach_the_character_tier` (CPU):
+  - population installed as `tests/tiers.rs` installs it (a planner that stays, hooks that add
+    a `CrowdCharacter` in `spawned`);
+  - an agent is promoted by a source at a Minimal-tier distance, and after `Extract` its
+    entity's `CharacterTier` is `Minimal`;
+  - the source moves within the Active distance, and after the band and dwell the entity's
+    `CharacterTier` is `Active` on the frame after population's retier;
+  - the source then leaves and the member is demoted, and `Extract` still runs without a
+    panic.
+- `installs_once_and_adds_no_ambiguity` (CPU):
+  - `install_population_tiers` twice adds one system;
+  - in a Deterministic world with `install_character_poses`, `install_crowd_frames` and
+    `install_population_tiers`, `run_label(ScheduleLabel::Extract)` runs;
+  - `schedule_report(ScheduleLabel::Extract).ambiguities` is empty, and no entry of
+    `unresolved` belongs to `client.population_tiers`.
+- `a_member_s_tier_reaches_the_character_feature` (GPU, returns early with no adapter):
+  - a renderer with `CharacterFeature` and an entity with a `Minimal` `PopulationMember`, a
+    `SkinnedCharacter` and a `WorldTransform`;
+  - after `Extract` and one frame, `characters.tier(CharacterId(0))` is `Minimal` and its
+    `lod` is `Impostor`;
+  - with a `CrowdCharacter` and a `CrowdFrame` added (the crowd rig of `tests/crowd_frames.rs`),
+    the crowd member's `tier` is `Minimal`.
+
+**Settings.** None changed. `cargo run -p xtask -- check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_char_render` (unit, `ecs_tiers`, `ecs`, `crowd_impostors`, `crowd_shadows`,
+  `crowds`, `characters`, and every existing test)
+- `EUC_RHI_WEB_PROFILE=1 cargo test -p euc_char_render --test ecs_tiers --test ecs`
+- `cargo test -p euc_char_render --features tools`
+- `cargo test -p euc_client --test population_tiers --test crowd_frames --test character_poses`
+- `cargo test -p euc_population --test tiers` (unchanged)
+- `cargo clippy -p euc_client --no-default-features --features world,online,net --target wasm32-unknown-unknown -- -D warnings`
+- `cargo run -p xtask -- check-settings`, `check-deps`, `check-server`, `check-plan`,
+  `check-feature-tests`, `check-lockfile`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - no existing test or expectation changed;
+  - `euc_char_render/Cargo.toml` is unchanged, and its dependency tree has no `euc_population`;
+  - `euc_client`'s wasm32 tree has no `euc_population`;
+  - `Cargo.lock` changed only in `euc_client`'s dependency list;
+  - `layers.ron`, `engine/ci`, `deny.toml` and every settings file are untouched;
+  - no golden, baseline, budget row or protected path changed.
+
+**Review.**
+- Character rendering links no population crate. The only edge added is
+  `euc_client` → `euc_population`, native only, under `world`.
+- An entity without a `CharacterTier` behaves exactly as before.
+- The tier is applied on spawn, after every form switch and on change, so a pedestrian never
+  shows a frame at another tier's row after the first rendered frame.
+- The bridge writes only on change, leaves `Player` alone, never removes the component, skips
+  members with no character component, and reuses its scratch.
+- The bridge is exclusive, has no anchor, and adds no ambiguity.
+- No animation component is written.
+
+**Spec.** [character-rendering.md](../../modules/rendering/character-rendering.md) (LOD
+selection; Integration points: population).
+
+**Built.** Provisional on: CHAR-07 and CHAR-08 (`review`), and through CHAR-07 ANIM-11
+(`review`); it sits on CHAR-25's code. As the API above: `CharacterTier` is a component, both
+extracts read it and both syncs apply it; `euc_client` gains `install_population_tiers`,
+`write_population_tiers`, `character_tier`, `PopulationTierScratch` and `POPULATION_TIERS`
+under `world`, native only, with `euc_population` as a target dependency (the one new crate
+edge, `euc_client` → `euc_population`; `cargo check -p euc_client --target
+wasm32-unknown-unknown --no-default-features --features world` still builds). Tests: the unit
+test `extraction_reads_the_tier`, `euc_char_render/tests/ecs_tiers.rs` (three, on lavapipe) and
+`euc_client/tests/population_tiers.rs` (four); no existing test changed. One expectation in
+the WP did not match the code and was written as the code is: with `hero_cap` 1, CHAR-05's
+`assign` keeps the hero for the nearest player, so the `Player` at 4 m keeps `Hero` and the
+`Player` at 15 m drops to `Near` with the `Active` one at 4 m. Measured on lavapipe: all 16
+cells for ECS characters and for crowd bodies (6 impostors), the cap keeping the player's body,
+and each tier through a promotion and a demotion every three frames over 24 frames at 15 m and
+120 m, every frame on its cell. Person checks carried forward: CHAR-07's and CHAR-08's for
+VER-20 and VER-23. Recorded for a person, not decided (R12): every native `world` client links
+`euc_population`, `euc_world` and `euc_nav`, used or not; an unpinned Minimal pedestrian in
+character form draws its own mesh at LOD3 until single-character impostors exist; `Virtual`
+maps to `Minimal`.
 
 ### CHAR-30 Crowd impostor shadows in the client's lighting maps
 

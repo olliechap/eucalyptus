@@ -27,6 +27,10 @@
 //! Crowd members cast shadows as characters do (CHAR-25, [`CrowdDesc::cast_shadow`]): bodies
 //! depth only into the renderer's shadow views ([`CROWD_SHADOW_PASS`]) and into lighting's maps
 //! through [`CharacterFeature::casters`], and impostor members through their group's shadows.
+//!
+//! An ECS character or crowd body takes its LOD table row from its [`CharacterTier`] component
+//! (CHAR-29), `Active` without one: a game marks its pawn `Player`, and
+//! `euc_client::install_population_tiers` writes population members' tiers.
 
 #![forbid(unsafe_code)]
 

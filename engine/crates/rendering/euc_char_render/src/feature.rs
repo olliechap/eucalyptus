@@ -1007,7 +1007,8 @@ impl Characters {
     }
 
     /// Sets which row of the LOD table the character uses. Characters start
-    /// [`CharacterTier::Active`].
+    /// [`CharacterTier::Active`]. On an ECS entity's character it holds until the entity's
+    /// `CharacterTier` component changes or its form switches (CHAR-29).
     pub fn set_tier(&self, id: CharacterId, tier: CharacterTier) -> Result<(), CharacterError> {
         self.lock()
             .characters
@@ -1354,6 +1355,8 @@ struct ExtractedCharacter {
     /// `euc_physics::drawn_snaps`: a change since the last extract draws the new pose with
     /// no motion (REND-28).
     snaps: u32,
+    /// Its `CharacterTier` component, `Active` without one (CHAR-29).
+    tier: CharacterTier,
 }
 
 /// One ECS crowd body as extract copied it.
@@ -1366,6 +1369,8 @@ struct ExtractedCrowd {
     rotation: Quat,
     frame: CrowdFrame,
     snaps: u32,
+    /// Its `CharacterTier` component, `Active` without one (CHAR-29).
+    tier: CharacterTier,
 }
 
 /// The feature's slot of the render world.
@@ -1438,6 +1443,9 @@ impl CharacterFeature {
                     if was.crowd.cast_shadow != c.cast_shadow {
                         let _ = crowds.set_cast_shadow(id, c.cast_shadow);
                     }
+                    if was.tier != x.tier {
+                        let _ = crowds.set_tier(id, x.tier);
+                    }
                     // A snap (a teleport, a respawn) is no motion on the frame that draws it.
                     if was.snaps != x.snaps {
                         let _ = crowds.teleport(scene, id, x.position, x.rotation, c.scale);
@@ -1464,6 +1472,7 @@ impl CharacterFeature {
                 continue;
             };
             let _ = crowds.set_frame(id, clip, x.frame.phase);
+            let _ = crowds.set_tier(id, x.tier);
             self.ecs_crowds.insert(x.entity, EcsCrowd { id, last: *x });
         }
         // `extracted` is sorted by entity.
@@ -1618,6 +1627,9 @@ impl CharacterFeature {
                     if entry.last.skin != x.skin {
                         let _ = characters.set_skin(id, x.skin);
                     }
+                    if entry.last.tier != x.tier {
+                        let _ = characters.set_tier(id, x.tier);
+                    }
                     entry.last = x.clone();
                     continue;
                 }
@@ -1643,6 +1655,7 @@ impl CharacterFeature {
             }
             let _ = characters.set_fade(id, c.fade);
             let _ = characters.set_skin(id, x.skin);
+            let _ = characters.set_tier(id, x.tier);
             self.ecs.insert(
                 x.entity,
                 EcsCharacter {
@@ -2595,12 +2608,13 @@ impl RenderFeature for CharacterFeature {
                 Option<&CharacterPose>,
                 Option<&CharacterMorphWeights>,
                 Option<&CharacterSkin>,
+                Option<&CharacterTier>,
             ),
             Without<CrowdFrame>,
         >::new(world);
         let mut characters: Vec<ExtractedCharacter> = query
             .iter(world)
-            .map(|(entity, character, transform, pose, morphs, skin)| {
+            .map(|(entity, character, transform, pose, morphs, skin, tier)| {
                 // The drawn pose, as every presentation reader takes it: between the
                 // tick's two poses at the frame's alpha (REND-17), plus the render-only
                 // offset of the nearest of the entity and its ancestors (NETC-13, NETC-15).
@@ -2614,17 +2628,23 @@ impl RenderFeature for CharacterFeature {
                     morph_weights: morphs.map(|m| m.0.clone()),
                     skin: skin.map(|s| s.0),
                     snaps: drawn_snaps(world, entity),
+                    tier: tier.copied().unwrap_or_default(),
                 }
             })
             .collect();
         characters.sort_by_key(|c| c.entity);
         // Crowd bodies (CHAR-07): an entity with a `CrowdFrame` draws as one, and not as a
         // character (the `Without` above), so it is never drawn by both paths.
-        let mut query =
-            QueryState::<(Entity, &CrowdCharacter, &WorldTransform, &CrowdFrame)>::new(world);
+        let mut query = QueryState::<(
+            Entity,
+            &CrowdCharacter,
+            &WorldTransform,
+            &CrowdFrame,
+            Option<&CharacterTier>,
+        )>::new(world);
         let mut crowds: Vec<ExtractedCrowd> = query
             .iter(world)
-            .map(|(entity, crowd, transform, frame)| {
+            .map(|(entity, crowd, transform, frame, tier)| {
                 let drawn = drawn_transform(world, entity).unwrap_or(*transform);
                 ExtractedCrowd {
                     entity: entity.to_bits(),
@@ -2633,6 +2653,7 @@ impl RenderFeature for CharacterFeature {
                     rotation: drawn.rotation * Quat::from_axis_angle(Vec3::Y, frame.facing),
                     frame: *frame,
                     snaps: drawn_snaps(world, entity),
+                    tier: tier.copied().unwrap_or_default(),
                 }
             })
             .collect();
@@ -3033,6 +3054,63 @@ mod tests {
         assert_eq!(find(smoothed).position, drawn.position);
         assert_eq!(find(smoothed).rotation, drawn.rotation);
         assert!((find(smoothed).rotation.y - turn.y).abs() < 1e-6);
+    }
+
+    /// Extraction reads each entity's `CharacterTier`, `Active` without one, as a character and
+    /// as a crowd body (CHAR-29).
+    #[test]
+    fn extraction_reads_the_tier() {
+        use euc_ecs::WorldDesc;
+        use euc_math::DVec3;
+        let mut world = World::new(WorldDesc::default());
+        let at = |x: f64| WorldPos(DVec3::new(x, 0.0, 0.0));
+        let character = SkinnedCharacter::new(CharacterMeshId(0), MaterialId(0));
+        let crowd = CrowdCharacter::new(crate::CrowdMeshId(0), MaterialId(0));
+        let frame = CrowdFrame {
+            clip_key: 1,
+            phase: 0.0,
+            facing: 0.0,
+        };
+        let spawn = |world: &mut World, x: f64, tier: Option<CharacterTier>, as_crowd: bool| {
+            let e = world.spawn();
+            world.insert(e, WorldTransform::at(at(x))).unwrap();
+            world.insert(e, character).unwrap();
+            if as_crowd {
+                world.insert(e, crowd).unwrap();
+                world.insert(e, frame).unwrap();
+            }
+            if let Some(t) = tier {
+                world.insert(e, t).unwrap();
+            }
+            e
+        };
+        let plain = spawn(&mut world, 1.0, None, false);
+        let minimal = spawn(&mut world, 2.0, Some(CharacterTier::Minimal), false);
+        let plain_crowd = spawn(&mut world, 3.0, None, true);
+        let minimal_crowd = spawn(&mut world, 4.0, Some(CharacterTier::Minimal), true);
+        let mut out = RenderWorld::new();
+        CharacterFeature::new().extract(&world, &mut out);
+        let got = out.get::<CharacterExtract>().unwrap();
+        let character_tier = |e: Entity| {
+            got.characters
+                .iter()
+                .find(|c| c.entity == e.to_bits())
+                .map(|c| c.tier)
+        };
+        let crowd_tier = |e: Entity| {
+            got.crowds
+                .iter()
+                .find(|c| c.entity == e.to_bits())
+                .map(|c| c.tier)
+        };
+        assert_eq!(character_tier(plain), Some(CharacterTier::Active));
+        assert_eq!(character_tier(minimal), Some(CharacterTier::Minimal));
+        assert_eq!(crowd_tier(plain_crowd), Some(CharacterTier::Active));
+        assert_eq!(crowd_tier(minimal_crowd), Some(CharacterTier::Minimal));
+        // An entity with a `CrowdFrame` is only in the crowd list.
+        assert_eq!(character_tier(minimal_crowd), None);
+        assert_eq!(got.characters.len(), 2);
+        assert_eq!(got.crowds.len(), 2);
     }
 
     /// Extraction draws a tracked character between its tick's two poses at the frame's alpha

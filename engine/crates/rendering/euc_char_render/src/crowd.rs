@@ -767,6 +767,8 @@ impl Crowds {
 
     /// Sets the row of the LOD table a member uses: `Active` at spawn, `Minimal` is an impostor
     /// at any distance, `Player` never is.
+    /// On an ECS entity's member it holds until the entity's `CharacterTier` component changes
+    /// or its form switches (CHAR-29).
     pub fn set_tier(&self, id: CrowdId, tier: CharacterTier) -> Result<(), CharacterError> {
         let mut state = self.lock();
         let member = state
