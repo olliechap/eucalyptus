@@ -690,7 +690,14 @@ fn settings_read_from_values() {
     values.set("nav.voxel_size_m", SettingValue::Float(0.2));
     values.set("nav.crowd_lod_distances.lod0", SettingValue::Int(60));
     values.set("nav.crowd_lod_distances.lod1", SettingValue::Int(50));
+    values.set("nav.hierarchy_level2_min_m", SettingValue::Int(1024));
+    values.set("nav.hierarchy_window_tiles", SettingValue::Int(64));
     let s = NavSettings::from_values(&values);
+    assert_eq!(s.hierarchy.level2_min_m, 1024.0);
+    assert_eq!(
+        s.hierarchy.window_tiles, 4,
+        "out of range keeps the default"
+    );
     assert_eq!(
         s.crowd_lod_distances_m,
         [60.0, 60.0, 300.0],
