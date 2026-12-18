@@ -2327,6 +2327,24 @@ that the table does not list. `cargo run -p xtask -- ci`.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
 
+### BUILD-47 An x86-64-v3 `server-ship` build for dedicated servers
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P4 | M | — | todo |
+
+**Goal.** Filed by ENV-30's ruling (Decision Maker, 2026-12-17). Look at a `server-ship` target
+built for x86-64-v3 (AVX2) for dedicated servers, where buoyancy and other batched queries
+weigh most, so vectorised kernels get twice the lanes with no code change. Clients stay on the
+baseline target. Rust contracts no `a * b + c` into a fused multiply-add, so a v3 build must give
+the same bits as a v1 build; this WP proves it rather than assumes it.
+
+**Done when.** A decision written here on whether to ship it (with what it costs in build time
+and server hosts that lack AVX2); if yes, the profile, `the_same_water_gives_the_same_bits` and the
+determinism double run passing across a v1 and a v3 build, and `cargo run -p xtask -- ci`.
+
+**Spec.** [build-system.md](../../modules/build-ops/build-system.md) (profiles); ENV-30.
+
 ### BUILD-48 The cargo-vet store and the vet step
 
 | Milestone | Size | Depends on | Status |

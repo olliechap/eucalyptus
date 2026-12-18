@@ -413,10 +413,12 @@ impl QueryData for Entity {
 
     fn reset_table(_: &mut ()) {}
 
+    #[inline]
     fn has(_: &(), _: Entity) -> bool {
         true
     }
 
+    #[inline]
     fn fetch<'w>(_: &mut Self::Fetch<'w>, _: usize, entity: Entity, _: u32) -> Self::Item<'w> {
         entity
     }
@@ -471,6 +473,7 @@ impl<T: Component> QueryData for &T {
         fetch.table = None;
     }
 
+    #[inline]
     fn has(fetch: &RefFetch<'_, T>, entity: Entity) -> bool {
         if fetch.sparse {
             fetch
@@ -481,6 +484,7 @@ impl<T: Component> QueryData for &T {
         }
     }
 
+    #[inline]
     fn fetch<'w>(
         fetch: &mut Self::Fetch<'w>,
         row: usize,
@@ -526,6 +530,7 @@ impl<'w, T> RowsMut<'w, T> {
         }
     }
 
+    #[inline]
     fn take(&mut self, row: usize) -> &'w mut T {
         loop {
             if row >= self.cur_row && row - self.cur_row < self.cur.len() {
@@ -731,6 +736,7 @@ impl<T: Component> QueryData for &mut T {
         fetch.table = None;
     }
 
+    #[inline]
     fn has(fetch: &MutFetch<'_, T>, entity: Entity) -> bool {
         if fetch.sparse {
             fetch
@@ -742,6 +748,7 @@ impl<T: Component> QueryData for &mut T {
         }
     }
 
+    #[inline]
     fn fetch<'w>(
         fetch: &mut Self::Fetch<'w>,
         row: usize,
@@ -789,10 +796,12 @@ impl<D: QueryData> QueryData for Option<D> {
         D::reset_table(fetch);
     }
 
+    #[inline]
     fn has(_: &D::Fetch<'_>, _: Entity) -> bool {
         true
     }
 
+    #[inline]
     fn fetch<'w>(
         fetch: &mut D::Fetch<'w>,
         row: usize,
@@ -838,11 +847,13 @@ macro_rules! tuple_data {
                 $($name::reset_table($name);)+
             }
 
+            #[inline]
             fn has(fetch: &Self::Fetch<'_>, entity: Entity) -> bool {
                 let ($($name,)+) = fetch;
                 true $(&& $name::has($name, entity))+
             }
 
+            #[inline]
             fn fetch<'w>(
                 fetch: &mut Self::Fetch<'w>,
                 row: usize,
@@ -889,6 +900,7 @@ impl QueryFilter for () {
 
     fn reset_table(_: &mut ()) {}
 
+    #[inline]
     fn keep(_: &(), _: usize, _: Entity, _: u32) -> bool {
         true
     }
@@ -939,6 +951,7 @@ impl<T: Component> QueryFilter for With<T> {
 
     fn reset_table(_: &mut PresenceFetch<'_>) {}
 
+    #[inline]
     fn keep(fetch: &PresenceFetch<'_>, _: usize, entity: Entity, _: u32) -> bool {
         fetch.holds(entity).unwrap_or(true)
     }
@@ -966,6 +979,7 @@ impl<T: Component> QueryFilter for Without<T> {
 
     fn reset_table(_: &mut PresenceFetch<'_>) {}
 
+    #[inline]
     fn keep(fetch: &PresenceFetch<'_>, _: usize, entity: Entity, _: u32) -> bool {
         !fetch.holds(entity).unwrap_or(false)
     }
@@ -1033,6 +1047,7 @@ impl<T: Component> QueryFilter for Added<T> {
         }
     }
 
+    #[inline]
     fn keep(fetch: &TickFetch<'_>, row: usize, entity: Entity, since: u32) -> bool {
         fetch
             .slot(row, entity)
@@ -1066,6 +1081,7 @@ impl<T: Component> QueryFilter for Changed<T> {
         }
     }
 
+    #[inline]
     fn keep(fetch: &TickFetch<'_>, row: usize, entity: Entity, since: u32) -> bool {
         fetch
             .slot(row, entity)
@@ -1102,6 +1118,7 @@ macro_rules! tuple_filter {
                 $($name::reset_table($name);)+
             }
 
+            #[inline]
             fn keep(fetch: &Self::Fetch<'_>, row: usize, entity: Entity, since: u32) -> bool {
                 let ($($name,)+) = fetch;
                 true $(&& $name::keep($name, row, entity, since))+
@@ -1663,6 +1680,7 @@ impl<'w, 'c, D: QueryData, F: QueryFilter> QueryIter<'w, 'c, D, F> {
         self.row(row)
     }
 
+    #[inline]
     fn row(&mut self, row: usize) -> Option<D::Item<'w>> {
         let entity = *self.entities.get(row)?;
         (D::has(&self.data, entity) && F::keep(&self.filter, row, entity, self.since))
@@ -1670,6 +1688,7 @@ impl<'w, 'c, D: QueryData, F: QueryFilter> QueryIter<'w, 'c, D, F> {
     }
 
     /// The next row before `end` in the current archetype that passes.
+    #[inline]
     fn next_before(&mut self, end: usize) -> Option<D::Item<'w>> {
         while self.row < end {
             let row = self.row;
@@ -1685,6 +1704,7 @@ impl<'w, 'c, D: QueryData, F: QueryFilter> QueryIter<'w, 'c, D, F> {
 impl<'w, D: QueryData, F: QueryFilter> Iterator for QueryIter<'w, '_, D, F> {
     type Item = D::Item<'w>;
 
+    #[inline]
     fn next(&mut self) -> Option<D::Item<'w>> {
         loop {
             if let Some(item) = self.next_before(self.entities.len()) {
@@ -1714,6 +1734,7 @@ impl<'w, D: QueryData, F: QueryFilter> ChunkView<'_, 'w, D, F> {
 impl<'w, D: QueryData, F: QueryFilter> Iterator for ChunkView<'_, 'w, D, F> {
     type Item = D::Item<'w>;
 
+    #[inline]
     fn next(&mut self) -> Option<D::Item<'w>> {
         self.iter.next_before(self.end)
     }

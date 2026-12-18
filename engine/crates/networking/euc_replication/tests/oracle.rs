@@ -239,16 +239,25 @@ fn late_joiner_gets_everything_in(mode: SendMode) {
         s.server.world.insert(e, Label(i as u32)).unwrap();
     }
     let joiner = s.add_client();
-    let mut blocked = 0;
+    let (mut paced, mut blocked) = (0, 0);
     for _ in 0..600 {
         s.step();
+        paced += s.last_send.mass_enter_paced;
         blocked += s.last_send.blocked;
         s.clients[joiner].last.as_ref().unwrap();
         if s.check_all().is_ok() && s.clients[joiner].core.map().len() == 700 {
             break;
         }
     }
-    assert!(blocked > 0, "the spawn burst should pass the unacked cap");
+    // Before REPL-31 the burst to the client already there passed the unacked cap; now all but
+    // a share of it takes the catch-up path. A full-state source is not paced.
+    match mode {
+        SendMode::Delta => assert!(paced > 0, "the spawn burst should be paced as a mass enter"),
+        _ => {
+            assert_eq!(paced, 0);
+            assert!(blocked > 0, "the spawn burst should pass the unacked cap");
+        }
+    }
     assert_eq!(s.clients[joiner].core.map().len(), 700);
     s.check_complete().unwrap();
 }
