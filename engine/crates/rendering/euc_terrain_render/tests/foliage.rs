@@ -704,10 +704,13 @@ fn forest_dense_whole_world() {
     let view = worst_view(&forest, SIZE, SIZE);
     let started = std::time::Instant::now();
     rig.r.extract(&rig.world);
-    let frame = rig.r.render(&FrameInput {
-        views: std::slice::from_ref(&view),
-        time: 0.0,
-    });
+    let frame = rig
+        .r
+        .render(&FrameInput {
+            views: std::slice::from_ref(&view),
+            time: 0.0,
+        })
+        .cloned();
     let spawned = started.elapsed();
     let c = rig.counters();
     let compact = rig.r.scene().compact_len();

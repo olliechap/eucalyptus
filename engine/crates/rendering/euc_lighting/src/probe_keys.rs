@@ -182,7 +182,7 @@ impl ProbeKeys {
                 pass.side_effect();
                 Box::new(move |ctx| {
                     ctx.encoder.begin_compute_pass(&ComputePassDesc {
-                        label: ctx.pass_name().to_string(),
+                        label: ctx.pass_name().into(),
                         timestamps: timer.pass(PROBE_BLEND_PASS),
                     });
                     ctx.encoder.set_pipeline(pipeline);
