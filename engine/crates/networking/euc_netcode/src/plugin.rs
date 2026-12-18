@@ -539,7 +539,11 @@ impl NetcodeClientPlugin {
             sync: ClockSync::new(config.clock)?,
             confirms: crate::ConfirmSeen::new(),
             predict,
-            history: InputHistory::new(config.input_history),
+            history: {
+                let mut history = InputHistory::new(config.input_history);
+                history.set_tap_buttons(schema.tap_mask());
+                history
+            },
             sender: InputSender::new(config.input_redundancy),
             schema,
             input,
