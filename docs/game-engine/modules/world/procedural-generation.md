@@ -200,7 +200,12 @@ authored rasters reach nodes through `GenContext::sources` and a hashed `hash` p
 `Origin::Procedural { graph, seed, graph_hash, node, step }`, `step` (`euc.procgen.bake@1`) in place of `engine_version` (PROC-22); the rest of the provenance is in the bake's manifest. `GlobalThenTiled` nodes are refused for now. An element's stable id is a hash of its
 node and the cell of the node's lattice it came from, not `(node, tile, local index)`. Hydraulic erosion is the grid (pipe)
 model, not droplets, so that its halo is exact. The build spec's PROC-01 to PROC-03 give
-the reasons.
+the reasons. City layouts (PROC-13): `CityLayout` is a pin value (`PinData::CityLayout`), not an
+`Asset`, until the bake writes it (PROC-28); its districts come from the node's `districts`
+parameter rather than a zoning map or a layout file (PROC-31); zoning `era` and `style` are text,
+not an enum and an `AssetId`, until the style kits bind them (PROC-14); block and lot ids come from
+the block's anchor half-edge and the lot's split path, and junction ids from their point, widening
+the lattice-cell id rule the way highways did; there are no roundabouts or junction templates.
 
 **Done (PROC-12).** `euc_procgen_bake`'s `tools` feature registers six `procgen_*` agent tools in
 the engine server: `procgen_nodes` (node types with their pins and parameters, by category),
@@ -214,7 +219,40 @@ and seed). The last 8 runs are kept. Paths stay under the project root, symlinks
 refused, and graphs with `source.*` nodes are refused (bake them). Underscored names like the rest of
 the server; the server registers the built-in and the offline nodes.
 
-**Still to do.** The rest of the node library (GPU erosion, rivers as splines, streets), holes and
+**Built, in review (city layout, PROC-13).** `euc_procgen::geom2d` is exact planar geometry on a
+millimetre lattice (coordinates within ±2^31 mm, every predicate and area in `i128`, constructions in
+`f64` rounded once): points, polygons with containment and a simple check, cutting a ring by a line,
+the convex hull and OBB, segment noding over a 64 m grid, and a doubly connected edge list
+(`PlanarGraph`) with faces and holes. `euc_procgen::city` holds `CityLayout` (districts with
+`Zoning`, the road graph and each edge's road and width, blocks, lots and junctions), its bytes,
+`content_hash` and a proc DDC tag. `city.layout@1` (`euc_procgen_nodes_offline::city`, global,
+cook-only) samples `Road` splines along terrain's centripetal Catmull-Rom curve, moves a road end
+within half another road's width onto it, nodes the roads (a crossing whose surfaces differ by more
+than `max_height_gap_m`, 1.5 m, is an `Overpass` vertex), takes the bounded faces as blocks, insets
+each by half its roads' width plus `sidewalk_m`, and splits it by recursive cuts across its OBB
+(long axis then short, jittered from `hash_rng` by the block and the split path) so every lot is at
+least `min_lot_m2` with at least `min_frontage_m` of street front, stopping at `max_lot_m2` (a lot
+no cut can split is `oversize`); the lots tile the block exactly. A block is `Park` (one lot) in a
+park district, `Small` when no ground is left inside the sidewalks or it is smaller than a lot,
+`Outside` in no district, `Irregular` with a road ring inside it, and `Unbuildable` with a reason
+when its inset crosses itself. Junctions are dead ends, T, cross, n-way or overpass by degree.
+`procgen_result` reports a layout's counts and first 64 lots, and `procgen_explain` finds a block,
+lot or junction by id. Tests: `euc_procgen_nodes_offline/tests/city.rs`, 10,962 lots in 16
+generated cities (grids at an angle, rings and spokes, jittered grids, industrial or park districts,
+dead ends, an elevated highway, a road ring inside a block): every lot simple and inside its block,
+lots tiling each block exactly, frontage, area, oversize (8, 0.07%) and zoning rules, 5 of 2,055
+built blocks `Unbuildable` (0.24%); the graph's structure and Euler's formula, no crossing or
+vertex inside an edge, every road point on the graph; the same layout from reversed roads, through
+the evaluator on 0 and 7 workers and two tile sizes, and ids and lots unchanged by edits elsewhere;
+`euc_procgen_bake/tests/city.rs`, road vertices within 0.6 mm of terrain's station polylines and
+the 37 junctions matching terrain's `find_junctions` both ways. The bench `bench_city_layout` (a 2 km
+city with two highways) has a median of 0.18 s in release. Ruling: `reviews/p5/proc13-ruling.md`.
+Not built: tensor-field streets (PROC-27), the layout in the bake (PROC-28), a reference city
+(PROC-29), straight-skeleton subdivision (PROC-30), districts and roads from authored layouts
+(PROC-31), rivers and rail as block barriers, and grade-separated interchanges beyond `Overpass`
+vertices.
+
+**Still to do.** The rest of the node library (GPU erosion, rivers as splines, tensor-field streets), holes and
 resampled lattices in the terrain writers, terrain writes and hot reload from the cook's bake generator, graph → output edges in the asset database, runtime generation and the agent surface's writing tools (`procgen_bake`, `procgen_graph_set_param`, `procgen_override`) and its findings and orphans: the rest of this module, as specified below.
 
 ## Purpose and scope
@@ -813,7 +851,7 @@ changed and why.
   interiors as level instances for missions; generation only for ambient buildings.
 - **Cook-farm cost** for erosion at flagship scale. Mitigation: coarse-to-fine erosion, DDC sharing, regional bakes.
 - **Open question**: should runtime generation also run on servers for online interiors, or should servers stream baked interiors? Lean: run on both, verified identical by test.
-- **Proposed: a shared `euc_geom2d` robust computational-geometry crate** (polygons, DCEL, straight skeleton, triangulation) at L0/L1, also useful for navigation and world-editor tools. Not in the module list; until accepted it lives inside `euc_procgen`.
+- **Proposed: a shared `euc_geom2d` robust computational-geometry crate** (polygons, DCEL, straight skeleton, triangulation) at L0/L1, also useful for navigation and world-editor tools. Not in the module list; until accepted it lives inside `euc_procgen` as `euc_procgen::geom2d` (PROC-13), written to import nothing else from the crate so it can move out unchanged.
 
 ## Design decisions
 

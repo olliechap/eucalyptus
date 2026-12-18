@@ -2125,6 +2125,7 @@ dependencies = [
  "euc_kernel",
  "euc_math",
  "euc_procgen",
+ "euc_verify_harness",
 ]
 
 [[package]]

@@ -622,7 +622,7 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | NAV-08, PROC-13 | todo |
+| P5 | L | NAV-08, PROC-13, PROC-28 | todo |
 
 **Scope.** Sidewalk graphs from city layouts, SoA ORCA with LOD, flow fields. Gate: P5 city soak.
 

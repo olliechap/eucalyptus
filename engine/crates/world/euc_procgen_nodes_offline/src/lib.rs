@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod city;
 pub mod erosion;
 pub mod highway;
 pub mod hydrology;
@@ -25,6 +26,7 @@ pub fn register(registry: &mut NodeRegistry) -> Result<(), ProcError> {
         Box::new(erosion::HydraulicErosion),
         Box::new(hydrology::Hydrology),
         Box::new(highway::Highway),
+        Box::new(city::CityLayoutNode),
     ];
     for node in nodes {
         registry.register(node)?;
