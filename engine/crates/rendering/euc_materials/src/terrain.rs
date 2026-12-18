@@ -10,7 +10,7 @@
 //! reads with the `material.terrain_layer` and `material.terrain_layer_texture` nodes.
 
 use euc_rhi::{
-    BindGroup, BindGroupLayoutDesc, ContentHash, PipelineHandle, PrimitiveTopology,
+    BindGroup, BindGroupLayoutDesc, ContentHash, Format, PipelineHandle, PrimitiveTopology,
     VertexBufferLayout,
 };
 
@@ -44,6 +44,11 @@ pub struct TerrainStage {
     pub layers_layout: BindGroupLayoutDesc,
     pub topology: PrimitiveTopology,
     pub vertex_buffers: Vec<VertexBufferLayout>,
+    /// Where the fragment writes. `None`: the G-buffer, with the depth test and write, and the
+    /// fragment returns `MatTerrainOut`. `Some(formats)`: those colour targets only, no depth,
+    /// and the fragment returns the stage's own output (TERR-06's virtual texture composer
+    /// draws a blended surface into an atlas this way). One to eight formats.
+    pub targets: Option<Vec<Format>>,
 }
 
 impl TerrainStage {
@@ -74,6 +79,15 @@ impl TerrainStage {
                     self.name
                 )));
             }
+        }
+        if let Some(t) = &self.targets
+            && !(1..=8).contains(&t.len())
+        {
+            return Err(MaterialError::Format(format!(
+                "terrain stage {} names {} targets; it may name one to eight",
+                self.name,
+                t.len()
+            )));
         }
         if !self.wgsl.contains("fn terrain_layer_texel(") {
             return Err(MaterialError::Format(format!(
@@ -279,6 +293,7 @@ mod tests {
             layers_layout: BindGroupLayoutDesc::new("unit.layers", Vec::new()),
             topology: PrimitiveTopology::TriangleList,
             vertex_buffers: Vec::new(),
+            targets: None,
         }
     }
 
@@ -286,7 +301,8 @@ mod tests {
     fn a_stage_is_checked_before_anything_compiles() {
         assert!(stage().check().is_ok());
         type Change = fn(&mut TerrainStage);
-        let cases: [(Change, &str); 6] = [
+        let cases: [(Change, &str); 7] = [
+            (|s| s.targets = Some(Vec::new()), "one to eight"),
             (|s| s.name = "Bad Name".into(), "must match"),
             (|s| s.name = String::new(), "must match"),
             (|s| s.vertex_entry = String::new(), "needs a vertex"),

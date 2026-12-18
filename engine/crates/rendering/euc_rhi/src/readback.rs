@@ -495,14 +495,16 @@ impl ReadbackCore {
     /// Tags the closed chunks with the submit's serial and returns them, to map now. A chunk
     /// with an in-stream copy still unsubmitted waits, pinned, for the submit (or frame end)
     /// after its last copy is settled; this submit maps the waiting ones it now can (RHI-26).
-    pub fn end_submit(&mut self, serial: u64) -> Vec<u32> {
-        let mut map = Vec::new();
-        for id in std::mem::take(&mut self.closing) {
+    /// The chunks to map go in `map`, cleared first, a list the caller keeps (REND-56).
+    pub fn end_submit(&mut self, serial: u64, map: &mut Vec<u32>) {
+        map.clear();
+        for at in 0..self.closing.len() {
+            let id = self.closing[at];
             self.chunks[id as usize].state = ChunkState::ClosedPinned;
             self.pinned.push(id);
         }
-        self.map_settled(serial, &mut map);
-        map
+        self.closing.clear();
+        self.map_settled(serial, map);
     }
 
     /// Moves every closed chunk with no unsubmitted copy in flight at `serial`.
@@ -527,8 +529,11 @@ impl ReadbackCore {
     /// submit take `submitted` (the newest serial) and are returned to map, the frame's stats
     /// are kept, at most one idle chunk is trimmed, and the frame advances. A chunk whose copy
     /// is still unsubmitted stays pinned.
-    pub fn end_frame(&mut self, submitted: u64) -> FrameEnd {
-        let mut out = FrameEnd::default();
+    /// `out` is cleared first and kept by the caller, so a frame's end allocates nothing
+    /// (REND-56).
+    pub fn end_frame(&mut self, submitted: u64, out: &mut FrameEnd) {
+        out.map.clear();
+        out.trimmed = None;
         self.map_settled(submitted, &mut out.map);
         self.last_frame_reads = std::mem::take(&mut self.frame_reads);
         self.last_frame_bytes = std::mem::take(&mut self.frame_bytes);
@@ -550,6 +555,13 @@ impl ReadbackCore {
             out.trimmed = Some(id);
         }
         self.frame += 1;
+    }
+
+    /// [`Self::end_frame`] into a new [`FrameEnd`], for tests.
+    #[cfg(test)]
+    pub(crate) fn end_frame_owned(&mut self, submitted: u64) -> FrameEnd {
+        let mut out = FrameEnd::default();
+        self.end_frame(submitted, &mut out);
         out
     }
 
@@ -596,8 +608,8 @@ impl ReadbackCore {
     /// unmapped again: pooled ones go back to the free list, dedicated ones are destroyed (and
     /// returned). A failed mapping destroys the chunk once its slices are released. This is the
     /// only path back to the free list.
-    pub fn retire(&mut self, completed: u64) -> Vec<u32> {
-        let mut destroyed = Vec::new();
+    pub fn retire(&mut self, completed: u64, destroyed: &mut Vec<u32>) {
+        destroyed.clear();
         let mut waiting = std::mem::take(&mut self.in_flight);
         waiting.retain(|&id| {
             let chunk = self.chunks[id as usize];
@@ -622,10 +634,9 @@ impl ReadbackCore {
             false
         });
         self.in_flight = waiting;
-        for &id in &destroyed {
+        for &id in destroyed.iter() {
             self.destroy(id);
         }
-        destroyed
     }
 
     pub fn stats(&self) -> ReadbackStats {
@@ -667,6 +678,8 @@ pub(crate) struct GpuChunk {
 }
 
 struct Inner {
+    /// Chunk ids the last retire destroyed, kept so retiring allocates nothing (REND-56).
+    retired: Vec<u32>,
     core: ReadbackCore,
     gpu: Vec<Option<Arc<GpuChunk>>>,
     /// Device-path copies for the next submit.
@@ -675,6 +688,15 @@ struct Inner {
     awaiting: Vec<u32>,
     /// In-stream reads of lists handed out with `CommandList::into_wgpu` (RHI-26).
     handed: Vec<PendingRead>,
+    /// Lists the ring fills and empties each submit and frame, kept so neither allocates once
+    /// warm (REND-56 review): chunk ids from the core, the frame's end, chunks to map, to
+    /// unmap and to destroy. One is taken out while its work runs outside the lock and put
+    /// back empty; a caller that finds it taken (another thread inside) fills a new one.
+    ids: Vec<u32>,
+    frame_end: FrameEnd,
+    mapping: Vec<(u32, Arc<GpuChunk>)>,
+    unmapping: Vec<(u32, Arc<GpuChunk>)>,
+    destroying: Vec<Arc<GpuChunk>>,
 }
 
 /// A [`PendingRead`]'s serial before its list is submitted.
@@ -777,11 +799,17 @@ impl ReadbackRing {
                 wgpu::Backend::Noop,
             )),
             inner: Mutex::new(Inner {
+                retired: Vec::new(),
                 core: ReadbackCore::new(),
                 gpu: Vec::new(),
                 pending: None,
                 awaiting: Vec::new(),
                 handed: Vec::new(),
+                ids: Vec::new(),
+                frame_end: FrameEnd::default(),
+                mapping: Vec::new(),
+                unmapping: Vec::new(),
+                destroying: Vec::new(),
             }),
         }
     }
@@ -923,7 +951,8 @@ impl ReadbackRing {
     pub(crate) fn release(&self, chunk: u32, generation: u32) {
         let unmap = {
             let mut inner = self.lock();
-            let mut unmap = Self::sync_maps(&mut inner);
+            let mut unmap = std::mem::take(&mut inner.unmapping);
+            Self::sync_maps(&mut inner, &mut unmap);
             if inner.core.release(chunk, generation)
                 && let Some(gpu) = inner.gpu[chunk as usize].clone()
             {
@@ -934,15 +963,14 @@ impl ReadbackRing {
         self.unmap(unmap);
     }
 
-    /// Hands the core the map callbacks that came back; returns the chunks to unmap.
-    fn sync_maps(inner: &mut Inner) -> Vec<(u32, Arc<GpuChunk>)> {
+    /// Hands the core the map callbacks that came back; adds the chunks to unmap to `unmap`.
+    fn sync_maps(inner: &mut Inner, unmap: &mut Vec<(u32, Arc<GpuChunk>)>) {
         let Inner {
             core,
             gpu,
             awaiting,
             ..
         } = inner;
-        let mut unmap = Vec::new();
         awaiting.retain(|&id| {
             let Some(chunk) = gpu[id as usize].as_ref() else {
                 return false;
@@ -957,12 +985,11 @@ impl ReadbackRing {
                 }
             }
         });
-        unmap
     }
 
-    /// Unmaps outside the ring lock, then tells the core.
-    fn unmap(&self, chunks: Vec<(u32, Arc<GpuChunk>)>) {
-        if chunks.is_empty() {
+    /// Unmaps outside the ring lock, then tells the core and keeps the emptied list.
+    fn unmap(&self, mut chunks: Vec<(u32, Arc<GpuChunk>)>) {
+        if chunks.capacity() == 0 {
             return;
         }
         for (_, chunk) in &chunks {
@@ -973,30 +1000,55 @@ impl ReadbackRing {
         for (id, _) in &chunks {
             inner.core.unmapped(*id);
         }
+        chunks.clear();
+        if chunks.capacity() > inner.unmapping.capacity() {
+            inner.unmapping = chunks;
+        }
+    }
+
+    /// Destroys chunks outside the ring lock and keeps the emptied list.
+    fn destroy_chunks(&self, mut chunks: Vec<Arc<GpuChunk>>) {
+        if chunks.is_empty() {
+            return;
+        }
+        chunks.iter().for_each(|c| c.buffer.destroy());
+        chunks.clear();
+        let mut inner = self.lock();
+        if chunks.capacity() > inner.destroying.capacity() {
+            inner.destroying = chunks;
+        }
     }
 
     /// Returns chunks the GPU has finished with (`completed`) and every read has released to
     /// the free list.
     pub(crate) fn retire(&self, completed: u64) {
-        let unmap = Self::sync_maps(&mut self.lock());
+        let unmap = {
+            let mut inner = self.lock();
+            let mut unmap = std::mem::take(&mut inner.unmapping);
+            Self::sync_maps(&mut inner, &mut unmap);
+            unmap
+        };
         self.unmap(unmap);
         let destroyed = {
             let mut inner = self.lock();
-            let ids = inner.core.retire(completed);
-            Self::take_chunks(&mut inner, &ids)
+            let mut ids = std::mem::take(&mut inner.retired);
+            inner.core.retire(completed, &mut ids);
+            let mut chunks = std::mem::take(&mut inner.destroying);
+            Self::take_chunks(&mut inner, &ids, &mut chunks);
+            inner.retired = ids;
+            chunks
         };
-        destroyed.iter().for_each(|c| c.buffer.destroy());
+        self.destroy_chunks(destroyed);
     }
 
-    fn take_chunks(inner: &mut Inner, ids: &[u32]) -> Vec<Arc<GpuChunk>> {
-        let mut out = Vec::new();
+    /// Takes the chunks `ids` names out of the ring into `out`.
+    fn take_chunks(inner: &mut Inner, ids: &[u32], out: &mut Vec<Arc<GpuChunk>>) {
         for &id in ids {
             if let Some(chunk) = inner.gpu.get_mut(id as usize).and_then(Option::take) {
                 out.push(chunk);
             }
             inner.awaiting.retain(|&a| a != id);
         }
-        out
     }
 
     // ----- the timeline's hooks -----
@@ -1017,8 +1069,12 @@ impl ReadbackRing {
     pub(crate) fn after_submit(&self, serial: u64) {
         let map = {
             let mut inner = self.lock();
-            let ids = inner.core.end_submit(serial);
-            self.start_maps(&mut inner, &ids)
+            let mut ids = std::mem::take(&mut inner.ids);
+            inner.core.end_submit(serial, &mut ids);
+            let mut map = std::mem::take(&mut inner.mapping);
+            Self::start_maps(&mut inner, &ids, &mut map);
+            inner.ids = ids;
+            map
         };
         self.map(map);
     }
@@ -1028,17 +1084,21 @@ impl ReadbackRing {
     pub(crate) fn end_frame(&self, submitted: u64) {
         let (map, trimmed) = {
             let mut inner = self.lock();
-            let end = inner.core.end_frame(submitted);
-            let map = self.start_maps(&mut inner, &end.map);
-            let trimmed = Self::take_chunks(&mut inner, end.trimmed.as_slice());
+            let mut end = std::mem::take(&mut inner.frame_end);
+            inner.core.end_frame(submitted, &mut end);
+            let mut map = std::mem::take(&mut inner.mapping);
+            Self::start_maps(&mut inner, &end.map, &mut map);
+            let mut trimmed = std::mem::take(&mut inner.destroying);
+            Self::take_chunks(&mut inner, end.trimmed.as_slice(), &mut trimmed);
+            inner.frame_end = end;
             (map, trimmed)
         };
         self.map(map);
-        trimmed.iter().for_each(|c| c.buffer.destroy());
+        self.destroy_chunks(trimmed);
     }
 
-    fn start_maps(&self, inner: &mut Inner, ids: &[u32]) -> Vec<(u32, Arc<GpuChunk>)> {
-        let mut out = Vec::new();
+    /// Marks the chunks `ids` names as mapping and adds them to `out`.
+    fn start_maps(inner: &mut Inner, ids: &[u32], out: &mut Vec<(u32, Arc<GpuChunk>)>) {
         for &id in ids {
             if let Some(chunk) = inner.gpu[id as usize].clone() {
                 chunk.map.store(MAP_PENDING, Ordering::Release);
@@ -1046,13 +1106,16 @@ impl ReadbackRing {
                 out.push((id, chunk));
             }
         }
-        out
     }
 
     /// Maps each chunk whole, outside the ring lock. Its callback runs inside a poll and
     /// takes only the wakers' lock.
-    fn map(&self, chunks: Vec<(u32, Arc<GpuChunk>)>) {
-        for (id, chunk) in chunks {
+    /// Keeps the emptied list.
+    fn map(&self, mut chunks: Vec<(u32, Arc<GpuChunk>)>) {
+        if chunks.is_empty() && chunks.capacity() == 0 {
+            return;
+        }
+        for (id, chunk) in chunks.drain(..) {
             let flag = Arc::clone(&chunk.map);
             let wakers = Arc::clone(&self.wakers);
             chunk
@@ -1065,6 +1128,20 @@ impl ReadbackRing {
                     wakers.wake_chunk(id);
                 });
         }
+        let mut inner = self.lock();
+        if chunks.capacity() > inner.mapping.capacity() {
+            inner.mapping = chunks;
+        }
+    }
+}
+
+#[cfg(test)]
+impl ReadbackCore {
+    /// [`ReadbackCore::retire`] into a new list, for the tests.
+    pub(crate) fn retire_list(&mut self, completed: u64) -> Vec<u32> {
+        let mut destroyed = Vec::new();
+        self.retire(completed, &mut destroyed);
+        destroyed
     }
 }
 
@@ -1098,7 +1175,9 @@ mod tests {
         for p in carried {
             core.settle(p.chunk, p.generation);
         }
-        core.end_submit(serial)
+        let mut map = Vec::new();
+        core.end_submit(serial, &mut map);
+        map
     }
 
     #[test]
@@ -1118,7 +1197,7 @@ mod tests {
                     core.unmapped(slice.chunk);
                 }
             }
-            core.retire(completed);
+            core.retire_list(completed);
             assert_eq!(core.stats().free_chunks, 0, "withheld condition {withheld}");
         }
         let mut core = ReadbackCore::new();
@@ -1127,7 +1206,7 @@ mod tests {
         core.mapped(slice.chunk, true);
         assert!(core.release(slice.chunk, slice.generation));
         core.unmapped(slice.chunk);
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().free_chunks, 1);
     }
 
@@ -1142,13 +1221,13 @@ mod tests {
         assert!(!core.mapped(a.chunk, true));
         // One taken, the other dropped later: free only after both and the unmap.
         assert!(!core.release(a.chunk, a.generation));
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().free_chunks, 0);
         assert!(core.release(b.chunk, b.generation));
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().free_chunks, 0, "still mapped");
         core.unmapped(b.chunk);
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().free_chunks, 1);
         // A release of the old generation after reuse changes nothing.
         let c = core.alloc(8, false);
@@ -1167,7 +1246,7 @@ mod tests {
         );
         assert!(core.mapped(a.chunk, true), "nothing is left to read it");
         core.unmapped(a.chunk);
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().free_chunks, 1);
     }
 
@@ -1182,7 +1261,7 @@ mod tests {
         core.mapped(big.chunk, true);
         assert!(core.release(big.chunk, big.generation));
         core.unmapped(big.chunk);
-        assert_eq!(core.retire(1), vec![big.chunk], "destroyed at retire");
+        assert_eq!(core.retire_list(1), vec![big.chunk], "destroyed at retire");
         let stats = core.stats();
         assert_eq!((stats.dedicated_chunks, stats.dedicated_bytes), (0, 0));
         assert_eq!(stats.free_chunks, 0);
@@ -1198,7 +1277,10 @@ mod tests {
             submit(&mut core, 3).is_empty(),
             "a submit carrying neither list closes the chunk but does not map it"
         );
-        assert!(core.end_frame(3).map.is_empty(), "nor does the frame's end");
+        assert!(
+            core.end_frame_owned(3).map.is_empty(),
+            "nor does the frame's end"
+        );
         assert!(
             submit_carrying(&mut core, 4, &[&a]).is_empty(),
             "b's copy is still unsubmitted"
@@ -1212,13 +1294,13 @@ mod tests {
         assert!(!core.release(a.chunk, a.generation));
         assert!(core.release(b.chunk, b.generation));
         core.unmapped(a.chunk);
-        core.retire(4);
+        core.retire_list(4);
         assert_eq!(
             core.stats().free_chunks,
             0,
             "it took the last copy's serial"
         );
-        core.retire(5);
+        core.retire_list(5);
         assert_eq!(core.stats().free_chunks, 1);
     }
 
@@ -1229,14 +1311,14 @@ mod tests {
         assert!(submit(&mut core, 1).is_empty());
         // Its list is dropped unsubmitted: the frame's end maps the chunk at the newest serial.
         core.settle(a.chunk, a.generation);
-        assert_eq!(core.end_frame(1).map, vec![a.chunk]);
+        assert_eq!(core.end_frame_owned(1).map, vec![a.chunk]);
         assert!(
             !core.mapped(a.chunk, true),
             "the read still holds its slice"
         );
         assert!(core.release(a.chunk, a.generation));
         core.unmapped(a.chunk);
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().free_chunks, 1);
         // A settle of the old generation after reuse changes nothing.
         let b = core.alloc(16, true);
@@ -1277,11 +1359,11 @@ mod tests {
         core.mapped(slice.chunk, true);
         core.release(slice.chunk, slice.generation);
         core.unmapped(slice.chunk);
-        core.retire(1);
+        core.retire_list(1);
         for frame in 0..READBACK_TRIM_FRAMES {
-            assert_eq!(core.end_frame(1).trimmed, None, "frame {frame}");
+            assert_eq!(core.end_frame_owned(1).trimmed, None, "frame {frame}");
         }
-        assert_eq!(core.end_frame(1).trimmed, Some(slice.chunk));
+        assert_eq!(core.end_frame_owned(1).trimmed, Some(slice.chunk));
         let stats = core.stats();
         assert_eq!((stats.pooled_chunks, stats.trims), (0, 1));
     }
@@ -1292,13 +1374,13 @@ mod tests {
         let slice = core.alloc(16, false);
         submit(&mut core, 1);
         assert!(!core.mapped(slice.chunk, false));
-        core.retire(1);
+        core.retire_list(1);
         assert_eq!(core.stats().pooled_chunks, 1, "a slice still holds it");
         assert!(
             !core.release(slice.chunk, slice.generation),
             "nothing to unmap"
         );
-        assert_eq!(core.retire(1), vec![slice.chunk]);
+        assert_eq!(core.retire_list(1), vec![slice.chunk]);
         let stats = core.stats();
         assert_eq!(
             (stats.pooled_chunks, stats.lost, stats.free_chunks),
@@ -1313,9 +1395,9 @@ mod tests {
         let slice = core.alloc(64, false);
         submit(&mut core, 7);
         let before = core.stats();
-        assert!(core.retire(6).is_empty());
+        assert!(core.retire_list(6).is_empty());
         assert!(!core.release(slice.chunk, slice.generation));
-        assert!(core.retire(6).is_empty());
+        assert!(core.retire_list(6).is_empty());
         let after = core.stats();
         assert_eq!(before.in_flight_bytes, after.in_flight_bytes);
         assert_eq!(after.free_chunks, 0);
@@ -1370,7 +1452,7 @@ mod tests {
                         }
                     }
                     3 => {
-                        core.end_frame(submitted);
+                        core.end_frame_owned(submitted);
                     }
                     4 => {
                         completed = submitted.min(completed + 1 + u64::from(rng.next_u32() % 3));
@@ -1397,7 +1479,7 @@ mod tests {
                         for id in unmapped_owed.drain(..) {
                             core.unmapped(id);
                         }
-                        core.retire(completed);
+                        core.retire_list(completed);
                     }
                 }
                 // A chunk on the free list holds no live slice.

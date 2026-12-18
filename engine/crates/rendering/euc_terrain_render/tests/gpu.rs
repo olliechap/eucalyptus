@@ -209,6 +209,9 @@ impl Rig {
                 lod,
                 debug_view,
                 layer_map_size: MAP_SIZE,
+                // The per-pixel blend: the virtual textures are tests/vt_gpu.rs's.
+                vt: false,
+                ..TerrainRenderConfig::default()
             },
         );
         feature.sync(terrain);
