@@ -365,7 +365,7 @@ fn async_timestamp_reads_match_the_blocking_read() {
     let timed = |encoder: &mut CommandEncoder| {
         for pass in 0..2 {
             encoder.begin_compute_pass(&ComputePassDesc {
-                label: format!("cts.async.{pass}"),
+                label: format!("cts.async.{pass}").into(),
                 timestamps: Some(PassTimestamps {
                     begin: Some(pool.at(pass * 2)),
                     end: Some(pool.at(pass * 2 + 1)),

@@ -144,6 +144,15 @@ fn run() -> Run {
         }
         s.record = t >= WARM;
         s.step();
+        // The scene's entities enter every view at the first tick, after the joins: a mass
+        // enter, paced through catch-up (REPL-31). Steady play after it paces nothing.
+        if t > 0 {
+            assert_eq!(
+                (s.last_send.mass_enter_paced, s.last_send.mass_enter_held),
+                (0, 0),
+                "tick {t}"
+            );
+        }
         if t < WARM {
             continue;
         }

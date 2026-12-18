@@ -5,6 +5,7 @@
 //! in a world built with a [`RegionGrid`], the origin of the region that holds the body
 //! (PHYS-06a, in `world/grid.rs`).
 
+mod batches;
 mod grid;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,7 +24,7 @@ use rapier3d::prelude as rp;
 use crate::convert::{m3, mquat, pose, shared_shape, v3};
 use crate::cooked::CookedShapeRef;
 use crate::debug::{DebugCounts, DebugView, CONTACT_NORMAL_LENGTH};
-use crate::query::{BodyMove, QueryEntry, QueryTree, Ray, RayHit, SceneQuery};
+use crate::query::{BodyMove, QueryEntry, QueryTree, Ray, RayHit, SceneQuery, NO_PART};
 use crate::region::{RegionGrid, RegionId};
 use crate::rewind::{ColliderRecord, RewindBuffer};
 use crate::snapshot::{self, BodySelection, BodyState, BodyStates, PhysicsSnapshotFilter};
@@ -31,6 +32,7 @@ use crate::types::{
     finite, finite_pos, finite_vec, unit_quat, BodyDesc, BodyHandle, BodyKind, Ccd, ColliderDesc,
     ColliderHandle, CollisionLayer, CollisionMatrix, CombineMode, JointDesc, JointHandle,
     JointKind, LayerMask, MassProps, MaterialTable, PhysicsError, PhysicsMaterialId, ShapeRef,
+    StaticBatchId,
 };
 use rapier3d::parry::shape::SharedShape;
 
@@ -387,6 +389,12 @@ struct State {
     /// Hit-relevant colliders on dynamic and kinematic bodies, with their body and its kind
     /// (which never changes): what each rewind slot records.
     hit_index: BTreeMap<ColliderHandle, (BodyHandle, BodyKind)>,
+    /// Static collider batches (PHYS-06b), and the slots their ids come from.
+    batches: BTreeMap<StaticBatchId, batches::BatchRecord>,
+    batch_slots: crate::region::Slots<()>,
+    /// Changes with every batch insert or remove, from a counter outside the state, so a
+    /// restore to another set of batches never matches the layer a query keeps.
+    batch_epoch: u64,
 }
 
 /// A copy of a world's mutable state, for rollback, replays and tests: either everything
@@ -619,7 +627,11 @@ fn fill_body_states(
 #[derive(Default)]
 struct Published {
     query: Option<Arc<SceneQuery>>,
+    /// The loose statics' tree: every static collider not in a batch.
     statics: Option<Arc<QueryTree>>,
+    /// The static batches' layer, kept across queries and changed one leaf per insert or
+    /// remove while its epoch is the state's (PHYS-06b).
+    batches: Option<Arc<crate::query::BatchLayer>>,
 }
 
 /// Physics state for one ECS world.
@@ -653,6 +665,8 @@ pub struct PhysicsWorld {
     rested: BTreeSet<BodyHandle>,
     /// Whether [`PhysicsWorld::rebind_entity`] may be used ([`PhysicsWorld::set_allow_rebind`]).
     allow_rebind: bool,
+    /// The last batch epoch handed out (see `State::batch_epoch`).
+    batch_epochs: u64,
     /// The regions of a world built with a [`RegionGrid`] (PHYS-06a); `None` for a world
     /// without one, whose own `state` holds everything.
     grid: Option<Box<grid::Grid>>,
@@ -881,6 +895,9 @@ impl PhysicsWorld {
                 ecs: crate::ecs::EcsLinks::default(),
                 moves: BTreeMap::new(),
                 hit_index: BTreeMap::new(),
+                batches: BTreeMap::new(),
+                batch_slots: crate::region::Slots::default(),
+                batch_epoch: 0,
             },
             rewind: (desc.rewind_ticks > 0).then(|| {
                 RewindBuffer::new(desc.rewind_ticks, desc.rewind_max_colliders, desc.origin, 0)
@@ -893,6 +910,7 @@ impl PhysicsWorld {
             held: BTreeSet::new(),
             rested: BTreeSet::new(),
             allow_rebind: false,
+            batch_epochs: 0,
             desc,
             pipeline: rp::PhysicsPipeline::new(),
             published: Mutex::new(Published::default()),
@@ -1061,6 +1079,7 @@ impl PhysicsWorld {
                     triangle_materials: m.triangle_materials.clone(),
                     hit_relevant: m.hit_relevant,
                     character: m.character,
+                    part: NO_PART,
                 })
             })
             .collect()
@@ -1152,7 +1171,7 @@ impl PhysicsWorld {
 
     pub fn create_body(&mut self, desc: &BodyDesc) -> Result<BodyHandle, PhysicsError> {
         if self.grid.is_some() {
-            return self.grid_create_body(desc);
+            return self.lent(|w| w.grid_create_body(desc));
         }
         let local = self.local("position", desc.position)?;
         let rotation = unit_quat("rotation", desc.rotation)?;
@@ -1242,7 +1261,7 @@ impl PhysicsWorld {
     /// Removes a body with its colliders and joints.
     pub fn destroy_body(&mut self, body: BodyHandle) -> Result<(), PhysicsError> {
         if self.grid.is_some() {
-            return self.grid_destroy_body(body);
+            return self.lent(|w| w.grid_destroy_body(body));
         }
         let meta = *self.meta(body)?;
         let cover = self.cover_entries(body, None);
@@ -1479,7 +1498,7 @@ impl PhysicsWorld {
         rotation: Quat,
     ) -> Result<(), PhysicsError> {
         if self.grid.is_some() {
-            return self.grid_teleport_body(body, position, rotation);
+            return self.lent(|w| w.grid_teleport_body(body, position, rotation));
         }
         let kind = self.meta(body)?.kind;
         let local = self.local("position", position)?;
@@ -1511,7 +1530,7 @@ impl PhysicsWorld {
         desc: &ColliderDesc,
     ) -> Result<ColliderHandle, PhysicsError> {
         if self.grid.is_some() {
-            return self.grid_attach_collider(body, desc);
+            return self.lent(|w| w.grid_attach_collider(body, desc));
         }
         let meta = *self.meta(body)?;
         desc.validate_triangle_materials()?;
@@ -1663,7 +1682,7 @@ impl PhysicsWorld {
 
     pub fn detach_collider(&mut self, collider: ColliderHandle) -> Result<(), PhysicsError> {
         if self.grid.is_some() {
-            return self.grid_detach_collider(collider);
+            return self.lent(|w| w.grid_detach_collider(collider));
         }
         let meta = self
             .state
@@ -1893,7 +1912,7 @@ impl PhysicsWorld {
     /// batched queries. Results never depend on the worker count.
     pub fn step(&mut self, jobs: &JobSystem, dt: f64) {
         if self.grid.is_some() {
-            self.grid_step(jobs, dt);
+            self.lent(|w| w.grid_step(jobs, dt));
             return;
         }
         let _ = jobs;
@@ -1981,7 +2000,7 @@ impl PhysicsWorld {
     /// where they named `from`.
     pub(crate) fn rebind_body(&mut self, body: BodyHandle, from: Entity, to: Entity) {
         if self.grid.is_some() {
-            self.grid_rebind_body(body, from, to);
+            self.lent(|w| w.grid_rebind_body(body, from, to));
             return;
         }
         let st = &mut self.state;
@@ -2714,6 +2733,9 @@ impl PhysicsWorld {
     /// The query snapshot for the current state. Rebuilt lazily after any change, so it is
     /// valid before the first step and between steps.
     pub fn query(&self) -> Arc<SceneQuery> {
+        if self.grid.is_some() {
+            return self.grid_query();
+        }
         let mut published = lock(&self.published);
         if let Some(q) = &published.query {
             return Arc::clone(q);
@@ -2726,6 +2748,7 @@ impl PhysicsWorld {
                 s
             }
         };
+        let statics = self.with_batches(&mut published, statics);
         let dynamics = Arc::new(QueryTree::new(self.query_entries(false)));
         let q = Arc::new(SceneQuery {
             origin: self.desc.origin,
@@ -2734,6 +2757,7 @@ impl PhysicsWorld {
             dynamics,
             moves: Arc::new(self.state.moves.clone()),
             batch_bucket: self.desc.batch_ray_bucket as usize,
+            regions: None,
         });
         published.query = Some(Arc::clone(&q));
         q
@@ -2771,6 +2795,7 @@ impl PhysicsWorld {
                 triangle_materials: m.triangle_materials.clone(),
                 hit_relevant: m.hit_relevant,
                 character: m.character,
+                part: NO_PART,
             });
         }
         out
@@ -2873,8 +2898,10 @@ impl PhysicsWorld {
                 self.pipeline = rp::PhysicsPipeline::new();
             }
             (Content::Bodies(states), false) => self.restore_bodies(states)?,
-            (Content::Grid(snap), true) => self.grid_restore_full(snap)?,
-            (Content::Bodies(states), true) => self.grid_restore_bodies(states, snapshot.tick)?,
+            (Content::Grid(snap), true) => self.lent(|w| w.grid_restore_full(snap))?,
+            (Content::Bodies(states), true) => {
+                self.lent(|w| w.grid_restore_bodies(states, snapshot.tick))?
+            }
             // The layouts of a world with a grid and one without always differ.
             (Content::Grid(_), false) | (Content::Full(_), true) => {
                 return Err(PhysicsError::SnapshotMismatch);
@@ -3112,6 +3139,16 @@ impl PhysicsWorld {
                     .vertices()
                     .map(|v| m3(pose.transform_point(v)));
                 counts.shapes += crate::debug::box_lines(draw, &corners);
+            }
+            // Each static batch's bounds as one box (PHYS-06b); its parts are not drawn.
+            for r in st.batches.values().filter(|r| r.tree.is_some()) {
+                let (min, max) = r.batch.bounds();
+                let aabb = Aabb::new(
+                    v3(min.relative_to(self.desc.origin)),
+                    v3(max.relative_to(self.desc.origin)),
+                );
+                let corners = aabb.vertices().map(m3);
+                counts.batches += crate::debug::box_lines(draw, &corners);
             }
         }
         if view.contacts {

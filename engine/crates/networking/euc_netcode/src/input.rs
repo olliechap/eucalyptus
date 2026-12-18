@@ -66,6 +66,9 @@ pub struct InputHistory {
     claims: Vec<FrameClaims>,
     newest: Option<u64>,
     acked: Option<u64>,
+    /// The schema's tap buttons (NETC-33): each pushed frame's tap counts are set from the
+    /// frame before it.
+    taps: u64,
 }
 
 impl InputHistory {
@@ -77,7 +80,15 @@ impl InputHistory {
             claims: vec![FrameClaims::default(); capacity.max(MAX_SENT_FRAMES)],
             newest: None,
             acked: None,
+            taps: 0,
         }
+    }
+
+    /// Counts the presses of the schema's tap buttons ([`InputSchema::tap_mask`]) into every
+    /// frame pushed from now on (NETC-33), so the server can apply a press it ran on a
+    /// synthesised frame.
+    pub fn set_tap_buttons(&mut self, taps: u64) {
+        self.taps = taps;
     }
 
     fn slot(&self, tick: u64) -> usize {
@@ -93,7 +104,7 @@ impl InputHistory {
     /// [`Self::push`], with the frame's view lag ([`view_lag`]) sent beside it.
     pub fn push_with_view(
         &mut self,
-        frame: InputFrame,
+        mut frame: InputFrame,
         view_lag: Option<u16>,
     ) -> Result<(), NetcodeError> {
         if let Some(newest) = self.newest
@@ -108,6 +119,10 @@ impl InputHistory {
             return Err(NetcodeError::EncodeInput(
                 "a frame tick past 2^53".to_string(),
             ));
+        }
+        if self.taps != 0 {
+            let prev = self.newest.and_then(|n| self.get(n));
+            frame.count_taps(prev, self.taps);
         }
         self.newest = Some(frame.tick);
         let slot = self.slot(frame.tick);
