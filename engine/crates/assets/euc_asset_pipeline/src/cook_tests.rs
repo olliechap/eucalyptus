@@ -4906,7 +4906,7 @@ fn a_web_client_start_set_is_its_paths_with_everything_they_need() {
         web_range_chunk_kb: 64,
         ..PipelineSettings::default()
     };
-    let cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+    let cooker = Cooker::with_settings(&project.0, &project.content(), settings.clone()).unwrap();
     let out = project.0.join("out");
     let report = cooker
         .cook(
@@ -4918,6 +4918,10 @@ fn a_web_client_start_set_is_its_paths_with_everything_they_need() {
         .unwrap();
     assert!(report.errors().is_empty(), "{:?}", report.errors());
     let file = std::fs::read(out.join("web-client").join(crate::PACKAGE_FILE)).unwrap();
+    let start_settings = PipelineSettings {
+        start_content: vec!["props/wall.gltf".into()],
+        ..settings
+    };
 
     // The index: the scene needs its own assets and the texture it samples.
     let reader = PackageReader::from_bytes("p", file.clone(), VerifyMode::Always).unwrap();
@@ -4989,8 +4993,12 @@ fn a_web_client_start_set_is_its_paths_with_everything_they_need() {
     let error = content.fetch_start(&gone).unwrap_err().to_string();
     assert!(error.contains("props/gone.gltf"), "{error}");
 
-    // No start content: the whole package.
+    // No start content: the whole package, once the index says the cook named no start set
+    // (IO-20).
     let (content, bytes, later) = open(&file);
+    assert!(index.start.is_empty());
+    assert_eq!(content.fetch_start(&[]).unwrap().bytes_total, 0);
+    frame(&bytes, &later, &file);
     assert_eq!(content.fetch_start(&[]).unwrap().bytes_total, whole);
     frame(&bytes, &later, &file);
     let progress = content.fetch_start(&[]).unwrap();
@@ -5046,6 +5054,162 @@ fn a_web_client_start_set_is_its_paths_with_everything_they_need() {
     };
     assert!(refused.contains("io.web_chunk_budget_mb"), "{refused}");
     assert!(refused.contains("MB"), "{refused}");
+
+    // IO-20: a cook whose `cook.start_content` names the scene lays its closure out first, as
+    // one run at the start of the data, and names it in the index as the start set.
+    let cook_with = |settings: PipelineSettings, target: CookTarget, dir: &str| {
+        let cooker = Cooker::with_settings(&project.0, &project.content(), settings).unwrap();
+        let out = project.0.join(dir);
+        let result = cooker.cook(&mut project.db(), &target, CookMode::Playtest, Some(&out));
+        result.map(|report| {
+            let file = std::fs::read(out.join(&target.name).join(crate::PACKAGE_FILE)).unwrap();
+            (report, file)
+        })
+    };
+    let (_, started) = cook_with(
+        start_settings.clone(),
+        CookTarget::web_client(),
+        "out-start",
+    )
+    .unwrap();
+    let (_, again) = cook_with(
+        start_settings.clone(),
+        CookTarget::web_client(),
+        "out-again",
+    )
+    .unwrap();
+    assert_eq!(started, again, "the start set cooks the same twice");
+    assert_ne!(started, file, "the start set changes the layout");
+    let reader = PackageReader::from_bytes("p", started.clone(), VerifyMode::Always).unwrap();
+    let index_id = reader.lookup_path(DEPENDENCY_INDEX).unwrap();
+    let start_index = DependencyIndex::decode(&reader.read_level(index_id, 0).unwrap()).unwrap();
+    let mut closure = scene.clone();
+    closure.sort();
+    assert_eq!(
+        start_index.start, closure,
+        "the start set is the scene's closure"
+    );
+    assert_eq!(start_index.assets, index.assets);
+    assert_eq!(
+        DependencyIndex::decode(&start_index.encode()).unwrap(),
+        start_index
+    );
+    // Every level of the start set ends before any level of anything else begins, the
+    // index aside, which sits with the start set.
+    let mut start_end = 0;
+    let mut rest_start = u64::MAX;
+    for path in index.assets.keys() {
+        let id = reader.lookup_path(path).unwrap();
+        for level in 0..reader.levels(id).unwrap().len() as u8 {
+            let span = reader.level_span(id, level).unwrap();
+            if closure.contains(&id) {
+                start_end = start_end.max(span.end);
+            } else {
+                rest_start = rest_start.min(span.start);
+            }
+        }
+    }
+    let index_span = reader.level_span(index_id, 0).unwrap();
+    assert!(start_end <= rest_start, "{start_end} > {rest_start}");
+    assert!(index_span.end <= rest_start);
+
+    // An empty start content fetches the cook's start set: the scene, not far.png.
+    let (content, bytes, later) = open(&started);
+    let mut frames = 0;
+    let progress = loop {
+        let progress = content.fetch_start(&[]).unwrap();
+        if progress.done {
+            break progress;
+        }
+        frame(&bytes, &later, &started);
+        frames += 1;
+        assert!(frames < 4, "{progress:?}");
+    };
+    let whole = started.len() as u64 - bytes.header().data_off;
+    assert!(
+        progress.bytes_total > 0 && progress.bytes_total < whole,
+        "{progress:?}"
+    );
+    let far_id = reader.lookup_path("textures/far.png").unwrap();
+    let far = reader
+        .level_span(far_id, reader.levels(far_id).unwrap().len() as u8 - 1)
+        .unwrap();
+    assert!(
+        !bytes.has(far.start, far.end - far.start),
+        "far.png stays out"
+    );
+    content.scene("props/wall.gltf").unwrap();
+
+    // Named start content wins over the cook's start set.
+    let (content, bytes, later) = open(&started);
+    let named = ["textures/far.png".to_string()];
+    while !content.fetch_start(&named).unwrap().done {
+        frame(&bytes, &later, &started);
+    }
+    assert!(bytes.has(far.start, far.end - far.start), "far.png came in");
+
+    // A cooked start set larger than the budget is refused, naming the setting.
+    let (content, bytes, later) = open_within(
+        &started,
+        RangedLimits {
+            budget_bytes: chunk,
+            max_fetches: 8,
+        },
+    );
+    let refused = loop {
+        match content.fetch_start(&[]) {
+            Ok(progress) => assert!(!progress.done),
+            Err(e) => break e.to_string(),
+        }
+        assert_ne!(frame(&bytes, &later, &started), 0, "{:?}", bytes.stats());
+    };
+    assert!(refused.contains("io.web_chunk_budget_mb"), "{refused}");
+    assert!(refused.contains("cook.start_content"), "{refused}");
+
+    // The pc-client package ignores the setting and keeps its bytes.
+    let (_, plain) = cook_with(
+        settings_without_start(&start_settings),
+        CookTarget::pc_client(),
+        "pc",
+    )
+    .unwrap();
+    let (_, pc_started) =
+        cook_with(start_settings.clone(), CookTarget::pc_client(), "pc-start").unwrap();
+    assert_eq!(plain, pc_started);
+
+    // A start path the cook does not have fails the cook, naming it.
+    let gone = PipelineSettings {
+        start_content: vec!["props/gone.gltf".into()],
+        ..start_settings
+    };
+    let error = cook_with(gone, CookTarget::web_client(), "out-gone")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("props/gone.gltf"), "{error}");
+}
+
+#[cfg(mesh)]
+fn settings_without_start(settings: &PipelineSettings) -> PipelineSettings {
+    PipelineSettings {
+        start_content: Vec::new(),
+        ..settings.clone()
+    }
+}
+
+/// IO-20: `cook.start_content` reads as sorted paths without repeats or blanks.
+#[test]
+fn start_content_reads_from_its_setting() {
+    use euc_reflect::settings::{SettingValue, Values};
+    let mut values = Values::default();
+    values.set(
+        "cook.start_content",
+        SettingValue::Text(" levels/b.scene, levels/a.scene,,levels/b.scene ".into()),
+    );
+    assert_eq!(
+        PipelineSettings::from_values(&values).start_content,
+        vec!["levels/a.scene".to_string(), "levels/b.scene".to_string()]
+    );
+    assert!(PipelineSettings::default().start_content.is_empty());
 }
 
 /// A 32 x 32 quad sheet, 2 m across, bent in a gentle wave: 2,048 triangles that simplify.
