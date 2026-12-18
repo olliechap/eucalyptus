@@ -330,10 +330,14 @@ pub struct AssetFinding {
 }
 
 /// Checks movement params (`.move.ron`), scenario (`.scenario.ron`), item (`.item.ron`),
-/// inventory layout (`.inventory.ron`) and loot table (`.loot.ron`) files: each parses and
-/// validates on its own (a loot table's items and nested tables are checked when
-/// [`crate::LootTables`] is built). `read` returns a file's text by its path. Returns the
-/// findings and the number of files checked.
+/// inventory layout (`.inventory.ron`), loot table (`.loot.ron`), effect (`.effect.ron`),
+/// ability (`.ability.ron`) and tag table (`tags.ron`) files: each parses and validates on its
+/// own (a loot table's items and nested tables are checked when [`crate::LootTables`] is built).
+/// Then, across the files given (GAME-18): effects against the tag table, each ability's cost,
+/// cooldown and task effects (their kinds too), tag names and `RemoveEffect` order, and every
+/// item's `use_ability` against the abilities. With no `tags.ron` among the files, tag names are
+/// not checked. `read` returns a file's text by its path. Returns the findings and the number of
+/// files checked.
 pub fn validate_gameplay_assets(
     paths: &[String],
     read: impl Fn(&str) -> Result<String, String>,
@@ -352,6 +356,12 @@ pub fn validate_gameplay_assets(
             |t| crate::InventoryLayout::from_ron(t).map(|_| ())
         } else if path.ends_with(crate::LOOT_EXTENSION) {
             |t| crate::LootTableDef::from_ron(t).map(|_| ())
+        } else if path.ends_with(EFFECT_EXTENSION) {
+            |t| crate::GameplayEffect::from_ron(t).map(|_| ())
+        } else if path.ends_with(crate::ABILITY_EXTENSION) {
+            |t| crate::AbilityDef::from_ron(t).map(|_| ())
+        } else if is_tag_table(path) {
+            |t| crate::TagRegistry::from_ron(t).map(|_| ())
         } else {
             continue;
         };
@@ -364,7 +374,127 @@ pub fn validate_gameplay_assets(
             });
         }
     }
+    cross_check_abilities(paths, &read, &mut findings);
     (findings, checked)
+}
+
+/// The extension of effect assets.
+pub const EFFECT_EXTENSION: &str = ".effect.ron";
+
+/// Whether `path` is a tag table: a file named `tags.ron`.
+pub fn is_tag_table(path: &str) -> bool {
+    path == "tags.ron" || path.ends_with("/tags.ron")
+}
+
+fn cross_check_abilities(
+    paths: &[String],
+    read: &impl Fn(&str) -> Result<String, String>,
+    findings: &mut Vec<AssetFinding>,
+) {
+    let parsed = |ext: &str| -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = paths
+            .iter()
+            .filter(|p| p.ends_with(ext))
+            .filter_map(|p| read(p).ok().map(|t| (p.clone(), t)))
+            .collect();
+        out.sort();
+        out
+    };
+    let effects: Vec<(String, crate::GameplayEffect)> = parsed(EFFECT_EXTENSION)
+        .into_iter()
+        .filter_map(|(p, t)| crate::GameplayEffect::from_ron(&t).ok().map(|e| (p, e)))
+        .collect();
+    let abilities: Vec<(String, crate::AbilityDef)> = parsed(crate::ABILITY_EXTENSION)
+        .into_iter()
+        .filter_map(|(p, t)| crate::AbilityDef::from_ron(&t).ok().map(|a| (p, a)))
+        .collect();
+    let items: Vec<(String, crate::ItemDef)> = parsed(crate::ITEM_EXTENSION)
+        .into_iter()
+        .filter_map(|(p, t)| crate::ItemDef::from_ron(&t).ok().map(|i| (p, i)))
+        .collect();
+    if effects.is_empty()
+        && abilities.is_empty()
+        && items.iter().all(|(_, i)| i.use_ability.is_none())
+    {
+        return;
+    }
+    let mut table_paths: Vec<&String> = paths.iter().filter(|p| is_tag_table(p)).collect();
+    table_paths.sort();
+    let table = table_paths
+        .first()
+        .and_then(|p| read(p).ok())
+        .and_then(|t| crate::TagRegistry::from_ron(&t).ok());
+    let tags = match table {
+        Some(t) => t,
+        None => {
+            // No tag table: every name used is taken as a tag, so only the rest is checked.
+            let mut t = crate::TagRegistry::new();
+            let names = effects
+                .iter()
+                .flat_map(|(_, e)| {
+                    e.granted_tags
+                        .iter()
+                        .chain(&e.required_tags)
+                        .chain(&e.blocked_by_tags)
+                        .chain(e.damage_type.iter())
+                })
+                .chain(abilities.iter().flat_map(|(_, a)| {
+                    a.ability_tags
+                        .iter()
+                        .chain(&a.required_tags)
+                        .chain(&a.blocked_by_tags)
+                        .chain(&a.granted_tags_while_active)
+                        .chain(&a.cancel_abilities_with_tags)
+                        .chain(a.tasks.iter().filter_map(|task| match task {
+                            crate::AbilityTask::WaitSignal { tag, .. } => Some(tag),
+                            _ => None,
+                        }))
+                }));
+            for name in names {
+                let _ = t.register(name);
+            }
+            t
+        }
+    };
+    let mut library = crate::EffectLibrary::new();
+    for (path, effect) in effects {
+        if let Err(e) = library.add(effect, &tags) {
+            findings.push(AssetFinding {
+                path,
+                message: e.to_string(),
+            });
+        }
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for (path, ability) in &abilities {
+        if seen.contains(&ability.id.as_str()) {
+            findings.push(AssetFinding {
+                path: path.clone(),
+                message: format!("ability `{}` is defined twice", ability.id),
+            });
+            continue;
+        }
+        seen.push(&ability.id);
+        if let Err(e) = crate::AbilityLibrary::check(ability, &tags, &library) {
+            findings.push(AssetFinding {
+                path: path.clone(),
+                message: e.to_string(),
+            });
+        }
+    }
+    for (path, item) in &items {
+        if let Some(name) = &item.use_ability
+            && !seen.contains(&name.as_str())
+        {
+            findings.push(AssetFinding {
+                path: path.clone(),
+                message: format!(
+                    "item `{}` uses ability `{name}`, which no ability file defines",
+                    item.id
+                ),
+            });
+        }
+    }
 }
 
 #[cfg(test)]

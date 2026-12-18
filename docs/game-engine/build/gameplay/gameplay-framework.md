@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Module spec | [gameplay/gameplay-framework.md](../../modules/gameplay/gameplay-framework.md) |
-| Crates | `euc_gameplay` (L4), `euc_gameplay_grid` (L4), `euc_gameplay_weapons` (L4, GAME-07), `euc_gameplay_camera` (L4, GAME-12); `euc_gameplay_abilities` and `euc_gameplay_save` are specified, not built |
+| Crates | `euc_gameplay` (L4), `euc_gameplay_grid` (L4), `euc_gameplay_weapons` (L4, GAME-07), `euc_gameplay_camera` (L4, GAME-12); `euc_gameplay_abilities` and `euc_gameplay_save` are specified, not built (abilities and saves are modules of `euc_gameplay` until a split: GAME-18, GAME-16 rulings) |
 | Level now | v1 (P2): controllers, pawns, feel-spec movement, cameras, checkpoints, saves, grid movement |
 | Next level | grid split, tags and attributes (M1), weapons, damage and missions for the 3D slice (P3a), prediction keys (P3b), vehicles and races (P4), v2 (P5 to P6), v3 (P7) |
 | Checked against | `main` at `7ae8947` |
@@ -26,7 +26,7 @@
   aim read.
 - GAME-11 (done): missions in the game live in `euc_narrative::mission` (narrative depends on
   gameplay): `MissionMode`, fail rules on `Killed`, and retry from the checkpoint save.
-- **Missing:** effects and abilities, attribute replication, damage and hit zones, weapons, interaction
+- **Missing:** predicted abilities (GAME-65), attribute replication, damage and hit zones, weapons, interaction
   and inventory, prediction keys, anti-cheat data,
   vehicle seats, the session-world agent commands. Settings: 7 keys, 2 live (the others are for
   systems not built yet, or session scope).
@@ -1302,9 +1302,118 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | L | GAME-05 | todo |
+| P5 | L | GAME-05 | review |
 
-**Scope.** `euc_gameplay_abilities` with data tasks, costs, cooldowns. Also an item's `use_ability`: `InventoryOp::Consume` sends `ItemConsumed` until then (added by the GAME-17 ruling, `reviews/p5/game17-ruling.md` 4).
+**Goal.** Abilities as data: tag conditions, a cost, a cooldown and a linear list of resumable
+tasks, with optional Rust logic, so a game can cast, dash and drink potions without writing a
+state machine, and an item's `use_ability` that activates one. Expanded from the outline (Scope:
+"`euc_gameplay_abilities` with data tasks, costs, cooldowns", plus an item's `use_ability` from
+the GAME-17 ruling) on 2026-12-18 against `main` at `49a8789`; shape ruled by the Decision Maker
+(`reviews/p5/game18-ruling.md`).
+
+**Read first.** Module spec: Abilities, effects and attributes; Public API sketch (Abilities);
+Data formats (`.ability`); invariants 1, 2 and 6; GAMEPLAY-D2, D3, D8; the open question on
+`GraphProgram` (stays Open). GAME-05 (`apply_effect`, `remove_effect`, `EffectLibrary`,
+`GameplayClock`), GAME-17 (`InventoryTxn`), `euc_gameplay_net`'s `PredictionKey`.
+
+**Change.** `euc_gameplay`: `src/abilities.rs` (new), `src/combat.rs` (`gameplay.abilities`
+between `gameplay.effects` and `gameplay.damage`), `src/inventory.rs` (`ItemDef.use_ability`,
+`InventoryOp::Use`, `ItemUsed`), `src/scenario.rs` (`.effect.ron`, `.ability.ron` and `tags.ron`
+in `validate_gameplay_assets`, with cross-checks), `src/agent_surface.rs` (the new kinds),
+`src/lib.rs`, `Cargo.toml` (`abilities_alloc`); `tests/abilities.rs` and
+`tests/abilities_alloc.rs` (new), `tests/inventory.rs` (`Use` in the conservation gate);
+`euc_engine_mcp_client/catalogue.json` regenerated. Docs: the module spec, `progress.md`,
+`docs/guide/abilities.md` (new), `docs/guide/items.md` and the guide index, `docs/what-to-use.md`,
+the make-a-game skill's description, this build spec (GAME-64 amended, GAME-65 and GAME-66
+filed), the ruling.
+
+**API.**
+
+```rust
+pub const ABILITY_EXTENSION: &str = ".ability.ron";   pub const MAX_GRANTED_ABILITIES: usize = 32;
+pub const MAX_ACTIVE_ABILITIES: usize = 8;            pub const MAX_ABILITY_EFFECTS: usize = 8;
+pub const MAX_ABILITY_TASKS: usize = 64;
+pub enum AbilityNetPolicy { LocalPredicted, ServerInitiated, ServerOnly, LocalOnly }  // stored only
+pub enum EffectTarget { Owner, Target }
+pub enum AbilityTask { WaitSecs { secs }, WaitSignal { tag, timeout_secs }, ApplyEffect { effect, to, until_end },
+    RemoveEffect { effect }, End }
+pub struct AbilityDef { pub id, pub ability_tags, pub required_tags, pub blocked_by_tags, pub cost: Option<String>,
+    pub cooldown: Option<String>, pub granted_tags_while_active, pub cancel_abilities_with_tags,
+    pub net_policy, pub tasks }                                   // from_ron, validate
+pub struct AbilityId(pub u16);                                    // runtime only
+pub struct ActivationKey { pub tick: u64, pub slot: u8 }
+pub struct AbilityLibrary;  // Resource: build(defs, &TagRegistry, &mut EffectLibrary), check, id, get, len
+pub struct AbilitySystem;   // Component: granted, active, is_granted, is_active, instance
+pub struct ActiveAbility { ability, key, target, task, wait: AbilityWait, while_active, applied: [Option<AppliedEffect>; 8] }
+pub enum ActivationFailure { NotGranted, AlreadyActive, TooManyActive, MissingTags, BlockedByTags, OnCooldown, CannotAfford }
+pub enum AbilityEndReason { Completed, Cancelled, Interrupted }
+pub struct AbilityActivated { owner, ability, key }  pub struct AbilityEnded { owner, ability, key, reason }
+pub struct AbilitySignal { owner, tag: TagId }       // events
+pub enum AbilityTaskEvent { Waited, Signalled(TagId), TimedOut(TagId), EffectApplied { .. }, EffectRefused { .. } }
+pub trait AbilityLogic { fn on_activate(&self, &mut AbilityCtx); fn on_task_event(..); fn on_end(..) }
+pub struct AbilityLogicRegistry;  // Resource: register(&AbilityLibrary, id, logic)
+pub struct AbilityCtx<'w> { pub world, pub owner, pub ability, pub target, pub key }  // end, cancel, activate, cancel_ability
+pub struct AbilityRunner;         // the gameplay.abilities system
+pub fn install_abilities(&mut World, Vec<AbilityDef>) -> Result<(), GameplayError>;
+pub fn grant_ability(&mut World, Entity, AbilityId) -> Result<u8, GameplayError>;   // and revoke_ability
+pub fn try_activate(&mut World, Entity, AbilityId, Option<Entity>) -> Result<ActivationKey, ActivationFailure>;
+pub fn can_activate(&World, Entity, AbilityId) -> Result<(), ActivationFailure>;
+pub fn cancel_ability(&mut World, Entity, AbilityId) -> bool;
+// inventory
+pub struct ItemDef { .., pub use_ability: Option<String> }
+pub enum InventoryOp { .., Use { slot: u16 } }
+pub enum InventoryError { .., NotUsable { op }, OneUsePerTxn { op }, UnknownAbility(String), Activation { op, failure } }
+pub struct TxnApplied { .., pub used: Option<(ItemId, ActivationKey)> }
+pub struct ItemUsed { owner, item, key }   // event
+```
+
+**Tests.** `tests/abilities.rs`: `every_activation_failure_in_its_order`,
+`too_many_active_is_refused_at_eight`,
+`the_cost_is_a_base_change_even_on_health_with_a_damage_taker`,
+`while_active_tags_cooldown_and_wait_secs_run_on_the_tick`,
+`a_signal_resumes_a_wait_and_until_end_effects_go_at_the_end`,
+`a_timeout_moves_on_and_remove_effect_takes_what_the_ability_applied`, `every_way_to_cancel`,
+`a_missing_target_or_a_lost_system_interrupts`,
+`logic_sees_activation_task_events_and_its_end_requests_run_after`, `load_errors`,
+`using_an_item_activates_its_ability_or_refuses_the_whole_transaction`, the determinism gate
+`seeded_runs_are_the_same_twice` (500 seeds of three pawns with four abilities each, random
+activations, cancels and signals over 60 ticks: the same event log and the same `AbilitySystem`,
+`AttributeSet` and `TagSet` twice; `EUC_GAME18_RUNS` changes the count), the snapshot gate
+`restoring_the_components_mid_ability_replays_the_same` (restores `AbilitySystem`,
+`ActiveEffects`, `AttributeSet`, `TagSet` and `GameplayClock` only), and
+`the_validator_cross_checks_abilities_effects_tags_and_items`. `tests/abilities_alloc.rs`: 120
+runs of `gameplay.abilities` over 64 owners with three waiting abilities each allocate nothing.
+`tests/inventory.rs`: the conservation gate draws `Use` too (a note's `read` ability costs one
+focus, so uses are both applied and refused; a refused one loses nothing; over 150 applied).
+
+**Settings.** None change: the caps are format constants (ruling 5), and
+`gameplay.abilities.max_pending_predictions` stays without `live: true` until GAME-65.
+
+**Done when.** `cargo test -p euc_gameplay` (with `--features tools` for the surface),
+`cargo test -p euc_engine_mcp_client` and `cargo run -p xtask -- ci` pass.
+
+**Review.** Nothing in `gameplay.abilities` iterates a hash map; libraries are sorted by id.
+`AbilityId` is in no save or wire type. A cost never goes through the damage pipeline.
+
+**Built (review).** As above, per the ruling (`reviews/p5/game18-ruling.md`). Choices made here:
+- **A module, not the spec's `euc_gameplay_abilities` crate** (ruling 1), so no `layers.ron`
+  change; the split is deferred and stays mechanical: the module uses only the public API of
+  effects, tags and attributes, and inventory reaches it through `can_activate` and
+  `try_activate`.
+- **A signal reaches the abilities on the run after it is sent**, because events flip at the end
+  of a run; a signal matches a wait on its tag or any tag above it.
+- **An `ActiveAbility` is `Copy`, not serde:** `Entity` has no serde form, and active abilities
+  in saves need string ids anyway. Saving them is listed below.
+- **An owner that loses its `AbilitySystem`** has its abilities ended as `Interrupted` on the next
+  run, which remembers what was active; one activated and lost within the same run is not seen.
+- **A cooldown its own tags refuse is skipped**; the ability still runs.
+- **`bench_ability_activate`** (2 µs target, 5 µs limit) is not built: gameplay has no
+  `euc_verify` bench rows yet (as for GAME-17), so it is listed below.
+
+Still open:
+- `bench_ability_activate` as an ignored release bench with its baseline.
+- Active abilities in saves (with GAME-63's schema).
+- The eucalyptus MCP server did not connect, so the board was not updated.
 
 **Spec.** Task slicing step 5.
 
@@ -3082,6 +3191,33 @@ with `skip_serializing_if` so older shapes load, an identity migration and a cor
 **Scope.** Filed by the GAME-17 ruling (`reviews/p5/game17-ruling.md` 3). The agent surface's
 session-world commands the spec lists and Implementation status marks not built:
 `gameplay.spawn_pawn`, `possess`, `give_item`, `movement_trace`, `save` and the rest, on an open
-session with `world.write` where they mutate.
+session with `world.write` where they mutate. Also `gameplay.activate_ability` (added by the
+GAME-18 ruling, `reviews/p5/game18-ruling.md` 7).
 
 **Spec.** Gameplay-framework Agent surface.
+
+### GAME-65 Predicted abilities
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P6 | L | GAME-18, GAME-13 | todo |
+
+**Scope.** Filed by the GAME-18 ruling (`reviews/p5/game18-ruling.md` 5). In `euc_gameplay_net`:
+`AbilityActivate {ability, key}`, `AbilityConfirm` and `AbilityReject`, with `ActivationKey`
+mapped to `PredictionKey` by slot byte `224 + slot`; rollback of predicted effects by key;
+`gameplay.abilities.max_pending_predictions` made live; `AbilityActivate` decode fuzzing; the
+ability `net_policy` read; predicted item use, coordinated with GAME-62.
+
+**Spec.** Gameplay-framework Abilities, effects and attributes (the prediction sequence).
+
+### GAME-66 Ability target trace
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | GAME-18 | todo |
+
+**Scope.** Filed by the GAME-18 ruling (`reviews/p5/game18-ruling.md` 3). A target-trace
+ability task (a `SceneQuery` ray or sweep from the owner's eye) that sets or replaces the
+activation's target, with the reach, filter and miss behaviour as data.
+
+**Spec.** Gameplay-framework Abilities, effects and attributes (ability tasks).

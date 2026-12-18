@@ -4024,7 +4024,10 @@
                     "scenario",
                     "item",
                     "inventory",
-                    "loot"
+                    "loot",
+                    "effect",
+                    "ability",
+                    "tags"
                   ]
                 },
                 "type": "array",
@@ -4054,7 +4057,7 @@
             "type": "object"
           },
           "permission": "asset.read",
-          "summary": "Parses and checks every movement params file (.move.ron), scenario file (.scenario.ron), item (.item.ron), inventory layout (.inventory.ron) and loot table (.loot.ron) under content/, and returns a finding for each that is broken: an out-of-range number, an unknown movement mode, a scenario that checks nothing, a bad item id, a loot entry with no weight.",
+          "summary": "Parses and checks every movement params file (.move.ron), scenario file (.scenario.ron), item (.item.ron), inventory layout (.inventory.ron), loot table (.loot.ron), effect (.effect.ron), ability (.ability.ron) and tag table (tags.ron) under content/, and returns a finding for each that is broken: an out-of-range number, an unknown movement mode, a scenario that checks nothing, a bad item id, a loot entry with no weight, an ability whose cost or cooldown effect is missing or of the wrong kind, an item whose use_ability no ability file defines.",
           "title": "Validate gameplay assets",
           "version": 1
         }

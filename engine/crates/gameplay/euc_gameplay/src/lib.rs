@@ -39,6 +39,7 @@
 
 #![forbid(unsafe_code)]
 
+mod abilities;
 #[cfg(feature = "tools")]
 mod agent_surface;
 mod aim;
@@ -79,6 +80,14 @@ mod sight;
 mod tags;
 mod warped;
 
+pub use abilities::{
+    can_activate, cancel_ability, grant_ability, install_abilities, revoke_ability, try_activate,
+    AbilityActivated, AbilityCtx, AbilityDef, AbilityEndReason, AbilityEnded, AbilityId,
+    AbilityLibrary, AbilityLogic, AbilityLogicRegistry, AbilityNetPolicy, AbilityRunner,
+    AbilitySignal, AbilitySystem, AbilityTask, AbilityTaskEvent, AbilityWait, ActivationFailure,
+    ActivationKey, ActiveAbility, AppliedEffect, EffectTarget, ABILITY_EXTENSION, MAX_ABILITIES,
+    MAX_ABILITY_EFFECTS, MAX_ABILITY_TASKS, MAX_ACTIVE_ABILITIES, MAX_GRANTED_ABILITIES,
+};
 #[cfg(feature = "tools")]
 pub use agent_surface::{GameplaySurface, GAMEPLAY_CONTENT_DIR};
 pub use aim::{
@@ -97,7 +106,7 @@ pub use bots::{
 pub use checkpoint::{
     Checkpoint, CheckpointReached, RespawnPoint, RespawnRequest, RespawnRules, Respawned,
 };
-pub use combat::{CombatPlugin, DAMAGE, EFFECTS, HIT_ZONES, INTERACTION};
+pub use combat::{CombatPlugin, ABILITIES, DAMAGE, EFFECTS, HIT_ZONES, INTERACTION};
 pub use damage::{
     apply_damage, hit_zone_collider, mitigate, resolve_hit, revive, send_damage, DamageLog,
     DamageLogEntry, DamageQueue, DamageRequest, DamageSource, DamageTaker, Damaged, Downed,
@@ -126,8 +135,8 @@ pub use interaction::{
 pub use inventory::{
     apply_queued_txns, apply_txn, give, submit_txn, take, Inventory, InventoryError,
     InventoryLayout, InventoryOp, InventoryTxn, InventoryTxnResult, InventoryTxns, ItemCatalog,
-    ItemConsumed, ItemDef, ItemEquipped, ItemId, SlotKind, Stack, TxnApplied, DROP_PROMPT,
-    DROP_RANGE_M, INVENTORY_LAYOUT_EXTENSION, ITEM_EXTENSION,
+    ItemConsumed, ItemDef, ItemEquipped, ItemId, ItemUsed, SlotKind, Stack, TxnApplied,
+    DROP_PROMPT, DROP_RANGE_M, INVENTORY_LAYOUT_EXTENSION, ITEM_EXTENSION,
 };
 pub use loot::{
     loot_rng, simulate_loot, LootCtx, LootDrop, LootEntryDef, LootKind, LootTableDef, LootTables,

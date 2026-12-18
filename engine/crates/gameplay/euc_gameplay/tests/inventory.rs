@@ -23,6 +23,7 @@ fn item(id: &str, max_stack: u32, weight_kg: f32, equip: Option<&str>) -> ItemDe
         max_stack,
         weight_kg,
         equip: equip.map(Into::into),
+        use_ability: None,
     }
 }
 
@@ -30,7 +31,10 @@ fn catalog() -> ItemCatalog {
     ItemCatalog::new(vec![
         item("bolt", 5, 0.1, None),
         item("lamp", 1, 1.0, Some("hand")),
-        item("note", 20, 0.0, None),
+        ItemDef {
+            use_ability: Some("read".into()),
+            ..item("note", 20, 0.0, None)
+        },
         item("cap", 3, 0.4, Some("head")),
     ])
     .unwrap()
@@ -63,6 +67,35 @@ fn world() -> (World, Entity) {
         .unwrap();
     world.insert(owner, Interactor::default()).unwrap();
     world.insert(owner, Inventory::new(layout())).unwrap();
+    // Reading a note costs one focus (GAME-18): a `Use` is refused once focus runs out.
+    let mut effects = EffectLibrary::new();
+    effects
+        .add(
+            GameplayEffect::from_ron(
+                r#"(name: "focus_cost", duration: Instant,
+                    modifiers: [(attribute: "focus", op: Add, magnitude: -1.0)])"#,
+            )
+            .unwrap(),
+            &TagRegistry::new(),
+        )
+        .unwrap();
+    world.insert_resource(effects);
+    install_abilities(
+        &mut world,
+        vec![AbilityDef::from_ron(r#"(id: "read", cost: Some("focus_cost"))"#).unwrap()],
+    )
+    .unwrap();
+    let set = AttributeSetDef::from_ron(
+        r#"(name: "mind", attributes: [(name: "focus", default: 6.0, min: Some(0.0))])"#,
+    )
+    .unwrap();
+    world.insert(owner, AttributeSet::new(&set)).unwrap();
+    let read = world
+        .resource::<AbilityLibrary>()
+        .unwrap()
+        .id("read")
+        .unwrap();
+    grant_ability(&mut world, owner, read).unwrap();
     (world, owner)
 }
 
@@ -436,6 +469,10 @@ fn random_op(rng: &mut Rng, pickups: &[Entity], full: &[u16]) -> InventoryOp {
             rng.range_u32(0..9)
         }
     };
+    // Now and then, use an item (GAME-18).
+    if rng.chance(0.04) {
+        return InventoryOp::Use { slot: from(rng) };
+    }
     match rng.range_u32(0..6) {
         0 => InventoryOp::Move {
             from: from(rng),
@@ -471,7 +508,7 @@ fn random_transactions_conserve_items_and_respect_limits() {
     const TXNS: u32 = 100;
     let names = ["bolt", "lamp", "note", "cap"];
     let mut rng = Rng::stream(0x1A7E_0017, StreamId(17));
-    let (mut ok, mut refused) = (0u32, 0u32);
+    let (mut ok, mut refused, mut uses) = (0u32, 0u32, 0u32);
     for _ in 0..WORLDS {
         let (mut world, owner) = world();
         let mut pickups = Vec::new();
@@ -528,6 +565,12 @@ fn random_transactions_conserve_items_and_respect_limits() {
                         *consumed.entry(name.clone()).or_insert(0) += u64::from(n);
                         *expected.get_mut(&name).unwrap() -= u64::from(n);
                     }
+                    // A `Use` used up one, and only when its ability activated.
+                    if let Some((item, _key)) = applied.used {
+                        uses += 1;
+                        let name = catalog().def(item).unwrap().id.clone();
+                        *expected.get_mut(&name).unwrap() -= 1;
+                    }
                 }
                 Err(_) => {
                     refused += 1;
@@ -548,6 +591,8 @@ fn random_transactions_conserve_items_and_respect_limits() {
         ok > 10_000 && refused > 10_000,
         "{ok} applied, {refused} refused"
     );
+    println!("{ok} applied, {refused} refused, {uses} uses");
+    assert!(uses > 150, "only {uses} uses applied");
 }
 
 // ---------- Loot ----------

@@ -50,8 +50,17 @@ submit_txn(&mut world, player, txn);                    // applied in gameplay.i
 
 `gameplay.interaction` applies queued transactions after its use requests, in `(owner, txn_id)`
 order, and sends `InventoryTxnResult`. `Equip` sends `ItemEquipped`; it does not spawn a weapon.
-`Consume` sends `ItemConsumed`: what using an item does is the game's to answer. `Pickup`
-needs the pickup in reach, with the user's required tags, exactly as using it does.
+`Consume` sends `ItemConsumed`: what consuming does is the game's to answer. `Use { slot }` is
+for an item with a `use_ability` (GAME-18): it uses up one and activates that ability on the
+owner, or refuses the whole transaction (no `use_ability`, or the ability is not granted, on
+cooldown, unaffordable or blocked), so nothing is lost; it sends `ItemUsed` with the activation's
+key. One `Use` per transaction. See [Abilities](abilities.md). `Pickup` needs the pickup in
+reach, with the user's required tags, exactly as using it does.
+
+```ron
+// content/items/potion.item.ron
+(id: "potion", name: 912, max_stack: 5, use_ability: Some("drink_potion"))
+```
 
 ## Loot
 
@@ -79,5 +88,5 @@ rolls a table many times and returns the counts; `gameplay_validate_assets` chec
 ## Not built yet
 
 Inventories in saves, networked inventories (prediction and replication), grid layouts with item
-footprints, containers that stream with world cells, an item's ability (GAME-18), and the
+footprints, containers that stream with world cells, predicted item use (GAME-65), and the
 `gameplay.give_item` session command.

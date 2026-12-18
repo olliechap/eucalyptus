@@ -10,11 +10,11 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use crate::scenario::{MOVE_PARAMS_EXTENSION, SCENARIO_EXTENSION};
+use crate::scenario::{is_tag_table, EFFECT_EXTENSION, MOVE_PARAMS_EXTENSION, SCENARIO_EXTENSION};
 use crate::{
     run_scenario, simulate_loot, validate_gameplay_assets, ItemCatalog, ItemDef, LootTableDef,
-    LootTables, MovementParams, Scenario, INVENTORY_LAYOUT_EXTENSION, ITEM_EXTENSION,
-    LOOT_EXTENSION,
+    LootTables, MovementParams, Scenario, ABILITY_EXTENSION, INVENTORY_LAYOUT_EXTENSION,
+    ITEM_EXTENSION, LOOT_EXTENSION,
 };
 use euc_agent_surface::{
     AgentSurface, Args, CallContext, Permission, ToolDesc, ToolError, ToolOutput,
@@ -39,12 +39,27 @@ fn is_gameplay_asset(name: &str) -> bool {
         ITEM_EXTENSION,
         INVENTORY_LAYOUT_EXTENSION,
         LOOT_EXTENSION,
+        EFFECT_EXTENSION,
+        ABILITY_EXTENSION,
     ]
     .iter()
     .any(|ext| name.ends_with(ext))
+        || is_tag_table(name)
 }
 
 /// The kind name `gameplay_validate_assets` filters by.
+/// Every asset kind `gameplay_validate_assets` checks.
+const ALL_KINDS: [&str; 8] = [
+    "movement",
+    "scenario",
+    "item",
+    "inventory",
+    "loot",
+    "effect",
+    "ability",
+    "tags",
+];
+
 fn kind_of(path: &str) -> &'static str {
     if path.ends_with(MOVE_PARAMS_EXTENSION) {
         "movement"
@@ -54,6 +69,12 @@ fn kind_of(path: &str) -> &'static str {
         "item"
     } else if path.ends_with(INVENTORY_LAYOUT_EXTENSION) {
         "inventory"
+    } else if path.ends_with(EFFECT_EXTENSION) {
+        "effect"
+    } else if path.ends_with(ABILITY_EXTENSION) {
+        "ability"
+    } else if is_tag_table(path) {
+        "tags"
     } else {
         "loot"
     }
@@ -180,10 +201,17 @@ impl GameplaySurface {
                 .iter()
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect(),
-            _ => ["movement", "scenario", "item", "inventory", "loot"]
-                .map(String::from)
-                .to_vec(),
+            _ => ALL_KINDS.map(String::from).to_vec(),
         };
+        // Items and abilities are cross-checked against the abilities, effects and tags.
+        let mut kinds = kinds;
+        if kinds.iter().any(|k| k == "item" || k == "ability") {
+            for k in ["ability", "effect", "tags"] {
+                if !kinds.iter().any(|have| have == k) {
+                    kinds.push(k.to_string());
+                }
+            }
+        }
         let paths: Vec<String> = self
             .assets()
             .into_iter()
@@ -300,7 +328,7 @@ impl AgentSurface for GameplaySurface {
             ToolDesc::new(
                 "gameplay_validate_assets",
                 "Validate gameplay assets",
-                "Parses and checks every movement params file (.move.ron), scenario file (.scenario.ron), item (.item.ron), inventory layout (.inventory.ron) and loot table (.loot.ron) under content/, and returns a finding for each that is broken: an out-of-range number, an unknown movement mode, a scenario that checks nothing, a bad item id, a loot entry with no weight.",
+                "Parses and checks every movement params file (.move.ron), scenario file (.scenario.ron), item (.item.ron), inventory layout (.inventory.ron), loot table (.loot.ron), effect (.effect.ron), ability (.ability.ron) and tag table (tags.ron) under content/, and returns a finding for each that is broken: an out-of-range number, an unknown movement mode, a scenario that checks nothing, a bad item id, a loot entry with no weight, an ability whose cost or cooldown effect is missing or of the wrong kind, an item whose use_ability no ability file defines.",
                 Permission::AssetRead,
             )
             .output(serde_json::json!({"type": "object", "properties": {"checked": {"type": "integer"}, "findings": {"type": "array"}, "ok": {"type": "boolean"}}, "required": ["checked", "findings", "ok"]}))
@@ -309,7 +337,7 @@ impl AgentSurface for GameplaySurface {
                 "properties": {
                     "asset_kinds": {
                         "type": "array",
-                        "items": { "enum": ["movement", "scenario", "item", "inventory", "loot"] },
+                        "items": { "enum": ALL_KINDS },
                         "uniqueItems": true,
                         "description": "Which kinds to check. Default: all."
                     }
@@ -478,7 +506,10 @@ mod tests {
             call(&mut reg, "gameplay_simulate_loot", args).unwrap()
         );
         let bolts = once["items"]["bolt"].as_u64().unwrap();
-        assert!(bolts.is_multiple_of(2) && (800..1200).contains(&bolts), "{once}");
+        assert!(
+            bolts.is_multiple_of(2) && (800..1200).contains(&bolts),
+            "{once}"
+        );
         let valid = call(&mut reg, "gameplay_validate_assets", json!({})).unwrap();
         assert_eq!(valid["checked"], 4);
         assert!(call(

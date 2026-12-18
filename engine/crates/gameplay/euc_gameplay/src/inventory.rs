@@ -61,6 +61,9 @@ pub struct ItemDef {
     /// The equipment slot tag it can be equipped in, if any.
     #[serde(default)]
     pub equip: Option<String>,
+    /// The ability (by id) that [`InventoryOp::Use`] activates, using up one (GAME-18).
+    #[serde(default)]
+    pub use_ability: Option<String>,
 }
 
 impl ItemDef {
@@ -90,6 +93,9 @@ impl ItemDef {
         }
         if self.equip.as_deref().is_some_and(str::is_empty) {
             return bad("equip names an empty slot tag");
+        }
+        if let Some(ability) = &self.use_ability {
+            check_id("use_ability", ability)?;
         }
         Ok(())
     }
@@ -408,6 +414,10 @@ pub enum InventoryOp {
     Drop { slot: u16, count: u32 },
     /// Uses up `count` from a slot. Sends [`ItemConsumed`] for the game to answer.
     Consume { slot: u16, count: u32 },
+    /// Uses one item from a slot by activating its `use_ability` on the owner. The whole
+    /// transaction is refused if the item has none or the activation would be refused; at most
+    /// one per transaction. Sends [`ItemUsed`].
+    Use { slot: u16 },
     /// Takes what fits from a pickup in reach (interaction's reach and required tags).
     Pickup { source: Entity },
 }
@@ -451,6 +461,17 @@ pub enum InventoryError {
     UnknownItem(String),
     #[error("the owner has no transform to drop at")]
     NoPlace,
+    #[error("op {op}: the item has no use_ability")]
+    NotUsable { op: usize },
+    #[error("op {op}: a transaction uses at most one item")]
+    OneUsePerTxn { op: usize },
+    #[error("unknown ability `{0}`")]
+    UnknownAbility(String),
+    #[error("op {op}: the ability refused: {failure}")]
+    Activation {
+        op: usize,
+        failure: crate::ActivationFailure,
+    },
 }
 
 /// What a committed transaction did.
@@ -462,6 +483,8 @@ pub struct TxnApplied {
     pub picked_up: Vec<(ItemId, u32)>,
     /// Items consumed, by item.
     pub consumed: Vec<(ItemId, u32)>,
+    /// The item a `Use` used and the activation it started.
+    pub used: Option<(ItemId, crate::ActivationKey)>,
 }
 
 /// A transaction's outcome, sent by `gameplay.interaction` for each queued one.
@@ -493,6 +516,16 @@ pub struct ItemConsumed {
 }
 
 impl Event for ItemConsumed {}
+
+/// An item was used: one of it is gone and its `use_ability` activated with `key`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemUsed {
+    pub owner: Entity,
+    pub item: ItemId,
+    pub key: crate::ActivationKey,
+}
+
+impl Event for ItemUsed {}
 
 /// Transactions waiting for `gameplay.interaction`.
 #[derive(Clone, Debug, Default)]
@@ -558,6 +591,7 @@ pub fn apply_txn(
     let mut drops: Vec<(ItemId, u32)> = Vec::new();
     let mut applied = TxnApplied::default();
     let mut equipped: Vec<(u16, ItemId)> = Vec::new();
+    let mut use_pending: Option<(ItemId, crate::AbilityId)> = None;
     let cap = inv.layout.max_weight_g().map(u64::from);
     for (op_index, op) in txn.ops.iter().enumerate() {
         let n = inv.slots.len();
@@ -659,6 +693,32 @@ pub fn apply_txn(
                     applied.consumed.push((src.item, count));
                 }
             }
+            InventoryOp::Use { slot } => {
+                if use_pending.is_some() {
+                    return Err(InventoryError::OneUsePerTxn { op: op_index });
+                }
+                let s = slot_ok(slot)?;
+                let src = inv.slots[s].ok_or(InventoryError::EmptySlot { op: op_index, slot })?;
+                let name = catalog
+                    .def(src.item)
+                    .and_then(|d| d.use_ability.clone())
+                    .ok_or(InventoryError::NotUsable { op: op_index })?;
+                let ability = world
+                    .resource::<crate::AbilityLibrary>()
+                    .and_then(|l| l.id(&name))
+                    .ok_or(InventoryError::UnknownAbility(name))?;
+                crate::can_activate(world, owner, ability).map_err(|failure| {
+                    InventoryError::Activation {
+                        op: op_index,
+                        failure,
+                    }
+                })?;
+                inv.slots[s] = (src.count > 1).then_some(Stack {
+                    item: src.item,
+                    count: src.count - 1,
+                });
+                use_pending = Some((src.item, ability));
+            }
             InventoryOp::Pickup { source } => {
                 if !crate::interaction::usable(world, owner, source) {
                     return Err(InventoryError::OutOfReach { op: op_index });
@@ -751,6 +811,22 @@ pub fn apply_txn(
     for &(item, count) in &applied.consumed {
         world.send_event(ItemConsumed { owner, item, count });
     }
+    if let Some((item, ability)) = use_pending {
+        // Checked above against the same tags and attributes: the other ops change neither.
+        match crate::try_activate(world, owner, ability, Some(owner)) {
+            Ok(key) => {
+                applied.used = Some((item, key));
+                world.send_event(ItemUsed { owner, item, key });
+            }
+            Err(_) => {
+                // Not reached; if it were, the item goes back rather than being lost.
+                if let Some(mut inv) = world.get::<Inventory>(owner).cloned() {
+                    inv.add(&catalog, item, 1);
+                    let _ = world.insert(owner, inv);
+                }
+            }
+        }
+    }
     Ok(applied)
 }
 
@@ -830,6 +906,7 @@ mod tests {
             max_stack,
             weight_kg,
             equip: equip.map(Into::into),
+            use_ability: None,
         }
     }
 

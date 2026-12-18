@@ -104,7 +104,7 @@ anyone who can reach the port can also stall it.
 | | `asset_cache_stats`, `asset_validate`: the derived-data cache's size, and the validation rules for a trigger | `asset.read` |
 | | `asset_get`, `asset_query`, `asset_search`, `asset_dependencies`, `asset_dependents`, `asset_provenance`, `asset_duplicates`: a record by id or path, filtered pages, full-text search, the dependency graph either way, provenance, and sources with the same bytes | `asset.read` |
 | | `asset_record_write`: record an agent provenance entry for a file the agent wrote, with its run and task; never approves | `asset.write` |
-| `gameplay` | `gameplay_validate_assets`: check `.move.ron`, `.scenario.ron`, `.item.ron`, `.inventory.ron` and `.loot.ron` files under `content/` | `asset.read` |
+| `gameplay` | `gameplay_validate_assets`: check `.move.ron`, `.scenario.ron`, `.item.ron`, `.inventory.ron`, `.loot.ron`, `.effect.ron`, `.ability.ron` and `tags.ron` files under `content/`, with cross-checks between them | `asset.read` |
 | | `gameplay_simulate_loot`: roll a loot table many times from a seed; counts per item | `asset.read` |
 | | `gameplay_run_scenario`: run a movement scenario headless on the standard course; pass or fail per expectation and a trace hash | `session.manage` |
 | `narrative` | `narrative_validate_missions`: cook every `.mquest` under `content/`; a finding per broken mission | `asset.read` |

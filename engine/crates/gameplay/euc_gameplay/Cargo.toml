@@ -73,6 +73,11 @@ harness = false
 name = "anim_lod_pin_alloc"
 harness = false
 
+# GAME-18: `gameplay.abilities` allocates nothing while abilities only wait.
+[[test]]
+name = "abilities_alloc"
+harness = false
+
 [[test]]
 name = "save_cells"
 required-features = ["world"]
