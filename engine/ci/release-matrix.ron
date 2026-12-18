@@ -9,7 +9,7 @@
 // profile. A native row's name is its `euc_package::PlatformTarget::tag()`.
 //
 // This file is protected (`engine/ci`, qa-lead): a row added, changed or removed needs a person.
-// Console rows wait for BUILD-49.
+// Console rows wait for BUILD-50.
 (
     rows: [
         (name: "windows-x86_64", kind: Client, profile: Some("client-ship"), target: "x86_64-pc-windows-msvc"),

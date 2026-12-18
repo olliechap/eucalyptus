@@ -5,7 +5,7 @@
 //! [`ReleaseMatrix::check`] holds the rows to the profiles and to the triples rustc knows; this
 //! crate runs nothing, so the caller (`xtask release-matrix`, `xtask build --row`) passes in
 //! `rustc --print target-list`. [`ReleaseMatrix::triples`] is the list the per-triple server
-//! check reads (BUILD-18). Console rows wait for BUILD-49: [`ReleaseKind`] has no console kind.
+//! check reads (BUILD-18). Console rows wait for BUILD-50: [`ReleaseKind`] has no console kind.
 
 use std::fs;
 use std::path::Path;

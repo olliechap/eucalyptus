@@ -569,7 +569,7 @@ A person decides how credentials are held; the studio's network rule (AGENTS.md)
 
 **Ruling.** `reviews/build13-ruling.md` (Decision Maker, 2026-12-18) split the WP: BUILD-13 is the
 release matrix for PC, dedicated server and web, with no console rows; the cargo-vet store is
-BUILD-47, signature checks on vet imports BUILD-48, and console rows BUILD-49. The ruling is the
+BUILD-48, signature checks on vet imports BUILD-49, and console rows BUILD-50. The ruling is the
 qa-lead sign-off (delegated) for the matrix file's six rows only; a later row change needs a
 person.
 
@@ -650,7 +650,7 @@ Client and Server row passes its shipping checks offline.
 
 **Still open.** BUILD-18 (the per-triple server check) reads `triples(&[Client, Server])`. A
 real cross build needs the target's standard library and C toolchain, which is the caller's
-business. Rows beyond these six, consoles included (BUILD-49), need a person. `deny.toml`'s
+business. Rows beyond these six, consoles included (BUILD-50), need a person. `deny.toml`'s
 `webpki-root-certs` exception still calls wasm32 "a target the engine does not ship"; the exception
 holds (browser builds link no TLS, BUILD-31), and rewording it is the licence owner's change.
 
@@ -2327,7 +2327,7 @@ that the table does not list. `cargo run -p xtask -- ci`.
 
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (the pre-merge gate).
 
-### BUILD-47 The cargo-vet store and the vet step
+### BUILD-48 The cargo-vet store and the vet step
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
@@ -2362,11 +2362,11 @@ safe-to-deploy, for everything at first.]
 **Spec.** [build-system.md](../../modules/build-ops/build-system.md) (Data formats, `vet` audits;
 BUILD-D6); `reviews/build13-ruling.md` §2.
 
-### BUILD-48 Signature checks on vet imports
+### BUILD-49 Signature checks on vet imports
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P7 | S | BUILD-47 | blocked: decision (which audit sets to import; upstream publishes no signed audit format) |
+| P7 | S | BUILD-48 | blocked: decision (which audit sets to import; upstream publishes no signed audit format) |
 
 **Goal.** Filed by `reviews/build13-ruling.md` §2, split from BUILD-13: the module spec's v3 row,
 "supply-chain signature checks on vet imports".
@@ -2377,7 +2377,7 @@ checked against an allow list a person keeps.
 **Spec.** [Evolution path](../../modules/build-ops/build-system.md#evolution-path) v3;
 `reviews/build13-ruling.md` §2.
 
-### BUILD-49 Console rows in the release matrix
+### BUILD-50 Console rows in the release matrix
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|

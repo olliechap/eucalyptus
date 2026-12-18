@@ -22,8 +22,8 @@ and the new file's approval line cite that path.
 ## Ruling: split
 
 BUILD-13 keeps its title, P5, M, BUILD-08 and `todo`. Its scope becomes the release matrix for PC,
-dedicated server and web, with no console rows. The vet work becomes BUILD-47 and BUILD-48, and
-console rows become BUILD-49.
+dedicated server and web, with no console rows. The vet work becomes BUILD-48 and BUILD-49, and
+console rows become BUILD-50.
 
 ### 1. BUILD-13: the release matrix
 
@@ -100,8 +100,8 @@ row or weaken the check.
   `TARGET`, made `pub(crate)` if needed), and `build_row_arguments_parse`.
 
 **Docs in the same PR.** Expand BUILD-13 from this ruling (Goal, Read first, API, Tests, Done
-when) and file BUILD-47 to BUILD-49. In the module spec, add an Implementation status paragraph
-"(release matrix, BUILD-13, review)", a Data formats line for the file, and BUILD-47 for cargo-vet in
+when) and file BUILD-48 to BUILD-50. In the module spec, add an Implementation status paragraph
+"(release matrix, BUILD-13, review)", a Data formats line for the file, and BUILD-48 for cargo-vet in
 "Still to do". Update `progress.md` row 50. If BUILD-46 has landed, add the file → `euc_build`,
 `xtask` to its reader table. If `docs/games.md` lists `xtask build`'s flags, add `--row`.
 
@@ -112,7 +112,7 @@ when) and file BUILD-47 to BUILD-49. In the module spec, add an Implementation s
 
 ### 2. cargo vet: not in this WP; split into two WPs
 
-**BUILD-47 The cargo-vet store and the vet step.** P5, M, no dependencies.
+**BUILD-48 The cargo-vet store and the vet step.** P5, M, no dependencies.
 `blocked: decision (vet policy, BUILD-D6: version bumps and who records audits)`.
 
 Not taken under delegation: the spec reserves the policy to a person. Decided now, so the WP is
@@ -138,14 +138,14 @@ For a person to decide (my recommendation in brackets):
   own name in `who`. Never an agent or a delegated ruling (BUILD-D6).]
 - (c) Which criteria? [cargo-vet's default, safe-to-deploy, for everything at first.]
 
-**BUILD-48 Signature checks on vet imports.** P7, S, depends on BUILD-47.
+**BUILD-49 Signature checks on vet imports.** P7, S, depends on BUILD-48.
 `blocked: decision (which audit sets to import; upstream publishes no signed audit format)`.
 Outline: imports pinned in `imports.lock`, with each import's source and digest checked against an
 allow list a person keeps. This is the module spec's v3 row.
 
 ### 3. Console rows
 
-**BUILD-49 Console rows in the release matrix.** P6, XS, depends on BUILD-13 and PKG-10.
+**BUILD-50 Console rows in the release matrix.** P6, XS, depends on BUILD-13 and PKG-10.
 `blocked: decision (console SDK access)`. Outline: a `Console` kind, and triples from the vendor
 SDK, kept out of the repository if its licence requires it.
 
