@@ -7,7 +7,7 @@ use euc_reflect::CVarRegistry;
 use crate::AnimLodDistances;
 
 /// Settings this crate reads by key.
-pub const SETTING_KEYS: [&str; 9] = [
+pub const SETTING_KEYS: [&str; 10] = [
     "anim.root_motion",
     "anim.net_restore_fade_s",
     "anim.ik_budget_per_tick",
@@ -17,6 +17,7 @@ pub const SETTING_KEYS: [&str; 9] = [
     "anim.lod_distances_m.quarter",
     "anim.crowd_demote_margin_m",
     "anim.crowd_promotions_per_tick",
+    "anim.motion_queries_per_tick",
 ];
 
 /// Runtime switches for the animation systems.
@@ -41,6 +42,9 @@ pub struct AnimConfig {
     /// `anim.crowd_promotions_per_tick`: most crowd characters given a graph in one tick,
     /// nearest first.
     pub crowd_promotions_per_tick: u32,
+    /// `anim.motion_queries_per_tick`: most motion-matching searches in one tick (0 to 8; 0
+    /// means none). Forced first, then the longest waiting (ANIM-10).
+    pub motion_queries_per_tick: u32,
 }
 
 impl Default for AnimConfig {
@@ -53,6 +57,7 @@ impl Default for AnimConfig {
             net_restore_fade_s: 0.25,
             crowd_demote_margin_m: 16.0,
             crowd_promotions_per_tick: 8,
+            motion_queries_per_tick: 8,
         }
     }
 }
@@ -107,6 +112,12 @@ impl AnimConfig {
             .filter(|v| v.is_finite())
         {
             self.crowd_promotions_per_tick = n.clamp(1.0, 256.0) as u32;
+        }
+        if let Some(n) = get("anim.motion_queries_per_tick")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+        {
+            self.motion_queries_per_tick = n.clamp(0.0, 8.0) as u32;
         }
         for (key, slot) in [
             ("anim.lod_distances_m.full", &mut self.lod.full),

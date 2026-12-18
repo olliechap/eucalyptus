@@ -121,6 +121,15 @@ pub struct AnimStats {
     pub crowd_promotions_deferred: u32,
     /// Crowd characters due a phase whose graph is not settled yet; they wait.
     pub crowd_demotions_waiting: u32,
+    /// Matched characters `anim.motion_match` played this tick ([`crate::MotionMatcher`],
+    /// ANIM-10). They are not counted in `lods`.
+    pub motion_matched: u32,
+    /// Motion-matching searches this tick (at most `anim.motion_queries_per_tick`).
+    pub motion_queries: u32,
+    /// Searches that switched clip or time.
+    pub motion_switches: u32,
+    /// Matched characters due a search but over the cap; they wait.
+    pub motion_queries_deferred: u32,
 }
 
 impl Resource for AnimStats {}
@@ -135,7 +144,9 @@ impl Resource for PaletteCamera {}
 /// Installs the animation systems. `anim.evaluate` is anchored after `physics.sync_out`, so it
 /// sees this tick's movement whatever order the plugins are installed in. A game's system that
 /// writes parameters from movement goes `add_system_between(SYNC_OUT, EVALUATE, …)`; one that
-/// adjusts the evaluated pose goes `add_system_after(EVALUATE, …)`.
+/// adjusts the evaluated pose goes `add_system_after(EVALUATE, …)`, ordered after
+/// [`crate::MOTION_MATCH`] (`anim.motion_match`, between `anim.evaluate` and `anim.mounts`), so
+/// it sees matched characters' poses too.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AnimationPlugin {
     pub config: AnimConfig,
@@ -168,6 +179,19 @@ impl AnimationPlugin {
             {
                 let mut mounts = crate::mount::Mounts::default();
                 move |world: &mut World| mounts.run(world)
+            },
+        );
+        world.add_system_between(
+            EVALUATE,
+            crate::mount::MOUNTS,
+            SystemDesc {
+                name: crate::matcher::MOTION_MATCH,
+                reads: &[PHYSICS_ACCESS],
+                writes: &[ANIM_ACCESS, TRANSFORM_ACCESS],
+            },
+            {
+                let mut step = crate::matcher::MotionMatchStep::default();
+                move |world: &mut World| step.run(world)
             },
         );
         world.add_system_after(
@@ -566,9 +590,15 @@ fn palette_system(world: &mut World) {
     let mut entities = world.entities_with::<Pose>();
     entities.sort_by_key(|e| e.to_bits());
     for entity in entities {
+        // A matched character without a graph takes its database's skeleton (ANIM-10).
         let Some(skeleton) = world
             .get::<AnimGraphInstance>(entity)
             .map(|i| Arc::clone(&i.graph().skeleton))
+            .or_else(|| {
+                world
+                    .get::<crate::MotionMatcher>(entity)
+                    .map(|m| Arc::clone(m.database().skeleton()))
+            })
         else {
             continue;
         };

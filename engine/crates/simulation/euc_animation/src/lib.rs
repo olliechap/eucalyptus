@@ -41,6 +41,12 @@
 //! - A [`RagdollRig`] binds a [`RagdollProfile`] to a skeleton, spawns physics' ragdoll from a
 //!   pose with the pose's velocities, and reads the bodies back into a pose.
 //!
+//! - Motion matching (ANIM-10): a [`MotionDatabase`] of foot, hip and trajectory features built
+//!   from clips, searched exactly through boxes of rows; a [`MotionMatcher`] that searches when
+//!   due, switches only for a 10% gain or at a one-shot's end and crossfades; and
+//!   `anim.motion_match`, which plays matched characters toward their [`MotionGoal`] with at
+//!   most `anim.motion_queries_per_tick` searches a tick.
+//!
 //! The scalar [`Clip`], [`blend`], [`AnimMachine`] and [`foot_reach`] from phase 1 remain.
 
 #![forbid(unsafe_code)]
@@ -59,8 +65,10 @@ mod graph;
 mod ik;
 mod instance;
 mod lod;
+mod matcher;
 mod math;
 mod mclip;
+mod motion;
 mod mount;
 mod net;
 mod pose;
@@ -107,11 +115,19 @@ pub use lod::{
     advance_phase_only, crowd_clip_key, AnimLod, AnimLodClock, AnimLodDistances, AnimLodPin,
     AnimLodState, AnimLodViewer, PhaseOnly,
 };
+pub use matcher::{
+    MatchDecision, MotionGoal, MotionMatchConfig, MotionMatcher, MotionSearchNeed, MOTION_MATCH,
+};
 pub use math::Mat3x4;
 pub use mclip::{
     cook_clip, cook_clip_with, ClipCookOptions, Mclip, MclipHeader, RetargetBake,
     MCLIP_HEADER_BYTES, MCLIP_MAGIC, MCLIP_NOTIFIES, MCLIP_RANGE_QUANTISED, MCLIP_ROOT_TRACK,
     MCLIP_VERSION,
+};
+pub use motion::{
+    MatchHit, MotionClip, MotionClipId, MotionDatabase, MotionDbDesc, MotionQuery,
+    MotionSearchStats, MotionWeights, MAX_MOTION_ROWS, MOTION_FEATURES, MOTION_FUTURE_S,
+    MOTION_PAST_S,
 };
 pub use mount::{seat_placement, RiderLean, RiderSeat, MAX_LEAN_JOINTS, MOUNTS};
 pub use net::{AnimNetState, NetMachine, NetMontage, NET_MACHINES, NET_PARAMS};

@@ -22,11 +22,16 @@
   viewer or a pin, and `PhaseOnly` crowds advance a clip phase (ANIM-07, done). Crowd characters
   (`CrowdAnim`) get a graph seeked to their phase within the quarter distance and go back to a
   phase past a band once settled, capped per tick, with a 1,000-pedestrian bench (ANIM-11, review).
+  Motion matching's core: a `MotionDatabase` of foot, hip and trajectory features built from clips
+  at load, an exact search bounded by boxes of rows, a `MotionMatcher` with 10% hysteresis and
+  crossfades, and `anim.motion_match` under `anim.motion_queries_per_tick` (ANIM-10, review).
 - **Missing:** montages and slots, sockets and retargeting, ACL and `.mclip`, cook processors and
-  graph hot reload, `AnimNetState`, motion matching, look-at, hand and full-body IK, physical
+  graph hot reload, `AnimNetState`, motion matching in graphs, inertialised transitions, the
+  `.mmatch` cook, networked matching, its debug view and goals from movement (ANIM-28 to
+  ANIM-33), look-at, hand and full-body IK, physical
   animation, facial weights. FABRIK, warp targets, the mount attachment and rider lean are
   ANIM-09 (review).
-  Settings: 12 keys, 9 live.
+  Settings: 13 keys, 10 live.
 
 ## Work packages
 
@@ -318,11 +323,352 @@ Still open:
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P5 | XL | ANIM-06 | todo |
+| P5 | L | ANIM-06 | review |
 
-**Scope.** Motion database, query and hysteresis. Gate: query budget; no switch for gains under 10%.
+**Goal.** Motion matching's core, on the CPU and deterministic. A `MotionDatabase` is built at load
+from a skeleton's clips: rows of foot positions and velocities, hip velocity, and the root's past
+and future trajectory, normalised per feature group. An exact search, bounded by boxes of 16 and
+64 rows, returns the row a brute-force reference returns, bit for bit. A `MotionMatcher` searches
+when due, switches only for a 10% gain or when its one-shot clip ends, crossfades, and publishes
+root motion. `anim.motion_match` plays matched characters toward a game's `MotionGoal`. It
+searches for at most `anim.motion_queries_per_tick` Full-rate characters a tick, and that setting
+becomes live. `bench_motion_query` measures the spec's query row on hardware. Ruling:
+`reviews/p5/anim10-ruling.md` (R1 to R15).
 
-**Spec.** Task slicing step 9.
+**Read first.** The ruling. Module spec: What to build 12 and 17; Tick order; "Motion
+matching"; the Public API sketch (`MotionDatabase`); Data formats (`.mmatch`, CVars); Performance
+budgets (Motion query, Motion queries per tick); Known traps; ANIM-D4; Risks and open questions;
+Implementation status (ANIM-11's paragraph for form). Code: `src/clip.rs` (`sample`, `root_delta`,
+`root_delta_span`, `strip_root`), `src/pose.rs` (`blend_toward`, `model_transforms`),
+`src/skeleton.rs` (`find`, `root_motion_joint`), `src/instance.rs` (how a crossfade fades out of
+a frozen pose), `src/lod.rs` (`lod_at`, `AnimLodPin`, `crowd_clip_key`), `src/ecs.rs`
+(`AnimationPlugin::install`, `evaluate_system`'s stats, `palette_system`, `placement_of`),
+`src/tick_pose.rs` (`record_poses`), `src/settings.rs`, `src/error.rs`, `src/fixture.rs`,
+`src/math.rs` (`Fnv`); `tests/lod.rs` (`bench_phase_only`), `tests/crowd.rs` (`SimJobs` runs),
+`tests/socket_alloc.rs` (counting allocator); `euc_verify_harness/src/bench.rs`.
+
+**Change.** `euc_animation` only, plus docs:
+- `src/motion.rs` (new): the constants, `MotionClipId`, `MotionClip`, `MotionWeights`,
+  `MotionDbDesc`, `MotionQuery`, `MatchHit`, `MotionSearchStats`, `MotionDatabase` (features,
+  build, normalisation, boxes, `query`, `query_brute`, `hash`) (R3 to R5).
+- `src/matcher.rs` (new): `MotionMatchConfig`, `MotionSearchNeed`, `MatchDecision`,
+  `MotionMatcher`, `MotionGoal`, `MOTION_MATCH` and the system (R6 to R9).
+- `src/ecs.rs`: `AnimationPlugin::install` adds `anim.motion_match`; `palette_system` takes the
+  skeleton from a `MotionMatcher` when there is no graph; `AnimStats` gains four counters.
+- `src/settings.rs`: `motion_queries_per_tick`. `src/error.rs`: `AnimError::Motion(String)`.
+- `src/fixture.rs`: `biped_locomotion`. `src/lib.rs`: modules, exports, the crate doc.
+- `Cargo.toml`: `[[test]] name = "motion_alloc"`, `harness = false`.
+- Tests: `tests/motion.rs` and `tests/motion_alloc.rs` (new). No existing assertion changes.
+- Settings: `anim.motion_queries_per_tick` gets `live: true`.
+- Docs as Step 9 lists.
+
+No new crate, crate edge, third-party dependency, golden or baseline. `graph.rs`, `instance.rs`,
+`lod.rs`, `crowd.rs`, `net.rs`, `predict.rs`, `tick_pose.rs`, `pose.rs`, `clip.rs` and every
+other crate are not changed.
+
+**API.**
+
+```rust
+// motion.rs
+pub const MOTION_FEATURES: usize = 31;
+pub const MOTION_PAST_S: f32 = 0.2;
+pub const MOTION_FUTURE_S: [f32; 3] = [0.2, 0.5, 1.0];
+pub const MAX_MOTION_ROWS: u32 = 1 << 18;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MotionClipId(pub u16);
+#[derive(Clone, Debug)]
+pub struct MotionClip { pub clip: Arc<AnimClip>, pub looping: bool }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionWeights { pub foot_position: f32, pub foot_velocity: f32, pub hip_velocity: f32,
+    pub past_position: f32, pub past_facing: f32, pub future_position: f32, pub future_facing: f32 }
+impl Default for MotionWeights { /* all 1.0 */ }
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotionDbDesc { pub left_foot: String, pub right_foot: String, pub hips: String,
+                          pub sample_hz: f32, pub weights: MotionWeights }
+impl MotionDbDesc { pub fn new(left_foot: &str, right_foot: &str, hips: &str) -> Self; } // 30 Hz
+/// Raw (unnormalised) features in the character frame, in R3's order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionQuery { pub features: [f32; MOTION_FEATURES] }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MatchHit { pub clip: MotionClipId, pub time_s: f32, pub row: u32, pub cost: f32 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MotionSearchStats { pub rows: u32, pub small_boxes: u32, pub large_boxes: u32 }
+/// Feature database for motion matching. Query is allocation-free.
+#[derive(Debug)]
+pub struct MotionDatabase { /* skeleton, clips, rows (raw and normalised), candidates, boxes */ }
+impl MotionDatabase {
+    pub fn build(skeleton: Arc<Skeleton>, clips: &[MotionClip], desc: &MotionDbDesc)
+        -> Result<Self, AnimError>;
+    pub fn skeleton(&self) -> &Arc<Skeleton>;
+    pub fn clips(&self) -> &[MotionClip];
+    pub fn find_clip(&self, name: &str) -> Option<MotionClipId>;
+    pub fn rows(&self) -> u32;
+    pub fn candidates(&self) -> u32;
+    pub fn is_candidate(&self, row: u32) -> bool;
+    /// The row nearest `time_s` in `clip` (wrapped if looping, clamped if not).
+    pub fn row_at(&self, clip: MotionClipId, time_s: f32) -> Option<u32>;
+    pub fn row_clip_time(&self, row: u32) -> Option<(MotionClipId, f32)>;
+    pub fn features(&self, row: u32) -> Option<[f32; MOTION_FEATURES]>;   // raw
+    pub fn cost(&self, query: &MotionQuery, row: u32) -> f32;
+    pub fn query(&self, query: &MotionQuery) -> Option<MatchHit>;
+    pub fn query_with_stats(&self, query: &MotionQuery, stats: &mut MotionSearchStats)
+        -> Option<MatchHit>;
+    /// The CPU reference: every candidate in row order.
+    pub fn query_brute(&self, query: &MotionQuery) -> Option<MatchHit>;
+    pub fn hash(&self) -> u64;
+    pub fn resident_bytes(&self) -> u64;
+}
+
+// matcher.rs
+pub const MOTION_MATCH: &str = "anim.motion_match";
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionMatchConfig { pub search_interval_s: f32, pub min_gain: f32,
+    pub end_margin_s: f32, pub same_clip_window_s: f32, pub blend_s: f32 }  // 0.1, 0.10, 0.2, 0.2, 0.2
+impl Default for MotionMatchConfig { /* as above */ }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionSearchNeed { No, Due, Forced }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MatchDecision { NoCandidate, Keep { current_cost: f32 },
+                         Switch { to: MatchHit, gain: f32, forced: bool } }
+/// The desired future trajectory, model frame, at `MOTION_FUTURE_S` (Component).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionGoal { pub positions: [[f32; 2]; 3], pub facings: [[f32; 2]; 3] }
+impl MotionGoal {
+    pub fn new(positions: [[f32; 2]; 3], facings: [[f32; 2]; 3]) -> Self;
+    pub fn steady(velocity: [f32; 2], turn_rate: f32) -> Self;
+}
+/// One matched character (Component).
+#[derive(Clone, Debug)]
+pub struct MotionMatcher { /* database, config, clip, time, since search, fade, scratch poses */ }
+impl MotionMatcher {
+    pub fn new(database: Arc<MotionDatabase>, config: MotionMatchConfig, clip: MotionClipId,
+               time_s: f32) -> Result<Self, AnimError>;
+    pub fn database(&self) -> &Arc<MotionDatabase>;
+    pub fn config(&self) -> &MotionMatchConfig;
+    pub fn current(&self) -> (MotionClipId, f32);
+    /// Incoming weight of a crossfade; 1 when none is running.
+    pub fn fade_weight(&self) -> f32;
+    pub fn need(&self) -> MotionSearchNeed;
+    pub fn query_for(&self, goal: &MotionGoal) -> MotionQuery;
+    pub fn decide(&self, query: &MotionQuery, hit: Option<MatchHit>) -> MatchDecision;
+    pub fn search(&mut self, goal: &MotionGoal) -> MatchDecision;
+    pub fn advance(&mut self, dt: f32, root_motion: bool, out: &mut Pose)
+        -> Result<RootMotionDelta, AnimError>;
+}
+
+// ecs.rs, new AnimStats fields
+pub motion_matched: u32,           // matched characters played this tick
+pub motion_queries: u32,           // full searches this tick (≤ anim.motion_queries_per_tick)
+pub motion_switches: u32,          // searches that switched clip or time
+pub motion_queries_deferred: u32,  // due but over the cap; they wait
+
+// settings.rs, new AnimConfig field
+pub motion_queries_per_tick: u32,  // anim.motion_queries_per_tick, 8, clamped 0..=8
+
+// error.rs
+AnimError::Motion(String)
+
+// fixture.rs
+/// A biped locomotion clip keyed at 30 Hz: the legs as `biped_cycle`; the root's speed goes
+/// linearly from `speed_start` to `speed_end` (m/s) while it turns `turn` radians about +Y,
+/// starting along +Z; position integrated at the key times.
+pub fn biped_locomotion(name: &str, duration: f32, swing: f32, speed_start: f32,
+                        speed_end: f32, turn: f32) -> AnimationIr;
+```
+
+If a name or signature must differ to fit the code (a derive, a `Component` impl, a borrow),
+change the spelling, not the meaning, and say so in the PR.
+
+**Steps.**
+1. **`biped_locomotion`** and the features (R3) for one row. Then
+   `features_follow_the_definition` passes before anything else.
+2. **The database** (R4): rows, candidates, normalisation, refusals, `hash`.
+3. **The search** (R5): `query_brute` first, then the boxes and `query`. Then
+   `the_bounded_search_equals_brute_force` and `the_bounded_search_prunes`.
+4. **The matcher** (R6, R7): need, `query_for`, `decide`, `search`, `advance` with crossfades,
+   frozen poses and root motion.
+5. **`MotionGoal`** (R8).
+6. **The system** (R9): install, the cap and its order, LOD gating, the graph refusal, the
+   stats, the palette fallback.
+7. **The setting** (R10): `AnimConfig`, `SETTING_KEYS`, `apply_from`, `live: true`.
+8. **The bench** (R11). **Checks**: every command under Done when.
+9. **Docs** (R13):
+   - Module spec:
+     - a new Implementation status paragraph, "Built, in review (motion matching core,
+       ANIM-10)", saying what was built in the terms above, with the measured pruning fraction.
+       It records the differences from the spec: no foot-contact flags, one past point, built
+       at load with no `.mmatch` yet, crossfades rather than inertialisation, no graph node,
+       and matched characters not networked.
+     - "Still to do": "Motion matching" becomes "Motion matching in graphs (ANIM-29),
+       inertialised transitions (ANIM-28), the `.mmatch` cook (ANIM-30), networked matching
+       (ANIM-31), its debug view and tool (ANIM-32), goals from gameplay movement (ANIM-33)",
+       plus the R2 items not filed.
+     - "Motion matching" (How it works): one paragraph with the feature list (R3) and the
+       search's exactness (R5).
+
+     Not "Risks and open questions", Design decisions, the budget table or the Definition of
+     done boxes.
+   - Build spec:
+     - this WP's Status and its `Built` paragraph;
+     - "Where the code stands": a motion-matching sentence; "Missing" without "motion
+       matching" but naming ANIM-28 to ANIM-33; "Settings: 13 keys, 10 live";
+     - ANIM-14's Depends on gains ANIM-30;
+     - ANIM-28 to ANIM-33 appended after ANIM-27.
+   - `progress.md`, `docs/what-to-use.md`, as the ruling's list says.
+
+**Tests.** Generated neutral data only: the fixture biped, `biped_locomotion` clips with names
+`walk`, `run`, `turn_l`, `turn_r`, `idle`, `start` and `stop`, and seeded sets for the bench. No
+name or content from any game. "The small set" is:
+- `walk` (1.4 m/s, looping, 1 s);
+- `run` (3.5 m/s, looping, 0.7 s);
+- `turn_l` and `turn_r` (1.4 m/s turning +π/2 and −π/2 over 1 s, looping);
+- `idle` (speed 0, swing 0, looping, 2 s);
+- `start` (0 to 1.4 m/s, one-shot, 1.5 s) and `stop` (1.4 to 0 m/s, one-shot, 1.5 s);
+
+all with the foot joints `foot_l` and `foot_r` and hips `pelvis`, at 30 Hz. The matcher tests
+build it with `tuned()` weights (foot and hip velocity 0.5, future positions 3, future facings 2,
+others 1); the 2-minute set and the bench keep the default weights
+(`reviews/p5/anim10-crossfade-weights-ruling.md`, Q2).
+
+`tests/motion.rs`:
+- `features_follow_the_definition`:
+  - on `walk` with swing 0, every row has: future positions (0, 0.2v), (0, 0.5v) and (0, v);
+    facings (0, 1); past position (0, −0.2v); hip velocity (0, 0, v); each within 1e-3;
+  - on `turn_l`, the future facings are at angles `ω × 0.2`, `ω × 0.5` and `ω × 1.0` within
+    1e-3 rad;
+  - on `idle`, foot velocities are zero within 1e-4;
+  - a planted foot of `walk` with swing reads a speed under 0.1 × v on its planted rows.
+- `one_shot_ends_are_not_candidates`: `start` rows before 0.2 s and after `duration − 1.0` are
+  not candidates; every `walk` row is; `query_brute` never returns a non-candidate over 200
+  seeded queries.
+- `builds_are_bit_identical`: two builds give the same `hash` and the same raw and normalised
+  row bits. A changed clip order or weight changes the hash.
+- `bad_databases_are_refused`, one case each:
+  - no clips;
+  - a clip on `biped_with_arms`;
+  - an unknown joint;
+  - `sample_hz` 9 and 121;
+  - a NaN and a negative weight;
+  - rows past `MAX_MOTION_ROWS` (37 clips of 60 s at 120 Hz, refused before sampling);
+  - one-shots too short for any candidate.
+
+  None panics.
+- `the_bounded_search_equals_brute_force`: 500 seeded queries on the small set and 500 on a
+  2-minute seeded set (rows plus seeded noise, and random goals, including far outside the
+  data): `query` and `query_brute` give the same row and the same cost bits every time.
+- `the_bounded_search_prunes` (R11): the 2-minute set; the mean fraction of candidates fully
+  costed, asserted at 1.3 × measured; printed.
+- `no_switch_for_gains_under_ten_percent` (the outline's gate):
+  - with `decide` on a playing `walk` and a query whose current cost is `c`, hits of cost
+    `0.92c` and `0.905c` keep, and `0.895c` and `0.5c` switch with the gain reported;
+  - a hit in `walk` within 0.2 s of the playing time keeps, at any cost;
+  - a forced need switches at a gain of 1%;
+  - over a 600-tick run following goals that change every 90 ticks, every `Switch` has a gain
+    of at least 0.10 or is forced.
+- `the_matcher_follows_its_goal`: from `idle`, `steady([0, 1.4], 0)` plays `walk` within 60
+  ticks and keeps it for the next 120; `steady([0, 1.4], π/2)` plays `turn_l` within 15 ticks;
+  `steady([0, 0], 0)` ends in `idle` within 90 ticks. If a window fails on the data rather than
+  the code, it may grow up to 2×, and the PR says so.
+- `crossfades_do_not_pop_and_end_on_the_clip`:
+  - on each switch tick and each tick of the fade, no joint turns more in a tick than 1.25 × the
+    larger of the two clips' own largest per-tick turn, plus Δw × that joint's angle between the
+    outgoing and incoming poses at that tick, plus 1e-4 rad. Δw is the tick's change in fade
+    weight (`dt / blend_s`, 1/12 here, less on the tick the fade ends). The outgoing pose is the
+    outgoing clip's sample, or the frozen pose for a fade out of one (whose own turn is 0). Both
+    poses are as the matcher samples them (`strip_root`ed when root motion is on). (Amended by
+    `reviews/p5/anim10-crossfade-weights-ruling.md`: the blend term is what a linear crossfade
+    adds by construction.)
+  - `blend_s` after a switch, the pose equals the incoming clip's `strip_root`ed sample bit for
+    bit;
+  - a switch during a fade fades out of the frozen pose, under the same bound.
+- `root_motion_follows_the_clips`:
+  - on `walk`, 60 ticks of `RootMotionDelta` sum to the clip's `root_delta_span` over 1 s within
+    1e-4 m;
+  - during a fade, each tick's delta is the weight blend of the two clips' deltas;
+  - with `root_motion` off, the deltas are zero and the root joint moves in the pose.
+- `queries_are_capped_and_nobody_starves`: 20 matched characters with goals and no viewer:
+  - `motion_queries` is at most 8 every tick, and `motion_queries_deferred` counts the rest;
+  - every character searches within 3 ticks of becoming due;
+  - with `anim.motion_queries_per_tick` 3 (through `AnimConfig::apply_from`), 3 a tick;
+  - with 0, none, and every character still plays.
+- `only_full_rate_characters_search`: with a viewer, one character at 30 m plays and never
+  searches; one at 30 m pinned `AnimLodPin(Full)` searches; one at 2 m searches.
+- `a_matcher_beside_a_graph_is_refused`: an entity with the walker graph and a `MotionMatcher`
+  evaluates its graph as before, and `errors` counts it with a `last_error` naming the matcher.
+- `matched_characters_are_drawn`: with `PaletteCamera` and an extract run, a matched character
+  gets a `SkinningPalette` equal to `write_palette` of its pose. After two ticks it has a
+  `PreviousPose`.
+- `matched_characters_are_deterministic`: 16 matched characters following seeded goals for
+  1,200 ticks, with `SimJobs` of 0 and 4 workers and `anim.deterministic` on: per-tick hashes of
+  (entity bits, clip, time bits, pose hash, root delta bits) are identical, with at least 40
+  switches in each run.
+- `the_motion_setting_is_read`: default 8; `apply_from` sets it; 9 and −1 clamp to 8 and 0.
+- `bench_motion_query` (ignored, R11).
+
+`tests/motion_alloc.rs` `motion_queries_allocate_nothing` (`harness = false`, the
+`socket_alloc.rs` counting allocator): after the build and a warm-up, 1,000 `query` calls, 1,000
+`search` calls and 600 `advance` calls, with fades, allocate nothing. 600 ticks of the system
+with 16 matched characters allocate what they do with 1.
+
+**Settings.** `anim.motion_queries_per_tick` gets `live: true`. No key is added. The
+`motion_features` choice of `anim.debug_view` stays without an implementation (ANIM-32).
+`cargo run -p xtask -- check-settings` passes.
+
+**Done when.**
+- `cargo test -p euc_animation` (every test, including `motion` and `motion_alloc`)
+- `cargo test -p euc_animation --test motion -- --ignored bench_motion_query` (debug, without
+  `EUC_VERIFY_BENCH_LOG`; prints only)
+- `cargo test -p euc_animation --features tools`
+- `cargo test -p euc_gameplay --test animation` (unchanged; root motion still applies)
+- `cargo run -p xtask -- check-settings`, `check-plan`, `check-server`, `budgets-sync --check`
+- `cargo run -p xtask -- ci`
+- A reviewer can check:
+  - every existing `euc_animation` test passes with no expectation changed;
+  - the files of R12 are the only code changed;
+  - no `Cargo.toml` `[dependencies]` changed;
+  - no golden, baseline or budget changed.
+
+**Review.**
+- `query` equals `query_brute` by construction (R5): the bound uses the cost's dimension order,
+  and ties go to the lower row.
+- No `HashMap`, `Instant` or unseeded randomness. Every order is the row or entity order.
+- The current-state half of a query comes from the playing row, and the gate's 10% rule is
+  `decide`'s only switch path besides forced.
+- At most `anim.motion_queries_per_tick` searches a tick, Full-rate only, forced first then
+  longest waiting. A character with a graph is refused, not matched.
+- `anim.evaluate`, graphs, crowds, net and prediction are untouched. `anim.palette` changed
+  only in where it finds the skeleton.
+- Person check: `bench_motion_query` on the reference machine (R11).
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (What to build 12; Motion matching;
+Performance budgets; Task slicing step 9).
+
+**Built (review).** See the module spec's Implementation status ("motion matching core"). All in
+`euc_animation`: `src/motion.rs`, `src/matcher.rs`, the install, the palette's skeleton fallback
+and four `AnimStats` counters in `src/ecs.rs`, `motion_queries_per_tick` in `src/settings.rs`,
+`AnimError::Motion`, `fixture::biped_locomotion`. Measured: the bounded search fully costs a mean
+2.49% of the candidates on the 2-minute set (2,550 candidates; `the_bounded_search_prunes` asserts
+1.3 × that); the 10-minute bench set has 18,150 rows and 12,750 candidates in 6.1 MiB, and a debug
+build answers a query in about 300 µs (a smoke only; the release figure is the person check). A
+crossfade's worst tick is 0.82 of the amended bound, whose largest Δw term is 0.023 rad. Against
+the WP:
+- The small set is weighted (`tuned()`, ruled): with every weight 1 an idle character never
+  starts walking, because the query's current-state half is the playing row's own. With the
+  weights, every goal-following window passes at its written size (walk, `turn_l` and idle are
+  reached on the first tick).
+- The crossfade bound gains the Δw term (ruled). Under the bound as first written the worst tick
+  was 1.069 × it (7 of 1,200 ticks).
+- `walk` and the other moving clips swing their legs at the stride that matches their speed
+  (`swing = v × duration / (0.8 × 2π)`), so the fixture's feet plant. A planted foot is read as
+  "at least two rows of each foot under 0.1 × v, and at least two over v".
+- The refusal of 37 one-minute clips is checked by the error, not by timing it (clippy refuses
+  `Instant` in the crate's tests outside benches).
+- `anim.motion_match` sits between `anim.evaluate` and `anim.mounts`, so a system that a game
+  chains between those two must also order itself after `MOTION_MATCH` in a deterministic
+  world. `tests/ecs.rs`'s `test.after_evaluate` chain gains `MOTION_MATCH`; no assertion
+  changes.
+- Added beyond the API: `MotionDatabase::{clip, sample_hz, weights, normalised, normalise}` and
+  `MotionMatcher::since_search_s`, for the tests and ANIM-32.
 
 ### ANIM-11 Crowd PhaseOnly LOD
 
@@ -606,7 +952,7 @@ budgets; Task slicing step 8).
 
 | Milestone | Size | Depends on | Status |
 |---|---|---|---|
-| P7 | L | ANIM-10, ANIM-11 | todo |
+| P7 | L | ANIM-10, ANIM-11, ANIM-30 | todo |
 
 **Scope.** Learned motion-matching projection, 2,000 PhaseOnly pedestrians
 (`bench_phase_only_2k`, the P7 budget row), a 128 Hz server row.
@@ -1219,6 +1565,114 @@ question and is not decided here. Filed by `reviews/p5/anim11-ruling.md` (R2).
 
 **Spec.** [animation.md](../../modules/simulation/animation.md) (Crowds; Open question on PhaseOnly
 clips).
+
+### ANIM-28 Inertialised motion-matching transitions
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ANIM-10 | todo |
+
+**Scope.** Filed by `reviews/p5/anim10-ruling.md` (R2). A matcher's switch keeps one clip
+sampled: at the switch it records, per joint, the offset between the pose drawn and the incoming
+clip and the offset's velocity, and decays both to zero with a critically damped spring over a
+half-life. No outgoing clip is sampled during the transition. `MotionMatchConfig` gains the
+half-life; crossfades stay as an option. Gate: no joint turns more in a tick than ANIM-10's
+crossfade bound, and a transition costs one clip sample a tick.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Motion matching).
+
+### ANIM-29 Motion matching in graphs
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | ANIM-10 | todo |
+
+**Scope.** Filed by `reviews/p5/anim10-ruling.md` (R2). A `MotionMatch` graph node that plays
+what a matcher picks inside a state, so motion matching replaces the locomotion sample before
+evaluate commits (Tick order), under the graph's crossfades, layers, montages, foot IK, sockets
+and mounts. Covers:
+- the `.magraph` format and its version, the cook's checks, the content hash and hot reload;
+- `seek_node` and the settled rule;
+- `bind_net` refusing the node until ANIM-31;
+- matched characters at Half and Quarter rates;
+- notifies from matched clips.
+
+Gate: a graph with the node and the same goals picks the same clips and times as ANIM-10's
+matcher; the matcher's 8-a-tick cap counts graph and component matches together.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Tick order; Motion matching;
+What to build 12).
+
+### ANIM-30 The motion database cook
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ANIM-10 | todo |
+
+**Scope.** Filed by `reviews/p5/anim10-ruling.md` (R2). The spec's `.mmatch`:
+- feature rows quantised to `i16` per dimension over the normalisation;
+- the clip table by `crowd_clip_key`;
+- room for the learned projection (`f16`, ANIM-14);
+- a reader that refuses and never panics.
+
+A cook step builds it from a clip list and a skeleton, and a game loads it instead of building
+at start. The format is ruled when this is expanded. Gate: two cooks give the same bytes; a cooked
+database answers 1,000 seeded queries with the same rows as the load-time build, or within a
+stated quantisation bound; the reader survives the fuzz rule.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Data formats; Integration points,
+asset pipeline).
+
+### ANIM-31 Networked and predicted motion matching
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | L | ANIM-29, ANIM-08 | todo |
+
+**Scope.** Filed by `reviews/p5/anim10-ruling.md` (R2). The spec's mitigation for "Motion matching
+vs prediction":
+- the owning client and the server search on the same feature row with the same cap and order;
+- the chosen clip and time travel in the net state;
+- a correction restores the matcher and re-simulates;
+- remote clients follow clip and time and never search.
+
+The net state's layout is Human review required. Gate: a predicted matched pawn re-simulates bit
+for bit under loss, and its cost stays within `AnimNetState`'s budget row.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Prediction and replication; Risks:
+motion matching vs prediction).
+
+### ANIM-32 Motion-matching debug view and tool
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | S | ANIM-10 | todo |
+
+**Scope.** Filed by `reviews/p5/anim10-ruling.md` (R2).
+- `anim.debug_view`'s `motion_features` choice, made live: the goal's and the playing row's
+  trajectories and foot features as `DebugDraw` lines.
+- The `anim.query_motion` tool (`{database, query}` → `{clip, time_s, cost}`) in the `anim_*`
+  surface behind `tools`.
+
+Gate: the lines for a fixture character match its features; the tool returns `query`'s hit.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (What to build 21; Agent surface).
+
+### ANIM-33 Motion goals from gameplay movement
+
+| Milestone | Size | Depends on | Status |
+|---|---|---|---|
+| P5 | M | ANIM-10 | todo |
+
+**Scope.** Filed by `reviews/p5/anim10-ruling.md` (R2). Gameplay writes a matched pawn's
+`MotionGoal` from its movement model: the desired velocity and facing, predicted forward with a
+spring, in the model frame, before `anim.evaluate`, so a pawn is matched with no game code. The
+crate (gameplay's movement or a bridge) is chosen when this is expanded. Gate: a pawn walking a
+seeded path with a fixture database stays within a stated distance of its capsule's trajectory,
+and its clips follow its speed changes.
+
+**Spec.** [animation.md](../../modules/simulation/animation.md) (Motion matching; Integration
+points, gameplay-framework).
 
 ## Module rules for implementers
 
