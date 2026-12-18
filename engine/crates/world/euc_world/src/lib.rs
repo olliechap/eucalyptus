@@ -33,6 +33,11 @@
 //! [`InstanceRecord`]s with a transform and overrides; activation spawns each instance's
 //! entities with guids derived from the instance's, so one cooked payload serves them all.
 //!
+//! Interiors and portals (WPART-15): an interior is keyed to an exterior host cell and joined
+//! to the exterior and other interiors by portals ([`InteriorRecord`], [`PortalRecord`] in the
+//! manifest). [`PortalGraph`] holds the graph and door state; the planner searches it from each
+//! source and the streamer loads and activates interiors as a diff on their active host.
+//!
 //! Persistence hooks (WPART-13): with [`Activation::enable_persistence`], a cell that unloads
 //! leaves a [`CellDelta`] (entities removed, components changed as patches, entities added),
 //! and a cell that loads is spawned with it applied. [`CellDeltas`] is the plain data a save
@@ -57,6 +62,7 @@ mod origin;
 mod partition;
 mod planner;
 mod plugin;
+mod portal;
 mod scripted;
 mod settings;
 mod spatial;
@@ -100,22 +106,29 @@ pub use layers::{
     MAX_CONDITION_DEPTH,
 };
 pub use manifest::{
-    payload_kind_hash, CellRecord, ManifestLayer, PayloadRecord, WorldManifest, CELL_FLAG_VERTICAL,
-    MANIFEST_VERSION, MAX_LAYERS,
+    payload_kind_hash, portal_shape_ok, CellRecord, ManifestLayer, PayloadRecord, WorldManifest,
+    CELL_FLAG_VERTICAL, MANIFEST_VERSION, MAX_LAYERS,
 };
+// Interiors and portals (WPART-15).
 pub use origin::{update_origin, LocalOrigin, OriginConfig, OriginPolicy, OriginStats};
 pub use partition::{PressureInput, WorldPartition, TIMELINE_CAPACITY};
 pub use planner::{
-    gather_sources, lookahead_samples, LookaheadSample, MotionModel, PlanStats, PlannerConfig,
-    PlannerSource, RegionPin, StreamingPlanner, StreamingSource, MAX_LOOKAHEAD_SAMPLES,
+    gather_sources, lookahead_samples, InteriorPlanStats, LookaheadSample, MotionModel, PlanStats,
+    PlannerConfig, PlannerSource, RegionPin, StreamingPlanner, StreamingSource,
+    MAX_LOOKAHEAD_SAMPLES,
 };
 pub use plugin::{
     WorldPartitionPlugin, WORLD_PARTITION_PLUGIN, WORLD_STREAM_CALLBACK, WORLD_STREAM_ORDER,
 };
+pub use portal::{
+    InteriorConfig, InteriorRecord, InteriorWant, PortalGraph, PortalKind, PortalLink,
+    PortalRecord, PORTAL_FLAGS, PORTAL_STARTS_OPEN, PORTAL_STARTS_SEALED,
+};
 pub use scripted::{IoEvent, ScriptedIo};
 pub use settings::{
     PartitionSettings, ACTIVATE_SLICE_SETTING, CELL_ARENA_COMMIT_SETTING,
-    CELL_ARENA_RESERVE_SETTING, HLOD_HYSTERESIS_SETTING, LOAD_RADIUS_SETTINGS, LOOKAHEAD_SETTING,
+    CELL_ARENA_RESERVE_SETTING, HLOD_HYSTERESIS_SETTING, INTERIOR_ACTIVATE_RADIUS_SETTING,
+    INTERIOR_STREAM_RADIUS_SETTING, LOAD_RADIUS_SETTINGS, LOOKAHEAD_SETTING,
     MAX_RESIDENT_CELLS_SETTING, REBASE_DISTANCE_SETTING, STREAM_INFLIGHT_SETTING,
     WEB_CELL_ARENA_RESERVE_SETTING,
 };
@@ -129,9 +142,9 @@ pub use static_mesh::{
 };
 pub use stats::{state_index, StreamingStats, CELL_STATES, WORLD_METRICS};
 pub use stream::{
-    ActivationBudget, CellActivator, CellIo, CellStreamer, CellTransition, IoPoll, IoTicket,
-    LayerChange, LayerCounters, LoadedPayload, PayloadRequest, StepProgress, StreamConfig,
-    StreamCounters,
+    ActivationBudget, CellActivator, CellIo, CellStreamer, CellTransition, InteriorChange,
+    InteriorCounters, IoPoll, IoTicket, LayerChange, LayerCounters, LoadedPayload, PayloadRequest,
+    StepProgress, StreamConfig, StreamCounters,
 };
 pub use types::{
     CellActivated, CellDeactivated, CellState, DataLayerId, DataLayerKind, Fidelity, InteriorId,

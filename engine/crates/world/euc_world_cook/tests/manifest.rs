@@ -243,12 +243,12 @@ fn grid_test_manifest_is_bit_identical_across_cooks() {
     assert_eq!(manifest.level_range(1), 256..320);
     assert_eq!(
         bytes.len(),
-        64 + 8 + 16 + 320 * 48 + (256 + 86 + 64) * 32 + 256 * 16
+        72 + 8 + 16 + 320 * 48 + (256 + 86 + 64) * 32 + 256 * 16
     );
     assert_eq!(fnv1a(&bytes), GRID_TEST_HASH, "{:#018X}", fnv1a(&bytes));
 }
 
-const GRID_TEST_HASH: u64 = 0x1222_BFE1_DE31_E990;
+const GRID_TEST_HASH: u64 = 0x8618_94AD_0F5B_5230;
 
 #[test]
 fn find_level_range_and_descendants_match_a_scan() {
@@ -394,7 +394,7 @@ fn bad_content_is_refused_with_the_cell_named() {
     ));
     // An empty world is a valid manifest.
     let empty = ManifestBuilder::new(grid).finish().unwrap();
-    assert_eq!(empty.len(), 64);
+    assert_eq!(empty.len(), 72);
     assert_eq!(WorldManifest::open(empty).unwrap().cell_count(), 0);
 }
 
