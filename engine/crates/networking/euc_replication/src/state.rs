@@ -312,6 +312,10 @@ pub struct SendReport {
     pub join_overdrafts: u32,
     /// Clients disconnected this send because a catch-up batch was never acked.
     pub join_timeouts: u32,
+    /// Enters past the mass-enter share (REPL-31): put on the catch-up path, and ones held to
+    /// the next send because the last catch-up round still had batches unacked.
+    pub mass_enter_paced: u32,
+    pub mass_enter_held: u32,
     /// Entities whose `Spawn` fits no message, over every client: waiting for a change.
     pub parked: u32,
 }
@@ -340,6 +344,9 @@ pub struct JoinStatus {
     /// The tick of the client's first send, and of the last batch's ack.
     pub began_tick: Option<u64>,
     pub done_tick: Option<u64>,
+    /// Catch-up rounds a mass enter opened after the join (REPL-31). The counts above include
+    /// their batches, and `done_tick` is the newest round's last ack.
+    pub rounds: u32,
 }
 
 /// Sent on the client when a `Spawn` creates a proxy. An ECS event, sent in `NetReceive`
