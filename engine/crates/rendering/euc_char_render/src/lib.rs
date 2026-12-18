@@ -40,7 +40,10 @@
 //! A crowd mesh with submeshes (up to [`MAX_CROWD_PARTS`]) draws one instanced draw a part, each
 //! in the material its pedestrian's outfit gives ([`Crowds::add_part_variants`],
 //! [`Crowds::look_parts`]), and an outfit may have its own impostor bake
-//! ([`Crowds::set_outfit_impostor`]); shadows draw the whole mesh (CHAR-32).
+//! ([`Crowds::set_outfit_impostor`]); shadows draw the whole mesh (CHAR-32), split per part
+//! when a part is alpha-cut. A crowd mesh's part can take CHAR-20's coverage
+//! ([`Crowds::set_part_coverage`]): it is cut on bodies, in the renderer's shadow views and
+//! lighting's maps, on the promoted character, and in an impostor baked masked (CHAR-35).
 
 #![forbid(unsafe_code)]
 

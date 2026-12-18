@@ -40,7 +40,7 @@ use euc_rhi::{
     Texture,
 };
 
-use crate::crowd::CROWD_WORDS;
+use crate::crowd::{CutDraw, CROWD_WORDS, MAX_CROWD_PARTS};
 use crate::feature::DEFORMED;
 
 /// Frustum planes, `ax + by + cz + d >= 0` inside.
@@ -60,6 +60,11 @@ pub(crate) struct MapPipelines {
     /// Crowd bodies (CHAR-25): `char.crowd_map_depth` and the `char.crowd` layout.
     pub crowd_depth: PipelineHandle,
     pub crowd_layout: BindGroupLayout,
+    /// Alpha-cut crowd parts (CHAR-35): `char.crowd_map_depth_cut`, the `char.crowd_cut` layout
+    /// and the coverage a cut part without a texture binds.
+    pub crowd_depth_cut: PipelineHandle,
+    pub crowd_cut_layout: BindGroupLayout,
+    pub white: Texture,
 }
 
 /// One casting crowd body (CHAR-25).
@@ -81,6 +86,23 @@ pub(crate) struct CrowdMapMesh {
     pub base_vertex: i32,
     /// Its atlas.
     pub texture: Texture,
+    /// It has an alpha-cut part (CHAR-35): its runs draw the `uncut_count` uncut parts' ranges
+    /// in `uncut` instead of the whole mesh.
+    pub split: bool,
+    pub uncut: [(u32, u32); MAX_CROWD_PARTS],
+    pub uncut_count: u8,
+}
+
+/// One alpha-cut crowd part's draw (CHAR-35).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CrowdMapCut {
+    pub first_index: u32,
+    pub index_count: u32,
+    pub base_vertex: i32,
+    /// Its mesh's atlas.
+    pub texture: Texture,
+    /// Its coverage and cutoff record.
+    pub cut: CutDraw,
 }
 
 /// The casting crowd bodies `prepare` published this frame (CHAR-25).
@@ -93,6 +115,11 @@ pub(crate) struct CrowdMapFrame {
     pub members: Vec<CrowdMapMember>,
     /// By crowd mesh index; `None` for a mesh with no atlas.
     pub meshes: Vec<Option<CrowdMapMesh>>,
+    /// Alpha-cut parts (CHAR-35): each casting body's entry for each cut part, its `mesh` the
+    /// cut's index in `cuts`; each cut's draw (`None` with no atlas); and `char.crowd_cuts`.
+    pub cut_members: Vec<CrowdMapMember>,
+    pub cuts: Vec<Option<CrowdMapCut>>,
+    pub cut_buffer: Option<Buffer>,
     /// The mesh pool's skinned vertices and the scene's index buffer.
     pub vertices: Buffer,
     pub indices: Buffer,
@@ -247,14 +274,25 @@ impl MapCasters for CharacterCasters {
 }
 
 /// Each map's crowd runs ([`crowd_runs`]) of this frame's casting bodies.
+/// Alpha-cut parts' entries are culled and packed after the members' runs, grouped by cut
+/// draw, and not counted: `instances` counts members (CHAR-35).
 fn cull_crowd(frame: &CrowdMapFrame, maps: &CasterMaps<'_>, data: &mut Vec<u8>) -> CrowdPart {
     let (runs, instances) = crowd_runs(&frame.members, frame.origin, maps, data);
+    let cut_runs = match frame.cut_buffer {
+        Some(_) if !frame.cut_members.is_empty() => {
+            crowd_runs(&frame.cut_members, frame.origin, maps, data).0
+        }
+        _ => Vec::new(),
+    };
     CrowdPart {
         meshes: frame.meshes.clone(),
         vertices: frame.vertices,
         indices: frame.indices,
         runs,
         instances,
+        cuts: frame.cuts.clone(),
+        cut_runs,
+        cut_buffer: frame.cut_buffer,
     }
 }
 
@@ -348,6 +386,10 @@ struct CrowdPart {
     indices: Buffer,
     runs: Vec<Vec<CrowdRun>>,
     instances: u32,
+    /// Alpha-cut parts (CHAR-35): each cut's draw, each map's runs by cut, and the records.
+    cuts: Vec<Option<CrowdMapCut>>,
+    cut_runs: Vec<Vec<CrowdRun>>,
+    cut_buffer: Option<Buffer>,
 }
 
 /// One view's character and crowd casters, per map.
@@ -466,11 +508,79 @@ fn record_crowd(p: MapPipelines, part: &CrowdPart, pass: &mut MapCasterPass<'_, 
                 },
             ],
         );
+        if mesh.split {
+            // A mesh with an alpha-cut part (CHAR-35): the uncut parts from part 0's entries.
+            for &(first_index, index_count) in &mesh.uncut[..usize::from(mesh.uncut_count)] {
+                pass.ctx.encoder.draw_indexed(
+                    index_count,
+                    run.count,
+                    first_index,
+                    mesh.base_vertex,
+                    run.first,
+                );
+            }
+        } else {
+            pass.ctx.encoder.draw_indexed(
+                mesh.index_count,
+                run.count,
+                mesh.first_index,
+                mesh.base_vertex,
+                run.first,
+            );
+        }
+    }
+    record_crowd_cuts(p, part, pass);
+}
+
+/// Each alpha-cut part's runs (CHAR-35) with `char.crowd_map_depth_cut`: its own entries, its
+/// coverage and its cutoff record.
+fn record_crowd_cuts(p: MapPipelines, part: &CrowdPart, pass: &mut MapCasterPass<'_, '_>) {
+    let (Some(runs), Some(records)) = (
+        part.cut_runs.get(pass.map).filter(|r| !r.is_empty()),
+        part.cut_buffer,
+    ) else {
+        return;
+    };
+    pass.ctx.encoder.set_pipeline(p.crowd_depth_cut);
+    for run in runs {
+        let Some(Some(cut)) = part.cuts.get(run.mesh as usize) else {
+            continue;
+        };
+        pass.ctx.bind(
+            2,
+            "char.crowd_map",
+            p.crowd_layout,
+            [
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::buffer(pass.data),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: BindingResource::Texture(cut.texture),
+                },
+            ],
+        );
+        pass.ctx.bind_sequential(
+            3,
+            "char.crowd_map_cut",
+            p.crowd_cut_layout,
+            [
+                BindingResource::Texture(p.flat_normal),
+                BindingResource::Sampler(p.normal_sampler),
+                BindingResource::Texture(cut.cut.coverage.unwrap_or(p.white)),
+                BindingResource::Buffer {
+                    buffer: records,
+                    offset: u64::from(cut.cut.offset),
+                    size: Some(16),
+                },
+            ],
+        );
         pass.ctx.encoder.draw_indexed(
-            mesh.index_count,
+            cut.index_count,
             run.count,
-            mesh.first_index,
-            mesh.base_vertex,
+            cut.first_index,
+            cut.base_vertex,
             run.first,
         );
     }
@@ -624,6 +734,109 @@ mod tests {
         assert_eq!(runs[0], []);
         assert_eq!(runs[2].iter().map(|r| r.count).sum::<u32>(), 2);
         assert_eq!(runs[2][0].first, 0);
+    }
+
+    #[test]
+    fn cut_parts_add_map_entries_but_count_members() {
+        use euc_rhi::RawHandle;
+        let handle = |index| RawHandle {
+            index,
+            generation: 1,
+        };
+        let near = Vec3::new(0.0, 0.0, 0.0);
+        let far = Vec3::new(20.0, 20.0, 20.0);
+        let members = vec![member(0, 3, near), member(0, 5, far), member(1, 6, near)];
+        // Mesh 0 has two cut parts (cut draws 0 and 1): each casting body has one entry each,
+        // its slot word changed.
+        let cut = |draw: u32, m: &CrowdMapMember| CrowdMapMember {
+            mesh: draw,
+            words: [m.words[0] + 100 * (draw + 1), 1, 2, 3, 4, 5, 6, 7],
+            ..*m
+        };
+        let cut_members = vec![
+            cut(0, &members[0]),
+            cut(1, &members[0]),
+            cut(0, &members[1]),
+            cut(1, &members[1]),
+        ];
+        let planes = [cube(-5.0, 5.0), cube(15.0, 25.0)];
+        let maps = CasterMaps {
+            frame: 1,
+            origin: WorldPos::ORIGIN,
+            eye: Vec3::ZERO,
+            perspective: false,
+            planes: &planes,
+        };
+        let texture = euc_rhi::Texture::from_raw(handle(1));
+        let mesh = CrowdMapMesh {
+            first_index: 0,
+            index_count: 30,
+            base_vertex: 0,
+            texture,
+            split: false,
+            uncut: [(0, 0); MAX_CROWD_PARTS],
+            uncut_count: 0,
+        };
+        let frame = |cut_members: Vec<CrowdMapMember>| CrowdMapFrame {
+            frame: 1,
+            origin: WorldPos::ORIGIN,
+            members: members.clone(),
+            meshes: vec![Some(mesh), Some(mesh)],
+            cut_members,
+            cuts: Vec::new(),
+            cut_buffer: Some(euc_rhi::Buffer::from_raw(handle(2))),
+            vertices: euc_rhi::Buffer::from_raw(handle(3)),
+            indices: euc_rhi::Buffer::from_raw(handle(4)),
+        };
+        let (mut plain, mut with_cuts) = (vec![0xAAu8; 20], vec![0xAAu8; 20]);
+        let a = cull_crowd(&frame(Vec::new()), &maps, &mut plain);
+        let b = cull_crowd(&frame(cut_members.clone()), &maps, &mut with_cuts);
+        // The members' runs, bytes and count are those of the call without cut entries.
+        assert_eq!(a.runs, b.runs);
+        assert_eq!(a.instances, 3);
+        assert_eq!(b.instances, a.instances, "members only");
+        assert_eq!(&with_cuts[..plain.len()], &plain[..]);
+        assert!(a.cut_runs.is_empty());
+        // The cut entries follow, grouped by cut draw, with their own words.
+        let record = |data: &[u8], r: u32| -> [u32; CROWD_WORDS] {
+            let start = r as usize * CROWD_WORDS * 4;
+            std::array::from_fn(|w| {
+                let b = &data[start + w * 4..start + w * 4 + 4];
+                u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+            })
+        };
+        let after = (plain.len() / (CROWD_WORDS * 4)) as u32;
+        assert_eq!(
+            b.cut_runs[0],
+            [
+                CrowdRun {
+                    mesh: 0,
+                    first: after,
+                    count: 1
+                },
+                CrowdRun {
+                    mesh: 1,
+                    first: after + 1,
+                    count: 1
+                },
+            ]
+        );
+        assert_eq!(record(&with_cuts, after), cut_members[0].words);
+        assert_eq!(record(&with_cuts, after + 1), cut_members[1].words);
+        assert_eq!(b.cut_runs[1].iter().map(|r| r.count).sum::<u32>(), 2);
+        // No records buffer, no cut runs.
+        let mut data = Vec::new();
+        let none = cull_crowd(
+            &CrowdMapFrame {
+                cut_buffer: None,
+                ..frame(cut_members)
+            },
+            &maps,
+            &mut data,
+        );
+        assert!(none.cut_runs.is_empty());
+        // Without the cut entries: the members' records alone (`plain` had one padded record).
+        assert_eq!(data.len(), plain.len() - CROWD_WORDS * 4);
     }
 
     #[test]
